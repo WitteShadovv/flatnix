@@ -57,6 +57,21 @@ let
     };
 
   enabled = mkSystem { security.flatnix.enable = true; };
+  # warnBroadGrants: gimp (curated alias -> org.gimp.GIMP, filesystems=host)
+  broad =
+    extra:
+    mkSystem (
+      { pkgs, ... }:
+      {
+        imports = [ extra ];
+        security.flatnix = {
+          enable = true;
+          warnBroadGrants = true;
+        };
+        environment.systemPackages = [ pkgs.gimp ];
+      }
+    );
+  broadWarnings = sys: lib.filter (lib.hasInfix "home/host filesystem grant") sys.config.warnings;
   disabled = mkSystem { security.flatnix.enable = false; };
   baseline = nixpkgs.lib.nixosSystem {
     modules = [
@@ -277,6 +292,31 @@ in
       cfg.environment.etc ? "flatnix/host.json"
     ) "eval-nixos: /etc/flatnix/host.json missing";
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
+
+  # The aggregated informational warning (eval-time app IDs only).
+  eval-broad-grants =
+    let
+      on = broadWarnings (broad { });
+      revoked = broadWarnings (broad {
+        security.flatnix.apps.gimp.permissions = [ "--nofilesystem=host" ];
+      });
+      replaced = broadWarnings (broad {
+        security.flatnix.apps."org.gimp.GIMP".replacePermissions = true;
+      });
+    in
+    assert lib.assertMsg (
+      builtins.length on == 1
+    ) "eval-broad-grants: expected one warning, got ${toString on}";
+    assert lib.assertMsg (lib.hasInfix "gimp (org.gimp.GIMP): host" (
+      builtins.head on
+    )) "eval-broad-grants: gimp not listed: ${builtins.head on}";
+    assert lib.assertMsg (
+      !(lib.hasInfix "gnome-calculator" (builtins.head on))
+    ) "eval-broad-grants: gnome-calculator listed";
+    assert lib.assertMsg (revoked == [ ]) "eval-broad-grants: --nofilesystem=host not honoured";
+    assert lib.assertMsg (replaced == [ ]) "eval-broad-grants: replacePermissions not honoured";
+    # default false: no such warning (eval-nixos checks warnings == [ ])
+    evalCheck "eval-broad-grants" (builtins.head on);
 
   # enable = false must not change the system at all.
   eval-nixos-disabled =
