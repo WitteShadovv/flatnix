@@ -1558,11 +1558,21 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         }
         return;
     }
-    if util::realpath(p).as_deref() != Some(p) {
+    // A store root that is not a symlink resolves to itself when the store
+    // directory does (checked once): this skips a realpath() (one readlink
+    // per component) for each of the hundreds of closure paths.
+    let real_root = util::is_store_root(p) && store_dir_is_real();
+    if !real_root && util::realpath(p).as_deref() != Some(p) {
         crate::warn(&format!("refusing store path {} (resolves elsewhere)", p));
         return;
     }
     bw.add(&["--ro-bind", p, p]);
+}
+
+/// `realpath("/nix/store") == "/nix/store"`, computed once.
+fn store_dir_is_real() -> bool {
+    static REAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REAL.get_or_init(|| util::realpath("/nix/store").as_deref() == Some("/nix/store"))
 }
 
 /// [+] Files below /etc/alsa (depth <= 3) with their real paths.
