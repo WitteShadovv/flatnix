@@ -49,6 +49,7 @@ let
       replacePermissions
       environment
       envPassthrough
+      spawn
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -80,6 +81,7 @@ let
         a11yBus
         runtimeOverrides
         ;
+      spawn = cfg.spawn.defaultAccess;
     };
     tools = checkedTools;
   };

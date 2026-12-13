@@ -34,6 +34,21 @@ let
 
   cfg = config.security.flatnix;
 
+  # Spawn wiring (docs/spawn.md 2.2)
+  flatpakEnabled = config.services.flatpak.enable or false;
+  spawnPortalPackage =
+    if flatpakEnabled then config.services.flatpak.package else cfg.spawn.flatpakPortalPackage;
+  spawnWiring = import ./spawn.nix {
+    inherit lib pkgs cfg;
+    realFlatpak =
+      if cfg.spawn.realFlatpak != null then
+        cfg.spawn.realFlatpak
+      else if flatpakEnabled then
+        "${config.services.flatpak.package}/bin/flatpak"
+      else
+        null;
+  };
+
   common = import ./common-options.nix {
     inherit lib pkgs;
     variant = "nixos";
@@ -345,6 +360,39 @@ in
           `system.build.flatnixReport` for which ones.
         '';
     })
+
+    # Spawn (docs/spawn.md 2.2). Mode B: the system's Flatpak runs
+    # flatpak-portal; only its FLATPAK is changed (drop-in). Mode A: no
+    # system Flatpak, flatnix runs flatpak-portal itself.
+    (mkIf (cfg.enable && cfg.spawn.enable) (mkMerge [
+      {
+        assertions = [
+          {
+            assertion = lib.versionAtLeast (lib.getVersion spawnPortalPackage) "1.12";
+            message = ''
+              security.flatnix.spawn: flatpak-portal ${lib.getVersion spawnPortalPackage} is too old;
+              Spawn needs flatpak >= 1.12 (portal version 6, the CVE-2021-21261 fix).
+            '';
+          }
+        ];
+      }
+      (mkIf flatpakEnabled {
+        systemd.user.services.flatpak-portal.environment.FLATPAK = spawnWiring.flatpakProgram;
+      })
+      (mkIf (!flatpakEnabled) {
+        services.dbus.packages = [ spawnWiring.dbusService ];
+        systemd.user.services.${spawnWiring.unitName} = {
+          description = "flatpak portal (Spawn for flatnix apps)";
+          partOf = [ "graphical-session.target" ];
+          environment.FLATPAK = spawnWiring.flatpakProgram;
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "org.freedesktop.portal.Flatpak";
+            ExecStart = spawnWiring.execStart;
+          };
+        };
+      })
+    ]))
 
     # Home Manager's NixOS module present: inject the HM module. It reads its
     # defaults from `osConfig.security.flatnix`. Injected whatever

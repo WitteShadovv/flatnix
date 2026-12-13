@@ -494,6 +494,35 @@ class EnvAndPaths(unittest.TestCase):
             self.assertIsNotNone(C.refused_filesystem_reason(fs), fs)
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
 
+    def test_spawn_access(self):
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"spawn": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        # appId entry first, then pname; the first non-null wins
+        self.assertEqual(
+            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(None),
+            "all",
+        )
+        self.assertEqual(
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(
+                None
+            ),
+            "sandbox",
+        )
+        self.assertEqual(P([], "none").spawn_access(None), "none")
+        self.assertIsNone(P([], None).spawn_access(None))
+        with self.assertRaises(BuildError):
+            P([("a", {"spawn": "host"})], "none").spawn_access(None)
+        with self.assertRaises(BuildError):
+            P([], "everything").spawn_access(None)
+
 
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):

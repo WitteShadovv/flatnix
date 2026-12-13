@@ -491,9 +491,25 @@ let
           example = [ "MOZ_LOG" ];
           description = "Host environment variables copied into the sandbox in addition to the built-in allowlist.";
         };
+        spawn = mkOption {
+          type = types.nullOr spawnAccessType;
+          default = null;
+          description = ''
+            Which `org.freedesktop.portal.Flatpak` Spawn requests this app may
+            make (profile `options.spawn`, docs/spawn.md 5.1): `none`,
+            `sandbox` (sub-sandboxes only, e.g. zypak) or `all`. `null` uses
+            `security.flatnix.spawn.defaultAccess`.
+          '';
+        };
       };
     }
   );
+
+  spawnAccessType = types.enum [
+    "none"
+    "sandbox"
+    "all"
+  ];
 
   pkgOpt =
     attr: path: text: desc:
@@ -801,6 +817,59 @@ in
       }
       // dflt [ "runtimeOverrides" ] false null
     );
+
+    spawn = {
+      enable = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Wire flatpak-portal (`org.freedesktop.portal.Flatpak`) to
+            `flatnix-spawn`, so that flatnix apps can start sub-sandboxes
+            (Spawn, `flatpak-spawn --sandbox`, zypak; docs/spawn.md 2.2).
+            Non-flatnix callers (real Flatpak apps) are passed to
+            `spawn.realFlatpak` unchanged. Which apps may call Spawn is
+            `spawn.defaultAccess` / `apps.<name>.spawn`.
+          '';
+        }
+        // dflt [ "spawn" "enable" ] isNixOS null
+      );
+      defaultAccess = mkOption (
+        {
+          type = spawnAccessType;
+          description = ''
+            Profile `options.spawn` for apps without `apps.<name>.spawn`:
+            `none` (default: Spawn requests exit 125), `sandbox` or `all`
+            (Flatpak parity).
+          '';
+        }
+        // dflt [ "spawn" "defaultAccess" ] "none" null
+      );
+      maxInstances = mkOption (
+        {
+          type = types.ints.positive;
+          description = "Live sub-instances per top-level app instance.";
+        }
+        // dflt [ "spawn" "maxInstances" ] 256 null
+      );
+      flatpakPortalPackage = mkOption (
+        {
+          type = types.package;
+          description = "Provides `libexec/flatpak-portal` when flatnix runs the portal itself (no `services.flatpak.enable`).";
+        }
+        // dflt [ "spawn" "flatpakPortalPackage" ] pkgs.flatpak "pkgs.flatpak"
+      );
+      realFlatpak = mkOption (
+        {
+          type = types.nullOr types.str;
+          description = ''
+            The real `flatpak` for Spawn calls from non-flatnix callers
+            (`null`: such calls are refused). NixOS: set automatically when
+            `services.flatpak.enable` is on.
+          '';
+        }
+        // dflt [ "spawn" "realFlatpak" ] null null
+      );
+    };
 
     hostClosureFallback = mkOption (
       {

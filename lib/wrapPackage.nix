@@ -78,6 +78,7 @@ let
     extraBinds = [ ];
     environment = { };
     envPassthrough = [ ];
+    spawn = null;
   };
 
   # Normalize one apps.<name> entry (module submodule or plain attrset).
@@ -107,6 +108,7 @@ let
     extraBinds = a.extraBinds ++ b.extraBinds;
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+    spawn = if b.spawn != null then b.spawn else a.spawn;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -371,6 +373,7 @@ let
       extraBinds ? [ ],
       environment ? { },
       envPassthrough ? [ ],
+      spawn ? null,
       policy ? "strict",
       force ? false,
       overrides ? { },
@@ -399,6 +402,7 @@ let
           extraBinds
           environment
           envPassthrough
+          spawn
           ;
         enable = true;
       };
@@ -423,6 +427,7 @@ let
         extraBinds = args.extraBinds or [ ];
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
+        spawn = args.spawn or null;
         enable = true;
       };
     in

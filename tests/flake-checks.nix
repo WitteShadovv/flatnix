@@ -130,9 +130,19 @@ let
               type = lib.types.listOf lib.types.str;
               default = [ ];
             };
+            # spawn.enable (standalone mode A wiring)
+            systemd.user.services = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+              default = { };
+            };
+            xdg.dataFile = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+              default = { };
+            };
           };
           config = {
             security.flatnix.enable = true;
+            security.flatnix.spawn.enable = true;
             home.packages = [
               pkgs.gnome-calculator
               pkgs.ripgrep
@@ -149,6 +159,9 @@ in
 {
   # ------------------------------------------------------------- packages
   launcher = p.flatnix-run; # cargo test runs in checkPhase
+  # The Spawn unit and CLI tests (launcher/src/spawn, launcher/tests) are
+  # part of the launcher's cargo test; named separately for docs/spawn.md 10.1.
+  spawn-units = p.flatnix-run;
   launcher-probe = p.flatnix-run-probe;
   inherit (p) mkprofile; # the build imports the CLI once
   inherit (p) options-doc;
@@ -335,6 +348,10 @@ in
     assert lib.assertMsg (
       hmStub.config.warnings == [ ]
     ) "eval-home-manager-stub: warnings: ${toString hmStub.config.warnings}";
+    assert lib.assertMsg (lib.hasSuffix "/bin/flatnix-spawn-program" (
+      lib.findFirst (lib.hasPrefix "FLATPAK=") ""
+        hmStub.config.systemd.user.services.flatnix-flatpak-portal.Service.Environment
+    )) "eval-home-manager-stub: spawn.enable does not wire flatpak-portal to flatnix-spawn";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
   # A consumer system builds: the toplevel of the minimal system above,
