@@ -251,8 +251,8 @@ options and has no host index: the launcher then falls back to
   validate against the JSON Schema), `lib-tests` (the wrapper-builder suite:
   real wrappers of several apps, each profile accepted by
   `flatnix-run --check-profile`), `eval-nixos`, `eval-nixos-disabled`,
-  `eval-home-manager-stub`, `eval-graphics-32bit`, `consumer` (a minimal NixOS system using the
-  module builds), and the VM tests `vm-basic`, `vm-sandbox`,
+  `eval-home-manager-stub`, `eval-graphics-32bit`, `consumer` (a minimal
+  NixOS system using the module builds), and the VM tests `vm-basic`, `vm-sandbox`,
   `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-gpu` and
   `vm-dbus-precedence-{broker,dbus-daemon}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps under a headless

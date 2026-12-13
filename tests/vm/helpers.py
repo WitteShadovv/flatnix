@@ -417,7 +417,7 @@ def under(p: str, root: str) -> bool:
 # (launcher/src/run/mod.rs, flatpak-run.c flatpak_run_add_environment_args).
 DEV_BIND_RULES: tuple[tuple[str, str | None], ...] = (
     (r"/dev/ntsync", None),
-    (r"/dev/(dri|udmabuf|mali\d*|umplock|nvidia[a-z0-9-]*)", "devices:dri"),
+    (r"/dev/(dri|udmabuf|mali\d*|umplock|nvidia[a-z0-9-]*|kfd)", "devices:dri"),
     (r"/dev/bus/usb", "devices:usb"),
     (r"/dev/input", "devices:input"),
     (r"/dev/kvm", "devices:kvm"),

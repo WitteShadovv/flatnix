@@ -35,6 +35,7 @@ let
       [ -e "$n" ] || continue
       if (exec 3<>"$n") 2>/dev/null; then echo "OPEN=$n ok"; else echo "OPEN=$n fail"; fi
     done
+    if [ -e /dev/udmabuf ]; then echo "UDMABUF=yes"; else echo "UDMABUF=no"; fi
     echo "OPENGL_LINK=$(readlink /run/opengl-driver 2>/dev/null)"
     echo "OPENGL_REAL=$(readlink -f /run/opengl-driver 2>/dev/null)"
     if [ -e /run/opengl-driver-32 ]; then echo "OPENGL32=$(readlink -f /run/opengl-driver-32)"; else echo "OPENGL32="; fi
@@ -158,25 +159,61 @@ in
               # closure files equal nix-store -qR, roots only from 6.4
               host_closures()
 
-          def dri_binds(profile: str) -> list[list[str]]:
-              run, _, _ = wrapper_script(f"{BINDIR}/flatnix-vmtest-gpu")
+          # roots of host files bound by content at their FHS place (6.3 B, 6.4)
+          file_roots = set(sh(
+              f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
+              "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
+          ).split())
+
+
+          def dry_run(bin_path: str) -> list[tuple[str, list[str]]]:
+              """The app's own dry run, checked against the invariants
+              (device binds only as the profile's devices grant them, store
+              binds only from its closure and the host closures)."""
+              run, profile, _ = wrapper_script(bin_path)
+              prof = read_json(profile)
               argv = alice(f"{run} --profile {profile} --print-bwrap-args").splitlines()
+              check_bwrap_argv(
+                  argv[1:], prof["appId"], allowed_store_paths(prof), file_roots,
+                  forbidden_store_roots(), prof["permissions"]["context"],
+              )
               ops, _ = parse_bwrap_argv(argv[1:])
-              return [a for o, a in ops if o == "--dev-bind" and a[0].startswith("/dev/dri")]
+              return ops
+
+
+          def dev_binds(ops: list[tuple[str, list[str]]]) -> set[str]:
+              """Destinations of the device binds. /dev/ntsync is bound (-try)
+              whatever the devices, as by Flatpak."""
+              return {a[1] for o, a in ops if o.startswith("--dev-bind") and a[1] != "/dev/ntsync"}
+
+
+          # devices=dri is Flatpak's dri_devices list; on this VM /dev/dri and
+          # (with the udmabuf module) /dev/udmabuf exist
+          host_udmabuf = machine.execute("test -e /dev/udmabuf")[0] == 0
+          want_dri = {"/dev/dri"} | ({"/dev/udmabuf"} if host_udmabuf else set())
 
           with subtest("devices=dri: render node, driver closure, EGL and Vulkan"):
               _, profile, _ = wrapper_script(f"{BINDIR}/flatnix-vmtest-gpu")
-              ctx = read_json(profile)["permissions"]["context"]
+              prof = read_json(profile)
+              ctx = prof["permissions"]["context"]
               machine.log(f"profile context: {ctx}")
+              check(ctx.get("devices", []) == ["dri"], f"strict devices {ctx.get('devices')}")
+              ops = dry_run(f"{BINDIR}/flatnix-vmtest-gpu")
               check(
-                  dri_binds(profile) == [["/dev/dri", "/dev/dri"]],
-                  f"dry run DRI binds: {dri_binds(profile)}",
+                  dev_binds(ops) == want_dri,
+                  f"dry run device binds: {sorted(dev_binds(ops))}, want {sorted(want_dri)}",
               )
-              # the app's closure must not carry Mesa's drivers itself
-              app_closure = set(sh(f"nix-store -qR {CFG['gpuProbe']}").split())
+              # the app's closure (its storeClosure, which bounds its store
+              # binds) carries no Mesa driver package of any build ...
+              app_closure = set(sh(f"cat {prof['storeClosure']}").split())
+              check(CFG["gpuProbe"] in app_closure, "the GPU probe is not in the app's closure")
+              app_mesa = sorted(p for p in app_closure if re.search(r"-mesa-[0-9]", p))
+              check(app_mesa == [], f"the app's closure contains Mesa's drivers: {app_mesa}")
+              # ... so Mesa is bound only because the host closure lists it
+              bound = {a[1] for o, a in ops if o in RO_BIND_OPTS and a[1].startswith("/nix/store/")}
               check(
-                  not app_closure & set(mesa_in_closure),
-                  f"the GPU probe's closure contains Mesa's drivers: {sorted(app_closure & set(mesa_in_closure))}",
+                  all(m in bound for m in mesa_in_closure),
+                  f"Mesa from the host closure not bound: {sorted(set(mesa_in_closure) - bound)}",
               )
               out = alice_run(f"{BINDIR}/flatnix-vmtest-gpu", "/tmp/gpu.err")
               machine.log(out)
@@ -191,6 +228,10 @@ in
               check(
                   one(kv, "OPENGL_REAL") == host_root,
                   f"/run/opengl-driver inside -> {one(kv, 'OPENGL_REAL')!r}, host {host_root}",
+              )
+              check(
+                  one(kv, "UDMABUF") == ("yes" if host_udmabuf else "no"),
+                  f"/dev/udmabuf inside: {one(kv, 'UDMABUF')!r}, on the host: {host_udmabuf}",
               )
               check(one(kv, "OPENGL32") == "", f"/run/opengl-driver-32 inside: {one(kv, 'OPENGL32')}")
               icds = kv.get("ICD", [])
@@ -216,12 +257,16 @@ in
 
           with subtest("--nodevice=dri: no /dev/dri"):
               _, profile, _ = wrapper_script(f"{BINDIR}/flatnix-vmtest-nodri")
+              ctx = read_json(profile)["permissions"]["context"]
+              check("dri" not in ctx.get("devices", []), f"nodri devices {ctx.get('devices')}")
+              ops = dry_run(f"{BINDIR}/flatnix-vmtest-nodri")
+              check(dev_binds(ops) == set(), f"dry run binds devices: {sorted(dev_binds(ops))}")
               out = alice_run(f"{BINDIR}/flatnix-vmtest-nodri", "/tmp/nodri.err")
               machine.log(out)
               kv = parse(out)
               check(one(kv, "DRI") == "", f"/dev/dri visible without devices=dri: {one(kv, 'DRI')}")
               check(kv.get("OPEN", []) == [], f"render node opened without devices=dri: {kv.get('OPEN')}")
-              check(not dri_binds(profile), f"dry run binds DRI devices: {dri_binds(profile)}")
+              check(one(kv, "UDMABUF") == "no", "/dev/udmabuf visible without devices=dri")
               # the driver closure is still mounted (like Flatpak's GL extension)
               check(
                   one(kv, "OPENGL_REAL") == host_root,
