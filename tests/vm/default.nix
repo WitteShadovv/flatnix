@@ -85,6 +85,9 @@ in
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
+  # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
+  # pass-through (docs/spawn.md 10.2).
+  vm-spawn = mk ./spawn.nix { };
 }
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.
