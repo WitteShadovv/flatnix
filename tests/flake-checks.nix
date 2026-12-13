@@ -337,6 +337,54 @@ in
     ) "eval-home-manager-stub: warnings: ${toString hmStub.config.warnings}";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
+  # GPU host closures (architecture.md 6.4): with hardware.graphics the
+  # roots of /run/opengl-driver and, with enable32Bit, /run/opengl-driver-32
+  # (graphics-drivers-32bit) are keys of /etc/flatnix/host.json, exactly the
+  # tmpfiles link targets; without enable32Bit there is no 32-bit key.
+  # Evaluation only: the 32-bit Mesa closure is never built.
+  eval-graphics-32bit =
+    let
+      gfx =
+        enable32Bit:
+        mkSystem {
+          security.flatnix.enable = true;
+          hardware.graphics = {
+            enable = true;
+            inherit enable32Bit;
+          };
+        };
+      keysOf =
+        sys:
+        builtins.attrNames
+          (builtins.fromJSON (
+            builtins.unsafeDiscardStringContext sys.config.environment.etc."flatnix/host.json".source.text
+          )).closures;
+      target =
+        sys: p:
+        builtins.unsafeDiscardStringContext
+          sys.config.systemd.tmpfiles.settings.graphics-driver.${p}."L+".argument;
+      on = gfx true;
+      off = gfx false;
+      onKeys = keysOf on;
+      offKeys = keysOf off;
+      is32 = lib.hasSuffix "-graphics-drivers-32bit";
+      is64 = lib.hasSuffix "-graphics-drivers";
+    in
+    assert lib.assertMsg (lib.elem (target on "/run/opengl-driver") onKeys)
+      "eval-graphics-32bit: /run/opengl-driver root not in host.json: ${toString onKeys}";
+    assert lib.assertMsg (lib.elem (target on "/run/opengl-driver-32") onKeys)
+      "eval-graphics-32bit: /run/opengl-driver-32 root not in host.json: ${toString onKeys}";
+    assert lib.assertMsg (
+      builtins.length (lib.filter is32 onKeys) == 1
+    ) "eval-graphics-32bit: expected one graphics-drivers-32bit key: ${toString onKeys}";
+    assert lib.assertMsg (
+      lib.filter is32 offKeys == [ ] && builtins.length (lib.filter is64 offKeys) == 1
+    ) "eval-graphics-32bit: without enable32Bit: ${toString offKeys}";
+    assert lib.assertMsg (
+      on.config.warnings == [ ]
+    ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
+    evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
+
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.
   consumer = enabled.config.system.build.toplevel;

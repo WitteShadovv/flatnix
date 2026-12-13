@@ -134,6 +134,7 @@ jobs:
           - vm-strict
           - vm-process
           - vm-wayland
+          - vm-gpu
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
