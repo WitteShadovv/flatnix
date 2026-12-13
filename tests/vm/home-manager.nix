@@ -133,8 +133,8 @@ in
                   )
                   alice(f"{CFG['activation']}/activate")
                   PROFILE = alice(f"realpath {HOME}/.nix-profile").strip()
-          HM_PATH = sh(f"realpath {PROFILE}/bin/flatnix-vmtest-strict-check").strip()
-          machine.log(f"profile {PROFILE}; strict-check resolves to {HM_PATH}")
+          strict_real = sh(f"realpath {PROFILE}/bin/flatnix-vmtest-strict-check").strip()
+          machine.log(f"profile {PROFILE}; strict-check resolves to {strict_real}")
 
           with subtest("home-manager-path passes through, packages wrapped individually"):
               # The profile's entry leads through home-manager-path (not a
