@@ -380,6 +380,17 @@ mod tests {
     }
 
     #[test]
+    fn runtime_overrides_default_off() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.runtime_overrides);
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["runtimeOverrides"] = serde_json::json!(false);
+        assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+        v["options"]["runtimeOverrides"] = serde_json::json!(true);
+        assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
     fn unknown_keys_rejected() {
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["options"]["bogus"] = serde_json::json!(true);
