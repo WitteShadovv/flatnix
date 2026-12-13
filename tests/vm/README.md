@@ -147,10 +147,13 @@ nix build -L --impure --expr '
 
 See the final report of the last run; summary:
 
-* All six tests (`vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`,
+* The first six tests (`vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`,
   `vm-strict`, `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`)
   run against the module and launcher in this tree, with no instrumented
-  copies.
+  copies. `vm-wayland`, `vm-process`, `vm-electron` and
+  `vm-electron-inner-sandbox` were added with the features they test (see
+  the table above). CI (`.github/workflows/ci.yml`) runs the same list as
+  the `justfile`'s `vm_tests`; `just test-all` runs them locally.
 * `vm-process` (added with the launcher's supervisor, architecture.md
   §6.12) passes together with `vm-basic` and `vm-sandbox`; against the
   previous exec-after-`setpgid` launcher only its exit-code subtest passed.

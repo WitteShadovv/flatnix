@@ -484,7 +484,13 @@ nix flake check                      # everything, VM tests included (x86_64; ne
 nix flake check --option allow-import-from-derivation false   # also proves evaluation is IFD-free
 nix build .#checks.x86_64-linux.vm-sandbox -L                 # one check
 nix fmt                              # nixfmt
+just                                 # lists the lint, unit-test and VM-test tasks (inside the dev shell)
 ```
+
+How to contribute (dev shell, git hooks, branches, commit messages) is in
+[`CONTRIBUTING.md`](CONTRIBUTING.md); how to report a vulnerability is in
+[`SECURITY.md`](SECURITY.md). Changes are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 Checks:
 
@@ -495,9 +501,9 @@ Checks:
 | `flathub-db`, `db-units`, `db-consistency` | the DB package; parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub` | module evaluation; with `enable = false` the system is unchanged |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-dbus-precedence-*` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, Electron and Chromium apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
 Flakes only see files that git tracks. Before evaluating a checkout that
@@ -517,10 +523,21 @@ db/                     Flathub permission DB snapshot, scraper and refresh scri
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
+nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 docs/                   architecture (decisions, parity table), interfaces, profile schema
 ```
 
 ## License
 
-LGPL-2.1-or-later (see `LICENSE`). The code ported from Flatpak keeps
-Flatpak's copyright notices.
+LGPL-2.1-or-later (see `LICENSE`), the licence of Flatpak, from which
+parts are ported. The ported code keeps Flatpak's copyright notices:
+
+- `seccomp/src/flatnix-seccomp-gen.c` is a port of `setup_seccomp()` from
+  Flatpak's `common/flatpak-run.c`, and
+  `seccomp/src/flatpak-syscalls-private.h` is a verbatim copy of Flatpak's
+  header (pinned commit in [`seccomp/README.md`](seccomp/README.md));
+- the launcher's sandbox setup (`launcher/src/run/`, `launcher/src/context/`,
+  `launcher/src/util.rs`) ports parts of `flatpak run`; each ported file
+  names its upstream files and their copyright holders in its header;
+- `lib/mkprofile/flatnix_mkprofile/context.py` ports the permission
+  (context) parts of Flatpak's `common/flatpak-context.c`.
