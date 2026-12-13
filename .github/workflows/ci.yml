@@ -128,6 +128,8 @@ jobs:
           - vm-strict
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
+          - vm-electron
+          - vm-electron-inner-sandbox
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     # the VM tests' own globalTimeout is 30 minutes
