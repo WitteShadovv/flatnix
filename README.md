@@ -148,14 +148,25 @@ the FileChooser and Documents portals.
   generate `flatpak run <appid>` command lines or need a Flatpak deployment.
   If a real Flatpak with the same app ID is installed, a
   Background-portal autostart starts *that* Flatpak, not the flatnix app.
-- **Chromium- and Electron-based apps** (Element, Signal, …). Inside the
-  sandbox they cannot create user namespaces, so their internal sandbox
-  cannot start, and flatnix has no zypak equivalent. Expect such apps either
-  to need their own sandbox disabled (for example `--no-sandbox`) or to fail
-  to start. The wrapper builder detects them (a `chrome-sandbox` helper):
-  the build log warns and `flatnixReport` marks them `CHECK`.
-  `lib/data/nix-overrides.json` is the place for curated fixes; it is
-  currently empty.
+- **Chromium- and Electron-based apps run without Chromium's own
+  sandbox.** Inside flatnix they cannot create user namespaces and there is
+  no setuid helper or zypak/`org.freedesktop.portal.Flatpak` Spawn, so
+  Chromium's sandbox cannot start. flatnix switches it off so that they
+  start at all: Electron apps (Element, Signal, …: Flathub base
+  `org.electronjs.Electron2.BaseApp`, an `electron` package in the closure,
+  or a bundled `chrome-sandbox`) get `ELECTRON_DISABLE_SANDBOX=1`;
+  Chromium-family browsers (Chromium, ungoogled-chromium, Brave, Chrome,
+  Edge, Vivaldi: Flathub base `org.chromium.Chromium.BaseApp` or a
+  `chromium-unwrapped` package) get `--no-sandbox` on their command line.
+  The flatnix sandbox around the whole app is unchanged, but its renderer
+  processes are no longer isolated from each other or from the browser
+  process: a compromised renderer has everything the app has.
+  `flatnixReport` marks these apps `CHECK: Chromium's own sandbox is
+  DISABLED`. `apps.<name>.environment.ELECTRON_DISABLE_SANDBOX = null` takes
+  the variable out again (the app then fails to start); `--no-sandbox` has
+  no switch. Browsers that match neither rule only get the report's
+  `CHECK` and may fail to start. A Spawn portal for sub-sandboxes is
+  planned for v2.
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
@@ -235,7 +246,8 @@ cat result/report.txt
 Lines marked `CHECK` need a look: a possible Flathub match that was not
 adopted, Flathub grants that were not applied, D-Bus services a wrapper
 removed, a system component whose launcher entries stay unsandboxed, or a
-Chromium/Electron app. The NixOS report shows Home Manager packages only as
+Chromium/Electron app (with "Chromium's own sandbox is DISABLED" when
+flatnix turned it off, see Known gaps). The NixOS report shows Home Manager packages only as
 the aggregate `home-manager-path`; their own report is
 `…config.home-manager.users.<user>.home.flatnixReport` (standalone:
 `.#homeConfigurations.<user>.config.home.flatnixReport`).

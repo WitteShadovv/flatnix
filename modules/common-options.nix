@@ -476,7 +476,13 @@ let
           description = ''
             Environment variables set in the sandbox, like `--env=K=V`.
             `null` unsets the variable (`--unset-env=K`). These values are
-            not filtered.
+            not filtered. Electron apps get `ELECTRON_DISABLE_SANDBOX = "1"`
+            from flatnix, because Chromium's own sandbox cannot start inside
+            flatnix (no user namespaces, no setuid helper, no Spawn portal);
+            their renderers are then isolated only by the flatnix sandbox.
+            Setting it to `null` here removes it again, and the app then
+            fails to start. Chromium-family browsers get `--no-sandbox` on
+            their command line instead, which has no option.
           '';
         };
         envPassthrough = mkOption {
@@ -559,7 +565,9 @@ in
         `nix build .#homeConfigurations.<user>.config.home.flatnixReport`
         (standalone) or `nix build .#nixosConfigurations.<host>.config.home-manager.users.<user>.home.flatnixReport`
         (inside NixOS, where `system.build.flatnixReport` shows Home Manager's
-        packages only as the aggregate `home-manager-path`).
+        packages only as the aggregate `home-manager-path`). Lines marked
+        `CHECK` need a look, among them Electron apps and Chromium-family
+        browsers that run with Chromium's own sandbox disabled.
       '';
     };
 
