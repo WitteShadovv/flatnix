@@ -8,10 +8,24 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Used ONLY by `checks` (tests/home-manager.nix, tests/vm/home-manager.nix):
+    # the flatnix modules do not need it. Inputs are fetched lazily, so
+    # consumers that never evaluate `checks` do not download it; to keep its
+    # lock entry out of their flake.lock as well:
+    # `inputs.flatnix.inputs.home-manager.follows = "";` (README.md,
+    # Development).
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      ...
+    }@inputs:
     let
       inherit (nixpkgs) lib;
       systems = [
@@ -143,6 +157,7 @@
         # NixOS VM tests (tests/vm)
         // import ./tests {
           inherit pkgs self;
+          inherit (inputs) home-manager;
           packages = p;
           flatnix = mkFlatnix pkgs;
         }
