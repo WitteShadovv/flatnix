@@ -213,6 +213,11 @@ pub struct Options {
     /// says so; absent in older profiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_overrides: bool,
+    /// Which Spawn requests (org.freedesktop.portal.Flatpak) this app's
+    /// instances may make: "none" (default), "sandbox" or "all"
+    /// (docs/spawn.md 5.1). Absent in older profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<String>,
 }
 
 /// `/etc/flatnix/host.json`.
@@ -361,6 +366,11 @@ impl Profile {
                 "invalid options.waylandSecurityContext {:?}",
                 o.wayland_security_context
             ));
+        }
+        if let Some(sp) = &o.spawn {
+            if !matches!(sp.as_str(), "none" | "sandbox" | "all") {
+                return Err(format!("invalid options.spawn {:?}", sp));
+            }
         }
         for n in &o.extra_env_passthrough {
             if !is_valid_env_name(n) {

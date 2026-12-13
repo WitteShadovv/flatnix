@@ -99,9 +99,21 @@ impl Tty {
     }
 }
 
+/// Files to remove before the launcher exits (the instance record).
+static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn run_cleanup() {
+    if let Ok(mut v) = CLEANUP.lock() {
+        for p in v.drain(..) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
 /// Raise `sig` on ourselves with the default action (no core dump), so the
 /// caller sees the same wait status as if it had waited for bwrap itself.
 fn die_of(sig: libc::c_int) -> ! {
+    run_cleanup();
     // SAFETY: plain syscalls on our own process.
     unsafe {
         let rl = libc::rlimit {
@@ -241,6 +253,9 @@ pub fn run(l: Launch) -> Error {
     };
     drop(err_r);
     if n == 4 {
+        for p in &l.cleanup {
+            let _ = std::fs::remove_file(p);
+        }
         // SAFETY: reap the failed child.
         unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
         if fg {
@@ -253,18 +268,32 @@ pub fn run(l: Launch) -> Error {
             std::io::Error::from_raw_os_error(i32::from_ne_bytes(e))
         ));
     }
+    // [+] NOTIFY_START (docs/spawn.md 5.9): the instance id after the pid
+    // file, then close the fd (finalize_instance_dir).
+    let mut l = l;
+    let spare_outer = l.spare_outer;
+    if let Some((fd, id)) = l.notify.take() {
+        if let Err(e) = util::write_all(fd.as_raw_fd(), id.as_bytes()) {
+            crate::warn(&format!("Failed to write to instance id fd: {}", e));
+        }
+        drop(fd);
+    }
+    if let Ok(mut c) = CLEANUP.lock() {
+        c.extend(std::mem::take(&mut l.cleanup));
+    }
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.
     drop(l);
     drop(cargv);
 
-    let code = supervise(pid, &tty, &forward, &set);
+    let code = supervise(pid, &tty, &forward, &set, spare_outer);
+    run_cleanup();
     std::process::exit(code);
 }
 
 /// Wait for the sandbox, forwarding signals. Returns the exit code, or
 /// dies of the signal that killed bwrap.
-fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::sigset_t) -> i32 {
+fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::sigset_t, spare_outer: bool) -> i32 {
     // SAFETY: getpgrp has no preconditions.
     let own_pgrp = unsafe { libc::getpgrp() };
     let mut outer: Option<libc::c_int> = None;
@@ -345,13 +374,53 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
             libc::SIGCONT => resume(),
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
-                // SAFETY: plain syscall; the group exists while any member
-                // does, and its id is not reused before.
-                unsafe { libc::kill(-pid, s) };
+                if spare_outer {
+                    // [+] Sub-instances run with --die-with-parent: a signal
+                    // that kills the outer bwrap would SIGKILL the payload
+                    // before its handler ran. Signal every other member of
+                    // the group instead (the sandbox's pid 1 ignores signals
+                    // it has no handler for; the payload gets it).
+                    kill_group_except_leader(pid, s);
+                } else {
+                    // SAFETY: plain syscall; the group exists while any
+                    // member does, and its id is not reused before.
+                    unsafe { libc::kill(-pid, s) };
+                }
             }
             _ => {}
         }
     }
+}
+
+/// `kill(p, sig)` for every process in process group `pgid` except the
+/// group leader (the outer bwrap). The group's members are the sandbox's
+/// processes as seen from the host.
+fn kill_group_except_leader(pgid: libc::pid_t, sig: libc::c_int) {
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for e in rd.flatten() {
+        let Some(p) = e.file_name().to_str().and_then(|s| s.parse::<libc::pid_t>().ok()) else {
+            continue;
+        };
+        if p == pgid {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", p)) else {
+            continue;
+        };
+        if stat_pgrp(&stat) == Some(pgid) {
+            // SAFETY: plain syscall.
+            unsafe { libc::kill(p, sig) };
+        }
+    }
+}
+
+/// The process group (field 5) of a /proc/<pid>/stat line; the command
+/// name (field 2) may contain spaces and parentheses.
+fn stat_pgrp(stat: &str) -> Option<libc::pid_t> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(2)?.parse().ok()
 }
 
 fn is_job_stop(sig: libc::c_int) -> bool {
@@ -378,6 +447,13 @@ mod tests {
 
     fn exited(c: i32) -> i32 {
         (c & 0xff) << 8
+    }
+
+    #[test]
+    fn stat_pgrp_parsing() {
+        assert_eq!(stat_pgrp("12 (a b) c) S 1 34 34 0"), Some(34));
+        assert_eq!(stat_pgrp("12 (bwrap) S 1 12 12"), Some(12));
+        assert_eq!(stat_pgrp("garbage"), None);
     }
 
     #[test]
