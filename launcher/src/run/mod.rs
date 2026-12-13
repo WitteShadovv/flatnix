@@ -619,6 +619,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
+    crate::debug(&format!("store binds: {} paths", binds.len()));
     bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
     bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
 

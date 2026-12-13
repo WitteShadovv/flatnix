@@ -75,7 +75,7 @@ flatnix-run --version | --help
 
 | variable | effect |
 |---|---|
-| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr |
+| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up |
 | `FLATNIX_LOG_DBUS=session,system,a11y` | add `--log` for those buses on the proxy (same as `flatpak run --log-*-bus`) |
 | `FLATNIX_PROBE`, `FLATNIX_PROBE_DIR` | probe hook, only in `withProbeHook` builds (§2.4) |
 
