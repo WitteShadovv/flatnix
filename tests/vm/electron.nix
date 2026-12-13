@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
 # vm-electron: Electron apps from nixpkgs (element-desktop, signal-desktop)
-# run wrapped in the headless sway session (architecture.md 8.3).
+# and a Chromium-family browser (chromium) run wrapped in the headless sway
+# session (architecture.md 8.3).
 #
 # flatnix has no user namespaces inside the sandbox (--disable-userns plus
 # the seccomp clone rule) and no setuid helper (NoNewPrivs), so Chromium's
 # own sandbox cannot start; Flathub's zypak needs the
 # org.freedesktop.portal.Flatpak Spawn sub-sandboxes, which flatnix does not
 # implement. The builder therefore adds ELECTRON_DISABLE_SANDBOX=1 to
-# Electron apps (layer `nix-electron:*`). This test checks that:
-#   * both profiles carry the layer and the variable;
+# Electron apps (layer `nix-electron:*`) and `--no-sandbox` as
+# command.extraArgs to Chromium-family browsers (layer `nix-chromium:*`),
+# which have no environment switch. This test checks that:
+#   * the profiles carry the layer and the variable or the argument;
 #   * each app, started as a user service, is alive after 20 s, runs in the
 #     flatnix sandbox (/.flatpak-info, seccomp, NoNewPrivs, no capabilities),
 #     and owns a window in sway's tree that came through the app's Wayland
@@ -17,8 +20,11 @@
 #   * a grim screenshot of each window is copied to the test output.
 #
 # With innerSandbox = true (vm-electron-inner-sandbox, the negative control)
-# the user layer unsets the variable again: the apps must then die at start
-# with Chromium's sandbox error, which shows the rule is what makes them work.
+# the user layer unsets the variable again, and chromium's unwrapped binary
+# (not one of the group's programs, so the launcher adds no --no-sandbox) is
+# started through flatnix-run with the same profile: all must then die at
+# start with Chromium's sandbox error, which shows the rules are what make
+# them work.
 {
   pkgs,
   flatnixModule,
@@ -34,11 +40,24 @@ let
       appId = "im.riot.Riot";
       bin = "element-desktop";
       layer = "nix-electron:base";
+      kind = "electron";
+      args = "--disable-gpu";
     };
     signal-desktop = {
       appId = "org.signal.Signal";
       bin = "signal-desktop";
       layer = "nix-electron:base";
+      kind = "electron";
+      args = "--disable-gpu";
+    };
+    chromium = {
+      appId = "org.chromium.Chromium";
+      bin = "chromium";
+      layer = "nix-chromium:base";
+      kind = "chromium";
+      args = "--disable-gpu --ozone-platform=wayland --no-first-run about:blank";
+      # the negative control runs this directly (no extraArgs: not a group program)
+      unwrapped = "${pkgs.chromium.browser}/libexec/chromium/chromium";
     };
   };
   # Distinct colours and non-black pixel share of a binary PPM (grim -t ppm):
@@ -79,12 +98,15 @@ in
       security.flatnix = {
         enable = true;
         apps = lib.mkIf innerSandbox (
-          lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) apps
+          lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
+            lib.filterAttrs (_: a: a.kind == "electron") apps
+          )
         );
       };
       environment.systemPackages = [
         pkgs.element-desktop
         pkgs.signal-desktop
+        pkgs.chromium
       ];
     };
 
@@ -129,11 +151,19 @@ in
                   check(prof["appId"] == app_id, f"app id {prof['appId']}")
                   env = prof["permissions"].get("environment", {})
                   layers = prof["match"]["layers"]
-                  machine.log(f"{name}: layers {layers}, environment {env}")
+                  extra = prof["command"].get("extraArgs", [])
+                  machine.log(f"{name}: layers {layers}, environment {env}, extraArgs {extra}")
                   check(a["layer"] in layers, f"{a['layer']} not in {layers}")
-                  if INNER_SANDBOX:
+                  if a["kind"] == "chromium":
+                      check(extra == ["--no-sandbox"], f"extraArgs {extra}")
+                      check("ELECTRON_DISABLE_SANDBOX" not in env, f"environment {env}")
+                      check(orig in prof["command"]["binaries"].values(), f"{orig} not a group program")
+                      check(store_root(a["unwrapped"]) in sh(f"cat {prof['storeClosure']}").split(), "unwrapped binary outside the closure")
+                  elif INNER_SANDBOX:
+                      check(extra == [], f"extraArgs {extra}")
                       check(env.get("ELECTRON_DISABLE_SANDBOX", "absent") is None, f"environment {env}")
                   else:
+                      check(extra == [], f"extraArgs {extra}")
                       check(env.get("ELECTRON_DISABLE_SANDBOX") == "1", f"environment {env}")
 
               with subtest(f"{name}: start"):
@@ -141,19 +171,35 @@ in
                   # then sometimes never maps its window; --disable-gpu goes
                   # straight to software compositing (arguments pass through
                   # the wrapper and flatnix-run unchanged).
-                  alice(f"systemd-run --user --unit={unit} --property=Type=exec {bin_path} --disable-gpu")
-                  # 20 s as the task demands; Electron with software GL is slow
-                  machine.sleep(20)
-                  active = machine.execute(as_alice(f"systemctl --user is-active {unit}"))[1].strip()
-                  # by journal field: a failed transient unit is gone for `-u`
-                  jlog = machine.execute(f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service | tail -n 60")[1]
+                  if INNER_SANDBOX and a["kind"] == "chromium":
+                      # in the foreground with its output in a file: the
+                      # transient unit's journal loses Chromium's last words
+                      cmd = f"{run} --profile {prof_path} -- {a['unwrapped']}"
+                      rc = machine.execute(as_alice(f"timeout 40 {cmd} {a['args']} >/tmp/{unit}.log 2>&1"))[0]
+                      active = "active" if rc == 124 else f"exited {rc}"
+                      jlog = machine.execute(f"tail -n 60 /tmp/{unit}.log")[1]
+                      # official builds CHECK-fail in the setuid sandbox host without
+                      # a message (SIGILL): systemd-coredump's stack trace names it
+                      for _ in range(30):
+                          trace = machine.execute("journalctl --no-pager -o cat -t systemd-coredump | grep -m1 -o 'SetuidSandboxHost[0-9A-Za-z_]*'")[1]
+                          if trace:
+                              break
+                          machine.sleep(1)
+                      jlog += trace
+                  else:
+                      alice(f"systemd-run --user --unit={unit} --property=Type=exec {bin_path} {a['args']}")
+                      # 20 s as the task demands; Electron with software GL is slow
+                      machine.sleep(20)
+                      active = machine.execute(as_alice(f"systemctl --user is-active {unit}"))[1].strip()
+                      # by journal field: a failed transient unit is gone for `-u`
+                      jlog = machine.execute(f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service | tail -n 60")[1]
                   machine.log(f"{name}: unit {active}\n{jlog}")
 
               if INNER_SANDBOX:
                   with subtest(f"{name}: dies without the rule"):
                       check(active != "active", f"{name} survived with Chromium's sandbox enabled")
                       check(
-                          "suid sandbox helper" in jlog.lower() or "no usable sandbox" in jlog.lower(),
+                          any(m in jlog.lower() for m in ("suid sandbox helper", "no usable sandbox", "setuidsandboxhost")),
                           f"{name} did not fail on the sandbox:\n{jlog}",
                       )
                   continue
@@ -189,7 +235,9 @@ in
                   check(status_field(pid, "Seccomp") == "2", "window owner has no seccomp filter")
                   check(status_field(pid, "NoNewPrivs") == "1", "window owner without NoNewPrivs")
                   check(status_field(pid, "CapEff") == "0000000000000000", "window owner has capabilities")
-                  sh(f"test ! -e /proc/{pid}/root{HOME}/.ssh/id_vmtest")
+                  # Flathub's Chromium has filesystems=home (so ~/.ssh shows, as in Flatpak)
+                  if "home" not in prof["permissions"]["context"]["filesystems"]:
+                      sh(f"test ! -e /proc/{pid}/root{HOME}/.ssh/id_vmtest")
                   # renderers run without Chromium's own sandbox (documented)
                   procs = sh(f"ps -o args= --ppid {pid} --pid {pid} | cut -c1-300")
                   machine.log(f"{name}: processes\n{procs}")
