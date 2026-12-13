@@ -1,0 +1,413 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# vm-cli / vm-cli-grants: sandboxes for command-line tools
+# (docs/cli-sandbox.md 8). The tool is a stand-in agent (agent.py), wrapped
+# through `security.flatnix.cli.*` under several entry names, each with its
+# own copy of the script (so that their bin/ names do not collide).
+#
+#   vm-cli (part = "base"): project access and visibility, private home and
+#     its persistence, git configuration and repository protection (plain
+#     repository and linked worktree), network on/off, no session bus, Nix
+#     daemon or SSH agent, environment allowlist, seccomp, the store, C1
+#     refusals, flatnix-shell, the terminal (pty, TIOCSTI, terminfo), exit
+#     codes and signals.
+#   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon,
+#     allowUserNamespaces (with a nested bubblewrap), homePerProject,
+#     inheritPath, projectReadOnly and the core.hooksPath warning.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  part ? "base",
+  ...
+}:
+
+let
+  mkAgent =
+    bin:
+    pkgs.runCommand "flatnix-vmtest-${bin}-1.0" { } ''
+      mkdir -p $out/bin
+      printf '#!${pkgs.runtimeShell}\nexec ${pkgs.python3}/bin/python3 -I ${./agent.py} "$@"\n' \
+        > $out/bin/${bin}
+      chmod +x $out/bin/${bin}
+    '';
+
+  # A terminfo entry that only the system profile has (TERMINFO_DIRS check).
+  terminfo = pkgs.runCommand "flatnix-vmtest-terminfo" { nativeBuildInputs = [ pkgs.ncurses ]; } ''
+    mkdir -p $out/share/terminfo
+    printf 'flatnix-vmterm|flatnix VM test terminal,\n\tcols#80, lines#24, bel=^G, clear=\\E[H\\E[2J,\n' > t.src
+    tic -o $out/share/terminfo t.src
+  '';
+
+  # run-on-pty CMD (as vm-process): CMD under `sh -c` on a new pty; stdin
+  # gets "hello" after 3 s.
+  onPty = pkgs.writeShellScript "vmtest-on-pty" ''
+    exec ${pkgs.coreutils}/bin/timeout 40 ${pkgs.util-linux}/bin/script -q -e -c "$1" /dev/null \
+      < <(exec 2>/dev/null; sleep 3; printf 'hello\n'; exec sleep 60)
+  '';
+  fgCheck = pkgs.writeShellScript "vmtest-fg-check" ''
+    exec ${pkgs.python3}/bin/python3 -I -c 'import os; print("SHELLFG", os.tcgetpgrp(0) == os.getpgrp())'
+  '';
+  httpPort = 18080;
+in
+{
+  name = "flatnix-cli-${part}";
+
+  nodes.machine =
+    { pkgs, ... }:
+    {
+      imports = [ flatnixModule ];
+      users.users.${common.user} = {
+        isNormalUser = true;
+        inherit (common) uid;
+        linger = true;
+      };
+      virtualisation.memorySize = 2048;
+      virtualisation.cores = 2;
+      documentation.enable = false;
+      environment.systemPackages = [
+        pkgs.git
+        pkgs.openssh
+        terminfo
+      ];
+      # in the store, in no sandbox's closure
+      system.extraDependencies = [ pkgs.hello ];
+      environment.etc."flatnix-vmtest-http/hello.txt".text = "hello-from-host";
+      systemd.services.vmtest-http = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server ${toString httpPort} --bind 127.0.0.1 --directory /etc/flatnix-vmtest-http";
+      };
+      security.flatnix = {
+        cli = {
+          agent = {
+            package = mkAgent "agent";
+            network = true;
+            extraPackages = [ pkgs.git ];
+            envPassthrough = [ "MY_PASSTHROUGH" ];
+            env.FIXED_VAR = "fixed";
+          };
+          offline.package = mkAgent "agent-offline";
+          # shell only (flatnix-shell -s dev)
+          dev = { };
+          ssh = {
+            package = mkAgent "agent-ssh";
+            allowSshAgent = true;
+            extraPackages = [ pkgs.openssh ];
+          };
+          nixd = {
+            package = mkAgent "agent-nix";
+            allowNixDaemon = true;
+          };
+          userns = {
+            package = mkAgent "agent-userns";
+            allowUserNamespaces = true;
+            extraPackages = [
+              pkgs.bubblewrap
+              pkgs.util-linux
+            ];
+          };
+          pp = {
+            package = mkAgent "agent-pp";
+            homePerProject = true;
+          };
+          inherit-path = {
+            package = mkAgent "agent-path";
+            inheritPath = true;
+          };
+          ro = {
+            package = mkAgent "agent-ro";
+            projectReadOnly = [
+              ".envrc"
+              "missing-dir"
+            ];
+            extraPackages = [ pkgs.git ];
+          };
+        };
+        cliShell.default = "agent";
+      };
+    };
+
+  testScript =
+    _:
+    common.prelude {
+      onPty = "${onPty}";
+      fgCheck = "${fgCheck}";
+      inherit httpPort part;
+    }
+    + ''
+      machine.wait_for_unit("multi-user.target")
+      machine.wait_for_unit(f"user@{UID}.service")
+      machine.wait_for_open_port(CFG["httpPort"])
+      failures: list[str] = []
+      PART = CFG["part"]
+      HP = f"http://127.0.0.1:{CFG['httpPort']}/hello.txt"
+
+
+      def soft(cond: bool, msg: str) -> None:
+          if not cond:
+              machine.log(f"FAIL: {msg}")
+              failures.append(msg)
+
+
+      def ops(bin_: str, cwd: str, oplist: list, env: str = "", err: str = "/tmp/vmcli.err") -> list:
+          out = alice(f"cd {shlex.quote(cwd)} && {env} {bin_} ops {shlex.quote(json.dumps(oplist))} 2>{err}")
+          m = re.search(r"^OPS (.*)$", out, re.M)
+          check(m is not None, f"{bin_}: no OPS line in {out!r}\n{sh(f'cat {err}')}")
+          assert m is not None
+          return json.loads(m.group(1))
+
+
+      def rc_of(cmd: str) -> tuple[int, str]:
+          status, out = machine.execute(as_alice(f"{cmd} 2>&1"))
+          return status, out
+
+
+      P = f"{HOME}/proj"
+      PH = f"{HOME}/.var/cli"
+
+      # ---------------------------------------------------------------- setup
+      alice(
+          "set -e; git config --global user.name 'Alice Test'; git config --global user.email alice@test; "
+          f"mkdir -p {P}/sub; cd {P}; git init -q -b main; echo readme > README; echo SECRET=1 > .env; "
+          "git add README; git commit -qm init; printf '#!/bin/sh\\nexit 0\\n' > .git/hooks/pre-commit; "
+          f"chmod +x .git/hooks/pre-commit; git worktree add -q {HOME}/proj-wt -b wt; "
+          f"mkdir -p {HOME}/other-repo {HOME}/plain {HOME}/.ssh {HOME}/.var/app/org.example.App; "
+          f"git -C {HOME}/other-repo init -q; echo key > {HOME}/.ssh/id_test; echo secret > {HOME}/secret.txt; "
+          f"echo x > {HOME}/.var/app/org.example.App/data"
+      )
+      cfg_before = sh(f"md5sum {P}/.git/config {P}/.git/hooks/pre-commit")
+
+      if PART == "base":
+          with subtest("project, private home, git, isolation"):
+              r = ops("agent", f"{P}/sub", [
+                  ["id"],
+                  ["read", f"{P}/README"],
+                  ["write", f"{P}/sub/new.txt", "from-agent"],
+                  ["read", f"{P}/.env"],
+                  ["exists", f"{HOME}/other-repo"],
+                  ["exists", f"{HOME}/.ssh"],
+                  ["exists", f"{HOME}/secret.txt"],
+                  ["exists", f"{HOME}/.var/app"],
+                  ["listdir", PH],
+                  ["write", f"{P}/.git/config", "[core]\n\tfsmonitor = evil\n"],
+                  ["write", f"{P}/.git/hooks/pre-commit", "evil"],
+                  ["write", f"{P}/.git/hooks/post-checkout", "evil"],
+                  ["run", "git", "config", "user.name"],
+                  ["run", "git", "config", "--global", "x.y", "z"],
+                  ["run", "git", "config", "--local", "x.y", "z"],
+                  ["run", "git", "-C", P, "add", "sub/new.txt"],
+                  ["run", "git", "-C", P, "commit", "-qm", "agent commit"],
+                  ["run", "mv", f"{P}/.git", f"{P}/.git-moved"],
+                  ["write", f"{HOME}/realhome.txt", "x"],
+                  ["write", "/etc/agent", "x"],
+                  ["write", "/nix/store/agent", "x"],
+                  ["write", "/agent", "x"],
+                  ["mkdir", f"{PH}/agent/.config/agent"],
+                  ["write", f"{PH}/agent/.config/agent/state", "persisted"],
+                  ["http", HP],
+                  ["exists", f"{RUNTIME}/bus"],
+                  ["exists", "/run/dbus/system_bus_socket"],
+                  ["exists", "/nix/var/nix/daemon-socket/socket"],
+                  ["env"],
+                  ["syscalls"],
+                  ["listdir", "/nix/store"],
+              ], env="FOO_SECRET=s3cret MY_PASSTHROUGH=pt SSH_AUTH_SOCK=/tmp/x.sock NIX_REMOTE=daemon DISPLAY=:0 WAYLAND_DISPLAY=wayland-0")
+              (ident, readme, wr, dotenv, other, ssh_, secret, varapp, varcli, gcfg, ghook, gnewhook,
+               gname, gglobal, glocal, gadd, gcommit, gmove, realhome, etc, store, root, _mk, state,
+               http, bus, sysbus, daemon, env, sysc, storelist) = r
+              soft(ident["HOME"] == f"{PH}/agent", f"HOME {ident}")
+              soft(ident["pw_dir"] == f"{PH}/agent", f"getpwuid home {ident}")
+              soft(ident["cwd"] == f"{P}/sub", f"cwd {ident}")
+              soft(readme == "readme\n", f"README: {readme!r}")
+              soft(wr == "OK" and sh(f"cat {P}/sub/new.txt") == "from-agent", f"project write: {wr}")
+              soft(dotenv == "SECRET=1\n", f".env (by design readable): {dotenv!r}")
+              soft(not (other or ssh_ or secret or varapp), f"visible: other={other} ssh={ssh_} secret={secret} varapp={varapp}")
+              soft(varcli == ["agent"], f"~/.var/cli inside: {varcli}")
+              soft(gcfg == "ERR:EROFS" and ghook == "ERR:EROFS" and gnewhook == "ERR:EROFS",
+                   f"repository metadata writable: config={gcfg} hook={ghook} new hook={gnewhook}")
+              soft(gname[0] == 0 and gname[1].strip() == "Alice Test", f"git config user.name: {gname}")
+              soft(gglobal[0] != 0 and glocal[0] != 0, f"git config --global/--local succeeded: {gglobal} {glocal}")
+              soft(gadd[0] == 0 and gcommit[0] == 0, f"commit inside: {gadd} {gcommit}")
+              soft("agent commit" in alice(f"git -C {P} log --oneline"), "the commit is not on the host")
+              soft(gmove[0] != 0, f".git could be moved: {gmove}")
+              soft(machine.execute(f"test -e {HOME}/realhome.txt")[0] != 0, "a write to the real home reached the host")
+              soft(etc.startswith("ERR") and store.startswith("ERR") and root.startswith("ERR"), f"writes: /etc={etc} store={store} /={root}")
+              soft(state == "OK", f"private home write: {state}")
+              soft(http == "OK:hello-from-host", f"network: {http}")
+              soft(not (bus or sysbus or daemon), f"sockets visible: bus={bus} system={sysbus} nix-daemon={daemon}")
+              for k in ("FOO_SECRET", "SSH_AUTH_SOCK", "NIX_REMOTE", "DISPLAY", "WAYLAND_DISPLAY",
+                        "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "HOST_XDG_CONFIG_HOME",
+                        "FLATPAK_SANDBOX_DIR", "FONTCONFIG_FILE"):
+                  soft(k not in env, f"{k} in the environment: {env.get(k)!r}")
+              soft(env.get("MY_PASSTHROUGH") == "pt" and env.get("FIXED_VAR") == "fixed", "envPassthrough/env")
+              soft(env.get("XDG_CONFIG_HOME") == f"{PH}/agent/.config", f"XDG_CONFIG_HOME {env.get('XDG_CONFIG_HOME')}")
+              soft(env.get("FLATPAK_ID") == "org.flatnix.cli.agent", f"FLATPAK_ID {env.get('FLATPAK_ID')}")
+              soft(all(e.startswith("/nix/store/") for e in env["PATH"].split(":")), f"PATH {env['PATH']}")
+              soft(sysc.get("unshare_newuser") == "EPERM", f"unshare(NEWUSER): {sysc}")
+              hello = CFG["hello"].split("/")[-1]
+              soft(hello not in storelist, "/nix/store lists a path outside the closure")
+              soft(sh(f"md5sum {P}/.git/config {P}/.git/hooks/pre-commit") == cfg_before, "host repository metadata changed")
+              soft(machine.execute(f"test -e {P}/.git/hooks/post-checkout")[0] != 0, "a new hook reached the host")
+              soft(sh(f"cat {PH}/agent/.config/agent/state") == "persisted", "private home not on the host")
+
+          with subtest("the private home persists; other entries see their own"):
+              (st,) = ops("agent", P, [["read", f"{PH}/agent/.config/agent/state"]])
+              soft(st == "persisted", f"second run: {st}")
+              ident, varcli, other_home, http = ops("agent-offline", P, [
+                  ["id"], ["listdir", PH], ["exists", f"{PH}/agent"], ["http", HP]])
+              soft(ident["HOME"] == f"{PH}/offline", f"offline HOME {ident}")
+              soft(varcli == ["offline"] and not other_home, f"offline sees {varcli}")
+              soft(http.startswith("ERR"), f"offline entry reached the network: {http}")
+
+          with subtest("linked worktree"):
+              r = ops("agent", f"{HOME}/proj-wt", [
+                  ["write", f"{HOME}/proj-wt/wt.txt", "x"],
+                  ["run", "git", "add", "wt.txt"],
+                  ["run", "git", "commit", "-qm", "wt commit"],
+                  ["write", f"{P}/.git/config", "x"],
+                  ["write", f"{HOME}/proj-wt/.git", "gitdir: /tmp\n"],
+                  ["write", f"{P}/README", "x"],
+              ])
+              soft(r[0] == "OK" and r[1][0] == 0 and r[2][0] == 0, f"worktree commit: {r[:3]}")
+              soft(r[3] == "ERR:EROFS" and r[4] == "ERR:EROFS", f"worktree protection: {r[3:5]}")
+              # the main checkout is not part of this project (only its git
+              # directory): a write lands in the sandbox's tmpfs, never on the host
+              soft(sh(f"cat {P}/README") == "readme\n", f"main checkout changed from the worktree: {r[5]}")
+
+          with subtest("project root refusals"):
+              status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")
+              soft(status == 0 and f"{HOME}/plain" in out and "no git repository" in out, f"plain dir: {status} {out!r}")
+              status, out = rc_of(f"cd {HOME} && agent ops '[[\"id\"]]'")
+              soft(status == 125 and "home directory" in out, f"home as project: {status} {out!r}")
+              alice(f"mkdir -p {HOME}/.git {HOME}/sub2")
+              status, out = rc_of(f"cd {HOME}/sub2 && agent ops '[[\"id\"]]'")
+              soft(status == 125 and "projectDir" in out, f"home repository: {status} {out!r}")
+              alice(f"rmdir {HOME}/.git")
+              status, out = rc_of(f"cd {HOME}/.var && agent ops '[[\"id\"]]'")
+              soft(status == 125, f"~/.var as project: {status} {out!r}")
+
+          with subtest("flatnix-shell"):
+              out = alice(f"cd /tmp && flatnix-shell -s agent {P} -- pwd")
+              soft(out.strip() == P, f"flatnix-shell DIR: {out!r}")
+              out = alice(f"cd {P}/sub && flatnix-shell -- pwd")
+              soft(out.strip() == f"{P}/sub", f"flatnix-shell default entry: {out!r}")
+              out = alice(f"flatnix-shell -s dev {P} -- sh -c 'echo $HOME'")
+              soft(out.strip() == f"{PH}/dev", f"shell-only entry: {out!r}")
+              for d in ("/", HOME):
+                  status, out = rc_of(f"flatnix-shell -s agent {d} -- pwd")
+                  soft(status == 125, f"flatnix-shell {d}: {status} {out!r}")
+              status, out = rc_of("flatnix-shell -s nosuch -- pwd")
+              soft(status == 125, f"unknown entry: {status}")
+
+          with subtest("terminal, exit codes, signals"):
+              rc = alice(f"cd {P} && {CFG['onPty']} \"agent tty; echo rc=\\$?; {CFG['fgCheck']}\" >/tmp/vmcli-tty.out 2>&1 </dev/null; echo script-rc=$?")
+              out = sh("cat /tmp/vmcli-tty.out") + rc
+              machine.log(out)
+              m = re.search(r"TTY (\{.*\})", out)
+              soft(m is not None, f"tty: no report: {out!r}")
+              if m is not None:
+                  rep = json.loads(m.group(1))
+                  # (script's pty has no size here; the ioctl must work)
+                  soft(rep["isatty"] and "winsz" not in rep, f"tty: {rep}")
+                  soft(rep["tiocsti"] == "ERR:EPERM", f"TIOCSTI: {rep}")
+              soft("READ:hello" in out, f"tty: could not read the terminal: {out!r}")
+              soft(re.search(r"(?m)^rc=0", out.replace("\r", "")) is not None, f"tty rc: {out!r}")
+              soft("SHELLFG True" in out, f"tty: the shell did not get the terminal back: {out!r}")
+              status, _ = rc_of(f"cd {P} && agent exit 42")
+              soft(status == 42, f"exit 42 -> {status}")
+              status, _ = rc_of(f"cd {P} && agent signal TERM")
+              soft(status == 143, f"signal TERM -> {status}")
+              alice(f"cd {P} && rm -f /tmp/vmcli-w.*; setsid -f sh -c 'echo $$ >/tmp/vmcli-w.sh; agent wait vmcli-mark >/tmp/vmcli-w.out 2>&1 </dev/null; echo $? >/tmp/vmcli-w.rc' </dev/null >/dev/null 2>&1")
+              machine.wait_until_succeeds("grep -q READY /tmp/vmcli-w.out", timeout=60)
+              launcher = sh("pgrep -P $(cat /tmp/vmcli-w.sh)").split()[0]
+              sh(f"kill -INT {launcher}")
+              machine.wait_until_succeeds("test -s /tmp/vmcli-w.rc", timeout=30)
+              soft("GOT SIGINT" in sh("cat /tmp/vmcli-w.out") and sh("cat /tmp/vmcli-w.rc").strip() == "102",
+                   f"SIGINT: {sh('cat /tmp/vmcli-w.out /tmp/vmcli-w.rc')!r}")
+              machine.wait_until_succeeds("! pgrep -f 'vmcli-mar[k]'", timeout=15)
+              (t,) = ops("agent", P, [["term"]], env="TERM=flatnix-vmterm")
+              soft(t == "OK", f"terminfo entry of the system profile: {t}")
+
+      if PART == "grants":
+          with subtest("allowSshAgent"):
+              alice(f"ssh-keygen -q -t ed25519 -N ''' -f {HOME}/.ssh/id_agent && "
+                    f"ssh-agent -a {RUNTIME}/vmtest-ssh.sock >/dev/null && SSH_AUTH_SOCK={RUNTIME}/vmtest-ssh.sock ssh-add -q {HOME}/.ssh/id_agent")
+              lst, ssh_dir, env = ops("agent-ssh", P, [["run", "ssh-add", "-l"], ["exists", f"{HOME}/.ssh"], ["env"]],
+                                      env=f"SSH_AUTH_SOCK={RUNTIME}/vmtest-ssh.sock")
+              soft(lst[0] == 0 and "ED25519" in lst[1], f"ssh-add -l: {lst}")
+              soft(not ssh_dir, "~/.ssh visible with allowSshAgent")
+              soft(env.get("SSH_AUTH_SOCK") == "/run/flatpak/ssh-auth", f"SSH_AUTH_SOCK {env.get('SSH_AUTH_SOCK')}")
+
+          with subtest("allowNixDaemon"):
+              r = ops("agent-nix", P, [
+                  ["write", f"{PH}/nixd/f", "nixdata"],
+                  ["run", "nix-store", "--add", f"{PH}/nixd/f"],
+                  ["env"],
+                  ["listdir", "/nix/store"],
+                  ["http", HP],
+              ])
+              soft(r[0] == "OK" and r[1][0] == 0 and "/nix/store/" in r[1][1], f"nix-store --add: {r[1]}")
+              if r[1][0] == 0:
+                  added = r[1][1].strip().splitlines()[-1]
+                  soft(sh(f"cat {added}") == "nixdata", "the added path is not in the host store")
+              soft(r[2].get("NIX_REMOTE") == "daemon", f"NIX_REMOTE {r[2].get('NIX_REMOTE')}")
+              soft(CFG["hello"].split("/")[-1] in r[3], "the whole store is not visible")
+              soft(r[4].startswith("ERR"), f"allowNixDaemon without network reached the network: {r[4]}")
+
+          with subtest("allowUserNamespaces"):
+              r = ops("agent-userns", P, [
+                  ["run", "unshare", "-U", "true"],
+                  ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "true"],
+                  ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
+                  ["syscalls"],
+                  ["run", "sh", "-c", f"unshare -Ur sh -c 'mount -o remount,rw {P}/.git/config 2>&1; echo x >> {P}/.git/config' 2>&1; echo rc=$?"],
+              ])
+              soft(r[0][0] == 0, f"unshare -U: {r[0]}")
+              soft(r[1][0] == 0, f"nested bwrap: {r[1]}")
+              machine.log(f"RESULT nested bwrap --proc: rc={r[2][0]} {r[2][1]!r}")
+              # docs/cli-sandbox.md 3.3: a fresh /proc in the nested sandbox
+              # works on this kernel (no mount_too_revealing refusal)
+              soft(r[2][0] == 0, f"nested bwrap --proc: {r[2]}")
+              soft(r[3].get("setns") == "EPERM" and r[3].get("clone3") == "ENOSYS", f"setns/clone3: {r[3]}")
+              soft(sh(f"md5sum {P}/.git/config {P}/.git/hooks/pre-commit") == cfg_before,
+                   f"a nested namespace made the protected config writable: {r[4]}")
+              (d,) = ops("agent", P, [["syscalls"]])
+              soft(d.get("unshare_newuser") == "EPERM", f"default entry: {d}")
+
+          with subtest("homePerProject"):
+              alice(f"mkdir -p {HOME}/proj2 && git -C {HOME}/proj2 init -q")
+              a = ops("agent-pp", P, [["id"]])
+              h1 = a[0]["HOME"]
+              ops("agent-pp", P, [["write", f"{h1}/state", "p1"]])
+              b = ops("agent-pp", f"{HOME}/proj2", [["id"], ["exists", f"{h1}/state"]])
+              h2 = b[0]["HOME"]
+              soft(h1.startswith(f"{PH}/pp/by-project/") and h1.endswith("-proj"), f"home {h1}")
+              soft(h2 != h1 and h2.endswith("-proj2"), f"homes {h1} {h2}")
+              soft(not b[1], "one project's home is visible in another")
+
+          with subtest("inheritPath"):
+              hello = CFG["hello"]
+              r = ops("agent-path", P, [["run", "hello"], ["env"]],
+                      env=f"PATH={hello}/bin:/run/current-system/sw/bin:$PATH")
+              soft(r[0][0] == 0 and "Hello, world!" in r[0][1], f"hello from the caller's PATH: {r[0]}")
+              path = r[1]["PATH"].split(":")
+              soft(f"{hello}/bin" in path and not any(p.startswith("/run/") for p in path), f"PATH {path}")
+
+          with subtest("projectReadOnly and core.hooksPath"):
+              alice(f"mkdir -p {HOME}/proj3/.githooks && cd {HOME}/proj3 && git init -q && "
+                    "git config core.hooksPath .githooks && echo 'use flake' > .envrc")
+              r = ops("agent-ro", f"{HOME}/proj3", [
+                  ["write", f"{HOME}/proj3/.envrc", "evil"],
+                  ["write", f"{HOME}/proj3/missing-dir/x", "evil"],
+                  ["write", f"{HOME}/proj3/.githooks/pre-commit", "evil"],
+              ], err="/tmp/vmcli-ro.err")
+              err = sh("cat /tmp/vmcli-ro.err")
+              soft(r[0] == "ERR:EROFS" and r[1].startswith("ERR"), f"projectReadOnly: {r}")
+              soft(sh(f"cat {HOME}/proj3/.envrc").strip() == "use flake", ".envrc changed on the host")
+              soft("core.hooksPath" in err, f"no hooksPath warning: {err!r}")
+              # not covered by projectReadOnly: writable, and warned about
+              soft(r[2] == "OK", f".githooks: {r[2]}")
+
+      check(failures == [], "cli sandbox:\n  " + "\n  ".join(failures))
+    '';
+}

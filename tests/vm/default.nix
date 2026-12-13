@@ -85,6 +85,10 @@ in
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
+  # Sandboxes for command-line tools (docs/cli-sandbox.md 8): defaults, and
+  # the grants (SSH agent, Nix daemon, user namespaces, ...).
+  vm-cli = mk ./cli.nix { part = "base"; };
+  vm-cli-grants = mk ./cli.nix { part = "grants"; };
 }
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.
