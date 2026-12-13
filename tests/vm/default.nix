@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# flatnix NixOS VM tests (pkgs.testers.runNixOSTest). Returns an attrset of
+# tests, meant to be merged into `checks.<system>` by tests/default.nix:
+#
+#   // import ./vm { inherit pkgs self packages; }
+#
+# Arguments:
+#   pkgs               nixpkgs for the test system (x86_64-linux / aarch64-linux)
+#   self               the flatnix flake (for nixosModules.flatnix and packages)
+#   packages           self.packages.<system> (only `probe` is used)
+#   flatnixModule      module under test; default self.nixosModules.flatnix.
+#                      ./stub-module.nix lets the tests evaluate (and run the
+#                      session preconditions) before modules/ exists.
+#   preconditionsOnly  stop each testScript after the session set-up checks
+#                      (sway, portals, host services); for harness debugging
+#                      and for running against the stub module.
+#
+# See README.md for how to run them.
+{
+  pkgs,
+  self ? null,
+  packages ? self.packages.${pkgs.stdenv.hostPlatform.system},
+  flatnixModule ? self.nixosModules.flatnix,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  common = import ./common.nix {
+    inherit pkgs;
+    inherit (packages) probe;
+  };
+  mk =
+    file: args:
+    pkgs.testers.runNixOSTest (
+      { ... }:
+      {
+        imports = [
+          (import file (
+            {
+              inherit
+                pkgs
+                flatnixModule
+                common
+                preconditionsOnly
+                ;
+            }
+            // args
+          ))
+        ];
+        # The probe report and the checker run with absolute store paths taken
+        # from CFG; nothing in the test needs the network.
+        globalTimeout = 1800;
+      }
+    );
+in
+{
+  vm-basic = mk ./basic.nix { };
+  vm-sandbox = mk ./sandbox.nix { dbusImplementation = "broker"; };
+  vm-sandbox-dbus-daemon = mk ./sandbox.nix { dbusImplementation = "dbus"; };
+  vm-strict = mk ./strict.nix { };
+  # architecture.md 4.6 names the VM check `nixos-basic`; the full session
+  # test is the one that matches its description.
+  nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };
+  # Verification items (architecture.md 8.1); see README.md.
+  vm-dbus-precedence-broker = mk ./precedence.nix { dbusImplementation = "broker"; };
+  vm-dbus-precedence-dbus-daemon = mk ./precedence.nix { dbusImplementation = "dbus"; };
+}

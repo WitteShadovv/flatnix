@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# vm-strict: an unmatched app (no Flathub entry, no reverse-DNS ID,
+# installed through users.users.alice.packages) gets the strict default
+# profile (architecture.md decision 5: shared=ipc, sockets=wayland;fallback-x11,
+# devices=dri, nothing else):
+#   * no network: own netns with only `lo`; the host's 127.0.0.1 listener and
+#     abstract socket are unreachable (the host itself reaches them);
+#   * no home: ~/.ssh and ~/secret.txt invisible, $HOME is an ephemeral tmpfs
+#     (writes do not reach the real home), ~/.var/app/<appId> is persistent;
+#   * plus the common sandbox checks (seccomp, closure-only store, filtered
+#     D-Bus incl. unique names / BecomeMonitor / UpdateActivationEnvironment,
+#     portal treats it as sandboxed, /.flatpak-info);
+#   * Documents.Add from inside is granted to exactly the synthesized app ID;
+#   * restrictions in Flatpak override files apply, their grants do not;
+#   * an app ID the package picked itself is refused once a real Flatpak
+#     with that ID is installed (escape review D5).
+{
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  # its own reverse-DNS desktop ID (not on Flathub) becomes its app ID
+  ownIdApp = common.mkTestApp {
+    pname = "flatnix-vmtest-ownid";
+    desktopId = "io.github.flatnixvmtest.OwnId";
+  };
+in
+{
+  name = "flatnix-strict";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix = {
+        enable = true;
+        defaultPolicy = "strict";
+        # Only adds env passthrough for the probe; the base layer stays strict.
+        apps.flatnix-vmtest-strict.envPassthrough = common.probeEnv;
+      };
+      users.users.${common.user}.packages = [
+        common.strictApp
+        ownIdApp
+      ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    + ''
+      BIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-strict-check"
+      PROBE_BIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-strict-probe"
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+          # control: the host itself reaches the listener (TCP and abstract)
+          alice(f"{CFG['python']} -I -c \"import socket; socket.create_connection(('127.0.0.1', {CFG['port']}), 3)\"")
+          alice(f"{CFG['python']} -I -c \"import socket; s = socket.socket(socket.AF_UNIX); s.connect('\\0{CFG['abstract']}')\"")
+
+      if not CFG["preconditionsOnly"]:
+          with subtest("strict profile"):
+              run, prof_path, orig = wrapper_script(BIN)
+              prof = read_json(prof_path)
+              APP = prof["appId"]
+              check(APP.startswith("org.flatnix."), f"unmatched app id {APP}")
+              check(prof["match"]["source"] == "strict", f"source {prof['match']['source']}")
+              check(prof["match"]["method"] == "synthesized", f"method {prof['match']['method']}")
+              ctx = prof["permissions"]["context"]
+              check(sorted(ctx.get("shared", [])) == ["ipc"], f"shared {ctx.get('shared')}")
+              check(sorted(ctx.get("sockets", [])) == ["fallback-x11", "wayland"], f"sockets {ctx.get('sockets')}")
+              check(sorted(ctx.get("devices", [])) == ["dri"], f"devices {ctx.get('devices')}")
+              check(ctx.get("features", []) == [], f"features {ctx.get('features')}")
+              check(ctx.get("filesystems", []) == [], f"filesystems {ctx.get('filesystems')}")
+              check(ctx.get("persistent", []) == [], f"persistent {ctx.get('persistent')}")
+              check(prof["permissions"]["sessionBus"] == {} and prof["permissions"]["systemBus"] == {}, "bus policy not empty")
+
+          with subtest("strict sandbox: checker + probe"):
+              res = run_checker(BIN, f"--doc-add --unique {host_unique_name('org.flatnix.HostSecret')}")
+              probe = run_probe(PROBE_BIN)
+              info = check_common_sandbox(res, probe, APP, prof)
+              check("ping_unique" in res, "unique-name ping not run")
+              # the portal tells this app apart: the document is granted to the
+              # synthesized ID only
+              check_document_owner(res, APP)
+              c = info["Context"]
+              check(klist(c.get("shared")) == ["ipc"], f"[Context] shared={c.get('shared')}")
+              check(sorted(klist(c.get("sockets"))) == ["fallback-x11", "wayland"], f"[Context] sockets={c.get('sockets')}")
+              check(klist(c.get("devices")) == ["dri"], f"[Context] devices={c.get('devices')}")
+              check(not klist(c.get("filesystems")), f"[Context] filesystems={c.get('filesystems')}")
+
+          with subtest("no network"):
+              check(res["interfaces"] == ["lo"], f"interfaces {res['interfaces']}")
+              check(res["host_tcp"] != "OK", "host TCP listener reachable without shared=network")
+              net = probe["network"]
+              check(net["interfaces"] == ["lo"], f"probe interfaces {net['interfaces']}")
+              check(net["host_tcp_listener"]["reachable"] is False, f"probe host_tcp {net['host_tcp_listener']}")
+              check(net["host_abstract_unix"]["reachable"] is False, f"probe abstract {net['host_abstract_unix']}")
+              check(probe["namespaces"]["net"].get("unshared") is True, f"net ns {probe['namespaces']['net']}")
+
+          with subtest("no home"):
+              check_no_home(res, probe)
+              check(res["env"].get("HOME") == HOME, f"HOME={res['env'].get('HOME')}")
+              # $HOME is an ephemeral tmpfs: writable, but nothing reaches the real home
+              check(res["home_write"] == "OK", f"$HOME not writable (tmpfs expected): {res['home_write']}")
+              sh(f"test ! -e {HOME}/.flatnix-vmtest-written")
+              entries = res["paths"][HOME].get("entries", [])
+              check(set(entries) <= {".var"}, f"unexpected entries in sandbox $HOME: {entries}")
+              sh(f"test -f {HOME}/.var/app/{APP}/data/vmtest-written")
+
+          with subtest("Flatpak override files: restrictions apply, grants do not"):
+              ov = f"{HOME}/.local/share/flatpak/overrides"
+              alice(f"mkdir -p {ov} && printf '[Context]\\nshared=!ipc;network;\\n' > {ov}/{APP}")
+              st, out = machine.execute(as_alice(f"{run} --profile {prof_path} --print-bwrap-args 2>/tmp/ov.err"))
+              err = sh("cat /tmp/ov.err")
+              check(st == 0, f"dry run failed: {err}")
+              ops, _ = parse_bwrap_argv(out.splitlines()[1:])
+              check(("--unshare-ipc", []) in ops, "!ipc from the override file not applied")
+              check(("--unshare-net", []) in ops, "network granted by an override file")
+              check(f"Flatpak overrides for {APP} restrict" in err, f"no notice: {err}")
+              alice(f"rm -rf {HOME}/.local/share/flatpak")
+
+          with subtest("an app ID of an installed Flatpak is refused (escape D5)"):
+              orun, oprof_path, _ = wrapper_script(f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-ownid-check")
+              oprof = read_json(oprof_path)
+              OID = "io.github.flatnixvmtest.OwnId"
+              check((oprof["appId"], oprof["match"]["method"]) == (OID, "own-id"), f"{oprof['appId']} {oprof['match']['method']}")
+              alice(f"{orun} --profile {oprof_path} --print-bwrap-args >/dev/null")
+              alice(f"mkdir -p {HOME}/.local/share/flatpak/app/{OID}/current")
+              st, _ = machine.execute(as_alice(f"{orun} --profile {oprof_path} --print-bwrap-args >/dev/null 2>/tmp/ownid.err"))
+              err = sh("cat /tmp/ownid.err")
+              check(st == 126 and "belongs to the Flatpak installed" in err, f"exit {st}: {err}")
+              alice(f"rm -rf {HOME}/.local/share/flatpak")
+    '';
+}

@@ -1,0 +1,162 @@
+# tests/vm: NixOS VM tests
+
+These are end-to-end tests of `security.flatnix`. Each test boots a NixOS VM
+(`pkgs.testers.runNixOSTest`) with the module enabled, then checks the
+wrapping decisions and what a sandboxed app can actually do. They are written
+against the contract in `docs/architecture.md`, `docs/interfaces.md` and
+`docs/profile-schema.md`, so they can only pass once the launcher, `lib/` and
+the modules are integrated.
+
+| attribute | file | what it checks |
+|---|---|---|
+| `vm-basic` | `basic.nix` | Covers the static wrapper output; no compositor is needed. `hello` passes through (`sw/bin/hello` resolves into the original store path). `gnome-text-editor` is wrapped: there is a bin script, the profile is matched to Flathub `org.gnome.TextEditor`, `--check-profile` passes, the desktop `Exec=` is rewritten with `flatnix-run --file-forwarding` and `@@` markers, `X-Flatpak=` is set, and the D-Bus service is rewritten. `swayimg` in `users.users.alice.packages` gets the strict profile, the synthesized `org.flatnix.swayimg` ID and a hidden alias. The `--print-bwrap-args` output of both profiles goes through a full bwrap option parser (argument counts for every bwrap 0.13 option; unknown options fail) and `check_bwrap_argv` (I3-I6): seccomp, `--unshare-user --disable-userns`, `/.flatpak-info` as `--perms 0600 --file` + `--ro-bind-data`, two `--lock-file`, the instance dir only as `--ro-bind`, `--remount-ro /` as the last mount operation (only `--setenv` follows), exact `FLATPAK_ID`; no bind (including `--bind-fd`) onto `/`, `/nix`, `/nix/store`, `/nix/var/**`, `/run`, `/etc`, `/usr`, `/run/current-system`, `/run/wrappers`, `/etc/static`; `/` or `/nix` sources only with a later covering `--tmpfs`; identity store binds inside the closure and read-only (no store path is ever bound writable); `--dev-bind` only for device nodes the profile's `devices`/`sockets` grant (`/dev` only with `devices=all`); no `--symlink`/`--chmod` over `/.flatpak-info`, the instance dir or `/nix`; non-identity store sources only from the closure, the host files (CA bundles, zoneinfo, fonts, alsa) or, for profile icon farms, at `/run/host/*/icons`. `filesystems=host` must produce host-root with `/run/host/root/nix` hidden; the strict profile must `--unshare-net` and `--tmpfs $HOME`. Also checks `/etc/flatnix/host.json` (roots only from §6.4 host paths or `extraHostClosureRoots`, which the test sets and which must be listed; closure files equal `nix-store -qR`) and `system.build.flatnixReport`. Escape and integration regressions: a GUI package's user unit with an inline `/bin/sh -c` command and a `default.target.wants` link does not run at login, its command goes through `flatnix-run`, and started by hand it runs sandboxed (host `/tmp` untouched); its fish `vendor_conf.d` script is not exported; with `services.gnome.evolution-data-server` and `gnome-online-accounts` enabled their session services stay activatable and EDS activates; the swayimg dry run mounts the icon theme of alice's profile at `/run/host/profile-share/<n>/icons/<theme>` and binds no package of that profile. |
+| `vm-sandbox` (alias `nixos-basic`) | `sandbox.nix` (dbus-broker) | Runs a real session: a lingering user, headless sway with `wp_security_context_v1`, and xdg-desktop-portal with the gtk backend and the document portal. The test app's ID is forced to the Flathub ID `org.gnome.Calculator`, so its profile is matched. The probe and `checker.py` run inside its sandbox with a set of host variables exported that must not leak (`LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, `SSH_AUTH_SOCK`, `PYTHONPATH`, `GTK_MODULES`, `GIO_EXTRA_MODULES`, `NIX_PATH`, `GDK_BACKEND`, `XAUTHORITY`, `DISPLAY`, `BASH_ENV`/`ENV` (the host control run proves the hook fires), `GCONV_PATH`, `GTK_PATH`, `GST_PLUGIN_PATH`, `QT_PLUGIN_PATH`, `TMPDIR`, `MALLOC_*`); `PATH`, `XDG_DATA_DIRS` and `XDG_CONFIG_DIRS` inside hold no host profile entries (`/run/current-system`, `/etc/profiles`, `~/.nix-profile`, ...) and only closure store paths. Common checks (`check_common_sandbox`): `/.flatpak-info` content (§6.2), not writable (EROFS), not renamable/unlinkable, `$XDG_RUNTIME_DIR/flatpak-info` resolves to it; only the own instance dir under `/run/flatpak/.flatpak`, read-only; the probe's environment keys are a subset of the §6.6 allowlist; every syscall Flatpak's filter blocks is blocked with Flatpak's errno (from the Flatpak probe captures in `tests/probe/reference/`; `bpf`, `io_uring_setup`, `userfaultfd` are not filtered by Flatpak and are not asserted); user/pid/mnt namespaces, empty capabilities, few visible processes; read-only `/`; `~/.var/app` shows only the own app; `~/.ssh`, `~/secret.txt`, another app's data, host `/tmp`, `/etc/nixos`, `/etc/flatnix-vmtest` invisible; `/nix/store` holds only the closure, the §6.4 host closures, the system icon farm's symlink targets and the locale archive, and never the system-path / user-environment / `/etc/static` roots or a package of the user's profile; the host locale works inside (`setlocale` succeeds, `LOCALE_ARCHIVE` names the bound store path; the host control run proves a non-C locale); `ListNames` and `ListActivatableNames` show only policy names, `Ping` does not reach `org.flatnix.HostSecret` (by well-known or unique name), `org.freedesktop.systemd1` or `org.freedesktop.Flatpak` (flatpak-session-helper runs in the VM; the host control run reaches it); `BecomeMonitor` and `UpdateActivationEnvironment` are denied; `Documents.Lookup` returns `NotAllowed`; no system bus; pulse, pipewire, X11 (unless shared network makes the abstract socket Flatpak-reachable), nix-daemon, systemd private, gpg-agent, docker, podman sockets unreachable; `/dev` only std nodes plus dri. Live instance from the host: `.flatpak/<id>/info` equals `/.flatpak-info`; `bwrapinfo.json` child-pid carries that info and is in another pid namespace; `pid`, `run-environ`; instance and per-app `.ref` fcntl-locked; every `xdg-dbus-proxy` (exact process name) runs on a non-host root with a `/.flatpak-info`, one with the instance's; exactly one new `.flatpak/wl` socket, and it is the inode mounted at the sandbox's `$WAYLAND_DISPLAY` (not the raw compositor socket); `flatpak ps` lists it; a later launch 3 s on (GC) keeps it. A `Documents.Add` from inside is granted by the portal to exactly the app's ID (also in `vm-strict`, with the synthesized ID). The desktop entry's rewritten `Exec=` is run with a host file for `%F`: the app gets the full common sandbox, the file arrives only as a document-portal path with its content, the host path is invisible, and the document belongs to the app. Two concurrent launches get distinct, locked instances. A `filesystems=host` app keeps `/nix/store` closure-only, `/run/host/root/nix` empty, no `/nix/var`. A `persist=` app with `~/vmlink -> /nix` exported: the persist dir works, the store is not re-exposed; its `~/hmlink -> <store file>` grant (a Home Manager dotfile) is readable through the recreated link and adds only that store path; swapping the persist and cache dirs for symlinks to `~/.ssh` (CVE-2024-42472 class) must not expose `~/.ssh` (the launcher refuses with exit 126). Symlinks pre-planted at `$XDG_RUNTIME_DIR/.flatpak/<app>` or its `tmp`/`xdg-run` (planting needs code running on the host): the launcher either refuses (exit 126, target unchanged) or follows them exactly as Flatpak 1.18.6 does (only per-app dir members, runtime-dir member links and empty mount points appear in the target, nothing existing changes). D-Bus activation of `org.gnome.Calculator` starts the sandboxed copy; that copy has seccomp mode 2, NoNewPrivs, no capabilities, `unshare(CLONE_NEWUSER)` = EPERM, a closure-only `/nix/store`, no `~/.ssh`/home/host paths, and no activation-environment variables. The portal's `XDG_DATA_DIRS` (§8.2) and startup time with closure size (§8.5) are checked/logged. |
+| `vm-sandbox-dbus-daemon` | `sandbox.nix` (dbus-daemon) | the same as `vm-sandbox`, with `services.dbus.implementation = "dbus"` (§8.1: "check both implementations") |
+| `vm-strict` | `strict.nix` | An unmatched app (no metainfo, desktop ID not reverse-DNS, in `users.users.alice.packages`) gets the strict profile: source `strict`, method `synthesized`, `shared=ipc`, `sockets=wayland;fallback-x11`, `devices=dri`, nothing else. **No network**: only `lo`, and the host's 127.0.0.1 TCP listener and abstract socket are unreachable (a host control run reaches both). **No home**: `~/.ssh` and `~/secret.txt` are invisible, `$HOME` is an ephemeral tmpfs (writes never reach the real home), and `~/.var/app/<id>` persists. The common sandbox checks run as well. A Flatpak override file for the app (`shared=!ipc;network;`) narrows the dry run (`--unshare-ipc`) without granting the network, with a notice on stderr. An app with its own reverse-DNS ID (`own-id`) is refused (exit 126) once a Flatpak with that ID exists in `~/.local/share/flatpak/app`. |
+| `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon` | `precedence.nix` | Verification item §8.1, with `wrapServicePackages = false`: the bus has a wrapped copy (sw/) and a raw copy (`services.dbus.packages`) of the same service. The test asserts that activation starts the sandboxed copy. If it fails, `wrapServicePackages = false` is unsafe with that bus implementation. |
+
+Supporting files:
+
+| file | purpose |
+|---|---|
+| `default.nix` | `{ pkgs, self, packages ? self.packages.<sys>, flatnixModule ? self.nixosModules.flatnix, preconditionsOnly ? false }` → attrset of the tests above |
+| `common.nix` | the test apps; the session module (user `alice` with linger, `vmtest-sway`, `vmtest-session.target`, `vmtest-hostsecret`, `vmtest-listener`, portals); and `CFG` for the test script |
+| `testapp.nix` | builds a fake GUI app with `bin/<pname>-check` (`checker.py`), `bin/<pname>-probe` (`tests/probe` static probe, inside the app's closure) and `bin/<pname>-service` (`service.py`), plus a desktop file and optionally a D-Bus service or metainfo |
+| `checker.py` | in-sandbox JSON report: env, `/.flatpak-info`, full `/nix/store` listing, paths, writes, `unshare`, network, file arguments, D-Bus `ListNames`, `Documents.Lookup`, `Ping`s (`--unique` adds a host unique name), `BecomeMonitor`, `UpdateActivationEnvironment`, `--doc-add` (`Documents.Add`); `--hold-file` keeps the sandbox alive for host-side inspection |
+| `service.py` | activatable session service: owns a name and writes `$XDG_DATA_HOME/activated.json` (`/.flatpak-info`, env, and its confinement: seccomp, NoNewPrivs, `unshare`, `/nix/store`, home/host paths) |
+| `listener.py` | host-netns TCP and abstract-socket listener |
+| `hostcheck.py` | host-side helpers: fcntl lock test, icon-farm symlink-target store roots, store roots of `realpath`, store roots of every symlink hop |
+| `helpers.py` | test-script prelude: session start-up plus host control run, wrapper/profile parsing, and the shared assertions |
+| `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, used to evaluate the tests and run their session preconditions before the real module works. **With it, nothing is sandboxed.** |
+
+The probe hook (`flatnix-run-probe`, `FLATNIX_PROBE`) is not used. The probe
+sits in each test app's closure and runs as a normal `bin/` entry with the
+app's profile. It receives its `PROBE_*` variables through
+`security.flatnix.apps.<pname>.envPassthrough`, so the VM tests exercise the
+module-default launcher build.
+
+## Running
+
+The tests need KVM (`system-features` must include `kvm` and `nixos-test`).
+
+`tests/default.nix` merges these attributes into `checks.<system>`
+(`flake.nix` imports it when it exists). From the repository root:
+
+```sh
+# git-tracked flake: untracked files are invisible, so add them first
+git add -N tests/vm
+nix build -L .#checks.x86_64-linux.vm-basic
+nix build -L .#checks.x86_64-linux.vm-sandbox
+nix build -L .#checks.x86_64-linux.vm-strict
+# or, without touching git:
+nix build -L "path:$PWD#checks.x86_64-linux.vm-sandbox"
+```
+
+The same tests without the flake `checks` wiring:
+
+```sh
+nix build -L --impure --expr '
+  let f = builtins.getFlake "path:'"$PWD"'";
+      pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+  in (import ./tests/vm { inherit pkgs; self = f; }).vm-sandbox'
+```
+
+Interactive debugging (Python REPL; for example `start_session()`, then
+`res = run_checker("/run/current-system/sw/bin/flatnix-vmtest-app-check")`):
+
+```sh
+QEMU_OPTS="-nographic" nix run -L --impure --expr '...same expression....vm-sandbox.driverInteractive'
+```
+
+### Isolation from your desktop
+
+Everything a test asserts happens inside the QEMU guest: its own headless
+sway, user `alice`, session bus, portals, `/tmp` and `$XDG_RUNTIME_DIR`.
+Nothing reads the host's session, sockets, windows or environment, so open
+windows or running apps on your desktop cannot change a result. `nix build`
+runs QEMU headless inside the Nix build sandbox. Only `driverInteractive`
+runs QEMU on your machine directly; without `-nographic` it opens a QEMU
+window on your display (it still sees nothing of your session).
+
+The one input taken from a capture on a real machine is the
+`FLATPAK_BLOCKED` errno table in `helpers.py` (seccomp verdicts of Flatpak
+1.18.6 from the Flatpak probe captures in `tests/probe/reference/`). Syscall
+verdicts do not depend on what is running. The probe captures themselves
+are taken in a controlled environment (`tests/probe/controlled-env.sh`:
+empty environment, throwaway home and runtime dir, private session bus,
+headless weston) and scrubbed of everything ambient (`tests/probe/scrub.py`),
+so they no longer record the desktop they ran on.
+
+### Before the module works: evaluation and preconditions
+
+The stub module lets the tests evaluate, lint and type-check (`ty` and
+`ruff` run when the driver is built). It also lets you check the session
+harness: sway, the portals, the host services and the host control run of
+the checker.
+
+```sh
+STUB='flatnixModule = ./tests/vm/stub-module.nix;'
+# evaluate a test driver
+nix eval --raw --impure --expr '
+  let f = builtins.getFlake "path:'"$PWD"'"; pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+  in (import ./tests/vm { inherit pkgs; self = f; '"$STUB"' }).vm-sandbox.driver.drvPath'
+# run only the session preconditions (passes without flatnix)
+nix build -L --impure --expr '
+  let f = builtins.getFlake "path:'"$PWD"'"; pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+  in (import ./tests/vm { inherit pkgs; self = f; '"$STUB"' preconditionsOnly = true; }).vm-sandbox'
+```
+
+## Notes and assumptions
+
+* The test user is `alice` (uid 1000). The user is lingering, so
+  `user@1000.service`, the session bus and `/run/user/1000` exist without a
+  login. Commands run through `as-alice` (`runuser -l`, plus `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS` and `WAYLAND_DISPLAY` taken from
+  `systemctl --user show-environment`). `runuser` creates no logind session,
+  so `flatnix-run` lands in the root's cgroup. The scope step either fails
+  (non-fatal, per §6.10) or is skipped. D-Bus-activated instances run inside a
+  `.service` and skip the scope by design.
+* `xdg-desktop-portal.service` is `Requisite=graphical-session.target`. The
+  session module therefore has a `vmtest-session.target` that binds it, and
+  the test starts that target after sway.
+* The forced app ID `org.gnome.Calculator` is deliberate: its Flathub entry
+  grants `shared=network` and no filesystems. The network control for
+  `vm-strict` therefore lives in the same harness. The VM does not install
+  the real gnome-calculator.
+* The `/nix/store` upper bound is computed on the host, independently of the
+  module: the profile's `storeClosure`, `nix-store -qR` of every store root
+  on the symlink chains of `/run/opengl-driver{,-32}`, `/etc/fonts` and the
+  alsa files (minus the `/etc/static` tree), the store roots of the icon-farm
+  symlink *targets*, and `realpath(LOCALE_ARCHIVE)`. The roots of
+  `/run/current-system`, `sw`, the per-user profile, the default profile and
+  `/etc/static` are always forbidden. `/etc/flatnix/host.json` may only list
+  roots from that independent set. This matches architecture.md §6.3 A and
+  §6.4.
+* Failures of a sandboxed run include the launcher's stderr.
+* Startup cost: the `startup cost` line in the `vm-sandbox` log reports
+  milliseconds for a `--quick` run together with the closure size. The only
+  assertion is a generous upper bound of 20 s.
+
+## Status (last run against the real module)
+
+See the final report of the last run; summary:
+
+* All six tests (`vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`,
+  `vm-strict`, `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`)
+  run against the module and launcher in this tree, with no instrumented
+  copies.
+* §8.1: both dbus-broker and dbus-daemon activate the wrapped copy, also
+  with `wrapServicePackages = false`, and that copy is confined like a
+  direct launch.
+* §8.2: the portal's `XDG_DATA_DIRS` contains the system and per-user
+  profiles on stock NixOS.
+* Pre-planted symlinks at `$XDG_RUNTIME_DIR/.flatpak/<app>` or its
+  `tmp`/`xdg-run` are followed, as Flatpak 1.18.6 does. The test accepts
+  that or a refusal (exit 126), and fails on anything beyond Flatpak's
+  behaviour (see `sandbox.nix`).
+* Not covered: i386 `int 0x80` without `multiarch` (needs a 32-bit test
+  binary), the setuid-bwrap path, Home Manager, X11 fallback with a real X
+  server, pulse/pipewire, the a11y bus, eavesdropping match rules (dbus-broker
+  has none; the proxy filters every inbound message, and `BecomeMonitor` is
+  tested), GPU host closures (no `hardware.graphics` in the VM), systemd
+  scope naming (`runuser` creates no logind session).
