@@ -61,6 +61,9 @@ in
   vm-sandbox-dbus-daemon = mk ./sandbox.nix { dbusImplementation = "dbus"; };
   vm-strict = mk ./strict.nix { };
   vm-process = mk ./process.nix { };
+  # wp_security_context_v1 applied by the compositor (privileged globals
+  # hidden, window metadata) and launch time; see README.md.
+  vm-wayland = mk ./wayland.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };

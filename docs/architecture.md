@@ -253,7 +253,7 @@ options and has no host index: the launcher then falls back to
   `flatnix-run --check-profile`), `eval-nixos`, `eval-nixos-disabled`,
   `eval-home-manager-stub`, `consumer` (a minimal NixOS system using the
   module builds), and the VM tests `vm-basic`, `vm-sandbox`,
-  `vm-sandbox-dbus-daemon`, `vm-strict` and
+  `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland` and
   `vm-dbus-precedence-{broker,dbus-daemon}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps under a headless
   compositor, run the probe, and assert the invariants in §1. There is no
@@ -726,6 +726,7 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
        --ro-bind <realpath /etc/fonts> /etc/fonts                (if exists)
        --ro-bind <realpath f> f  for f in /etc/ssl/certs/ca-certificates.crt, /etc/ssl/certs/ca-bundle.crt, /etc/pki/tls/certs/ca-bundle.crt (each if exists)
        --ro-bind <realpath> /etc/asound.conf (if exists); /etc/alsa: each file (depth ≤ 3) from its realpath at its own name
+           (both only with sound access: sockets=pulseaudio, devices=all, a host/xdg-run/run filesystem or any extraBinds; §6.4)
        --symlink ../run/host/os-release /etc/os-release
    --bind-fd ~/.var/app/<id>/cache /var/cache ; data /var/data ; config /var/config ; cache/tmp /var/tmp   [=]
    tzdata: --ro-bind <realpath /etc/zoneinfo> /usr/share/zoneinfo
@@ -854,7 +855,13 @@ store directly stays refused ("reserved by flatnix"); a link through
 walked file by file (depth ≤ 3): each file is bound from its realpath at its
 own name, and the closures of the store roots behind those files are bound
 through the index or the fallback. With PipeWire's ALSA plugin configured,
-this brings PipeWire's closure into every sandbox, read-only.
+this brings PipeWire's closure (about 200 store paths) into the sandbox,
+read-only. ALSA configuration and its closures are only bound for apps with
+sound access (`sockets=pulseaudio`, `devices=all`, a granted filesystem that
+may contain a sound server socket: `host`, `xdg-run[/...]` such as
+`xdg-run/pipewire-0`, or a path below `/run`; or any `extraBinds`); for
+every other app they are useless, and each store mount adds about 50 µs to
+bwrap's set-up (§8.5).
 
 Files that only need their own content are bound by following symlinks,
 with no closure: CA bundles, zoneinfo, `LOCALE_ARCHIVE` (its store root is
@@ -1108,7 +1115,7 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | ld.so.conf / ld.so.cache, extensions, `[Extension …]` | **omitted** | not needed with Nix |
 | GL extension | **adapted** | host `/run/opengl-driver` (+32) and its closure, always mounted |
 | fonts, icons | **adapted** | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
-| ALSA configuration | **adapted** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only |
+| ALSA configuration | **different** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | app ID matching | **flatnix-only** | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons and metainfo only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4) |
 | Flatpak override files | **restrictions only** | grants in them are ignored (§6.11) |
@@ -1147,4 +1154,23 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
    can add an alias or an `appId` override.
 5. Large closures (2000+ binds) cost about 50-100 ms of bwrap setup.
    Acceptable for v1. `vm-sandbox` measured about 250 ms of startup for a
-   56-path group closure, proxy included.
+   56-path group closure, proxy included. Measured on a NixOS desktop
+   (bwrap 0.13.1, warm host-closure cache, time from `flatnix-run` start to
+   exec inside the sandbox): 45-100 ms for gnome-calculator, GIMP and
+   LibreOffice (400-670 store mounts), against about 1 ms for a plain exec.
+   About 11 ms of that is the launcher (1-2 ms closure and bind computation,
+   about 5 ms for the D-Bus proxy to become ready), the rest is bwrap: about
+   50 µs and 30 syscalls per bind mount, linear in the number of mounts. The
+   host-closure graph (GPU driver, PipeWire for ALSA) is a third or more of
+   the mounts. The first launch after boot is 200-700 ms on such a host:
+   the cache (`$XDG_RUNTIME_DIR/.flatnix/cache`) is empty, the icon farm is
+   walked (about 190 ms for a large system profile) and, without
+   `/etc/flatnix/host.json`, `nix-store -qR` runs for the host roots.
+   `FLATNIX_DEBUG=1` prints millisecond timestamps for profiling.
+   Two changes together cut the warm launch time by about 24 % in that
+   measurement, mostly by pruning host closures: the ALSA configuration
+   and its closure (PipeWire's ALSA plugin, about 200 store paths) are only
+   bound for apps with sound access (§6.4, a deliberate deviation from
+   Flatpak, §7), and store roots skip the per-path `realpath()` once
+   `/nix/store` itself is known not to be a symlink. `vm-wayland` logs the
+   time to exec inside the sandbox for a small app closure.

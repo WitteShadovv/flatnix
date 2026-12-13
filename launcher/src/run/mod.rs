@@ -578,12 +578,23 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     );
     let mut binds: BTreeSet<String> = closure.clone();
     let mut gpu: Vec<(String, String)> = Vec::new();
+    let want_alsa = wants_alsa(
+        sockets,
+        devices,
+        !profile.permissions.extra_binds.is_empty() || fs_may_reach_sound_server(&ctx.filesystems),
+    );
+    if !want_alsa {
+        crate::debug("no sound access (pulseaudio socket, devices=all, run-dir filesystem, extra binds): not binding ALSA configuration");
+    }
     for (host_path, is_gpu) in [
         ("/run/opengl-driver", true),
         ("/run/opengl-driver-32", true),
         ("/etc/fonts", false),
         ("/etc/asound.conf", false),
     ] {
+        if host_path == "/etc/asound.conf" && !want_alsa {
+            continue;
+        }
         if let Some(root) = HostClosures::root_of(host_path) {
             binds.extend(hc.closure_of(&root));
             if is_gpu {
@@ -594,7 +605,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // [+] /etc/alsa on NixOS is a real directory of links into /etc/static
     // and the store: each entry is bound at its own name (step C) and the
     // closures of the store roots behind them are bound here.
-    let alsa = alsa_entries();
+    let alsa = if want_alsa { alsa_entries() } else { Vec::new() };
     for (_, real) in &alsa {
         if let Some(root) = util::store_root(real) {
             binds.extend(hc.closure_of(&root));
@@ -620,6 +631,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
+    crate::debug(&format!("store binds: {} paths", binds.len()));
     bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
     bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
 
@@ -680,7 +692,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             bw.add(&["--ro-bind", &r, f]);
         }
     }
-    if let Some(r) = util::realpath("/etc/asound.conf") {
+    if let Some(r) = util::realpath("/etc/asound.conf").filter(|_| want_alsa) {
         bw.add(&["--ro-bind", &r, "/etc/asound.conf"]);
     }
     for (dest, real) in &alsa {
@@ -1558,11 +1570,46 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         }
         return;
     }
-    if util::realpath(p).as_deref() != Some(p) {
+    // A store root that is not a symlink resolves to itself when the store
+    // directory does (checked once): this skips a realpath() (one readlink
+    // per component) for each of the hundreds of closure paths.
+    let real_root = util::is_store_root(p) && store_dir_is_real();
+    if !real_root && util::realpath(p).as_deref() != Some(p) {
         crate::warn(&format!("refusing store path {} (resolves elsewhere)", p));
         return;
     }
     bw.add(&["--ro-bind", p, p]);
+}
+
+/// `realpath("/nix/store") == "/nix/store"`, computed once.
+fn store_dir_is_real() -> bool {
+    static REAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REAL.get_or_init(|| util::realpath("/nix/store").as_deref() == Some("/nix/store"))
+}
+
+/// [+] ALSA configuration (and the closures behind it) only for apps that
+/// can reach a sound device or server: the PipeWire ALSA plugin's closure is
+/// ~200 store paths (a third of a typical sandbox's mounts, each one adding
+/// to bwrap's set-up time) and is useless without the pulseaudio socket,
+/// /dev/snd (devices=all), a filesystem grant that may expose a sound
+/// server socket (e.g. `xdg-run/pipewire-0`, used by ~20 Flathub apps
+/// without `sockets=pulseaudio`) or an extra bind.
+fn wants_alsa(sockets: u32, devices: u32, other_sound_path: bool) -> bool {
+    sockets & SOCKET_PULSEAUDIO != 0 || devices & DEVICE_ALL != 0 || other_sound_path
+}
+
+/// Granted filesystems that may contain a sound server socket
+/// (`$XDG_RUNTIME_DIR/{pipewire-0,pulse/native}`): `host`, `xdg-run[/...]`
+/// and absolute paths below `/run`. Conservative: any match keeps ALSA.
+fn fs_may_reach_sound_server(filesystems: &[(String, FsMode)]) -> bool {
+    filesystems.iter().any(|(fs, mode)| {
+        *mode != FsMode::None
+            && (fs == "host"
+                || fs == "xdg-run"
+                || fs.starts_with("xdg-run/")
+                || fs == "/run"
+                || fs.starts_with("/run/"))
+    })
 }
 
 /// [+] Files below /etc/alsa (depth <= 3) with their real paths.
@@ -1852,6 +1899,25 @@ mod tests {
         assert!(ctx.sockets.allows_unconditionally("wayland"));
         assert_eq!(ctx.filesystem_mode("~/.themes"), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn alsa_only_with_sound_access() {
+        assert!(!wants_alsa(SOCKET_WAYLAND | SOCKET_FALLBACK_X11, DEVICE_DRI, false));
+        assert!(wants_alsa(SOCKET_WAYLAND | SOCKET_PULSEAUDIO, DEVICE_DRI, false));
+        assert!(wants_alsa(SOCKET_WAYLAND, DEVICE_ALL, false));
+        assert!(wants_alsa(0, 0, true));
+        let fs = |v: &[(&str, FsMode)]| v.iter().map(|(f, m)| (f.to_string(), *m)).collect::<Vec<_>>();
+        assert!(fs_may_reach_sound_server(&fs(&[(
+            "xdg-run/pipewire-0",
+            FsMode::ReadOnly
+        )])));
+        assert!(fs_may_reach_sound_server(&fs(&[("host", FsMode::ReadWrite)])));
+        assert!(!fs_may_reach_sound_server(&fs(&[("xdg-run/pipewire-0", FsMode::None)])));
+        assert!(!fs_may_reach_sound_server(&fs(&[
+            ("xdg-download", FsMode::ReadWrite),
+            ("xdg-runner", FsMode::ReadOnly)
+        ])));
     }
 
     #[test]
