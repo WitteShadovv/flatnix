@@ -1082,4 +1082,23 @@ need `shared=network` and are only warned about.
    can add an alias or an `appId` override.
 5. Large closures (2000+ binds) cost about 50-100 ms of bwrap setup.
    Acceptable for v1. `vm-sandbox` measured about 250 ms of startup for a
-   56-path group closure, proxy included.
+   56-path group closure, proxy included. Measured on a NixOS desktop
+   (bwrap 0.13.1, warm host-closure cache, time from `flatnix-run` start to
+   exec inside the sandbox): 45-100 ms for gnome-calculator, GIMP and
+   LibreOffice (400-670 store mounts), against about 1 ms for a plain exec.
+   About 11 ms of that is the launcher (1-2 ms closure and bind computation,
+   about 5 ms for the D-Bus proxy to become ready), the rest is bwrap: about
+   50 µs and 30 syscalls per bind mount, linear in the number of mounts. The
+   host-closure graph (GPU driver, PipeWire for ALSA) is a third or more of
+   the mounts. The first launch after boot is 200-700 ms on such a host:
+   the cache (`$XDG_RUNTIME_DIR/.flatnix/cache`) is empty, the icon farm is
+   walked (about 190 ms for a large system profile) and, without
+   `/etc/flatnix/host.json`, `nix-store -qR` runs for the host roots.
+   `FLATNIX_DEBUG=1` prints millisecond timestamps for profiling.
+   Two changes together cut the warm launch time by about 24 % in that
+   measurement, mostly by pruning host closures: the ALSA configuration
+   and its closure (PipeWire's ALSA plugin, about 200 store paths) are only
+   bound for apps with sound access (§6.4, a deliberate deviation from
+   Flatpak, §7), and store roots skip the per-path `realpath()` once
+   `/nix/store` itself is known not to be a symlink. `vm-wayland` logs the
+   time to exec inside the sandbox for a small app closure.
