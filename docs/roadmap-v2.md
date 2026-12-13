@@ -215,6 +215,13 @@ permission and show it in `flatnixReport`.
 
 ### 3b. Portal `Spawn` (sub-sandboxes, zypak, Steam)
 
+**Decided (2026-12-13):** implement it. The binding design is
+[`docs/spawn.md`](spawn.md) (summary in architecture.md §9). It follows
+option 1 below (upstream flatpak-portal with `FLATPAK` pointing at flatnix)
+but with a dedicated binary, `flatnix-spawn`, instead of the shim, and with
+`--usr-fd`/`--app-fd` supported for same-app relaunches (pressure-vessel
+needs them). The study below is kept for its source references.
+
 **Contract** (`portal/flatpak-portal.c`, handler near line 650): the service
 `org.freedesktop.portal.Flatpak` (from the flatpak package, started as
 `flatpak-portal.service`) receives `Spawn(cwd, argv, fds, envs, flags, options)`

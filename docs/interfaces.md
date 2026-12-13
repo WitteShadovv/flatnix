@@ -437,3 +437,99 @@ finish-arg string"), and by the builder as a **build error** that names the
 offending app and string (e.g. for direct `wrapPackage` calls). Refused filesystems (architecture.md
 §5.3) are a build error for user overrides, and are only dropped for the DB
 layer.
+
+---------------------------------------------------------------------------
+## 6. v2 interfaces: Spawn, zypak, FHS mode (design, not implemented)
+
+**Status: binding design, not yet implemented** (`docs/spawn.md`,
+architecture.md §9). Sections 1-5 describe the current code; nothing below
+exists yet. When it lands, merge each part into the section it extends.
+
+### 6.1 `flatnix-spawn` (new binary in the launcher crate)
+
+```
+flatnix-spawn --flatnix-config=<store json> -- run [options…] <appId>/<arch>/<branch> [args…]
+```
+
+Not for direct use: it is the `FLATPAK` program of flatpak-portal, started
+through a generated store script (`exec <flatnix-spawn> --flatnix-config=<json> -- "$@"`)
+with the caller instance's `run-environ` as its environment and the
+caller's fds already in place.
+
+* Config JSON (`schemaVersion` 1): `realFlatpak` (absolute store path or
+  null), `maxInstances` (int), `hostClosures` and `tools` as in the
+  profile defaults (§4.1), `seccompFiltersDir`.
+* No flatnix markers (`FLATNIX_INSTANCE_ID` unset and no
+  `--runtime=org.flatnix.Platform`): `execv(realFlatpak, [realFlatpak, "run", …])`
+  with environ and fds untouched; exit 125 if `realFlatpak` is null.
+* Both markers: request grammar, identity checks and sub-instance
+  construction of spawn.md §3-§5; the process then supervises bwrap like
+  `flatnix-run` (signals, exit status, architecture.md §6.12).
+* One marker only: exit 125.
+* Exit codes as `flatnix-run`: 125 refused request, 126 setup failure,
+  else the payload's status. Messages on stderr prefixed `flatnix-spawn: `
+  (they reach the journal of the portal unit).
+* `FLATNIX_DEBUG=1` in the caller instance's `run-environ` (i.e. set when
+  the caller was launched) logs every decision.
+
+### 6.2 Changes to `flatnix-run`
+
+* `run-environ` gets `FLATNIX_INSTANCE_ID=<id>` (an inherited value is
+  dropped first).
+* Writes the instance record `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`
+  (directory 0700, file 0600, atomic, `O_NOFOLLOW`; layout in spawn.md
+  §3.2) before exec'ing bwrap, and removes it on exit; the instance GC
+  removes stale records. §2.3's list of created files gains this path.
+* Profile fields `command.wrapper` and `fhs` (§6.3) are honoured.
+* No new command-line option: sub-instances are built by the library entry
+  `flatnix::spawn` that `flatnix-spawn` calls. `flatnix-spawn
+  --flatnix-config=<json> --print-bwrap-args -- run …` (dry run, no side
+  effects, same tokens as §2.2 plus `{fd:expose:<n>}`, `{fd:usr}`,
+  `{fd:app}`, `{fd:userns}`, `{fd:userns2}`, `{fd:pidns}`) is the debugging
+  aid; it still performs the identity checks.
+
+### 6.3 Profile additions (schemaVersion stays 1; all optional)
+
+| field | type | meaning |
+|---|---|---|
+| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1) |
+| `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/zypak-wrapper"]`) |
+| `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
+
+Validation: `command.wrapper` entries and `fhs.rootfs`/`fhs.init` must be in
+`storeClosure`; `fhs.glibcEtc` entries must be `<closure path>/etc`.
+`profile.schema.json` and profile-schema.md gain these fields with the
+implementation.
+
+### 6.4 Manifest additions
+
+* per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
+  `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
+* new passthrough reason `chromium-own-sandbox` (policy
+  `unsandboxed-app`);
+* layer names in `match.layers`: `nix-zypak:<base|closure|helper>`,
+  `nix-fhs:multiarch`.
+
+### 6.5 Module options (NixOS and Home Manager, `security.flatnix.…`)
+
+| option | type | default | meaning |
+|---|---|---|---|
+| `spawn.enable` | bool | NixOS `true`; HM standalone `false`; HM in NixOS inherits | wire flatpak-portal to `flatnix-spawn` (spawn.md §2.2) |
+| `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps the builder does not set it for |
+| `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |
+| `spawn.flatpakPortalPackage` | package | NixOS: `services.flatpak.package` if enabled, else `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A |
+| `spawn.realFlatpak` | nullOr str | NixOS: `${services.flatpak.package}/bin/flatpak` if enabled, else `null`; HM: `null` | pass-through target for non-flatnix callers |
+| `chromiumSandbox.browsers` | enum `zypak` `disabled` `unsandboxed-app` | before the zypak VM test passes `unsandboxed-app`; afterwards `zypak` if `spawn.enable` else `unsandboxed-app` | Chromium-family browsers |
+| `chromiumSandbox.electron` | same enum | before `disabled`; afterwards `zypak` if `spawn.enable` else `disabled` | Electron apps |
+| `fhs.enable` | bool | `true` | wrap `buildFHSEnv` packages in FHS mode (`false`: they are passed through with reason `fhs-disabled`) |
+| `apps.<name>.spawn` | nullOr (enum `none` `sandbox` `all`) | `null` | per-app `options.spawn` |
+| `apps.<name>.chromiumSandbox` | nullOr (same enum as above) | `null` | per-app policy |
+
+`chromiumSandbox.* = "zypak"` with `spawn.enable = false` is an evaluation
+error. A wrapped multiarch FHS package without
+`hardware.graphics.enable32Bit` gives a warning (NixOS).
+
+### 6.6 Flake additions
+
+`packages.<system>.zypak`; checks `spawn-units` (cargo tests of the
+`spawn` module), `vm-spawn`, `vm-zypak`, `vm-steam-fhs` (spawn.md §10).
