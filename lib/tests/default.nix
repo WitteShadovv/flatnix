@@ -93,6 +93,34 @@ let
       extra = "MimeType=text/x-fake;";
     }
   );
+  # Electron apps (architecture.md 8.3): a bundled chrome-sandbox helper in
+  # the app's own output, or an electron package in its closure.
+  fakeElectronBundled = pkgs.runCommand "fake-electron-bundled-1.0" { } (
+    script "elbundled"
+    + desktop {
+      id = "io.example.ElBundled";
+      exec = "elbundled";
+    }
+    + ''
+      mkdir -p $out/lib/elbundled
+      touch $out/lib/elbundled/chrome-sandbox
+    ''
+  );
+  fakeElectronRuntime = pkgs.runCommand "electron-99.0.0" { } ''
+    mkdir -p $out/bin
+    printf '#!/bin/sh\n' > $out/bin/electron
+  '';
+  fakeElectronApp = pkgs.runCommand "fake-electron-app-1.0" { } (
+    desktop {
+      id = "io.example.ElApp";
+      exec = "elapp";
+    }
+    + ''
+      mkdir -p $out/bin
+      printf '#!/bin/sh\nexec ${fakeElectronRuntime}/bin/electron "$@"\n' > $out/bin/elapp
+      chmod +x $out/bin/elapp
+    ''
+  );
   # GUI app that propagates another GUI app and a CLI tool.
   fakePropagating = pkgs.stdenvNoCC.mkDerivation {
     pname = "fake-propagating";
@@ -582,9 +610,50 @@ let
         source = "strict";
         alias = null;
         context = strictCtx;
+        layers = [ "strict" ];
+        permissions.environment = { };
       };
       fileContains."share/applications/io.example.FakeApp.desktop" = "@@ %f @@";
     };
+
+    # The Electron rule adds exactly ELECTRON_DISABLE_SANDBOX=1 as its own
+    # layer; unmatched-own-id (no Electron) keeps an empty environment.
+    electron-bundled-helper =
+      check "electron-bundled-helper" (w fakeElectronBundled) fakeElectronBundled
+        {
+          decision = "wrapped";
+          groups."io.example.ElBundled" = {
+            source = "strict";
+            layers = [
+              "strict"
+              "nix-electron:helper"
+            ];
+            context = strictCtx;
+            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+          };
+        };
+    electron-in-closure = check "electron-in-closure" (w fakeElectronApp) fakeElectronApp {
+      decision = "wrapped";
+      groups."io.example.ElApp" = {
+        layers = [
+          "strict"
+          "nix-electron:closure"
+        ];
+        permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+      };
+    };
+    # Users can still take it out again (module/user layer after the rule).
+    electron-user-unset =
+      check "electron-user-unset"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          environment.ELECTRON_DISABLE_SANDBOX = null;
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp".permissions.environment.ELECTRON_DISABLE_SANDBOX = null;
+        };
 
     multi-desktop-remmina = check "multi-desktop-remmina" (w pkgs.remmina) pkgs.remmina {
       decision = "wrapped";

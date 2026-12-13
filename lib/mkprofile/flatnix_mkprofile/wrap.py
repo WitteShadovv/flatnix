@@ -160,6 +160,18 @@ SWEEP_SKIP = {
 SWEEP_MAX = 256 * 1024
 SWEEP_EXEC_RE = re.compile(r"(?m)^[ \t]*(?:Try)?Exec[A-Za-z]*[ \t]*=.*$")
 SWEEP_JSON_PATH_RE = re.compile(r'"path"\s*:\s*"(/nix/store/[^"]+)"')
+# Electron apps (architecture.md 8.3): the sandbox has no user namespaces
+# (--disable-userns + seccomp) and no setuid helper (NoNewPrivs), so
+# Chromium's own sandbox cannot start ("No usable sandbox!") and the app
+# dies. Flathub uses zypak, which needs the org.freedesktop.portal.Flatpak
+# Spawn/--sandbox sub-sandboxes that flatnix does not implement. Until then
+# the inner sandbox is switched off; the outer bwrap sandbox is unchanged.
+# Detected from the Flathub base app, an electron package in the group
+# closure, or a bundled chrome-sandbox helper in the group's own outputs.
+ELECTRON_BASE_PREFIX = "app/org.electronjs.Electron2.BaseApp/"
+ELECTRON_NAME_RE = re.compile(r"^electron(?:-unwrapped)?(?:-bin)?-[0-9]")
+ELECTRON_HELPER = "chrome-sandbox"
+ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 
 
 class BuildError(Exception):
@@ -1138,6 +1150,10 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+        why = self.electron_reason(g)
+        if why:
+            ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
+            layers.append("nix-electron:" + why)
         extra_binds = []
         passthrough_env = []
         for key, ent in entries:
@@ -1176,6 +1192,22 @@ class Plan:
                 del ctx.filesystems[fs]
                 dropped.append({"kind": "filesystem", "value": fs, "reason": "refused: " + r})
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def electron_reason(self, g):
+        """Why the group is an Electron app whose inner sandbox must be
+        disabled (ELECTRON_NO_SANDBOX_ARGS), or None."""
+        if g.res["matched"]:
+            base = entry_for_arch(self.db.entry(g.app_id), self.db.arch).get("base") or ""
+            if base.startswith(ELECTRON_BASE_PREFIX):
+                return "base"
+        for p in getattr(g, "store_closure", None) or ():
+            if ELECTRON_NAME_RE.match(store_name(p)):
+                return "closure"
+        for root in self.owner_paths(g):
+            for _d, _sub, files in os.walk(root):
+                if ELECTRON_HELPER in files:
+                    return "helper"
+        return None
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
     # compared after canonicalization (canonical_bind_path)
@@ -1332,13 +1364,7 @@ class Plan:
         for g in self.groups:
             if g.passthrough:
                 continue
-            source, layers, perms, env_pass, ctx = self.build_permissions(g)
-            g.ctx = ctx
-            base = "share/flatnix/" if self.mode == "wrap" else ""
-            g.profile_rel = base + g.app_id + ".profile.json"
-            g.closure_rel = base + g.app_id + ".closure"
-            g.profile_path = os.path.join(pout, g.profile_rel)
-            closure_path = os.path.join(pout, g.closure_rel)
+            # the closure first: build_permissions looks for Electron in it
             g.store_closure = (
                 self.closure(
                     self.owner_paths(g) + extra_roots,
@@ -1347,6 +1373,13 @@ class Plan:
                 if self.graph
                 else []
             )
+            source, layers, perms, env_pass, ctx = self.build_permissions(g)
+            g.ctx = ctx
+            base = "share/flatnix/" if self.mode == "wrap" else ""
+            g.profile_rel = base + g.app_id + ".profile.json"
+            g.closure_rel = base + g.app_id + ".closure"
+            g.profile_path = os.path.join(pout, g.profile_rel)
+            closure_path = os.path.join(pout, g.closure_rel)
             closure_set = set(g.store_closure)
 
             path = []

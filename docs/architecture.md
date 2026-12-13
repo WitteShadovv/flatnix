@@ -1047,7 +1047,7 @@ need `shared=network` and are only warned about.
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them and the report marks them `CHECK` (§5.4) |
+| Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4) and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | |
 
@@ -1064,11 +1064,25 @@ need `shared=network` and are only warned about.
    `/etc/profiles/per-user/$USER/share`, or `<appId>.desktop` lookups fail
    (this only degrades names and icons; it is not a security issue). The VM
    test asserts it.
-3. Chromium-family and Electron apps: there is no userns inside the sandbox,
-   so their internal sandbox fails. They need `--no-sandbox`-style flags.
-   Track this in `nix-overrides.json`, with a `commandArgs` extension if env
-   vars are not enough. The builder detects them (`chromiumSandbox` in the
+3. Chromium-family and Electron apps: there is no userns inside the sandbox
+   (`--disable-userns`, seccomp clone rule) and no setuid helper
+   (NoNewPrivs), so Chromium's own sandbox cannot start ("No usable
+   sandbox!"). Flathub uses zypak, which redirects it to
+   `org.freedesktop.portal.Flatpak` Spawn sub-sandboxes; flatnix does not
+   implement that portal. The builder detects them (`chromiumSandbox` in the
    manifest, `CHECK` in the report) so that users are told at build time.
+   **v1:** the builder adds the layer
+   `nix-electron:<base|closure|helper>` = `--env=ELECTRON_DISABLE_SANDBOX=1`
+   after nix-overrides (so `apps.<n>.environment` can unset it) when the
+   Flathub entry's `base` is `org.electronjs.Electron2.BaseApp`, the group
+   closure has an `electron[-unwrapped][-bin]-<ver>` package, or the group's
+   own outputs contain a `chrome-sandbox` helper. Cost: renderers lose
+   Chromium's per-process isolation (namespaces and its seccomp-bpf layer);
+   the outer bwrap sandbox is unchanged. `vm-electron` checks
+   element-desktop and signal-desktop; `vm-electron-inner-sandbox` shows that
+   without the variable they die at start. Chromium-family browsers need
+   `--no-sandbox` as an argument (no env equivalent); that needs a profile
+   `command` argument extension and is still open.
 4. Heuristic ID matches (step 5) are not adopted (§5.2). Apps that only a
    heuristic would match get the strict profile under their own or a
    synthesized ID; `system.build.flatnixReport` marks them `CHECK`, so users

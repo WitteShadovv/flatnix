@@ -129,6 +129,12 @@ small DB in the same shape, used for edge cases.
   the group's bins are pointed at the wrapper script, others are removed.
   Everything removed is listed in the manifest's `swept` and the profile's
   `match.dropped`.
+* Electron apps (architecture.md 8.3): a layer `nix-electron:<reason>` adds
+  `ELECTRON_DISABLE_SANDBOX=1` after nix-overrides when the Flathub `base` is
+  `org.electronjs.Electron2.BaseApp`, the group closure contains an
+  `electron-<ver>` / `electron-unwrapped-<ver>` package, or the group's own
+  outputs contain `chrome-sandbox`. Chromium's inner sandbox cannot start
+  without user namespaces; user `environment` entries can unset it again.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized
