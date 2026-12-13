@@ -253,7 +253,8 @@ options and has no host index: the launcher then falls back to
   `flatnix-run --check-profile`), `eval-nixos`, `eval-nixos-disabled`,
   `eval-home-manager-stub`, `consumer` (a minimal NixOS system using the
   module builds), and the VM tests `vm-basic`, `vm-sandbox`,
-  `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland` and
+  `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`,
+  `vm-sockets` (PipeWire/pulse, X11 under Xwayland, the a11y bus) and
   `vm-dbus-precedence-{broker,dbus-daemon}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps under a headless
   compositor, run the probe, and assert the invariants in §1. There is no
