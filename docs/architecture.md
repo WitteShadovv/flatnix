@@ -1057,13 +1057,19 @@ flatnix-run therefore keeps the caller's process group and supervises bwrap
 3. **Outliving bwrap.** A signal kills the outer bwrap, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
    (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it,
-   and it returns only when that has exited. The caller's "the launcher
-   exited" therefore always means "the sandbox exited" (except after
-   SIGKILL). Sandbox processes that double-fork stay inside the pid
+   and it returns only when that has exited. It waits only for members of
+   the sandbox's process group (bwrap and that pid 1), not for children it
+   inherited from its caller across exec. An ignored SIGCHLD (which would
+   make the kernel discard their status) is reset in the launcher and
+   restored for bwrap. The caller's "the launcher exited" therefore always
+   means "the sandbox exited" (except after SIGKILL). Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
-4. **Job control.** When the sandbox's group stops (^Z, SIGTTIN, SIGTSTP),
-   the launcher takes the terminal back and stops itself with SIGSTOP, so
-   the shell sees a stopped job; `fg`/`bg` (SIGCONT) resume the sandbox.
+4. **Job control.** When bwrap stops with a job-control signal (^Z or
+   SIGTSTP to the sandbox's group, SIGTTIN, SIGTTOU), the launcher takes the
+   terminal back and stops itself with SIGSTOP, so the shell sees a stopped
+   job; `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
+   sandbox's group is not mirrored, so a tool that later continues only
+   the sandbox does not leave the launcher stopped.
 5. **Exit status.** bwrap's exit status (the app's code, or 128+N if the
    app died of signal N). If bwrap itself was killed, the exit code of the
    reparented sandbox pid 1, which is what bwrap would have reported; if
