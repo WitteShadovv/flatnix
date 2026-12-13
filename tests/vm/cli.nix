@@ -6,14 +6,15 @@
 # own copy of the script (so that their bin/ names do not collide).
 #
 #   vm-cli (part = "base"): project access and visibility, private home and
-#     its persistence, git configuration and repository protection (plain
-#     repository and linked worktree), network on/off, no session bus, Nix
-#     daemon or SSH agent, environment allowlist, seccomp, the store, C1
-#     refusals, flatnix-shell, the terminal (pty, TIOCSTI, terminfo), exit
-#     codes and signals.
+#     its persistence, the generic options a user sets to work on a git
+#     checkout (projectRootMarkers, projectReadOnly, binds; nothing of git
+#     is built in, and the defaults know no repository), network on/off, no
+#     session bus, Nix daemon or SSH agent, environment allowlist, seccomp,
+#     the store, C1 refusals, planted symbolic links, flatnix-shell, the
+#     terminal (pty, TIOCSTI, terminfo), exit codes and signals.
 #   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon,
 #     allowUserNamespaces (with a nested bubblewrap), homePerProject,
-#     inheritPath, projectReadOnly and the core.hooksPath warning.
+#     inheritPath, projectReadOnly.
 {
   pkgs,
   flatnixModule,
@@ -85,6 +86,19 @@ in
             extraPackages = [ pkgs.git ];
             envPassthrough = [ "MY_PASSTHROUGH" ];
             env.FIXED_VAR = "fixed";
+            # what a user sets to work on git checkouts (README): none of
+            # it is a default
+            projectRootMarkers = [ ".git" ];
+            projectReadOnly = [
+              ".git/config"
+              ".git/hooks"
+            ];
+            binds = [
+              {
+                src = "~/.gitconfig";
+                optional = true;
+              }
+            ];
           };
           offline.package = mkAgent "agent-offline";
           # shell only (flatnix-shell -s dev)
@@ -101,6 +115,10 @@ in
           userns = {
             package = mkAgent "agent-userns";
             allowUserNamespaces = true;
+            projectReadOnly = [
+              ".git/config"
+              ".git/hooks"
+            ];
             extraPackages = [
               pkgs.bubblewrap
               pkgs.util-linux
@@ -119,6 +137,7 @@ in
             projectReadOnly = [
               ".envrc"
               "missing-dir"
+              "conf/run.sh"
             ];
             extraPackages = [ pkgs.git ];
           };
@@ -258,33 +277,53 @@ in
               soft(ident["HOME"] == f"{PH}/offline", f"offline HOME {ident}")
               soft(varcli == ["offline"] and not other_home, f"offline sees {varcli}")
               soft(http.startswith("ERR"), f"offline entry reached the network: {http}")
+              # the defaults know no repository layout and no tool's
+              # configuration: the project is the working directory, and
+              # nothing of the user's git configuration is bound
+              ident, readme, dotgit, gcfg = ops("agent-offline", f"{P}/sub", [
+                  ["id"], ["exists", f"{P}/README"], ["exists", f"{P}/.git"], ["exists", f"{PH}/offline/.gitconfig"]])
+              soft(ident["cwd"] == f"{P}/sub" and not readme and not dotgit, f"default project: {ident} {readme} {dotgit}")
+              soft(not gcfg, "a git configuration file was bound by default")
 
-          with subtest("linked worktree"):
+          with subtest("linked worktree: only the project is visible"):
+              # the launcher does not follow a `.git` file: the main
+              # checkout's git directory is outside this project and stays
+              # invisible (docs/cli-sandbox.md 5.4)
               r = ops("agent", f"{HOME}/proj-wt", [
-                  ["write", f"{HOME}/proj-wt/wt.txt", "x"],
-                  ["run", "git", "add", "wt.txt"],
-                  ["run", "git", "commit", "-qm", "wt commit"],
-                  ["write", f"{P}/.git/config", "x"],
-                  ["write", f"{HOME}/proj-wt/.git", "gitdir: /tmp\n"],
+                  ["id"],
+                  ["exists", f"{P}/.git"],
+                  ["run", "git", "status"],
                   ["write", f"{P}/README", "x"],
               ])
-              soft(r[0] == "OK" and r[1][0] == 0 and r[2][0] == 0, f"worktree commit: {r[:3]}")
-              soft(r[3] == "ERR:EROFS" and r[4] == "ERR:EROFS", f"worktree protection: {r[3:5]}")
-              # the main checkout is not part of this project (only its git
-              # directory): a write lands in the sandbox's tmpfs, never on the host
-              soft(sh(f"cat {P}/README") == "readme\n", f"main checkout changed from the worktree: {r[5]}")
+              soft(r[0]["cwd"] == f"{HOME}/proj-wt", f"worktree cwd: {r[0]}")
+              soft(not r[1] and r[2][0] != 0, f"main repository visible from the worktree: {r[1:3]}")
+              soft(sh(f"cat {P}/README") == "readme\n", f"main checkout changed from the worktree: {r[3]}")
 
           with subtest("project root refusals"):
               status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")
-              soft(status == 0 and f"{HOME}/plain" in out and "no git repository" in out, f"plain dir: {status} {out!r}")
+              soft(status == 0 and f"{HOME}/plain" in out and "no .git at or above" in out, f"plain dir: {status} {out!r}")
               status, out = rc_of(f"cd {HOME} && agent ops '[[\"id\"]]'")
               soft(status == 125 and "home directory" in out, f"home as project: {status} {out!r}")
               alice(f"mkdir -p {HOME}/.git {HOME}/sub2")
               status, out = rc_of(f"cd {HOME}/sub2 && agent ops '[[\"id\"]]'")
-              soft(status == 125 and "projectDir" in out, f"home repository: {status} {out!r}")
+              soft(status == 125 and "projectRootMarkers" in out, f"home repository: {status} {out!r}")
               alice(f"rmdir {HOME}/.git")
               status, out = rc_of(f"cd {HOME}/.var && agent ops '[[\"id\"]]'")
               soft(status == 125, f"~/.var as project: {status} {out!r}")
+
+          with subtest("a planted link cannot choose the next project"):
+              # security review: a link the tool plants in its project
+              # (`notes -> ~/.ssh`) must not make ~/.ssh the project when the
+              # user later works in `notes`
+              alice(f"ln -s {HOME}/.ssh {P}/notes && ln -s sub {P}/sublink")
+              status, out = rc_of(f"cd {P}/notes && agent ops '[[\"exists\", \"{HOME}/.ssh/id_test\"]]'")
+              soft(status == 125 and "symbolic link" in out, f"cwd through a planted link: {status} {out!r}")
+              status, out = rc_of(f"cd /tmp && flatnix-shell -s agent {P}/notes -- true")
+              soft(status == 125 and "symbolic link" in out, f"flatnix-shell DIR through a planted link: {status} {out!r}")
+              # a link that stays inside its directory is fine
+              (ident,) = ops("agent", f"{P}/sublink", [["id"]])
+              soft(ident["cwd"] == f"{P}/sub", f"link inside the project: {ident}")
+              alice(f"rm {P}/notes {P}/sublink")
 
           with subtest("flatnix-shell"):
               out = alice(f"cd /tmp && flatnix-shell -s agent {P} -- pwd")
@@ -393,20 +432,28 @@ in
               path = r[1]["PATH"].split(":")
               soft(f"{hello}/bin" in path and not any(p.startswith("/run/") for p in path), f"PATH {path}")
 
-          with subtest("projectReadOnly and core.hooksPath"):
-              alice(f"mkdir -p {HOME}/proj3/.githooks && cd {HOME}/proj3 && git init -q && "
-                    "git config core.hooksPath .githooks && echo 'use flake' > .envrc")
-              r = ops("agent-ro", f"{HOME}/proj3", [
-                  ["write", f"{HOME}/proj3/.envrc", "evil"],
-                  ["write", f"{HOME}/proj3/missing-dir/x", "evil"],
-                  ["write", f"{HOME}/proj3/.githooks/pre-commit", "evil"],
-              ], err="/tmp/vmcli-ro.err")
-              err = sh("cat /tmp/vmcli-ro.err")
-              soft(r[0] == "ERR:EROFS" and r[1].startswith("ERR"), f"projectReadOnly: {r}")
-              soft(sh(f"cat {HOME}/proj3/.envrc").strip() == "use flake", ".envrc changed on the host")
-              soft("core.hooksPath" in err, f"no hooksPath warning: {err!r}")
-              # not covered by projectReadOnly: writable, and warned about
-              soft(r[2] == "OK", f".githooks: {r[2]}")
+          with subtest("projectReadOnly"):
+              P3 = f"{HOME}/proj3"
+              alice(f"mkdir -p {P3}/conf && cd {P3} && echo 'use flake' > .envrc && echo run > conf/run.sh")
+              r = ops("agent-ro", P3, [
+                  ["write", f"{P3}/.envrc", "evil"],
+                  ["write", f"{P3}/missing-dir/x", "evil"],
+                  ["write", f"{P3}/conf/run.sh", "evil"],
+                  ["run", "mv", f"{P3}/conf", f"{P3}/conf2"],
+                  ["run", "mv", f"{P3}/.envrc", f"{P3}/.envrc2"],
+                  ["write", f"{P3}/conf/other", "ok"],
+              ])
+              soft(r[0] == "ERR:EROFS" and r[1].startswith("ERR") and r[2] == "ERR:EROFS", f"projectReadOnly: {r[:3]}")
+              # the directory above a protected path cannot be renamed (and
+              # replaced by one of the tool's), nor the path itself
+              soft(r[3][0] != 0 and r[4][0] != 0, f"protected path moved: {r[3:5]}")
+              soft(sh(f"cat {P3}/.envrc {P3}/conf/run.sh") == "use flake\nrun\n", "protected files changed on the host")
+              # not listed: writable
+              soft(r[5] == "OK", f"conf/other: {r[5]}")
+              # a symbolic link where a protected path should be: refused
+              alice(f"mkdir -p {HOME}/proj4 && ln -s /etc/hostname {HOME}/proj4/.envrc")
+              status, out = rc_of(f"cd {HOME}/proj4 && agent-ro ops '[[\"id\"]]'")
+              soft(status == 125 and "symbolic link" in out, f"projectReadOnly link: {status} {out!r}")
 
       check(failures == [], "cli sandbox:\n  " + "\n  ".join(failures))
     '';

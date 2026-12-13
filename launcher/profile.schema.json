@@ -420,7 +420,7 @@
       "description": "A sandbox for a command-line tool (docs/cli-sandbox.md 6.2). Its presence switches flatnix-run into cli mode; appId must be org.flatnix.cli.<name> and match.source/method \"cli\".",
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "home", "project", "gitConfig", "sessionBus", "nixStore", "nixDaemon", "userNamespaces", "inheritPath", "shell", "binds"],
+      "required": ["name", "home", "project", "sessionBus", "nixStore", "nixDaemon", "userNamespaces", "inheritPath", "shell", "binds"],
       "properties": {
         "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$" },
         "home": {
@@ -432,18 +432,21 @@
         "project": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["mode", "repositoryMetadata", "readOnly"],
+          "required": ["mode", "rootMarkers", "readOnly"],
           "properties": {
-            "mode": { "enum": ["cwd-git-root", "cwd", "path"] },
+            "mode": { "enum": ["cwd", "path"] },
             "path": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] },
-            "repositoryMetadata": { "enum": ["protect", "read-only", "writable"] },
+            "rootMarkers": {
+              "description": "With mode cwd: entry names (chosen by the user) that mark a project root; the nearest ancestor of the working directory that has one is the root.",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[^/\\u0000\\n]+$", "not": { "enum": [".", ".."] } }
+            },
             "readOnly": {
               "type": "array",
               "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
             }
           }
         },
-        "gitConfig": { "type": "boolean" },
         "sessionBus": { "type": "boolean" },
         "nixStore": { "enum": ["closure", "all"] },
         "nixDaemon": { "type": "boolean" },

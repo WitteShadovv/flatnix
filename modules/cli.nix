@@ -28,12 +28,11 @@ let
         extraPackages
         shell
         projectDir
-        repositoryMetadata
+        projectRootMarkers
         projectReadOnly
         homePerProject
         network
         portals
-        gitConfig
         env
         envPassthrough
         inheritPath
@@ -76,7 +75,6 @@ let
     ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
-    ++ lib.optional (e.repositoryMetadata == "writable") "CHECK: repository metadata writable"
     ++ lib.optional e.inheritPath "inherit PATH"
     ++ lib.optional e.homePerProject "home per project"
     ++ lib.optional (e.permissions != [ ]) "permissions ${lib.concatStringsSep " " e.permissions}"

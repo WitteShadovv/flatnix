@@ -93,8 +93,8 @@ Sandboxes for command-line tools (`security.flatnix.cli.*`, a profile with
 a `cli` object) follow the same launcher and invariants, with the two scoped
 exceptions above and the invariants C1-C5 of
 [`cli-sandbox.md`](cli-sandbox.md) §4.5 (project-root refusals, no session
-access unless granted, private homes hidden from other sandboxes, protected
-repository metadata, environment allowlist). That document is binding for
+access unless granted, private homes hidden from other sandboxes,
+read-only project paths, environment allowlist). That document is binding for
 cli mode.
 
 ---------------------------------------------------------------------------

@@ -246,11 +246,10 @@ the object refuses the profile (unknown key), which fails closed. Example:
 |---|---|---|
 | `name` | `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` | the entry; the private home is `~/.var/cli/<name>` |
 | `home.perProject` | bool | one home per project: `~/.var/cli/<name>/by-project/<16 hex of sha256(root)>-<basename>` |
-| `project.mode` | `cwd-git-root`, `cwd`, `path` | how the project root is found (`--project DIR` overrides) |
+| `project.mode` | `cwd`, `path` | how the project root is found (`--project DIR` overrides) |
 | `project.path` | null or absolute path | the root for mode `path` |
-| `project.repositoryMetadata` | `protect`, `read-only`, `writable` | cli-sandbox.md §5.4 |
-| `project.readOnly` | list of project-relative paths | made read-only; a missing one becomes an empty read-only directory |
-| `gitConfig` | bool | bind `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` read-only into the private home |
+| `project.rootMarkers` | list of file names | mode `cwd`: the nearest ancestor of the working directory with an entry of one of these names is the root; empty = the working directory (cli-sandbox.md §5.3) |
+| `project.readOnly` | list of project-relative paths | made read-only (the path, or the first component that is not a directory); a missing one becomes an empty read-only directory; a symbolic link on the way refuses the launch (cli-sandbox.md §5.4) |
 | `sessionBus` | bool | start the session-bus proxy (portals); false = no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (I5 exception) |
 | `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and `/etc/nix`, set `NIX_REMOTE=daemon`; needs `nixStore = "all"` |

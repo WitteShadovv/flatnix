@@ -56,13 +56,12 @@ let
       programs ? null,
       extraPackages ? [ ],
       shell ? pkgs.bashInteractive,
-      projectDir ? "cwd-git-root",
-      repositoryMetadata ? "protect",
+      projectDir ? "cwd",
+      projectRootMarkers ? [ ],
       projectReadOnly ? [ ],
       homePerProject ? false,
       network ? false,
       portals ? false,
-      gitConfig ? true,
       binds ? [ ],
       env ? { },
       envPassthrough ? [ ],
@@ -111,10 +110,9 @@ let
         cli = {
           inherit
             projectDir
-            repositoryMetadata
+            projectRootMarkers
             projectReadOnly
             homePerProject
-            gitConfig
             inheritPath
             nixStore
             allowNixDaemon

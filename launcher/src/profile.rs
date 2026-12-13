@@ -42,8 +42,6 @@ pub struct Cli {
     pub name: String,
     pub home: CliHome,
     pub project: CliProject,
-    /// Bind the user's git configuration files read-only into the private home.
-    pub git_config: bool,
     /// Start the session-bus proxy (Flatpak's default rules plus the
     /// profile's policy). Off: no session bus at all.
     pub session_bus: bool,
@@ -69,12 +67,14 @@ pub struct CliHome {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CliProject {
-    /// `cwd-git-root`, `cwd` or `path`.
+    /// `cwd` or `path`.
     pub mode: String,
     #[serde(default)]
     pub path: Option<String>,
-    /// `protect`, `read-only` or `writable`.
-    pub repository_metadata: String,
+    /// With `cwd`: entry names (set by the user) that mark a project root;
+    /// the nearest ancestor of the working directory that has one is the
+    /// root. Empty: the working directory is the root.
+    pub root_markers: Vec<String>,
     /// Project-relative paths made read-only.
     pub read_only: Vec<String>,
 }
@@ -103,6 +103,11 @@ pub fn is_valid_cli_name(s: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
 }
 
+/// A directory entry name: no `/`, not empty, `.` or `..`.
+pub fn is_valid_entry_name(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\0', '\n'])
+}
+
 /// A project-relative path: no leading `/`, no empty, `.` or `..` component.
 pub fn is_valid_relative_path(s: &str) -> bool {
     !s.is_empty()
@@ -122,15 +127,14 @@ impl Cli {
         }
         let p = &self.project;
         match (p.mode.as_str(), &p.path) {
-            ("cwd-git-root" | "cwd", None) => {}
+            ("cwd", None) => {}
             ("path", Some(path)) if is_abs(path) => {}
             _ => return Err(format!("invalid cli.project mode {:?} / path {:?}", p.mode, p.path)),
         }
-        if !matches!(p.repository_metadata.as_str(), "protect" | "read-only" | "writable") {
-            return Err(format!(
-                "invalid cli.project.repositoryMetadata {:?}",
-                p.repository_metadata
-            ));
+        for m in &p.root_markers {
+            if !is_valid_entry_name(m) {
+                return Err(format!("invalid cli.project.rootMarkers entry {:?}", m));
+            }
         }
         for r in &p.read_only {
             if !is_valid_relative_path(r) {
@@ -604,7 +608,8 @@ mod tests {
         let p = Profile::from_json(EX_CLI).unwrap();
         let c = p.cli.as_ref().unwrap();
         assert_eq!(c.name, "my-agent");
-        assert_eq!(c.project.mode, "cwd-git-root");
+        assert_eq!(c.project.mode, "cwd");
+        assert!(c.project.root_markers.is_empty());
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(Profile::from_json(&s).unwrap(), p);
         let bad = |f: &dyn Fn(&mut serde_json::Value)| {
@@ -622,8 +627,18 @@ mod tests {
         assert!(bad(&|v| v["cli"]["project"]["mode"] = serde_json::json!("path")));
         assert!(bad(&|v| v["cli"]["project"]["readOnly"] = serde_json::json!(["../x"])));
         assert!(bad(&|v| v["cli"]["project"]["readOnly"] = serde_json::json!(["/abs"])));
+        assert!(bad(&|v| v["cli"]["project"]["mode"] = serde_json::json!("cwd-git-root")));
+        for m in ["", ".", "..", "a/b"] {
+            assert!(
+                bad(&|v| v["cli"]["project"]["rootMarkers"] = serde_json::json!([m])),
+                "{:?}",
+                m
+            );
+        }
+        // removed options (no tool-specific configuration) are unknown keys
+        assert!(bad(&|v| v["cli"]["gitConfig"] = serde_json::json!(true)));
         assert!(bad(
-            &|v| v["cli"]["project"]["repositoryMetadata"] = serde_json::json!("open")
+            &|v| v["cli"]["project"]["repositoryMetadata"] = serde_json::json!("protect")
         ));
         assert!(bad(&|v| v["cli"]["nixDaemon"] = serde_json::json!(true)));
         assert!(bad(&|v| v["cli"]["shell"] = serde_json::json!("/bin/sh")));
@@ -640,10 +655,14 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).is_err());
         // valid variants
         let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
-        v["cli"]["project"] = serde_json::json!({"mode": "path", "path": "/srv/p", "repositoryMetadata": "read-only", "readOnly": [".envrc", "a/b"]});
+        v["cli"]["project"] =
+            serde_json::json!({"mode": "path", "path": "/srv/p", "rootMarkers": [], "readOnly": [".envrc", "a/b"]});
         v["cli"]["nixStore"] = serde_json::json!("all");
         v["cli"]["nixDaemon"] = serde_json::json!(true);
         v["cli"]["binds"] = serde_json::json!([{"src": "~/.ssh/known_hosts", "dest": "~/.ssh/known_hosts", "mode": "ro", "optional": true}]);
+        Profile::from_json(&v.to_string()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
+        v["cli"]["project"]["rootMarkers"] = serde_json::json!([".git", "flake.nix"]);
         Profile::from_json(&v.to_string()).unwrap();
     }
 

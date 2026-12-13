@@ -1,8 +1,8 @@
 # Sandboxes for CLI tools and coding agents
 
-Status: **implemented** (branch `feat/cli-sandbox`, 2026-12-13), binding
-for cli mode. This document describes the opt-in sandbox for command-line
-tools, aimed at coding-agent CLIs and other dev tools that you run in a
+Status: **implemented** (branch `feat/cli-sandbox`, 2026-12-13; revised
+after the security review the same day, §11), binding for cli mode.
+This document describes the opt-in sandbox for command-line tools, aimed at coding-agent CLIs and other dev tools that you run in a
 project directory. The README has the user-facing summary;
 `docs/architecture.md` (I4, I5), `docs/interfaces.md` (§2, §3, §4, §5) and
 `docs/profile-schema.md` (§10) carry the interface parts. Where the
@@ -52,8 +52,8 @@ security.flatnix.cli.my-agent = {
 ```
 
 After a rebuild, the programs in `pkgs.some-agent`'s `bin/` are on `PATH`
-as wrappers. Run from inside a git checkout, each one starts in a sandbox
-that holds that checkout and a private home `~/.var/cli/my-agent`. The tool
+as wrappers. Run in a project directory, each one starts in a sandbox
+that holds that directory and a private home `~/.var/cli/my-agent`. The tool
 keeps its configuration, state and login there. You log in once, inside the
 sandbox, and flatnix never needs to know where any tool keeps its files.
 
@@ -86,18 +86,17 @@ follows.
 * **The cli path never reads the per-app data** that exists for GUI apps
   (`lib/data/aliases.json`, `excludes.json`, `nix-overrides.json`, the
   Flathub database). No new data file is added.
-* **The one piece of tool knowledge is git's repository layout**, used
-  for three things: finding the project root (`projectDir =
-  "cwd-git-root"`), protecting the files git executes implicitly
-  (`repositoryMetadata = "protect"`, §5.4, including the checks that a
-  `.git` file or `commondir` points back at the project) and sharing your
-  git identity read-only (`gitConfig`, §5.5). This is a property of the *project*, not
-  of the sandboxed tool: whichever tool you sandbox, the project is a git
-  checkout that you will later use with git on the host. Each of the three
-  is a switch, and with all three off the design has no tool knowledge at
-  all. This exception needs the owner's confirmation (§10).
-* **Docs** explain the generic options and show one neutral example. They
-  ship no presets for named tools.
+* **No project format is known either.** An earlier revision knew git's
+  repository layout (a `cwd-git-root` project root, protection of the
+  repository's configuration and hooks, binding `~/.gitconfig`). The owner
+  did not accept that exception (§10), and the security review showed the
+  protection was incomplete anyway (§11). What it did is now done with
+  generic options the user sets: `projectRootMarkers` (names that mark a
+  project root), `projectReadOnly` (paths made read-only) and `binds`
+  (host files such as a configuration file). Their defaults are empty.
+* **Docs** explain the generic options and show how to set them for a
+  common case (a git checkout) as an example. They ship no presets: no
+  default, no data file and no code path names a tool.
 
 ---------------------------------------------------------------------------
 ## 3. Research
@@ -112,10 +111,10 @@ specific from the sandbox:
 |---|---|---|
 | configuration, session state, history, auth token | files under `$HOME` (a dot-directory or `$XDG_CONFIG_HOME`/`$XDG_DATA_HOME`/`$XDG_STATE_HOME`), sometimes an API key in an environment variable | private home (§5.2); `envPassthrough` for keys |
 | network | HTTPS to the vendor's API; for login a browser redirect to a `127.0.0.1` callback, or a device code you type in a browser | `network` shares the host network namespace, so a host browser reaches the callback; `portals` lets `xdg-open` open the browser (§5.7) |
-| the project | read-write at its real path; the git root rather than the cwd, so that the root's instruction files and `.git` are visible | `projectDir` (§5.3) |
+| the project | read-write at its real path; often the repository root rather than the cwd, so that the root's instruction files and the repository are visible | `projectDir`, `projectRootMarkers` (§5.3) |
 | a terminal | full-screen TUI, raw mode, `SIGWINCH`, ^C | the launcher's supervisor (architecture.md §6.12), unchanged |
 | tools | `git`, `rg`, language toolchains, often a shell and `node`/`python` from `PATH` | `extraPackages`, `inheritPath`, `allowNixDaemon` (§5.8, §5.9) |
-| optionally git push | `ssh-agent`, `~/.ssh/known_hosts`, git config | `allowSshAgent`, `binds`, `gitConfig` |
+| optionally git push | `ssh-agent`, `~/.ssh/known_hosts`, git config | `allowSshAgent`, `binds` (the user lists the files) |
 | optionally their own sandbox for the commands they run | bubblewrap (needs user namespaces), or Landlock plus seccomp (needs none), or a container engine | §5.10 |
 
 ### 3.2 Prior art
@@ -209,21 +208,36 @@ The tool needs these to work, so the sandbox does not protect them:
 
 ### 4.3 Residual host escape: code you run later
 
-The tool writes files that **you** later run on the host. This is the main
-residual risk, and no sandbox around the tool can close it:
+The tool writes files that **you**, or programs on the host acting for
+you, later run. This is the main residual risk, and no sandbox around the
+tool can close it:
 
-* git runs some repository files implicitly: `.git/config`
-  (`core.fsmonitor`, `core.pager`, `core.sshCommand`, filter and diff
-  drivers, aliases) and `.git/hooks/*`. flatnix makes these read-only by
-  default (§5.4);
+* host programs run some project files **implicitly**. Git is the
+  common case: the repository's `config` (`core.fsmonitor`, `core.pager`,
+  `core.sshCommand`, filter and diff drivers, aliases) and `hooks/*` run
+  commands, often from a shell prompt that calls git on every `cd`.
+  `projectReadOnly` (§5.4) can make such files read-only, but only the
+  paths you list: the security review ran code on the host through files
+  the tool **adds**, which a list of paths cannot cover (masking a missing
+  `commondir` breaks git on the host, which then fails to read it):
+  a `commondir` file (git then loads the configuration and hooks of a
+  directory the tool made), a `config.worktree` file (with
+  `extensions.worktreeConfig`), a nested repository recorded as a
+  gitlink in the index (a plain `git status` in the user's checkout runs
+  `git status` in it, with its configuration), a repository in a
+  subdirectory (runs when a git-aware prompt shows that directory), and a
+  planted `rebase-merge/git-rebase-todo` with `exec` lines (runs on
+  `git rebase --continue`). Git's own `diff.ignoreSubmodules = dirty`
+  stops the `git status` trigger of the gitlink case, not `git diff`;
+  that is a setting of the user's git, not of flatnix;
 * build files, scripts, `.envrc` (direnv runs it on `cd`), a flake's
-  `shellHook`, editor task files, hook managers that keep hooks in the
-  working tree (`core.hooksPath` pointing into the project) and the code
-  itself are ordinary project files. Anything the tool changed there is
-  code the tool wrote. Review the diff before you run it on the host, or
-  run it in `flatnix-shell` (§5.11). `projectReadOnly` (§5.4) makes
-  chosen in-tree paths read-only, and the launcher warns when the
-  repository's `core.hooksPath` points into the project.
+  `shellHook`, editor task files and the code itself are ordinary project
+  files. Anything the tool changed there is code the tool wrote.
+
+What to do: review the diff before you run anything on the host; run
+git and builds on the project inside `flatnix-shell` (§5.11) after a
+session; or inspect the repository directory and new nested repositories
+first. `projectReadOnly` is defence in depth, not a boundary.
 
 ### 4.4 Grants that change the model
 
@@ -250,10 +264,10 @@ New invariants for cli profiles:
 
 | # | invariant |
 |---|---|
-| C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot` or `/usr`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. The check runs on the realpath; a violation is exit 125 with a message naming the option to use |
+| C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot` or `/usr`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. The check runs on the realpath; a violation is exit 125 with a message naming the option to use. Nor is it chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125 |
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font/icon mount unless the profile grants it (`portals`, `permissions`) |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or cli, that can see the home directory, as `~/.var/app` is |
-| C4 | With `repositoryMetadata = "protect"`, the repository's `config`, `config.worktree` and `hooks/` (and those of its submodules and linked worktrees) are read-only, and a missing `hooks/` is masked by an empty read-only directory, so the tool cannot create one |
+| C4 | Each `projectReadOnly` path, or the first component on the way to it that is not a directory, is read-only; a missing one is an empty read-only directory, so the tool cannot create it; the directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125. Only listed paths are covered (§4.3) |
 | C5 | The environment is the host allowlist of architecture.md §6.6 plus the terminal allowlist (§5.6) plus only the names the user lists. No `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_*` or `PATH` from the host unless granted |
 
 ---------------------------------------------------------------------------
@@ -271,10 +285,10 @@ EVAL                                   BUILD                                  LA
 security.flatnix.cli.<name> ─┐         flatnix-mkprofile wrap-cli            bin/<prog>: exec flatnix-run --profile P -- <orig prog> "$@"
   package, programs,         ├─ lib ─▶  no classification, no app-ID lookup,   flatnix-shell [-s name] [dir] [-- cmd]
   extraPackages, options     │ wrapCli   no DB; base context = empty;         flatnix-run (cli mode)
-                             │           layers = options, then permissions    1. resolve project root (cwd, git root or path) + C1
+                             │           layers = options, then permissions    1. resolve project root (cwd, marker or path) + C1
  wrapper on PATH (hiPrio) ◀──┘           closure = package + shell +            2. private home ~/.var/cli/<name>[/by-project/…]
  flatnix-shell (one script               extraPackages + sh/env providers      3. GUI steps that the context grants, nothing else
-  naming every entry's profile)          writes share/flatnix/<id>.profile.json  4. project, git, nix, binds (step M), chdir
+  naming every entry's profile)          writes share/flatnix/<id>.profile.json  4. project, read-only paths, nix, binds (step M), chdir
                                          and bin/<prog> wrappers               5. supervise as today (§6.12)
 ```
 
@@ -301,7 +315,7 @@ allow `org.freedesktop.Flatpak`.
   defaults below it (`.config`, `.local/share`, `.cache`, `.local/state`),
   so the tool behaves as in a fresh home. `HOST_XDG_*_HOME` are not set.
 * The real `$HOME` is the usual empty tmpfs (architecture.md §6.3). The
-  private home, the project and the read-only git files are mounted at
+  private home, the project and the read-only project paths are mounted at
   their real paths on top of it, so bwrap creates mount points only in
   that tmpfs, never inside the private home or the real home on disk.
 * `~/.var/app` is not created and `/var/{cache,data,config,tmp}` are not
@@ -326,56 +340,70 @@ through the OpenURI portal. An API key can come from your environment
 
 | value | project root |
 |---|---|
-| `"cwd-git-root"` (default) | the nearest ancestor of `realpath(cwd)` (itself included) that has a `.git` entry (a directory, or a file with `gitdir:` for linked worktrees and submodules). If there is none, the cwd itself, with a one-line notice on stderr |
-| `"cwd"` | `realpath(cwd)` |
+| `"cwd"` (default) | `realpath(cwd)`; with `projectRootMarkers`, the nearest ancestor of it (itself included) that has an entry with one of those names (any type, by `lstat`), else the cwd with a one-line notice on stderr |
 | a path | that path (realpath), whatever the cwd |
+
+`projectRootMarkers` (list of file names, default `[ ]`) is the user's
+description of their projects, for example `[ ".git" ]` or
+`[ "flake.nix" ]`. The launcher attaches no meaning to the names.
 
 `flatnix-run --project DIR` (used by `flatnix-shell DIR`) overrides it for
 one launch. The caller is trusted, so this is not a privilege, but C1
 still applies.
 
-The launcher searches for the root itself, with `lstat` and `openat`. It
-never runs `git`, following the rule that no tool is looked up in `$PATH`.
+**Planted links (security review).** The tool can create symbolic links
+in its project. If the user later works in `notes`, a link the tool made
+to `~/.ssh`, `realpath(cwd)` would make `~/.ssh` the next project. So
+when `$PWD` names the working directory (same inode) through a link that
+is not owned by root and leads out of the directory that holds it, the
+launch is refused (exit 125); the message says to `cd` to the real path or
+to name the project. `--project DIR` gets the same check on DIR. A link
+that stays inside its directory (`docs -> real-docs`) and system links
+(owned by root, such as a symlinked `/home`) are accepted. A convenience
+link of your own that leads elsewhere (`~/src -> /data/src`) is refused
+too: use the real path.
+
 Then:
 
-1. C1 check on the root (§4.5). Typical failure: a home directory that is
-   itself a git repository makes `cwd-git-root` resolve to `$HOME`. The
-   message says to use `projectDir = "cwd"` or `flatnix-shell DIR`.
+1. C1 check on the root (§4.5). Typical failure: a home directory that
+   itself has a root marker (a home directory kept in git, with
+   `projectRootMarkers = [ ".git" ]`) resolves to `$HOME`. The message
+   names `projectRootMarkers`, `projectDir` and `flatnix-shell DIR`.
 2. `--bind <root> <root>` (step M, after the home tmpfs and the private
    home).
 3. `--chdir <realpath(cwd)>` if the cwd is inside the root, else
    `--chdir <root>`. bwrap's implicit "chdir to the old cwd, else `$HOME`"
    is not relied on.
 
-### 5.4 Repository metadata and read-only project paths
+### 5.4 Read-only project paths
 
-`repositoryMetadata`:
+`projectReadOnly` (list of project-relative paths, default `[ ]`) is where
+you name the files in your projects that something on the host runs or
+obeys: `.envrc`, a hook directory, a repository's configuration. The
+default is empty because those names depend on your projects and tools.
+For each entry the launcher walks the path from the root (C4):
 
-* `"protect"` (default): the repository directory stays writable, so
-  commits, branches and the index work, but the files git *executes or
-  interprets as commands* are read-only (C4): `config`, `config.worktree`,
-  `hooks/` of the git directory, of each `modules/*` (submodules, recursively,
-  bounded depth) and of each `worktrees/*`. For a linked worktree or
-  submodule (`.git` is a file), the `gitdir:` target and its `commondir`
-  are bound read-write at their real paths, outside the project, with the
-  same protection. A missing `hooks/` gets an empty read-only directory
-  (one `--tmpfs` followed by `--remount-ro`). As a result, the tool cannot
-  set `core.fsmonitor`, aliases, filters, `core.hooksPath`, remotes or the
-  repository's `user.*`; `git config --local` fails with a read-only
-  error.
-* `"read-only"`: the whole git directory is read-only. The tool can read
-  history but not commit.
-* `"writable"`: no protection. The report marks it `CHECK`.
+* the path itself, or the first component on the way that is a file
+  instead of a directory, is bound read-only at itself;
+* if a component is missing, the first missing one gets an empty
+  read-only directory (`--tmpfs` followed by `--remount-ro`), so neither
+  it nor anything below it can be created;
+* every directory above it is bound read-write at itself. That changes
+  nothing about access, but makes it a mount point: the tool cannot
+  rename it (`EBUSY`) and put a directory of its own in its place;
+* a symbolic link on the way refuses the launch (exit 125): the path
+  cannot be protected, and a launch that silently left it writable would
+  fail open;
+* bind sources are passed as file descriptors (`--ro-bind-fd`,
+  `--bind-fd`) that the launcher opens below the project root,
+  component by component with `O_NOFOLLOW`, so a link swapped in after
+  the check cannot redirect a bind.
 
-`projectReadOnly` (list of project-relative paths, default `[ ]`) makes
-further paths read-only, masking missing ones the same way. This is
-where you name **your** in-tree executable files (a hook manager's
-directory, `.envrc`). The default is empty because those names are
-project-specific.
-
-At launch the launcher reads `core.hooksPath` from the repository's
-`config` (one key, a plain INI scan). If it points inside the project and
-is not covered by `projectReadOnly`, it prints one warning.
+A path below a read-only entry is never bound read-write again. Example
+for a git checkout: `[ ".git/config" ".git/hooks" ]` keeps the repository
+writable (commits work) while its configuration and hooks are not, and
+`.git` cannot be renamed. §4.3 lists what this does **not** cover: files
+the tool adds, such as a `commondir` file or a nested repository.
 
 ### 5.5 Base context, sockets and buses
 
@@ -400,21 +428,17 @@ socket or `devices=dri`). Without a session bus,
 `DBUS_SESSION_BUS_ADDRESS` is absent and `/.flatpak-info` gets
 `[Instance] session-bus-proxy` only when a proxy runs.
 
-**Git identity** (`gitConfig = true`, default): if they exist, the host
-files `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` are bound
-read-only at `$HOME/.gitconfig` and `$HOME/.config/git/config` of the
-sandbox. Nothing else from `~/.config/git` (no credential stores). Includes
-that point elsewhere are not followed (git ignores missing includes).
-Commit signing needs the agent socket (`allowSshAgent`, or
-`permissions = [ "--socket=gpg-agent" ]`).
-
 **`binds`** (generic): `{ src; dest ? null; mode ? "ro"; optional ? false;
 create ? false; }`. In `src`, `~` is your real home; in `dest`, `~` is the
-sandbox's home (the private home); `dest` defaults to `src`'s absolute
-path. Validation is that of `extraBinds` (architecture.md §6.11) plus: no
-`src` at or above `$HOME`, under `~/.var` or under `/nix/var`. Example:
-`{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }` for
-`git push` over SSH.
+sandbox's home (the private home); `dest` defaults to `src` (with `~` the
+private home). Validation is that of `extraBinds` (architecture.md §6.11)
+plus: no `src` at or above `$HOME`, under `~/.var` or under `/nix/var`.
+Examples: `{ src = "~/.ssh/known_hosts"; }` for `git push` over SSH;
+`{ src = "~/.gitconfig"; optional = true; }` for your git identity. A
+bound configuration file is readable by the tool, including any token in
+it (an `http.extraHeader`, a credential helper's arguments). Commit
+signing needs the agent socket (`allowSshAgent`, or `permissions = [
+"--socket=gpg-agent" ]`).
 
 ### 5.6 Environment
 
@@ -426,17 +450,19 @@ these cli rules:
   shell (§5.11). `PATH`: §5.8.
 * **Terminal allowlist** (in addition to the host allowlist): `COLUMNS`,
   `LINES`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `COLORFGBG`,
-  `VTE_VERSION`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`,
-  `CLICOLOR_FORCE`. These are terminal capability signals that TUIs read
-  to choose colours and key handling.
+  `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`. These are
+  conventions many terminals and programs share, which TUIs read to
+  choose colours and key handling; variables of one terminal or library
+  are not passed (add them with `envPassthrough`).
 * **Terminal database.** `TERMINFO_DIRS` and `TERMINFO` on NixOS point into
   profiles (`/run/current-system/sw/share/terminfo`) that the sandbox
   does not have, so a TUI under a less common `$TERM` would fail with
   "unknown terminal". The launcher walks those directories like an icon
   farm (architecture.md §6.4): only `<package>/share/terminfo` of each
   link target is bound read-only, and `TERMINFO_DIRS` is rewritten to
-  them. A `TERMINFO` directory outside the store is bound read-only at its
-  path.
+  them. A `TERMINFO` directory is bound read-only at its path only when it
+  is in the store; elsewhere it is dropped (it could be a directory the
+  tool writes).
 * `envPassthrough` (names) and `env` (fixed values, null = unset), as for
   apps. A passed-through secret is of course visible to the tool. It is
   also in the instance's `run-environ` on the host (0400, as in Flatpak).
@@ -517,11 +543,14 @@ The existing generic Chromium/Electron detection of the wrapper builder
 sandbox can then start, so that is the generic consequence of the
 capability, not tool knowledge.
 
-The recommended path, which the docs give first: if a tool's own sandbox
-can be turned off in the tool's configuration, turn it off and rely on
-flatnix. If not, either set `allowUserNamespaces` with the trade-off in
-§4.4, or prefer tools whose inner sandbox uses Landlock and seccomp (those
-nest without it).
+By default, then, a tool that runs the commands it starts through its own
+bubblewrap sandbox cannot run them: its bwrap fails with "No permissions
+to create a new namespace" (seen with a real agent CLI in a probe VM
+during the review). The recommended path, which the docs give first: if
+a tool's own sandbox can be turned off in the tool's configuration, turn
+it off and rely on flatnix. If not, either set `allowUserNamespaces` with
+the trade-off in §4.4, or prefer tools whose inner sandbox uses Landlock
+and seccomp (those nest without it).
 
 ### 5.11 `flatnix-shell`
 
@@ -589,13 +618,12 @@ which only governs GUI wrapping):
 | `programs` | nullOr (listOf str) | `null` | names in `bin/` to wrap; `null` = every executable. Unlisted programs are not installed (never exposed unsandboxed) |
 | `extraPackages` | listOf package | `[ ]` | on the sandbox `PATH` and in the closure |
 | `shell` | package | `pkgs.bashInteractive` | `flatnix-shell`'s default command (`meta.mainProgram` or `bin/<pname>`) |
-| `projectDir` | either (enum `"cwd-git-root"` `"cwd"`) path | `"cwd-git-root"` | §5.3 |
-| `repositoryMetadata` | enum `"protect"` `"read-only"` `"writable"` | `"protect"` | §5.4 |
+| `projectDir` | either (enum `"cwd"`) path | `"cwd"` | §5.3 |
+| `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
 | `projectReadOnly` | listOf str | `[ ]` | project-relative paths made read-only (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
 | `portals` | bool | `false` | session-bus proxy with portal access only (§5.5) |
-| `gitConfig` | bool | `true` | §5.5 |
 | `binds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw); optional ? false; create ? false; }`) | `[ ]` | §5.5 |
 | `env` | attrsOf (nullOr str) | `{ }` | fixed variables (null = unset) |
 | `envPassthrough` | listOf str | `[ ]` | host variable names copied in |
@@ -614,8 +642,7 @@ an unwrapped copy of the same package elsewhere in the profile) and
 `home.packages`. The wrappers carry `flatnixWrapped = true`, so the GUI hook
 leaves them alone. `exclude`, the built-in excludes and `apps.*` do not
 apply to cli entries. The report lists every entry with its grants, `CHECK`
-for `allowNixDaemon`, `allowUserNamespaces`, `nixStore = "all"` and
-`repositoryMetadata = "writable"`.
+for `allowNixDaemon`, `allowUserNamespaces` and `nixStore = "all"`.
 
 Library: `wrapCli { package ? null; name; programs ? null; ... }` in
 `lib/default.nix`, with the same arguments as the module entry.
@@ -626,11 +653,10 @@ Library: `wrapCli { package ? null; name; programs ? null; ... }` in
 "cli": {
   "name": "my-agent",
   "home": { "perProject": false },            // path is always ~/.var/cli/<name>
-  "project": { "mode": "cwd-git-root",        // cwd-git-root | cwd | path
+  "project": { "mode": "cwd",                 // cwd | path
                "path": null,
-               "repositoryMetadata": "protect",
+               "rootMarkers": [],             // file names, set by the user
                "readOnly": [] },
-  "gitConfig": true,
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,
@@ -649,7 +675,8 @@ fails closed. `match.source` is `"cli"`, `match.method` `"cli"`.
 `flatnix-run --profile P [--project DIR] [--] [CMD ...]`. `--project` is
 accepted only for cli profiles (else exit 125). No new environment switch
 (interfaces.md §2.1 stays true). `--print-bwrap-args` covers cli mode,
-including the project and git binds, with no side effects.
+including the project and read-only binds (fd arguments are shown as
+placeholders), with no side effects.
 
 ### 6.4 Wrapper builder
 
@@ -667,12 +694,12 @@ The manifest has `"decision": "wrapped-cli"`.
 | decision | alternatives considered | why |
 |---|---|---|
 | private home as `$HOME` at `~/.var/cli/<name>` | bind per-tool dot-directories of the real home (claudebox, aibox); tmpfs home | the only option without per-tool knowledge; state persists; the real home's dotfiles stay out |
-| `$HOME` is the private home path, not the real home path with the private home bound over it | bind the private home at the real `$HOME` | binding at the real path makes bwrap create mount-point stubs (project path, git files) inside the private home on disk; paths in the tool's state stay valid either way |
+| `$HOME` is the private home path, not the real home path with the private home bound over it | bind the private home at the real `$HOME` | binding at the real path makes bwrap create mount-point stubs (project path, read-only project paths) inside the private home on disk; paths in the tool's state stay valid either way |
 | host network namespace for `network` | `pasta`/`slirp4netns` in a private netns | parity with Flatpak and with login callbacks to `127.0.0.1`; a private mode is §10 |
 | empty base context | the GUI strict profile | a CLI has no use for Wayland, X11 or the GPU; the strict profile would give it the display |
 | keep the Flatpak identity (`/.flatpak-info`, instance dir) | a non-Flatpak "light" mode | invariants I1/I3/I6 and `flatpak ps` keep working; portals identify the tool when `portals` is set |
-| launcher finds the git root itself | run `git rev-parse` | no `$PATH` lookups in the launcher; no git dependency |
-| protect `.git/config` and `hooks` by default | everything writable; whole `.git` read-only | git runs those implicitly on the host; the rest of `.git` must stay writable for commits |
+| no built-in project format: `projectRootMarkers`, `projectReadOnly` and `binds` set by the user | the earlier revision: git root search, protection of git's configuration and hooks and `~/.gitconfig` by default | the owner's rule (§2, §10); the review also showed the built-in protection could be bypassed with files the tool adds (§4.3), so it promised more than it held |
+| `projectReadOnly` fails closed (a link on the way refuses the launch) and binds from fds | warn and skip; bind by path | a protection the user asked for must not silently vanish; a path string can be swapped between check and bind |
 | `allowUserNamespaces` as a new seccomp variant | drop seccomp; allow only in `devel` | keeps every other Flatpak rule; explicit and reported |
 | `allowNixDaemon` forces the whole store | closure plus a live view of new outputs | new build outputs are unknown before the launch |
 | `flatnix-shell` is a generated script | a profile index under `/etc` | no host state, works the same with Home Manager |
@@ -700,14 +727,18 @@ Setup for alice: `~/proj` (a git repository with a commit, `sub/`, a
 of `~/proj`), `~/other-repo/.git`, `~/.ssh/id_test`, `~/secret.txt`,
 `~/.gitconfig` (`user.name = Alice Test`), a session bus with
 `org.flatnix.HostSecret`, the nix-daemon, a running `ssh-agent` with a key.
-Entries: `agent` (`package = agent; network = true;`) and `agent-offline`
-(same package, defaults).
+Entries: `agent` (`package = agent; network = true;` plus the README's
+git example: `projectRootMarkers = [ ".git" ]`, `projectReadOnly = [
+".git/config" ".git/hooks" ]`, a bind of `~/.gitconfig`) and
+`agent-offline` (same package, defaults).
 
 | check | expected |
 |---|---|
-| run from `~/proj/sub` | project root `~/proj`; cwd inside is `~/proj/sub`; reads `~/proj/README`; a file written in `~/proj` appears on the host |
-| `~/proj-wt` | commit succeeds (gitdir and commondir writable); `config` and `hooks/` there read-only |
-| `.git/config`, `.git/hooks/pre-commit`, creating `.git/hooks` when absent | `EROFS`; host files unchanged |
+| run from `~/proj/sub` | project root `~/proj` (marker); cwd inside is `~/proj/sub`; reads `~/proj/README`; a file written in `~/proj` appears on the host |
+| `agent-offline` (defaults) from `~/proj/sub` | the project is `~/proj/sub`; `~/proj/.git` and a git configuration are not visible |
+| `~/proj-wt` | the main checkout's git directory is not visible (no `.git` file is followed); `git status` fails |
+| `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git` | `EROFS` (`EBUSY` for the rename); host files unchanged |
+| `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | exit 125; a link inside the project is accepted |
 | `~/other-repo`, `~/.ssh`, `~/secret.txt`, `~/.var/app`, other `~/.var/cli/*`, `/etc/nixos` | invisible |
 | writes to the real home path, `/etc`, `/nix/store`, `/` | fail or vanish (tmpfs); host unchanged |
 | `$HOME` | `/home/alice/.var/cli/agent`; `getpwuid` agrees; a config file written by run 1 is read by run 2 |
@@ -717,7 +748,7 @@ Entries: `agent` (`package = agent; network = true;`) and `agent-offline`
 | environment | keys within the §6.6 allowlist plus the terminal allowlist plus `envPassthrough`; a host `FOO_SECRET` is absent; a listed `MY_PASSTHROUGH` is present; `env` values set |
 | `/nix/store` | closure only (package, `extraPackages`, shell, sh/env providers) |
 | seccomp, NoNewPrivs, capabilities, `unshare(CLONE_NEWUSER)` | as `check_common_sandbox`; `EPERM` |
-| run from `~` without `.git`; from a dir whose git root is `~` (a `.git` planted in alice's home) | `cwd` fallback with a notice for the first; exit 125 naming `projectDir` for the second |
+| run from `~/plain` (no marker above); from a dir whose marker root is `~` (a `.git` planted in alice's home) | `cwd` fallback with a notice for the first; exit 125 naming `projectRootMarkers` for the second |
 | `flatnix-shell ~/proj -- sh -c 'pwd'` | `~/proj`; `flatnix-shell /` and `flatnix-shell ~` exit 125 |
 | the `--print-bwrap-args` output | passes the existing bwrap option parser and `check_bwrap_argv` (I3-I6), with the cli-specific allowances |
 
@@ -741,20 +772,22 @@ terminfo (a test package installs it there) loads that entry through the rewritt
 | `portals` | `xdg-open https://example.invalid` reaches the OpenURI portal (a stub backend records the call and the app ID `org.flatnix.cli.<name>`); `Ping` of `org.flatnix.HostSecret` refused |
 | `homePerProject` | two projects get two homes; state written in one is not visible in the other |
 | `inheritPath` | from a `nix shell`-style `PATH` with a VM store path, that program runs inside; a `/run/current-system/sw/bin` entry is dropped |
-| `projectReadOnly = [ ".envrc" ]` | writing it fails; the `core.hooksPath` warning appears for a repository that sets it inside the project |
+| `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | writing them fails, a missing one cannot be created, `conf` and `.envrc` cannot be renamed, `conf/other` is writable; a `.envrc` that is a symbolic link refuses the launch (125) |
 
 ### 8.4 Build and evaluation checks
 
-* `launcher` (cargo test): root search (directories, `.git` files,
-  `gitdir:` and `commondir` parsing, symlinked components), every C1
-  refusal, the bind and `chdir` argv of cli mode, the environment build,
-  terminfo farm walking, `--project` refused for GUI profiles.
+* `launcher` (cargo test): root search (markers, symlinked components,
+  planted links that lead out of their directory), every C1 refusal, the
+  `projectReadOnly` walk (ancestors, masks, links refused), the
+  environment build, terminfo farm walking, `--project` refused for GUI
+  profiles, and that the removed options are unknown profile keys.
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are
   unchanged byte for byte; each `userns` variant allows exactly the listed
   syscalls and keeps every other rule.
 * `lib-tests`: a cli wrapper's profile passes `--check-profile`; `programs`
   selection; completions not exported; no `lib/data` or DB file is read
-  (the spec has no such paths).
+  (the spec has no such paths); the default profile's `cli` object names
+  no tool (no `git` anywhere in it).
 * `eval-cli`: option types, the name regex, the warnings (daemon,
   daemon without network, trusted users), `hiPrio`, the Home Manager
   module equivalent, and that the GUI hook leaves the wrappers alone.
@@ -766,7 +799,7 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
 
 1. Launcher: profile `cli` object and schema, project-root search and C1,
    private home and environment, skipping ungranted GUI steps, `--project`,
-   git protection, terminfo, binds; unit tests.
+   read-only project paths, terminfo, binds; unit tests.
 2. Wrapper builder and library: cli spec, `wrapCli`, profile writer;
    `lib-tests`.
 3. Modules: `security.flatnix.cli.*` for NixOS and Home Manager,
@@ -785,10 +818,12 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
 ---------------------------------------------------------------------------
 ## 10. Open questions
 
-* **Owner:** is git's repository layout an acceptable exception to the
-  no-per-tool-knowledge rule (§2)? If not, `projectDir` keeps only `"cwd"`
-  and a path, and `repositoryMetadata` and `gitConfig` are removed; the
-  hooks risk (§4.3) is then documented only.
+* ~~**Owner:** is git's repository layout an acceptable exception to the
+  no-per-tool-knowledge rule (§2)?~~ Answered: no configuration for
+  particular apps may be hard-coded. `projectDir` keeps `"cwd"` and a
+  path, `repositoryMetadata`, `cwd-git-root` and `gitConfig` are removed,
+  and the generic `projectRootMarkers` takes the place of the root search
+  (§11).
 * `network` default: `false` (least privilege, and most agents need it, so
   the user must say so) or `true`?
 * A private network mode (`network = "isolated"`: `pasta` with no host
@@ -810,26 +845,48 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   and `flatnix-shell`; modules/cli.nix connects them to the options.
 * **Per-entry `enable`** (default `true`) exists; the NixOS module adds
   `system.build.flatnixCliReport`. Home Manager has no report option.
-* **Repository protection, beyond §5.4:** the git directories are bound at
-  themselves (mount points), so `.git` cannot be renamed or replaced; the
-  `.git` file of a linked worktree or submodule, `commondir` and `gitdir`
-  files and the `.git` files of submodules in the working tree are
-  read-only too. A `.git` file whose git directory is outside the project
-  is followed only when that directory points back at the project (its
-  `gitdir` file, or `core.worktree`), and `commondir` only when the git
-  directory is one of its `worktrees/<id>`; otherwise the launcher warns
-  and binds nothing, so a `.git` file the tool wrote cannot expose another
-  repository. A protected file that is a symbolic link is not protected
-  (the launcher warns); every bind source is a checked realpath.
-* **Mount points on the host.** Masking a missing `hooks/` or a missing
-  `projectReadOnly` path makes bwrap create an empty directory at that
-  path in the project on the host.
+* **Revision after the security review (2026-12-13).** The first
+  implementation had `projectDir = "cwd-git-root"`, `repositoryMetadata =
+  "protect"` (git directories of the project, its submodules and linked
+  worktrees found and protected, `.git` files and `commondir` checked)
+  and `gitConfig = true` as defaults. The owner's condition (no
+  configuration for particular apps hard-coded) rules them out, and the
+  review found that the protection could be bypassed: a planted
+  `commondir` made host git load a configuration the tool wrote (and the
+  next launch then started without protection), a missing
+  `config.worktree` was not covered, more than 512 worktree or submodule
+  directories truncated the protection, and a nested repository recorded
+  as a gitlink ran its configuration from `git status` in the protected
+  checkout. All of it is removed. In its place: `projectRootMarkers`
+  (§5.3), a stricter `projectReadOnly` (§5.4: first non-directory
+  component, masks, mount points above, links refused, fd binds), `binds`
+  for configuration files, and the documentation of what no list of
+  paths covers (§4.3). A linked worktree or submodule whose git directory
+  is outside the project works inside only with a `binds` entry for that
+  directory, which the user chooses.
+* **Planted links** (review finding): the working directory reached
+  through a link out of its directory, and `--project` through such a
+  link, are refused (§5.3).
+* **`TERMINFO`** outside the store is no longer bound, and the terminal
+  allowlist no longer has a variable of one terminal library (§5.6).
+* **Mount points on the host.** Masking a missing `projectReadOnly` path
+  makes bwrap create an empty directory at that path in the project on
+  the host. The launcher does not remove it when the sandbox exits: on
+  Linux, removing a directory that is a mount point in another mount
+  namespace detaches that mount there, so the cleanup would lift the mask
+  of another sandbox still running on the same project.
+* **Protection is per sandbox.** The read-only binds and mount points
+  exist in the sandbox that set them up. Another sandbox on the same
+  project whose entry does not list the same paths can change, remove or
+  rename them, and (by the rule above) that detaches the binds in the
+  first one. Give every entry you use on a project the same
+  `projectReadOnly`.
+* **Masks and swapped links.** A missing path is masked with `--tmpfs` at
+  its path; that destination is resolved by bwrap. A link that another
+  running sandbox of the same project swaps in at that moment makes the
+  launch fail (bwrap refuses symbolic-link destinations) rather than
+  escape.
 * **Not covered by a VM test:** `portals` (implemented as the filtered
   session-bus proxy plus the document portal; the test VM runs no portal
   stack), the C3 tmpfs on `~/.var/cli` in GUI sandboxes that can see the
-  home directory, `repositoryMetadata = "read-only"`/`"writable"`, and
-  Landlock (not implemented, §5.12).
-* **Residual risk found while implementing:** a repository the tool
-  creates inside the project (a new `.git` directory or file) is the
-  tool's own code with its own `.git/config`; git on the host runs it when
-  you work in that directory.
+  home directory, and Landlock (not implemented, §5.12).

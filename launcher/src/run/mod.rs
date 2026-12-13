@@ -219,6 +219,41 @@ fn mkdir_open_beneath(dirfd: i32, rel: &str, mode: u32) -> std::result::Result<O
     Ok(cur.unwrap())
 }
 
+/// Open `rel` below `dirfd` without following a symbolic link in any
+/// component (O_PATH). `want_dir`: the last component must be a directory
+/// too. Used for the bind sources of `projectReadOnly`.
+fn open_beneath(dirfd: i32, rel: &str, want_dir: bool) -> std::result::Result<OwnedFd, String> {
+    let comps: Vec<&str> = rel.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
+    if comps.is_empty() || comps.contains(&"..") {
+        return Err(format!("invalid path {:?}", rel));
+    }
+    let mut cur: Option<OwnedFd> = None;
+    for (i, c) in comps.iter().enumerate() {
+        let last = i + 1 == comps.len();
+        let base = cur.as_ref().map(|f| f.as_raw_fd()).unwrap_or(dirfd);
+        let mut flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        if !last || want_dir {
+            flags |= libc::O_DIRECTORY;
+        }
+        let fd = util::openat_fd(base, c, flags, 0).map_err(|e| {
+            if util::lstat_at_is_symlink(base, c) {
+                format!("{} is a symbolic link", c)
+            } else {
+                format!("{}: {}", c, e)
+            }
+        })?;
+        // O_PATH|O_NOFOLLOW opens a link itself instead of failing
+        // SAFETY: zeroed stat is a valid out-parameter.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is open, st is a valid out-parameter.
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 || util::is_type(&st, libc::S_IFLNK) {
+            return Err(format!("{} is a symbolic link", c));
+        }
+        cur = Some(fd);
+    }
+    cur.ok_or_else(|| "empty path".to_string())
+}
+
 /// `flatpak_get_timezone`.
 fn host_timezone() -> String {
     if let Some(link) = util::resolve_link("/etc/localtime") {
@@ -417,27 +452,28 @@ struct CliState {
     home: String,
     /// The same, relative to the real home.
     home_rel: String,
-    /// Repository protection, read-only project paths and git configuration
-    /// (step M, in this order).
+    /// `projectReadOnly` (step M), below the project root.
     mounts: Vec<cli::Mount>,
     /// `TERMINFO_DIRS` inside (read-only store directories).
     terminfo: Vec<String>,
-    /// `TERMINFO` inside (bound read-only at its real path).
+    /// `TERMINFO` inside (a store directory, bound read-only).
     terminfo_dir: Option<String>,
 }
 
 /// cli mode, part 1 (docs/cli-sandbox.md 5.2-5.6): project root and C1,
-/// private home, repository layout. Warnings go to stderr.
+/// private home, read-only project paths. Notices go to stderr.
 fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliState> {
     let cwd = std::env::current_dir()
         .ok()
         .and_then(|p| p.to_str().map(str::to_string))
         .ok_or_else(|| Error::usage("cannot determine the working directory"))?;
-    let project = cli::resolve_project(c, opts.project.as_deref(), &cwd).map_err(Error::usage)?;
+    let pwd = std::env::var("PWD").ok();
+    let project = cli::resolve_project(c, opts.project.as_deref(), &cwd, pwd.as_deref()).map_err(Error::usage)?;
     let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
     if let Some(why) = cli::refuse_root(&project.root, &home_real, &h.real_rt) {
-        let hint = if project.root == home_real && c.project.mode == "cwd-git-root" {
-            " (your home directory is a git repository: set projectDir = \"cwd\", or name the              project with flatnix-shell DIR)"
+        let hint = if project.root == home_real && !c.project.root_markers.is_empty() {
+            " (your home directory has one of the projectRootMarkers: change projectRootMarkers or \
+             projectDir, or name the project with flatnix-shell DIR)"
         } else {
             " (choose another directory, or set projectDir)"
         };
@@ -451,55 +487,21 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     }
     let home_rel = cli::private_home_rel(&c.name, c.home.per_project, &project.root);
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
-    let mut warnings = Vec::new();
-    let mut mounts = Vec::new();
-    match cli::git_layout(&project.root) {
-        Ok(Some(layout)) => {
-            for d in [&layout.gitdir, &layout.commondir] {
-                if !util::has_path_prefix(d, &project.root) {
-                    if let Some(why) = cli::refuse_root(d, &home_real, &h.real_rt) {
-                        return Err(Error::usage(format!(
-                            "refusing the git directory {} of the project: it is {}",
-                            d, why
-                        )));
-                    }
-                }
-            }
-            mounts.extend(cli::repository_mounts(
-                &layout,
-                &c.project.repository_metadata,
-                &mut warnings,
-            ));
-            if c.project.repository_metadata != "writable" {
-                if let Some(w) = cli::hooks_path_warning(&layout, &project.root, &c.project.read_only) {
-                    warnings.push(w);
-                }
-            }
-        }
-        Ok(None) => {}
-        Err(e) => warnings.push(e),
-    }
-    mounts.extend(cli::project_read_only(
-        &project.root,
-        &c.project.read_only,
-        &mut warnings,
-    ));
-    if c.git_config {
-        mounts.extend(cli::git_config_mounts(&h.home, &h.config_home, &home));
-    }
-    for w in &warnings {
-        crate::warn(w);
-    }
+    // fail closed: a path the user wants read-only that cannot be protected
+    // refuses the launch
+    let mounts = cli::project_read_only(&project.root, &c.project.read_only).map_err(Error::usage)?;
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
         .unwrap_or_default();
+    // only a directory in the store: the caller's TERMINFO is the
+    // environment's, but a directory elsewhere could be one the tool writes
     let terminfo_dir = std::env::var("TERMINFO")
         .ok()
         .filter(|t| t.starts_with('/'))
         .and_then(|t| util::realpath(&t))
-        .filter(|r| util::is_dir(r) && !util::has_path_prefix(r, &h.real_rt) && !util::has_path_prefix(&home_real, r));
+        .filter(|r| util::is_dir(r) && util::store_root(r).is_some());
     crate::debug(&format!(
-        "cli: project {} (chdir {}), home {}, {} extra mounts",
+        "cli: project {} (chdir {}), home {}, {} read-only project mounts",
         project.root,
         project.chdir,
         home,
@@ -1452,13 +1454,39 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
     }
-    // [+] cli mode: repository metadata, read-only project paths, git
-    // configuration, the user's binds, the Nix daemon, the terminal
-    // database, and the working directory (docs/cli-sandbox.md 5.3-5.9).
+    // [+] cli mode: read-only project paths, the user's binds, the Nix
+    // daemon, the terminal database, and the working directory
+    // (docs/cli-sandbox.md 5.3-5.9).
     if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
-        for m in &c.mounts {
-            let a = m.args();
-            bw.add(&a.iter().map(String::as_str).collect::<Vec<_>>());
+        // Bind sources are fds opened below the project root without
+        // following a link, so a link swapped in after the check cannot
+        // redirect a bind (security review, low finding).
+        let root_fd = if dry || c.mounts.is_empty() {
+            None
+        } else {
+            Some(
+                util::open_fd(
+                    &c.project.root,
+                    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0,
+                )
+                .map_err(|e| Error::setup(format!("{}: {}", c.project.root, e)))?,
+            )
+        };
+        for (i, m) in c.mounts.iter().enumerate() {
+            match m {
+                cli::Mount::At { rel, path, ro } => {
+                    let fd = match &root_fd {
+                        Some(r) => FdSource::Owned(open_beneath(r.as_raw_fd(), rel, !ro).map_err(|e| {
+                            Error::usage(format!("projectReadOnly: {}: {}; refusing to start", path, e))
+                        })?),
+                        None => FdSource::Dry,
+                    };
+                    let opt = if *ro { "--ro-bind-fd" } else { "--bind-fd" };
+                    bw.add_fd_arg(opt, &format!("project-ro-{}", i), fd, Some(path));
+                }
+                cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
+            }
         }
         for b in &cfg.binds {
             match cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? {

@@ -439,19 +439,21 @@ security.flatnix.cli.my-agent = {
 };
 ```
 
-The programs in the package's `bin/` are then wrappers. Run from inside a
-git checkout, each starts in a sandbox with:
+The programs in the package's `bin/` are then wrappers. Each starts in a
+sandbox with:
 
-- **the project**, read-write at its real path: the nearest directory at
-  or above the working directory that contains `.git` (`projectDir`:
-  `"cwd-git-root"`, `"cwd"` or a fixed path). Your home directory, its
-  ancestors, `/`, `~/.var` and system directories are refused;
+- **the project**, read-write at its real path: the working directory
+  (`projectDir`: `"cwd"` or a fixed path; `projectRootMarkers` makes it
+  the nearest directory at or above that has one of the names you list).
+  Your home directory, its ancestors, `/`, `~/.var` and system
+  directories are refused, and so is a working directory reached through
+  a symbolic link that leads out of its directory (a sandboxed tool could
+  have planted it);
 - **a private home** `~/.var/cli/my-agent` as `$HOME` and XDG directories.
   The tool keeps its configuration, state and login there, wherever it
   puts them: log in once inside the sandbox. flatnix knows nothing about
-  any tool; `homePerProject = true` gives each project its own home;
-- your git configuration files, read-only (`gitConfig`), so commits carry
-  your identity;
+  any tool, nor about any project format; `homePerProject = true` gives
+  each project its own home;
 - nothing else of your home, no session bus, display, sound or GPU, no
   SSH agent, no Nix daemon, and only loopback networking unless granted;
 - an allowlisted environment (`envPassthrough` adds names, e.g. an API
@@ -476,6 +478,28 @@ the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
 `allowNixDaemon`, `allowUserNamespaces` and Flatpak finish-args in
 `permissions`.
 
+Nothing about the tools you run in the project is built in either: you
+describe your projects with the generic options. For git checkouts, for
+example:
+
+```nix
+security.flatnix.cli.my-agent = {
+  # …
+  projectRootMarkers = [ ".git" ];                  # the checkout, not the subdirectory
+  projectReadOnly = [ ".git/config" ".git/hooks" ]; # files git runs or obeys
+  binds = [ { src = "~/.gitconfig"; optional = true; } ];  # your identity, read-only
+};
+```
+
+`projectReadOnly` makes each listed path read-only (a missing one, or its
+first missing parent, is masked by an empty read-only directory), keeps
+the directories above it from being renamed, and refuses the launch when a
+symbolic link is in the way. It protects only what you list: a file the
+tool **adds** is not covered, and for git several new files redirect it
+(see below). A bound configuration file is readable by the tool, with any
+token in it. The project is only what the root is: a linked worktree's or
+submodule's git directory outside it is not visible unless you bind it.
+
 **What the tool still has, by design:**
 
 - **The project and its auth token.** It can read every file in the
@@ -484,14 +508,24 @@ the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
   **can send the project and its token anywhere**; the sandbox does not
   filter destinations. With the host network namespace it also reaches
   services on your loopback and abstract Unix sockets of the host.
-- **Code you run later.** Whatever the tool writes, you may run on the
-  host: build files, scripts, `.envrc`, a flake's `shellHook`, the code
-  itself. flatnix keeps the files git runs implicitly (`.git/config`,
-  `.git/hooks`, also of submodules and worktrees) read-only by default
-  (`repositoryMetadata`) and makes `projectReadOnly` paths read-only, but
-  review the diff before you run it outside the sandbox, or run it in
-  `flatnix-shell`. A repository the tool creates inside the project is
-  its own code, with its own `.git/config`.
+- **Code you run later, and code that runs by itself.** Whatever the
+  tool writes, you may run on the host: build files, scripts, `.envrc`,
+  a flake's `shellHook`, the code itself. Some host tools also run files
+  from the project **without you asking**, as soon as you or your shell
+  prompt use them there. Git is the common case: its repository
+  configuration and hooks run commands (`core.fsmonitor`, hooks, filters,
+  pagers), and the tool can change them unless you list them in
+  `projectReadOnly`. Even then it can add new files that git obeys: a
+  `commondir` or `config.worktree` file in the git directory, a nested
+  repository that it records as a submodule (git then runs that
+  repository's configuration from a plain `git status` in **your**
+  checkout), a repository in a subdirectory (it runs as soon as a
+  git-aware prompt shows that directory), or a half-finished rebase whose
+  todo list runs on `git rebase --continue`. `projectReadOnly` is
+  defence in depth, not a boundary: after a session, run git on the
+  project inside `flatnix-shell`, or inspect `.git` and new nested
+  repositories before you run git on the host. Review the diff before
+  you run anything the tool wrote.
 - **Your terminal.** It can write escape sequences (titles, hyperlinks,
   clipboard writes on terminals that allow OSC 52); injecting input
   (`TIOCSTI`) is blocked.
@@ -499,10 +533,13 @@ the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
   see the whole `/nix/store` and download through the daemon even without
   `network`. If your user is in `nix.settings.trusted-users`, it is
   equivalent to root. The module warns.
-- **`allowUserNamespaces`** (for tools that start their own bubblewrap
-  sandbox) exposes the kernel's user-namespace attack surface and uses a
-  flatnix-only seccomp variant. Prefer turning the tool's own sandbox off
-  in its configuration, since flatnix already sandboxes it.
+- **Tools with their own bubblewrap sandbox** (for the commands they
+  run) fail inside flatnix by default ("No permissions to create a new
+  namespace"): turn the tool's own sandbox off in its configuration,
+  since flatnix already sandboxes it, or set `allowUserNamespaces`.
+  That grant exposes the kernel's user-namespace attack surface and uses
+  a flatnix-only seccomp variant. Tools whose own sandbox uses Landlock
+  and seccomp nest without it.
 
 `system.build.flatnixCliReport` lists the entries and their grants. Design,
 threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).

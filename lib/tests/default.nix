@@ -1279,6 +1279,7 @@ let
           env.FOO = "bar";
           envPassthrough = [ "MY_KEY" ];
           projectReadOnly = [ ".envrc" ];
+          projectRootMarkers = [ "flake.nix" ];
           binds = [
             {
               src = "~/.ssh/known_hosts";
@@ -1337,6 +1338,8 @@ let
           jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
+          jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": []}' ${prof one}
           jq -e '.cli.nixDaemon and .cli.nixStore == "all" and (.command.path | map(test("-nix-")) | any)' ${prof one}
           jq -e '.permissions.environment.ELECTRON_DISABLE_SANDBOX == "1"' ${prof electron}
           jq -e '.permissions.environment | has("ELECTRON_DISABLE_SANDBOX") | not' ${prof electronUserns}

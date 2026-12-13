@@ -572,6 +572,47 @@ class CliWrapper(unittest.TestCase):
         self.assertIsNone(WC.PROGRAM_RE.match(".hidden"))
         self.assertIsNone(WC.PROGRAM_RE.match("a/b"))
 
+    def full_spec(self, **cli):
+        sh = self.STORE + "-bash"
+        spec = {
+            "name": "t",
+            "shell": sh + "/bin/bash",
+            "cli": cli,
+            "fhs": {"binSh": sh + "/bin/sh", "usrBinEnv": sh + "/bin/env"},
+            "profileDefaults": {
+                "hostClosures": {},
+                "seccomp": {"filtersDir": sh},
+                "tools": {},
+                "flatpakInfo": {},
+            },
+            "launcher": sh + "/bin/flatnix-run",
+            "wrapperShell": sh + "/bin/sh",
+        }
+        return spec, {sh: []}
+
+    def test_project_options_are_generic(self):
+        # the owner's rule: no tool's configuration files or layout in the
+        # defaults (no git configuration, no repository layout)
+        cli = WC.plan(*self.full_spec())["profile"]["cli"]
+        self.assertEqual(
+            cli["project"], {"mode": "cwd", "path": None, "rootMarkers": [], "readOnly": []}
+        )
+        self.assertNotIn("git", json.dumps(cli).lower())
+        self.assertEqual(cli["binds"], [])
+        cli = WC.plan(
+            *self.full_spec(projectRootMarkers=["flake.nix", ".hg"], projectReadOnly=[".envrc"])
+        )["profile"]["cli"]
+        self.assertEqual(cli["project"]["rootMarkers"], ["flake.nix", ".hg"])
+        self.assertEqual(cli["project"]["readOnly"], [".envrc"])
+        cli = WC.plan(*self.full_spec(projectDir="/srv/p"))["profile"]["cli"]
+        self.assertEqual((cli["project"]["mode"], cli["project"]["path"]), ("path", "/srv/p"))
+        for bad in ("", ".", "..", "a/b"):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(projectRootMarkers=[bad]))
+        for bad in ("cwd-git-root", "rel/path"):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(projectDir=bad))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

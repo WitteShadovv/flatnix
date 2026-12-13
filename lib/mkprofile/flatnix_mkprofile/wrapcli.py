@@ -170,15 +170,17 @@ def plan(spec, graph):
             passthrough.append(n)
 
     c = spec["cli"]
-    project_dir = c.get("projectDir", "cwd-git-root")
-    if project_dir in ("cwd-git-root", "cwd"):
-        project = {"mode": project_dir, "path": None}
+    project_dir = c.get("projectDir", "cwd")
+    if project_dir == "cwd":
+        project = {"mode": "cwd", "path": None}
     elif isinstance(project_dir, str) and project_dir.startswith("/"):
         project = {"mode": "path", "path": project_dir}
     else:
-        raise BuildError(
-            f"cli.{name}.projectDir: {project_dir!r} is not cwd-git-root, cwd or a path"
-        )
+        raise BuildError(f"cli.{name}.projectDir: {project_dir!r} is not cwd or a path")
+    markers = list(c.get("projectRootMarkers") or [])
+    for m in markers:
+        if not isinstance(m, str) or m in ("", ".", "..") or any(ch in m for ch in "/\0\n"):
+            raise BuildError(f"cli.{name}.projectRootMarkers: {m!r} is not a file name")
     read_only = list(c.get("projectReadOnly") or [])
     for r in read_only:
         if (
@@ -267,10 +269,9 @@ def plan(spec, graph):
             "home": {"perProject": bool(c.get("homePerProject"))},
             "project": {
                 **project,
-                "repositoryMetadata": c.get("repositoryMetadata") or "protect",
+                "rootMarkers": markers,
                 "readOnly": read_only,
             },
-            "gitConfig": bool(c.get("gitConfig", True)),
             "sessionBus": portals,
             "nixStore": nix_store,
             "nixDaemon": nix_daemon,
@@ -319,8 +320,6 @@ def grants(spec, nix_store):
             g.append(k)
     if nix_store == "all":
         g.append("nixStore=all")
-    if (c.get("repositoryMetadata") or "protect") != "protect":
-        g.append("repositoryMetadata=" + c["repositoryMetadata"])
     if spec.get("permissions"):
         g.append("permissions=" + " ".join(spec["permissions"]))
     return g

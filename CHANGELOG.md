@@ -53,10 +53,11 @@ The first release (v1). Everything below is new.
   `security.flatnix.cli.<name>` (NixOS and Home Manager, independent of
   `enable`) wraps a tool's programs so they run with the project directory
   read-write, a private home `~/.var/cli/<name>` as `$HOME` (the tool keeps
-  its configuration and login there; nothing is configured per tool), your
-  git configuration read-only, the repository's `config` and hooks
-  read-only, and no session bus, display, network, SSH agent or Nix daemon
-  unless granted. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
+  its configuration and login there; nothing is configured per tool or
+  per project format), the paths you list in `projectReadOnly` read-only,
+  and no session bus, display, network, SSH agent or Nix daemon unless
+  granted. `projectRootMarkers` makes the project the nearest directory
+  with one of the names you list. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
   command in the same sandbox. Grants: `network`, `portals`,
   `allowSshAgent`, `allowNixDaemon`, `allowUserNamespaces` (with
   flatnix-only `userns` seccomp variants), `binds`, `envPassthrough`,

@@ -80,8 +80,7 @@
   "cli": {
     "name": "my-agent",
     "home": { "perProject": false },
-    "project": { "mode": "cwd-git-root", "path": null, "repositoryMetadata": "protect", "readOnly": [] },
-    "gitConfig": true,
+    "project": { "mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [] },
     "sessionBus": false,
     "nixStore": "closure",
     "nixDaemon": false,

@@ -495,33 +495,28 @@ let
           description = "`$SHELL` inside, and the default command of `flatnix-shell` (`meta.mainProgram`).";
         };
         projectDir = mkOption {
-          type = types.either (types.enum [
-            "cwd-git-root"
-            "cwd"
-          ]) (types.strMatching "/.*");
-          default = "cwd-git-root";
+          type = types.either (types.enum [ "cwd" ]) (types.strMatching "/.*");
+          default = "cwd";
           description = ''
             The project directory, bound read-write at its real path:
-            `"cwd-git-root"`, the nearest directory at or above the working
-            directory that contains `.git` (else the working directory);
-            `"cwd"`, the working directory; or an absolute path.
-            `/`, your home directory and its ancestors, `~/.var`, the
-            runtime directory and system directories are refused.
+            `"cwd"`, the working directory (or, with `projectRootMarkers`,
+            the nearest directory at or above it that has a marker); or an
+            absolute path. `/`, your home directory and its ancestors,
+            `~/.var`, the runtime directory and system directories are
+            refused, and so is a working directory reached through a
+            symbolic link that leads out of the directory holding it.
           '';
         };
-        repositoryMetadata = mkOption {
-          type = types.enum [
-            "protect"
-            "read-only"
-            "writable"
-          ];
-          default = "protect";
+        projectRootMarkers = mkOption {
+          type = types.listOf (types.strMatching "[^/]+" // { description = "file name"; });
+          default = [ ];
+          example = [ "flake.nix" ];
           description = ''
-            The project's git directory. `"protect"`: writable (commits
-            work), but the files that git on the host runs or interprets as
-            commands (`config`, `config.worktree`, `hooks/`, also of
-            submodules and linked worktrees) are read-only. `"read-only"`:
-            all of it. `"writable"`: no protection.
+            With `projectDir = "cwd"`: names of files or directories that
+            mark the root of your projects. The project is then the nearest
+            directory at or above the working directory that has one (else
+            the working directory, with a notice). Empty: the working
+            directory itself.
           '';
         };
         projectReadOnly = mkOption {
@@ -529,9 +524,13 @@ let
           default = [ ];
           example = [ ".envrc" ];
           description = ''
-            Project-relative paths made read-only (a missing one is masked by
-            an empty read-only directory): name the files in your projects
-            that something on your host runs (a hook directory, `.envrc`).
+            Project-relative paths made read-only: name the files in your
+            projects that something on your host runs or reads as
+            configuration. A missing path (or its first missing parent) is
+            masked by an empty read-only directory, the directories above it
+            cannot be renamed, and a symbolic link on the way refuses the
+            launch. Files the tool creates elsewhere in the project are not
+            covered.
           '';
         };
         homePerProject = mkOption {
@@ -559,15 +558,6 @@ let
             A session bus filtered to the desktop portals (opening URLs,
             notifications, file chooser) and the document portal. Without it
             the sandbox has no session bus.
-          '';
-        };
-        gitConfig = mkOption {
-          type = types.bool;
-          default = true;
-          description = ''
-            Bind your git configuration files (`~/.gitconfig`,
-            `$XDG_CONFIG_HOME/git/config`), if present, read-only into the
-            private home.
           '';
         };
         binds = mkOption {
