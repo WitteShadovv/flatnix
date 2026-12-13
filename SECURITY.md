@@ -51,8 +51,9 @@ In scope, for example:
   autostart entry) that flatnix claims to rewrite;
 - seccomp, environment or mount differences that make flatnix weaker than
   Flatpak where `docs/architecture.md` §7 says it is identical or stronger;
-- the launcher following attacker-planted symlinks in its runtime
-  directories.
+- the launcher following symlinks that the app planted in a directory it
+  can write, such as its `persist=` or cache directories (the
+  CVE-2024-42472 class).
 
 Out of scope (documented limitations; see the README's *Known gaps*):
 
