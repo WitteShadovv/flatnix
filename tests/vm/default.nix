@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix NixOS VM tests (pkgs.testers.runNixOSTest). Returns an attrset of
 # tests, meant to be merged into `checks.<system>` by tests/default.nix:

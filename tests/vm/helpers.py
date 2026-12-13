@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Prelude of every flatnix VM testScript. The Nix side defines CFG_JSON before
 # this file is inlined, and the driver provides `machine`.
 import configparser

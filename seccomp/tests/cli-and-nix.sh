@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Generator CLI edge cases, Nix-level checks (pathFor validation), and
 # optionally cross-generation checks.

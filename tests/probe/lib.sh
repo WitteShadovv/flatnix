@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # shellcheck shell=bash
 # Shared helpers for the run-*.sh wrappers. Source, don't execute.

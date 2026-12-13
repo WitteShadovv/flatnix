@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """In-sandbox checker for the flatnix VM tests.
 
 Runs inside the sandbox (as bin/<pname>-check of a wrapped test app) and

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build the flatnix Flathub permission database.
 
 Source of truth: the *built* `metadata` keyfile of every app ref on Flathub,

@@ -1,4 +1,8 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Derived from Flatpak (https://github.com/flatpak/flatpak), which is
+// LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
+// by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
 // Port of Flatpak's common/flatpak-run-x11.c (DISPLAY parsing, socket bind,
 // filtered Xauthority), without libXau: the Xauthority format is parsed

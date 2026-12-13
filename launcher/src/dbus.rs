@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // A minimal, blocking D-Bus client: SASL EXTERNAL authentication, unix fd
 // passing, and the marshalling needed for the handful of method calls the

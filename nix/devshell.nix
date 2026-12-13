@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The development shell: every linter, formatter and test runner the
 # justfile, the pre-commit hooks and CI use. flake.nix exposes it as

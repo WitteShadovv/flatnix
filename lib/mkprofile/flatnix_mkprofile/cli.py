@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix-mkprofile CLI (interfaces.md 3):
 #   wrap                               builder of the wrapper derivation ($NIX_ATTRS_JSON_FILE)

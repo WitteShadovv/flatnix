@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # (c) Run the probe inside a real Flatpak sandbox of an installed app, with
 # that app's own permissions (including the user's overrides).

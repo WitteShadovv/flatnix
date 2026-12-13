@@ -2,7 +2,11 @@
  * flatnix-seccomp-gen: emit Flatpak's sandbox seccomp filter as a BPF blob
  * suitable for `bwrap --seccomp FD`.
  *
- * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Derived from Flatpak (https://github.com/flatpak/flatpak), which is
+ * LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
+ * by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
  *
  * This is a faithful port of setup_seccomp() from Flatpak:
  *

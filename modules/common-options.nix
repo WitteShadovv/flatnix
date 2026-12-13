@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Option declarations shared by the NixOS and the Home Manager module
 # (docs/interfaces.md section 5). Both modules mount the result under

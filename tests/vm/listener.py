@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Host-side listener for the network checks: TCP on 127.0.0.1:PORT and an
 abstract unix socket NAME. A sandbox that shares the host network namespace
 can reach both; one with its own netns (no `shared=network`) reaches neither.

@@ -1,9 +1,15 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Derived from Flatpak (https://github.com/flatpak/flatpak), which is
+# LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
+# by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 #
 # Unit tests for flatnix-mkprofile (stdlib unittest).
 #   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir>
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
+#   Copyright © 2014-2018 Red Hat, Inc
+#   Copyright © 2024 GNOME Foundation, Inc.
 
 import json
 import os

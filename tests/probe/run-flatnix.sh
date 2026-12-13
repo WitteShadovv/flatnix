@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # (d) Run the probe through the real flatnix launcher, with an app's generated
 # profile (docs/interfaces.md 2.4, probe hook).

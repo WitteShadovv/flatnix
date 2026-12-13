@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-gpu: the GPU paths of the sandbox (architecture.md 6.3 step K, 6.4) on a
 # VM with a virtio-gpu device and Mesa from hardware.graphics:

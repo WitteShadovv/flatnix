@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Sandbox environment (architecture.md 6.6). Deliberately stricter than
 // Flatpak 1.18.6, which forwards the whole host environment: envp is built

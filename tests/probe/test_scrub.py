@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Self-test for scrub.py / compare.py (no probe run needed).
 
     python3 -I -B tests/probe/test_scrub.py
