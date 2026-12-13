@@ -18,7 +18,7 @@ anybody builds on them.
 | 1 | Background portal / autostart | broken (the written Exec runs real flatpak or fails) | shim; nothing in the portal | S after 0 | do |
 | 2 | Dynamic-launcher portal | same | shim | S after 0 | do |
 | 3a | `flatpak-spawn --host` (session helper) | probably works, untested | a test, `flatpak-spawn` in the closure | S | document, add a VM test |
-| 3b | portal `Spawn` (same-app instance and `--sandbox` sub-sandbox; zypak, Steam pressure-vessel) | `--sandbox` sub-sandboxes implemented (spawn.md); relaunch, zypak, Steam pending | portal service wired to the shim, launcher sub-sandbox mode, fd passing, more `.flatpak-info` keys | L (2-4 weeks) | defer; do only if Electron/Steam demand justifies it |
+| 3b | portal `Spawn` (same-app instance and `--sandbox` sub-sandbox; zypak, Steam pressure-vessel) | `--sandbox` sub-sandboxes, relaunches (`usr-fd`/`app-fd`) and Steam implemented (spawn.md §12, §13); zypak pending | portal service wired to the shim, launcher sub-sandbox mode, fd passing, more `.flatpak-info` keys | L (2-4 weeks) | defer; do only if Electron/Steam demand justifies it |
 | 4 | `flatpak ps/kill/enter` | `ps` tested; `kill`/`enter` should work | tests; native fallback when no real flatpak | S | add tests; shim-native `ps`/`kill` optional |
 | 5 | per-user overrides (`flatpak override`, Flatseal) | build-time only | launcher reads override files | S (prototype exists) | do; keep flatnix's own directory, optional flatpak compatibility |
 
@@ -221,8 +221,8 @@ option 1 below (upstream flatpak-portal with `FLATPAK` pointing at flatnix)
 but with a dedicated binary, `flatnix-spawn`, instead of the shim, and with
 `--usr-fd`/`--app-fd` supported for same-app relaunches (pressure-vessel
 needs them). The study below is kept for its source references.
-**Status:** sandbox-mode sub-sandboxes are implemented (P1, spawn.md §12);
-relaunches, zypak and FHS mode are next.
+**Status:** sandbox-mode sub-sandboxes (P1, spawn.md §12), relaunches,
+FHS mode and Steam (P3, spawn.md §13) are implemented; zypak is next.
 
 **Contract** (`portal/flatpak-portal.c`, handler near line 650): the service
 `org.freedesktop.portal.Flatpak` (from the flatpak package, started as

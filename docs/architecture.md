@@ -343,11 +343,11 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    dolphin, thunar, nemo, pcmanfm), system tools (gparted, gnome-disk-utility,
    virt-manager, seahorse, networkmanagerapplet, blueman), IDEs
    and editors that are used as CLI tools (vim-full, emacs*, vscode*), Nix and
-   flatpak tools, and Steam and the other FHS-env launchers. These are
+   flatpak tools, and the FHS-env launchers other than Steam. These are
    eval-time identity. The list is data so that users can see it. The
    classifier also reports it. FHS-env launchers stay excluded although FHS
    mode (§5.10) can sandbox them: each needs its own profile check and VM
-   test first (Steam also needs the Spawn portal for pressure-vessel).
+   test first. Steam has both (`vm-steam-fhs`, §9.3) and is wrapped.
 
 Decision rationale: wrapping all of `bin/*` of a GUI package is the
 conservative choice. An app must not be reachable unsandboxed under another
@@ -705,8 +705,9 @@ never runs the package's script.
   `permissions`. `privateTmp`, `unshare*`, `dieWithParent` and
   `chdirToPwd` are ignored: flatnix's per-app `/tmp`, namespaces and cwd
   rules apply.
-* **Excludes.** Steam, Lutris, Heroic, Bottles, itch, appimage-run and
-  steam-run stay in the built-in excludes (§5.1 rule 5). `steam-run`'s job
+* **Excludes.** Lutris, Heroic, Bottles, itch, appimage-run and
+  steam-run stay in the built-in excludes (§5.1 rule 5); Steam is wrapped
+  (§9.3). `steam-run`'s job
   is to run arbitrary programs, which a sandbox without home access cannot
   do usefully; `extraPackagesToWrap` sandboxes it (strict profile plus the
   user's grants, `vm-fhs-env`).
@@ -1238,7 +1239,7 @@ cache, SIGSYS without multiarch, nixpkgs' `steam-run`).
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when `security.flatnix.spawn.enable` (NixOS default) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
+| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when `security.flatnix.spawn.enable` (NixOS default) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` |
 | Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
@@ -1325,10 +1326,10 @@ cache, SIGSYS without multiarch, nixpkgs' `steam-run`).
 
 **Status:** §9.1 is implemented for **sandbox mode** (P1: instance
 records, `flatnix-spawn`, sub-sandboxes, module wiring; tested by
-`spawn-units` and `vm-spawn`); relaunch mode is refused until P3 (spawn.md
-§12). §9.2 (zypak) and §9.3 (FHS mode, Steam) are binding design, not yet
-implemented; until they land, §8.3 describes the current Chromium/Electron
-behaviour and Steam stays excluded. The full design, the source
+`spawn-units` and `vm-spawn`) and **relaunch mode** (P3, spawn.md §13).
+§9.3 (FHS mode, Steam) is implemented and tested offline by `vm-fhs-env`
+and `vm-steam-fhs`. §9.2 (zypak) is binding design, not yet implemented;
+until it lands, §8.3 describes the current Chromium/Electron behaviour. The full design, the source
 analysis of the clients and the test plan are in
 [`docs/spawn.md`](spawn.md); this is the summary.
 
@@ -1395,6 +1396,6 @@ host `/etc` or host top-level directory is bound (spawn.md §7). Steam runs
 as `com.valvesoftware.Steam` with Flathub's permissions (`devices=all`,
 `multiarch`, `bluetooth`, `devel`, `per-app-dev-shm`, `persistent=.`),
 the 32-bit GPU closure, and `spawn = all` so that pressure-vessel can start
-Steam Linux Runtime containers through Spawn with `usr-fd`. Steam leaves
-the built-in excludes once FHS mode and the Spawn relaunch path pass their
-VM tests (spawn.md §7.8, §10).
+Steam Linux Runtime containers through Spawn with `usr-fd`. Steam has left
+the built-in excludes (spawn.md §7.8, §13); what stays untested offline is
+listed in spawn.md §10.5 and `tests/vm/README.md`.

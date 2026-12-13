@@ -196,8 +196,8 @@ the FileChooser and Documents portals.
   with these permissions is not meaningfully sandboxed. flatnix masks only
   its own and Flatpak's bookkeeping directories there.
 - **Built-in excludes run unsandboxed.** Terminal emulators, desktop
-  shells, file managers, editors and IDEs, FHS game launchers (Steam,
-  Lutris, steam-run, …) and admin tools are left alone by default
+  shells, file managers, editors and IDEs, FHS game launchers (Lutris,
+  Heroic, Bottles, steam-run, …; not Steam) and admin tools are left alone by default
   (`lib/data/excludes.json`). flatnix warns about installed editors,
   launchers and admin tools that this list excludes.
 - **FHS mode** (`buildFHSEnv` packages such as `steam-run`): flatnix builds
@@ -208,11 +208,25 @@ the FileChooser and Documents portals.
   options (`extraBwrapArgs`, `extraPreBwrapCmds`) are **not applied**: a
   package does not pick its own sandbox grants; the report lists them
   (`CHECK`) and `apps.<name>.extraBinds` or `permissions` grant what is
-  needed. Steam and the other game launchers stay in the built-in excludes
-  until each has its own VM test (Steam also needs the Spawn portal for its
-  Steam Linux Runtime, `docs/spawn.md`); `extraPackagesToWrap` sandboxes
-  one anyway. `fhs.enable = false` passes every FHS package through
-  unsandboxed instead.
+  needed. The other game launchers stay in the built-in excludes until
+  each has its own VM test; `extraPackagesToWrap` sandboxes one anyway.
+  `fhs.enable = false` passes every FHS package through unsandboxed
+  instead.
+- **Steam** (`programs.steam.enable`) runs sandboxed as
+  `com.valvesoftware.Steam` with Flathub's permissions: all devices
+  (controllers; the host still needs `hardware.steam-hardware`, which
+  `programs.steam` enables), `/mnt`, `/media`, `/run/media` for extra
+  libraries, network, X11/Wayland/sound, and Spawn relaunches for the Steam
+  Linux Runtime (pressure-vessel, needed by Proton). Its data lives in
+  `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam of
+  the same ID); a library in `~/.local/share/Steam` is not visible until
+  you move it there or grant it
+  (`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ]`).
+  The Spawn service must be on (`security.flatnix.spawn.enable`, the NixOS
+  default); after enabling it run `systemctl --user restart flatpak-portal`
+  (or `flatnix-flatpak-portal`) once. Offline only Steam's bootstrap is
+  tested; see the manual checklist in `tests/vm/README.md` before relying
+  on it. `exclude = [ "steam" ]` restores the unsandboxed Steam.
 - **Launching by raw store path bypasses the wrapper.** This includes a
   systemd service with `ExecStart=${pkgs.foo}/bin/foo` and an autostart
   entry that points into the unwrapped package. flatnix warns about the
@@ -231,9 +245,10 @@ the FileChooser and Documents portals.
   closure is only evaluated), Home Manager setups other than the tested
   ones (`useUserPackages = false`, `useGlobalPkgs = false` and
   `programs.gpg` are only evaluated), systemd scope naming, setuid bwrap,
-  aarch64 hardware, and Steam or real games in FHS mode (Steam's
-  bootstrapper needs the network; `vm-fhs-env` runs 32-bit programs
-  through `steam-run` offline). Setuid bwrap is refused by the module.
+  aarch64 hardware, and Steam beyond its offline bootstrap (the client
+  update, steamwebhelper, login, games, Proton and a real Steam Linux
+  Runtime need the network; `vm-steam-fhs` covers the bootstrap and
+  pressure-vessel-shaped relaunches). Setuid bwrap is refused by the module.
   [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.

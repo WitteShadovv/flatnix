@@ -23,6 +23,24 @@ The first release (v1). Everything below is new.
   and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
 - Tests: Spawn unit and CLI tests (check `spawn-units`) and `vm-spawn`.
 
+### Steam (v2, phase P3)
+
+- Spawn relaunches (Spawn without `SANDBOX`, `flatpak-spawn` without
+  `--sandbox`) for apps with `spawn = "all"`: the caller's own profile
+  launched again, with pressure-vessel's `usr-fd` (a runtime tree at
+  `/usr`, the caller's root at `/run/parent`), `app-fd`/`EMPTY_APP` and
+  `SHARE_PIDS`. Every fd is checked against what the caller can see.
+- Steam (`programs.steam.enable`) is sandboxed by default: it left the
+  built-in excludes and runs in FHS mode as `com.valvesoftware.Steam` with
+  Flathub's permissions (all devices for controllers, multiarch, devel,
+  bluetooth, per-app `/dev/shm`, `persistent=.`), the 32-bit GPU closure,
+  and `spawn = "all"` so that the Steam Linux Runtime (pressure-vessel)
+  can start its containers. Steam's data is in
+  `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam).
+  `steam-run` stays excluded (sandboxed on request).
+- Test: `vm-steam-fhs` (offline: Steam's bootstrap and runtime setup start
+  inside the sandbox; pressure-vessel-shaped relaunches).
+
 ### Sandboxing
 
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
@@ -62,8 +80,9 @@ The first release (v1). Everything below is new.
   the package's bubblewrap script, without the host `/etc` or host
   directories; multi-arch roots get the `multiarch` seccomp filter, so
   32-bit programs run. The package's own bubblewrap options are not
-  applied. Steam and the other game launchers stay excluded for now;
-  `steam-run` is sandboxed on request (`extraPackagesToWrap`).
+  applied. Steam is sandboxed (see Steam above); the other game launchers
+  stay excluded for now; `steam-run` is sandboxed on request
+  (`extraPackagesToWrap`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not.
 - The launcher supervises the sandbox: exit status, signals (`timeout`,

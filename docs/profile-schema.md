@@ -230,7 +230,7 @@ flatpak-version`).
 | `a11yBus` | `true` | proxy the a11y bus. false gives `[Instance] no-a11y-bus=true` |
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
-| `spawn` | `"none"` (may be absent) | which `org.freedesktop.portal.Flatpak` Spawn requests this app's instances may make: `none` (every request exits 125), `sandbox` (sub-sandboxes, `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches; not implemented yet, refused). Recorded in the instance record; see docs/spawn.md 5.1 |
+| `spawn` | `"none"` (may be absent) | which `org.freedesktop.portal.Flatpak` Spawn requests this app's instances may make: `none` (every request exits 125), `sandbox` (sub-sandboxes, `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches of the same app, with pressure-vessel's `usr-fd`/`app-fd`; docs/spawn.md 5.3). The builder sets `all` for `com.valvesoftware.Steam` (Steam Linux Runtime) unless `apps.<name>.spawn` is set. Recorded in the instance record; see docs/spawn.md 5.1 |
 
 ## 10. `fhs`
 

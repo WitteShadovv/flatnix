@@ -462,8 +462,9 @@ layer.
 **Status:** §6.1, §6.2 (records, `FLATNIX_INSTANCE_ID`), `options.spawn` of
 §6.3, the `spawn.*` and `apps.<name>.spawn` options of §6.5 and the checks
 `spawn-units` and `vm-spawn` of §6.6 are **implemented** (P1, sandbox mode;
-docs/spawn.md §12). The rest (relaunch, `command.wrapper`, `fhs`, zypak,
-`chromiumSandbox`, `fhs.enable`, `vm-zypak`, `vm-steam-fhs`) is binding
+docs/spawn.md §12), and so are relaunches with `usr-fd`/`app-fd`, `fhs`,
+`fhs.enable` and `vm-steam-fhs` (P3, docs/spawn.md §13). The rest
+(`command.wrapper`, zypak, `chromiumSandbox`, `vm-zypak`) is binding
 design, not yet implemented. When a part lands, merge it into the section it
 extends.
 
@@ -490,6 +491,12 @@ caller's fds already in place.
 * Both markers: request grammar, identity checks and sub-instance
   construction of spawn.md §3-§5; the process then supervises bwrap like
   `flatnix-run` (signals, exit status, architecture.md §6.12).
+* Both markers without `--sandbox` (a **relaunch**, spawn.md §5.3; needs
+  `options.spawn = "all"` and a caller that is not itself a sub-sandbox):
+  the caller's profile is launched again by `flatnix-run`'s own code
+  (`run::prepare_relaunch`) with the request's environment, cwd, exposes,
+  `--unshare=network`, pid namespace (`--parent-share-pids`,
+  `--parent-expose-pids`) and `--usr-fd`/`--app-fd`/`--app-path=`.
 * One marker only: exit 125.
 * Exit codes as `flatnix-run`: 125 refused request, 126 setup failure,
   else the payload's status. Messages on stderr prefixed `flatnix-spawn: `
@@ -518,7 +525,7 @@ caller's fds already in place.
 
 | field | type | meaning |
 |---|---|---|
-| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1) |
+| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1). The builder sets `"all"` for `com.valvesoftware.Steam` unless `apps.<name>.spawn` says otherwise |
 | `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/zypak-wrapper"]`) |
 | `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
 

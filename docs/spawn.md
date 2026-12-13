@@ -3,9 +3,12 @@
 Status: **P1 sandbox mode implemented** (2026-12-13): instance records,
 `FLATNIX_INSTANCE_ID`, `flatnix-spawn` with pass-through, identity checks,
 sandbox-mode sub-instances and the module wiring (both modes), tested by
-unit tests and `vm-spawn`. Not implemented yet: relaunch mode (refused with
-125), zypak (P2), FHS mode and Steam (P3). §12 lists where the code differs
-from this design. This document is binding
+unit tests and `vm-spawn`. **P3 implemented** (2026-12-13): FHS mode
+(architecture.md §6.13), relaunch mode with `usr-fd`/`app-fd`/`EMPTY_APP`/
+`SHARE_PIDS` and `/run/parent`, Steam as `com.valvesoftware.Steam` with
+`spawn = all`, Steam out of the built-in excludes; tested by unit tests and
+`vm-steam-fhs` (offline). Not implemented yet: zypak (P2). §12 and §13 list
+where the code differs from this design. This document is binding
 for the implementation of `org.freedesktop.portal.Flatpak` Spawn support,
 Chromium/Electron sandboxing through zypak, and FHS-environment apps such
 as Steam. `docs/architecture.md` §9 and `docs/interfaces.md` §6 summarise
@@ -1069,11 +1072,12 @@ of `modules/{nixos,home-manager,common-options}.nix`.
 
 Where P1 differs from, or narrows, the design above:
 
-* **Relaunch mode** (no `SANDBOX`) is refused with 125 even for
-  `spawn = "all"`. It comes with P3 (it is what pressure-vessel needs).
+* **Relaunch mode** (no `SANDBOX`) was refused with 125 in P1; it is
+  implemented with P3 (§13).
 * `--parent-share-pids` is refused for sub-sandboxes: sharing the caller's
   pid namespace would let a compromised payload signal or inspect the
-  caller's processes. It is only meant for relaunches.
+  caller's processes. It is accepted for relaunches only (same app, same
+  permissions; pressure-vessel needs it).
 * `--socket=`/`--device=`/`--share=ipc` without `--sandbox` and
   `--usr-fd`/`--app-fd`/`--app-path=` with `--sandbox` are refused (the
   portal never emits those combinations). A request without
@@ -1115,3 +1119,140 @@ Where P1 differs from, or narrows, the design above:
 * Mode A (no `services.flatpak.enable`) is evaluated by the flake checks but
   `vm-spawn` runs mode B only: the VM session module installs flatpak's own
   D-Bus service file, which mode A's would duplicate.
+
+---------------------------------------------------------------------------
+## 13. Implementation notes (P3: relaunch mode, Steam)
+
+Code: `launcher/src/run/relaunch.rs` (custom `/usr`, `/run/parent`, `/app`,
+caller environment), `run::prepare_relaunch` (the normal launch in
+`run/mod.rs` with the relaunch modifiers), `spawn::handle_relaunch`
+(`spawn/mod.rs`), `spawn::expose::check_tree` and `list_dir`. FHS mode
+itself is `run/fhs.rs` (merged from `feat/fhs-env`, architecture.md
+§6.13). Builder: `BUILTIN_SPAWN` in `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+Test: `tests/vm/steam.nix` (`vm-steam-fhs`) and one more case in
+`vm-spawn` (a `spawn = sandbox` caller cannot relaunch).
+
+How the relaunch is built, and where it differs from §5.3:
+
+* **Same code as a launch.** `flatnix-spawn` calls the launcher's normal
+  `prepare` with the caller's profile (the store path in its record;
+  `appId` must match) and a `Relaunch` value. Runtime overrides, Flatpak
+  overrides, condition evaluation, the D-Bus proxy, the Wayland security
+  context, per-app directories and the instance are exactly those of a
+  fresh launch; the request can only remove network (`--unshare=network`,
+  also written into `[Context]`), add objects the caller already sees
+  (exposes, `usr-fd`, `app-fd`), choose the pid namespace and set the
+  command, cwd and environment. The probe hook (test builds) is never
+  honoured in a relaunch.
+* **Who may relaunch.** `options.spawn = "all"` and a caller of kind `app`
+  or `relaunch`; a sandbox-mode sub-sandbox (kind `sub-sandbox`) is refused
+  even if it could reach the bus. The record of a relaunch has kind
+  `relaunch`, `parent` = the caller, `root` = the caller's root, so it
+  counts towards `maxInstances`.
+* **Command.** `--command` or the profile's `command.default`, never
+  starting with `-`, after `--`; not resolved against the store closure
+  (§5.5) and without `command.extraArgs` or file forwarding.
+* **Environment.** Without `CLEAR_ENV` the host allowlist from the envp
+  (the caller's `run-environ`), then the profile's `[Environment]`, then the
+  caller's `--env-fd` variables and `--unset-env` names, minus a fixed set
+  the launcher owns (`XDG_RUNTIME_DIR`, `container`, `FLATPAK_ID`,
+  `FLATPAK_SANDBOX_DIR`, bus, Wayland, X11 and Pulse variables), which are
+  set afterwards. `XDG_*_HOME` are set later in the launch and win too.
+* **`usr-fd`.** Checked like an expose (O_PATH, a directory, normalised
+  path, the same inode at that path in the caller's root through
+  `RESOLVE_IN_ROOT`, not a reserved destination; pressure-vessel's
+  `path_to_handle` sends `~/.var/app/<id>/…`, which flatnix binds at the
+  same path). Mounted with `--ro-bind-fd` at `/usr`; `/bin`, `/lib`,
+  `/lib32`, `/lib64`, `/libx32`, `/sbin` → `usr/…` for those present in the
+  tree (looked up beneath the fd, links not followed). The tree's `etc`
+  directory is bound read-only (by fd, beneath the tree, no links) at
+  `/run/flatnix/usr-etc` and each entry (at most 4096 plain names) is
+  linked into `/etc`, except the names flatnix synthesizes (FHS mode's
+  `RESERVED_ETC`) — but `ld.so.cache` and `ld.so.conf` **do** come from the
+  tree: Flatpak has no ld.so cache of its own with a custom `/usr`, and
+  pressure-vessel ships one in its runtime copy. The time zone goes to
+  `/etc/zoneinfo` as in FHS mode (the custom `/usr` is read-only). The FHS
+  root (or the two shims of a non-FHS app) is not mounted.
+* **`/run/parent`.** For an FHS caller: the root's `usr` and `etc`
+  (read-only binds of the store paths) and its top-level links rewritten
+  as relative `usr/…` links; for any other caller an empty `/run/parent/usr`.
+  Always `/run/parent/nix` → `/nix` and `/run/parent/run/opengl-driver{,-32}`
+  → the host driver links when the GPU closures are bound.
+  **[unverified]** whether pressure-vessel's graphics-driver capture finds
+  the NixOS drivers this way: it needs a real Steam Linux Runtime and GPU.
+* **`app-fd`/`EMPTY_APP`.** `app-fd` (checked like `usr-fd`) at `/app`
+  read-only, or an empty `/app`; `/run/parent/app` is an empty directory in
+  both cases (flatnix apps have no `/app`).
+* **FHS relaunch without `usr-fd`.** The command runs directly (not the
+  init script), so the new instance reuses the caller's ld.so cache: the
+  content of its `/run/flatnix/fhs/ld.so.cache`, read confined to the
+  caller's root (regular file, no links, at most 16 MiB) and passed with
+  `--ro-bind-data`. The cache only steers the library lookup of the same
+  app. (A bind by fd does not work here: bwrap resolves
+  `/proc/self/fd/N` of a bind source with `realpath` on the host, and the
+  caller's tmpfs has no host path. The same holds for every expose,
+  `usr-fd` and `app-fd`: an object that only exists in the caller's mount
+  namespace fails with 126; pressure-vessel's runtime copy lives in
+  `~/.var/app/<id>`, which has a host path. Flatpak has the same
+  limitation.)
+* **Pid namespace.** `--parent-share-pids` (pressure-vessel) joins the
+  caller's user and pid namespaces (`--userns`/`--userns2`/`--pidns` from
+  the pidfd-verified caller pid, `--assert-userns-disabled`, no
+  `--unshare-pid`); `--parent-expose-pids` gives a child pid namespace;
+  otherwise new namespaces as in a launch. A setuid bwrap is refused for
+  the first two.
+* **Lifetime.** `--die-with-parent`, signals forwarded to every process in
+  the sandbox except the outer bwrap (as sub-sandboxes), and an own systemd
+  scope even though `flatnix-spawn` runs in the portal's service cgroup.
+* **cwd.** `--chdir` after `--remount-ro /`; a cwd that does not exist in
+  the new instance fails in bwrap (Flatpak behaviour).
+
+Steam (§7.5, §7.8):
+
+* `steam` and `steam-fhsenv` left `lib/data/excludes.json`; `steam-run`
+  stays excluded (§7.7: its job is running arbitrary host programs) and is
+  sandboxed on request. The profile comes from the Flathub entry through
+  the usual layers (`flathub:com.valvesoftware.Steam`, `nix-fhs:multiarch`);
+  `options.spawn = "all"` comes from the builder's built-in per-app value
+  (`apps.<name>.spawn` overrides it; `defaultAccess` does not). No
+  `nix-overrides.json` entry was needed.
+* Steam's two `extraBwrapArgs` are known and dropped (no `CHECK`).
+* Steam's data: Flatpak's layout, so with `persistent=.` the home
+  directory inside is `~/.var/app/com.valvesoftware.Steam` and
+  `XDG_DATA_HOME` is its `data/`; Steam's bootstrap puts the client in
+  `~/.var/app/com.valvesoftware.Steam/data/Steam` (observed in
+  `vm-steam-fhs`).
+* Controllers: `devices=all` binds the host `/dev` (`/dev/input`,
+  `/dev/uinput`, `hidraw*`), `/run/udev` is granted read-only by Flathub's
+  entry; the host needs `hardware.steam-hardware` (udev rules, `uinput`),
+  which `programs.steam` enables.
+* 32-bit graphics: the root's `ld.so.conf` lists `/run/opengl-driver-32/lib`
+  and the launcher binds the 32-bit driver closure;
+  `hardware.graphics.enable32Bit` (set by `programs.steam`) is required,
+  the module warns without it.
+* Offline (`vm-steam-fhs`): the bootstrap unpacks into
+  `~/.var/app/com.valvesoftware.Steam/data/Steam`, `steam.sh` detects
+  Flatpak (`/.flatpak-info`), sets up the scout runtime, runs
+  `steam-runtime-check-requirements`, whose Flatpak sub-sandbox check
+  (`steam-runtime-launch-client --app-path= --share-pids -- /bin/sh -euc
+  'echo "${DISPLAY+DISPLAY_is_set}"'`, a relaunch) passes, and starts the
+  32-bit client, which stops with "Steam needs to be online to update".
+  Steam needs `DISPLAY` in the environment it was launched with: the
+  relaunch takes it from the caller's `run-environ` (Valve's
+  steam-for-linux#10554), so a session must export `DISPLAY` to the
+  systemd/D-Bus activation environment, as for Flathub's Steam.
+* steamwebhelper (`-no-cef-sandbox`) is **still [unverified]**: offline the
+  client never gets that far. Flathub's Steam runs under the same
+  constraints (no user namespaces, Flatpak's seccomp filter, `/.flatpak-info`
+  present), so Valve's Flatpak code path is the one taken; no extra
+  argument is added.
+
+Threats specific to relaunches (in addition to §9):
+
+| threat | handled by |
+|---|---|
+| a relaunch wider than the app | the profile is re-read from the store and evaluated as a fresh launch; the request cannot add a permission, only drop network |
+| `usr-fd`/`app-fd` exposing a host tree the app cannot see | `check_tree`: O_PATH directory, same inode at its path in the caller's root (`RESOLVE_IN_ROOT`, no links), reserved destinations (`/usr`, `/etc`, `/nix`, `/proc`, runtime dir, …) refused |
+| a hostile `etc` in the runtime tree replacing identity files | flatnix's synthesized names always win; entries are plain names only, at most 4096, linked (not bound) from a read-only fd bind beneath the tree |
+| caller variables steering the launcher | they go only into the sandbox's environment; the launcher and bwrap run with the portal-provided envp of the caller's `run-environ` (written by the launcher) and an empty bwrap envp; the fixed set cannot be overridden |
+| sharing the caller's pid namespace | only for relaunches (same app, same permissions); sandbox-mode sub-sandboxes are refused |
