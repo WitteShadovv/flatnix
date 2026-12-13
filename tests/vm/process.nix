@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# vm-process: process, signal and terminal handling of flatnix-run
+# (architecture.md 6.12). No compositor is needed; the test app (proc.py) is
+# a terminal program with a desktop entry, wrapped with the strict profile.
+#   * exit status: the app's exit code, and 128+N when the app dies of
+#     signal N, are the launcher's exit status (as with `flatpak run`);
+#   * SIGTERM, SIGHUP and SIGINT sent to the launcher's pid reach the app
+#     (its handler runs), the launcher exits with the app's status, and no
+#     process of the sandbox outlives the launcher;
+#   * `timeout N <app>` terminates the app (consumer report: the app kept
+#     running after timeout);
+#   * a terminal app started from a non-job-control shell on a pty is in
+#     the terminal's foreground process group: it reads stdin without being
+#     stopped (SIGTTIN), and the shell gets the terminal back afterwards;
+#   * an app that ignores SIGINT (^C in a TUI) keeps the launcher and the
+#     terminal until it exits;
+#   * job control: a stop of the sandbox's process group stops the launcher,
+#     SIGCONT to the launcher resumes the sandbox.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  # run-on-pty CMD: run CMD under `sh -c` (no job control) as the session
+  # leader of a new pty; stdin gets "hello" after 3 s and stays open
+  # for a minute.
+  onPty = pkgs.writeShellScript "vmtest-on-pty" ''
+    # (the feeder is not waited for; its stray `sleep` carries no test mark)
+    exec ${pkgs.coreutils}/bin/timeout 40 ${pkgs.util-linux}/bin/script -q -e -c "$1" /dev/null \
+      < <(exec 2>/dev/null; sleep 3; printf 'hello\n'; exec sleep 60)
+  '';
+  # Unwrapped python on the host side of the pty (terminal checks).
+  fgCheck = pkgs.writeShellScript "vmtest-fg-check" ''
+    exec ${pkgs.python3}/bin/python3 -I -c 'import os; print("SHELLFG", os.tcgetpgrp(0) == os.getpgrp())'
+  '';
+in
+{
+  name = "flatnix-process";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix.enable = true;
+      users.users.${common.user}.packages = [ common.procApp ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        onPty = "${onPty}";
+        fgCheck = "${fgCheck}";
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      machine.wait_for_unit("multi-user.target")
+      machine.wait_for_unit(f"user@{UID}.service")
+      if not CFG["preconditionsOnly"]:
+          BIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-proc"
+          wrapper_script(BIN)
+          failures: list[str] = []
+
+          def soft(cond: bool, msg: str) -> None:
+              if not cond:
+                  machine.log(f"FAIL: {msg}")
+                  failures.append(msg)
+
+          def pat(mark: str) -> str:
+              # a pgrep pattern that does not match the shell running pgrep
+              return f"{mark[:-1]}[{mark[-1]}]"
+
+          def gone(mark: str, timeout: int = 15) -> bool:
+              """True once no process (launcher, bwrap, app) carries `mark`."""
+              try:
+                  machine.wait_until_succeeds(f"! pgrep -f '{pat(mark)}'", timeout=timeout)
+                  return True
+              except Exception:
+                  machine.log(sh(f"ps -eo pid,ppid,pgid,sid,stat,args | grep -e '{pat(mark)}' || true"))
+                  machine.log(sh(f"pkill -KILL -f '{pat(mark)}' || true"))
+                  return False
+
+          def start_bg(mark: str, mode: str = "wait") -> int:
+              """Start the app from a non-job-control `sh -c` in its own session
+              (the launcher is a plain child, like under timeout or a launcher
+              script); return the launcher's pid once the app is ready."""
+              out = f"/tmp/{mark}"
+              alice(f"rm -f {out}.out {out}.rc {out}.sh; setsid -f sh -c "
+                    f"'echo $$ >{out}.sh; {BIN} {mode} {mark} >{out}.out 2>&1 </dev/null; echo $? >{out}.rc' </dev/null >/dev/null 2>&1")
+              machine.wait_until_succeeds(f"grep -q READY {out}.out", timeout=60)
+              return launcher_of(f"{out}.sh")
+
+          def launcher_of(sh_pid_file: str) -> int:
+              """The launcher: the only child of the shell whose pid is in the file."""
+              return int(sh(f"pgrep -P $(cat {sh_pid_file})").split()[0])
+
+          def finish(mark: str) -> tuple[int, str]:
+              machine.wait_until_succeeds(f"test -s /tmp/{mark}.rc", timeout=30)
+              return int(sh(f"cat /tmp/{mark}.rc")), sh(f"cat /tmp/{mark}.out")
+
+          with subtest("exit status propagates"):
+              out = alice(f"{BIN} exit 7; echo rc=$?")
+              soft("rc=7" in out, f"exit 7 -> {out!r}")
+              out = alice(f"{BIN} exit 0; echo rc=$?")
+              soft("rc=0" in out, f"exit 0 -> {out!r}")
+              # bwrap reports an app killed by signal N as 128+N
+              out = alice(f"{BIN} raise USR1; echo rc=$?")
+              soft("rc=138" in out, f"raise USR1 -> {out!r}")
+
+          for sig, num in (("TERM", 15), ("HUP", 1), ("INT", 2)):
+              with subtest(f"SIG{sig} to the launcher pid reaches the app"):
+                  mark = f"vmproc-{sig.lower()}"
+                  pid = start_bg(mark)
+                  sh(f"kill -{sig} {pid}")
+                  rc, out = finish(mark)
+                  soft(f"GOT SIG{sig}" in out, f"SIG{sig}: the app's handler did not run: {out!r}")
+                  # the handler exits 100+N; that status is the launcher's
+                  soft(rc == 100 + num, f"SIG{sig}: launcher exit {rc}, want {100 + num}")
+                  soft(gone(mark), f"SIG{sig}: sandbox processes outlive the launcher")
+
+          with subtest("timeout terminates the app"):
+              mark = "vmproc-timeout"
+              # output to a file: a leftover app would keep a pipe open
+              rc = alice(f"timeout 5 {BIN} wait {mark} >/tmp/{mark}.out 2>&1; echo rc=$?")
+              out = sh(f"cat /tmp/{mark}.out") + rc
+              soft("READY" in out, f"timeout: app did not start: {out!r}")
+              soft("GOT SIGTERM" in out, f"timeout: SIGTERM did not reach the app: {out!r}")
+              soft("rc=124" in out, f"timeout: {out!r}")
+              soft(gone(mark), "timeout: the app outlives `timeout`")
+
+          with subtest("a terminal app keeps its controlling terminal"):
+              rc = alice(f"{CFG['onPty']} \"{BIN} tty; echo rc=\\$?; {CFG['fgCheck']}\" >/tmp/vmproc-tty.out 2>&1 </dev/null; echo script-rc=$?")
+              out = sh("cat /tmp/vmproc-tty.out") + rc
+              machine.log(out)
+              m = re.search(r"TTY (\{.*\})", out)
+              soft(m is not None, f"tty: no report: {out!r}")
+              if m is not None:
+                  rep = json.loads(m.group(1))
+                  soft(rep["isatty"], f"tty: stdin is not a terminal: {rep}")
+                  # (tcgetpgrp/getpgrp are 0 inside the pid namespace, so "fg"
+                  # proves nothing; reading stdin without SIGTTIN does)
+              soft("READ:hello" in out, f"tty: the app could not read the terminal: {out!r}")
+              soft(re.search(r"(?m)^rc=0", out.replace("\r", "")) is not None, f"tty: {out!r}")
+              soft("SHELLFG True" in out, f"tty: the shell did not get the terminal back: {out!r}")
+              soft("script-rc=0" in out, f"tty: {out!r}")
+              soft(gone("proc.py tty"), "tty: leftover processes")
+
+          with subtest("an app that ignores SIGINT keeps the launcher and the terminal"):
+              mark = "vmproc-ignint"
+              alice(f"rm -f /tmp/{mark}.out; setsid -f {CFG['onPty']} \"echo \\$\\$ >/tmp/{mark}.sh; {BIN} ignore {mark}; echo rc=\\$?; {CFG['fgCheck']}\" "
+                    f">/tmp/{mark}.out 2>&1 </dev/null")
+              machine.wait_until_succeeds(f"grep -q READY /tmp/{mark}.out", timeout=60)
+              app = sh(f"pgrep -f 'python3.*proc.py ignore {pat(mark)}'").split()[0]
+              pgid = sh(f"ps -o pgid= -p {app}").strip()
+              launcher = launcher_of(f"/tmp/{mark}.sh")
+              # the terminal's foreground group (tpgid) is the sandbox's group
+              tpgid = sh(f"ps -o tpgid= -p {app}").strip()
+              soft(tpgid == pgid, f"ignint: terminal foreground group {tpgid}, sandbox group {pgid}")
+              # what the terminal does on ^C: SIGINT to its foreground group
+              sh(f"kill -INT -- -{pgid}")
+              sh("sleep 2")
+              soft(machine.execute(f"kill -0 {app}")[0] == 0, "ignint: the app died of an ignored SIGINT")
+              soft(machine.execute(f"kill -0 {launcher}")[0] == 0, "ignint: the launcher returned while the app runs")
+              soft(sh(f"ps -o tpgid= -p {app}").strip() == pgid, "ignint: the sandbox lost the terminal after ^C")
+              machine.execute(f"kill -TERM {launcher}")
+              machine.wait_until_succeeds(f"grep -q SHELLFG /tmp/{mark}.out", timeout=30)
+              out = sh(f"cat /tmp/{mark}.out")
+              machine.log(out)
+              soft("GOT SIGTERM" in out and "rc=115" in out, f"ignint: {out!r}")
+              soft("SHELLFG True" in out, f"ignint: the shell did not get the terminal back: {out!r}")
+              soft(gone(mark), "ignint: leftover processes")
+
+          with subtest("job control: stop and continue"):
+              mark = "vmproc-stop"
+              pid = start_bg(mark)
+              app = sh(f"pgrep -f 'python3.*proc.py wait {pat(mark)}'").split()[0]
+              pgid = sh(f"ps -o pgid= -p {app}").strip()
+              soft(pgid != sh(f"ps -o pgid= -p {pid}").strip(), "the sandbox shares the launcher's process group (CVE-2026-97029)")
+              sh(f"kill -TSTP -- -{pgid}")
+              try:
+                  machine.wait_until_succeeds(f"ps -o stat= -p {pid} | grep -q T", timeout=10)
+              except Exception:
+                  soft(False, "stop: the launcher did not stop with the sandbox")
+              sh(f"kill -CONT {pid}")
+              try:
+                  machine.wait_until_succeeds(f"ps -o stat= -p {app} | grep -qv T", timeout=10)
+              except Exception:
+                  soft(False, "stop: SIGCONT to the launcher did not resume the app")
+              sh(f"kill -TERM {pid}")
+              rc, out = finish(mark)
+              soft("GOT SIGTERM" in out and rc == 115, f"stop: {rc} {out!r}")
+              soft(gone(mark), "stop: leftover processes")
+
+          check(failures == [], "process handling:\n  " + "\n  ".join(failures))
+    '';
+}

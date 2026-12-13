@@ -98,6 +98,17 @@ let
     echo 'echo RAN > /tmp/flatnix-vmtest-fish-ran' > $out/share/fish/vendor_conf.d/evil.fish
   '';
 
+  # vm-process: a terminal program (proc.py) with a desktop entry, so it is
+  # wrapped (strict profile) like any GUI app.
+  procApp = pkgs.runCommand "flatnix-vmtest-proc-1.0" { } ''
+    mkdir -p $out/bin $out/share/applications
+    printf '#!${pkgs.runtimeShell}\nexec ${pkgs.python3}/bin/python3 -I ${./proc.py} "$@"\n' \
+      > $out/bin/flatnix-vmtest-proc
+    chmod +x $out/bin/flatnix-vmtest-proc
+    printf '[Desktop Entry]\nType=Application\nName=proc\nExec=flatnix-vmtest-proc\n' \
+      > $out/share/applications/flatnix-vmtest-proc.desktop
+  '';
+
   # In the user's Nix profile (probe F1): an icon theme (mounted under
   # /run/host/profile-share) and a package with only app icons (its store
   # path must not appear in any sandbox).
@@ -281,6 +292,7 @@ in
     persistPermissions
     mkTestApp
     evilApp
+    procApp
     iconTheme
     userIcons
     hmFile
