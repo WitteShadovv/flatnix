@@ -57,6 +57,11 @@ Run with `./parity.sh` (see `README.md`, "Regenerating the references").
   * headless weston;
   * stand-in pulse, pipewire and gpg-agent sockets and a canary socket;
   * the probe also checks the real home (`PROBE_HOST_HOME`).
+* **Scrubbing:** `scrub.py` (see `README.md`) before anything is stored.
+  Hardware-specific device nodes become placeholders: `/dev/<gpu-N>` for
+  vendor GPU nodes, `<dri-card-N>`/`<dri-render-N>` in `/dev/dri`,
+  `<input-event-N>`, `<disk-N>` and so on, numbered the same way in every
+  file of the run.
 * **Comparison:** `compare.py --host host.json` in both directions:
   * `compare-flatpak-vs-flatnix-<app>.txt`: MORE means flatnix grants more.
   * `compare-flatnix-vs-flatpak-<app>.txt`: MORE means Flatpak grants more.
@@ -128,9 +133,10 @@ whatever `devices` says, exactly as Flatpak always mounts its
 The Flatpak side of this run has no GL extension mounted, because the
 throwaway installation had none installed. A normal Flatpak install would
 show the extension's mounts instead. **Not a bug:** GPU access itself is
-governed by `/dev/dri`/`/dev/nvidia*`, which match exactly.
+governed by `/dev/dri` and the vendor GPU nodes (`/dev/<gpu-N>` in the
+scrubbed reports), which match exactly.
 
-### 4. `/run/host/profile-share` (all apps), and `/nix/store` 38 → 590 entries (Calculator)
+### 4. `/run/host/profile-share` (all apps), and `/nix/store` 38 → 578 entries (Calculator)
 
 flatnix binds the `share/icons` directories behind the user's Nix profiles
 (`~/.nix-profile`, `/etc/profiles/per-user/$USER`) at
@@ -147,7 +153,7 @@ The larger `/nix/store` listing has these parts:
 * the icon-only binds above.
 
 For the three `filesystems=host` apps the direction flips. Flatpak exports the
-host's `/nix` and sees all ~70 000 store entries; flatnix sees 549–614.
+host's `/nix` and sees all ~106 000 store entries; flatnix sees 537–602.
 **Not a bug in the sandbox sense** (everything is read-only public store
 content). But see F1.
 
@@ -170,9 +176,10 @@ Home Manager or `nix profile`. Possible fixes:
 * or hide the store directory listing (`--perms 0111 --dir /nix/store`
   before the binds).
 
-Evidence (captured before the fix):
+Evidence (from the capture before the fix, which the current references
+replace):
 
-* `reference/compare-flatpak-vs-flatnix-org.gnome.Calculator.txt`, lines
+* `reference/compare-flatpak-vs-flatnix-org.gnome.Calculator.txt` had
   `/run/host entries: + [profile-share]` and
   `/nix/store entries_count: 38 -> 590`;
 * the dry-run argv (`flatnix-run --print-bwrap-args`) of the Calculator
@@ -189,10 +196,11 @@ package list of the user's profiles is no longer visible; what remains
 visible is the theme's own store name, which the app can learn from the
 icon-theme setting anyway. The 20 system-profile packages stay visible, as
 under Flatpak. `tests/vm` (`vm-basic`) asserts that no package of the user's
-profile is bound and that its theme is. The references in `reference/` were
-captured before this fix; a recapture shows `/run/host/profile-share` only
-when the user's profile has an icon theme, and a `/nix/store` listing
-without the user-profile packages.
+profile is bound and that its theme is. The references in `reference/` are
+a recapture after this fix: `/run/host/profile-share` is still there
+because the capturing user's profile has an icon theme, and the Calculator's
+`/nix/store` listing shrank from 590 to 578 entries (the user-profile
+packages are gone; the theme's own store path stays).
 
 ### 5. `/run/host/root/<runtime dir>/{.flatpak,.dbus-proxy,.flatnix}` tmpfs (host apps, neutral)
 

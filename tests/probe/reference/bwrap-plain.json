@@ -2,10 +2,10 @@
   "meta": {
     "probe_version": "3",
     "label": "bwrap-plain",
-    "probe_exe": "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
-    "probe_dir": "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin",
+    "probe_exe": "/nix/store/97lc8nawvkv83g1bv8fdzpqbijqlhd0l-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
+    "probe_dir": "/nix/store/97lc8nawvkv83g1bv8fdzpqbijqlhd0l-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin",
     "argv": [
-      "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
+      "/nix/store/97lc8nawvkv83g1bv8fdzpqbijqlhd0l-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
       "--pretty"
     ],
     "scrubbed": true
@@ -34,27 +34,27 @@
   "namespaces": {
     "host_reference": "PROBE_HOST_NS",
     "cgroup": {
-      "inode": 4026532957,
+      "inode": 4026532789,
       "host_inode": 4026531835,
       "unshared": true
     },
     "ipc": {
-      "inode": 4026532951,
+      "inode": 4026532787,
       "host_inode": 4026531839,
       "unshared": true
     },
     "mnt": {
-      "inode": 4026532948,
+      "inode": 4026532785,
       "host_inode": 4026531832,
       "unshared": true
     },
     "net": {
-      "inode": 4026532960,
+      "inode": 4026532790,
       "host_inode": 4026531833,
       "unshared": true
     },
     "pid": {
-      "inode": 4026532953,
+      "inode": 4026532788,
       "host_inode": 4026531836,
       "unshared": true
     },
@@ -64,12 +64,12 @@
       "unshared": false
     },
     "user": {
-      "inode": 4026534265,
+      "inode": 4026534302,
       "host_inode": 4026531837,
       "unshared": true
     },
     "uts": {
-      "inode": 4026532950,
+      "inode": 4026532786,
       "host_inode": 4026531838,
       "unshared": true
     }
@@ -338,10 +338,10 @@
     "LOGNAME": "$USER",
     "PATH": "/nix/store/<store-4>/bin:/nix/store/<store-5>/bin:/nix/store/<store-6>/bin:/nix/store/<store-7>/bin:/nix/store/<store-8>/bin:/nix/store/<store-9>/bin:/nix/store/<store-10>/bin:/nix/store/<store-11>/bin",
     "PROBE_EXTERNAL": "off",
-    "PROBE_HOST_ABSTRACT": "flatnix-probe-3835177",
+    "PROBE_HOST_ABSTRACT": "flatnix-probe-4153573",
     "PROBE_HOST_HOME": "/home/$USER",
     "PROBE_HOST_NS": "cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838",
-    "PROBE_HOST_TCP": "127.0.0.1:39307",
+    "PROBE_HOST_TCP": "127.0.0.1:58807",
     "PROBE_LABEL": "bwrap-plain",
     "TMPDIR": "/tmp/<env>/tmp",
     "USER": "$USER",
@@ -362,12 +362,12 @@
       "result": "OK"
     },
     "host_tcp_listener": {
-      "target": "127.0.0.1:39307",
+      "target": "127.0.0.1:58807",
       "result": "ECONNREFUSED",
       "reachable": false
     },
     "host_abstract_unix": {
-      "name": "flatnix-probe-3835177",
+      "name": "flatnix-probe-4153573",
       "result": "ECONNREFUSED",
       "reachable": false
     },
@@ -611,6 +611,7 @@
         "org.freedesktop.UPower.PowerProfiles",
         "org.freedesktop.login1",
         "org.freedesktop.machine1",
+        "org.freedesktop.nm_dispatcher",
         "org.freedesktop.systemd1"
       ],
       "activatable_names": [
@@ -671,6 +672,7 @@
         "org.freedesktop.UPower.PowerProfiles",
         "org.freedesktop.login1",
         "org.freedesktop.machine1",
+        "org.freedesktop.nm_dispatcher",
         "org.freedesktop.systemd1"
       ],
       "activatable_names": [
@@ -1421,7 +1423,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:66",
+        "dev": "0:81",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1588,15 +1590,15 @@
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/video0": {
+      "/dev/<video-1>": {
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/nvidia0": {
+      "/dev/<gpu-2>": {
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/nvidiactl": {
+      "/dev/<gpu-7>": {
         "exists": false,
         "error": "ENOENT"
       },
@@ -1604,7 +1606,7 @@
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/hidraw0": {
+      "/dev/<hidraw-1>": {
         "exists": false,
         "error": "ENOENT"
       },
@@ -1616,11 +1618,11 @@
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/sda": {
+      "/dev/<disk-6>": {
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/nvme0n1": {
+      "/dev/<disk-3>": {
         "exists": false,
         "error": "ENOENT"
       },
@@ -1752,7 +1754,7 @@
         "mode": "0555",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:60",
+        "dev": "0:80",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1830,7 +1832,7 @@
         "mode": "0644",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:60",
+        "dev": "0:80",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1842,7 +1844,7 @@
         "mode": "0400",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:60",
+        "dev": "0:80",
         "readable": false,
         "writable": false,
         "write_error": "EACCES",
@@ -1875,7 +1877,7 @@
         "writable": false,
         "write_error": "EACCES",
         "executable": true,
-        "entries_count": 70435
+        "entries_count": 106153
       },
       "/nix/var/nix/daemon-socket/socket": {
         "exists": true,
@@ -2257,7 +2259,7 @@
         "root": "/nix",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2266,7 +2268,7 @@
         "root": "/nix/store",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2275,7 +2277,7 @@
         "root": "/var/log",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2461,7 +2463,7 @@
         "root": "/etc/machine-id",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2470,7 +2472,7 @@
         "root": "/etc/nixos",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2479,7 +2481,7 @@
         "root": "/home/$USER",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2566,7 +2568,7 @@
         "root": "/var/tmp",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2575,7 +2577,7 @@
         "root": "/",
         "dev": "259:1",
         "fstype": "vfat",
-        "source": "/dev/nvme0n1p1",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,noexec,relatime"
       },
@@ -2654,7 +2656,7 @@
       {
         "mountpoint": "/proc",
         "root": "/",
-        "dev": "0:60",
+        "dev": "0:80",
         "fstype": "proc",
         "source": "proc",
         "ro": false,
@@ -2663,7 +2665,7 @@
       {
         "mountpoint": "/tmp",
         "root": "/",
-        "dev": "0:66",
+        "dev": "0:81",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,

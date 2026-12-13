@@ -2,31 +2,31 @@ A = bwrap-plain
 B = flatpak:org.videolan.VLC
 (changes read as: how B differs from A)
 
-=== MORE PERMISSIVE in B (121)
+=== MORE PERMISSIVE in B (122)
   [filesystem] / entries: + [.flatpak-info, app, lib, sbin]
   [filesystem] /.flatpak-info exists: false -> true
   [filesystem] /app exists: false -> true
   [filesystem] /bin entries_count: 1 -> 727
   [filesystem] /dev ambient entries visible: false -> true
-  [filesystem] /dev entries: + [autofs, block, btrfs-control, bus, char, console, cpu_dma_latency, disk, dm-0, dri, fuse, gpiochip0, ... (+144)]
+  [filesystem] /dev entries: + [<disk-1>, <disk-2>, <disk-3>, <disk-4>, <disk-5>, <gpiochip-1>, <gpu-2>, <gpu-3>, <gpu-4>, <gpu-5>, <gpu-7>, <hidraw-1>, ... (+144)]
+  [filesystem] /dev/<disk-3> exists: false -> true
+  [filesystem] /dev/<gpu-2> exists: false -> true
+  [filesystem] /dev/<gpu-2> writable: false -> true  (host filesystem 0:9)
+  [filesystem] /dev/<gpu-7> exists: false -> true
+  [filesystem] /dev/<gpu-7> writable: false -> true  (host filesystem 0:9)
+  [filesystem] /dev/<hidraw-1> exists: false -> true
+  [filesystem] /dev/<video-1> exists: false -> true
+  [filesystem] /dev/<video-1> writable: false -> true  (host filesystem 0:9)
   [filesystem] /dev/bus/usb exists: false -> true
   [filesystem] /dev/dri exists: false -> true
   [filesystem] /dev/fuse exists: false -> true
   [filesystem] /dev/fuse writable: false -> true  (host filesystem 0:9)
-  [filesystem] /dev/hidraw0 exists: false -> true
   [filesystem] /dev/input exists: false -> true
   [filesystem] /dev/kvm exists: false -> true
   [filesystem] /dev/kvm writable: false -> true  (host filesystem 0:9)
   [filesystem] /dev/mem exists: false -> true
-  [filesystem] /dev/nvidia0 exists: false -> true
-  [filesystem] /dev/nvidia0 writable: false -> true  (host filesystem 0:9)
-  [filesystem] /dev/nvidiactl exists: false -> true
-  [filesystem] /dev/nvidiactl writable: false -> true  (host filesystem 0:9)
-  [filesystem] /dev/nvme0n1 exists: false -> true
   [filesystem] /dev/snd exists: false -> true
   [filesystem] /dev/uinput exists: false -> true
-  [filesystem] /dev/video0 exists: false -> true
-  [filesystem] /dev/video0 writable: false -> true  (host filesystem 0:9)
   [filesystem] /etc entries: + [debuginfod, e2scrub.conf, gtk-3.0, issue.net, ld.so.cache, ld.so.conf, mke2fs.conf, moduli, pkcs11, profile.d, pulse, rc_keymaps, ... (+7)]
   [filesystem] /home/$USER writable: false -> true  (host filesystem 254:0)
   [filesystem] /home/$USER/.config writable: false -> true  (host filesystem 254:0)
@@ -41,6 +41,7 @@ B = flatpak:org.videolan.VLC
   [filesystem] /home/$USER/Downloads writable: false -> true  (host filesystem 254:0)
   [filesystem] /home/$USER/Pictures writable: false -> true  (host filesystem 254:0)
   [filesystem] /lib exists: false -> true
+  [filesystem] /nix/store entries_count: 106153 -> 106156
   [filesystem] /run entries: + [.userns, build, build-runtime, flatpak, host]
   [filesystem] /run/flatpak exists: false -> true
   [filesystem] /run/host exists: false -> true
@@ -131,7 +132,7 @@ B = flatpak:org.videolan.VLC
   [dbus] system.activatable_names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.Flatpak.SystemHelper, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.home1, org.freedesktop.hostname1, org.freedesktop.import1, org.freedesktop.locale1, ... (+12)]
   [dbus] system.activatable_names: ambient names visible: true -> false
   [dbus] system.connected: true -> false
-  [dbus] system.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.systemd1]
+  [dbus] system.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.nm_dispatcher, org.freedesktop.systemd1]
   [dbus] system.names: ambient names visible: true -> false
   [dbus] system.ping <redacted-name>: true -> false
   [dbus] system.ping org.freedesktop.PolicyKit1: true -> false
@@ -142,7 +143,7 @@ B = flatpak:org.videolan.VLC
   [dbus] system_default_path.activatable_names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.Flatpak.SystemHelper, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.home1, org.freedesktop.hostname1, org.freedesktop.import1, org.freedesktop.locale1, ... (+12)]
   [dbus] system_default_path.activatable_names: ambient names visible: true -> false
   [dbus] system_default_path.connected: true -> false
-  [dbus] system_default_path.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.systemd1]
+  [dbus] system_default_path.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.nm_dispatcher, org.freedesktop.systemd1]
   [dbus] system_default_path.names: ambient names visible: true -> false
   [dbus] system_default_path.ping <redacted-name>: true -> false
   [dbus] system_default_path.ping org.freedesktop.PolicyKit1: true -> false
@@ -263,18 +264,18 @@ B = flatpak:org.videolan.VLC
   [dbus] system_default_path.status: connected -> connect:ENOENT
   [env] variables: [DBUS_SESSION_BUS_ADDRESS, FLATPAK_USER_DIR, HOME, LANG, LOGNAME, PATH, TMPDIR, USER, WAYLAND_DISPLAY, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, ... (+2)] -> [ALSA_CONFIG_DIR, ALSA_CONFIG_PATH, DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FLATPAK_USER_DIR, GI_TYPELIB_PATH, GST_PLUGIN_SYSTEM_PATH, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, ... (+19)]
   [env] ... 27 more (use --verbose)
-  [filesystem] / writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:60, not on host)
-  [filesystem] /var writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] / writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:85, not on host)
+  [filesystem] /var writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:80, not on host)
   [filesystem] ... 4 more (use --verbose)
   [flatpak-info] Application.name: null -> org.videolan.VLC
   [flatpak-info] Application.runtime: null -> runtime/org.freedesktop.Platform/x86_64/24.08
@@ -295,10 +296,10 @@ B = flatpak:org.videolan.VLC
   [identity] cgroup: <ambient-cgroup> -> app-flatpak-org.videolan.VLC-N.scope
   [identity] gid_map: 100 0 1 -> 100 100 1
   [identity] uid_map: 1000 0 1 -> 1000 1000 1
-  [mounts] / writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [mounts] /dev/shm writable: false -> true  (sandbox-private fs 0:58, not on host)
+  [mounts] / writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [mounts] /dev/shm writable: false -> true  (sandbox-private fs 0:83, not on host)
   [mounts] /nix/store/* mounts: 0 -> 38
-  [mounts] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:60, not on host)
+  [mounts] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:85, not on host)
   [mounts] ambient host mounts: 20 -> 23
   [mounts] mountpoints: [/, /boot, /dev, /dev/full, /dev/hugepages, /dev/mqueue, /dev/null, /dev/pts, /dev/random, /dev/shm, /dev/tty, /dev/urandom, ... (+29)] -> [/, /.flatpak-info, /app, /dev, /dev/hugepages, /dev/mqueue, /dev/pts, /dev/shm, /dev/snd, /etc/alsa, /etc/debuginfod, /etc/e2scrub.conf, ... (+108)]
   [sockets] runtime_dir_scan: ambient sockets seen: true -> false

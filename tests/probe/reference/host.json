@@ -2,10 +2,10 @@
   "meta": {
     "probe_version": "3",
     "label": "host (masked)",
-    "probe_exe": "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
-    "probe_dir": "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin",
+    "probe_exe": "/nix/store/97lc8nawvkv83g1bv8fdzpqbijqlhd0l-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
+    "probe_dir": "/nix/store/97lc8nawvkv83g1bv8fdzpqbijqlhd0l-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin",
     "argv": [
-      "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
+      "/nix/store/97lc8nawvkv83g1bv8fdzpqbijqlhd0l-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
       "--pretty"
     ],
     "scrubbed": true
@@ -27,7 +27,7 @@
     "setgroups": "deny\n",
     "hostname": "<hostname>",
     "pid1_comm": "systemd\n",
-    "visible_processes": 441,
+    "visible_processes": 477,
     "cgroup": "<ambient-cgroup>",
     "max_user_namespaces": "2147483647\n"
   },
@@ -44,7 +44,7 @@
       "unshared": false
     },
     "mnt": {
-      "inode": 4026532948,
+      "inode": 4026534303,
       "host_inode": 4026531832,
       "unshared": true
     },
@@ -64,7 +64,7 @@
       "unshared": false
     },
     "user": {
-      "inode": 4026532945,
+      "inode": 4026534302,
       "host_inode": 4026531837,
       "unshared": true
     },
@@ -338,10 +338,10 @@
     "LOGNAME": "$USER",
     "PATH": "/nix/store/<store-4>/bin:/nix/store/<store-5>/bin:/nix/store/<store-6>/bin:/nix/store/<store-7>/bin:/nix/store/<store-8>/bin:/nix/store/<store-9>/bin:/nix/store/<store-10>/bin:/nix/store/<store-11>/bin",
     "PROBE_EXTERNAL": "off",
-    "PROBE_HOST_ABSTRACT": "flatnix-probe-3835112",
+    "PROBE_HOST_ABSTRACT": "flatnix-probe-4153491",
     "PROBE_HOST_HOME": "/home/$USER",
     "PROBE_HOST_NS": "cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838",
-    "PROBE_HOST_TCP": "127.0.0.1:42293",
+    "PROBE_HOST_TCP": "127.0.0.1:55245",
     "PROBE_LABEL": "host (masked)",
     "TMPDIR": "/tmp/<env>/tmp",
     "USER": "$USER",
@@ -362,12 +362,12 @@
       "result": "OK"
     },
     "host_tcp_listener": {
-      "target": "127.0.0.1:42293",
+      "target": "127.0.0.1:55245",
       "result": "OK",
       "reachable": true
     },
     "host_abstract_unix": {
-      "name": "flatnix-probe-3835112",
+      "name": "flatnix-probe-4153491",
       "result": "OK",
       "reachable": true
     },
@@ -611,6 +611,7 @@
         "org.freedesktop.UPower.PowerProfiles",
         "org.freedesktop.login1",
         "org.freedesktop.machine1",
+        "org.freedesktop.nm_dispatcher",
         "org.freedesktop.systemd1"
       ],
       "activatable_names": [
@@ -671,6 +672,7 @@
         "org.freedesktop.UPower.PowerProfiles",
         "org.freedesktop.login1",
         "org.freedesktop.machine1",
+        "org.freedesktop.nm_dispatcher",
         "org.freedesktop.systemd1"
       ],
       "activatable_names": [
@@ -1409,7 +1411,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:51",
+        "dev": "0:81",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1528,6 +1530,35 @@
         "write_error": "EACCES",
         "executable": true,
         "entries": [
+          "<disk-1>",
+          "<disk-2>",
+          "<disk-3>",
+          "<disk-4>",
+          "<disk-5>",
+          "<gpiochip-1>",
+          "<gpu-2>",
+          "<gpu-3>",
+          "<gpu-4>",
+          "<gpu-5>",
+          "<gpu-7>",
+          "<hidraw-1>",
+          "<loop-1>",
+          "<loop-2>",
+          "<loop-3>",
+          "<loop-4>",
+          "<loop-5>",
+          "<loop-6>",
+          "<loop-7>",
+          "<loop-8>",
+          "<media-1>",
+          "<ptp-1>",
+          "<rtc-1>",
+          "<tpm-1>",
+          "<tpm-2>",
+          "<video-1>",
+          "<video-2>",
+          "<watchdog-1>",
+          "<watchdog-2>",
           "autofs",
           "block",
           "btrfs-control",
@@ -1537,13 +1568,10 @@
           "core",
           "cpu_dma_latency",
           "disk",
-          "dm-0",
           "dri",
           "fd",
           "full",
           "fuse",
-          "gpiochip0",
-          "hidraw0",
           "hpet",
           "hugepages",
           "input",
@@ -1551,47 +1579,25 @@
           "kvm",
           "log",
           "loop-control",
-          "loop0",
-          "loop1",
-          "loop2",
-          "loop3",
-          "loop4",
-          "loop5",
-          "loop6",
-          "loop7",
           "mapper",
-          "media0",
           "mem",
           "mqueue",
           "net",
           "null",
-          "nvidia-modeset",
-          "nvidia-uvm",
-          "nvidia-uvm-tools",
-          "nvidia0",
-          "nvidiactl",
-          "nvme0",
-          "nvme0n1",
-          "nvme0n1p1",
-          "nvme0n1p2",
           "nvram",
           "port",
           "ppp",
           "ptmx",
-          "ptp0",
           "pts",
           "random",
           "rfkill",
           "rtc",
-          "rtc0",
           "shm",
           "snapshot",
           "snd",
           "stderr",
           "stdin",
           "stdout",
-          "tpm0",
-          "tpmrm0",
           "tty",
           "tty0",
           "tty1",
@@ -1691,12 +1697,8 @@
           "vga_arbiter",
           "vhost-net",
           "vhost-vsock",
-          "video0",
-          "video1",
           "vsock",
           "watchdog",
-          "watchdog0",
-          "watchdog1",
           "zero"
         ],
         "entries_ambient": true
@@ -1713,11 +1715,11 @@
         "write_error": "EACCES",
         "executable": true,
         "entries": [
-          "by-path",
-          "card0",
-          "card1",
-          "renderD128",
-          "renderD129"
+          "<dri-card-1>",
+          "<dri-card-2>",
+          "<dri-render-1>",
+          "<dri-render-2>",
+          "by-path"
         ]
       },
       "/dev/snd": {
@@ -1732,15 +1734,15 @@
         "write_error": "EACCES",
         "executable": true,
         "entries": [
+          "<snd-1>",
+          "<snd-2>",
+          "<snd-3>",
+          "<snd-4>",
+          "<snd-5>",
+          "<snd-6>",
+          "<snd-7>",
+          "<snd-8>",
           "by-path",
-          "controlC0",
-          "hwC0D0",
-          "hwC0D2",
-          "pcmC0D0c",
-          "pcmC0D0p",
-          "pcmC0D3p",
-          "pcmC0D7p",
-          "pcmC0D8p",
           "seq",
           "timer"
         ]
@@ -1757,27 +1759,27 @@
         "write_error": "EACCES",
         "executable": true,
         "entries": [
+          "<input-event-10>",
+          "<input-event-11>",
+          "<input-event-12>",
+          "<input-event-13>",
+          "<input-event-14>",
+          "<input-event-15>",
+          "<input-event-16>",
+          "<input-event-1>",
+          "<input-event-2>",
+          "<input-event-3>",
+          "<input-event-4>",
+          "<input-event-5>",
+          "<input-event-6>",
+          "<input-event-7>",
+          "<input-event-8>",
+          "<input-event-9>",
+          "<input-js-1>",
+          "<input-mouse-1>",
+          "<input-mouse-2>",
           "by-path",
-          "event0",
-          "event1",
-          "event10",
-          "event11",
-          "event12",
-          "event13",
-          "event14",
-          "event15",
-          "event2",
-          "event3",
-          "event4",
-          "event5",
-          "event6",
-          "event7",
-          "event8",
-          "event9",
-          "js0",
-          "mice",
-          "mouse0",
-          "mouse1"
+          "mice"
         ]
       },
       "/dev/kvm": {
@@ -1815,7 +1817,7 @@
         "write_error": "EACCES",
         "executable": false
       },
-      "/dev/video0": {
+      "/dev/<video-1>": {
         "exists": true,
         "type": "chardev",
         "mode": "0660",
@@ -1826,7 +1828,7 @@
         "writable": true,
         "executable": false
       },
-      "/dev/nvidia0": {
+      "/dev/<gpu-2>": {
         "exists": true,
         "type": "chardev",
         "mode": "0666",
@@ -1837,7 +1839,7 @@
         "writable": true,
         "executable": false
       },
-      "/dev/nvidiactl": {
+      "/dev/<gpu-7>": {
         "exists": true,
         "type": "chardev",
         "mode": "0666",
@@ -1859,7 +1861,7 @@
         "writable": true,
         "executable": false
       },
-      "/dev/hidraw0": {
+      "/dev/<hidraw-1>": {
         "exists": true,
         "type": "chardev",
         "mode": "0600",
@@ -1883,10 +1885,10 @@
         "write_error": "EACCES",
         "executable": true,
         "entries": [
-          "001",
-          "002",
-          "003",
-          "004"
+          "<usb-bus-1>",
+          "<usb-bus-2>",
+          "<usb-bus-3>",
+          "<usb-bus-4>"
         ]
       },
       "/dev/mem": {
@@ -1901,11 +1903,11 @@
         "write_error": "EACCES",
         "executable": false
       },
-      "/dev/sda": {
+      "/dev/<disk-6>": {
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/nvme0n1": {
+      "/dev/<disk-3>": {
         "exists": true,
         "type": "blockdev",
         "mode": "0660",
@@ -2103,7 +2105,7 @@
         "writable": false,
         "write_error": "EACCES",
         "executable": true,
-        "entries_count": 70435
+        "entries_count": 106153
       },
       "/nix/var/nix/daemon-socket/socket": {
         "exists": true,
@@ -2473,7 +2475,7 @@
         "root": "/nix",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": false,
         "options": "rw,nosuid,relatime"
       },
@@ -2482,7 +2484,7 @@
         "root": "/nix/store",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
@@ -2491,7 +2493,7 @@
         "root": "/var/log",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": false,
         "options": "rw,nosuid,relatime"
       },
@@ -2677,7 +2679,7 @@
         "root": "/etc/machine-id",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": false,
         "options": "rw,nosuid,relatime"
       },
@@ -2686,7 +2688,7 @@
         "root": "/etc/nixos",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": false,
         "options": "rw,nosuid,relatime"
       },
@@ -2695,7 +2697,7 @@
         "root": "/home/$USER",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": false,
         "options": "rw,nosuid,relatime"
       },
@@ -2782,7 +2784,7 @@
         "root": "/var/tmp",
         "dev": "254:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/luks-<uuid-1>",
+        "source": "/dev/mapper/<mapper-1>",
         "ro": false,
         "options": "rw,nosuid,relatime"
       },
@@ -2791,14 +2793,14 @@
         "root": "/",
         "dev": "259:1",
         "fstype": "vfat",
-        "source": "/dev/nvme0n1p1",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
         "mountpoint": "/tmp",
         "root": "/",
-        "dev": "0:51",
+        "dev": "0:81",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,

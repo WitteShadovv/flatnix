@@ -163,6 +163,66 @@ class T(unittest.TestCase):
         self.assertIn("session.names: ambient names visible", more)
         self.assertTrue(any(m.endswith("/Documents exists") for m in more))
 
+    def test_device_nodes_normalised(self):
+        def dev_report(label, nodes):
+            return {
+                "meta": {"label": label},
+                "filesystem": {
+                    "paths": {
+                        "/dev": {"exists": True, "entries": ["null", "dri"] + nodes},
+                        "/dev/dri": {"exists": True, "entries": ["card1", "renderD128"]},
+                        "/dev/input": {"exists": True, "entries": ["event12", "event2"]},
+                        "/dev/bus/usb": {"exists": True, "entries": ["001", "003"]},
+                        "/dev/nvidia0": {"exists": "nvidia0" in nodes},
+                        "/dev/nvme0n1": {"exists": True},
+                    },
+                    "mounts": [
+                        {"mountpoint": "/", "source": "/dev/nvme0n1p2", "fstype": "ext4"},
+                        {"mountpoint": "/dev/nvidia0", "root": "/nvidia0", "fstype": "devtmpfs"},
+                        {"mountpoint": "/dev/dri", "root": "/dri", "fstype": "devtmpfs"},
+                        {
+                            "mountpoint": "/run/host/root/dev/input",
+                            "source": "/dev/mapper/luks-0123abcd-0000-4000-8000-000000000000",
+                            "fstype": "devtmpfs",
+                        },
+                    ],
+                },
+            }
+
+        sc = self.sc()
+        reps = [
+            dev_report("host", ["nvidia0", "nvidiactl", "nvidia-uvm"]),
+            dev_report("flatpak:org.test.App", ["nvidia0", "nvidiactl"]),
+        ]
+        sc.prepare(reps)
+        a, b = (sc.report(r) for r in reps)
+        out = json.dumps([a, b])
+        for word in ("nvidia", "card1", "renderD128", "event12", "nvme0", "001", "003", "luks"):
+            self.assertNotIn(word, out, word)
+        p = b["filesystem"]["paths"]
+        # natural order over the run: nvidia0 < nvidia-uvm < nvidiactl
+        self.assertEqual(p["/dev"]["entries"], ["<gpu-1>", "<gpu-3>", "dri", "null"])
+        self.assertEqual(
+            a["filesystem"]["paths"]["/dev"]["entries"][:3], ["<gpu-1>", "<gpu-2>", "<gpu-3>"]
+        )
+        self.assertEqual(p["/dev/dri"]["entries"], ["<dri-card-1>", "<dri-render-1>"])
+        self.assertEqual(p["/dev/input"]["entries"], ["<input-event-1>", "<input-event-2>"])
+        self.assertEqual(p["/dev/bus/usb"]["entries"], ["<usb-bus-1>", "<usb-bus-2>"])
+        self.assertTrue(p["/dev/<gpu-1>"]["exists"])
+        self.assertIn("/dev/<disk-1>", p)
+        mounts = b["filesystem"]["mounts"]
+        self.assertEqual(mounts[0]["source"], "/dev/<disk-2>")
+        self.assertEqual((mounts[1]["mountpoint"], mounts[1]["root"]), ("/dev/<gpu-1>", "/<gpu-1>"))
+        self.assertEqual(mounts[2]["root"], "/dri")
+        self.assertEqual(mounts[3]["source"], "/dev/mapper/<mapper-1>")
+        # the sandbox seeing a GPU node the baseline does not is still MORE
+        a2 = dev_report("bwrap", [])
+        a2, b2 = compare.harmonise_scrubbing(a2, dev_report("flatpak:org.test.App", ["nvidia0"]))
+        more = {x[1] for x in compare.diff(compare.facts(a2), compare.facts(b2))["more"]}
+        self.assertTrue(
+            any(m.startswith("/dev/<gpu-") and m.endswith(" exists") for m in more), more
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

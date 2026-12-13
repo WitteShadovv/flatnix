@@ -2,17 +2,17 @@ A = bwrap-plain
 B = flatpak:org.gnome.TextEditor
 (changes read as: how B differs from A)
 
-=== MORE PERMISSIVE in B (107)
+=== MORE PERMISSIVE in B (108)
   [filesystem] / entries: + [.flatpak-info, app, lib, sbin]
   [filesystem] /.flatpak-info exists: false -> true
   [filesystem] /app exists: false -> true
   [filesystem] /bin entries_count: 1 -> 727
-  [filesystem] /dev entries: + [dri, nvidia-modeset, nvidia-uvm, nvidia-uvm-tools, nvidia0, nvidiactl, udmabuf]
+  [filesystem] /dev entries: + [<gpu-2>, <gpu-3>, <gpu-4>, <gpu-5>, <gpu-7>, dri, udmabuf]
+  [filesystem] /dev/<gpu-2> exists: false -> true
+  [filesystem] /dev/<gpu-2> writable: false -> true  (host filesystem 0:9)
+  [filesystem] /dev/<gpu-7> exists: false -> true
+  [filesystem] /dev/<gpu-7> writable: false -> true  (host filesystem 0:9)
   [filesystem] /dev/dri exists: false -> true
-  [filesystem] /dev/nvidia0 exists: false -> true
-  [filesystem] /dev/nvidia0 writable: false -> true  (host filesystem 0:9)
-  [filesystem] /dev/nvidiactl exists: false -> true
-  [filesystem] /dev/nvidiactl writable: false -> true  (host filesystem 0:9)
   [filesystem] /etc entries: + [debuginfod, e2scrub.conf, gtk-3.0, issue.net, ld.so.cache, ld.so.conf, mke2fs.conf, moduli, pkcs11, profile.d, pulse, rc_keymaps, ... (+7)]
   [filesystem] /home/$USER writable: false -> true  (host filesystem 254:0)
   [filesystem] /home/$USER/.config writable: false -> true  (host filesystem 254:0)
@@ -27,6 +27,7 @@ B = flatpak:org.gnome.TextEditor
   [filesystem] /home/$USER/Downloads writable: false -> true  (host filesystem 254:0)
   [filesystem] /home/$USER/Pictures writable: false -> true  (host filesystem 254:0)
   [filesystem] /lib exists: false -> true
+  [filesystem] /nix/store entries_count: 106153 -> 106154
   [filesystem] /run entries: + [.userns, build, build-runtime, flatpak, host]
   [filesystem] /run/flatpak exists: false -> true
   [filesystem] /run/host exists: false -> true
@@ -49,12 +50,12 @@ B = flatpak:org.gnome.TextEditor
   [flatpak-info] Context.shared: + [ipc]
   [flatpak-info] Context.sockets: + [fallback-x11, wayland]
   [flatpak-info] Session Bus Policy names: + [org.freedesktop.FileManager1, org.gtk.vfs.*]
+  [mounts] /dev/<gpu-2> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-3> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-4> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-5> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-7> writable: false -> true  (host filesystem 0:9)
   [mounts] /dev/dri writable: false -> true  (host filesystem 0:9)
-  [mounts] /dev/nvidia-modeset writable: false -> true  (host filesystem 0:9)
-  [mounts] /dev/nvidia-uvm writable: false -> true  (host filesystem 0:9)
-  [mounts] /dev/nvidia-uvm-tools writable: false -> true  (host filesystem 0:9)
-  [mounts] /dev/nvidia0 writable: false -> true  (host filesystem 0:9)
-  [mounts] /dev/nvidiactl writable: false -> true  (host filesystem 0:9)
   [mounts] /dev/udmabuf writable: false -> true  (host filesystem 0:9)
   [mounts] /home writable: false -> true  (host filesystem 0:37)
   [mounts] /home/$USER writable: false -> true  (host filesystem 254:0)
@@ -117,7 +118,7 @@ B = flatpak:org.gnome.TextEditor
   [dbus] system.activatable_names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.Flatpak.SystemHelper, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.home1, org.freedesktop.hostname1, org.freedesktop.import1, org.freedesktop.locale1, ... (+12)]
   [dbus] system.activatable_names: ambient names visible: true -> false
   [dbus] system.connected: true -> false
-  [dbus] system.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.systemd1]
+  [dbus] system.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.nm_dispatcher, org.freedesktop.systemd1]
   [dbus] system.names: ambient names visible: true -> false
   [dbus] system.ping <redacted-name>: true -> false
   [dbus] system.ping org.freedesktop.PolicyKit1: true -> false
@@ -128,7 +129,7 @@ B = flatpak:org.gnome.TextEditor
   [dbus] system_default_path.activatable_names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.Flatpak.SystemHelper, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.home1, org.freedesktop.hostname1, org.freedesktop.import1, org.freedesktop.locale1, ... (+12)]
   [dbus] system_default_path.activatable_names: ambient names visible: true -> false
   [dbus] system_default_path.connected: true -> false
-  [dbus] system_default_path.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.systemd1]
+  [dbus] system_default_path.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.nm_dispatcher, org.freedesktop.systemd1]
   [dbus] system_default_path.names: ambient names visible: true -> false
   [dbus] system_default_path.ping <redacted-name>: true -> false
   [dbus] system_default_path.ping org.freedesktop.PolicyKit1: true -> false
@@ -242,18 +243,18 @@ B = flatpak:org.gnome.TextEditor
   [dbus] system_default_path.status: connected -> connect:ENOENT
   [env] variables: [DBUS_SESSION_BUS_ADDRESS, FLATPAK_USER_DIR, HOME, LANG, LOGNAME, PATH, TMPDIR, USER, WAYLAND_DISPLAY, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, ... (+2)] -> [ALSA_CONFIG_DIR, ALSA_CONFIG_PATH, DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FLATPAK_USER_DIR, GI_TYPELIB_PATH, GST_PLUGIN_SYSTEM_PATH, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, ... (+18)]
   [env] ... 25 more (use --verbose)
-  [filesystem] / writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:66, not on host)
-  [filesystem] /var writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] / writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:92, not on host)
+  [filesystem] /var writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:82, not on host)
   [filesystem] ... 4 more (use --verbose)
   [flatpak-info] Application.name: null -> org.gnome.TextEditor
   [flatpak-info] Application.runtime: null -> runtime/org.freedesktop.Platform/x86_64/24.08
@@ -267,10 +268,10 @@ B = flatpak:org.gnome.TextEditor
   [flatpak-info] Session Bus Policy.org.freedesktop.FileManager1: null -> talk
   [flatpak-info] Session Bus Policy.org.gtk.vfs.*: null -> talk
   [identity] cgroup: <ambient-cgroup> -> app-flatpak-org.gnome.TextEditor-N.scope
-  [mounts] / writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [mounts] / writable: false -> true  (sandbox-private fs 0:82, not on host)
   [mounts] /nix/store/* mounts: 0 -> 38
-  [mounts] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:66, not on host)
+  [mounts] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:92, not on host)
   [mounts] ambient host mounts: 20 -> 23
-  [mounts] mountpoints: [/, /boot, /dev, /dev/full, /dev/hugepages, /dev/mqueue, /dev/null, /dev/pts, /dev/random, /dev/shm, /dev/tty, /dev/urandom, ... (+29)] -> [/, /.flatpak-info, /app, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, ... (+116)]
+  [mounts] mountpoints: [/, /boot, /dev, /dev/full, /dev/hugepages, /dev/mqueue, /dev/null, /dev/pts, /dev/random, /dev/shm, /dev/tty, /dev/urandom, ... (+29)] -> [/, /.flatpak-info, /app, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, ... (+116)]
   [sockets] runtime_dir_scan: ambient sockets seen: true -> false
 

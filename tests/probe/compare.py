@@ -560,6 +560,7 @@ def harmonise_scrubbing(ra, rb):
     import scrub  # noqa: E402
 
     sc = scrub.default_scrubber(subjects=scrub.subjects_of([ra, rb]))
+    sc.prepare([ra, rb])
     if not (ra.get("meta") or {}).get("scrubbed"):
         ra = sc.report(ra)
     if not (rb.get("meta") or {}).get("scrubbed"):
