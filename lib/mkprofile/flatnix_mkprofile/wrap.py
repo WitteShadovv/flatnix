@@ -15,9 +15,12 @@ import sys
 
 from . import appid as appid_mod
 from .context import (
+    BROAD_FILESYSTEMS,
     ENV_NAME_RE,
+    MODE_NONE,
     Context,
     ContextError,
+    broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
     is_valid_app_id,
@@ -308,6 +311,7 @@ class Group:
         self.passthrough = None
         self.primary = None
         self.dropped = []
+        self.broad_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -1118,6 +1122,7 @@ class Plan:
         entries = self.override_entries(g)
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
+        flathub_broad = set()
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
@@ -1125,6 +1130,9 @@ class Plan:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
             ctx = strip_escape_grants(load_db_entry(entry, dropped), dropped)
             source, layers = "flathub", ["flathub:" + g.app_id]
+            flathub_broad = {k for k, m in ctx.filesystems.items() if m != MODE_NONE} & set(
+                BROAD_FILESYSTEMS
+            )
         else:
             ctx = strict_context()
             source, layers = "strict", ["strict"]
@@ -1175,6 +1183,9 @@ class Plan:
             if r:
                 del ctx.filesystems[fs]
                 dropped.append({"kind": "filesystem", "value": fs, "reason": "refused: " + r})
+        # broad grants that come from the Flathub entry and survive the
+        # overrides (an override that grants one itself is the user's choice)
+        g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
@@ -2112,6 +2123,7 @@ class Plan:
                     for d in g.dropped
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
+                "broadGrants": list(g.broad_grants),
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

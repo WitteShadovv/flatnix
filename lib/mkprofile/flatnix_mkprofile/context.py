@@ -1033,6 +1033,23 @@ def strip_escape_grants(ctx, dropped):
     return ctx
 
 
+# Flathub grants that expose the whole home directory or the host file
+# system. Kept (about a quarter of Flathub uses one and many apps need them
+# to open arbitrary files), but listed in the manifest and the report as
+# `broadGrants` so that they can be narrowed with apps.<name>.permissions.
+BROAD_FILESYSTEMS = ("host", "host-os", "host-root", "home")
+
+
+def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
+    """Grants in `ctx` of the filesystems in `keys` that are not revoked,
+    in Flatpak's finish-args spelling (e.g. ["host", "home:ro"])."""
+    return [
+        unparse_filesystem_flags(k, m)
+        for k, m in ctx.filesystems.items()
+        if k in keys and m != MODE_NONE
+    ]
+
+
 def entry_for_arch(entry, arch):
     """Apply archOverrides.<arch> (null = absent on that arch)."""
     ov = (entry.get("archOverrides") or {}).get(arch)
