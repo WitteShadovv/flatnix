@@ -15,6 +15,10 @@
 #   preconditionsOnly  stop each testScript after the session set-up checks
 #                      (sway, portals, host services); for harness debugging
 #                      and for running against the stub module.
+#   home-manager       the Home Manager flake (the flake's checks-only input);
+#                      null leaves out the vm-home-manager-* tests.
+#   flatnixHomeModule  Home Manager module under test (standalone test);
+#                      default self.homeManagerModules.flatnix.
 #
 # See README.md for how to run them.
 {
@@ -23,6 +27,8 @@
   packages ? self.packages.${pkgs.stdenv.hostPlatform.system},
   flatnixModule ? self.nixosModules.flatnix,
   preconditionsOnly ? false,
+  home-manager ? null,
+  flatnixHomeModule ? self.homeManagerModules.flatnix,
   ...
 }:
 
@@ -74,4 +80,15 @@ in
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
+}
+// pkgs.lib.optionalAttrs (home-manager != null) {
+  # Home Manager as a NixOS module (useUserPackages) and standalone.
+  vm-home-manager-nixos = mk ./home-manager.nix {
+    inherit home-manager flatnixHomeModule;
+    mode = "nixos";
+  };
+  vm-home-manager-standalone = mk ./home-manager.nix {
+    inherit home-manager flatnixHomeModule;
+    mode = "standalone";
+  };
 }

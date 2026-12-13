@@ -496,12 +496,19 @@ Checks:
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub` | module evaluation; with `enable = false` the system is unchanged |
+| `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-dbus-precedence-*` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-dbus-precedence-*`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
 Flakes only see files that git tracks. Before evaluating a checkout that
 has new files, run `git add -N <file>` or `git add`.
+
+The Home Manager checks need the flake input `home-manager`, which only
+`checks` uses: the modules, packages and library do not. Flake inputs are
+fetched when first accessed, so a configuration that uses flatnix never
+downloads it. To keep its lock entry out of your `flake.lock` as well,
+add `inputs.flatnix.inputs.home-manager.follows = "";`.
 
 ## Project layout
 

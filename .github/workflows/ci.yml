@@ -88,19 +88,25 @@ jobs:
           # seccomp-behaviour runs bwrap inside the Nix build sandbox (see the
           # lint job's unit tests for why this is needed on Ubuntu 24.04)
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          NIXPKGS=""
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          NIXPKGS="" HM=""
+          # Home Manager (checks-only input) from the matching release branch
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH" \
+            HM="github:nix-community/home-manager/release-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           # db-consistency fails when an alias names an app that left Flathub:
           # the check a database update needs
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
+            ${HM:+--override-input home-manager "$HM"} \
             ".#packages.$SYSTEM.flatnix-run" ".#packages.$SYSTEM.flatnix-run-probe" \
             ".#packages.$SYSTEM.seccomp-filters" ".#packages.$SYSTEM.flathub-db" \
             ".#packages.$SYSTEM.probe" ".#checks.$SYSTEM.profile-schema" \
             ".#checks.$SYSTEM.lib-tests" ".#checks.$SYSTEM.consumer" \
             ".#checks.$SYSTEM.db-consistency" ".#checks.$SYSTEM.db-units" \
             ".#checks.$SYSTEM.seccomp-behaviour" ".#checks.$SYSTEM.options-doc" \
-            ".#checks.$SYSTEM.mkprofile"
+            ".#checks.$SYSTEM.mkprofile" \
+            ".#checks.$SYSTEM.eval-home-manager-nixos" \
+            ".#checks.$SYSTEM.eval-home-manager-standalone" \
+            ".#checks.$SYSTEM.home-manager-standalone"
 
   build-aarch64:
     strategy:
@@ -132,6 +138,8 @@ jobs:
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
           - vm-electron-inner-sandbox
+          - vm-home-manager-nixos
+          - vm-home-manager-standalone
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     # the VM tests' own globalTimeout is 30 minutes
@@ -170,7 +178,9 @@ jobs:
       - name: Run the VM test
         if: env.HAVE_KVM == '1'
         run: |
-          NIXPKGS=""
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          NIXPKGS="" HM=""
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH" \
+            HM="github:nix-community/home-manager/release-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
+            ${HM:+--override-input home-manager "$HM"} ".#checks.$SYSTEM.$TEST"

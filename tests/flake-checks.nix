@@ -104,7 +104,8 @@ let
 
   # Home Manager without Home Manager: the few options the flatnix HM module
   # reads, declared by a stub. Catches evaluation errors in the HM module
-  # without adding a home-manager flake input.
+  # without the `home-manager` flake input; the checks with the real Home
+  # Manager are tests/home-manager.nix and tests/vm/home-manager.nix.
   hmStub = lib.evalModules {
     specialArgs = { inherit pkgs; };
     modules = [
