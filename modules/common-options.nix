@@ -406,6 +406,17 @@ let
     };
   };
 
+  x11Type = types.enum [
+    "flatpak"
+    "wayland-preferred"
+    "deny"
+  ];
+  landlockType = types.enum [
+    "auto"
+    "require"
+    "off"
+  ];
+
   appType = types.submodule (
     { name, ... }:
     {
@@ -490,6 +501,26 @@ let
           default = [ ];
           example = [ "MOZ_LOG" ];
           description = "Host environment variables copied into the sandbox in addition to the built-in allowlist.";
+        };
+        x11 = mkOption {
+          type = types.nullOr x11Type;
+          default = null;
+          example = "flatpak";
+          description = ''
+            The X11 policy for this entry (see `security.flatnix.x11`);
+            `null` uses the global value. It is the only way to give an app
+            raw X11 next to Wayland under `wayland-preferred`: an
+            `--socket=x11` in `permissions` is rewritten by the policy too.
+          '';
+        };
+        landlock = mkOption {
+          type = types.nullOr landlockType;
+          default = null;
+          example = "off";
+          description = ''
+            Landlock IPC scoping for this entry (see
+            `security.flatnix.landlock`); `null` uses the global value.
+          '';
         };
       };
     }
@@ -761,6 +792,41 @@ in
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null
+    );
+
+    x11 = mkOption (
+      {
+        type = x11Type;
+        description = ''
+          X11 policy (docs/wayland-only.md). `flatpak`: the permissions as
+          declared. `wayland-preferred`: an app that can use Wayland
+          (`--socket=wayland`) never gets X11 while the session has a
+          Wayland display; its `x11` grant becomes `fallback-x11`, so it
+          still gets X11 on a session without Wayland. Apps without Wayland
+          keep X11 (the report flags them), except Electron/Chromium apps
+          (detected from their runtime), which get Wayland instead. `deny`:
+          no app gets X11; X11-only apps do not start. Per app:
+          `apps.<name>.x11`.
+        '';
+      }
+      // dflt [ "x11" ] "wayland-preferred" null
+    );
+
+    landlock = mkOption (
+      {
+        type = landlockType;
+        description = ''
+          Landlock IPC scoping (Linux 6.12+, Landlock ABI 6): the sandbox
+          cannot connect to abstract unix sockets created outside it (the X
+          server's, other sandboxes', host services') nor signal processes
+          outside it. Stricter than Flatpak. `auto` uses it when the kernel
+          supports it, `require` refuses to start without it, `off` never
+          uses it. An app that is granted X11 and shares the network only
+          gets the signal scope (libxcb cannot fall back from a refused
+          abstract X11 socket). Per app: `apps.<name>.landlock`.
+        '';
+      }
+      // dflt [ "landlock" ] "auto" null
     );
 
     systemdScope = mkOption (

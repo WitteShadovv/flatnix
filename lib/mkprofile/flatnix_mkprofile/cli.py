@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-from .context import ContextError, is_valid_app_id, parse_finish_args
+from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import STORE_PATH_RE, BuildError, Plan, store_root, write_outputs, write_profile_only
 
 
@@ -160,6 +160,12 @@ def check_profile(path, schema=None):
             r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
         ):
             errs.append(f"refused filesystem {f}")
+    why = x11_policy_conflict(
+        prof.get("permissions", {}).get("context", {}).get("sockets", []),
+        (prof.get("options") or {}).get("x11", "flatpak"),
+    )
+    if why:
+        errs.append(why)
     return errs
 
 
@@ -178,6 +184,46 @@ def cmd_check_profile(argv):
             bad += 1
             print(f"{p}: {e}")
     return 1 if bad else 0
+
+
+def x11_flags(g):
+    """Report lines of the X11 policy and Landlock scoping
+    (docs/wayland-only.md 2.5, 3.3)."""
+    x = g.get("x11") or {}
+    mode, action = x.get("mode"), x.get("action")
+    out = []
+    if action == "kept-x11-only":
+        out.append(
+            "CHECK: X11 app: can read input of other X11 apps; consider a"
+            ' Wayland-capable alternative or x11 = "deny"'
+        )
+    elif action == "no-display" and mode == "deny":
+        out.append("CHECK: X11 denied and no Wayland socket: the app will not start")
+    elif action == "no-display":
+        out.append("CHECK: fallback-x11 without wayland: no display on a Wayland session")
+    elif action == "fallback":
+        out.append(
+            "NOTE: x11 -> fallback-x11 ({}){}".format(
+                mode,
+                "; also the x11 granted in apps.<name>.permissions"
+                ' (apps.<name>.x11 = "flatpak" keeps it)'
+                if x.get("userGranted")
+                else "",
+            )
+        )
+    elif action == "wayland-added":
+        out.append(
+            "NOTE: x11-only Electron/Chromium app: Wayland granted, {}".format(
+                "X11 denied" if mode == "deny" else "X11 only without Wayland"
+            )
+        )
+    elif action == "denied":
+        out.append("NOTE: X11 denied (x11 = deny)")
+    if x.get("withNetwork") and g.get("landlock") != "off":
+        out.append(
+            "CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)"
+        )
+    return out
 
 
 def cmd_report(argv):
@@ -208,6 +254,8 @@ def cmd_report(argv):
                                 "escapeGrantsDropped",
                                 "broadGrants",
                                 "innerSandboxDisabled",
+                                "x11",
+                                "landlock",
                             )
                         }
                         | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
@@ -288,6 +336,7 @@ def cmd_report(argv):
                             " ".join(g["innerSandboxDisabled"])
                         )
                     )
+                flags += x11_flags(g)
                 if g.get("removedServices"):
                     flags.append(
                         "CHECK: D-Bus services removed: {}; exclude the package if it is a"

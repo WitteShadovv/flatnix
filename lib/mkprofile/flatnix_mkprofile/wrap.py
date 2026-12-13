@@ -17,9 +17,12 @@ from . import appid as appid_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
+    LANDLOCK_MODES,
     MODE_NONE,
+    X11_MODES,
     Context,
     ContextError,
+    apply_x11_policy,
     broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
@@ -29,6 +32,7 @@ from .context import (
     refused_filesystem_reason,
     strict_context,
     strip_escape_grants,
+    x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
@@ -184,6 +188,19 @@ ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
+# X11 policy (docs/wayland-only.md 2.3): when X11 may be withheld at launch,
+# Electron and Chromium must pick Wayland themselves. `auto` (not `wayland`)
+# so that they still use X11 on a session without Wayland (fallback-x11).
+# Electron 28-37 read ELECTRON_OZONE_PLATFORM_HINT (38 removed it and
+# defaults to auto); NIXOS_OZONE_WL is the nixpkgs Electron/Chromium wrapper
+# convention (it adds --ozone-platform-hint=auto when WAYLAND_DISPLAY is
+# set). Chromium gets the option through command.extraArgs, like
+# --no-sandbox. Generic runtime signals, no per-app knowledge.
+OZONE_ELECTRON_ENV = {"ELECTRON_OZONE_PLATFORM_HINT": "auto", "NIXOS_OZONE_WL": "1"}
+OZONE_CHROMIUM_ARGS = ["--ozone-platform-hint=auto"]
+# Library defaults of the global options (lib/wrapPackage.nix sets them too).
+DEFAULT_X11 = "wayland-preferred"
+DEFAULT_LANDLOCK = "auto"
 
 
 class BuildError(Exception):
@@ -1207,6 +1224,9 @@ class Plan:
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+        # X11 policy and Ozone hints: last layers, over the user's (the
+        # profile, the report and /.flatpak-info all come from this context)
+        self.apply_display_policy(g, ctx, entries, layers, kind)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
         for fs in list(ctx.filesystems):
             r = refused_filesystem_reason(fs)
@@ -1217,6 +1237,73 @@ class Plan:
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def app_option(self, entries, key, allowed, default):
+        """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,
+        then package name), else the global option, else `default`."""
+        val = ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(key) or default
+        for name, ent in entries:
+            if ent.get(key) is not None:
+                val = ent[key]
+                where = f"apps.{name}.{key}"
+                break
+        else:
+            where = key
+        if val not in allowed:
+            raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
+        return val
+
+    def apply_display_policy(self, g, ctx, entries, layers, kind):
+        """docs/wayland-only.md 2: the X11 policy layer, then the Ozone hints
+        for Electron/Chromium apps (`kind` from inner_sandbox_reason)."""
+        mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
+        g.landlock = self.app_option(
+            list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
+        )
+        user_x11 = False
+        user_env = set()
+        for _k, ent in entries:
+            for a in ent.get("permissions") or []:
+                if a in ("--socket=x11", "--socket=fallback-x11") or a.startswith(
+                    "--socket-if=x11:"
+                ):
+                    user_x11 = True
+                if a.startswith("--env="):
+                    user_env.add(a[len("--env=") :].split("=", 1)[0])
+                elif a.startswith("--unset-env="):
+                    user_env.add(a[len("--unset-env=") :])
+            user_env.update((ent.get("environment") or {}).keys())
+        action = apply_x11_policy(ctx, mode, add_wayland=kind is not None)
+        if action in ("fallback", "wayland-added", "denied") or (
+            mode == "deny" and action == "no-display"
+        ):
+            layers.append(f"policy:x11={mode}")
+        wayland, x11, fallback = x11_grants(ctx)
+        g.x11 = {
+            "mode": mode,
+            "action": action,
+            "userGranted": user_x11 and action in ("fallback", "denied", "wayland-added"),
+            # X11 reachable on a Wayland session together with the host
+            # network: the launcher then scopes signals only (wayland-only.md 3.3)
+            "withNetwork": x11 == "always"
+            and not fallback
+            and ctx.shares.allows_unconditionally("network"),
+        }
+        # X11 may be withheld at launch: Electron/Chromium must choose Wayland
+        if kind and wayland and not (x11 == "always" and not fallback):
+            added = False
+            if kind == "electron":
+                for k, v in OZONE_ELECTRON_ENV.items():
+                    if k not in user_env and k not in ctx.env:
+                        ctx.env[k] = v
+                        added = True
+            else:
+                for a in OZONE_CHROMIUM_ARGS:
+                    if a not in g.extra_args:
+                        g.extra_args.append(a)
+                        added = True
+            if added:
+                layers.append("nix-ozone:" + kind)
 
     def inner_sandbox_reason(self, g):
         """(kind, reason) when the group is an Electron app (kind
@@ -1486,6 +1573,9 @@ class Plan:
                 ("a11yBus", True),
             ):
                 opts.setdefault(k, v)
+            # the group's effective policies (per-app keys over the globals)
+            opts["x11"] = g.x11["mode"]
+            opts["landlock"] = g.landlock
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -2193,6 +2283,8 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+                "x11": getattr(g, "x11", None),
+                "landlock": getattr(g, "landlock", None),
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

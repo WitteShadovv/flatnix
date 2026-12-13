@@ -62,6 +62,8 @@ let
     documentPortal = true;
     a11yBus = true;
     runtimeOverrides = false;
+    x11 = "wayland-preferred";
+    landlock = "auto";
     extraEnvPassthrough = [ ];
   };
 
@@ -78,6 +80,8 @@ let
     extraBinds = [ ];
     environment = { };
     envPassthrough = [ ];
+    x11 = null;
+    landlock = null;
   };
 
   # Normalize one apps.<name> entry (module submodule or plain attrset).
@@ -107,6 +111,8 @@ let
     extraBinds = a.extraBinds ++ b.extraBinds;
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+    x11 = if b.x11 != null then b.x11 else a.x11;
+    landlock = if b.landlock != null then b.landlock else a.landlock;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -371,6 +377,8 @@ let
       extraBinds ? [ ],
       environment ? { },
       envPassthrough ? [ ],
+      x11 ? null,
+      landlock ? null,
       policy ? "strict",
       force ? false,
       overrides ? { },
@@ -399,6 +407,8 @@ let
           extraBinds
           environment
           envPassthrough
+          x11
+          landlock
           ;
         enable = true;
       };
@@ -423,6 +433,8 @@ let
         extraBinds = args.extraBinds or [ ];
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
+        x11 = args.x11 or null;
+        landlock = args.landlock or null;
         enable = true;
       };
     in
