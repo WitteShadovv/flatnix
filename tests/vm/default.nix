@@ -75,6 +75,9 @@ in
   vm-gpu = mk ./gpu.nix { };
   # pulseaudio/pipewire, X11 (Xwayland) and a11y sockets with real servers.
   vm-sockets = mk ./sockets.nix { };
+  # Host theming: GTK themes, gtk-3.0/gtk-4.0 config, cursors (pixels from
+  # grim screenshots of sandboxed GTK 3 / libadwaita apps); see README.md.
+  vm-theming = mk ./theming.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };

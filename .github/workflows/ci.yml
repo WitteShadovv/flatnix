@@ -136,6 +136,7 @@ jobs:
           - vm-wayland
           - vm-gpu
           - vm-sockets
+          - vm-theming
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
