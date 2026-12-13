@@ -102,7 +102,12 @@ passed through.
 
 * The shim is host-side and runs with the caller's rights; it only chooses
   between two programs the user already trusts. The trust root is "files in
-  the store-backed profile directories".
+  the store-backed profile directories". The prototype's `find_profile` does
+  not enforce that yet: it takes the first `flatnix/<id>.profile.json` in any
+  `XDG_DATA_DIRS` entry, and some entries can be user-writable (for example
+  `~/.nix-profile/share` or Flatpak's exports). Before the shim is installed
+  as `flatpak`, the lookup must require that the profile's `realpath` is in
+  `/nix/store`.
 * An app that can write `~/.config/autostart` or `~/.local/share/applications`
   (Flatpak's rules apply here as well: needs `xdg-config/autostart` or `home`)
   gets the same thing as in Flatpak: its own appid with its own permissions,
@@ -371,12 +376,15 @@ shim.**
 * **The sandbox must not reach the directory.** Flatpak masks its own dir with
   a tmpfs when giving `home`; flatnix already does the same for
   `$XDG_DATA_HOME/flatpak` (`export_filesystems`), and the prototype adds
-  `$XDG_DATA_HOME/flatnix/overrides` (created 0700 first so the tmpfs always
-  applies). **This is a required change, not an option**: without it a
-  `filesystems=home` app can write `global` or its own overrides and grant
-  itself (or every flatnix app) more on the next start.
-  (`xdg-data` exports are also affected: `xdg-data/flatnix` must be refused as
-  an export path, like the guarded runtime dirs.)
+  `$XDG_DATA_HOME/flatnix/overrides` (created 0700 at every launch; the
+  tmpfs is added wherever an export would make it visible). **This is a
+  required change, not an option**: without it a `filesystems=home` app can
+  write `global` or its own overrides and grant itself (or every flatnix app)
+  more on the next start. A grant of the directory or of anything inside it
+  (`xdg-data/flatnix/overrides...`, `~/...`, an absolute path, also through
+  symlinks; judged before a `:create` grant creates anything) is refused with a
+  warning, because the more specific export would undo the tmpfs. A grant of a
+  parent (`xdg-data/flatnix`) is allowed and still gets the tmpfs.
 * **Interop with Flatpak tooling.**
   * `flatpak override --user org.gnome.TextEditor --nofilesystem=home` writes
     `~/.local/share/flatpak/overrides/<appId>`. Two ways to honour it:
@@ -409,15 +417,23 @@ shim.**
   `~/.config/autostart` or `~/.bashrc`, so this is not a new escape, but it
   means the mask protects against reading and casual writes, not against a
   hostile app with home write access. Likewise `filesystems=host-root`
-  (`/run/host/root`) is not masked.
+  (`/run/host/root`) is not masked. The mask only covers flatnix sandboxes:
+  a real Flatpak app with `home` or `xdg-data` access (Flatpak does not know
+  this directory) and any unsandboxed program can write it. Both can already
+  reach host code execution through `~/.bashrc` or
+  `~/.local/share/systemd/user`, so this is not a new escape either. The
+  mask follows the launch's `$XDG_DATA_HOME`: a launch with a different
+  value masks a different directory.
 * `.flatpak-info` should record the override-derived context (it does, since
   it is written from the merged context) and `[Instance] extra-args` is not
   used for it (Flatpak does not either: overrides are not extra-args).
 * Not covered by a runtime merge: anything that was decided at **build time**
   from permissions, e.g. wrapper-time filtering of `[Environment]` values that
   point into `/app`; profile `options`; the closure (a new
-  `--filesystem=/nix/store/...` is refused by I5 as always). Document that
-  `--env=` overrides are checked by the same filters at launch.
+  `--filesystem=/nix/store/...` is refused by I5 as always). `[Environment]`
+  values from override files are **not** filtered at launch (as in Flatpak,
+  where `flatpak override --env=` is also unfiltered): they are set inside
+  the sandbox as written.
 
 ### Prototype
 
