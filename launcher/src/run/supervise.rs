@@ -146,6 +146,15 @@ pub fn run(l: Launch) -> Error {
     // Signals the caller ignored stay ignored (and are inherited by bwrap
     // and the app across fork + execve, as with a plain exec).
     let forward: Vec<libc::c_int> = FORWARD.iter().copied().filter(|s| !sig_ignored(*s)).collect();
+    // An ignored SIGCHLD (inherited across exec) makes the kernel reap our
+    // children itself, and their status would be lost: restore the default
+    // here and the caller's disposition in the child, as a plain exec would
+    // have left it to bwrap.
+    let chld_ignored = sig_ignored(libc::SIGCHLD);
+    if chld_ignored {
+        // SAFETY: plain syscall.
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+    }
 
     // Error pipe: the child writes errno if execve fails; EOF means exec'd.
     let mut p = [0 as RawFd; 2];
@@ -191,6 +200,9 @@ pub fn run(l: Launch) -> Error {
             // The Rust runtime sets SIGPIPE to SIG_IGN, which would survive
             // execve into bwrap and the app; flatpak run leaves it at default.
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            if chld_ignored {
+                libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            }
             let mut empty: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut empty);
             libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
@@ -269,11 +281,14 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
     };
 
     loop {
-        // Reap.
+        // Reap members of the sandbox's process group only: the outer bwrap
+        // and, if it was killed, the reparented sandbox pid 1 (it keeps the
+        // group: bwrap runs without --new-session). Children the launcher
+        // inherited from its caller across exec are not ours to wait for.
         loop {
             let mut st = 0;
             // SAFETY: plain syscall.
-            let r = unsafe { libc::waitpid(-1, &mut st, libc::WNOHANG | libc::WUNTRACED) };
+            let r = unsafe { libc::waitpid(-pid, &mut st, libc::WNOHANG | libc::WUNTRACED) };
             if r == 0 {
                 break;
             }
@@ -281,7 +296,7 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
                 if util::errno() == libc::EINTR {
                     continue;
                 }
-                // ECHILD: bwrap and every reparented sandbox process are gone.
+                // ECHILD: bwrap and the reparented sandbox pid 1 are gone.
                 // Take the terminal back if the sandbox still has it.
                 if tty.foreground() == Some(pid) {
                     tty.set_foreground(own_pgrp);
@@ -295,7 +310,11 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
                 };
             }
             if libc::WIFSTOPPED(st) {
-                if r == pid {
+                // Mirror job-control stops only. A SIGSTOP of the sandbox's
+                // group (a debugger, a freezer script) is not a stop of our
+                // caller's job: stopping ourselves then would leave the
+                // launcher stopped when that tool continues only the sandbox.
+                if r == pid && is_job_stop(libc::WSTOPSIG(st)) {
                     crate::debug(&format!("sandbox stopped (signal {})", libc::WSTOPSIG(st)));
                     if tty.foreground() == Some(pid) {
                         tty.set_foreground(own_pgrp);
@@ -333,6 +352,10 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
             _ => {}
         }
     }
+}
+
+fn is_job_stop(sig: libc::c_int) -> bool {
+    matches!(sig, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU)
 }
 
 /// bwrap's own exit code; if it was killed, the exit code of the sandbox's
