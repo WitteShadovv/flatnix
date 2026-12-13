@@ -14,6 +14,7 @@ pub mod env;
 pub mod exports;
 pub mod host;
 pub mod instance;
+pub mod landlock;
 pub mod portal;
 pub mod proxy;
 pub mod sockets;
@@ -412,6 +413,8 @@ pub struct Launch {
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
     pub pid_file: Option<String>,
+    /// Landlock ruleset the child applies before it execs bwrap.
+    pub landlock: Option<landlock::Ruleset>,
 }
 
 /// Output of a dry run.
@@ -419,6 +422,8 @@ pub struct DryRun {
     pub bwrap: Vec<String>,
     pub proxy: Option<Vec<String>>,
     pub env: BTreeMap<String, String>,
+    /// What a real launch would apply (None: no Landlock).
+    pub landlock: Option<landlock::Plan>,
 }
 
 pub enum Outcome {
@@ -542,6 +547,33 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         wayland::has_wayland(&h.real_rt),
         sockets & SOCKET_X11 != 0
     ));
+
+    // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
+    // anything is set up so that `require` refuses cleanly.
+    let local_x11 = sockets & SOCKET_X11 != 0
+        && std::env::var("DISPLAY")
+            .ok()
+            .and_then(|d| x11::parse_display(&d).ok())
+            .is_some_and(|pd| pd.x11_socket.is_some());
+    let (landlock_plan, why) = landlock::decide(&landlock::Facts {
+        mode: &profile.options.landlock,
+        abi: landlock::abi_version(),
+        bwrap_setuid: !bwrap_unprivileged,
+        local_x11,
+        network: shares & SHARED_NETWORK != 0,
+        debug: crate::debug_enabled(),
+    })
+    .map_err(Error::setup)?;
+    match &landlock_plan {
+        Some(p) => crate::debug(&format!(
+            "landlock: ABI {}, scoped {} ({})",
+            p.abi,
+            landlock::scope_names(p.scoped).join(","),
+            why
+        )),
+        None if !bwrap_unprivileged => crate::warn(&format!("not using Landlock: {}", why)),
+        None => crate::debug(&format!("landlock: not used ({})", why)),
+    }
 
     let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_filter_name(features));
     let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
@@ -1337,9 +1369,20 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             bwrap: v,
             proxy: proxy_dry,
             env: env_snapshot,
+            landlock: landlock_plan,
         }));
     }
 
+    // The ruleset is created here; the child restricts itself with it
+    // right before it execs bwrap (supervise.rs).
+    let landlock = match &landlock_plan {
+        Some(p) => Some(landlock::Ruleset {
+            fd: landlock::create_ruleset(p.scoped)
+                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
+            flags: p.flags,
+        }),
+        None => None,
+    };
     let mut noinherit_extra = Vec::new();
     if let Some(pa) = per_app {
         noinherit_extra.push(pa.lock);
@@ -1366,6 +1409,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         inherit: fin.inherit,
         noinherit,
         pid_file: Some(format!("{}/pid", instance_dir)),
+        landlock,
     }))
 }
 
