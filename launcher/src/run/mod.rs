@@ -1848,8 +1848,12 @@ fn export_context(
     // every app) more on the next launch. Always, not only when the profile
     // enables runtime overrides: a file planted while they are off would
     // apply once they are turned on. Created above so the tmpfs applies.
-    if let Err(e) = ex.add_path_tmpfs(&user_overrides) {
-        log(FsMode::None, &user_overrides, &e);
+    // Only when an export makes it visible: a tmpfs on a hidden path would
+    // add the path to an otherwise empty (tmpfs) $HOME.
+    if ex.path_is_visible(&user_overrides) {
+        if let Err(e) = ex.add_path_tmpfs(&user_overrides) {
+            log(FsMode::None, &user_overrides, &e);
+        }
     }
     if let Err(e) = ex.add_path_dir(&h.home) {
         crate::warn(&format!(
