@@ -974,7 +974,8 @@ not `org.flatnix`, so that compositors apply their Flatpak policy.
 ### 6.9 X11
 
 An exact port: `--tmpfs /tmp/.X11-unix` always. A local display is bound
-read-only. `$XAUTHORITY` (or `~/.Xauthority`) is filtered to entries with
+read-only. `$XAUTHORITY` (or `~/.Xauthority` when it is unset; when it is
+set but empty, no file, as libXau's `XauFileName`) is filtered to entries with
 family Local or Wild that match the hostname and display number. The result
 is written to a memfd and bound with `--ro-bind-data` at
 `/run/flatpak/Xauthority`, and `XAUTHORITY` is set to that path. TCP displays

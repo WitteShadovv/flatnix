@@ -147,11 +147,21 @@ pub fn nodename() -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
+/// libXau's `XauFileName`, which `write_xauth` reads: `$XAUTHORITY` exactly
+/// as set (an empty value names no file, so nothing is propagated), else
+/// `<home>/.Xauthority`.
+pub fn xauthority_path(xauthority: Option<&std::ffi::OsStr>, home: &str) -> Option<std::path::PathBuf> {
+    match xauthority {
+        Some(p) if p.is_empty() => None,
+        Some(p) => Some(p.into()),
+        None => Some(format!("{}/.Xauthority", home).into()),
+    }
+}
+
 /// `write_xauth`: filtered Xauthority content.
 pub fn filtered_xauthority(family: u16, remote: Option<&str>, number: &str, home: &str) -> Vec<u8> {
-    let path = match std::env::var("XAUTHORITY") {
-        Ok(p) if !p.is_empty() => p,
-        _ => format!("{}/.Xauthority", home),
+    let Some(path) = xauthority_path(std::env::var_os("XAUTHORITY").as_deref(), home) else {
+        return Vec::new();
     };
     let Ok(data) = std::fs::read(&path) else {
         return Vec::new();
@@ -233,6 +243,26 @@ mod tests {
         assert_eq!(p.family, FAMILY_WILD);
         assert!(parse_display("nocolon").is_err());
         assert!(parse_display("x:a").is_err());
+    }
+
+    #[test]
+    fn xauthority_file_name() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::PathBuf;
+        assert_eq!(
+            xauthority_path(None, "/home/u"),
+            Some(PathBuf::from("/home/u/.Xauthority"))
+        );
+        assert_eq!(
+            xauthority_path(Some(OsStr::new("/run/user/1/xauth_X")), "/home/u"),
+            Some(PathBuf::from("/run/user/1/xauth_X"))
+        );
+        // XauFileName returns "" and fopen fails: no cookie, never ~/.Xauthority
+        assert_eq!(xauthority_path(Some(OsStr::new("")), "/home/u"), None);
+        // not UTF-8: still the variable's file, not the fallback
+        let raw = OsStr::from_bytes(b"/tmp/xa\xff");
+        assert_eq!(xauthority_path(Some(raw), "/home/u"), Some(PathBuf::from(raw)));
     }
 
     #[test]
