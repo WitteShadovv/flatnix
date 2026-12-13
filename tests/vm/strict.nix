@@ -57,6 +57,8 @@ in
         apps.flatnix-vmtest-homeovr.permissions = [
           "--filesystem=home"
           "--filesystem=xdg-data/flatnix/overrides:create"
+          # refused before anything is created inside the directory
+          "--filesystem=xdg-data/flatnix/overrides/vmtest-sub:create"
         ];
         runtimeOverrides = true;
       };
@@ -184,6 +186,8 @@ in
               check("is never exported" in herr, f"grant of the override dir not refused:\n{herr}")
               # whatever the app wrote stayed in its tmpfs
               sh(f"test ! -e {OVR}/global && test ! -e {OVR}/{HAPP}")
+              # a :create grant inside the directory creates nothing there
+              sh(f"test ! -e {OVR}/vmtest-sub")
               check(sh(f"cat {OTHER}") == "[Context]\nshared=network;\n", "override file changed from inside")
               sh(f"test -d {OVR} && test ! -e {OVR}.vmtest-moved")
               check(sh(f"stat -c %a {OVR}").strip() == "700", "override dir is not 0700")

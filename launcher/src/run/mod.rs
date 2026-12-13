@@ -1662,6 +1662,30 @@ fn add_font_args(bw: &mut Bwrap, h: &Host) {
     bw.add_data("fonts-conf", conf.as_bytes(), "/run/flatnix/fonts.conf");
 }
 
+/// `realpath` of the longest existing ancestor of `path`, with the
+/// remaining components appended (and `.`/`..` folded lexically). For a path
+/// that exists this is its `realpath`.
+fn realpath_existing_prefix(path: &str) -> String {
+    if let Some(r) = util::realpath(path) {
+        return r;
+    }
+    let c = util::canonicalize_filename(path);
+    let mut parent = c.clone();
+    let mut rest: Vec<String> = Vec::new();
+    while parent != "/" {
+        rest.push(util::basename(&parent));
+        parent = util::dirname(&parent);
+        if let Some(r) = util::realpath(&parent) {
+            let mut out = r;
+            for x in rest.iter().rev() {
+                out = util::build_filename(&out, x);
+            }
+            return util::canonicalize_filename(&out);
+        }
+    }
+    c
+}
+
 /// `flatpak_context_export` + the default dirs of
 /// `flatpak_context_get_exports_full`. Returns (xdg_dirs_conf, home_access).
 fn export_context(
@@ -1697,7 +1721,10 @@ fn export_context(
         if mode == FsMode::None {
             return false;
         }
-        let c = util::realpath(path).unwrap_or_else(|| util::canonicalize_filename(path));
+        // Resolve through the nearest existing ancestor, so that a path
+        // which does not exist yet (`:create`) is judged by where it would
+        // be created, before anything is created.
+        let c = realpath_existing_prefix(path);
         if util::has_path_prefix(&c, &overrides_real) {
             crate::warn(&format!(
                 "Not sharing \"{}\" with sandbox: the permission override directory {} is never exported",
@@ -1788,13 +1815,13 @@ fn export_context(
                 continue;
             }
             let subpath = util::build_filename(&path, rest);
+            if reaches_overrides(mode, &subpath) {
+                continue;
+            }
             if mode == FsMode::Create && do_create && util::mkdir_p(&subpath, 0o755).is_err() {
                 crate::debug(&format!("Unable to create directory {}", subpath));
             }
             if util::exists(&subpath) {
-                if reaches_overrides(mode, &subpath) {
-                    continue;
-                }
                 if let Some(k) = config_key {
                     xdg_conf.push_str(&format!("{}=\"{}\"\n", k, path));
                 }
@@ -1804,21 +1831,21 @@ fn export_context(
             }
         } else if let Some(r) = fs.strip_prefix("~/") {
             let path = util::build_filename(&h.home, r);
-            if mode == FsMode::Create && do_create && util::mkdir_p(&path, 0o755).is_err() {
-                crate::debug(&format!("Unable to create directory {}", path));
-            }
             if reaches_overrides(mode, &path) {
                 continue;
+            }
+            if mode == FsMode::Create && do_create && util::mkdir_p(&path, 0o755).is_err() {
+                crate::debug(&format!("Unable to create directory {}", path));
             }
             if let Err(e) = ex.add_path_expose_or_hide(mode, &path) {
                 log(mode, &path, &e);
             }
         } else if fs.starts_with('/') {
-            if mode == FsMode::Create && do_create && util::mkdir_p(fs, 0o755).is_err() {
-                crate::debug(&format!("Unable to create directory {}", fs));
-            }
             if reaches_overrides(mode, fs) {
                 continue;
+            }
+            if mode == FsMode::Create && do_create && util::mkdir_p(fs, 0o755).is_err() {
+                crate::debug(&format!("Unable to create directory {}", fs));
             }
             if let Err(e) = ex.add_path_expose_or_hide(mode, fs) {
                 log(mode, fs, &e);
@@ -1918,6 +1945,28 @@ pub fn exec(l: Launch) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realpath_existing_prefix_resolves_missing_tails() {
+        let d = std::env::temp_dir().join(format!("flatnix-rpep-{}", std::process::id()));
+        let d = d.to_str().unwrap().to_string();
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(format!("{}/real/overrides", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/real/overrides", d), format!("{}/link", d)).unwrap();
+        let real = util::realpath(&format!("{}/real/overrides", d)).unwrap();
+        // existing: plain realpath
+        assert_eq!(realpath_existing_prefix(&format!("{}/link", d)), real);
+        // missing tail below a symlink: judged by where it would be created
+        assert_eq!(
+            realpath_existing_prefix(&format!("{}/link/a/b", d)),
+            format!("{}/a/b", real)
+        );
+        assert_eq!(
+            realpath_existing_prefix(&format!("{}/link/a/../b", d)),
+            format!("{}/b", real)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn installed_flatpaks_and_overrides() {
