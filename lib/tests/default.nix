@@ -556,8 +556,6 @@ let
           "match.package"
           "match.method"
           "match.source"
-          "match.dbRef"
-          "match.dbCommit"
           "match.desktopFiles"
           "match.alias"
           "match.layers"
@@ -566,6 +564,11 @@ let
           "fhs"
           "hostClosures"
           "options"
+        ]
+        # the example names the x86_64 Flathub build; other arches have their own
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isx86_64 [
+          "match.dbRef"
+          "match.dbCommit"
         ];
       };
       mustExist = [
