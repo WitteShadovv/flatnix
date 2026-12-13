@@ -525,4 +525,17 @@ in
     mkSpec
     ;
   wrapPackages = cfg: map (mkWrapFn cfg);
+  # Shared with ./wrapCli.nix (cli sandboxes).
+  cliShared = {
+    inherit
+      defaultTools
+      defaultHostClosures
+      defaultOptions
+      closureRoots
+      flatpakArch
+      bash
+      coreutils
+      xdgUtils
+      ;
+  };
 }

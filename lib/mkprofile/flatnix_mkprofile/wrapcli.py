@@ -1,0 +1,356 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# `flatnix-mkprofile wrap-cli`: the builder of a cli sandbox wrapper
+# (docs/cli-sandbox.md 6.4). Unlike `wrap` it classifies nothing, resolves
+# no app ID and reads neither the Flathub database nor lib/data: the
+# profile is the empty base context plus the entry's options, and the app
+# ID is org.flatnix.cli.<name>. Nothing here knows any tool: every decision
+# comes from the entry's options or from the closure (the generic
+# Electron/Chromium runtime detection of wrap.py).
+#
+# Output ($out):
+#   bin/<program>                                  exec flatnix-run --profile P -- <original> "$@"
+#   share/flatnix/org.flatnix.cli.<name>.profile.json
+#   share/flatnix/org.flatnix.cli.<name>.closure
+#   nix-support/flatnix-manifest.json              {"decision": "wrapped-cli", ...}
+
+import json
+import os
+import re
+
+from .context import Context, ContextError, parse_finish_args
+from .wrap import (
+    CHROMIUM_NAME_RE,
+    CHROMIUM_NO_SANDBOX_ARGS,
+    ELECTRON_NAME_RE,
+    ELECTRON_NO_SANDBOX_ARGS,
+    MANIFEST_REL,
+    BuildError,
+    _sq,
+    store_name,
+    store_root,
+)
+
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*$")
+REL_RE = re.compile(r"^[^/\x00\n]+$")
+
+
+def closure_of(graph, roots):
+    seen = set()
+    stack = list(roots)
+    while stack:
+        p = stack.pop()
+        if p in seen:
+            continue
+        if p not in graph:
+            raise BuildError(f"store path {p} is not in the exported reference graph")
+        seen.add(p)
+        stack.extend(graph[p])
+    return sorted(seen)
+
+
+def select_programs(pkg_outputs, programs):
+    """{name: original path} of the programs to wrap: every executable in
+    the outputs' bin/ (programs = None) or exactly the listed ones."""
+    found = {}
+    for out in pkg_outputs:
+        d = os.path.join(out, "bin")
+        if not os.path.isdir(d):
+            continue
+        for n in sorted(os.listdir(d)):
+            p = os.path.join(d, n)
+            if n in found or not PROGRAM_RE.match(n):
+                continue
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                found[n] = p
+    if programs is None:
+        return found
+    sel = {}
+    for n in programs:
+        if not PROGRAM_RE.match(n):
+            raise BuildError(f"programs: invalid program name {n!r}")
+        if n not in found:
+            raise BuildError(
+                "programs: {!r} is not an executable in the package's bin/ (has: {})".format(
+                    n, ", ".join(found) or "nothing"
+                )
+            )
+        sel[n] = found[n]
+    return sel
+
+
+def inner_sandbox_kind(closure):
+    names = [store_name(p) for p in closure]
+    if any(ELECTRON_NAME_RE.match(n) for n in names):
+        return "electron"
+    if any(CHROMIUM_NAME_RE.match(n) for n in names):
+        return "chromium"
+    return None
+
+
+def build_permissions(spec, closure):
+    """(layers, profile permissions, extraArgs) of a cli entry: the empty
+    base context, then the options as finish-args, then `permissions`."""
+    ctx = Context()
+    layers = ["cli"]
+    extra_args = []
+
+    def layer(name, args):
+        try:
+            ctx.merge(parse_finish_args(args))
+        except ContextError as e:
+            raise BuildError(f"cli.{spec['name']}.{name}: {e}") from e
+        layers.append("cli:" + name)
+
+    if spec.get("network"):
+        layer("network", ["--share=network"])
+    if spec.get("allowSshAgent"):
+        layer("allowSshAgent", ["--socket=ssh-auth"])
+    kind = inner_sandbox_kind(closure)
+    if kind and not spec.get("allowUserNamespaces"):
+        # the existing generic runtime detection (architecture.md 8.3); with
+        # user namespaces the runtime's own sandbox can start
+        if kind == "electron":
+            layer("electron", ELECTRON_NO_SANDBOX_ARGS)
+        else:
+            extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
+            layers.append("cli:chromium")
+    env = spec.get("env") or {}
+    perms = list(spec.get("permissions") or [])
+    for k in sorted(env):
+        if "=" in k or not k:
+            raise BuildError(f"cli.{spec['name']}.env: invalid variable name {k!r}")
+        v = env[k]
+        perms.append(f"--unset-env={k}" if v is None else f"--env={k}={v}")
+    if perms:
+        layer("permissions", perms)
+    return layers, ctx.profile_permissions(), extra_args
+
+
+def plan(spec, graph):
+    name = spec["name"]
+    if not NAME_RE.match(name):
+        raise BuildError(f"cli: invalid entry name {name!r} (^[A-Za-z_][A-Za-z0-9_-]{{0,63}}$)")
+    app_id = "org.flatnix.cli." + name
+    pkg = spec.get("package")
+    pkg_outputs = list((pkg or {}).get("outputs", {}).values())
+    extra = list(spec.get("extraPackages") or [])
+    shell = spec["shell"]
+    roots = pkg_outputs + extra + [store_root(shell)] + list(spec.get("closureRoots") or [])
+    closure = closure_of(graph, [r for r in roots if r])
+    closure_set = set(closure)
+    programs = select_programs(pkg_outputs, spec.get("programs")) if pkg else {}
+    if pkg and not programs:
+        raise BuildError(f"cli.{name}: package {pkg['name']} has no programs in bin/ to wrap")
+    for p in programs.values():
+        if store_root(os.path.realpath(p)) not in closure_set:
+            raise BuildError(f"{p} resolves outside the closure")
+
+    path = []
+    for p in pkg_outputs + extra:
+        for bd in ("bin", "sbin"):
+            d = os.path.join(p, bd)
+            if os.path.isdir(d) and d not in path:
+                path.append(d)
+    shell_bin = os.path.dirname(shell)
+    if shell_bin not in path:
+        path.append(shell_bin)
+    for d in spec.get("extraPath") or []:
+        if d not in path:
+            path.append(d)
+
+    layers, perms, extra_args = build_permissions(spec, closure)
+    passthrough = []
+    for n in spec.get("envPassthrough") or []:
+        if not ENV_NAME_RE.match(n):
+            raise BuildError(f"cli.{name}.envPassthrough: invalid variable name {n!r}")
+        if n not in passthrough:
+            passthrough.append(n)
+
+    c = spec["cli"]
+    project_dir = c.get("projectDir", "cwd-git-root")
+    if project_dir in ("cwd-git-root", "cwd"):
+        project = {"mode": project_dir, "path": None}
+    elif isinstance(project_dir, str) and project_dir.startswith("/"):
+        project = {"mode": "path", "path": project_dir}
+    else:
+        raise BuildError(
+            f"cli.{name}.projectDir: {project_dir!r} is not cwd-git-root, cwd or a path"
+        )
+    read_only = list(c.get("projectReadOnly") or [])
+    for r in read_only:
+        if (
+            not isinstance(r, str)
+            or not REL_RE.match(r.replace("/", "x"))
+            or any(x in ("", ".", "..") for x in r.split("/"))
+        ):
+            raise BuildError(f"cli.{name}.projectReadOnly: {r!r} is not a project-relative path")
+    binds = []
+    for b in c.get("binds") or []:
+        src = b.get("src")
+        dest = b.get("dest")
+        mode = b.get("mode") or "ro"
+        for v in (src, dest):
+            if v is not None and not (isinstance(v, str) and re.match(r"^(/|~/)[^\x00\n]*$", v)):
+                raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
+        if mode not in ("ro", "rw"):
+            raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")
+        e = {
+            "src": src,
+            "mode": mode,
+            "optional": bool(b.get("optional")),
+            "create": bool(b.get("create")),
+        }
+        if dest is not None:
+            e["dest"] = dest
+        binds.append(e)
+    nix_daemon = bool(c.get("allowNixDaemon"))
+    nix_store = "all" if nix_daemon else (c.get("nixStore") or "closure")
+    portals = bool(spec.get("portals"))
+
+    out = spec.get("out") or ("/nix/store/" + "0" * 32 + "-placeholder")
+    profile_path = os.path.join(out, "share/flatnix", app_id + ".profile.json")
+    closure_path = os.path.join(out, "share/flatnix", app_id + ".closure")
+    if programs:
+        main = (pkg or {}).get("mainProgram")
+        default = [programs[main] if main in programs else programs[sorted(programs)[0]]]
+    else:
+        default = [shell]
+    defaults = spec["profileDefaults"]
+    pkgm = {"name": pkg["name"] if pkg else "flatnix-cli-" + name, "outputs": {}}
+    if pkg:
+        for k in ("pname", "version"):
+            if pkg.get(k):
+                pkgm[k] = pkg[k]
+        pkgm["outputs"] = dict(pkg["outputs"])
+        pkgm["owner"] = pkg_outputs[0]
+    profile = {
+        "schemaVersion": 1,
+        "appId": app_id,
+        "match": {
+            "source": "cli",
+            "method": "cli",
+            "package": pkgm,
+            "desktopFiles": [],
+            "alias": None,
+            "layers": layers,
+            "dropped": [],
+        },
+        "command": {
+            "default": default,
+            "path": path,
+            "xdgDataDirs": [os.path.join(p, "share") for p in pkg_outputs + extra],
+            "xdgConfigDirs": [os.path.join(p, "etc/xdg") for p in pkg_outputs + extra],
+            "binaries": programs,
+            **({"extraArgs": extra_args} if extra_args else {}),
+        },
+        "permissions": perms,
+        "storeClosure": closure_path,
+        "hostClosures": defaults["hostClosures"],
+        "seccomp": defaults["seccomp"],
+        "tools": defaults["tools"],
+        "fhs": spec["fhs"],
+        "flatpakInfo": defaults["flatpakInfo"],
+        "options": {
+            "readOnlyRoot": True,
+            "waylandSecurityContext": "auto",
+            "systemdScope": bool((defaults.get("options") or {}).get("systemdScope", True)),
+            "documentPortal": portals,
+            "a11yBus": False,
+            "runtimeOverrides": False,
+            "extraEnvPassthrough": passthrough,
+        },
+        "cli": {
+            "name": name,
+            "home": {"perProject": bool(c.get("homePerProject"))},
+            "project": {
+                **project,
+                "repositoryMetadata": c.get("repositoryMetadata") or "protect",
+                "readOnly": read_only,
+            },
+            "gitConfig": bool(c.get("gitConfig", True)),
+            "sessionBus": portals,
+            "nixStore": nix_store,
+            "nixDaemon": nix_daemon,
+            "userNamespaces": bool(spec.get("allowUserNamespaces")),
+            "inheritPath": bool(c.get("inheritPath")),
+            "shell": shell,
+            "binds": binds,
+        },
+    }
+    for k, v in (("binSh", spec["fhs"]["binSh"]), ("usrBinEnv", spec["fhs"]["usrBinEnv"])):
+        if store_root(v) not in closure_set:
+            raise BuildError(f"fhs.{k} {v} is not in the closure")
+    launcher = spec["launcher"]
+    wrapper_shell = spec["wrapperShell"]
+    exec_ = f"exec {_sq(launcher)} --profile {_sq(profile_path)} --"
+    scripts = {n: f'#!{wrapper_shell}\n{exec_} {_sq(p)} "$@"\n' for n, p in programs.items()}
+    manifest = {
+        "manifestVersion": 1,
+        "decision": "wrapped-cli",
+        "reason": None,
+        "appId": app_id,
+        "programs": sorted(programs),
+        "grants": grants(spec, nix_store),
+        "innerSandboxDisabled": [
+            layer for layer in layers if layer in ("cli:electron", "cli:chromium")
+        ],
+    }
+    return {
+        "profile": profile,
+        "closure": closure,
+        "scripts": scripts,
+        "manifest": manifest,
+        "profilePath": profile_path,
+        "closurePath": closure_path,
+    }
+
+
+def grants(spec, nix_store):
+    c = spec["cli"]
+    g = []
+    for k in ("network", "portals", "allowSshAgent", "allowUserNamespaces"):
+        if spec.get(k):
+            g.append(k)
+    for k in ("allowNixDaemon", "inheritPath", "homePerProject"):
+        if c.get(k):
+            g.append(k)
+    if nix_store == "all":
+        g.append("nixStore=all")
+    if (c.get("repositoryMetadata") or "protect") != "protect":
+        g.append("repositoryMetadata=" + c["repositoryMetadata"])
+    if spec.get("permissions"):
+        g.append("permissions=" + " ".join(spec["permissions"]))
+    return g
+
+
+def write(result, out):
+    os.makedirs(os.path.join(out, "share/flatnix"))
+    os.makedirs(os.path.join(out, "nix-support"))
+    with open(result["closurePath"], "w") as f:
+        f.write("".join(p + "\n" for p in result["closure"]))
+    with open(result["profilePath"], "w") as f:
+        f.write(json.dumps(result["profile"], indent=2, ensure_ascii=False) + "\n")
+    with open(os.path.join(out, MANIFEST_REL), "w") as f:
+        f.write(json.dumps(result["manifest"], indent=2) + "\n")
+    if result["scripts"]:
+        os.makedirs(os.path.join(out, "bin"))
+    for n, text in result["scripts"].items():
+        p = os.path.join(out, "bin", n)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o555)
+    for p in (result["closurePath"], result["profilePath"], os.path.join(out, MANIFEST_REL)):
+        os.chmod(p, 0o444)
+
+
+def cmd_wrap_cli(attrs):
+    spec = dict(attrs["flatnix"])
+    out = attrs["outputs"]["out"]
+    spec["out"] = out
+    graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
+    result = plan(spec, graph)
+    write(result, out)
+    return result

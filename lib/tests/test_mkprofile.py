@@ -31,6 +31,8 @@ FIXDB = (
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import wrap as W  # noqa: E402
+from flatnix_mkprofile import wrapcli as WC  # noqa: E402
 
 
 class PermissionsFlatpakVectors(unittest.TestCase):
@@ -516,6 +518,59 @@ class KeyFileAndExec(unittest.TestCase):
         self.assertEqual(K.parse_exec(K.join_exec(["a b", 'q"`$\\'])), ["a b", 'q"`$\\'])
         self.assertEqual(K.escape("a\\b"), "a\\\\b")
         self.assertEqual(K.unescape("a\\\\b\\s"), "a\\b ")
+
+
+class CliWrapper(unittest.TestCase):
+    """flatnix-mkprofile wrap-cli (docs/cli-sandbox.md 6.4): the profile is
+    the empty base context plus the entry's options; nothing names a tool."""
+
+    STORE = "/nix/store/" + "0" * 32
+
+    def spec(self, **kw):
+        s = {"name": "t", "cli": {}}
+        s.update(kw)
+        return s
+
+    def test_layers_from_options_only(self):
+        layers, perms, extra = WC.build_permissions(self.spec(), [])
+        self.assertEqual(layers, ["cli"])
+        ctx = perms["context"]
+        self.assertEqual(
+            (ctx["shared"], ctx["sockets"], ctx["devices"], ctx["filesystems"]), ([], [], [], [])
+        )
+        self.assertEqual(extra, [])
+        layers, perms, _ = WC.build_permissions(
+            self.spec(
+                network=True,
+                allowSshAgent=True,
+                permissions=["--socket=wayland"],
+                env={"A": "1", "B": None},
+            ),
+            [],
+        )
+        self.assertEqual(layers, ["cli", "cli:network", "cli:allowSshAgent", "cli:permissions"])
+        self.assertEqual(perms["context"]["shared"], ["network"])
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["ssh-auth", "wayland"])
+        self.assertEqual(perms["environment"], {"A": "1", "B": None})
+        with self.assertRaises(W.BuildError):
+            WC.build_permissions(self.spec(permissions=["--filesystem=xdg-run/.flatpak"]), [])
+
+    def test_runtime_detection_is_generic(self):
+        el = [self.STORE + "-electron-30.0.0"]
+        layers, perms, _ = WC.build_permissions(self.spec(), el)
+        self.assertIn("cli:electron", layers)
+        self.assertEqual(perms["environment"]["ELECTRON_DISABLE_SANDBOX"], "1")
+        layers, perms, _ = WC.build_permissions(self.spec(allowUserNamespaces=True), el)
+        self.assertNotIn("cli:electron", layers)
+        _, _, extra = WC.build_permissions(self.spec(), [self.STORE + "-chromium-unwrapped-1.0"])
+        self.assertEqual(extra, ["--no-sandbox"])
+
+    def test_names_and_paths(self):
+        for bad in ("", "a b", "-x", "a/b", "x" * 65):
+            with self.assertRaises(W.BuildError):
+                WC.plan(self.spec(name=bad, shell=self.STORE + "-bash/bin/bash"), {})
+        self.assertIsNone(WC.PROGRAM_RE.match(".hidden"))
+        self.assertIsNone(WC.PROGRAM_RE.match("a/b"))
 
 
 if __name__ == "__main__":

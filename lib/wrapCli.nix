@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Sandboxes for command-line tools (docs/cli-sandbox.md): one derivation per
+# `security.flatnix.cli.<name>` entry, built by `flatnix-mkprofile wrap-cli`.
+# Nothing here knows any particular tool: the profile is the empty base
+# context plus the entry's own options.
+{
+  lib,
+  pkgs,
+  mkprofile,
+  flatnix-run,
+  seccomp-filters,
+  shared,
+}:
+let
+  inherit (shared)
+    defaultTools
+    defaultHostClosures
+    closureRoots
+    flatpakArch
+    bash
+    coreutils
+    xdgUtils
+    ;
+
+  outputsToInstallOf =
+    p:
+    let
+      outs = p.outputs or [ "out" ];
+      oti = p.meta.outputsToInstall or [ (builtins.head outs) ];
+    in
+    if p.outputSpecified or false then
+      [ p.outputName ]
+    else
+      builtins.filter (o: builtins.elem o outs) oti;
+
+  mainProgramOf = p: p.meta.mainProgram or (lib.getName p);
+
+  # One bind entry with the defaults of the option type.
+  normBind = b: {
+    inherit (b) src;
+    dest = b.dest or null;
+    mode = b.mode or "ro";
+    optional = b.optional or false;
+    create = b.create or false;
+  };
+
+  # wrapCli { name; package ? null; ... } (docs/cli-sandbox.md 6.1). The
+  # result is the wrapper (hiPrio, so that it shadows an unwrapped copy of
+  # the package elsewhere in the profile) with passthru `profile` (the
+  # profile path, for flatnix-shell) and `shellPath`.
+  wrapCli =
+    {
+      name,
+      package ? null,
+      programs ? null,
+      extraPackages ? [ ],
+      shell ? pkgs.bashInteractive,
+      projectDir ? "cwd-git-root",
+      repositoryMetadata ? "protect",
+      projectReadOnly ? [ ],
+      homePerProject ? false,
+      network ? false,
+      portals ? false,
+      gitConfig ? true,
+      binds ? [ ],
+      env ? { },
+      envPassthrough ? [ ],
+      inheritPath ? false,
+      nixStore ? "closure",
+      allowNixDaemon ? false,
+      nixPackage ? null,
+      allowSshAgent ? false,
+      allowUserNamespaces ? false,
+      permissions ? [ ],
+      hostClosures ? defaultHostClosures,
+      tools ? { },
+      options ? { },
+      ...
+    }:
+    let
+      outs = if package == null then [ ] else outputsToInstallOf package;
+      extra = extraPackages ++ lib.optional (allowNixDaemon && nixPackage != null) nixPackage;
+      shellPath = "${lib.getExe shell}";
+      spec = {
+        specVersion = 1;
+        inherit
+          name
+          programs
+          network
+          portals
+          allowSshAgent
+          allowUserNamespaces
+          permissions
+          env
+          envPassthrough
+          ;
+        package =
+          if package == null then
+            null
+          else
+            {
+              inherit (package) name;
+              pname = package.pname or null;
+              version = package.version or null;
+              mainProgram = package.meta.mainProgram or null;
+              outputs = lib.genAttrs outs (o: "${package.${o}}");
+            };
+        extraPackages = map (p: "${lib.getBin p}") extra;
+        shell = shellPath;
+        cli = {
+          inherit
+            projectDir
+            repositoryMetadata
+            projectReadOnly
+            homePerProject
+            gitConfig
+            inheritPath
+            nixStore
+            allowNixDaemon
+            ;
+          binds = map normBind binds;
+        };
+        launcher = "${flatnix-run}/bin/flatnix-run";
+        wrapperShell = pkgs.runtimeShell;
+        fhs = {
+          binSh = "${bash}/bin/sh";
+          usrBinEnv = "${coreutils}/bin/env";
+        };
+        extraPath = [
+          "${xdgUtils}/bin"
+          "${coreutils}/bin"
+          "${bash}/bin"
+        ];
+        closureRoots = map toString closureRoots;
+        profileDefaults = {
+          hostClosures = defaultHostClosures // hostClosures;
+          seccomp.filtersDir = "${seccomp-filters}";
+          tools = defaultTools // tools // { waylandSecurityContext = "builtin"; };
+          flatpakInfo = {
+            runtime = "runtime/org.flatnix.Platform/${flatpakArch}/${lib.trivial.release}";
+            branch = "stable";
+            arch = flatpakArch;
+            flatpakVersion = pkgs.flatpak.version;
+          };
+          inherit options;
+        };
+      };
+      drv = derivation {
+        name = "flatnix-cli-${name}";
+        system = pkgs.stdenv.buildPlatform.system;
+        builder = "${mkprofile}/bin/flatnix-mkprofile";
+        args = [ "wrap-cli" ];
+        __structuredAttrs = true;
+        allowSubstitutes = false;
+        preferLocalBuild = true;
+        exportReferencesGraph.closure =
+          map (o: "${package.${o}}") outs
+          ++ spec.extraPackages
+          ++ [ "${shell}" ]
+          ++ map toString closureRoots;
+        flatnix = spec;
+      };
+      appId = "org.flatnix.cli.${name}";
+    in
+    lib.hiPrio (
+      drv
+      // {
+        flatnixWrapped = true;
+        flatnixCli = {
+          inherit name appId shellPath;
+          profile = "${drv}/share/flatnix/${appId}.profile.json";
+        };
+        meta = lib.optionalAttrs (package != null) {
+          mainProgram = mainProgramOf package;
+          description = "${package.name or name} in a flatnix cli sandbox";
+        };
+      }
+    );
+
+  # flatnix-shell [-s NAME] [DIR] [-- CMD...] for a set of wrapCli results
+  # (docs/cli-sandbox.md 5.11): a generated script, no host state.
+  mkCliShell =
+    {
+      entries,
+      default ? null,
+    }:
+    let
+      names = builtins.attrNames entries;
+      dflt =
+        if default != null then
+          default
+        else if builtins.length names == 1 then
+          builtins.head names
+        else
+          "";
+      cases = lib.concatMapStrings (n: ''
+        ${lib.escapeShellArg n})
+          profile=${lib.escapeShellArg entries.${n}.flatnixCli.profile}
+          shell=${lib.escapeShellArg entries.${n}.flatnixCli.shellPath}
+          ;;
+      '') names;
+    in
+    pkgs.writeShellScriptBin "flatnix-shell" ''
+      # flatnix-shell: run a shell (or CMD) in a flatnix cli sandbox.
+      usage() {
+        echo "usage: flatnix-shell [-s|--sandbox NAME] [DIR] [-- CMD [ARG...]]" >&2
+        echo "sandboxes: ${lib.concatStringsSep " " names}" >&2
+      }
+      name=${lib.escapeShellArg dflt}
+      dir=
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -s|--sandbox)
+            [ $# -ge 2 ] || { usage; exit 125; }
+            name=$2; shift 2 ;;
+          --sandbox=*) name=''${1#--sandbox=}; shift ;;
+          -h|--help) usage; exit 0 ;;
+          --) shift; break ;;
+          -*) usage; exit 125 ;;
+          *)
+            if [ -n "$dir" ]; then usage; exit 125; fi
+            dir=$1; shift ;;
+        esac
+      done
+      case "$name" in
+      ${cases}
+        "")
+          echo "flatnix-shell: several sandboxes exist; choose one with -s NAME" >&2
+          usage; exit 125 ;;
+        *)
+          echo "flatnix-shell: no cli sandbox named '$name'" >&2
+          usage; exit 125 ;;
+      esac
+      if [ $# -eq 0 ]; then set -- "$shell"; fi
+      if [ -n "$dir" ]; then
+        exec ${flatnix-run}/bin/flatnix-run --profile "$profile" --project "$dir" -- "$@"
+      fi
+      exec ${flatnix-run}/bin/flatnix-run --profile "$profile" -- "$@"
+    '';
+in
+{
+  inherit wrapCli mkCliShell;
+}
