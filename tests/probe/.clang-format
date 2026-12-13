@@ -1,0 +1,7 @@
+# The probe's own style (K&R braces, two-space indent); seccomp/src follows
+# Flatpak's GNU style (../../.clang-format).
+BasedOnStyle: LLVM
+IndentWidth: 2
+BreakBeforeBraces: Linux
+ColumnLimit: 100
+SortIncludes: Never

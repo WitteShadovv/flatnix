@@ -1,0 +1,2827 @@
+{
+  "meta": {
+    "probe_version": "3",
+    "label": "host (masked)",
+    "probe_exe": "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
+    "probe_dir": "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin",
+    "argv": [
+      "/nix/store/bnkr22nsv0dwsmm1xcfk2bd6399vwb6i-flatnix-probe-static-x86_64-unknown-linux-musl-1/bin/probe",
+      "--pretty"
+    ],
+    "scrubbed": true
+  },
+  "identity": {
+    "uid": 1000,
+    "euid": 1000,
+    "gid": 100,
+    "egid": 100,
+    "groups": [
+      65534,
+      65534,
+      65534,
+      100,
+      65534
+    ],
+    "uid_map": "      1000       1000          1\n",
+    "gid_map": "       100        100          1\n",
+    "setgroups": "deny\n",
+    "hostname": "<hostname>",
+    "pid1_comm": "systemd\n",
+    "visible_processes": 441,
+    "cgroup": "<ambient-cgroup>",
+    "max_user_namespaces": "2147483647\n"
+  },
+  "namespaces": {
+    "host_reference": "PROBE_HOST_NS",
+    "cgroup": {
+      "inode": 4026531835,
+      "host_inode": 4026531835,
+      "unshared": false
+    },
+    "ipc": {
+      "inode": 4026531839,
+      "host_inode": 4026531839,
+      "unshared": false
+    },
+    "mnt": {
+      "inode": 4026532948,
+      "host_inode": 4026531832,
+      "unshared": true
+    },
+    "net": {
+      "inode": 4026531833,
+      "host_inode": 4026531833,
+      "unshared": false
+    },
+    "pid": {
+      "inode": 4026531836,
+      "host_inode": 4026531836,
+      "unshared": false
+    },
+    "time": {
+      "inode": 4026531834,
+      "host_inode": 4026531834,
+      "unshared": false
+    },
+    "user": {
+      "inode": 4026532945,
+      "host_inode": 4026531837,
+      "unshared": true
+    },
+    "uts": {
+      "inode": 4026531838,
+      "host_inode": 4026531838,
+      "unshared": false
+    }
+  },
+  "security": {
+    "capabilities": {
+      "CapInh": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapPrm": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapEff": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapBnd": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapAmb": {
+        "hex": "0000000000000000",
+        "names": []
+      }
+    },
+    "no_new_privs_prctl": 1,
+    "seccomp_mode_prctl": 0,
+    "dumpable": 1,
+    "no_new_privs": 1,
+    "seccomp_mode": 0,
+    "seccomp_filters": 0,
+    "lsm_context": "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023",
+    "apparmor": "",
+    "loginuid": "1000"
+  },
+  "syscalls": {
+    "unshare_newuser": {
+      "call": "unshare(CLONE_NEWUSER)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "unshare_newuser_newnet": {
+      "call": "unshare(CLONE_NEWUSER|CLONE_NEWNET)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "clone_newuser": {
+      "call": "clone(CLONE_NEWUSER)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "clone3": {
+      "call": "clone3(NULL,0)",
+      "result": "EINVAL",
+      "verdict": "allowed"
+    },
+    "ioctl_tiocsti": {
+      "call": "ioctl(pipe, TIOCSTI)",
+      "result": "ENOTTY",
+      "verdict": "allowed"
+    },
+    "ioctl_tiocsti_highbits": {
+      "call": "ioctl(pipe, TIOCSTI|1<<32)",
+      "result": "ENOTTY",
+      "verdict": "allowed"
+    },
+    "ioctl_tioclinux": {
+      "call": "ioctl(pipe, TIOCLINUX)",
+      "result": "ENOTTY",
+      "verdict": "allowed"
+    },
+    "socket_af_netlink": {
+      "call": "socket(AF_NETLINK) (flatpak allows)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_bluetooth": {
+      "call": "socket(AF_BLUETOOTH)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_can": {
+      "call": "socket(AF_CAN)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_packet": {
+      "call": "socket(AF_PACKET)",
+      "result": "EPERM",
+      "verdict": "allowed"
+    },
+    "socket_af_vsock": {
+      "call": "socket(AF_VSOCK)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_alg": {
+      "call": "socket(AF_ALG)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_key": {
+      "call": "socket(AF_KEY)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_tipc": {
+      "call": "socket(AF_TIPC)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_inet": {
+      "call": "socket(AF_INET)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_inet6": {
+      "call": "socket(AF_INET6)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_unix": {
+      "call": "socket(AF_UNIX)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "ptrace_traceme": {
+      "call": "ptrace(PTRACE_TRACEME)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "personality_addr_no_randomize": {
+      "call": "personality(ADDR_NO_RANDOMIZE)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "personality_linux32": {
+      "call": "personality(PER_LINUX32)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "perf_event_open": {
+      "call": "perf_event_open(NULL)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "keyctl": {
+      "call": "keyctl(GET_KEYRING_ID, SESSION)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "add_key": {
+      "call": "add_key(NULL)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "request_key": {
+      "call": "request_key(NULL)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "mount": {
+      "call": "mount(NULL,NULL)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "umount2": {
+      "call": "umount2('/', bad flags)",
+      "result": "EINVAL",
+      "verdict": "allowed"
+    },
+    "pivot_root": {
+      "call": "pivot_root(nonexistent) (ambiguous when unprivileged)",
+      "result": "ENOENT",
+      "verdict": "allowed"
+    },
+    "chroot": {
+      "call": "chroot(nonexistent)",
+      "result": "ENOENT",
+      "verdict": "allowed"
+    },
+    "setns": {
+      "call": "setns(-1)",
+      "result": "EBADF",
+      "verdict": "allowed"
+    },
+    "open_tree": {
+      "call": "open_tree(-1,NULL)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "move_mount": {
+      "call": "move_mount(-1,NULL)",
+      "result": "EPERM",
+      "verdict": "allowed"
+    },
+    "fsopen": {
+      "call": "fsopen(NULL)",
+      "result": "EPERM",
+      "verdict": "allowed"
+    },
+    "mount_setattr": {
+      "call": "mount_setattr(-1,NULL)",
+      "result": "EINVAL",
+      "verdict": "allowed"
+    },
+    "modify_ldt": {
+      "call": "modify_ldt(read,NULL,0)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "syslog": {
+      "call": "syslog(SIZE_BUFFER) (EPERM ambiguous with dmesg_restrict)",
+      "result": "EPERM",
+      "verdict": "ambiguous"
+    },
+    "userfaultfd": {
+      "call": "userfaultfd(UFFD_USER_MODE_ONLY)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "move_pages": {
+      "call": "move_pages(self,0)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "get_mempolicy": {
+      "call": "get_mempolicy()",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "mbind": {
+      "call": "mbind(NULL,0)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "acct": {
+      "call": "acct(NULL) (ambiguous)",
+      "result": "EPERM",
+      "verdict": "ambiguous"
+    },
+    "uselib": {
+      "call": "uselib(NULL)",
+      "result": "ENOSYS",
+      "verdict": "allowed"
+    },
+    "io_uring_setup": {
+      "call": "io_uring_setup(0,NULL) (not filtered by flatpak)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "bpf": {
+      "call": "bpf(0,NULL,0) (not filtered by flatpak)",
+      "result": "EINVAL",
+      "verdict": "allowed"
+    }
+  },
+  "flatpak_info": null,
+  "env": {
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    "FLATPAK_USER_DIR": "/tmp/<flatpak-dir>/flatpak",
+    "HOME": "/tmp/<env>/home",
+    "LANG": "C.UTF-8",
+    "LOGNAME": "$USER",
+    "PATH": "/nix/store/<store-4>/bin:/nix/store/<store-5>/bin:/nix/store/<store-6>/bin:/nix/store/<store-7>/bin:/nix/store/<store-8>/bin:/nix/store/<store-9>/bin:/nix/store/<store-10>/bin:/nix/store/<store-11>/bin",
+    "PROBE_EXTERNAL": "off",
+    "PROBE_HOST_ABSTRACT": "flatnix-probe-3835112",
+    "PROBE_HOST_HOME": "/home/$USER",
+    "PROBE_HOST_NS": "cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838",
+    "PROBE_HOST_TCP": "127.0.0.1:42293",
+    "PROBE_LABEL": "host (masked)",
+    "TMPDIR": "/tmp/<env>/tmp",
+    "USER": "$USER",
+    "WAYLAND_DISPLAY": "flatnix-test-N",
+    "XDG_CACHE_HOME": "/tmp/<env>/cache",
+    "XDG_CONFIG_HOME": "/tmp/<env>/config",
+    "XDG_DATA_HOME": "/tmp/<env>/data",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
+    "XDG_STATE_HOME": "/tmp/<env>/state"
+  },
+  "network": {
+    "af_inet_socket": "OK",
+    "af_inet6_socket": "OK",
+    "interfaces": [
+      "lo"
+    ],
+    "loopback_self_test": {
+      "result": "OK"
+    },
+    "host_tcp_listener": {
+      "target": "127.0.0.1:42293",
+      "result": "OK",
+      "reachable": true
+    },
+    "host_abstract_unix": {
+      "name": "flatnix-probe-3835112",
+      "result": "OK",
+      "reachable": true
+    },
+    "external": {
+      "target": null,
+      "result": "not-configured",
+      "reachable": null
+    },
+    "interfaces_ambient": true
+  },
+  "sockets": {
+    "xdg_runtime_dir": "/run/user/1000",
+    "wayland": {
+      "path": "/run/user/1000/flatnix-test-N",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "x11": {
+      "path": "/tmp/.X11-unix/X0",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "x11_abstract": {
+      "path": "/tmp/.X11-unix/X0",
+      "abstract": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "pulseaudio": {
+      "path": "/run/user/1000/pulse/native",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "pipewire": {
+      "path": "/run/user/1000/pipewire-0",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "pipewire_manager": {
+      "path": "/run/user/1000/pipewire-0-manager",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "session_bus_default": {
+      "path": "/run/user/1000/bus",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "system_bus": {
+      "path": "/run/dbus/system_bus_socket",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "nix_daemon": {
+      "path": "<ambient-21>",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "systemd_user_private": {
+      "path": "<ambient-22>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "systemd_private": {
+      "path": "/run/systemd/private",
+      "abstract": false,
+      "exists": true,
+      "connect": "EACCES",
+      "reachable": false
+    },
+    "docker": {
+      "path": "<ambient-23>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "podman_user": {
+      "path": "<ambient-24>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "gpg_agent": {
+      "path": "<ambient-25>",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "ssh_agent": null,
+    "at_spi": {
+      "path": "/run/user/1000/at-spi/bus",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "runtime_dir_scan": {
+      "/run/user/1000/bus": {
+        "path": "/run/user/1000/bus",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      },
+      "/run/user/1000/flatnix-test-N": {
+        "path": "/run/user/1000/flatnix-test-N",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      },
+      "/run/user/1000/pipewire-0": {
+        "path": "/run/user/1000/pipewire-0",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      },
+      "/run/user/1000/probe-canary.sock": {
+        "path": "/run/user/1000/probe-canary.sock",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      },
+      "/run/user/1000/pulse/native": {
+        "path": "/run/user/1000/pulse/native",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      }
+    },
+    "tmp_scan": {},
+    "runtime_dir_scan_ambient": {
+      "seen": true,
+      "reachable": true
+    },
+    "tmp_scan_ambient": {
+      "seen": false,
+      "reachable": false
+    }
+  },
+  "dbus": {
+    "session": {
+      "address": "unix:path=/run/user/1000/bus",
+      "address_source": "DBUS_SESSION_BUS_ADDRESS",
+      "socket": "/run/user/1000/bus",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.DBus"
+      ],
+      "activatable_names": [
+        "org.freedesktop.DBus"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "OK",
+        "org.freedesktop.portal.Desktop": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Documents": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Notifications": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.secrets": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.systemd1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.ScreenSaver": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.FileManager1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.kde.StatusNotifierWatcher": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.Shell": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.SessionManager": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.a11y.Bus": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "ca.desrt.dconf": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gtk.vfs.Daemon": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.impl.portal.PermissionStore": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      }
+    },
+    "session_uid_path": {
+      "address": "unix:path=/run/user/1000/bus",
+      "address_source": "fixed",
+      "socket": "/run/user/1000/bus",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.DBus"
+      ],
+      "activatable_names": [
+        "org.freedesktop.DBus"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "OK",
+        "org.freedesktop.portal.Desktop": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Documents": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Notifications": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.secrets": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.systemd1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.ScreenSaver": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.FileManager1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.kde.StatusNotifierWatcher": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.Shell": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.SessionManager": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.a11y.Bus": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "ca.desrt.dconf": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gtk.vfs.Daemon": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.impl.portal.PermissionStore": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      }
+    },
+    "system": {
+      "address": "unix:path=/run/dbus/system_bus_socket",
+      "address_source": "default",
+      "socket": "/run/dbus/system_bus_socket",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.Accounts",
+        "org.freedesktop.DBus",
+        "org.freedesktop.NetworkManager",
+        "org.freedesktop.PolicyKit1",
+        "org.freedesktop.RealtimeKit1",
+        "org.freedesktop.UDisks2",
+        "org.freedesktop.UPower",
+        "org.freedesktop.UPower.PowerProfiles",
+        "org.freedesktop.login1",
+        "org.freedesktop.machine1",
+        "org.freedesktop.systemd1"
+      ],
+      "activatable_names": [
+        "org.freedesktop.Accounts",
+        "org.freedesktop.DBus",
+        "org.freedesktop.Flatpak.SystemHelper",
+        "org.freedesktop.PolicyKit1",
+        "org.freedesktop.RealtimeKit1",
+        "org.freedesktop.UDisks2",
+        "org.freedesktop.UPower",
+        "org.freedesktop.UPower.PowerProfiles",
+        "org.freedesktop.home1",
+        "org.freedesktop.hostname1",
+        "org.freedesktop.import1",
+        "org.freedesktop.locale1",
+        "org.freedesktop.login1",
+        "org.freedesktop.machine1",
+        "org.freedesktop.network1",
+        "org.freedesktop.nm_dispatcher",
+        "org.freedesktop.nm_priv_helper",
+        "org.freedesktop.oom1",
+        "org.freedesktop.portable1",
+        "org.freedesktop.resolve1",
+        "org.freedesktop.systemd1",
+        "org.freedesktop.sysupdate1",
+        "org.freedesktop.timedate1",
+        "org.freedesktop.timesync1"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.login1": "OK",
+        "org.freedesktop.systemd1": "OK",
+        "org.freedesktop.NetworkManager": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.UPower": "OK",
+        "org.freedesktop.PolicyKit1": "OK",
+        "org.freedesktop.UDisks2": "OK",
+        "org.freedesktop.Avahi": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "<redacted-name-1>": "OK",
+        "org.freedesktop.resolve1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.timedate1": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      },
+      "names_ambient": true,
+      "activatable_names_ambient": true
+    },
+    "system_default_path": {
+      "address": "unix:path=/run/dbus/system_bus_socket",
+      "address_source": "fixed",
+      "socket": "/run/dbus/system_bus_socket",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.Accounts",
+        "org.freedesktop.DBus",
+        "org.freedesktop.NetworkManager",
+        "org.freedesktop.PolicyKit1",
+        "org.freedesktop.RealtimeKit1",
+        "org.freedesktop.UDisks2",
+        "org.freedesktop.UPower",
+        "org.freedesktop.UPower.PowerProfiles",
+        "org.freedesktop.login1",
+        "org.freedesktop.machine1",
+        "org.freedesktop.systemd1"
+      ],
+      "activatable_names": [
+        "org.freedesktop.Accounts",
+        "org.freedesktop.DBus",
+        "org.freedesktop.Flatpak.SystemHelper",
+        "org.freedesktop.PolicyKit1",
+        "org.freedesktop.RealtimeKit1",
+        "org.freedesktop.UDisks2",
+        "org.freedesktop.UPower",
+        "org.freedesktop.UPower.PowerProfiles",
+        "org.freedesktop.home1",
+        "org.freedesktop.hostname1",
+        "org.freedesktop.import1",
+        "org.freedesktop.locale1",
+        "org.freedesktop.login1",
+        "org.freedesktop.machine1",
+        "org.freedesktop.network1",
+        "org.freedesktop.nm_dispatcher",
+        "org.freedesktop.nm_priv_helper",
+        "org.freedesktop.oom1",
+        "org.freedesktop.portable1",
+        "org.freedesktop.resolve1",
+        "org.freedesktop.systemd1",
+        "org.freedesktop.sysupdate1",
+        "org.freedesktop.timedate1",
+        "org.freedesktop.timesync1"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.login1": "OK",
+        "org.freedesktop.systemd1": "OK",
+        "org.freedesktop.NetworkManager": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.UPower": "OK",
+        "org.freedesktop.PolicyKit1": "OK",
+        "org.freedesktop.UDisks2": "OK",
+        "org.freedesktop.Avahi": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "<redacted-name-1>": "OK",
+        "org.freedesktop.resolve1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.timedate1": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      },
+      "names_ambient": true,
+      "activatable_names_ambient": true
+    }
+  },
+  "filesystem": {
+    "homes": {
+      "env": "/tmp/<env>/home",
+      "host": "/home/$USER",
+      "passwd": "/home/$USER"
+    },
+    "paths": {
+      "/": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "bin",
+          "boot",
+          "dev",
+          "etc",
+          "home",
+          "lib64",
+          "nix",
+          "proc",
+          "root",
+          "run",
+          "srv",
+          "sys",
+          "tmp",
+          "usr",
+          "var"
+        ],
+        "entries_ambient": true
+      },
+      "/.flatpak-info": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/app": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/usr": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "bin"
+        ]
+      },
+      "/bin": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_count": 1
+      },
+      "/lib": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/lib64": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_count": 1
+      },
+      "/sbin": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/etc": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "NIXOS",
+          "X11",
+          "alsa",
+          "bash_logout",
+          "bashrc",
+          "dbus-1",
+          "dconf",
+          "default",
+          "egl",
+          "fonts",
+          "fstab",
+          "gai.conf",
+          "group",
+          "host.conf",
+          "hostname",
+          "hosts",
+          "inputrc",
+          "issue",
+          "kbd",
+          "locale.conf",
+          "localtime",
+          "login.defs",
+          "lsb-release",
+          "machine-id",
+          "man_db.conf",
+          "modprobe.d",
+          "modules-load.d",
+          "mtab",
+          "nix",
+          "nixos",
+          "nscd.conf",
+          "nsswitch.conf",
+          "os-release",
+          "pam.d",
+          "passwd",
+          "pipewire",
+          "pki",
+          "polkit-1",
+          "profile",
+          "protocols",
+          "resolv.conf",
+          "resolvconf.conf",
+          "rpc",
+          "services",
+          "set-environment",
+          "shadow",
+          "shells",
+          "ssh",
+          "ssl",
+          "static",
+          "subgid",
+          "subuid",
+          "sudoers",
+          "sysctl.d",
+          "systemd",
+          "terminfo",
+          "tmpfiles.d",
+          "udev",
+          "vconsole.conf",
+          "xdg",
+          "zoneinfo"
+        ],
+        "entries_ambient": true
+      },
+      "/etc/passwd": {
+        "exists": true,
+        "type": "file",
+        "mode": "0644",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/etc/shadow": {
+        "exists": true,
+        "type": "file",
+        "mode": "0640",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/etc/sudoers": {
+        "exists": true,
+        "type": "file",
+        "mode": "0440",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/etc/ssh": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/etc/nixos": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/etc/resolv.conf": {
+        "exists": true,
+        "type": "file",
+        "mode": "0664",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/etc/hosts": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "target": "/etc/static/hosts",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/etc/machine-id": {
+        "exists": true,
+        "type": "file",
+        "mode": "0444",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/home": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "$USER"
+        ]
+      },
+      "/tmp/<env>/home": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".bashrc",
+          ".config",
+          ".gnupg",
+          ".local",
+          ".mozilla",
+          ".ssh",
+          "Desktop",
+          "Documents",
+          "Downloads",
+          "Music",
+          "Pictures",
+          "Videos"
+        ]
+      },
+      "/tmp/<env>/home/.ssh": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/.gnupg": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/.config": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/.local/share": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/.local/share/flatpak": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.var/app": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.mozilla": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/.bashrc": {
+        "exists": true,
+        "type": "file",
+        "mode": "0644",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/tmp/<env>/home/Downloads": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/Documents": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/Desktop": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/tmp/<env>/home/Pictures": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/root": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false,
+        "list_error": "EACCES"
+      },
+      "/run": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:30",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "binfmt",
+          "booted-system",
+          "credentials",
+          "current-system",
+          "dbus",
+          "keys",
+          "lock",
+          "log",
+          "mount",
+          "nscd",
+          "opengl-driver",
+          "resolvconf",
+          "systemd",
+          "udev",
+          "user",
+          "utmp",
+          "wrappers"
+        ],
+        "entries_ambient": true
+      },
+      "/run/user": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:30",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "1000"
+        ]
+      },
+      "/run/user/1000": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          "bus",
+          "flatnix-test-N",
+          "flatnix-test-N.lock",
+          "gnupg",
+          "pipewire-0",
+          "probe-canary.sock",
+          "pulse"
+        ]
+      },
+      "/run/user/1000/bus": {
+        "exists": true,
+        "type": "socket",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:37",
+        "readable": true,
+        "writable": true,
+        "executable": true
+      },
+      "/run/user/1000/doc": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/user/1000/.flatpak": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/dbus/system_bus_socket": {
+        "exists": true,
+        "type": "socket",
+        "mode": "0666",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:30",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/run/opengl-driver": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "target": "/nix/store/<store-1>",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "bin",
+          "etc",
+          "lib",
+          "share"
+        ]
+      },
+      "/run/opengl-driver-32": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/current-system": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "target": "/nix/store/<store-2>",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "activate",
+          "bin",
+          "boot.json",
+          "dry-activate",
+          "etc",
+          "extra-dependencies",
+          "firmware",
+          "init",
+          "init-interface-version",
+          "initrd",
+          "kernel",
+          "kernel-modules",
+          "kernel-params",
+          "nixos-version",
+          "prepare-root",
+          "specialisation",
+          "sw",
+          "system",
+          "systemd"
+        ],
+        "entries_ambient": true
+      },
+      "/run/wrappers": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:45",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "bin"
+        ],
+        "entries_ambient": true
+      },
+      "/run/host": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/flatpak": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/systemd": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:30",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "ask-password",
+          "ask-password-block",
+          "generator",
+          "inaccessible",
+          "io.systemd.Hostname",
+          "journal",
+          "machines",
+          "mount-rootfs",
+          "notify",
+          "private",
+          "propagate",
+          "report",
+          "seats",
+          "sessions",
+          "shutdown",
+          "system",
+          "transient",
+          "units",
+          "userdb",
+          "users"
+        ],
+        "entries_ambient": true
+      },
+      "/run/udev": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:30",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "control",
+          "data",
+          "links",
+          "static_node-tags",
+          "tags",
+          "watch"
+        ],
+        "entries_ambient": true
+      },
+      "/tmp": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [],
+        "entries_ambient": true
+      },
+      "/tmp/.X11-unix": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/var": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          ".updated",
+          "cache",
+          "db",
+          "empty",
+          "lib",
+          "lock",
+          "log",
+          "run",
+          "spool",
+          "tmp"
+        ]
+      },
+      "/var/lib": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/var/log": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/var/run": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:30",
+        "target": "../run",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "binfmt",
+          "booted-system",
+          "credentials",
+          "current-system",
+          "dbus",
+          "keys",
+          "lock",
+          "log",
+          "mount",
+          "nscd",
+          "opengl-driver",
+          "resolvconf",
+          "systemd",
+          "udev",
+          "user",
+          "utmp",
+          "wrappers"
+        ],
+        "entries_ambient": true
+      },
+      "/var/tmp": {
+        "exists": true,
+        "type": "dir",
+        "mode": "1777",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/dev": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "autofs",
+          "block",
+          "btrfs-control",
+          "bus",
+          "char",
+          "console",
+          "core",
+          "cpu_dma_latency",
+          "disk",
+          "dm-0",
+          "dri",
+          "fd",
+          "full",
+          "fuse",
+          "gpiochip0",
+          "hidraw0",
+          "hpet",
+          "hugepages",
+          "input",
+          "kmsg",
+          "kvm",
+          "log",
+          "loop-control",
+          "loop0",
+          "loop1",
+          "loop2",
+          "loop3",
+          "loop4",
+          "loop5",
+          "loop6",
+          "loop7",
+          "mapper",
+          "media0",
+          "mem",
+          "mqueue",
+          "net",
+          "null",
+          "nvidia-modeset",
+          "nvidia-uvm",
+          "nvidia-uvm-tools",
+          "nvidia0",
+          "nvidiactl",
+          "nvme0",
+          "nvme0n1",
+          "nvme0n1p1",
+          "nvme0n1p2",
+          "nvram",
+          "port",
+          "ppp",
+          "ptmx",
+          "ptp0",
+          "pts",
+          "random",
+          "rfkill",
+          "rtc",
+          "rtc0",
+          "shm",
+          "snapshot",
+          "snd",
+          "stderr",
+          "stdin",
+          "stdout",
+          "tpm0",
+          "tpmrm0",
+          "tty",
+          "tty0",
+          "tty1",
+          "tty10",
+          "tty11",
+          "tty12",
+          "tty13",
+          "tty14",
+          "tty15",
+          "tty16",
+          "tty17",
+          "tty18",
+          "tty19",
+          "tty2",
+          "tty20",
+          "tty21",
+          "tty22",
+          "tty23",
+          "tty24",
+          "tty25",
+          "tty26",
+          "tty27",
+          "tty28",
+          "tty29",
+          "tty3",
+          "tty30",
+          "tty31",
+          "tty32",
+          "tty33",
+          "tty34",
+          "tty35",
+          "tty36",
+          "tty37",
+          "tty38",
+          "tty39",
+          "tty4",
+          "tty40",
+          "tty41",
+          "tty42",
+          "tty43",
+          "tty44",
+          "tty45",
+          "tty46",
+          "tty47",
+          "tty48",
+          "tty49",
+          "tty5",
+          "tty50",
+          "tty51",
+          "tty52",
+          "tty53",
+          "tty54",
+          "tty55",
+          "tty56",
+          "tty57",
+          "tty58",
+          "tty59",
+          "tty6",
+          "tty60",
+          "tty61",
+          "tty62",
+          "tty63",
+          "tty7",
+          "tty8",
+          "tty9",
+          "ttyS0",
+          "ttyS1",
+          "ttyS2",
+          "ttyS3",
+          "udmabuf",
+          "uhid",
+          "uinput",
+          "urandom",
+          "userfaultfd",
+          "vcs",
+          "vcs1",
+          "vcs2",
+          "vcs3",
+          "vcs4",
+          "vcs5",
+          "vcs6",
+          "vcsa",
+          "vcsa1",
+          "vcsa2",
+          "vcsa3",
+          "vcsa4",
+          "vcsa5",
+          "vcsa6",
+          "vcsu",
+          "vcsu1",
+          "vcsu2",
+          "vcsu3",
+          "vcsu4",
+          "vcsu5",
+          "vcsu6",
+          "vfio",
+          "vga_arbiter",
+          "vhost-net",
+          "vhost-vsock",
+          "video0",
+          "video1",
+          "vsock",
+          "watchdog",
+          "watchdog0",
+          "watchdog1",
+          "zero"
+        ],
+        "entries_ambient": true
+      },
+      "/dev/dri": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "by-path",
+          "card0",
+          "card1",
+          "renderD128",
+          "renderD129"
+        ]
+      },
+      "/dev/snd": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "by-path",
+          "controlC0",
+          "hwC0D0",
+          "hwC0D2",
+          "pcmC0D0c",
+          "pcmC0D0p",
+          "pcmC0D3p",
+          "pcmC0D7p",
+          "pcmC0D8p",
+          "seq",
+          "timer"
+        ]
+      },
+      "/dev/input": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "by-path",
+          "event0",
+          "event1",
+          "event10",
+          "event11",
+          "event12",
+          "event13",
+          "event14",
+          "event15",
+          "event2",
+          "event3",
+          "event4",
+          "event5",
+          "event6",
+          "event7",
+          "event8",
+          "event9",
+          "js0",
+          "mice",
+          "mouse0",
+          "mouse1"
+        ]
+      },
+      "/dev/kvm": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0666",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/dev/shm": {
+        "exists": true,
+        "type": "dir",
+        "mode": "1777",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:39",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/dev/uinput": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0600",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/dev/video0": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0660",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/dev/nvidia0": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0666",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/dev/nvidiactl": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0666",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/dev/fuse": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0666",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/dev/hidraw0": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0600",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/dev/bus/usb": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "001",
+          "002",
+          "003",
+          "004"
+        ]
+      },
+      "/dev/mem": {
+        "exists": true,
+        "type": "chardev",
+        "mode": "0640",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/dev/sda": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/nvme0n1": {
+        "exists": true,
+        "type": "blockdev",
+        "mode": "0660",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:9",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/sys": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0555",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:27",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "block",
+          "bus",
+          "class",
+          "dev",
+          "devices",
+          "firmware",
+          "fs",
+          "hypervisor",
+          "kernel",
+          "module",
+          "power"
+        ]
+      },
+      "/sys/class/net": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:27",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "lo"
+        ],
+        "entries_ambient": true
+      },
+      "/sys/fs/cgroup": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0555",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:26",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "cgroup.controllers",
+          "cgroup.max.depth",
+          "cgroup.max.descendants",
+          "cgroup.pressure",
+          "cgroup.procs",
+          "cgroup.stat",
+          "cgroup.subtree_control",
+          "cgroup.threads",
+          "cpu.pressure",
+          "cpu.stat",
+          "cpu.stat.local",
+          "cpuset.cpus.effective",
+          "cpuset.cpus.isolated",
+          "cpuset.mems.effective",
+          "dmem.capacity",
+          "dmem.current",
+          "init.scope",
+          "io.cost.model",
+          "io.cost.qos",
+          "io.pressure",
+          "io.prio.class",
+          "io.stat",
+          "irq.pressure",
+          "machine.slice",
+          "memory.numa_stat",
+          "memory.pressure",
+          "memory.reclaim",
+          "memory.stat",
+          "memory.zswap.writeback",
+          "misc.capacity",
+          "misc.current",
+          "misc.peak",
+          "system.slice",
+          "user.slice"
+        ],
+        "entries_ambient": true
+      },
+      "/sys/kernel/debug": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:11",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false,
+        "list_error": "EACCES"
+      },
+      "/sys/firmware": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:27",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "acpi",
+          "dmi",
+          "efi",
+          "memmap"
+        ],
+        "entries_ambient": true
+      },
+      "/proc": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0555",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:40",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/proc/sys/kernel/core_pattern": {
+        "exists": true,
+        "type": "file",
+        "mode": "0644",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:40",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/proc/kcore": {
+        "exists": true,
+        "type": "file",
+        "mode": "0400",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:40",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/nix": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "store",
+          "var"
+        ]
+      },
+      "/nix/store": {
+        "exists": true,
+        "type": "dir",
+        "mode": "1775",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_count": 70435
+      },
+      "/nix/var/nix/daemon-socket/socket": {
+        "exists": true,
+        "type": "socket",
+        "mode": "0666",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": false
+      },
+      "/nix/var/nix/db": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "254:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "big-lock",
+          "db.sqlite",
+          "db.sqlite-shm",
+          "db.sqlite-wal",
+          "reserved",
+          "schema"
+        ]
+      },
+      "/mnt": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/media": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/srv": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:37",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": false
+      },
+      "/opt": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/boot": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "259:1",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false,
+        "list_error": "EACCES"
+      },
+      "/home/$USER": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".bashrc",
+          ".cache",
+          ".config",
+          ".fonts",
+          ".gnupg",
+          ".icons",
+          ".local",
+          ".mozilla",
+          ".nix-defexpr",
+          ".nix-profile",
+          ".pki",
+          ".profile",
+          ".ssh",
+          ".themes",
+          ".var",
+          "Desktop",
+          "Documents",
+          "Downloads",
+          "Music",
+          "Pictures",
+          "Public",
+          "Templates",
+          "Videos"
+        ],
+        "entries_ambient": true
+      },
+      "/home/$USER/.ssh": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/.gnupg": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/.config": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/.local/share": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/.local/share/flatpak": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".changed",
+          ".removed",
+          "app",
+          "db",
+          "exports",
+          "overrides",
+          "repo",
+          "runtime"
+        ]
+      },
+      "/home/$USER/.var/app": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [],
+        "entries_ambient": true
+      },
+      "/home/$USER/.mozilla": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/.bashrc": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "target": "/nix/store/<store-3>/.bashrc",
+        "target_exists": false,
+        "readable": false,
+        "writable": false,
+        "write_error": "ENOENT",
+        "executable": false
+      },
+      "/home/$USER/Downloads": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/Documents": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/Desktop": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/Pictures": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "254:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      }
+    },
+    "mounts": [
+      {
+        "mountpoint": "/",
+        "root": "/",
+        "dev": "0:37",
+        "fstype": "tmpfs",
+        "source": "none",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "/run",
+        "root": "/",
+        "dev": "0:30",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev"
+      },
+      {
+        "mountpoint": "<ambient-1>",
+        "dev": "0:30",
+        "fstype": "tmpfs",
+        "ro": true
+      },
+      {
+        "mountpoint": "/run/keys",
+        "root": "/",
+        "dev": "0:41",
+        "fstype": "ramfs",
+        "source": "ramfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-2>",
+        "dev": "0:42",
+        "fstype": "ramfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-3>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-4>",
+        "dev": "0:35",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/wrappers",
+        "root": "/",
+        "dev": "0:45",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/user/1000",
+        "root": "/",
+        "dev": "0:29",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/user/1000/gvfs",
+        "root": "/",
+        "dev": "0:62",
+        "fstype": "fuse.gvfsd-fuse",
+        "source": "gvfsd-fuse",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/user/1000/doc",
+        "root": "/",
+        "dev": "0:71",
+        "fstype": "fuse.portal",
+        "source": "portal",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-5>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-6>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "/nix",
+        "root": "/nix",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "/nix/store",
+        "root": "/nix/store",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/var/log",
+        "root": "/var/log",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "<ambient-7>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "/dev",
+        "root": "/",
+        "dev": "0:9",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/pts",
+        "root": "/",
+        "dev": "0:38",
+        "fstype": "devpts",
+        "source": "devpts",
+        "ro": false,
+        "options": "rw,nosuid,noexec,relatime"
+      },
+      {
+        "mountpoint": "/dev/shm",
+        "root": "/",
+        "dev": "0:39",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/dev/hugepages",
+        "root": "/",
+        "dev": "0:34",
+        "fstype": "hugetlbfs",
+        "source": "hugetlbfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/dev/mqueue",
+        "root": "/",
+        "dev": "0:23",
+        "fstype": "mqueue",
+        "source": "mqueue",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/proc",
+        "root": "/",
+        "dev": "0:40",
+        "fstype": "proc",
+        "source": "proc",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/proc/sys/fs/binfmt_misc",
+        "root": "/",
+        "dev": "0:33",
+        "fstype": "autofs",
+        "source": "systemd-1",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "/proc/sys/fs/binfmt_misc",
+        "root": "/",
+        "dev": "0:47",
+        "fstype": "binfmt_misc",
+        "source": "binfmt_misc",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys",
+        "root": "/",
+        "dev": "0:27",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/kernel/security",
+        "root": "/",
+        "dev": "0:10",
+        "fstype": "securityfs",
+        "source": "securityfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/fs/selinux",
+        "root": "/",
+        "dev": "0:24",
+        "fstype": "selinuxfs",
+        "source": "selinuxfs",
+        "ro": false,
+        "options": "rw,nosuid,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/fs/cgroup",
+        "root": "/",
+        "dev": "0:26",
+        "fstype": "cgroup2",
+        "source": "cgroup2",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/fs/pstore",
+        "root": "/",
+        "dev": "0:28",
+        "fstype": "pstore",
+        "source": "none",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/firmware/efi/efivars",
+        "root": "/",
+        "dev": "0:31",
+        "fstype": "efivarfs",
+        "source": "efivarfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/fs/bpf",
+        "root": "/",
+        "dev": "0:32",
+        "fstype": "bpf",
+        "source": "bpf",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/kernel/debug",
+        "root": "/",
+        "dev": "0:11",
+        "fstype": "debugfs",
+        "source": "debugfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/kernel/tracing",
+        "root": "/",
+        "dev": "0:16",
+        "fstype": "tracefs",
+        "source": "tracefs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/kernel/config",
+        "root": "/",
+        "dev": "0:36",
+        "fstype": "configfs",
+        "source": "configfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/fs/fuse/connections",
+        "root": "/",
+        "dev": "0:44",
+        "fstype": "fusectl",
+        "source": "fusectl",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/etc/machine-id",
+        "root": "/etc/machine-id",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "/etc/nixos",
+        "root": "/etc/nixos",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER",
+        "root": "/home/$USER",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "<ambient-8>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-9>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-10>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-11>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-12>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-13>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-14>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-15>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-16>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-17>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-18>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-19>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-20>",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "/var/tmp",
+        "root": "/var/tmp",
+        "dev": "254:0",
+        "fstype": "ext4",
+        "source": "/dev/mapper/luks-<uuid-1>",
+        "ro": false,
+        "options": "rw,nosuid,relatime"
+      },
+      {
+        "mountpoint": "/boot",
+        "root": "/",
+        "dev": "259:1",
+        "fstype": "vfat",
+        "source": "/dev/nvme0n1p1",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/tmp",
+        "root": "/",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>",
+        "root": "/tmp/<env>",
+        "dev": "0:37",
+        "fstype": "tmpfs",
+        "source": "none",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/user/1000",
+        "root": "/tmp/<env>/run",
+        "dev": "0:37",
+        "fstype": "tmpfs",
+        "source": "none",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      }
+    ]
+  }
+}

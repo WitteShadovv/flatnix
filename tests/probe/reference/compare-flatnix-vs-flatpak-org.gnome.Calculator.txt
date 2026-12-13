@@ -1,0 +1,55 @@
+A = flatnix:org.gnome.Calculator
+B = flatpak:org.gnome.Calculator
+(changes read as: how B differs from A)
+
+=== MORE PERMISSIVE in B (9)
+  [filesystem] / entries: + [app, lib, lib64, sbin]
+  [filesystem] /app exists: false -> true
+  [filesystem] /bin entries_count: 1 -> 727
+  [filesystem] /etc entries: + [debuginfod, e2scrub.conf, gtk-3.0, issue, issue.net, ld.so.cache, ld.so.conf, mke2fs.conf, moduli, mtab, profile.d, protocols, ... (+11)]
+  [filesystem] /lib exists: false -> true
+  [filesystem] /lib64 exists: false -> true
+  [filesystem] /run/host entries: + [fonts]
+  [filesystem] /sbin exists: false -> true
+  [filesystem] /usr entries: + [.ref, etc, lib, lib64, libexec, manifest.json, sbin, x86_64-unknown-linux-gnu]
+
+=== LESS PERMISSIVE in B (7)
+  [filesystem] /etc entries: - [zoneinfo]
+  [filesystem] /nix/store entries_count: 590 -> 38
+  [filesystem] /run entries: - [flatnix, opengl-driver]
+  [filesystem] /run/host entries: - [profile-share]
+  [filesystem] /run/opengl-driver exists: true -> false
+  [filesystem] /var/run entries: - [flatnix, opengl-driver]
+  [mounts] /tmp/<env>/home writable: true -> false
+
+=== NEUTRAL (40)
+  [env] variables: [DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FONTCONFIG_FILE, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, HOST_XDG_STATE_HOME, LANG, LOGNAME, PATH, ... (+11)] -> [ALSA_CONFIG_DIR, ALSA_CONFIG_PATH, DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FLATPAK_USER_DIR, GI_TYPELIB_PATH, GST_PLUGIN_SYSTEM_PATH, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, ... (+18)]
+  [env] ... 12 more (use --verbose)
+  [filesystem] / writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /nix writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /nix/store writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /run writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /var writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] ... 1 more (use --verbose)
+  [flatpak-info] Application.runtime: runtime/org.flatnix.Platform/x86_64/27.05 -> runtime/org.freedesktop.Platform/x86_64/24.08
+  [flatpak-info] Environment.ALSA_CONFIG_DIR: null -> /usr/share/alsa
+  [flatpak-info] Environment.ALSA_CONFIG_PATH: null -> /usr/share/alsa/alsa-flatpak.conf
+  [flatpak-info] Environment.GI_TYPELIB_PATH: null -> /app/lib/girepository-1.0
+  [flatpak-info] Environment.GST_PLUGIN_SYSTEM_PATH: null -> /app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0
+  [flatpak-info] Environment.PYTHONUSERBASE: null -> /var/data/python
+  [flatpak-info] Environment.XDG_DATA_DIRS: null -> /app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share
+  [flatpak-info] Environment.__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS: null -> /etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d
+  [flatpak-info] X-DConf.migrate-path: /org/gnome/calculator/ -> null
+  [identity] cgroup: app-flatnix-org.gnome.Calculator-N.scope -> app-flatpak-org.gnome.Calculator-N.scope
+  [mounts] / writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [mounts] /nix/store/* mounts: 590 -> 38
+  [mounts] mountpoints: [/, /.flatpak-info, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, /dev/pts, ... (+54)] -> [/, /.flatpak-info, /app, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, ... (+72)]
+
