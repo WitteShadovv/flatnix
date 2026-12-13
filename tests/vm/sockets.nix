@@ -196,6 +196,10 @@ in
           )
           check(sockets["plain"] == {"wayland", "fallback-x11"}, f"plain sockets {sockets['plain']}")
           check("x11" in sockets["x11"], f"x11 sockets {sockets['x11']}")
+          # X11 must work through the bound socket, not the abstract one or TCP
+          for a in ("x11", "plain"):
+              shared = prof[a]["permissions"]["context"].get("shared", [])
+              check("network" not in shared, f"{a} profile shares the network: {shared}")
 
           # ------------------------------------------------------------ sound
           with subtest("host: PipeWire with pipewire-pulse and a null sink"):
