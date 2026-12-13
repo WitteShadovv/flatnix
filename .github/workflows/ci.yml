@@ -126,6 +126,7 @@ jobs:
           - vm-sandbox
           - vm-sandbox-dbus-daemon
           - vm-strict
+          - vm-wayland
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
         runner: [ubuntu-24.04]
