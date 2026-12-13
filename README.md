@@ -276,6 +276,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `systemdScope` | `true` | one transient scope per app instance |
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
+| `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
 | `wrapSystemdPackages` (NixOS) | `true` | also wrap `systemd.packages` |
