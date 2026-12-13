@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Pre-generated Flatpak seccomp filters for every combination of
 # {devel, multiarch, bluetooth, canbus} (16 files), so wrappers can do
 #

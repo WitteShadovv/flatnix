@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-2.1-or-later
 """Full-database cross-check against GLib's own parsers (no flatpak needed).
 
 Independently of scrape.py / gvariant.py, this re-downloads Flathub's

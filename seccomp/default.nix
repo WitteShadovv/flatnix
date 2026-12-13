@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Standalone entry point:
 #   nix-build seccomp            -> filters (16 .bpf files)
 #   nix-build seccomp -A generator

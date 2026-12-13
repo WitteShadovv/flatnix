@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # flatnix-seccomp-gen: port of Flatpak's setup_seccomp() (see src/ header for
 # the pinned upstream commit). Call with `pkgs.callPackage ./package.nix { }`.
 {

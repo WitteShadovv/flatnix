@@ -202,8 +202,13 @@ the FileChooser and Documents portals.
 - **Not yet exercised in tests:** pcsc, cups, gpg-agent forwarding,
   `per-app-dev-shm`, an X11 session on a real Xorg server (X11 is tested
   under Xwayland), remote and TCP X11 displays, PulseAudio itself (sound is
-  tested with PipeWire's pulse server), and setuid bwrap. Setuid bwrap is
-  refused by the module.
+  tested with PipeWire's pulse server), real GPU hardware and its drivers
+  (the GPU path is tested with Mesa's software renderers; the 32-bit driver
+  closure is only evaluated), Home Manager setups other than the tested
+  ones (`useUserPackages = false`, `useGlobalPkgs = false` and
+  `programs.gpg` are only evaluated), systemd scope naming, setuid bwrap,
+  and aarch64 hardware. Setuid bwrap is refused by the module.
+  [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
 
@@ -486,7 +491,13 @@ nix flake check                      # everything, VM tests included (x86_64; ne
 nix flake check --option allow-import-from-derivation false   # also proves evaluation is IFD-free
 nix build .#checks.x86_64-linux.vm-sandbox -L                 # one check
 nix fmt                              # nixfmt
+just                                 # lists the lint, unit-test and VM-test tasks (inside the dev shell)
 ```
+
+How to contribute (dev shell, git hooks, branches, commit messages) is in
+[`CONTRIBUTING.md`](CONTRIBUTING.md); how to report a vulnerability is in
+[`SECURITY.md`](SECURITY.md). Changes are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 Checks:
 
@@ -497,10 +508,10 @@ Checks:
 | `flathub-db`, `db-units`, `db-consistency` | the DB package; parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron*`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
@@ -527,10 +538,21 @@ db/                     Flathub permission DB snapshot, scraper and refresh scri
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
+nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 docs/                   architecture (decisions, parity table), interfaces, profile schema
 ```
 
 ## License
 
-LGPL-2.1-or-later (see `LICENSE`). The code ported from Flatpak keeps
-Flatpak's copyright notices.
+LGPL-2.1-or-later (see `LICENSE`), the licence of Flatpak, from which
+parts are ported. The ported code keeps Flatpak's copyright notices:
+
+- `seccomp/src/flatnix-seccomp-gen.c` is a port of `setup_seccomp()` from
+  Flatpak's `common/flatpak-run.c`, and
+  `seccomp/src/flatpak-syscalls-private.h` is a verbatim copy of Flatpak's
+  header (pinned commit in [`seccomp/README.md`](seccomp/README.md));
+- the launcher's sandbox setup (`launcher/src/run/`, `launcher/src/context/`,
+  `launcher/src/util.rs`) ports parts of `flatpak run`; each ported file
+  names its upstream files and their copyright holders in its header;
+- `lib/mkprofile/flatnix_mkprofile/context.py` ports the permission
+  (context) parts of Flatpak's `common/flatpak-context.c`.

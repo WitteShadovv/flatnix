@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # (b) Run the probe under a plain, unconfigured bubblewrap:
 #   bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all
 # No seccomp, no env clearing, host fs visible read-only. This is the "naive

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Tasks for local development and CI; `just` lists them. The tools come from
 # the dev shell (`nix develop`, or direnv with .envrc).
 #

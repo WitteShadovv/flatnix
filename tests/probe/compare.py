@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-2.1-or-later
 """Diff two flatnix probe reports and classify every difference by security
 impact.
 
