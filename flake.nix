@@ -6,6 +6,16 @@
 {
   description = "flatnix: Flatpak-equivalent sandboxing for Nix-installed GUI applications";
 
+  # Used by `nix build`/`nix develop` on this flake itself (Nix asks before
+  # trusting it unless the user is trusted); system configs set it in
+  # nix.settings, see README.md "Binary cache".
+  nixConfig = {
+    extra-substituters = [ "https://flatnix.cachix.org" ];
+    extra-trusted-public-keys = [
+      "flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Used ONLY by `checks` (tests/home-manager.nix, tests/vm/home-manager.nix):
