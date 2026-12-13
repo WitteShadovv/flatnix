@@ -1279,15 +1279,19 @@ class Plan:
         ):
             layers.append(f"policy:x11={mode}")
         wayland, x11, fallback = x11_grants(ctx)
+        network = ctx.shares.allows_unconditionally("network")
+        x11_kept = x11 == "always" and not fallback
         g.x11 = {
             "mode": mode,
             "action": action,
             "userGranted": user_x11 and action in ("fallback", "denied", "wayland-added"),
             # X11 reachable on a Wayland session together with the host
             # network: the launcher then scopes signals only (wayland-only.md 3.3)
-            "withNetwork": x11 == "always"
-            and not fallback
-            and ctx.shares.allows_unconditionally("network"),
+            "withNetwork": x11_kept and network,
+            # the policy withholds X11 (at least on a Wayland session) from an
+            # app with the host network: only Landlock's abstract-socket scope
+            # keeps it off the X server's @/tmp/.X11-unix/X<n> (3.3)
+            "withheldWithNetwork": mode != "flatpak" and network and not x11_kept,
         }
         # X11 may be withheld at launch: Electron/Chromium must choose Wayland
         if kind and wayland and not (x11 == "always" and not fallback):

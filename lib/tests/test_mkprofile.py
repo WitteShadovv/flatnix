@@ -553,6 +553,25 @@ class X11Policy(unittest.TestCase):
         self.assertEqual(C.apply_x11_policy(c, "wayland-preferred"), "fallback")
         self.assertEqual(c.sockets.profile_list(), ["fallback-x11", "wayland"])
 
+    def test_conditional_wayland(self):
+        """A conditional wayland grant is Wayland: the app gets it at launch
+        when the condition holds, so raw X11 next to it is rewritten (it was
+        kept as an x11-only app) and deny leaves it a display."""
+        P = self.run_policy
+        self.assertEqual(
+            P(["if:wayland:has-wayland", "x11"], "wayland-preferred"),
+            ("fallback", ["fallback-x11", "if:wayland:has-wayland"]),
+        )
+        self.assertEqual(
+            P(["if:wayland:has-wayland", "x11"], "deny"),
+            ("denied", ["if:wayland:has-wayland"]),
+        )
+        c = C.parse_finish_args(["--socket-if=wayland:has-wayland", "--socket=x11"])
+        self.assertEqual(C.x11_grants(c), (True, "always", False))
+        f = C.x11_policy_conflict
+        self.assertIsNotNone(f(["if:wayland:has-wayland", "x11"], "wayland-preferred"))
+        self.assertIsNone(f(["fallback-x11", "if:wayland:has-wayland"], "wayland-preferred"))
+
     def test_electron_upgrade(self):
         P = self.run_policy
         self.assertEqual(
@@ -581,7 +600,13 @@ class X11Policy(unittest.TestCase):
         self.assertIsNotNone(f(["x11"], "deny"))
         self.assertIsNone(f(["wayland"], "deny"))
         # every policy result is consistent with its own mode
-        for socks in (["wayland", "x11"], ["x11"], ["fallback-x11", "x11"], ["wayland"]):
+        for socks in (
+            ["wayland", "x11"],
+            ["x11"],
+            ["fallback-x11", "x11"],
+            ["wayland"],
+            ["if:wayland:has-wayland", "x11"],
+        ):
             for mode in C.X11_MODES:
                 for up in (False, True):
                     _a, out = self.run_policy(socks, mode, up)
@@ -671,6 +696,30 @@ class DisplayPolicyLayer(unittest.TestCase):
         )
         self.assertEqual(g.x11["action"], "kept-x11-only")
         self.assertTrue(g.x11["withNetwork"])
+        self.assertFalse(g.x11["withheldWithNetwork"])
+
+    def test_x11_withheld_with_network(self):
+        perms = ["--socket=wayland", "--socket=x11", "--share=network"]
+        for mode, withheld in (("deny", True), ("wayland-preferred", True), ("flatpak", False)):
+            g, _l, _p = self.build(
+                overrides={
+                    "fake": {
+                        "replacePermissions": True,
+                        "permissions": perms,
+                        "x11": mode,
+                        "landlock": "off",
+                    }
+                }
+            )
+            self.assertEqual(g.x11["withheldWithNetwork"], withheld, mode)
+            self.assertEqual(g.x11["withNetwork"], not withheld, mode)
+        # no network: nothing reachable
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {"replacePermissions": True, "permissions": perms[:2], "x11": "deny"}
+            }
+        )
+        self.assertFalse(g.x11["withheldWithNetwork"])
 
     def test_ozone_electron(self):
         g, layers, perms = self.build(kind="electron")
@@ -719,7 +768,18 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertIn("CHECK: X11 app: can read input of other X11 apps", flags("kept-x11-only")[0])
         self.assertIn("will not start", flags("no-display", "deny")[0])
         self.assertIn("apps.<name>.permissions", flags("fallback", userGranted=True)[0])
+        # a rewritten app may lose its only display: CHECK, not NOTE
+        self.assertTrue(flags("fallback")[0].startswith("CHECK: x11 -> fallback-x11"))
+        self.assertIn('apps.<name>.x11 = "flatpak"', flags("fallback")[0])
         self.assertEqual(flags("none"), [])
+        # X11 withheld from a network app without the abstract-socket scope
+        off = {"landlock": "off"}
+        for mode, action in (("deny", "denied"), ("wayland-preferred", "fallback")):
+            g = {"x11": {"mode": mode, "action": action, "withheldWithNetwork": True}}
+            self.assertIn("landlock = off with the network", x11_flags(g | off)[-1])
+            self.assertFalse(
+                any("landlock = off" in ln for ln in x11_flags(g | {"landlock": "auto"}))
+            )
         self.assertIn("abstract-socket scoping off", flags("kept-x11-only", withNetwork=True)[1])
         self.assertEqual(
             x11_flags(

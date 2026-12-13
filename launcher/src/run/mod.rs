@@ -550,17 +550,19 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
     // anything is set up so that `require` refuses cleanly.
-    let local_x11 = sockets & SOCKET_X11 != 0
-        && std::env::var("DISPLAY")
-            .ok()
-            .and_then(|d| x11::parse_display(&d).ok())
-            .is_some_and(|pd| pd.x11_socket.is_some());
+    let display_local = std::env::var("DISPLAY")
+        .ok()
+        .and_then(|d| x11::parse_display(&d).ok())
+        .is_some_and(|pd| pd.x11_socket.is_some());
+    let x11_allowed = sockets & SOCKET_X11 != 0;
+    let network = shares & SHARED_NETWORK != 0;
     let (landlock_plan, why) = landlock::decide(&landlock::Facts {
         mode: &profile.options.landlock,
         abi: landlock::abi_version(),
         bwrap_setuid: !bwrap_unprivileged,
-        local_x11,
-        network: shares & SHARED_NETWORK != 0,
+        local_x11: x11_allowed && display_local,
+        network,
+        x11_deny: profile.options.x11 == "deny",
         debug: crate::debug_enabled(),
     })
     .map_err(Error::setup)?;
@@ -573,6 +575,19 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         )),
         None if !bwrap_unprivileged => crate::warn(&format!("not using Landlock: {}", why)),
         None => crate::debug(&format!("landlock: not used ({})", why)),
+    }
+    if landlock::x11_withheld_but_reachable(
+        &profile.options.x11,
+        x11_allowed,
+        display_local,
+        network,
+        landlock_plan.as_ref(),
+    ) {
+        crate::warn(&format!(
+            "x11 = {} withholds X11, but the sandbox shares the host network and Landlock is not used ({}): \
+             the X server's abstract socket stays reachable",
+            profile.options.x11, why
+        ));
     }
 
     let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_filter_name(features));

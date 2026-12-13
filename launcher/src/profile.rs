@@ -508,6 +508,13 @@ mod tests {
             ),
             ("wayland-preferred", vec!["fallback-x11", "wayland"], true),
             ("wayland-preferred", vec!["x11"], true),
+            // conditional wayland counts as wayland
+            ("wayland-preferred", vec!["if:wayland:has-wayland", "x11"], false),
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:wayland:has-wayland"],
+                true,
+            ),
             ("deny", vec!["x11"], false),
             ("deny", vec!["fallback-x11", "wayland"], false),
             ("deny", vec!["wayland"], true),

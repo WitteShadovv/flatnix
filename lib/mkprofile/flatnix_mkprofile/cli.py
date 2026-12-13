@@ -202,11 +202,15 @@ def x11_flags(g):
     elif action == "no-display":
         out.append("CHECK: fallback-x11 without wayland: no display on a Wayland session")
     elif action == "fallback":
+        # The app declared X11 next to Wayland, which in Flatpak terms means
+        # it needs X11 even on Wayland; a toolkit without a Wayland backend
+        # then finds no display (or runs headless) on a Wayland session.
         out.append(
-            "NOTE: x11 -> fallback-x11 ({}){}".format(
+            "CHECK: x11 -> fallback-x11 ({}): the app declared X11 next to"
+            " Wayland and gets no X11 while Wayland is available; if it shows"
+            ' no window, set apps.<name>.x11 = "flatpak"{}'.format(
                 mode,
-                "; also the x11 granted in apps.<name>.permissions"
-                ' (apps.<name>.x11 = "flatpak" keeps it)'
+                "; this includes the x11 granted in apps.<name>.permissions"
                 if x.get("userGranted")
                 else "",
             )
@@ -222,6 +226,11 @@ def x11_flags(g):
     if x.get("withNetwork") and g.get("landlock") != "off":
         out.append(
             "CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)"
+        )
+    if x.get("withheldWithNetwork") and g.get("landlock") == "off":
+        out.append(
+            "CHECK: X11 withheld, but landlock = off with the network: the X"
+            " server's abstract socket stays reachable"
         )
     return out
 

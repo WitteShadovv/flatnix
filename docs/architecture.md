@@ -439,8 +439,9 @@ name).
    it changes the context. `options.x11` (per app `apps.<name>.x11`, else
    the global `x11`): `flatpak` leaves the sockets as declared;
    `wayland-preferred` (default) turns any `x11` grant of an app that has
-   `wayland` into `fallback-x11` (X11 only `if:!has-wayland`, evaluated at
-   launch) and keeps X11 for apps without `wayland`; `deny` removes `x11`
+   `wayland` (unconditionally or through `--socket-if`) into
+   `fallback-x11` (X11 only `if:!has-wayland`, evaluated at launch) and
+   keeps X11 for apps without `wayland`; `deny` removes `x11`
    and `fallback-x11`. Under both, an x11-only app detected as
    Electron/Chromium (`inner_sandbox_reason`, no other signal) gets
    `wayland` first. It runs after the user layer, so an explicit
@@ -1012,8 +1013,8 @@ need `shared=network` and are only warned about.
 
 [+] Before that, the X11 policy (§5.3 item 5) is applied to the launch
 context once more, after runtime and Flatpak overrides, so that no override
-grants X11 against it. Under `wayland-preferred` an app with `wayland` only
-has `fallback-x11`, so it gets X11 exactly when `$WAYLAND_DISPLAY` names no
+grants X11 against it. Under `wayland-preferred` an app with `wayland` (also
+a conditional grant) only has `fallback-x11`, so it gets X11 exactly when `$WAYLAND_DISPLAY` names no
 socket (Flatpak's `has-wayland`). `FLATNIX_DEBUG=1` logs
 `x11: policy=<mode> has-wayland=<b> allowed=<b>`.
 
@@ -1033,8 +1034,15 @@ loses the host's abstract sockets, including the X server's
 is a local display and the network is shared, only the signal scope is
 used, because libxcb falls back from the abstract to the path socket only on
 `ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
-enabled or a setuid bwrap: without it, logged), `require` (exit 126 instead),
-`off`. Dry runs print the decision as `"landlock": {"abi", "scoped"}`.
+enabled or a setuid bwrap: without it; the reason is a debug log line, a
+warning for a setuid bwrap), `require` (exit 126 instead), `off`. Under
+`options.x11 = "deny"` with `shared=network`, `auto` acts as `require`: the
+abstract-socket scope is all that keeps such an app off the X server. When
+an X11 policy other than `flatpak` withholds X11 from an app with
+`shared=network`, `DISPLAY` is a local display and no abstract-socket scope
+applies (Landlock off or unavailable), the launcher warns on stderr that the
+X server's abstract socket stays reachable. Dry runs print the decision as
+`"landlock": {"abi", "scoped"}`.
 
 ### 6.10 Document portal, a11y, session helper, systemd scope
 
@@ -1178,7 +1186,7 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
 | X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland`; x11-only Electron/Chromium apps get `wayland`; `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
-| abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact (§6.9) |
+| abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |
 | devices: dri (incl. nvidia nodes), input, usb, kvm, shm, all; /dev/ntsync | **exact** | |
 | filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | **exact** | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths |
 | `filesystems=host` / `host-root` | **stricter** | the guarded runtime dirs above are masked with a tmpfs under `/run/host/root`. As in Flatpak, the raw `bus` and `wayland-*` sockets in the runtime dir stay reachable through `host-root`: an app granted `host` or `host-root` is not meaningfully sandboxed |

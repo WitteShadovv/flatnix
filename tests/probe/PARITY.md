@@ -235,7 +235,11 @@ neutral; they are listed here for completeness.
   connects, and cannot signal processes outside its sandbox. Exception: an
   app granted X11 together with `network` keeps the abstract sockets
   (signal scope only). `compare.py` would list `x11_abstract` and
-  `host_abstract_unix` as LESS for VLC, Calculator and Fragments.
+  `host_abstract_unix` as LESS for Calculator and Fragments (`wayland` +
+  `fallback-x11` with `network`). VLC (`x11` with `network`) is that
+  exception: with a local `DISPLAY` it keeps both abstract sockets, as
+  under Flatpak. TextEditor has no `network`, so its own network namespace
+  hides them on both sides.
 * **X11 next to Wayland (added after this run, docs/wayland-only.md 2):**
   under the default `x11 = "wayland-preferred"` an app with `wayland` and
   `x11` (none of the four here) gets `fallback-x11` instead, so no X11 on a

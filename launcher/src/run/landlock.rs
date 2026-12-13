@@ -160,43 +160,46 @@ pub struct Facts<'a> {
     pub local_x11: bool,
     /// `shared=network` (the host's abstract socket namespace is visible).
     pub network: bool,
+    /// `options.x11 = "deny"`: no X11 on any session. With the network only
+    /// the abstract-socket scope keeps the app off the X server's
+    /// `@/tmp/.X11-unix/X<n>`, so `auto` fails closed like `require`.
+    pub x11_deny: bool,
     /// `FLATNIX_DEBUG=1`: ask for audit logging of denials inside the app.
     pub debug: bool,
 }
 
 /// The decision: `Ok((Some(plan), why))` to restrict, `Ok((None, why))` to
-/// run without Landlock, `Err` to refuse the launch (`require`).
+/// run without Landlock, `Err` to refuse the launch (`require`, or `auto`
+/// for an `x11 = "deny"` app with the network).
 pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
-    let require = f.mode == "require";
     if f.mode == "off" {
         return Ok((None, "landlock = off".into()));
     }
+    let required = if f.mode == "require" {
+        Some("landlock = require")
+    } else if f.x11_deny && f.network {
+        Some("x11 = deny with the host network needs Landlock (the X server's abstract socket)")
+    } else {
+        None
+    };
+    let without = |why: String| match required {
+        Some(r) => Err(format!("{}, but {}", r, why)),
+        None => Ok((None, why)),
+    };
     if f.bwrap_setuid {
         // no_new_privs would break a setuid bwrap (the modules refuse one)
-        let why = "bwrap is setuid; Landlock needs no_new_privs before exec";
-        return if require {
-            Err(format!("landlock = require, but {}", why))
-        } else {
-            Ok((None, why.into()))
-        };
+        return without("bwrap is setuid; Landlock needs no_new_privs before exec".into());
     }
     let abi = match f.abi {
         Ok(a) if a >= MIN_ABI => a,
         Ok(a) => {
-            let why = format!("Landlock ABI {} < {} (Linux 6.12): no IPC scopes", a, MIN_ABI);
-            return if require {
-                Err(format!("landlock = require, but {}", why))
-            } else {
-                Ok((None, why))
-            };
+            return without(format!("Landlock ABI {} < {} (Linux 6.12): no IPC scopes", a, MIN_ABI));
         }
         Err(e) => {
-            let why = format!("Landlock unavailable: {}", std::io::Error::from_raw_os_error(e));
-            return if require {
-                Err(format!("landlock = require, but {}", why))
-            } else {
-                Ok((None, why))
-            };
+            return without(format!(
+                "Landlock unavailable: {}",
+                std::io::Error::from_raw_os_error(e)
+            ));
         }
     };
     let mut scoped = SCOPE_SIGNAL;
@@ -217,6 +220,25 @@ pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
     Ok((Some(Plan { abi, scoped, flags }), why))
 }
 
+/// Whether an X11 policy withheld X11 from an app that shares the host
+/// network while no abstract-socket scope applies (Landlock off or
+/// unavailable): the local X server's `@/tmp/.X11-unix/X<n>` then stays
+/// reachable from the sandbox, as under Flatpak, and the launcher warns.
+/// `display_local`: the host's `$DISPLAY` names a local display.
+pub fn x11_withheld_but_reachable(
+    policy: &str,
+    x11_allowed: bool,
+    display_local: bool,
+    network: bool,
+    plan: Option<&Plan>,
+) -> bool {
+    policy != "flatpak"
+        && !x11_allowed
+        && display_local
+        && network
+        && !plan.is_some_and(|p| p.scoped & SCOPE_ABSTRACT_UNIX_SOCKET != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +250,7 @@ mod tests {
             bwrap_setuid: false,
             local_x11: false,
             network: false,
+            x11_deny: false,
             debug: false,
         }
     }
@@ -284,6 +307,61 @@ mod tests {
         assert!(decide(&f).is_err());
         assert_eq!(scope_names(both), ["abstract-unix-socket", "signal"]);
         assert_eq!(scope_names(SCOPE_SIGNAL), ["signal"]);
+    }
+
+    /// x11 = deny with the network: `auto` fails closed (the abstract-socket
+    /// scope is what keeps such an app off the X server); `off` is the
+    /// user's explicit choice and without the network nothing is at stake.
+    #[test]
+    fn x11_deny_with_network_fails_closed() {
+        for abi in [Err(libc::ENOSYS), Err(libc::EOPNOTSUPP), Ok(5)] {
+            let mut f = facts("auto", abi);
+            f.x11_deny = true;
+            f.network = true;
+            let e = decide(&f).unwrap_err();
+            assert!(e.contains("x11 = deny"), "{}", e);
+            f.network = false;
+            assert!(decide(&f).unwrap().0.is_none());
+            f.network = true;
+            f.mode = "off";
+            assert!(decide(&f).unwrap().0.is_none());
+            f.mode = "require";
+            assert!(decide(&f).unwrap_err().contains("landlock = require"));
+        }
+        let mut f = facts("auto", Ok(6));
+        f.x11_deny = true;
+        f.network = true;
+        f.bwrap_setuid = true;
+        assert!(decide(&f).is_err());
+        f.bwrap_setuid = false;
+        let p = decide(&f).unwrap().0.unwrap();
+        assert_ne!(p.scoped & SCOPE_ABSTRACT_UNIX_SOCKET, 0);
+    }
+
+    #[test]
+    fn withheld_x11_reachable() {
+        let both = Plan {
+            abi: 7,
+            scoped: SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL,
+            flags: 0,
+        };
+        let sig = Plan {
+            abi: 7,
+            scoped: SCOPE_SIGNAL,
+            flags: 0,
+        };
+        let f = x11_withheld_but_reachable;
+        for policy in ["wayland-preferred", "deny"] {
+            assert!(f(policy, false, true, true, None));
+            assert!(f(policy, false, true, true, Some(&sig)));
+            assert!(!f(policy, false, true, true, Some(&both)));
+            // granted X11, no local display, no network: nothing withheld or reachable
+            assert!(!f(policy, true, true, true, None));
+            assert!(!f(policy, false, false, true, None));
+            assert!(!f(policy, false, true, false, None));
+        }
+        // flatpak: no policy promise
+        assert!(!f("flatpak", false, true, true, None));
     }
 
     /// The real kernel, in a forked child only (the test process itself is

@@ -1062,16 +1062,18 @@ LANDLOCK_MODES = ("auto", "require", "off")
 
 
 def x11_grants(ctx):
-    """(wayland, x11, fallback) of a context's socket table: wayland and
-    fallback-x11 as unconditional grants, x11 as "always", "conditional" or
-    None."""
+    """(wayland, x11, fallback) of a context's socket table: wayland granted
+    in any form (unconditionally or `--socket-if`: an app that gets Wayland
+    at launch must not keep raw X11 next to it), fallback-x11 as an
+    unconditional grant, x11 as "always", "conditional" or None."""
     t = ctx.sockets.table
     x = t.get("x11")
     x11 = "always" if x is not None and x.allowed else None
     if x11 is None and x is not None and x.conditionals:
         x11 = "conditional"
+    w = t.get("wayland")
     return (
-        ctx.sockets.allows_unconditionally("wayland"),
+        w is not None and (w.allowed or bool(w.conditionals)),
         x11,
         ctx.sockets.allows_unconditionally("fallback-x11"),
     )
@@ -1082,9 +1084,10 @@ def apply_x11_policy(ctx, mode, add_wayland=False):
     and return the action (manifest `x11.action`):
 
     * `none`: nothing to do (also every `flatpak` case);
-    * `fallback`: wayland-preferred, the app has `wayland`, its `x11` grant
-      becomes `fallback-x11` (X11 only when the session has no Wayland:
-      Flatpak's own semantics, evaluated by the launcher);
+    * `fallback`: wayland-preferred, the app has `wayland` (also a
+      conditional grant), its `x11` grant becomes `fallback-x11` (X11 only
+      when the session has no Wayland: Flatpak's own semantics, evaluated
+      by the launcher);
     * `wayland-added`: `add_wayland` (a detected Electron/Chromium runtime)
       and an x11 grant without `wayland`: `wayland` is granted, then the
       app is treated as above (deny: X11 removed);
@@ -1130,11 +1133,13 @@ def x11_policy_conflict(sockets, mode):
     X11 policy `mode`, or None. The launcher repeats this check."""
     s = set(sockets)
     cond = any(t.startswith("if:x11:") for t in s)
+    # a conditional grant is serialized as `if:<name>:<cond>` without the name
+    wayland = "wayland" in s or any(t.startswith("if:wayland:") for t in s)
     if mode == "deny" and ("x11" in s or cond or "fallback-x11" in s):
         return "x11 = deny, but the profile grants X11"
     if (
         mode == "wayland-preferred"
-        and "wayland" in s
+        and wayland
         and (cond or ("x11" in s and "fallback-x11" not in s))
     ):
         return "x11 = wayland-preferred, but the profile grants x11 next to wayland"

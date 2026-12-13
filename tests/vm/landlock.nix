@@ -23,11 +23,18 @@
 #     libxcb does not fall back to the path socket on EPERM. X11 without the
 #     network keeps both scopes and works (own netns: ECONNREFUSED, then
 #     the bound path socket);
-#   * ssh-agent and gpg-agent (path sockets) work under the domain.
+#   * ssh-agent and gpg-agent (path sockets) work under the domain;
+#   * x11 = "deny" with the network: denynet (landlock auto) cannot reach
+#     the X server's abstract socket; denyoff (landlock = "off") can, so its
+#     launcher warns on stderr and the report has a CHECK; the same warning
+#     for the default policy's off app with a local DISPLAY.
 # With withLandlock = false (vm-landlock-unavailable) the VM boots with
 # lsm= without landlock: apps start without it (debug log "Landlock
 # unavailable", dry run null, the host abstract socket is reachable as in
-# Flatpak) and apps.<n>.landlock = "require" refuses to start (exit 126).
+# Flatpak, and with a local DISPLAY the launcher warns that the withheld
+# X server stays reachable), apps.<n>.landlock = "require" refuses to start
+# (exit 126) and so does denynet (x11 = "deny" with the network fails
+# closed).
 {
   pkgs,
   flatnixModule,
@@ -78,6 +85,8 @@ let
     "x11net"
     "x11"
     "req"
+    "denynet"
+    "denyoff"
   ];
   apps = lib.genAttrs names (n: mkLlApp "flatnix-vmtest-ll-${n}");
   netPerms = [
@@ -128,6 +137,17 @@ in
             replacePermissions = true;
             permissions = [ "--socket=x11" ];
           };
+          flatnix-vmtest-ll-denynet = {
+            replacePermissions = true;
+            permissions = netPerms ++ [ "--socket=x11" ];
+            x11 = "deny";
+          };
+          flatnix-vmtest-ll-denyoff = {
+            replacePermissions = true;
+            permissions = netPerms ++ [ "--socket=x11" ];
+            x11 = "deny";
+            landlock = "off";
+          };
           flatnix-vmtest-ll-req = {
             replacePermissions = true;
             permissions = [ "--share=network" ];
@@ -143,7 +163,13 @@ in
 
   testScript =
     { nodes, ... }:
-    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        report = "${nodes.machine.system.build.flatnixReport}";
+      }
+      // common.nodeCfg nodes
+    )
     + ''
       import time
 
@@ -211,12 +237,24 @@ in
               machine.wait_until_succeeds(as_alice("gpg-connect-agent --no-autostart /bye"), timeout=30)  # noqa: F821
               machine.log(alice("gpgconf --list-dirs agent-socket"))  # noqa: F821
 
-          for n in ("net", "off", "x11net", "x11", "req"):
+          for n in ("net", "off", "x11net", "x11", "req", "denynet", "denyoff"):
               with subtest(f"{n}: profile"):
                   prof = read_json(wrapper_script(app(n))[1])
                   machine.log(f"{n}: options {prof['options']} sockets {prof['permissions']['context']['sockets']}")
-                  want = {"off": "off", "req": "require"}.get(n, "auto")
+                  want = {"off": "off", "req": "require", "denyoff": "off"}.get(n, "auto")
                   check(prof["options"]["landlock"] == want, f"{n}: options.landlock {prof['options']}")
+
+          WITHHELD = "withholds X11, but the sandbox shares the host network and Landlock is not used"
+
+          with subtest("report: X11 withheld with the network and landlock = off"):
+              rep = sh(f"cat {CFG['report']}/report.txt")
+              ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("denyoff", "denynet", "off", "net")}
+              line = {n: next((ln for ln in rep.splitlines() if i in ln and "method=" in ln), "") for n, i in ids.items()}
+              machine.log(f"report lines: {line}")  # noqa: F821
+              for n in ("denyoff", "off"):
+                  check("landlock = off with the network" in line[n], f"{n}: {line[n]}")
+              for n in ("denynet", "net"):
+                  check("landlock = off" not in line[n], f"{n}: {line[n]}")
 
           if WITH_LANDLOCK:
               with subtest("dry runs: the scope decision"):
@@ -228,6 +266,9 @@ in
                       ("x11net", X11ENV, ["signal"]),
                       ("x11net", "unset DISPLAY;", BOTH),
                       ("x11", X11ENV, BOTH),
+                      # x11 = deny with the network: both scopes
+                      ("denynet", X11ENV, BOTH),
+                      ("denyoff", X11ENV, None),
                   ):
                       ll = dry(n, env)["landlock"]
                       machine.log(f"{n} ({env}): landlock {ll}")  # noqa: F821
@@ -245,6 +286,26 @@ in
                   # the TCP listener in the same netns is unaffected
                   st, out, err = inside("net", f"python3 -I -c 'import socket; socket.create_connection((\"127.0.0.1\", {CFG['port']}), 5)'")
                   check(st == 0, f"net: host TCP listener unreachable:\n{out}\n{err}")
+
+              with subtest("x11 = deny with the network: the X server's abstract socket"):
+                  r = inside_json("denynet", "connect /tmp/.X11-unix/X5", X11ENV)
+                  check(r["result"] == "EPERM", f"denynet: {r}")
+                  st, out, err = inside("denynet", "xdpyinfo -display :5", X11ENV)
+                  check(st != 0, f"denynet: xdpyinfo worked:\n{out[-1000:]}")
+                  check(WITHHELD not in err, f"denynet: spurious warning:\n{err}")
+                  # landlock = off: reachable (Flatpak's behaviour), but the
+                  # launcher says so
+                  st, out, err = inside("denyoff", "llcheck connect /tmp/.X11-unix/X5", X11ENV)
+                  check(st == 0 and json.loads(out.strip().splitlines()[-1])["result"] == "OK", f"denyoff: {out}\n{err}")
+                  check(WITHHELD in err and "landlock = off" in err, f"denyoff: no warning:\n{err}")
+                  # the default policy's network app without Landlock, likewise;
+                  # no local DISPLAY: no warning
+                  st, out, err = inside("off", "true", X11ENV)
+                  check(st == 0 and WITHHELD in err, f"off: no warning:\n{err}")
+                  st, out, err = inside("off", "true", "unset DISPLAY;")
+                  check(st == 0 and WITHHELD not in err, f"off without DISPLAY: warning:\n{err}")
+                  st, out, err = inside("net", "true", X11ENV)
+                  check(st == 0 and WITHHELD not in err, f"net: spurious warning:\n{err}")
 
               with subtest("abstract sockets inside one sandbox work"):
                   r = inside_json("net", "pair")
@@ -325,5 +386,13 @@ in
               with subtest("landlock = require refuses to start"):
                   st, out, err = inside("req", "true")
                   check(st == 126 and "landlock = require" in err, f"req: {st}\n{err[-2000:]}")
+
+              with subtest("x11 = deny with the network fails closed; others warn"):
+                  st, out, err = inside("denynet", "true", X11ENV)
+                  check(st == 126 and "x11 = deny" in err, f"denynet: {st}\n{err[-2000:]}")
+                  st, out, err = inside("denyoff", "true", X11ENV)
+                  check(st == 0 and WITHHELD in err, f"denyoff: {st}\n{err[-2000:]}")
+                  st, out, err = inside("net", "true", X11ENV)
+                  check(st == 0 and WITHHELD in err and "Landlock unavailable" in err, f"net: {st}\n{err[-2000:]}")
     '';
 }

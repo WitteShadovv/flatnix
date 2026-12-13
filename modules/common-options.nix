@@ -799,14 +799,19 @@ in
         type = x11Type;
         description = ''
           X11 policy (docs/wayland-only.md). `flatpak`: the permissions as
-          declared. `wayland-preferred`: an app that can use Wayland
-          (`--socket=wayland`) never gets X11 while the session has a
-          Wayland display; its `x11` grant becomes `fallback-x11`, so it
-          still gets X11 on a session without Wayland. Apps without Wayland
+          declared. `wayland-preferred`: an app that declares Wayland
+          (`--socket=wayland`, also conditionally) never gets X11 while the
+          session has a Wayland display; its `x11` grant becomes
+          `fallback-x11`, so it still gets X11 on a session without Wayland.
+          An app that declares Wayland but needs X11 anyway (a toolkit
+          without a Wayland backend) then has no window on a Wayland
+          session: the report marks every rewritten app `CHECK`, and
+          `apps.<name>.x11 = "flatpak"` keeps its X11. Apps without Wayland
           keep X11 (the report flags them), except Electron/Chromium apps
           (detected from their runtime), which get Wayland instead. `deny`:
-          no app gets X11; X11-only apps do not start. Per app:
-          `apps.<name>.x11`.
+          no app gets X11; X11-only apps do not start, and apps that share
+          the network refuse to start without Landlock (`landlock = "auto"`
+          acts as `"require"` for them). Per app: `apps.<name>.x11`.
         '';
       }
       // dflt [ "x11" ] "wayland-preferred" null
@@ -823,7 +828,9 @@ in
           supports it, `require` refuses to start without it, `off` never
           uses it. An app that is granted X11 and shares the network only
           gets the signal scope (libxcb cannot fall back from a refused
-          abstract X11 socket). Per app: `apps.<name>.landlock`.
+          abstract X11 socket). Without Landlock a network app can reach the
+          X server's abstract socket even when the X11 policy withholds X11;
+          the launcher warns then. Per app: `apps.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

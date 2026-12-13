@@ -366,6 +366,17 @@ fn x11_policy_at_launch() {
         (true, v(&["fallback-x11", "wayland"]))
     );
     assert_eq!(run(&["x11"], "wayland-preferred"), (false, v(&["x11"])));
+    // a conditional wayland grant is Wayland too (it is granted at launch
+    // when its condition holds): no raw X11 next to it (to_strv(true) is
+    // the /.flatpak-info form, which adds the bare name for old readers)
+    assert_eq!(
+        run(&["if:wayland:has-wayland", "x11"], "wayland-preferred"),
+        (true, v(&["fallback-x11", "wayland", "if:wayland:has-wayland"]))
+    );
+    assert_eq!(
+        run(&["if:wayland:has-wayland", "x11"], "deny"),
+        (true, v(&["wayland", "if:wayland:has-wayland"]))
+    );
     assert_eq!(run(&["wayland", "x11"], "deny"), (true, v(&["wayland"])));
     assert_eq!(run(&["fallback-x11", "wayland"], "deny"), (true, v(&["wayland"])));
     assert_eq!(run(&["wayland"], "deny"), (false, v(&["wayland"])));
@@ -374,6 +385,7 @@ fn x11_policy_at_launch() {
         &["x11"],
         &["fallback-x11", "x11"],
         &["wayland", "if:x11:has-wayland"],
+        &["if:wayland:has-wayland", "x11"],
     ] {
         for mode in X11_POLICIES {
             let (_c, out) = run(strv, mode);
@@ -388,4 +400,14 @@ fn x11_policy_at_launch() {
     c.apply_x11_policy("wayland-preferred");
     assert_eq!(c.compute_allowed(&mut |_| true).sockets & SOCKET_X11, 0);
     assert_ne!(c.compute_allowed(&mut |_| false).sockets & SOCKET_X11, 0);
+    // conditional wayland: X11 exactly when the condition (has-wayland)
+    // does not hold, never both
+    let mut c = Context::new();
+    c.sockets.from_strv(&["if:wayland:has-wayland", "x11"]).unwrap();
+    c.apply_x11_policy("wayland-preferred");
+    for hw in [true, false] {
+        let a = c.compute_allowed(&mut |_| hw).sockets;
+        assert_eq!(a & SOCKET_WAYLAND != 0, hw);
+        assert_eq!(a & SOCKET_X11 != 0, !hw);
+    }
 }

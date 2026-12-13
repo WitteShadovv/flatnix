@@ -103,7 +103,7 @@ construction.
 
 Transformation on the context's socket table (Flatpak semantics):
 
-| mode | app has unconditional `wayland` | action |
+| mode | app has `wayland` (unconditionally or `--socket-if`, §8) | action |
 |---|---|---|
 | `flatpak` | – | none |
 | `wayland-preferred` | yes | an unconditional `x11` is removed and `fallback-x11` is added. A conditional `x11` (only possible from user permissions, 0 in the DB) is removed |
@@ -188,8 +188,12 @@ detection (`kind` from `inner_sandbox_reason()`):
   `action = kept-x11-only`);
 * `CHECK: X11 denied and no Wayland socket: the app will not start` (under
   `deny`);
-* `NOTE: x11 → fallback-x11 (wayland-preferred)` for rewritten apps, which
-  includes user-granted `x11`;
+* `CHECK: x11 -> fallback-x11 (wayland-preferred): …` for rewritten apps,
+  which includes user-granted `x11` (a `CHECK`, not a `NOTE`, since §8:
+  such an app may need X11);
+* `CHECK: X11 withheld, but landlock = off with the network: …` when the
+  policy withholds X11 from an app with `shared=network` and its
+  `landlock` is `off`;
 * the Landlock line from §3.5.
 
 ## 3. (b) Landlock scoping
@@ -309,7 +313,9 @@ security.flatnix.apps.<name>.landlock = null;
 The task text proposed a boolean. An enum like `wayland.securityContext` is
 better, because `require` lets a user insist on the guarantee that makes
 `wayland-preferred` effective for network apps. `auto` applies Landlock
-when the kernel supports it and logs at debug level when it does not.
+when the kernel supports it and logs at debug level when it does not (a
+warning when X11 is withheld from a network app; `require` under
+`x11 = "deny"` with the network, §8).
 `require` refuses to start (exit 126) when the ABI is below 6 or bwrap is
 setuid. `off` is for an app that needs host abstract sockets (§3.6). The
 profile carries `options.landlock`.
@@ -360,8 +366,9 @@ wrong in-sandbox target, which proves nothing.
   With Landlock this holds for network apps too. Without Landlock (older
   kernel, `landlock = "off"`) `wayland-preferred` still removes the bound
   socket and `DISPLAY`, but a network app can still reach the X server's
-  abstract socket. The README must say so, and `landlock = "require"` is
-  the way to insist.
+  abstract socket. The README says so, the launcher warns at launch (§8)
+  and `landlock = "require"` is the way to insist; under `x11 = "deny"` a
+  network app fails closed without Landlock.
 * **Unchanged:** apps granted X11 can still read the input of every X11
   client. Landlock adds no filesystem or network restriction (it handles no
   access rights). The launcher, bwrap and the proxy stay trusted, and the
@@ -499,13 +506,39 @@ updated for the abstract-socket rows.
   unchanged). `nix-ozone:<kind>` likewise only when it added something.
 * **Report actions:** `fallback-x11` without `wayland` gets `no-display`
   under `wayland-preferred` too (`CHECK: fallback-x11 without wayland`).
-* **Toolkit settings (open).** Two Flathub apps declare `wayland` + `x11`
-  but force an X11-only backend in their own `environment`
-  (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`); under
-  `wayland-preferred` they have no display on a Wayland session. Detecting
-  that would need a list of toolkit variables and values, which the
-  no-per-app-knowledge rule leaves out; the README tells users to set
-  `apps.<name>.x11 = "flatpak"` or unset the variable.
+* **Apps that declare Wayland but need X11 (open; review of 03cae71).**
+  Flathub's `wayland` + `x11` without `fallback-x11` means "X11 even on
+  Wayland", and `wayland-preferred` rewrites exactly that signal. A VM run
+  of real nixpkgs apps with matching Flathub IDs found GTK 3/4, Qt 5/6,
+  Electron/Chromium and Wine's Wayland driver fine, but Java AWT/Swing
+  apps exit (`HeadlessException`) or run headless without a window, and an
+  SDL app that selects SDL's x11 driver fails to initialise. Two Flathub
+  apps also force an X11-only backend in their own `environment`
+  (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`). None of this is
+  visible generically: JVM and SDL closures contain libwayland too, and a
+  list of toolkit variables or runtimes would be per-tool knowledge that
+  the rule of §0 leaves out. So the default stays, every rewritten app is a
+  report `CHECK` (it was a `NOTE`), and README "Known gaps" describes the
+  failure and the escape hatch `apps.<name>.x11 = "flatpak"` (or
+  `x11 = "flatpak"` globally). Whether the default should be `flatpak`
+  with `wayland-preferred` opt-in is an open owner decision.
+* **Conditional Wayland (fixed after review).** A context with
+  `--socket-if=wayland:<cond>` and `--socket=x11` was treated as x11-only,
+  so it kept raw X11 and got Wayland at launch as well; under `deny` the
+  report claimed it would not start. A conditional `wayland` grant now
+  counts as `wayland` in both policy implementations and both consistency
+  checks (the profile writes it as `if:wayland:<cond>` without the bare
+  name). With `if:wayland:has-wayland`, the rewritten `fallback-x11` is its
+  exact complement.
+* **Without Landlock, X11 withheld with the network (fixed after review).**
+  The policy alone does not keep a network app off the X server's abstract
+  socket (`@/tmp/.X11-unix/X0`; wlroots' Xwayland accepts local clients
+  without a cookie). Under `x11 = "deny"` and `shared=network`,
+  `landlock = "auto"` now acts as `require` (the launch fails with exit
+  126 without Landlock). Under any policy but `flatpak`, a launch that
+  withholds X11 from a network app while `DISPLAY` names a local display
+  and no abstract-socket scope applies prints a warning, and the report
+  has a `CHECK` for `landlock = "off"`.
 * **[verify] items:** bwrap's set-up under the domain (mounts,
   `pivot_root`, user namespaces) and kernel-generated signals are covered by
   every VM test, which now run with Landlock (6.18 kernel), in particular
