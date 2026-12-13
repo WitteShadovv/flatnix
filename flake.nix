@@ -148,27 +148,11 @@
         }
       );
 
-      # nix/devshell.nix is optional (maintained separately); without it a
-      # minimal shell is provided.
+      # The development shell: linters, formatters, test runners and the git
+      # hooks (nix/devshell.nix, CONTRIBUTING.md).
       devShells = forAllSystems (
         _system: pkgs: {
-          default =
-            if builtins.pathExists ./nix/devshell.nix then
-              pkgs.callPackage ./nix/devshell.nix { }
-            else
-              pkgs.mkShell {
-                packages = [
-                  pkgs.cargo
-                  pkgs.rustc
-                  pkgs.clippy
-                  pkgs.rustfmt
-                  pkgs.rust-analyzer
-                  pkgs.bubblewrap
-                  pkgs.xdg-dbus-proxy
-                  (pkgs.python3.withPackages (ps: [ ps.jsonschema ]))
-                  pkgs.nixfmt-tree
-                ];
-              };
+          default = pkgs.callPackage ./nix/devshell.nix { };
         }
       );
 
