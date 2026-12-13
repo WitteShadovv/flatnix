@@ -1,8 +1,10 @@
 # flatnix v2 roadmap: portals that generate `flatpak run`
 
-Status: feasibility study, 2026-12-13. Nothing here changes v1 behaviour,
-except two small prototypes that are **not wired into the modules**
-(section 0 and 5). Upstream references are to the sources studied for this
+Status: feasibility study, 2026-12-13. Nothing here changes v1 behaviour
+by default. Two prototypes exist: the shim (section 0, built as
+`flatpak-shim` but not installed as `flatpak` nor wired into the modules)
+and runtime overrides (section 5, behind `security.flatnix.runtimeOverrides`,
+default `false`). Upstream references are to the sources studied for this
 study: flatpak @ the architecture.md pin (`common/`, `portal/`,
 `app/`) and xdg-desktop-portal (`desktop-portal/`, `shared/`). Statements
 marked **[unverified]** come from memory or inference and need a check before
@@ -89,7 +91,8 @@ A binary named `flatpak` placed **before** the real one in `PATH`:
 
 `launcher/src/shim.rs` (parser and lookup, 5 unit tests) and
 `launcher/src/bin/flatpak-shim.rs` (binary, registered in `Cargo.toml`).
-Not wired into the modules or the flake package. Behaviour checked with a stub
+Built by the launcher package as `bin/flatpak-shim`; not installed as
+`flatpak` and not wired into the modules. Behaviour checked with a stub
 `flatnix-run` and a stub real flatpak (see "Evidence" in the track report):
 portal-style lines go to flatnix-run, other ids and subcommands go to the real
 flatpak, `--sandbox` of a flatnix app exits 125, `--sandbox` of another app is
@@ -392,10 +395,21 @@ shim.**
     so Flatseal lists flatnix apps is not recommended: real flatpak would see
     "installed" refs with no commit and fail in `flatpak list`/`update`/`repair`.
     A flatnix-specific GUI (or `flatnix-override` CLI with `--show`) is cleaner.
-* **Policy**: `security.flatnix.allowUserOverrides = false` (written to
-  `/etc/flatnix/host.json`) disables the user layers for managed machines.
-  Default true: it is the same trust as `flatpak override --user`, and the
-  attacker model already treats everything outside the sandbox as trusted.
+* **Policy**: implemented as `security.flatnix.runtimeOverrides` (profile
+  `options.runtimeOverrides`), **default `false`** until the feature has
+  more than the VM coverage below; it switches both the admin and the user
+  layer. A later split (`allowUserOverrides`, written to
+  `/etc/flatnix/host.json`, for managed machines) is still open.
+  Enabling it is the same trust as `flatpak override --user`.
+* **Limit of the mask**: an app with read-write `home` (or `xdg-data`) can
+  still rename a *parent* of the directory (`~/.local/share/flatnix`; only
+  the mount point itself is busy) and create a new `overrides` directory
+  that the next launch reads. Flatpak has the same limit for
+  `~/.local/share/flatpak`; such an app can equally write
+  `~/.config/autostart` or `~/.bashrc`, so this is not a new escape, but it
+  means the mask protects against reading and casual writes, not against a
+  hostile app with home write access. Likewise `filesystems=host-root`
+  (`/run/host/root`) is not masked.
 * `.flatpak-info` should record the override-derived context (it does, since
   it is written from the merged context) and `[Instance] extra-args` is not
   used for it (Flatpak does not either: overrides are not extra-args).
@@ -407,14 +421,23 @@ shim.**
 
 ### Prototype
 
-`launcher/src/overrides.rs` (4 unit tests) and a 12-line call in
-`launcher/src/run/mod.rs::prepare()`. Reads the two default dirs
+`launcher/src/overrides.rs` (4 unit tests) and a call in
+`launcher/src/run/mod.rs::prepare()`, taken only when the profile has
+`options.runtimeOverrides = true`. Reads the two default dirs
 (`/etc/flatnix/overrides`, `$XDG_DATA_HOME/flatnix/overrides`) and merges
 `global` then `<appId>` from each. Missing files are fine, invalid ones abort.
-Done: the tmpfs masking (above). Not done: the module option, `host.json` switch,
-the shim's `override` subcommand, and an end-to-end launch test (the example
-profiles in `docs/examples` reference store paths that do not exist here, so
-`--print-bwrap-args` cannot run on them).
+Done: the module option (default off), the tmpfs mask (whenever an export
+makes the directory visible, also with the option off, so a file planted
+while it is off cannot apply later; the directory is created 0700 at every
+launch so the mask has something to cover), the
+refusal of grants that reach into the directory, and VM coverage: vm-basic
+checks that a planted user `global` file has no effect by default; vm-strict
+(option on) checks that user `global`/`<appId>` files apply, that a
+group-writable file aborts, and that an app with `home` and an explicit
+`xdg-data/flatnix/overrides:create` grant sees an empty directory, cannot
+rename it, and that its writes do not reach the host. Not done:
+`host.json` switch, the shim's `override` subcommand, Flatpak-directory
+compatibility.
 
 **Effort S** (about 2-3 days with masking, option, VM test: write an override
 that drops `network`, assert the app has no network; assert a `home` app cannot
