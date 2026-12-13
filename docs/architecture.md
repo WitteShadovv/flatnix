@@ -1148,9 +1148,10 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
+| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when `security.flatnix.spawn.enable` (NixOS default) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
+| Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
-| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
+| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------
 ## 8. Open risks / verification items for builders
@@ -1230,12 +1231,14 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
    time to exec inside the sandbox for a small app closure.
 
 ---------------------------------------------------------------------------
-## 9. v2: Spawn, sub-sandboxes, zypak and FHS apps (design, not implemented)
+## 9. v2: Spawn, sub-sandboxes, zypak and FHS apps
 
-**Status: binding design, not yet implemented.** Sections 1-8 above
-describe the code as it is; this section and `docs/spawn.md` describe what
-the v2 code must do. Until it lands, §5.4, §7 (rows "Spawn", "`--sandbox`")
-and §8.3 describe the current behaviour. The full design, the source
+**Status:** §9.1 is implemented for **sandbox mode** (P1: instance
+records, `flatnix-spawn`, sub-sandboxes, module wiring; tested by
+`spawn-units` and `vm-spawn`); relaunch mode is refused until P3 (spawn.md
+§12). §9.2 (zypak) and §9.3 (FHS mode, Steam) are binding design, not yet
+implemented; until they land, §8.3 describes the current Chromium/Electron
+behaviour and Steam stays excluded. The full design, the source
 analysis of the clients and the test plan are in
 [`docs/spawn.md`](spawn.md); this is the summary.
 
@@ -1244,8 +1247,8 @@ analysis of the clients and the test plan are in
 * `org.freedesktop.portal.Flatpak` stays owned by **upstream
   flatpak-portal** (real Flatpak apps and the clients flatnix must support,
   zypak and pressure-vessel, hard-code that name; xdg-dbus-proxy cannot
-  rename). flatnix sets the portal's `FLATPAK` to a store script running
-  the new launcher-crate binary **`flatnix-spawn`**. It builds the
+  rename). flatnix sets the portal's `FLATPAK` to a store program (a
+  compiled wrapper) running the launcher-crate binary **`flatnix-spawn`**. It builds the
   sub-instance in-process for flatnix callers and `execv`s the real
   `flatpak` unchanged for every other caller (spawn.md §2, §4.1). No own
   D-Bus service (rejected alternatives: spawn.md §2.3).

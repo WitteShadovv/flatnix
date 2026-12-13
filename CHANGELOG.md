@@ -9,6 +9,20 @@ git history has the details.
 
 The first release (v1). Everything below is new.
 
+### Spawn (v2, phase P1)
+
+- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps: sub-sandboxes
+  (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream flatpak-portal
+  stays the D-Bus front end; its `FLATPAK` program is the new
+  `flatnix-spawn`, which passes real Flatpak apps to the real `flatpak`
+  unchanged and builds sub-sandboxes for flatnix apps that are strictly
+  narrower than the caller (docs/spawn.md). Every launch writes an
+  instance record (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
+  `FLATNIX_INSTANCE_ID` into `run-environ`.
+- Options `spawn.{enable,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
+  and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
+- Tests: Spawn unit and CLI tests (check `spawn-units`) and `vm-spawn`.
+
 ### Sandboxing
 
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app

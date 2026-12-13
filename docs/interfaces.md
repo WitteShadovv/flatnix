@@ -13,12 +13,16 @@ flake.nix                         packages, lib, modules, overlay, checks, devSh
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse/merge/evaluate/serialize, finish-args parser
   src/run/                        instance, bwrap argv, host closures, exports, proxy, wayland, x11, sockets, portal, env
+  src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
+  src/run/sub.rs                  sandbox-mode sub-instances (docs/spawn.md 5.2)
   src/bin/flatnix-run.rs
+  src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
+  tests/spawn_cli.rs              flatnix-spawn pass-through and refusals as a program
   src/bin/flatnix-profile-tool.rs debug: parse-finish-args / check-profile through the Rust code
 lib/default.nix                   wrapPackage & co
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
@@ -29,6 +33,7 @@ lib/data/nix-overrides.json       appId -> extra finish-args for nixpkgs builds
 lib/tests/                        wrapper-builder test suite (flake check lib-tests)
 modules/common-options.nix        option declarations (shared NixOS/HM)
 modules/wrap.nix                  wrap function and warning helpers (shared NixOS/HM)
+modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, mode A unit/D-Bus file
 modules/nixos.nix                 NixOS module
 modules/home-manager.nix          Home Manager module
 modules/options-doc.nix           rendered option docs (packages.options-doc)
@@ -125,7 +130,9 @@ between two runs or two versions.
 Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`: `<id>/{.ref,info,bwrapinfo.json,pid}`,
 `<id>-private/run-environ`, `<appId>/{.ref,tmp/,xdg-run/,dev-shm/}` and
 `wl/wayland-XXXXXX`. Also `$XDG_RUNTIME_DIR/.dbus-proxy/*-bus-proxy-XXXXXX`,
-`$XDG_RUNTIME_DIR/app/<appId>/`,
+`$XDG_RUNTIME_DIR/app/<appId>/`, the instance record
+`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json` (docs/spawn.md 3.2; removed
+at exit, stale ones by the GC),
 `~/.var/app/<appId>/{data,cache,cache/fontconfig,cache/tmp,config,.local/state}`,
 and the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
 (architecture.md §6.4; dirs 0700, files 0600). Nothing else. The launcher never writes inside `~/.local/share/flatpak` or
@@ -349,7 +356,7 @@ names under `security.flatnix`.
 | option | type | default | meaning |
 |---|---|---|---|
 | `enable` | bool | `false` | turn on wrapping |
-| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` |
+| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` and `bin/flatnix-spawn` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
 | `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 BPF filters |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
@@ -439,11 +446,15 @@ offending app and string (e.g. for direct `wrapPackage` calls). Refused filesyst
 layer.
 
 ---------------------------------------------------------------------------
-## 6. v2 interfaces: Spawn, zypak, FHS mode (design, not implemented)
+## 6. v2 interfaces: Spawn, zypak, FHS mode
 
-**Status: binding design, not yet implemented** (`docs/spawn.md`,
-architecture.md §9). Sections 1-5 describe the current code; nothing below
-exists yet. When it lands, merge each part into the section it extends.
+**Status:** §6.1, §6.2 (records, `FLATNIX_INSTANCE_ID`), `options.spawn` of
+§6.3, the `spawn.*` and `apps.<name>.spawn` options of §6.5 and the checks
+`spawn-units` and `vm-spawn` of §6.6 are **implemented** (P1, sandbox mode;
+docs/spawn.md §12). The rest (relaunch, `command.wrapper`, `fhs`, zypak,
+`chromiumSandbox`, `fhs.enable`, `vm-zypak`, `vm-steam-fhs`) is binding
+design, not yet implemented. When a part lands, merge it into the section it
+extends.
 
 ### 6.1 `flatnix-spawn` (new binary in the launcher crate)
 
@@ -456,9 +467,12 @@ through a generated store script (`exec <flatnix-spawn> --flatnix-config=<json> 
 with the caller instance's `run-environ` as its environment and the
 caller's fds already in place.
 
-* Config JSON (`schemaVersion` 1): `realFlatpak` (absolute store path or
-  null), `maxInstances` (int), `hostClosures` and `tools` as in the
-  profile defaults (§4.1), `seccompFiltersDir`.
+* Config JSON (`schemaVersion` 1, unknown keys refused): `realFlatpak`
+  (absolute path or null) and `maxInstances` (positive int). Tools, seccomp
+  filters and host-closure settings come from the caller's profile, named in
+  its instance record. The module builds the program flatpak-portal runs as
+  a compiled wrapper, `<flatnix-spawn-program>/bin/flatnix-spawn-program`
+  (`modules/spawn.nix`).
 * No flatnix markers (`FLATNIX_INSTANCE_ID` unset and no
   `--runtime=org.flatnix.Platform`): `execv(realFlatpak, [realFlatpak, "run", …])`
   with environ and fds untouched; exit 125 if `realFlatpak` is null.
@@ -482,11 +496,12 @@ caller's fds already in place.
   removes stale records. §2.3's list of created files gains this path.
 * Profile fields `command.wrapper` and `fhs` (§6.3) are honoured.
 * No new command-line option: sub-instances are built by the library entry
-  `flatnix::spawn` that `flatnix-spawn` calls. `flatnix-spawn
-  --flatnix-config=<json> --print-bwrap-args -- run …` (dry run, no side
-  effects, same tokens as §2.2 plus `{fd:expose:<n>}`, `{fd:usr}`,
-  `{fd:app}`, `{fd:userns}`, `{fd:userns2}`, `{fd:pidns}`) is the debugging
-  aid; it still performs the identity checks.
+  `flatnix::spawn` (`run::sub` for the bwrap argv) that `flatnix-spawn`
+  calls. `flatnix-spawn --flatnix-config=<json> --print-bwrap-args -- run …`
+  (dry run, same tokens as §2.2 plus `{fd:expose:<n>}`, `{fd:userns}`,
+  `{fd:userns2}`, `{fd:pidns}`; `{fd:usr}`, `{fd:app}` with relaunches) is
+  the debugging aid; it still performs the identity checks and only reads
+  the host.
 
 ### 6.3 Profile additions (schemaVersion stays 1; all optional)
 

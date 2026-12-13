@@ -143,11 +143,21 @@ the FileChooser and Documents portals.
 
 ### Known gaps
 
-- **Background portal, dynamic-launcher portal, `org.freedesktop.portal.Flatpak`
-  (`flatpak-spawn`, sub-sandboxes).** These are not supported, because they
-  generate `flatpak run <appid>` command lines or need a Flatpak deployment.
-  If a real Flatpak with the same app ID is installed, a
+- **Background portal, dynamic-launcher portal.** These are not supported,
+  because they generate `flatpak run <appid>` command lines or need a
+  Flatpak deployment. If a real Flatpak with the same app ID is installed, a
   Background-portal autostart starts *that* Flatpak, not the flatnix app.
+- **`org.freedesktop.portal.Flatpak` Spawn: sub-sandboxes only.** With
+  `spawn.enable` (on by default on NixOS) an app whose
+  `apps.<name>.spawn` (or `spawn.defaultAccess`) is `sandbox` or `all` can
+  start sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX`
+  flag): each one is strictly narrower than its caller (no home, no app
+  data, no D-Bus, only the display, sound and devices the caller has and
+  asks for). The default is `none`. Relaunches (Spawn without `SANDBOX`,
+  what pressure-vessel uses) are refused for now. After a switch that
+  changes the Spawn configuration, run `systemctl --user restart
+  flatpak-portal` (`flatnix-flatpak-portal` without `services.flatpak`), or
+  wait until the portal exits by itself. See [`docs/spawn.md`](docs/spawn.md).
 - **Chromium- and Electron-based apps run without Chromium's own
   sandbox.** Inside flatnix they cannot create user namespaces and there is
   no setuid helper or zypak/`org.freedesktop.portal.Flatpak` Spawn, so
@@ -165,8 +175,8 @@ the FileChooser and Documents portals.
   DISABLED`. `apps.<name>.environment.ELECTRON_DISABLE_SANDBOX = null` takes
   the variable out again (the app then fails to start); `--no-sandbox` has
   no switch. Browsers that match neither rule only get the report's
-  `CHECK` and may fail to start. A Spawn portal for sub-sandboxes is
-  planned for v2.
+  `CHECK` and may fail to start. Spawn sub-sandboxes exist now; using
+  them for Chromium's sandbox (zypak) is the next step (docs/spawn.md §6).
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
@@ -326,6 +336,10 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
+| `spawn.enable` | NixOS `true`, standalone HM `false` | wire flatpak-portal (`org.freedesktop.portal.Flatpak`) to `flatnix-spawn` (sub-sandboxes; real Flatpak apps are passed to the real `flatpak` unchanged) |
+| `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
+| `spawn.maxInstances` | `256` | live sub-instances per app instance |
+| `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target and portal binary |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
 | `wrapSystemdPackages` (NixOS) | `true` | also wrap `systemd.packages` |
@@ -375,6 +389,9 @@ security.flatnix.apps = {
     extraBinds = [ { src = "/run/media"; mode = "ro"; } ];
     envPassthrough = [ "MY_TOKENLESS_SETTING" ];
   };
+
+  # may start sub-sandboxes (flatpak-spawn --sandbox, Spawn with SANDBOX)
+  someotherapp.spawn = "sandbox";
 
   # don't wrap this one at all
   gimp.enable = false;
