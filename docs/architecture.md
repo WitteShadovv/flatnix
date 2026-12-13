@@ -1136,7 +1136,7 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
-| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | |
+| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | v2 plans: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------
 ## 8. Open risks / verification items for builders

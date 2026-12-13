@@ -74,7 +74,12 @@ let
     options = {
       inherit (cfg.hardening) readOnlyRoot;
       waylandSecurityContext = cfg.wayland.securityContext;
-      inherit (cfg) systemdScope documentPortal a11yBus;
+      inherit (cfg)
+        systemdScope
+        documentPortal
+        a11yBus
+        runtimeOverrides
+        ;
     };
     tools = checkedTools;
   };

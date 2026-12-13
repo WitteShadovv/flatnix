@@ -156,6 +156,15 @@ in
               check(("--unshare-net", []) in ops2, "strict profile shares the network")
               check(("--tmpfs", [HOME]) in ops2, "strict profile: $HOME is not an ephemeral tmpfs")
 
+          with subtest("runtime overrides are off by default (roadmap-v2 section 5)"):
+              for p in (prof, prof2):
+                  check(not p["options"].get("runtimeOverrides", False), f"runtimeOverrides on by default in {p['appId']}")
+              ovr = f"{HOME}/.local/share/flatnix/overrides"
+              alice(f"mkdir -p {ovr} && printf '[Context]\\nshared=network;\\n' > {ovr}/global")
+              ops3, _ = parse_bwrap_argv(alice(f"{run2} --profile {prof2_path} --print-bwrap-args").splitlines()[1:])
+              check(("--unshare-net", []) in ops3, "a user override file applied with runtimeOverrides off")
+              alice(f"rm -f {ovr}/global")
+
           with subtest("user profile: icon themes only, no package list (probe F1)"):
               theme_src = f"{CFG['iconTheme']}/share/icons/FlatnixVmTheme"
               check(

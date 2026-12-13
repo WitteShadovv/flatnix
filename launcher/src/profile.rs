@@ -208,6 +208,11 @@ pub struct Options {
     pub document_portal: bool,
     pub a11y_bus: bool,
     pub extra_env_passthrough: Vec<String>,
+    /// Merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`
+    /// at launch (docs/roadmap-v2.md section 5). Off unless the profile
+    /// says so; absent in older profiles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runtime_overrides: bool,
 }
 
 /// `/etc/flatnix/host.json`.
@@ -427,6 +432,17 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).is_err());
         v["command"]["extraArgs"] = serde_json::json!(vec!["--x"; EXTRA_ARGS_MAX + 1]);
         assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn runtime_overrides_default_off() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.runtime_overrides);
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["runtimeOverrides"] = serde_json::json!(false);
+        assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+        v["options"]["runtimeOverrides"] = serde_json::json!(true);
+        assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
     }
 
     #[test]

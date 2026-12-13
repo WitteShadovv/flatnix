@@ -23,6 +23,11 @@ path = "src/bin/flatnix-run.rs"
 name = "flatnix-profile-tool"
 path = "src/bin/flatnix-profile-tool.rs"
 
+# PROTOTYPE (docs/roadmap-v2.md): `flatpak run <flatnix app>` dispatcher.
+[[bin]]
+name = "flatpak-shim"
+path = "src/bin/flatpak-shim.rs"
+
 [features]
 default = []
 # Honour FLATNIX_PROBE / FLATNIX_PROBE_DIR (tests only; docs/interfaces.md 2.4).

@@ -229,6 +229,7 @@ flatpak-version`).
 | `documentPortal` | `true` | `by-app` doc bind and file forwarding |
 | `a11yBus` | `true` | proxy the a11y bus. false gives `[Instance] no-a11y-bus=true` |
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
+| `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
 

@@ -439,6 +439,18 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         ));
     }
     let h = host_info()?;
+    // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
+    // `flatpak override` (admin, then user; global, then app) when the
+    // profile enables them. A bad override file aborts the launch. The
+    // user directory is masked in every sandbox either way
+    // (export_context).
+    if profile.options.runtime_overrides {
+        let files = crate::overrides::apply(&mut ctx, &app_id, &crate::overrides::default_dirs(&h.data_home), h.uid)
+            .map_err(|e| Error::usage(format!("permission overrides: {}", e)))?;
+        for f in &files {
+            crate::debug(&format!("applied override {}", f));
+        }
+    }
 
     // [+] An app ID that only the package claims (no corroborated Flathub
     // match, no explicit appId) must not take over an installed Flatpak's
@@ -1710,6 +1722,30 @@ fn add_font_args(bw: &mut Bwrap, h: &Host) {
     bw.add_data("fonts-conf", conf.as_bytes(), "/run/flatnix/fonts.conf");
 }
 
+/// `realpath` of the longest existing ancestor of `path`, with the
+/// remaining components appended (and `.`/`..` folded lexically). For a path
+/// that exists this is its `realpath`.
+fn realpath_existing_prefix(path: &str) -> String {
+    if let Some(r) = util::realpath(path) {
+        return r;
+    }
+    let c = util::canonicalize_filename(path);
+    let mut parent = c.clone();
+    let mut rest: Vec<String> = Vec::new();
+    while parent != "/" {
+        rest.push(util::basename(&parent));
+        parent = util::dirname(&parent);
+        if let Some(r) = util::realpath(&parent) {
+            let mut out = r;
+            for x in rest.iter().rev() {
+                out = util::build_filename(&out, x);
+            }
+            return util::canonicalize_filename(&out);
+        }
+    }
+    c
+}
+
 /// `flatpak_context_export` + the default dirs of
 /// `flatpak_context_get_exports_full`. Returns (xdg_dirs_conf, home_access).
 fn export_context(
@@ -1731,6 +1767,32 @@ fn export_context(
             ExportError::NotFound(_) => crate::debug(&msg),
             _ => crate::warn(&msg),
         }
+    };
+    // [+] The runtime override dir (docs/roadmap-v2.md section 5) is masked
+    // below; a grant of it or of anything inside it would undo the mask
+    // (the more specific export wins), so such grants are refused.
+    let user_overrides = format!("{}/flatnix/overrides", h.data_home);
+    if do_create && util::mkdir_p(&user_overrides, 0o700).is_err() {
+        crate::debug(&format!("Unable to create directory {}", user_overrides));
+    }
+    let overrides_real =
+        util::realpath(&user_overrides).unwrap_or_else(|| util::canonicalize_filename(&user_overrides));
+    let reaches_overrides = |mode: FsMode, path: &str| {
+        if mode == FsMode::None {
+            return false;
+        }
+        // Resolve through the nearest existing ancestor, so that a path
+        // which does not exist yet (`:create`) is judged by where it would
+        // be created, before anything is created.
+        let c = realpath_existing_prefix(path);
+        if util::has_path_prefix(&c, &overrides_real) {
+            crate::warn(&format!(
+                "Not sharing \"{}\" with sandbox: the permission override directory {} is never exported",
+                path, user_overrides
+            ));
+            return true;
+        }
+        false
     };
     let fs_mode = ctx.filesystem_mode("host").unwrap_or(FsMode::None);
     if fs_mode != FsMode::None {
@@ -1813,6 +1875,9 @@ fn export_context(
                 continue;
             }
             let subpath = util::build_filename(&path, rest);
+            if reaches_overrides(mode, &subpath) {
+                continue;
+            }
             if mode == FsMode::Create && do_create && util::mkdir_p(&subpath, 0o755).is_err() {
                 crate::debug(&format!("Unable to create directory {}", subpath));
             }
@@ -1826,6 +1891,9 @@ fn export_context(
             }
         } else if let Some(r) = fs.strip_prefix("~/") {
             let path = util::build_filename(&h.home, r);
+            if reaches_overrides(mode, &path) {
+                continue;
+            }
             if mode == FsMode::Create && do_create && util::mkdir_p(&path, 0o755).is_err() {
                 crate::debug(&format!("Unable to create directory {}", path));
             }
@@ -1833,6 +1901,9 @@ fn export_context(
                 log(mode, &path, &e);
             }
         } else if fs.starts_with('/') {
+            if reaches_overrides(mode, fs) {
+                continue;
+            }
             if mode == FsMode::Create && do_create && util::mkdir_p(fs, 0o755).is_err() {
                 crate::debug(&format!("Unable to create directory {}", fs));
             }
@@ -1859,6 +1930,18 @@ fn export_context(
     if let Err(e) = ex.add_path_tmpfs(&user_flatpak) {
         log(FsMode::None, &user_flatpak, &e);
     }
+    // [+] Hide the runtime override dir as Flatpak hides its own user dir,
+    // else an app with home/xdg-data could grant itself (or, via `global`,
+    // every app) more on the next launch. Always, not only when the profile
+    // enables runtime overrides: a file planted while they are off would
+    // apply once they are turned on. Created above so the tmpfs applies.
+    // Only when an export makes it visible: a tmpfs on a hidden path would
+    // add the path to an otherwise empty (tmpfs) $HOME.
+    if ex.path_is_visible(&user_overrides) {
+        if let Err(e) = ex.add_path_tmpfs(&user_overrides) {
+            log(FsMode::None, &user_overrides, &e);
+        }
+    }
     if let Err(e) = ex.add_path_dir(&h.home) {
         crate::warn(&format!(
             "Unable to provide a temporary home directory in the sandbox: {}",
@@ -1871,6 +1954,28 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realpath_existing_prefix_resolves_missing_tails() {
+        let d = std::env::temp_dir().join(format!("flatnix-rpep-{}", std::process::id()));
+        let d = d.to_str().unwrap().to_string();
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(format!("{}/real/overrides", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/real/overrides", d), format!("{}/link", d)).unwrap();
+        let real = util::realpath(&format!("{}/real/overrides", d)).unwrap();
+        // existing: plain realpath
+        assert_eq!(realpath_existing_prefix(&format!("{}/link", d)), real);
+        // missing tail below a symlink: judged by where it would be created
+        assert_eq!(
+            realpath_existing_prefix(&format!("{}/link/a/b", d)),
+            format!("{}/a/b", real)
+        );
+        assert_eq!(
+            realpath_existing_prefix(&format!("{}/link/a/../b", d)),
+            format!("{}/b", real)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn installed_flatpaks_and_overrides() {

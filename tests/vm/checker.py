@@ -364,6 +364,8 @@ def main():
     ap.add_argument("--host-home", default="/home/alice")
     ap.add_argument("--host-tcp")
     ap.add_argument("--path", action="append", default=[])
+    ap.add_argument("--write", action="append", default=[])
+    ap.add_argument("--rename", action="append", default=[])
     ap.add_argument("--hold-file")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--quick-info", action="store_true")
@@ -425,6 +427,9 @@ def main():
     ] + a.path
     res["paths"] = {p: path_info(p) for p in paths if p}
     res["files"] = file_args(a.files)
+    # --write P: create/truncate P; --rename P: rename P to P.vmtest-moved
+    res["writes"] = {p: try_write(p) for p in a.write}
+    res["renames"] = {p: try_call(os.rename, p, p + ".vmtest-moved") for p in a.rename}
 
     xdg_data = os.environ.get("XDG_DATA_HOME", "")
     res["xdg_data_home"] = xdg_data
