@@ -1,0 +1,358 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# flatnix NixOS module (docs/architecture.md 4.4, docs/interfaces.md 5).
+#
+#   imports = [ flatnix.nixosModules.default ];
+#   security.flatnix.enable = true;
+#
+# Mechanism: the package-list options are re-declared with ONLY an `apply`
+# (plus `type` for the users.users submodule). nixpkgs declares no `apply`
+# on any of them (checked against nixpkgs a349d4b: system-path.nix,
+# users-groups.nix, dbus.nix, systemd.nix), so lib/modules.nix merges the
+# declarations. A second module adding an `apply` to the same option makes
+# evaluation throw "The option ... is already declared in ...".
+#
+# Recursion rule: the wrap function depends only on `security.flatnix.*`.
+# Nothing here that feeds `apply` reads `environment.systemPackages`,
+# `system.path` or `environment.etc`. `/etc/flatnix/host.json` does read a
+# few `environment.etc` sources, but wrappers never depend on it (they
+# reference the fixed path /etc/flatnix/host.json as a string).
+{
+  config,
+  options,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib)
+    mkOption
+    mkIf
+    mkMerge
+    types
+    ;
+
+  cfg = config.security.flatnix;
+
+  common = import ./common-options.nix {
+    inherit lib pkgs;
+    variant = "nixos";
+  };
+
+  glue = import ./wrap.nix {
+    inherit lib pkgs cfg;
+    hostClosures = {
+      index = [ "/etc/flatnix/host.json" ];
+      fallback = cfg.hostClosureFallback;
+    };
+  };
+
+  # services.dbus.packages contains `config.system.path` (dbus.nix), whose
+  # members are already wrapped by the systemPackages hook. Wrapping the
+  # aggregate again would re-group every unwrapped member (e.g. excluded
+  # apps) at build time, so the system profile is left alone here.
+  isSystemPath = p: lib.isDerivation p && (p.name or "") == "system-path";
+  applyIf =
+    enabled: ps:
+    if enabled then map (p: if isSystemPath p then p else builtins.head (glue.apply [ p ])) ps else ps;
+
+  # ---------------------------------------------------------------------
+  # /etc/flatnix/host.json (architecture.md 6.4)
+
+  inherit (builtins) storeDir;
+
+  # "/nix/store/<hash>-<name>/sub/path" -> "/nix/store/<hash>-<name>", with
+  # the string context of the input kept (substring preserves context;
+  # builtins.match is only used to measure the length).
+  storeRoot =
+    s:
+    let
+      str = toString s;
+      m = builtins.match "(${lib.escapeRegex storeDir}/[^/]+).*" str;
+    in
+    if m == null then null else builtins.substring 0 (builtins.stringLength (builtins.head m)) str;
+
+  graphicsDriver = config.systemd.tmpfiles.settings.graphics-driver or { };
+  gpuRoots = lib.optionals (config.hardware.graphics.enable or false) [
+    (graphicsDriver."/run/opengl-driver"."L+".argument or null)
+    (graphicsDriver."/run/opengl-driver-32"."L+".argument or null)
+  ];
+
+  etc = config.environment.etc;
+  # /etc/fonts -> fontconfig-etc (a buildEnv of fonts.fontconfig.confPackages).
+  # With a single confPackage (the default) buildEnv collapses etc/fonts into
+  # a symlink to that package, so realpath(/etc/fonts), which the launcher
+  # looks up, is the confPackage (fontconfig-conf), not fontconfig-etc. Key
+  # both.
+  fontsEnabled = (config.fonts.fontconfig.enable or false) && etc ? fonts && etc.fonts.enable;
+  fontRoots = lib.optionals fontsEnabled (
+    [ etc.fonts.source ] ++ map toString (config.fonts.fontconfig.confPackages or [ ])
+  );
+
+  isAlsaEtc = name: name == "asound.conf" || name == "alsa" || lib.hasPrefix "alsa/" name;
+  alsaRoots = lib.mapAttrsToList (_: e: e.source) (
+    lib.filterAttrs (name: e: isAlsaEtc name && e.enable) etc
+  );
+
+  hostRoots =
+    let
+      all = map storeRoot (gpuRoots ++ fontRoots ++ alsaRoots ++ map toString cfg.extraHostClosureRoots);
+      valid = lib.filter (r: r != null) all;
+    in
+    # dedup on the context-free string (listToAttrs keeps the first
+    # occurrence; every root carries its context, so any one will do)
+    lib.attrValues (
+      lib.listToAttrs (map (r: lib.nameValuePair (builtins.unsafeDiscardStringContext r) r) valid)
+    );
+
+  hostJson = pkgs.writeText "flatnix-host.json" (
+    builtins.toJSON {
+      schemaVersion = 1;
+      closures = lib.listToAttrs (
+        map (
+          r:
+          lib.nameValuePair (builtins.unsafeDiscardStringContext r) "${
+            pkgs.closureInfo { rootPaths = [ r ]; }
+          }/store-paths"
+        ) hostRoots
+      );
+    }
+  );
+
+  # ---------------------------------------------------------------------
+  # checks
+
+  sysctl = config.boot.kernel.sysctl;
+  sysctlIsZero =
+    k:
+    let
+      v = sysctl.${k} or null;
+    in
+    v == 0 || v == false || v == "0";
+
+  # Files that declare environment.systemPackages besides nixpkgs and us.
+  thisFile = toString ./nixos.nix;
+  foreignSystemPackagesDecls = lib.filter (
+    f:
+    let
+      s = toString f;
+    in
+    s != thisFile && !(lib.hasSuffix "/nixos/modules/config/system-path.nix" s)
+  ) options.environment.systemPackages.declarations;
+
+  hasHM = options ? home-manager && options.home-manager ? users;
+  hmUsers = if hasHM then config.home-manager.users else { };
+  # HM users whose `home.packages` are not hooked at all (the flatnix HM
+  # module is neither injected nor imported by the user).
+  hmUnhooked = lib.attrNames (
+    lib.filterAttrs (_: u: !(u ? security && u.security ? flatnix)) hmUsers
+  );
+  # HM users with flatnix enabled (possibly while the NixOS side is off):
+  # their wrappers point at /etc/flatnix/host.json, so it must exist.
+  hmEnabled = lib.any (u: u.security.flatnix.enable or false) (lib.attrValues hmUsers);
+
+  # ---------------------------------------------------------------------
+  # diagnostics (warnings only; see wrap.nix)
+
+  hookedPackages =
+    config.environment.systemPackages
+    ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
+  candidates = glue.unwrapped hookedPackages;
+  # NixOS `apps` entries also apply to every Home Manager user.
+  hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
+
+  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
+  excludedApps = glue.builtinExcludedApps candidates;
+  broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
+
+  # Places where NixOS modules start programs by store path: user units and
+  # XDG autostart entries in /etc/xdg/autostart.
+  unitSources =
+    kind: units:
+    lib.concatMapAttrs (n: u: {
+      "${kind}.${n}.ExecStart" = u.serviceConfig.ExecStart or null;
+      "${kind}.${n}.script" = u.script or null;
+    }) units;
+  autostartSources = lib.mapAttrs' (
+    n: e:
+    lib.nameValuePair "environment.etc.\"${n}\"" [
+      (e.text or null)
+      (e.source or null)
+    ]
+  ) (lib.filterAttrs (n: e: lib.hasPrefix "xdg/autostart/" n && e.enable) etc);
+  rawRefs = glue.rawReferences hookedPackages (
+    unitSources "systemd.user.services" config.systemd.user.services // autostartSources
+  );
+in
+{
+  options = {
+    security.flatnix = common.options // {
+      wrapPackage = common.wrapPackageOption glue.wrap;
+    };
+
+    # Hooks: only `apply` (+ `type` for the submodule), see file header.
+    environment.systemPackages = mkOption { inherit (glue) apply; };
+
+    users.users = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          options.packages = mkOption { inherit (glue) apply; };
+        }
+      );
+    };
+
+    services.dbus.packages = mkOption { apply = applyIf cfg.wrapServicePackages; };
+
+    systemd.packages = mkOption { apply = applyIf cfg.wrapSystemdPackages; };
+
+    # man-db.nix computes `subtractLists skipPackages systemPackages`; the
+    # system list now holds wrappers, so add their wrapped forms to the skip
+    # list (nixpkgs declares no `apply` here either).
+    documentation.man.man-db.skipPackages = mkOption {
+      apply = ps: ps ++ glue.apply ps;
+      # No description here (it would clash with man-db.nix's); hidden so
+      # that the manual's split options build, which evaluates this module
+      # without nixpkgs' declaration, does not require one.
+      internal = true;
+      visible = false;
+    };
+  };
+
+  config = mkMerge [
+    {
+      # Always available (also with enable = false, as a preview): every
+      # candidate package, its decision, reason, app ID, method and source.
+      system.build.flatnixReport = glue.report candidates;
+    }
+
+    (mkIf (cfg.enable || hmEnabled) {
+      environment.etc."flatnix/host.json".source = hostJson;
+    })
+
+    (mkIf cfg.enable {
+      environment.systemPackages = cfg.extraPackagesToWrap;
+
+      assertions = [
+        # Forces type checking of every `apps.*` entry (option values are
+        # lazy, so an unused entry would otherwise never be checked).
+        {
+          assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
+          message = "unreachable";
+        }
+        {
+          assertion = config.security.allowUserNamespaces;
+          message = ''
+            security.flatnix: bubblewrap needs unprivileged user namespaces, but
+            `security.allowUserNamespaces = false`. Re-enable it or disable
+            `security.flatnix.enable`.
+          '';
+        }
+        {
+          assertion = !(sysctlIsZero "user.max_user_namespaces");
+          message = ''
+            security.flatnix: `boot.kernel.sysctl."user.max_user_namespaces"` is 0;
+            bubblewrap cannot create its user namespace.
+          '';
+        }
+        {
+          assertion = !(sysctlIsZero "kernel.unprivileged_userns_clone");
+          message = ''
+            security.flatnix: `boot.kernel.sysctl."kernel.unprivileged_userns_clone"`
+            is 0 (hardened kernel); unprivileged bubblewrap cannot work.
+            Set it to 1.
+          '';
+        }
+      ]
+      ++ map (message: {
+        assertion = false;
+        inherit message;
+      }) (common.toolErrors cfg.tools)
+      ++ map (e: {
+        assertion = false;
+        message = "security.flatnix: refused bind: ${e}";
+      }) glue.bindErrors;
+
+      warnings =
+        lib.optional (!(config.xdg.portal.enable or false)) ''
+          security.flatnix: `xdg.portal.enable` is false. Sandboxed apps reach
+          files, URIs, screenshots, etc. only through xdg-desktop-portal; under
+          the strict default profile they cannot open or save any file outside
+          ~/.var/app/<appId>. Enable `xdg.portal` with a backend (e.g.
+          `xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-gtk ];`).
+        ''
+        ++ lib.optional (foreignSystemPackagesDecls != [ ]) ''
+          security.flatnix: `environment.systemPackages` is also re-declared in
+          ${lib.concatMapStringsSep ", " toString foreignSystemPackagesDecls}.
+          flatnix hooks this option with `apply`; a second `apply` makes evaluation
+          fail with "is already declared". If that module wraps or replaces
+          packages, check that both transformations compose as intended.
+        ''
+        ++ lib.optional (hmUnhooked != [ ]) ''
+          security.flatnix: the Home Manager configurations of
+          ${lib.concatStringsSep ", " hmUnhooked} do not load the flatnix Home Manager
+          module (`security.flatnix.homeManager.enable = false`). Their
+          `home.packages` are NOT sandboxed, whether they end up in
+          `home-manager-path` (useUserPackages) or in ~/.nix-profile. Import
+          `flatnix.homeManagerModules.default` into those configurations or set
+          `homeManager.enable = true`.
+        ''
+        ++ lib.optional (rawRefs != [ ]) ''
+          security.flatnix: these programs are started by store path, bypassing the
+          sandbox wrapper of the package that is installed sandboxed:
+            ${lib.concatStringsSep "\n  " rawRefs}
+          They run UNSANDBOXED. Point the module at the wrapper, e.g.
+          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
+          or disable the service.
+        ''
+        ++ lib.optional (unmatchedApps != [ ]) ''
+          security.flatnix: these `apps.<name>` entries match no installed package
+          (keys without a dot are compared with `lib.getName` of each package)
+          and have no effect:
+            ${lib.concatMapStringsSep "\n  " (
+              u:
+              "apps.\"${u.key}\""
+              +
+                lib.optionalString (u.hints != [ ])
+                  " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
+            ) unmatchedApps}
+          Use the package name shown in `system.build.flatnixReport`, or the app
+          ID (e.g. "io.mpv.Mpv"). Entries for packages wrapped only through
+          `security.flatnix.wrapPackage` also show up here.
+        ''
+        ++ lib.optional (excludedApps != [ ]) ''
+          security.flatnix: these installed packages are left UNSANDBOXED by the
+          built-in exclude list (editors/IDEs, FHS game launchers, system
+          administration tools; Flathub ships most such apps sandboxed):
+            ${lib.concatStringsSep ", " excludedApps}
+          Editors and launchers can be sandboxed by adding them to
+          `security.flatnix.extraPackagesToWrap` (administration tools usually
+          need the system bus or devices and do not work sandboxed); add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning.
+        ''
+        ++ lib.optional (broadGrantApps != [ ]) ''
+          security.flatnix (informational): these sandboxed apps keep a
+          home/host filesystem grant of their Flathub entry:
+            ${lib.concatStringsSep "\n  " broadGrantApps}
+          They are kept (Flatpak grants the same); narrow one with e.g.
+          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          Only app IDs known at evaluation time are listed; the `broadGrants`
+          section of `system.build.flatnixReport` lists every app. Set
+          `security.flatnix.warnBroadGrants = false` to silence this.
+        ''
+        ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
+          security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
+          a Flathub entry or an `apps.*` override run without any sandbox. See
+          `system.build.flatnixReport` for which ones.
+        '';
+    })
+
+    # Home Manager's NixOS module present: inject the HM module. It reads its
+    # defaults from `osConfig.security.flatnix`. Injected whatever
+    # `enable` says, so a user can enable it per-user inside HM.
+    (lib.optionalAttrs hasHM {
+      home-manager.sharedModules = mkIf cfg.homeManager.enable [ ./home-manager.nix ];
+    })
+  ];
+
+  meta.maintainers = [ ];
+}

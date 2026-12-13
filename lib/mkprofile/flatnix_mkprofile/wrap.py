@@ -1,0 +1,2390 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# `flatnix-mkprofile wrap`: everything the wrapper derivation does
+# (architecture.md 5, interfaces.md 3 and 4): classify the package, group
+# desktop entries by owning store path, resolve app IDs, merge permissions,
+# write profiles/closures, rewrite desktop files, D-Bus services, systemd
+# user units and autostart entries, and write bin/* launch scripts.
+
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+
+from . import appid as appid_mod
+from .context import (
+    BROAD_FILESYSTEMS,
+    ENV_NAME_RE,
+    MODE_NONE,
+    Context,
+    ContextError,
+    broad_filesystem_grants,
+    canonical_host_path,
+    entry_for_arch,
+    is_valid_app_id,
+    load_db_entry,
+    parse_finish_args,
+    refused_filesystem_reason,
+    strict_context,
+    strip_escape_grants,
+)
+from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
+
+STORE = "/nix/store"
+SELF = "SELF"
+SYNTH = "SYNTH"
+SYSTEM_MARKERS = [
+    "share/wayland-sessions",
+    "share/xsessions",
+    "share/xdg-desktop-portal/portals",
+    "share/dbus-1/system-services",
+    "share/polkit-1/actions",
+    "lib/systemd/system",
+]
+# Every directory of a package that the user manager searches for units
+# (NixOS links share/systemd/user and etc/xdg/systemd/user of every profile).
+UNIT_DIRS = ["lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user"]
+# <unit>.wants/ etc. inside a package unit dir enable units without any
+# user action (the user manager follows them at login).
+UNIT_DEP_DIR_SUFFIXES = (".wants", ".requires", ".upholds")
+# Commands a sandboxed group's unit may keep unwrapped: host programs that
+# cannot run app code (absolute host paths or bare names; never store paths,
+# whose names a package chooses).
+UNIT_HARMLESS_PROGS = {"kill", "true", "false"}
+UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
+# Code that unsandboxed host programs load or source from every profile:
+# shell start-up and completion scripts, toolkit/media/audio plugin
+# directories, desktop-shell extensions, PKCS#11 modules, input-method
+# components, systemd user generators. Flatpak exports none of these; for a
+# sandboxed group they are removed from the wrapper (the app itself runs from
+# its original store paths and keeps them).
+HOST_LOADED_TREES = (
+    "share/fish",
+    "share/bash-completion",
+    "etc/bash_completion.d",
+    "share/zsh",
+    "share/nushell",
+    "etc/profile.d",
+    "etc/fish",
+    "etc/zsh",
+    "etc/xdg/plasma-workspace/env",
+    "etc/xdg/plasma-workspace/shutdown",
+    "lib/gio/modules",
+    "lib/gstreamer-1.0",
+    "lib/gtk-2.0",
+    "lib/gtk-3.0",
+    "lib/gtk-4.0",
+    "lib/ladspa",
+    "lib/lv2",
+    "lib/dssi",
+    "lib/vst",
+    "lib/vst3",
+    "lib/lxvst",
+    "lib/clap",
+    "lib/mozilla/plugins",
+    "lib/mozilla/pkcs11-modules",
+    "lib/nautilus",
+    "share/nautilus-python",
+    "share/gnome-shell/extensions",
+    "share/p11-kit/modules",
+    "share/ibus/component",
+    "lib/systemd/user-generators",
+    "lib/systemd/user-environment-generators",
+    "lib/environment.d",
+    "share/environment.d",
+)
+# Prefixes of further host-loaded trees (Qt plugins: lib/qt-5.15.x, lib/qt-6).
+HOST_LOADED_PREFIXES = ("lib/qt-",)
+# every unit key that runs a command (service, socket, mount and swap units)
+EXEC_KEYS = (
+    "ExecStart",
+    "ExecStartPre",
+    "ExecStartPost",
+    "ExecReload",
+    "ExecStop",
+    "ExecStopPre",
+    "ExecStopPost",
+    "ExecCondition",
+)
+STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$")
+STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
+FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]$")
+# The "already wrapped" marker. In nix-support/ because pkgs.buildEnv skips
+# that directory: a fixed path in share/ would make two wrapped apps collide
+# in Home Manager's home.path (buildEnv without ignoreCollisions).
+MANIFEST_REL = "nix-support/flatnix-manifest.json"
+LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run$")
+LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n$')
+# Other files through which host programs start an app's executables
+# (architecture.md 5.5 only names desktop/D-Bus/systemd/autostart).
+# Key-file based: rewritten through the launcher (file forwarding), or
+# removed when the command cannot be attributed to a sandboxed group.
+EXTRA_KEYFILE_DIRS = (
+    ("share/kio/servicemenus", ".desktop"),
+    ("share/kservices5/ServiceMenus", ".desktop"),
+    ("share/kservices6/ServiceMenus", ".desktop"),
+    ("share/file-manager/actions", ".desktop"),
+    ("share/contractor", ".contract"),
+)
+# share/thumbnailers/*.thumbnailer is left to the sweep: a thumbnailer whose
+# Exec names a sandboxed group's store path is removed (Flatpak does not
+# export thumbnailers either; host thumbnailers run them inside their own
+# bwrap, where the launcher cannot nest). Bare program names resolve through
+# PATH to the wrapper scripts.
+# Generic fail-closed sweep: small text files under these trees that name a
+# sandboxed group's store path in an Exec=/TryExec= line or a JSON "path"
+# (browser native-messaging hosts) are rewritten or removed.
+SWEEP_TREES = ("share", "etc", "lib")
+SWEEP_SKIP = {
+    "share/icons",
+    "share/locale",
+    "share/man",
+    "share/doc",
+    "share/help",
+    "share/info",
+    "share/gtk-doc",
+    "share/devhelp",
+    "share/fonts",
+    "share/themes",
+    "share/mime",
+    "share/sounds",
+    "share/pixmaps",
+    "share/backgrounds",
+    "share/wallpapers",
+    "share/licenses",
+    "share/locales",
+    "share/flatnix",
+    "share/zsh",
+    "share/bash-completion",
+    "share/fish",
+}
+SWEEP_MAX = 256 * 1024
+SWEEP_EXEC_RE = re.compile(r"(?m)^[ \t]*(?:Try)?Exec[A-Za-z]*[ \t]*=.*$")
+SWEEP_JSON_PATH_RE = re.compile(r'"path"\s*:\s*"(/nix/store/[^"]+)"')
+# Electron apps (architecture.md 8.3): the sandbox has no user namespaces
+# (--disable-userns + seccomp) and no setuid helper (NoNewPrivs), so
+# Chromium's own sandbox cannot start ("No usable sandbox!") and the app
+# dies. Flathub uses zypak, which needs the org.freedesktop.portal.Flatpak
+# Spawn/--sandbox sub-sandboxes that flatnix does not implement. Until then
+# the inner sandbox is switched off; the outer bwrap sandbox is unchanged.
+# Detected from the Flathub base app, an electron package in the group
+# closure, or a bundled chrome-sandbox helper in the group's own outputs.
+ELECTRON_BASE_PREFIX = "app/org.electronjs.Electron2.BaseApp/"
+ELECTRON_NAME_RE = re.compile(r"^electron(?:-unwrapped)?(?:-bin)?-[0-9]")
+ELECTRON_HELPER = "chrome-sandbox"
+ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
+# Chromium-family browsers (Chromium, Brave, Chrome, Edge, Vivaldi,
+# ungoogled-chromium, ...) have no environment switch for that: they need
+# --no-sandbox on the command line, which goes to the profile's
+# command.extraArgs (the launcher inserts it after the group's own programs
+# only). Detected from the Flathub base app or a chromium-unwrapped package
+# in the group closure (nixpkgs' chromium and ungoogled-chromium).
+CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
+CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
+CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
+
+
+class BuildError(Exception):
+    pass
+
+
+def log(msg):
+    sys.stderr.write(f"flatnix-mkprofile: {msg}\n")
+
+
+def store_root(path):
+    if not path.startswith(STORE + "/"):
+        return None
+    name = path[len(STORE) + 1 :].split("/", 1)[0]
+    return STORE + "/" + name if name else None
+
+
+def store_name(root):
+    base = os.path.basename(root)
+    return base.split("-", 1)[1] if "-" in base else base
+
+
+def parse_drv_name(name):
+    """builtins.parseDrvName."""
+    for i, c in enumerate(name):
+        if c == "-" and i + 1 < len(name) and not name[i + 1].isalpha():
+            return name[:i], name[i + 1 :]
+    return name, ""
+
+
+def _polkit_has_exec(path):
+    """polkit actions only mark a system component when they describe a
+    pkexec helper (org.freedesktop.policykit.exec.path); plain
+    authentication actions (e.g. Signal's) work from a sandbox."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "org.freedesktop.policykit.exec.path" in f.read()
+    except OSError:
+        return False
+
+
+def env_prog_index(argv):
+    """Index of the program in an `env [OPTION]... [NAME=VALUE]... PROG ...`
+    argv (0 if argv[0] is not env), or None if there is none or it cannot be
+    determined statically (env -S)."""
+    if not argv:
+        return None
+    if os.path.basename(argv[0]) != "env":
+        return 0
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("-u", "--unset", "-C", "--chdir"):
+            i += 2
+            continue
+        if (
+            a in ("-S", "--split-string")
+            or a.startswith("--split-string=")
+            or (a.startswith("-S") and not a.startswith("--"))
+        ):
+            return None
+        if a.startswith("-"):
+            i += 1
+            continue
+        if "=" in a:
+            i += 1
+            continue
+        break
+    while i < len(argv) and "=" in argv[i] and not argv[i].startswith("/"):
+        i += 1
+    return i if i < len(argv) else None
+
+
+def _unit_cmd_harmless(prog, bin_names, roots):
+    """A unit command that may stay outside the launcher (rewrite_unit)."""
+    if not prog or "$" in prog or prog in bin_names or mentions(prog, roots):
+        return False
+    base = os.path.basename(prog)
+    if base not in UNIT_HARMLESS_PROGS:
+        return False
+    return "/" not in prog or any(
+        prog == d + base and prog.startswith(d) for d in UNIT_HARMLESS_DIRS
+    )
+
+
+def store_refs(text):
+    return set(STORE_REF_RE.findall(text))
+
+
+def mentions(text, roots):
+    for p in STORE_REF_RE.findall(text):
+        if p in roots:
+            return True
+    return False
+
+
+def is_executable_file(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
+
+
+# ---------------------------------------------------------------------------
+
+
+class Item:
+    """A file found in the package (desktop, autostart, service, unit, bin, metainfo)."""
+
+    def __init__(self, kind, output, rel, root):
+        self.kind = kind
+        self.output = output
+        self.rel = rel
+        self.path = os.path.join(root, rel)
+        self.real = os.path.realpath(self.path)
+        self.name = os.path.basename(rel)
+        self.owner = None  # set by Plan
+        self.exec_owner = None
+        self.exec_prog = None
+        self.kf = None
+        self.qualifies = False
+        self.desktop_id = None
+        self.group = None
+        self.dropin_of = None
+        self.text = None
+        self.unit_owners = set()
+
+
+class Group:
+    def __init__(self, key):
+        self.key = key
+        self.owners = set()
+        self.desktops = []
+        self.autostart = []
+        self.services = []
+        self.units = []
+        self.launchfiles = []
+        self.bins = []
+        self.metainfo = []
+        self.app_id = None
+        self.res = None
+        self.passthrough = None
+        self.primary = None
+        self.dropped = []
+        self.broad_grants = []
+        self.exported_services = []
+        self.removed_services = []
+        self.profile = None
+        self.profile_rel = None
+        self.closure_rel = None
+        self.extra_args = []
+
+
+class Plan:
+    def __init__(self, spec, outputs=None, graph=None, mode="wrap"):
+        self.spec = spec
+        self.mode = mode
+        self.pkg = spec["package"]
+        self.orig = self.pkg["outputs"]  # name -> original store path
+        self.oti = [o for o in (self.pkg.get("outputsToInstall") or ["out"]) if o in self.orig]
+        if not self.oti:
+            self.oti = [next(iter(self.orig))]
+        # Only the outputs the wrapper builds are inputs (outputsToInstall and
+        # the first output); the others are known by path only (no string
+        # context, so they are never realised) and used to recognise the
+        # package's own files.
+        self.other_outputs = self.pkg.get("otherOutputs") or {}
+        self.self_roots = set(self.orig.values()) | set(self.other_outputs.values())
+        self.out = outputs or {}
+        self.graph = {}
+        for node in graph or []:
+            self.graph[node["path"]] = node.get("references", [])
+        data = spec.get("data") or {}
+        dbs = spec.get("db") or {}
+        arch = (spec.get("profileDefaults") or {}).get("flatpakInfo", {}).get("arch", "x86_64")
+        self.db = appid_mod.Database(
+            dbs.get("permissions"),
+            dbs.get("desktopIndex"),
+            dbs.get("meta"),
+            data.get("aliases"),
+            arch,
+        )
+        self.excludes = {}
+        if data.get("excludes") and spec.get("useBuiltinExcludes", True) is not False:
+            with open(data["excludes"], encoding="utf-8") as f:
+                ex = json.load(f)
+            self.excludes = ex.get("excludes", ex) if isinstance(ex, dict) else {}
+        self.user_excludes = set(spec.get("exclude") or [])
+        self.nix_overrides = {}
+        if data.get("nixOverrides"):
+            with open(data["nixOverrides"], encoding="utf-8") as f:
+                self.nix_overrides = json.load(f)
+        self.overrides = spec.get("overrides") or {}
+        self.force = bool(spec.get("force"))
+        self.policy = spec.get("policy") or "strict"
+        self.launcher = spec["launcher"]
+        self.decision = None
+        self.reason = None
+        self.groups = []
+        self.items = []
+        self.unwrapped_bins = []
+        self.dropped_propagated = []
+        self.writes = {}  # output -> list of (rel, content|None for symlink-keep, mode)
+        self.removes = {}
+        self.symlinks = {}
+        self.profile_dir = None
+        self.primary = None
+        self._verified = {}
+        self.swept = []  # [{output, rel, action, reason}]
+        self.tree_removes = {}  # output -> [rel] (whole subtrees)
+        self.unsandboxed_gui = []
+        self.chromium = []
+
+    # -- scanning ----------------------------------------------------------
+
+    def owner_of(self, path):
+        real = os.path.realpath(path)
+        root = store_root(real)
+        if root is None:
+            return None
+        return SELF if root in self.self_roots else root
+
+    def _listdir(self, d):
+        try:
+            return sorted(os.listdir(d))
+        except OSError:
+            return []
+
+    def _marker_starts_owner(self, path, owner, root):
+        """True if system-component marker file `path` refers to its owner:
+        it names one of the owner's store paths, an Exec*= program is one of
+        the package's executables, or (portal files) its DBusName= is a D-Bus
+        service the package ships."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read(SWEEP_MAX)
+        except OSError:
+            return False
+        text = data.decode("utf-8", "replace")
+        roots = self.self_roots if owner == SELF else {owner}
+        if any(r in roots for r in store_refs(text)):
+            return True
+        bins = set()
+        for o in self.oti:
+            for bd in ("bin", "sbin", "libexec"):
+                bins.update(self._listdir(os.path.join(self.orig[o], bd)))
+        for line in re.findall(r"(?m)^[ \t]*Exec[A-Za-z]*[ \t]*=[ \t]*[-@:+!]*(\S+)", text):
+            if os.path.basename(line) in bins:
+                return True
+        for name in re.findall(r"(?m)^[ \t]*DBusName[ \t]*=[ \t]*(\S+)", text):
+            for o in self.oti:
+                for d in ("share/dbus-1/services", "share/dbus-1/system-services"):
+                    if os.path.exists(os.path.join(self.orig[o], d, name + ".service")):
+                        return True
+        return False
+
+    def scan(self):
+        self.markers = {}  # owner -> [marker]
+        self.ignored_markers = []
+        self.unit_dep_links = []  # (output, rel, owner of the link target)
+        self.bin_index = {}  # name -> Item (first output wins)
+        for o in self.oti:
+            root = self.orig[o]
+            if not os.path.isdir(root):
+                continue
+            # desktop files (recursive; desktop id = relpath with '/' -> '-')
+            appdir = os.path.join(root, "share/applications")
+            if os.path.isdir(appdir):
+                for dirpath, dirnames, filenames in os.walk(appdir, followlinks=True):
+                    depth = os.path.relpath(dirpath, appdir).count("/")
+                    if depth > 4:
+                        dirnames[:] = []
+                    for fn in sorted(filenames):
+                        if not fn.endswith(".desktop"):
+                            continue
+                        rel = os.path.relpath(os.path.join(dirpath, fn), root)
+                        it = Item("desktop", o, rel, root)
+                        it.desktop_id = os.path.relpath(os.path.join(dirpath, fn), appdir).replace(
+                            "/", "-"
+                        )
+                        self.items.append(it)
+            for fn in self._listdir(os.path.join(root, "etc/xdg/autostart")):
+                if fn.endswith(".desktop"):
+                    it = Item("autostart", o, "etc/xdg/autostart/" + fn, root)
+                    it.desktop_id = fn
+                    self.items.append(it)
+            for fn in self._listdir(os.path.join(root, "share/dbus-1/services")):
+                if fn.endswith(".service"):
+                    self.items.append(Item("service", o, "share/dbus-1/services/" + fn, root))
+            seen_units = set()
+            for ud in UNIT_DIRS:
+                d = os.path.join(root, ud)
+                if not os.path.isdir(d):
+                    continue
+                for fn in self._listdir(d):
+                    p = os.path.join(d, fn)
+                    if os.path.isdir(p) and fn.endswith(UNIT_DEP_DIR_SUFFIXES):
+                        for c in self._listdir(p):
+                            self.unit_dep_links.append(
+                                (o, ud + "/" + fn + "/" + c, self.owner_of(os.path.join(p, c)))
+                            )
+                        continue
+                    if os.path.isdir(p) and fn.endswith(".d"):
+                        # drop-ins (<unit>.d/*.conf) can replace ExecStart=
+                        if (
+                            os.path.islink(p)
+                            and not os.readlink(p).startswith("/")
+                            and os.path.realpath(p).startswith(root + "/")
+                        ):
+                            continue  # in-package alias of another drop-in dir
+                        for c in self._listdir(p):
+                            cp = os.path.join(p, c)
+                            if not c.endswith(".conf") or not os.path.isfile(cp):
+                                continue
+                            key = os.path.realpath(cp)
+                            if key in seen_units:
+                                continue
+                            seen_units.add(key)
+                            it = Item("unit", o, ud + "/" + fn + "/" + c, root)
+                            it.dropin_of = fn[:-2]
+                            self.items.append(it)
+                        continue
+                    if os.path.isdir(p) or not os.path.exists(p):
+                        continue
+                    # in-package relative symlinks (unit aliases, dir symlinks)
+                    # are kept verbatim by the mirror; process the target only
+                    key = os.path.realpath(p)
+                    if key in seen_units:
+                        continue
+                    if (
+                        os.path.islink(p)
+                        and not os.readlink(p).startswith("/")
+                        and os.path.realpath(p).startswith(root + "/")
+                    ):
+                        continue
+                    seen_units.add(key)
+                    self.items.append(Item("unit", o, ud + "/" + fn, root))
+            for bd in ("bin", "sbin"):
+                for fn in self._listdir(os.path.join(root, bd)):
+                    it = Item("bin", o, bd + "/" + fn, root)
+                    if not is_executable_file(it.path):
+                        continue
+                    self.items.append(it)
+                    self.bin_index.setdefault(fn, it)
+            for xd, suffix in EXTRA_KEYFILE_DIRS:
+                xdir = os.path.join(root, xd)
+                if not os.path.isdir(xdir):
+                    continue
+                for dirpath, dirnames, filenames in os.walk(xdir, followlinks=True):
+                    if os.path.relpath(dirpath, xdir).count("/") > 3:
+                        dirnames[:] = []
+                    for fn in sorted(filenames):
+                        if fn.endswith(suffix):
+                            rel = os.path.relpath(os.path.join(dirpath, fn), root)
+                            it = Item("launchfile", o, rel, root)
+                            self.items.append(it)
+            for md in ("share/metainfo", "share/appdata"):
+                for fn in self._listdir(os.path.join(root, md)):
+                    if fn.endswith(".xml"):
+                        self.items.append(Item("metainfo", o, md + "/" + fn, root))
+            for m in SYSTEM_MARKERS:
+                p = os.path.join(root, m)
+                if not os.path.exists(p):
+                    continue
+                # attribute per contained file: symlinkJoin/buildEnv create
+                # real directories full of symlinks into the members. A
+                # marker only counts when it starts something of its owner
+                # (an empty or unrelated file must not switch sandboxing off).
+                owners = {}
+                for dirpath, dirnames, filenames in os.walk(p, followlinks=True):
+                    if os.path.relpath(dirpath, p).count("/") > 2:
+                        dirnames[:] = []
+                    for fn in filenames:
+                        fp = os.path.join(dirpath, fn)
+                        if m == "share/polkit-1/actions" and not _polkit_has_exec(fp):
+                            continue
+                        ow = self.owner_of(fp) or SELF
+                        if self._marker_starts_owner(fp, ow, root):
+                            owners.setdefault(ow, True)
+                        else:
+                            self.ignored_markers.append(os.path.relpath(fp, root))
+                for ow in owners:
+                    self.markers.setdefault(ow, []).append(m)
+        for it in self.items:
+            it.owner = self.owner_of(it.path)
+
+    def is_wrapper_owner(self, owner):
+        if owner in (None, SELF):
+            return False
+        return self.verified_wrapper([owner])
+
+    def verified_wrapper(self, roots):
+        """True if `roots` (the outputs of one package) carry the flatnix
+        marker AND look like a flatnix wrapper: every executable, desktop
+        entry and D-Bus service that is a real file of the package goes
+        through a flatnix launcher. The marker alone is never trusted (a
+        package could ship it and so disable sandboxing); the primary check
+        is the eval-time passthru.flatnixWrapped."""
+        key = tuple(sorted(roots))
+        if key in self._verified:
+            return self._verified[key]
+        ok = self._verify_wrapper(roots)
+        self._verified[key] = ok
+        return ok
+
+    def _verify_wrapper(self, roots):
+        man = None
+        for r in roots:
+            mp = os.path.join(r, MANIFEST_REL)
+            # a marker symlinked in from a member (symlinkJoin) is the
+            # member's, not this package's
+            if os.path.isfile(mp) and store_root(os.path.realpath(mp)) in roots:
+                try:
+                    with open(mp, encoding="utf-8") as f:
+                        man = json.load(f)
+                except (OSError, ValueError):
+                    man = None
+                break
+        else:
+            return False
+        if (
+            not isinstance(man, dict)
+            or man.get("decision") != "wrapped"
+            or not isinstance(man.get("groups"), list)
+        ):
+            log("warning: {}: ignoring unverifiable flatnix marker".format(",".join(roots)))
+            return False
+        live = [g for g in man["groups"] if isinstance(g, dict) and not g.get("passthrough")]
+        if not live:
+            log(
+                "warning: {}: ignoring flatnix marker without sandboxed groups".format(
+                    ",".join(roots)
+                )
+            )
+            return False
+        allowed_links = set()
+        for u in man.get("unwrappedBins") or []:
+            if isinstance(u, dict) and isinstance(u.get("bin"), str):
+                allowed_links.add(u["bin"])
+        for g in man["groups"]:
+            if isinstance(g, dict) and g.get("passthrough"):
+                for b in g.get("bins") or []:
+                    allowed_links.update({f"bin/{b}", f"sbin/{b}"})
+        rootset = set(roots)
+
+        def own_file(p):
+            return store_root(os.path.realpath(p)) in rootset
+
+        def bad(why):
+            log("warning: {}: ignoring flatnix marker: {}".format(",".join(roots), why))
+            return False
+
+        def launcher_exec(v):
+            try:
+                argv = parse_exec(v)
+            except ExecParseError:
+                return False
+            return (
+                len(argv) >= 3 and LAUNCHER_RE.match(argv[0]) is not None and argv[1] == "--profile"
+            )
+
+        for r in roots:
+            for bd in ("bin", "sbin"):
+                for fn in self._listdir(os.path.join(r, bd)):
+                    p = os.path.join(r, bd, fn)
+                    if not is_executable_file(p):
+                        continue
+                    if not own_file(p):
+                        if os.path.islink(p) and (bd + "/" + fn) in allowed_links:
+                            continue
+                        return bad(f"{bd}/{fn} is an unlisted symlink")
+                    try:
+                        with open(p, encoding="utf-8") as f:
+                            txt = f.read(4096)
+                    except (OSError, UnicodeDecodeError):
+                        return bad(f"{bd}/{fn} is not a launch script")
+                    m = LAUNCH_SCRIPT_RE.match(txt)
+                    if not m or not LAUNCHER_RE.match(m.group(1)):
+                        return bad(f"{bd}/{fn} is not a launch script")
+            checks = []
+            appdir = os.path.join(r, "share/applications")
+            for dirpath, _dn, filenames in os.walk(appdir, followlinks=True):
+                checks += [
+                    (os.path.join(dirpath, f), None) for f in filenames if f.endswith(".desktop")
+                ]
+            checks += [
+                (os.path.join(r, "etc/xdg/autostart", f), None)
+                for f in self._listdir(os.path.join(r, "etc/xdg/autostart"))
+                if f.endswith(".desktop")
+            ]
+            checks += [
+                (os.path.join(r, "share/dbus-1/services", f), "D-BUS Service")
+                for f in self._listdir(os.path.join(r, "share/dbus-1/services"))
+                if f.endswith(".service")
+            ]
+            for p, grp in checks:
+                if not own_file(p):
+                    continue
+                try:
+                    kf = KeyFile.load(p)
+                except (OSError, UnicodeDecodeError):
+                    return bad(f"cannot read {p}")
+                if grp is None:
+                    if kf.get("Desktop Entry", "Type") != "Application":
+                        continue
+                    groups = [
+                        x
+                        for x in kf.group_names()
+                        if x == "Desktop Entry" or x.startswith("Desktop Action ")
+                    ]
+                else:
+                    groups = [grp]
+                for gname in groups:
+                    ex = kf.get(gname, "Exec")
+                    if ex is not None and not launcher_exec(ex):
+                        return bad(f"{p} [{gname}] Exec does not use the launcher")
+        return True
+
+    def owner_excluded(self, owner):
+        """Reason or None. SELF is handled at package level."""
+        if owner is None:
+            return "not-in-store"
+        if owner == SELF:
+            return None
+        if self.is_wrapper_owner(owner):
+            return "already-wrapped"
+        if owner in self.markers:
+            return "system-component:" + self.markers[owner][0]
+        pn = parse_drv_name(store_name(owner))[0]
+        if pn in self.user_excludes:
+            return "excluded"
+        if pn in self.excludes:
+            return "excluded"
+        return None
+
+    def exec_target(self, argv):
+        """(program-as-written, resolved original path or None)."""
+        i = env_prog_index(argv)
+        if i is None:
+            return argv[0] if argv else None, None
+        prog = argv[i]
+        if "/" in prog:
+            return prog, prog if prog.startswith("/") else None
+        it = self.bin_index.get(prog)
+        return prog, it.path if it else None
+
+    # -- desktop parsing ---------------------------------------------------
+
+    def parse_desktops(self):
+        for it in self.items:
+            if it.kind not in ("desktop", "autostart"):
+                continue
+            try:
+                kf = KeyFile.load(it.path)
+            except (OSError, UnicodeDecodeError) as e:
+                log(f"cannot read {it.path}: {e}")
+                continue
+            it.kf = kf
+            de = "Desktop Entry"
+            if not kf.has_group(de) or kf.get(de, "Type") != "Application":
+                continue
+            ex = kf.get(de, "Exec")
+            if ex:
+                try:
+                    argv = parse_exec(ex)
+                    it.exec_prog, tgt = self.exec_target(argv)
+                    if tgt:
+                        it.exec_owner = (
+                            self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+                        )
+                except ExecParseError as e:
+                    log(f"{it.rel}: {e}")
+            it.qualifies = (
+                not kf.get_bool(de, "Hidden")
+                and not kf.get_bool(de, "Terminal")
+                and (
+                    not kf.get_bool(de, "NoDisplay")
+                    or bool(kf.get(de, "MimeType"))
+                    or kf.get_bool(de, "DBusActivatable")
+                )
+            )
+        for it in self.items:
+            if it.kind == "service":
+                try:
+                    it.kf = KeyFile.load(it.path)
+                    ex = it.kf.get("D-BUS Service", "Exec")
+                    if ex:
+                        prog, tgt = self.exec_target(parse_exec(ex))
+                        if tgt:
+                            it.exec_owner = (
+                                self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+                            )
+                except (OSError, UnicodeDecodeError, ExecParseError) as e:
+                    log(f"{it.rel}: {e}")
+            elif it.kind == "launchfile":
+                try:
+                    it.kf = KeyFile.load(it.path)
+                except (OSError, UnicodeDecodeError) as e:
+                    log(f"cannot read {it.path}: {e}")
+                    it.kf = None
+                it.exec_owners = set()
+                for grp in it.kf.group_names() if it.kf else []:
+                    ex = it.kf.get(grp, "Exec")
+                    if not ex:
+                        continue
+                    try:
+                        _prog, tgt = self.exec_target(parse_exec(ex))
+                    except ExecParseError:
+                        continue
+                    if tgt:
+                        it.exec_owners.add(
+                            self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+                        )
+            elif it.kind == "unit":
+                try:
+                    with open(it.path, encoding="utf-8", errors="surrogateescape") as f:
+                        it.text = f.read()
+                except OSError:
+                    it.text = ""
+                it.unit_owners = {SELF if p in self.self_roots else p for p in store_refs(it.text)}
+
+    # -- classification ----------------------------------------------------
+
+    def classify(self):
+        self.scan()
+        if self.verified_wrapper([self.orig[o] for o in self.oti]):
+            return self._passthrough("already-wrapped")
+        if SELF in self.markers and not self.force:
+            # A system component stays unsandboxed as a whole. Say so loudly
+            # when it also has launcher entries (the report flags it too).
+            self.parse_desktops()
+            self.unsandboxed_gui = sorted(
+                it.desktop_id for it in self.items if it.kind == "desktop" and it.qualifies
+            )
+            if self.unsandboxed_gui:
+                log(
+                    "warning: {} is a system component ({}); its desktop entries {} stay"
+                    " UNSANDBOXED (extraPackagesToWrap forces wrapping)".format(
+                        self.pkg["name"], self.markers[SELF][0], ", ".join(self.unsandboxed_gui)
+                    )
+                )
+            return self._passthrough("system-component:" + self.markers[SELF][0])
+        self.parse_desktops()
+        qual = [
+            it
+            for it in self.items
+            if it.kind in ("desktop", "autostart")
+            and it.qualifies
+            and not self.owner_excluded(it.owner)
+        ]
+        if not qual and not self.force:
+            return self._passthrough("no-gui-entry")
+
+        # union-find over owner keys
+        parent = {}
+
+        def find(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a, b):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        for it in qual:
+            find(it.owner)
+            if it.exec_owner and not self.owner_excluded(it.exec_owner):
+                union(it.owner, it.exec_owner)
+        if not qual and self.force:
+            find(SELF)
+        comps = {}
+        for k in list(parent):
+            comps.setdefault(find(k), set()).add(k)
+        groups = {}
+        for root, members in sorted(
+            comps.items(), key=lambda kv: (SELF not in kv[1], sorted(kv[1]))
+        ):
+            g = Group(root)
+            g.owners = members
+            groups[root] = g
+        owner_group = {}
+        for g in groups.values():
+            for o in g.owners:
+                owner_group[o] = g
+
+        synth = []
+
+        def self_group():
+            """Group of the package's own files that no GUI group claims. With
+            several groups (an aggregate), they get their own synthesized
+            group instead of staying unwrapped (fail closed)."""
+            selfgroups = [x for x in groups.values() if SELF in x.owners]
+            if len(selfgroups) == 1:
+                return selfgroups[0]
+            if len(groups) == 1:
+                return next(iter(groups.values()))
+            if not synth:
+                sg = Group(SYNTH)
+                sg.owners = {SELF}
+                synth.append(sg)
+            return synth[0]
+
+        def group_for(it):
+            if self.owner_excluded(it.owner):
+                return None
+            g = owner_group.get(it.owner)
+            if g is None and it.exec_owner and not self.owner_excluded(it.exec_owner):
+                g = owner_group.get(it.exec_owner)
+            if g is None and it.owner == SELF:
+                g = self_group()
+            return g
+
+        exec_named = {}
+        for it in self.items:
+            if it.kind in ("desktop", "autostart"):
+                if (
+                    it.kf is None
+                    or not it.kf.has_group("Desktop Entry")
+                    or it.kf.get("Desktop Entry", "Type") != "Application"
+                ):
+                    continue
+                g = group_for(it)
+                if g is None:
+                    continue
+                it.group = g
+                (g.desktops if it.kind == "desktop" else g.autostart).append(it)
+                if it.exec_prog and "/" not in it.exec_prog:
+                    exec_named.setdefault(it.exec_prog, g)
+        unit_group = {}
+        for it in self.items:
+            if it.kind == "bin":
+                ex = self.owner_excluded(it.owner)
+                if ex:
+                    self.unwrapped_bins.append({"bin": it.rel, "reason": ex})
+                    continue
+                g = owner_group.get(it.owner)
+                if g is None and it.owner == SELF:
+                    g = exec_named.get(it.name) or self_group()
+                if g is None:
+                    self.unwrapped_bins.append(
+                        {"bin": it.rel, "reason": "foreign-owner:" + str(it.owner)}
+                    )
+                    continue
+                it.group = g
+                g.bins.append(it)
+            elif it.kind == "service":
+                g = group_for(it)
+                if g is None:
+                    continue
+                it.group = g
+                g.services.append(it)
+            elif it.kind == "launchfile":
+                if self.owner_excluded(it.owner):
+                    continue
+                cands = [
+                    owner_group[o] for o in sorted(it.exec_owners, key=str) if o in owner_group
+                ]
+                g = cands[0] if cands else owner_group.get(it.owner)
+                if g is None and it.owner == SELF and it.exec_owners & {SELF}:
+                    g = self_group()
+                if g is None:
+                    continue
+                it.group = g
+                g.launchfiles.append(it)
+            elif it.kind == "metainfo":
+                g = owner_group.get(it.owner)
+                if g is not None:
+                    g.metainfo.append(it)
+        # units, then drop-ins (which follow the unit they modify)
+        for it in sorted(
+            (x for x in self.items if x.kind == "unit"), key=lambda x: x.dropin_of is not None
+        ):
+            if self.owner_excluded(it.owner):
+                continue
+            g = None
+            if it.dropin_of is not None:
+                g = unit_group.get(it.dropin_of)
+            if g is None:
+                g = owner_group.get(it.owner)
+            if g is None:
+                cands = [owner_group[o] for o in sorted(it.unit_owners) if o in owner_group]
+                g = cands[0] if cands else None
+            if g is None and it.owner == SELF:
+                g = self_group()
+            if g is None:
+                continue
+            it.group = g
+            g.units.append(it)
+            if it.dropin_of is None:
+                unit_group.setdefault(it.name, g)
+        self.groups = list(groups.values()) + synth
+        for g in self.groups:
+            self.resolve_group(g)
+        self.merge_same_appid()
+        for g in self.groups:
+            self.check_group_policy(g)
+        live = [g for g in self.groups if not g.passthrough]
+        if not live:
+            reasons = sorted({g.passthrough for g in self.groups}) or ["no-gui-entry"]
+            return self._passthrough(reasons[0])
+        self.decision = "wrapped"
+        self.detect_chromium()
+        return self
+
+    def _passthrough(self, reason):
+        self.decision = "passthrough"
+        self.reason = reason
+        return self
+
+    # -- per group ---------------------------------------------------------
+
+    def group_pname(self, g):
+        if SELF in g.owners:
+            return self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
+        owner = sorted(o for o in g.owners if o != SELF)[0]
+        return parse_drv_name(store_name(owner))[0]
+
+    def override_entries(self, g):
+        """[(key, entry)] in application order: appId-keyed, then pname-keyed."""
+        out = []
+        if g.app_id and g.app_id in self.overrides:
+            out.append((g.app_id, self.overrides[g.app_id]))
+        pn = self.group_pname(g)
+        if pn in self.overrides and pn != g.app_id:
+            out.append((pn, self.overrides[pn]))
+        return out
+
+    def resolve_group(self, g):
+        mi_cands = []
+        launchables = []
+        dids = {it.desktop_id for it in g.desktops}
+        metas = []
+        for it in g.metainfo:
+            c, launch = appid_mod.parse_metainfo(it.path)
+            if not c:
+                continue
+            hit = any(x in dids for x in launch) or any(
+                k == "metainfo" and v + ".desktop" in dids for k, v in c
+            )
+            metas.append((0 if hit else 1, it.name, c, launch))
+        metas.sort(key=lambda m: (m[0], m[1]))
+        for _h, _n, c, launch in metas:
+            mi_cands.extend(c)
+            launchables.extend(launch)
+        mi_ids = [v for k, v in mi_cands if k == "metainfo"]
+        main_prog = self.pkg.get("mainProgram") if SELF in g.owners else None
+
+        def prim_key(it):
+            return (
+                0 if it.desktop_id in launchables else 1,
+                0 if appid_mod.strip_desktop(it.desktop_id) in mi_ids else 1,
+                0
+                if (main_prog and it.exec_prog and os.path.basename(it.exec_prog) == main_prog)
+                else 1,
+                0 if not it.kf.get_bool("Desktop Entry", "NoDisplay") else 1,
+                it.desktop_id,
+            )
+
+        qual = sorted([it for it in g.desktops if it.qualifies], key=prim_key)
+        rest = sorted([it for it in g.desktops if not it.qualifies], key=lambda it: it.desktop_id)
+        g.desktops = qual + rest
+        g.primary = qual[0] if qual else (g.desktops[0] if g.desktops else None)
+        desktop_ids = [it.desktop_id for it in g.desktops]
+
+        pname = self.group_pname(g)
+        ov_id = None
+        if SELF in g.owners and self.spec.get("appIdOverride"):
+            ov_id = self.spec["appIdOverride"]
+        ent = self.overrides.get(pname)
+        if ent and ent.get("appId"):
+            ov_id = ent["appId"]
+        if ov_id is not None and not is_valid_app_id(ov_id):
+            raise BuildError(
+                "{}: appId override {!r} is not a valid app ID".format(self.pkg["name"], ov_id)
+            )
+        if g.key == SYNTH and ov_id is None:
+            g.res = {
+                "appId": appid_mod.sanitize_pname(pname),
+                "method": "synthesized",
+                "matched": False,
+                "eolRebasedFrom": None,
+                "heuristicCandidates": [],
+            }
+        else:
+            exec_names = [
+                os.path.basename(it.exec_prog) for it in g.desktops + g.autostart if it.exec_prog
+            ]
+            alias_keys = (
+                [("byPname", pname)]
+                + [("byDesktopId", d) for d in desktop_ids]
+                + [("byBinary", n) for n in exec_names + [b.name for b in g.bins]]
+            )
+            names = (
+                [appid_mod.strip_desktop(d) for d in desktop_ids]
+                + exec_names
+                + ([main_prog] if main_prog else [])
+            )
+            program_names = (
+                exec_names + [b.name for b in g.bins] + ([main_prog] if main_prog else []) + [pname]
+            )
+            g.res = appid_mod.resolve(
+                self.db,
+                override_id=ov_id,
+                metainfo_cands=mi_cands,
+                desktop_ids=desktop_ids,
+                alias_keys=alias_keys,
+                heuristic_names=names,
+                homepage=self.pkg.get("homepage") if SELF in g.owners else None,
+                pname=pname,
+                program_names=program_names,
+            )
+        g.app_id = g.res["appId"]
+
+    def merge_same_appid(self):
+        by = {}
+        merged = []
+        for g in self.groups:
+            if g.app_id in by:
+                h = by[g.app_id]
+                h.owners |= g.owners
+                for attr in (
+                    "desktops",
+                    "autostart",
+                    "services",
+                    "units",
+                    "launchfiles",
+                    "bins",
+                    "metainfo",
+                ):
+                    getattr(h, attr).extend(getattr(g, attr))
+                for it in g.desktops + g.autostart + g.services + g.units + g.launchfiles + g.bins:
+                    it.group = h
+            else:
+                by[g.app_id] = g
+                merged.append(g)
+        self.groups = merged
+
+    def check_group_policy(self, g):
+        for _key, ent in self.override_entries(g):
+            if ent.get("enable") is False:
+                g.passthrough = "disabled"
+                return
+        if not g.res["matched"] and g.res["method"] != "override" and self.policy == "unsandboxed":
+            g.passthrough = "unmatched"
+
+    # -- permissions -------------------------------------------------------
+
+    def build_permissions(self, g):
+        dropped = g.dropped
+        entries = self.override_entries(g)
+        replace = any(e.get("replacePermissions") for _k, e in entries)
+        dconf = {}
+        flathub_broad = set()
+        if replace:
+            ctx = Context()
+            source, layers = "empty", ["empty"]
+        elif g.res["matched"]:
+            entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
+            ctx = strip_escape_grants(load_db_entry(entry, dropped), dropped)
+            source, layers = "flathub", ["flathub:" + g.app_id]
+            flathub_broad = {k for k, m in ctx.filesystems.items() if m != MODE_NONE} & set(
+                BROAD_FILESYSTEMS
+            )
+        else:
+            ctx = strict_context()
+            source, layers = "strict", ["strict"]
+        if g.res["matched"]:
+            entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
+            dconf = {k: v for k, v in (entry.get("dconf") or {}).items() if isinstance(v, str)}
+        nix_ov = self.nix_overrides.get(g.app_id)
+        if nix_ov:
+            try:
+                ctx.merge(parse_finish_args(nix_ov))
+            except ContextError as e:
+                raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
+            layers.append("nix-overrides:" + g.app_id)
+        g.extra_args = []
+        kind, why = self.inner_sandbox_reason(g)
+        if kind == "electron":
+            ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
+            layers.append("nix-electron:" + why)
+        elif kind == "chromium":
+            g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
+            layers.append("nix-chromium:" + why)
+        extra_binds = []
+        passthrough_env = []
+        for key, ent in entries:
+            perms = ent.get("permissions") or []
+            env = ent.get("environment") or {}
+            if perms or env:
+                for a in perms:
+                    try:
+                        parse_finish_args([a])
+                    except ContextError as e:
+                        raise BuildError(
+                            "apps.{}.permissions ({}): invalid finish-arg {!r}: {}".format(
+                                key, self.pkg["name"], a, e
+                            )
+                        ) from e
+                args = list(perms)
+                for k in sorted(env):
+                    v = env[k]
+                    args.append(f"--unset-env={k}" if v is None else f"--env={k}={v}")
+                try:
+                    ctx.merge(parse_finish_args(args))
+                except ContextError as e:
+                    raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
+                layers.append("module:apps." + key)
+            for b in ent.get("extraBinds") or []:
+                extra_binds.append(self.check_bind(key, b))
+            for n in ent.get("envPassthrough") or []:
+                if not ENV_NAME_RE.match(n):
+                    raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
+                if n not in passthrough_env:
+                    passthrough_env.append(n)
+        # post-merge sanity (DB refusals were dropped, overrides refused at parse)
+        for fs in list(ctx.filesystems):
+            r = refused_filesystem_reason(fs)
+            if r:
+                del ctx.filesystems[fs]
+                dropped.append({"kind": "filesystem", "value": fs, "reason": "refused: " + r})
+        # broad grants that come from the Flathub entry and survive the
+        # overrides (an override that grants one itself is the user's choice)
+        g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def inner_sandbox_reason(self, g):
+        """(kind, reason) when the group is an Electron app (kind
+        "electron": ELECTRON_NO_SANDBOX_ARGS) or a Chromium-family browser
+        (kind "chromium": CHROMIUM_NO_SANDBOX_ARGS) whose own sandbox must be
+        disabled, else (None, None). A bundled chrome-sandbox helper alone is
+        taken for Electron: an unmatched browser that bundles one only gets
+        the (harmless) variable and the report's CHECK."""
+        if g.res["matched"]:
+            base = entry_for_arch(self.db.entry(g.app_id), self.db.arch).get("base") or ""
+            if base.startswith(ELECTRON_BASE_PREFIX):
+                return "electron", "base"
+            if base.startswith(CHROMIUM_BASE_PREFIX):
+                return "chromium", "base"
+        names = [store_name(p) for p in getattr(g, "store_closure", None) or ()]
+        if any(ELECTRON_NAME_RE.match(n) for n in names):
+            return "electron", "closure"
+        if any(CHROMIUM_NAME_RE.match(n) for n in names):
+            return "chromium", "closure"
+        for root in self.owner_paths(g):
+            for _d, _sub, files in os.walk(root):
+                if ELECTRON_HELPER in files:
+                    return "electron", "helper"
+        return None, None
+
+    BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
+    # compared after canonicalization (canonical_bind_path)
+    FORBIDDEN_DEST = [
+        "/",
+        "/.flatpak-info",
+        "/proc",
+        "/run",
+        "/run/user",
+        "/run/flatpak",
+        "/run/host",
+        "/nix",
+        "/nix/store",
+        "/var",
+        "$XDG_RUNTIME_DIR",
+        "$XDG_RUNTIME_DIR/.flatpak",
+        "$XDG_RUNTIME_DIR/.flatpak-helper",
+        "$XDG_RUNTIME_DIR/.dbus-proxy",
+        "$XDG_RUNTIME_DIR/.flatnix",
+        "$XDG_RUNTIME_DIR/flatpak-info",
+    ]
+    FORBIDDEN_DEST_PREFIX = [
+        "/.flatpak-info",
+        "/proc",
+        "/run/flatpak",
+        "/run/host",
+        "/nix/store",
+        "$XDG_RUNTIME_DIR/.flatpak",
+        "$XDG_RUNTIME_DIR/.flatpak-helper",
+        "$XDG_RUNTIME_DIR/.dbus-proxy",
+        "$XDG_RUNTIME_DIR/.flatnix",
+    ]
+    RESERVED_COMPONENTS = (".flatpak", ".dbus-proxy", ".flatpak-helper", ".flatnix")
+
+    @staticmethod
+    def canonical_bind_path(p):
+        """'~/x', '$XDG_RUNTIME_DIR/x' or an absolute path, with '//' and
+        '/./' collapsed, /var/run mapped to /run and /run/user/<n> mapped to
+        $XDG_RUNTIME_DIR, so that the reserved-destination check cannot be
+        bypassed by spelling."""
+        for pre in ("~/", "$XDG_RUNTIME_DIR/"):
+            if p.startswith(pre):
+                rest = canonical_host_path("/" + p[len(pre) :])
+                return pre[:-1] + ("" if rest == "/" else rest)
+        p = canonical_host_path(p)
+        m = re.match(r"^/run/user/[0-9]+(/.*)?$", p)
+        if m:
+            return "$XDG_RUNTIME_DIR" + (m.group(1) or "")
+        return p
+
+    def check_bind(self, key, b):
+        src = b.get("src")
+        dest = b.get("dest") or src
+        mode = b.get("mode") or "ro"
+        where = "apps.{}.extraBinds ({})".format(key, self.pkg["name"])
+        if (
+            not isinstance(src, str)
+            or not isinstance(dest, str)
+            or not self.BIND_RE.match(src)
+            or not self.BIND_RE.match(dest)
+        ):
+            raise BuildError(f"{where}: src/dest must start with /, ~/ or $XDG_RUNTIME_DIR/: {b!r}")
+        if mode not in ("ro", "rw", "dev"):
+            raise BuildError(f"{where}: mode must be ro, rw or dev")
+        if ".." in dest.split("/") or ".." in src.split("/"):
+            raise BuildError(f"{where}: '..' is not allowed")
+        norm = self.canonical_bind_path(dest)
+        nsrc = self.canonical_bind_path(src)
+        if norm in self.FORBIDDEN_DEST:
+            raise BuildError(f"{where}: destination {dest} is forbidden")
+        for f in self.FORBIDDEN_DEST_PREFIX:
+            if norm == f or norm.startswith(f + "/"):
+                if f == "/nix/store" and mode == "ro" and nsrc == norm and store_root(norm):
+                    continue
+                raise BuildError(f"{where}: destination {dest} is forbidden")
+        for comp in self.RESERVED_COMPONENTS:
+            if comp in nsrc.split("/"):
+                raise BuildError(f"{where}: source {src} is forbidden")
+            if comp in norm.split("/"):
+                raise BuildError(f"{where}: destination {dest} is forbidden")
+        if mode == "dev" and not norm.startswith("/dev/"):
+            raise BuildError(f"{where}: mode dev is only allowed for /dev/*")
+        out = {"src": nsrc, "dest": norm, "mode": mode}
+        if b.get("optional"):
+            out["optional"] = True
+        if b.get("create"):
+            out["create"] = True
+        return out
+
+    # -- closure -----------------------------------------------------------
+
+    def owner_paths(self, g):
+        paths = []
+        if SELF in g.owners:
+            paths += [self.orig[o] for o in self.oti]
+        paths += sorted(o for o in g.owners if o != SELF)
+        return paths
+
+    def closure(self, roots, skip_first_hop=()):
+        """Closure of `roots`. Direct references of `roots` listed in
+        `skip_first_hop` are not followed (they are still included when
+        reachable some other way)."""
+        seen = set()
+        stack = []
+        for r in roots:
+            if r not in self.graph:
+                raise BuildError(f"store path {r} is not in the exported reference graph")
+            seen.add(r)
+            stack.extend(x for x in self.graph[r] if x not in skip_first_hop or x in roots)
+        while stack:
+            p = stack.pop()
+            if p in seen:
+                continue
+            if p not in self.graph:
+                raise BuildError(f"store path {p} is not in the exported reference graph")
+            seen.add(p)
+            stack.extend(self.graph[p])
+        return sorted(seen)
+
+    def other_group_owners(self, g):
+        """Foreign owner store paths of the other groups: an aggregate
+        (symlinkJoin/buildEnv) references every member, but the group of the
+        aggregate's own files must not get the other apps' closures."""
+        out = set()
+        for h in self.groups:
+            if h is not g:
+                out |= {o for o in h.owners if o not in (SELF, None)}
+        return out - set(self.owner_paths(g))
+
+    # -- writing -----------------------------------------------------------
+
+    def primary_output(self):
+        for o in self.oti:
+            for g in self.groups:
+                if not g.passthrough and any(it.output == o for it in g.desktops):
+                    return o
+        for o in self.oti:
+            for g in self.groups:
+                if not g.passthrough and any(it.output == o for it in g.bins):
+                    return o
+        return self.oti[0]
+
+    def build(self):
+        """Compute profiles and planned writes for a 'wrapped' decision."""
+        spec = self.spec
+        defaults = spec["profileDefaults"]
+        self.primary = self.primary_output()
+        pout = (
+            self.profile_dir
+            or self.out.get(self.primary)
+            or ("/nix/store/" + "0" * 32 + "-placeholder")
+        )
+        extra_roots = spec.get("closureRoots") or []
+        for g in self.groups:
+            if g.passthrough:
+                continue
+            # the closure first: build_permissions looks for Electron in it
+            g.store_closure = (
+                self.closure(
+                    self.owner_paths(g) + extra_roots,
+                    self.other_group_owners(g) if SELF in g.owners else (),
+                )
+                if self.graph
+                else []
+            )
+            source, layers, perms, env_pass, ctx = self.build_permissions(g)
+            g.ctx = ctx
+            base = "share/flatnix/" if self.mode == "wrap" else ""
+            g.profile_rel = base + g.app_id + ".profile.json"
+            g.closure_rel = base + g.app_id + ".closure"
+            g.profile_path = os.path.join(pout, g.profile_rel)
+            closure_path = os.path.join(pout, g.closure_rel)
+            closure_set = set(g.store_closure)
+
+            path = []
+            data_dirs = []
+            conf_dirs = []
+            for p in self.owner_paths(g):
+                for bd in ("bin", "sbin"):
+                    if os.path.isdir(os.path.join(p, bd)):
+                        path.append(os.path.join(p, bd))
+                data_dirs.append(os.path.join(p, "share"))
+                conf_dirs.append(os.path.join(p, "etc/xdg"))
+            path += spec.get("extraPath") or []
+
+            # bins: original path inside the group closure
+            binaries = {}
+            for it in g.bins:
+                binaries[it.name] = self.orig_bin_path(it, closure_set)
+            g.binaries = binaries
+
+            default = self.default_command(g, path, closure_set)
+            g.alias = None
+            if (
+                g.primary is not None
+                and g.primary.kind == "desktop"
+                and g.primary.desktop_id != g.app_id + ".desktop"
+                and not any(
+                    it.desktop_id == g.app_id + ".desktop"
+                    for it in self.items
+                    if it.kind == "desktop"
+                )
+            ):
+                g.alias = g.app_id + ".desktop"
+
+            match = {"source": source, "method": g.res["method"]}
+            if source == "flathub" or g.res["matched"]:
+                match.update(self.db.provenance(g.app_id))
+            if g.res.get("eolRebasedFrom"):
+                match["eolRebasedFrom"] = g.res["eolRebasedFrom"]
+            if g.res.get("heuristicCandidates"):
+                match["heuristicCandidates"] = g.res["heuristicCandidates"]
+            pkgm = {
+                "name": self.pkg["name"] if SELF in g.owners else store_name(self.owner_paths(g)[0])
+            }
+            if SELF in g.owners:
+                if self.pkg.get("pname"):
+                    pkgm["pname"] = self.pkg["pname"]
+                if self.pkg.get("version"):
+                    pkgm["version"] = self.pkg["version"]
+                pkgm["outputs"] = {o: self.orig[o] for o in self.oti}
+                pkgm["owner"] = self.orig[self.oti[0]]
+            else:
+                owner = self.owner_paths(g)[0]
+                pn, ver = parse_drv_name(store_name(owner))
+                pkgm["pname"] = pn
+                if ver:
+                    pkgm["version"] = ver
+                pkgm["outputs"] = {"out": owner}
+                pkgm["owner"] = owner
+            match["package"] = pkgm
+            match["desktopFiles"] = [it.desktop_id for it in g.desktops]
+            match["alias"] = g.alias
+            match["layers"] = layers
+            match["dropped"] = g.dropped  # filled further below (services/units/propagated)
+
+            opts = dict(defaults.get("options") or {})
+            for k, v in (
+                ("readOnlyRoot", True),
+                ("waylandSecurityContext", "auto"),
+                ("systemdScope", True),
+                ("documentPortal", True),
+                ("a11yBus", True),
+            ):
+                opts.setdefault(k, v)
+            opts["extraEnvPassthrough"] = list(
+                dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
+            )
+            g.profile = {
+                "schemaVersion": 1,
+                "appId": g.app_id,
+                "match": match,
+                "command": {
+                    "default": default,
+                    "path": path,
+                    "xdgDataDirs": data_dirs,
+                    "xdgConfigDirs": conf_dirs,
+                    "binaries": binaries,
+                    **({"extraArgs": g.extra_args} if g.extra_args else {}),
+                },
+                "permissions": perms,
+                "storeClosure": closure_path,
+                "hostClosures": defaults["hostClosures"],
+                "seccomp": defaults["seccomp"],
+                "tools": defaults["tools"],
+                "fhs": spec["fhs"],
+                "flatpakInfo": defaults["flatpakInfo"],
+                "options": opts,
+            }
+        self.plan_rewrites()
+        self.plan_propagated()
+
+    def orig_bin_path(self, it, closure_set):
+        p = it.path
+        for _ in range(40):
+            if not closure_set or store_root(p) in closure_set:
+                return p
+            if not os.path.islink(p):
+                break
+            t = os.readlink(p)
+            p = t if t.startswith("/") else os.path.normpath(os.path.join(os.path.dirname(p), t))
+        real = os.path.realpath(it.path)
+        if closure_set and store_root(real) not in closure_set:
+            raise BuildError(f"{it.path} resolves outside the group closure")
+        return real
+
+    def default_command(self, g, path, closure_set):
+        cands = []
+        for it in ([g.primary] if g.primary else []) + g.desktops + g.autostart:
+            if it is None or it.kf is None:
+                continue
+            ex = it.kf.get("Desktop Entry", "Exec")
+            if not ex:
+                continue
+            try:
+                argv = parse_exec(ex)
+            except ExecParseError:
+                continue
+            prog = self.resolve_prog(argv[0], g, path)
+            if prog:
+                cands.append([prog] + [a for a in argv[1:] if not FIELD_CODE_RE.match(a)])
+        mp = self.pkg.get("mainProgram") if SELF in g.owners else None
+        if mp and mp in g.binaries:
+            cands.append([g.binaries[mp]])
+        for name in sorted(g.binaries, key=lambda n: (n.startswith("."), n)):
+            cands.append([g.binaries[name]])
+        for c in cands:
+            if STORE_PATH_RE.match(store_root(c[0]) or "") and (
+                not closure_set or store_root(c[0]) in closure_set
+            ):
+                return c
+        # no runnable command found: fall back to the shell (never unsandboxed)
+        return [self.spec["fhs"]["binSh"]]
+
+    def resolve_prog(self, prog, g, path):
+        if prog.startswith("/"):
+            return prog
+        if "/" in prog:
+            return None
+        if prog in getattr(g, "binaries", {}):
+            return g.binaries[prog]
+        for d in path:
+            c = os.path.join(d, prog)
+            if is_executable_file(c):
+                return c
+        return None
+
+    # -- rewriting ---------------------------------------------------------
+
+    def service_exportable(self, g, name):
+        if name == g.app_id or name.startswith(g.app_id + "."):
+            return True
+        mpris = "org.mpris.MediaPlayer2." + g.app_id
+        if name == mpris or name.startswith(mpris + "."):
+            return True
+        for own in g.ctx.session_owns():
+            if own.endswith(".*"):
+                pre = own[:-2]
+                if name == pre or name.startswith(pre + "."):
+                    return True
+            elif own == name:
+                return True
+        return False
+
+    def add_write(self, output, rel, content, mode=0o444):
+        self.writes.setdefault(output, []).append((rel, content, mode))
+
+    def add_remove(self, output, rel):
+        self.removes.setdefault(output, []).append(rel)
+
+    def wrapper_bin(self, g, output, name):
+        """Absolute wrapper path of bin `name` if wrapped in `output`."""
+        for it in g.bins:
+            if it.name == name and it.output == output:
+                return os.path.join(self.out.get(output, ""), it.rel)
+        return None
+
+    def plan_rewrites(self):
+        launcher = self.launcher
+        shell = self.spec["shell"]
+        for g in self.groups:
+            if g.passthrough:
+                continue
+            P = g.profile_path
+            # bins
+            for it in g.bins:
+                orig = g.binaries[it.name]
+                script = f'#!{shell}\nexec {_sq(launcher)} --profile {_sq(P)} -- {_sq(orig)} "$@"\n'
+                self.add_write(it.output, it.rel, script, 0o555)
+            # units first (SystemdService= depends on them)
+            g.rewritten_units = set()
+            for it in g.units:
+                text, why = self.rewrite_unit(g, it)
+                uname = it.name if it.dropin_of is None else it.dropin_of + ".d/" + it.name
+                if text is None:
+                    self.add_remove(it.output, it.rel)
+                    g.dropped.append({"kind": "systemd-unit", "value": uname, "reason": why})
+                    continue
+                if text is False:
+                    continue
+                g.rewritten_units.add(uname)
+                self.add_write(it.output, it.rel, text)
+            # D-Bus services
+            for it in g.services:
+                kf = it.kf
+                name = kf.get("D-BUS Service", "Name") if kf else None
+                if not name or not self.service_exportable(g, name):
+                    log(
+                        f"warning: {it.rel}: removing D-Bus service {name} (not ownable by"
+                        f" {g.app_id}); if this package is a desktop service, exclude it"
+                    )
+                    self.add_remove(it.output, it.rel)
+                    g.removed_services.append(it.name)
+                    g.dropped.append(
+                        {
+                            "kind": "dbus-service",
+                            "value": it.name,
+                            "reason": f"name {name} is not {g.app_id}, {g.app_id}.*"
+                            " or owned by the app",
+                        }
+                    )
+                    continue
+                raw = kf.get_raw("D-BUS Service", "Exec")
+                if not raw:
+                    self.add_remove(it.output, it.rel)
+                    g.removed_services.append(it.name)
+                    continue
+                kf.set_raw("D-BUS Service", "Exec", f"{launcher} --profile {P} -- {raw}")
+                sd = kf.get("D-BUS Service", "SystemdService")
+                if sd and sd not in g.rewritten_units:
+                    kf.remove("D-BUS Service", "SystemdService")
+                self.add_write(it.output, it.rel, kf.to_text())
+                g.exported_services.append(it.name)
+            exported_names = set()
+            for it in g.services:
+                if it.name in g.exported_services and it.kf is not None:
+                    exported_names.add(it.kf.get("D-BUS Service", "Name"))
+            # desktop files and autostart
+            for it in g.desktops + g.autostart:
+                try:
+                    kf = self.rewrite_desktop(g, it, exported_names)
+                except (ExecParseError, BuildError) as e:
+                    log(f"{it.rel}: removing desktop file: {e}")
+                    self.add_remove(it.output, it.rel)
+                    g.dropped.append(
+                        {
+                            "kind": "other",
+                            "value": it.rel,
+                            "reason": f"desktop file removed: {e}",
+                        }
+                    )
+                    continue
+                self.add_write(it.output, it.rel, kf.to_text())
+                if it is g.primary and g.alias:
+                    alias = KeyFile(kf.to_text())
+                    de = "Desktop Entry"
+                    alias.set(de, "NoDisplay", "true")
+                    alias.remove(de, "MimeType")
+                    alias.remove(de, "DBusActivatable")
+                    alias.set(de, "X-Flatpak", g.app_id)
+                    self.add_write(it.output, "share/applications/" + g.alias, alias.to_text())
+
+            # other launch points (file-manager service menus, contractor)
+            for it in g.launchfiles:
+                try:
+                    kf = self.rewrite_launchfile(g, it)
+                except (ExecParseError, BuildError) as e:
+                    kf = None
+                    why = str(e)
+                else:
+                    why = f"no Exec could be attributed to {g.app_id}"
+                if kf is None:
+                    log(f"{it.rel}: removing launch file: {why}")
+                    self.add_remove(it.output, it.rel)
+                    g.dropped.append(
+                        {
+                            "kind": "other",
+                            "value": it.rel,
+                            "reason": f"launch file removed: {why}",
+                        }
+                    )
+                elif kf is not False:
+                    self.add_write(it.output, it.rel, kf.to_text())
+        self.plan_unit_dep_links()
+        self.plan_host_loaded()
+        self.sweep()
+
+    def group_roots(self, g):
+        roots = set(self.owner_paths(g))
+        if SELF in g.owners:
+            roots |= self.self_roots
+        return roots
+
+    def launcher_argv(self, g, argv, file_forwarding=True):
+        """argv of an Exec line routed through the launcher; the program
+        (also behind an `env` prefix) is resolved to the group's original
+        executable when it names one of its bins."""
+        argv = list(argv)
+        i0 = env_prog_index(argv) or 0
+        if i0 < len(argv) and "/" not in argv[i0] and argv[i0] in g.binaries:
+            argv[i0] = g.binaries[argv[i0]]
+        new = [self.launcher, "--profile", g.profile_path]
+        if file_forwarding:
+            new.append("--file-forwarding")
+        new += ["--", argv[0]]
+        for a in argv[1:]:
+            if file_forwarding and a.lower() == "%f":
+                new += ["@@", a, "@@"]
+            elif file_forwarding and a.lower() == "%u":
+                new += ["@@u", a, "@@"]
+            elif a.startswith("@@"):
+                raise BuildError(f"Invalid Exec argument {a}")
+            else:
+                new.append(a)
+        return new
+
+    def rewrite_launchfile(self, g, it):
+        """Key files with Exec= run by host programs (Dolphin service menus,
+        file-manager actions, contractor). Exec lines that start one of the
+        group's programs go through the launcher; returns False if nothing
+        refers to the group."""
+        if it.kf is None:
+            return None
+        kf = KeyFile(it.kf.to_text())
+        roots = self.group_roots(g)
+        changed = False
+        for grp in kf.group_names():
+            ex = kf.get(grp, "Exec")
+            if not ex:
+                continue
+            argv = parse_exec(ex)
+            _prog, tgt = self.exec_target(argv)
+            i0 = env_prog_index(argv)
+            ours = (
+                (
+                    tgt is not None
+                    and store_root(os.path.realpath(tgt) if os.path.exists(tgt) else tgt) in roots
+                )
+                or (tgt is not None and self.owner_of(tgt) in g.owners)
+                or mentions(ex, roots)
+                or (i0 is not None and argv[i0] in g.binaries)
+            )
+            if not ours:
+                continue
+            kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
+            changed = True
+        for grp in kf.group_names():
+            te = kf.get(grp, "TryExec")
+            if te is not None and mentions(te, roots):
+                kf.remove(grp, "TryExec")
+                changed = True
+        return kf if changed else False
+
+    def rewrite_desktop(self, g, it, exported_names):
+        kf = KeyFile(it.kf.to_text())
+        de = "Desktop Entry"
+        for grp in kf.group_names():
+            if grp != de and not grp.startswith("Desktop Action "):
+                continue
+            ex = kf.get(grp, "Exec")
+            if ex is None:
+                continue
+            new = self.launcher_argv(g, parse_exec(ex))
+            kf.set(grp, "Exec", join_exec(new))
+        te = kf.get(de, "TryExec")
+        if te is not None:
+            name = os.path.basename(te)
+            wb = (
+                self.wrapper_bin(g, it.output, name)
+                if ("/" not in te or self._is_group_bin_path(g, te))
+                else None
+            )
+            if wb:
+                kf.set(de, "TryExec", wb)
+            else:
+                kf.remove(de, "TryExec")
+        if kf.get_bool(de, "DBusActivatable"):
+            stem = it.desktop_id[:-8] if it.desktop_id.endswith(".desktop") else it.desktop_id
+            if stem not in exported_names:
+                kf.remove(de, "DBusActivatable")
+        kf.set(de, "X-Flatpak", g.app_id)
+        return kf
+
+    def _is_group_bin_path(self, g, path):
+        for it in g.bins:
+            if path in (it.path, g.binaries.get(it.name)):
+                return True
+        return False
+
+    def rewrite_unit(self, g, it):
+        """Return (new text, None) to rewrite, (None, reason) to drop the unit
+        or drop-in, (False, None) to leave it.
+
+        Every command line (Exec*= in any section, drop-ins included) is
+        routed through the launcher as a whole (`launcher --profile P --
+        <line>`), so `sh -c "exec <app>"`, `env X=1 <app>` and inline host
+        commands (`/bin/sh -c '<payload>'`) run in the app's sandbox. Only
+        `kill`/`true`/`false` from the host's own bin directories stay
+        unwrapped (ExecReload=kill -HUP $MAINPID). A `|` (shell) line drops
+        the unit. ExecSearchPath= entries into the group are removed."""
+        roots = self.group_roots(g)
+        bin_names = {b.name for b in g.bins}
+        lines = it.text.split("\n")
+        changed = False
+        bus_name = None
+        unit_type = None
+        out = []
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            # join continuation lines
+            while line.endswith("\\") and i + 1 < len(lines):
+                i += 1
+                line = line[:-1] + " " + lines[i]
+            i += 1
+            s = line.strip()
+            if not s or s.startswith(("#", ";", "[")) or "=" not in s:
+                out.append(line)
+                continue
+            k, v = s.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if k == "BusName":
+                bus_name = v
+            elif k == "Type":
+                unit_type = v
+            elif k == "ExecSearchPath" and mentions(v, roots):
+                changed = True
+                continue
+            elif k in EXEC_KEYS and v:
+                pm = re.match(r"^([-@:+!|]*)(.*)$", v)
+                prefix, rest = pm.group(1), pm.group(2).lstrip()
+                words = rest.split()
+                first = words[0] if words else ""
+                if not _unit_cmd_harmless(first, bin_names, roots):
+                    if "|" in prefix:
+                        return None, f"{k}={v} runs through a shell and cannot be sandboxed"
+                    if "@" in prefix:
+                        parts = rest.split(None, 2)
+                        rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
+                        prefix = prefix.replace("@", "")
+                    line = f"{k}={prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
+                    changed = True
+            out.append(line)
+        if (
+            unit_type == "dbus"
+            and bus_name
+            and changed
+            and not self.service_exportable(g, bus_name)
+        ):
+            return None, f"Type=dbus BusName not ownable by {g.app_id}"
+        if not changed:
+            return False, None
+        return "\n".join(out), None
+
+    # -- host-loaded code and unit auto-enablement --------------------------
+
+    def _live_owner_group(self, owner):
+        """The live (sandboxed) group a file owner belongs to, or None."""
+        live = [g for g in self.groups if not g.passthrough]
+        for g in live:
+            if owner in g.owners:
+                return g
+        if owner == SELF and live:
+            return live[0]
+        return None
+
+    def plan_unit_dep_links(self):
+        """<unit>.wants/.requires/.upholds links of sandboxed groups' units
+        are removed: they would start the unit at login with no user action
+        (Flatpak never exports units)."""
+        for o, rel, owner in self.unit_dep_links:
+            g = self._live_owner_group(owner)
+            if g is None or self.owner_excluded(owner):
+                continue
+            self.add_remove(o, rel)
+            g.dropped.append(
+                {
+                    "kind": "systemd-unit",
+                    "value": rel,
+                    "reason": "unit auto-enablement link removed",
+                }
+            )
+
+    def plan_host_loaded(self):
+        """Remove HOST_LOADED_TREES (and lib/qt-*) of sandboxed groups."""
+        for o in self.oti:
+            base = self.orig[o]
+            tops = [t for t in HOST_LOADED_TREES if os.path.lexists(os.path.join(base, t))]
+            libdir = os.path.join(base, "lib")
+            for fn in self._listdir(libdir):
+                rel = "lib/" + fn
+                if rel.startswith(HOST_LOADED_PREFIXES) and rel not in tops:
+                    tops.append(rel)
+            for top in tops:
+                p = os.path.join(base, top)
+                files = []
+                if os.path.isdir(p):
+                    for dirpath, dirnames, filenames in os.walk(p, followlinks=True):
+                        if os.path.relpath(dirpath, p).count("/") > 8:
+                            dirnames[:] = []
+                        files += [os.path.join(dirpath, f) for f in filenames]
+                else:
+                    files = [p]
+                owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
+                keep = {
+                    ow
+                    for ow in owners
+                    if self.owner_excluded(ow) or self._live_owner_group(ow) is None
+                }
+                groups = [self._live_owner_group(ow) for ow in owners - keep]
+                if not groups:
+                    continue
+                g = groups[0]
+                if not keep:
+                    self.tree_removes.setdefault(o, []).append(top)
+                else:
+                    for f in files:
+                        if (self.owner_of(f) or SELF) not in keep:
+                            self.add_remove(o, os.path.relpath(f, base))
+                log(f"{top}: removing host-loaded files of {g.app_id} ({len(files)} files)")
+                g.dropped.append(
+                    {
+                        "kind": "other",
+                        "value": top,
+                        "reason": "loaded or sourced by unsandboxed host programs",
+                    }
+                )
+                self.swept.append(
+                    {"output": o, "file": top, "action": "removed", "appId": g.app_id}
+                )
+
+    def detect_chromium(self):
+        """Chromium/Electron apps: their own sandbox needs user namespaces or
+        a setuid helper, neither of which exists in a flatnix sandbox."""
+        hits = set()
+        for o in self.oti:
+            base = self.orig[o]
+            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                rel = os.path.relpath(dirpath, base)
+                if rel.count("/") > 3 or rel.startswith(("share", "include")):
+                    dirnames[:] = []
+                if "chrome-sandbox" in filenames:
+                    hits.add(os.path.join(rel, "chrome-sandbox"))
+            for it in self.items:
+                if it.kind != "bin" or it.output != o:
+                    continue
+                try:
+                    if os.path.getsize(it.real) > SWEEP_MAX:
+                        continue
+                    with open(it.real, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    continue
+                if b"\0" in data:
+                    continue
+                for ref in store_refs(data.decode("utf-8", "replace")):
+                    for sub in ("libexec/electron/", "lib/electron/", ""):
+                        if os.path.exists(os.path.join(ref, sub + "chrome-sandbox")):
+                            hits.add(store_name(ref))
+        self.chromium = sorted(hits)
+        if self.chromium:
+            log(
+                "warning: {} is a Chromium/Electron app ({}): its own sandbox cannot start"
+                " inside flatnix (no user namespaces, no setuid helper, no zypak); it may"
+                " need --no-sandbox or fail to start".format(
+                    self.pkg["name"], ", ".join(self.chromium)
+                )
+            )
+
+    # -- fail-closed sweep -------------------------------------------------
+
+    def sweep(self):
+        """Remove (or, for native-messaging hosts, rewrite) every remaining
+        file that would start a sandboxed group's program unsandboxed:
+        small text files under share/, etc/ and lib/ with an Exec*=/TryExec=
+        line or a JSON "path" naming one of the group's store paths."""
+        live = [g for g in self.groups if not g.passthrough]
+        root_group = {}
+        for g in live:
+            for r in self.group_roots(g):
+                root_group.setdefault(r, g)
+        if not root_group:
+            return
+        for o in self.oti:
+            base = self.orig[o]
+            handled = set()
+            for rel in [w[0] for w in self.writes.get(o, [])] + self.removes.get(o, []):
+                handled.add(os.path.normpath(rel))
+                rp = os.path.realpath(os.path.join(base, rel))
+                if rp.startswith(base + "/"):
+                    handled.add(os.path.relpath(rp, base))
+            for tree in SWEEP_TREES:
+                top = os.path.join(base, tree)
+                if not os.path.isdir(top):
+                    continue
+                for dirpath, dirnames, filenames in os.walk(top, followlinks=True):
+                    reld = os.path.relpath(dirpath, base)
+                    depth = reld.count("/")
+                    if reld in SWEEP_SKIP or depth > 6 or (tree == "lib" and depth > 3):
+                        dirnames[:] = []
+                        continue
+                    dirnames.sort()
+                    if tree == "lib" and not (
+                        "native-messaging-hosts" in reld.split("/")
+                        or reld.startswith("lib/systemd")
+                    ):
+                        continue
+                    for fn in sorted(filenames):
+                        rel = os.path.join(reld, fn)
+                        if rel in handled:
+                            continue
+                        p = os.path.join(dirpath, fn)
+                        real = os.path.realpath(p)
+                        if real.startswith(base + "/") and os.path.relpath(real, base) in handled:
+                            continue  # in-package alias of a handled file
+                        try:
+                            st = os.stat(real)
+                        except OSError:
+                            continue
+                        if not stat.S_ISREG(st.st_mode) or st.st_size > SWEEP_MAX:
+                            continue
+                        try:
+                            with open(real, "rb") as f:
+                                data = f.read()
+                        except OSError:
+                            continue
+                        if b"/nix/store/" not in data or b"\0" in data:
+                            continue
+                        text = data.decode("utf-8", "replace")
+                        hit = None
+                        for line in SWEEP_EXEC_RE.findall(text):
+                            for ref in store_refs(line):
+                                if ref in root_group:
+                                    hit = root_group[ref]
+                                    break
+                            if hit:
+                                break
+                        if hit:
+                            self._sweep_remove(
+                                hit,
+                                o,
+                                rel,
+                                f"Exec line starts {hit.app_id}'s program outside the launcher",
+                            )
+                            continue
+                        jpaths = [
+                            x
+                            for x in SWEEP_JSON_PATH_RE.findall(text)
+                            if store_root(x) in root_group
+                        ]
+                        if jpaths:
+                            g = root_group[store_root(jpaths[0])]
+                            new = self._rewrite_native_host(g, o, text, jpaths)
+                            if new is None:
+                                self._sweep_remove(
+                                    g,
+                                    o,
+                                    rel,
+                                    f'"path" starts {g.app_id}\'s program outside the launcher',
+                                )
+                            else:
+                                self.add_write(o, rel, new)
+                                self.swept.append(
+                                    {
+                                        "output": o,
+                                        "file": rel,
+                                        "action": "rewritten",
+                                        "appId": g.app_id,
+                                    }
+                                )
+
+    def _sweep_remove(self, g, o, rel, why):
+        log(f"{rel}: removing {why}")
+        self.add_remove(o, rel)
+        g.dropped.append({"kind": "other", "value": rel, "reason": "removed: " + why})
+        self.swept.append({"output": o, "file": rel, "action": "removed", "appId": g.app_id})
+
+    def _rewrite_native_host(self, g, o, text, jpaths):
+        """Browser native-messaging host manifest: point "path" at the
+        group's wrapper script (runs in the app's sandbox, stdio is kept)."""
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(doc, dict) or not isinstance(doc.get("path"), str):
+            return None
+        path = doc["path"]
+        name = os.path.basename(path)
+        wb = None
+        if name in g.binaries and (path in (g.binaries[name],) or self._is_group_bin_path(g, path)):
+            wb = self.wrapper_bin(g, o, name)
+        if not wb:
+            return None
+        doc["path"] = wb
+        if any(store_root(x) in self.group_roots(g) for x in store_refs(json.dumps(doc))):
+            return None
+        return json.dumps(doc, indent=2) + "\n"
+
+    def plan_propagated(self):
+        mapping = {}
+        for p in self.spec.get("propagated") or []:
+            mapping[p["original"]] = p["wrapped"]
+        for o in self.oti:
+            f = os.path.join(self.orig[o], "nix-support/propagated-user-env-packages")
+            if not os.path.isfile(f):
+                continue
+            with open(f) as fh:
+                toks = fh.read().split()
+            keep = []
+            for t in toks:
+                if t in mapping:
+                    keep.append(mapping[t])
+                else:
+                    self.dropped_propagated.append(t)
+                    log(
+                        f"warning: dropping propagated user-env package {t}"
+                        " (not in the eval-time list)"
+                    )
+            if keep:
+                self.add_write(o, "nix-support/propagated-user-env-packages", " ".join(keep) + "\n")
+            else:
+                self.add_remove(o, "nix-support/propagated-user-env-packages")
+        for g in self.groups:
+            for t in self.dropped_propagated:
+                g.dropped.append(
+                    {
+                        "kind": "propagated",
+                        "value": t,
+                        "reason": "not in eval-time propagatedUserEnvPkgs",
+                    }
+                )
+            break
+
+    # -- manifest ----------------------------------------------------------
+
+    @staticmethod
+    def inner_sandbox_disabled(g):
+        """How the final profile switches Chromium's own sandbox off (after
+        all layers, so a user's `environment` unset is honoured)."""
+        prof = g.profile or {}
+        out = []
+        env = (prof.get("permissions") or {}).get("environment") or {}
+        if env.get("ELECTRON_DISABLE_SANDBOX") not in (None, "", "0"):
+            out.append("ELECTRON_DISABLE_SANDBOX=" + env["ELECTRON_DISABLE_SANDBOX"])
+        out += [a for a in (prof.get("command") or {}).get("extraArgs", []) if a == "--no-sandbox"]
+        return out
+
+    def manifest(self):
+        groups = []
+        for g in self.groups:
+            d = {
+                "appId": g.app_id,
+                "method": g.res["method"] if g.res else None,
+                "source": (g.profile or {}).get("match", {}).get("source") if g.profile else None,
+                "owner": self.owner_paths(g)[0] if g.owners else None,
+                "profile": g.profile_rel,
+                "closure": g.closure_rel,
+                "desktopFiles": [it.desktop_id for it in g.desktops],
+                "alias": getattr(g, "alias", None),
+                "bins": [it.name for it in g.bins],
+                "dbusServices": {"exported": g.exported_services, "removed": g.removed_services},
+                "systemdUnits": sorted(getattr(g, "rewritten_units", set())),
+                "autostart": [it.desktop_id for it in g.autostart],
+                "heuristicCandidates": (g.res or {}).get("heuristicCandidates", []),
+                "escapeGrantsDropped": [
+                    d["value"]
+                    for d in g.dropped
+                    if d.get("reason", "").startswith("host-escape grant")
+                ],
+                "broadGrants": list(g.broad_grants),
+                "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+            }
+            if g.passthrough:
+                d["passthrough"] = g.passthrough
+            groups.append(d)
+        return {
+            "schemaVersion": 1,
+            "package": self.pkg["name"],
+            "decision": self.decision,
+            "reason": self.reason,
+            "groups": groups,
+            "unwrappedBins": self.unwrapped_bins,
+            "droppedPropagated": self.dropped_propagated,
+            "swept": self.swept,
+            "ignoredMarkers": sorted(getattr(self, "ignored_markers", [])),
+            "unsandboxedGui": self.unsandboxed_gui,
+            "chromiumSandbox": self.chromium,
+        }
+
+
+def _sq(s):
+    if re.match(r"^[A-Za-z0-9_@%+=:,./-]+$", s):
+        return s
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+# ---------------------------------------------------------------------------
+# filesystem output
+
+
+class Mirror:
+    """cp -rs semantics: real directories, files as symlinks to the source
+    path, symlinks copied verbatim. Writes resolve in-output relative
+    symlinks and materialize foreign directory symlinks."""
+
+    def __init__(self, src, dst):
+        self.src = src
+        self.dst = dst
+        self.written = set()
+
+    def build(self):
+        os.mkdir(self.dst)
+        for dirpath, dirnames, filenames in os.walk(self.src):
+            rel = os.path.relpath(dirpath, self.src)
+            outdir = self.dst if rel == "." else os.path.join(self.dst, rel)
+            keep = []
+            for d in dirnames:
+                sp = os.path.join(dirpath, d)
+                if os.path.islink(sp):
+                    os.symlink(os.readlink(sp), os.path.join(outdir, d))
+                else:
+                    os.mkdir(os.path.join(outdir, d))
+                    keep.append(d)
+            dirnames[:] = keep
+            for f in filenames:
+                sp = os.path.join(dirpath, f)
+                if os.path.islink(sp):
+                    os.symlink(os.readlink(sp), os.path.join(outdir, f))
+                else:
+                    os.symlink(sp, os.path.join(outdir, f))
+
+    def _materialize(self, outdir):
+        """Replace a symlink-to-directory with a real dir of symlinks."""
+        target = os.path.realpath(outdir)
+        link = os.readlink(outdir)
+        base = (
+            link
+            if link.startswith("/")
+            else os.path.normpath(os.path.join(os.path.dirname(outdir), link))
+        )
+        os.unlink(outdir)
+        os.mkdir(outdir)
+        for e in sorted(os.listdir(target)):
+            sp = os.path.join(target, e)
+            if os.path.islink(sp):
+                t = os.readlink(sp)
+                if not t.startswith("/"):
+                    t = os.path.normpath(os.path.join(target, t))
+                os.symlink(t, os.path.join(outdir, e))
+            else:
+                os.symlink(os.path.join(base, e), os.path.join(outdir, e))
+
+    def resolve(self, rel, create_dirs=True):
+        """Return the real output path for `rel` with all parent components
+        being real directories inside dst."""
+        parts = [p for p in rel.split("/") if p not in ("", ".")]
+        cur = self.dst
+        i = 0
+        hops = 0
+        while i < len(parts) - 1:
+            nxt = os.path.join(cur, parts[i])
+            if os.path.islink(nxt):
+                t = os.readlink(nxt)
+                if not t.startswith("/"):
+                    cand = os.path.normpath(os.path.join(cur, t))
+                    if cand == self.dst or cand.startswith(self.dst + "/"):
+                        hops += 1
+                        if hops > 40:
+                            raise BuildError(f"symlink loop at {nxt}")
+                        newrel = (
+                            os.path.relpath(cand, self.dst).split("/") if cand != self.dst else []
+                        )
+                        parts = newrel + parts[i + 1 :]
+                        cur = self.dst
+                        i = 0
+                        continue
+                if os.path.isdir(nxt):
+                    self._materialize(nxt)
+                else:
+                    raise BuildError(f"cannot write below non-directory {nxt}")
+            elif not os.path.exists(nxt):
+                if not create_dirs:
+                    return None
+                os.mkdir(nxt)
+            cur = nxt
+            i += 1
+        return os.path.join(cur, parts[-1])
+
+    def write(self, rel, content, mode):
+        p = self.resolve(rel)
+        if p in self.written:
+            return p
+        if os.path.lexists(p):
+            if os.path.isdir(p) and not os.path.islink(p):
+                raise BuildError(f"refusing to overwrite directory {p}")
+            os.unlink(p)
+        with open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(content)
+        os.chmod(p, mode)
+        self.written.add(p)
+        return p
+
+    def remove(self, rel):
+        p = self.resolve(rel, create_dirs=False)
+        if p and os.path.lexists(p) and p not in self.written:
+            os.unlink(p)
+
+    def remove_tree(self, rel):
+        p = self.resolve(rel, create_dirs=False)
+        if not p or not os.path.lexists(p):
+            return
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        else:
+            os.unlink(p)
+
+
+def write_outputs(plan):
+    """Materialize the wrapper outputs."""
+    if plan.decision != "wrapped":
+        # passthrough: plain symlinks, unless propagated packages need rewriting
+        plan.writes = {}
+        plan.removes = {}
+        plan.tree_removes = {}
+        plan.plan_propagated()
+    touched = set(plan.writes) | set(plan.removes) | set(plan.tree_removes)
+    if plan.decision == "wrapped":
+        touched.add(plan.primary)
+    for o, outp in plan.out.items():
+        src = plan.orig.get(o)
+        if src is None:
+            raise BuildError(f"output {o} has no original counterpart")
+        if o not in touched or not os.path.isdir(src) or os.path.islink(src):
+            os.symlink(src, outp)
+            continue
+        m = Mirror(src, outp)
+        m.build()
+        for rel in plan.tree_removes.get(o, []):
+            m.remove_tree(rel)
+        for rel in plan.removes.get(o, []):
+            m.remove(rel)
+        for rel, content, mode in plan.writes.get(o, []):
+            m.write(rel, content, mode)
+        if o == plan.primary and plan.decision == "wrapped":
+            for g in plan.groups:
+                if g.passthrough:
+                    continue
+                m.write(g.closure_rel, "".join(p + "\n" for p in g.store_closure), 0o444)
+                m.write(
+                    g.profile_rel, json.dumps(g.profile, indent=2, ensure_ascii=False) + "\n", 0o444
+                )
+            m.write(MANIFEST_REL, json.dumps(plan.manifest(), indent=2) + "\n", 0o444)
+    return plan
+
+
+def write_profile_only(plan, outdir):
+    os.makedirs(outdir)
+    for g in plan.groups:
+        if g.passthrough:
+            continue
+        with open(os.path.join(outdir, g.closure_rel), "w") as f:
+            f.write("".join(p + "\n" for p in g.store_closure))
+        with open(os.path.join(outdir, g.profile_rel), "w") as f:
+            f.write(json.dumps(g.profile, indent=2, ensure_ascii=False) + "\n")
+    with open(os.path.join(outdir, "manifest.json"), "w") as f:
+        f.write(json.dumps(plan.manifest(), indent=2) + "\n")

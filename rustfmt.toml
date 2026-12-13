@@ -1,0 +1,3 @@
+# Same settings as launcher/rustfmt.toml (which cargo fmt in launcher/ uses);
+# this one covers Rust files outside the crate.
+max_width = 120

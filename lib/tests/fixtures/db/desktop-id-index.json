@@ -1,0 +1,20 @@
+{
+ "apps": {
+  "org.example.Good": {
+   "homepage": "https://good.example.org/"
+  }
+ },
+ "byBinary": {
+  "zapper": [
+   "com.unique.Zapper"
+  ]
+ },
+ "byDesktopId": {
+  "good.desktop": "org.example.Good",
+  "org.example.Good.desktop": "org.example.Good"
+ },
+ "byMetainfoId": {
+  "good-legacy": "org.example.Good"
+ },
+ "conflicts": {}
+}

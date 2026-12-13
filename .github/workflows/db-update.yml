@@ -1,0 +1,172 @@
+# Weekly: regenerate the Flathub permission database (db/*.json) with
+# db/update.sh, cross-checked against `flatpak remote-info` in a throwaway
+# flatpak user installation (--validate), test the result with all of CI
+# (ci.yml, every build and VM test), and open a pull request from the branch
+# db-update with which apps were added or removed and whose permissions
+# changed, and whether CI passed. Nothing reaches main without a person merging
+# it: a passing test suite says the sandboxes still work, not that an app's new
+# permissions are ones it should get.
+#
+# Needs the repository setting "Allow GitHub Actions to create and approve
+# pull requests". A pull request opened with the workflow's token starts no
+# workflows itself; the test job here is its CI. Its check runs attach to
+# main's commit, not to the pull request's: with required status checks in
+# branch protection, the pull request shows them as "Expected" and needs an
+# administrator to merge (or a person to close and reopen it, which starts
+# ci.yml for it).
+name: Database update
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      validate:
+        description: cross-check a sample of apps with flatpak remote-info
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-update
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # push the branch db-update
+    outputs:
+      sha: ${{ steps.update.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # No token in this step: it parses data downloaded from Flathub.
+      - name: Regenerate db/*.json and commit it if an app or runtime changed
+        id: update
+        env:
+          # scheduled runs have no inputs: validate then too
+          VALIDATE: ${{ github.event_name == 'schedule' || inputs.validate }}
+        run: |
+          set -euo pipefail
+          args=()
+          [ "$VALIDATE" = true ] && args+=(--validate)
+          # flatpak (for --validate) and python3 come with the update app
+          nix run .#flathub-db-update -- db "${args[@]}"
+          # The metadata file always changes (generation time, download sizes):
+          # only a change of the database itself is worth a pull request.
+          if git diff --quiet -- db ':!db/flathub-permissions.meta.json'; then
+            echo "nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "chore(db): refresh the Flathub permission database" \
+            -m "Proposed by the weekly database update."
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Push the branch db-update
+        if: steps.update.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" \
+            HEAD:refs/heads/db-update
+
+  test:
+    needs: propose
+    if: needs.propose.outputs.sha != ''
+    # the commit this run itself proposed, in this repository
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint lacks $/
+    with:
+      ref: ${{ needs.propose.outputs.sha }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  pull-request:
+    needs: [propose, test]
+    # also when CI failed: the pull request says so
+    if: always() && needs.propose.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write # open or update the pull request
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.propose.outputs.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Open or update the pull request, with the database's changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.propose.outputs.sha }}
+          RESULT: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          git show "$SHA^:db/flathub-permissions.json" > "$RUNNER_TEMP/old.json"
+          # Apps added, removed, and those whose sandbox permissions changed
+          # (finish-args: context, buses, environment, usb, policy), which is
+          # what a reviewer has to look at.
+          git show "$SHA^:db/desktop-id-index.json" > "$RUNNER_TEMP/old-index.json"
+          python3 -I - "$RUNNER_TEMP/old.json" db/flathub-permissions.json \
+            "$RUNNER_TEMP/old-index.json" db/desktop-id-index.json > "$RUNNER_TEMP/changes" <<'PY'
+          import json, sys
+          old, new, oldi, newi = (json.load(open(f)) for f in sys.argv[1:5])
+          # archOverrides: per-arch permissions (an aarch64-only widening);
+          # dconf: [X-DConf] defaults the sandbox gets
+          keys = ("context", "sessionBus", "systemBus", "environment", "usb", "policy",
+                  "archOverrides", "dconf")
+          def perms(e):
+              return {k: e.get(k) for k in keys}
+          added = sorted(set(new) - set(old))
+          removed = sorted(set(old) - set(new))
+          changed = sorted(a for a in set(old) & set(new) if perms(old[a]) != perms(new[a]))
+          def section(title, apps, limit=300):
+              print(f"### {title}: {len(apps)}\n")
+              for a in apps[:limit]:
+                  print(f"- `{a}`")
+              if len(apps) > limit:
+                  print(f"- ... and {len(apps) - limit} more")
+              print()
+          section("Permissions changed", changed)
+          section("Added", added)
+          section("Removed", removed)
+          # A desktop/metainfo ID or binary that now maps to another app gives
+          # the Nix package that ships it another app's permissions.
+          remapped = []
+          for table in ("byDesktopId", "byMetainfoId", "byBinary"):
+              o, n = oldi.get(table) or {}, newi.get(table) or {}
+              for k in sorted(set(o) | set(n)):
+                  if o.get(k) != n.get(k):
+                      remapped.append(f"{table} {k}: {o.get(k)} -> {n.get(k)}")
+          section("Desktop/metainfo ID and binary mappings changed", remapped)
+          PY
+          if [ "$RESULT" = success ]; then
+            verdict="All of CI passed on this commit."
+          else
+            verdict="**CI did not pass on this commit** (test job: $RESULT); see the run below."
+          fi
+          {
+            echo "The weekly update of the Flathub permission database ($SHA)."
+            echo
+            echo "$verdict Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Review the changed permissions before merging: an app whose"
+            echo "permissions widened gets the wider sandbox on the next switch."
+            echo
+            # A pull request's text is at most 65536 characters.
+            head -c 60000 "$RUNNER_TEMP/changes"
+          } > "$RUNNER_TEMP/body"
+          cat "$RUNNER_TEMP/body" >> "$GITHUB_STEP_SUMMARY"
+          title="chore(db): refresh the Flathub permission database"
+          # one pull request for the branch: last week's, if still open, is updated
+          number=$(gh pr list --head db-update --state open --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body"
+          else
+            gh pr create --base main --head db-update --title "$title" \
+              --body-file "$RUNNER_TEMP/body"
+          fi

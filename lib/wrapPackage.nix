@@ -1,0 +1,528 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# The per-package wrapper derivation (docs/architecture.md section 5,
+# docs/interfaces.md section 4). Everything that depends on package contents
+# (desktop files, metainfo, closure) is decided inside the builder
+# (`flatnix-mkprofile wrap`); evaluation only looks at attributes, so there is
+# no import-from-derivation.
+{
+  lib,
+  pkgs,
+  mkprofile,
+  flatnix-run,
+  seccomp-filters,
+  database,
+}:
+let
+  data = {
+    aliases = ./data/aliases.json;
+    excludes = ./data/excludes.json;
+    nixOverrides = ./data/nix-overrides.json;
+  };
+
+  builtinExcludes = builtins.attrNames (lib.importJSON data.excludes).excludes;
+
+  host = pkgs.stdenv.hostPlatform;
+  flatpakArch =
+    seccomp-filters.flatpakArch or (
+      if host.isx86_64 then
+        "x86_64"
+      else if host.isAarch64 then
+        "aarch64"
+      else if host.isx86_32 then
+        "i386"
+      else if host.isAarch32 then
+        "arm"
+      else
+        throw "flatnix: unsupported architecture ${host.system}"
+    );
+
+  # Providers of /bin/sh, /usr/bin/env and xdg-open inside the sandbox
+  # (architecture.md 5.8). They are part of every group closure.
+  inherit (pkgs) bash;
+  inherit (pkgs) coreutils;
+  xdgUtils = pkgs.flatpak-xdg-utils;
+  closureRoots = [
+    bash
+    coreutils
+    xdgUtils
+  ];
+
+  defaultTools = {
+    bwrap = "${pkgs.bubblewrap}/bin/bwrap";
+    xdgDbusProxy = "${pkgs.xdg-dbus-proxy}/bin/xdg-dbus-proxy";
+    nixStore = "/run/current-system/sw/bin/nix-store";
+    gpgconf = "/run/current-system/sw/bin/gpgconf";
+  };
+
+  defaultOptions = {
+    readOnlyRoot = true;
+    waylandSecurityContext = "auto";
+    systemdScope = true;
+    documentPortal = true;
+    a11yBus = true;
+    runtimeOverrides = false;
+    extraEnvPassthrough = [ ];
+  };
+
+  defaultHostClosures = {
+    index = [ "/etc/flatnix/host.json" ];
+    fallback = "nix-store";
+  };
+
+  emptyEntry = {
+    appId = null;
+    enable = true;
+    permissions = [ ];
+    replacePermissions = false;
+    extraBinds = [ ];
+    environment = { };
+    envPassthrough = [ ];
+  };
+
+  # Normalize one apps.<name> entry (module submodule or plain attrset).
+  normEntry =
+    e:
+    let
+      e' = emptyEntry // lib.filterAttrs (_: v: v != null) (e // { appId = e.appId or null; });
+    in
+    e'
+    // {
+      appId = e.appId or null;
+      extraBinds = map (b: {
+        inherit (b) src;
+        dest = if (b.dest or null) == null then b.src else b.dest;
+        mode = b.mode or "ro";
+        optional = b.optional or false;
+        create = b.create or false;
+      }) (e'.extraBinds or [ ]);
+    };
+
+  # Combine the module entry with direct wrapPackage arguments (direct last).
+  mergeEntry = a: b: {
+    appId = if b.appId != null then b.appId else a.appId;
+    enable = a.enable && b.enable;
+    permissions = a.permissions ++ b.permissions;
+    replacePermissions = a.replacePermissions || b.replacePermissions;
+    extraBinds = a.extraBinds ++ b.extraBinds;
+    environment = a.environment // b.environment;
+    envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+  };
+
+  nameOf = p: if builtins.isString p then p else lib.getName p;
+
+  # ---------------------------------------------------------------------
+  # Eval-time identity rules (architecture.md 5.1). Returns null when the
+  # package should be wrapped, else a reason string.
+  evalSkipReason =
+    cfg: p:
+    let
+      n = lib.getName p;
+      forced = builtins.elem n (map nameOf (cfg.extraPackagesToWrap or [ ]));
+      userExcludes = map nameOf (cfg.exclude or [ ]);
+      builtin = if cfg.useBuiltinExcludes or true then builtinExcludes else [ ];
+    in
+    if !lib.isDerivation p then
+      "not-a-derivation"
+    else if p.flatnixSkip or (p.passthru.flatnixSkip or false) then
+      "flatnixSkip"
+    else if p.flatnixWrapped or false then
+      "already-wrapped"
+    else if p.name or "" == "home-manager-path" || lib.hasPrefix "home-manager-path" (p.name or "") then
+      "home-manager-path"
+    else if builtins.elem n userExcludes then
+      "excluded"
+    else if builtins.elem n builtin && !forced then
+      "builtin-exclude"
+    else if ((cfg.overrides or { }).${n}.enable or true) == false then
+      "disabled"
+    else
+      null;
+
+  isForced = cfg: p: builtins.elem (lib.getName p) (map nameOf (cfg.extraPackagesToWrap or [ ]));
+
+  # The overrides a wrapper sees (architecture.md 5.9): the pname entry plus
+  # every entry whose key looks like an app ID.
+  selectOverrides =
+    cfg: pname:
+    lib.mapAttrs (_: normEntry) (
+      lib.filterAttrs (k: _: k == pname || lib.hasInfix "." k) (cfg.overrides or { })
+    );
+
+  outputsOf = p: p.outputs or [ "out" ];
+  outputsToInstallOf =
+    p:
+    if p.outputSpecified or false then
+      [ p.outputName ]
+    else
+      let
+        oti = p.meta.outputsToInstall or [ (builtins.head (outputsOf p)) ];
+      in
+      builtins.filter (o: builtins.elem o (outputsOf p)) oti;
+
+  # The outputs the wrapper builds: the first output (it is what "${pkg}"
+  # means) and outputsToInstall. Only these are inputs of the wrapper, so
+  # wrapping never realises dev/devdoc/debug outputs; the other outputs of
+  # the result are the original package's (see mkResult).
+  builtOutputsOf = p: lib.unique ([ (builtins.head (outputsOf p)) ] ++ outputsToInstallOf p);
+
+  homepageOf =
+    p:
+    let
+      h = p.meta.homepage or null;
+    in
+    if builtins.isList h then (if h == [ ] then null else builtins.head h) else h;
+
+  # ---------------------------------------------------------------------
+  # spec.json (the `flatnix` structured attribute)
+  mkSpec =
+    cfg:
+    {
+      package,
+      direct ? emptyEntry,
+      force ? false,
+      mode ? "wrap",
+      propagated ? [ ],
+    }:
+    let
+      pname = lib.getName package;
+      sel = selectOverrides cfg pname;
+      pnameEntry = mergeEntry (sel.${pname} or emptyEntry) (normEntry direct);
+      overrides = sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; };
+      outs = outputsOf package;
+      built = builtOutputsOf package;
+    in
+    {
+      specVersion = 1;
+      inherit mode;
+      package = {
+        inherit (package) name;
+        pname = package.pname or null;
+        version = package.version or null;
+        mainProgram = package.meta.mainProgram or null;
+        homepage = homepageOf package;
+        outputs = lib.genAttrs built (o: "${package.${o}}");
+        # paths only (no string context: never built or fetched), used to
+        # recognise the package's own files
+        otherOutputs = lib.genAttrs (lib.subtractLists built outs) (
+          o: builtins.unsafeDiscardStringContext "${package.${o}}"
+        );
+        outputsToInstall = outputsToInstallOf package;
+      };
+      db = {
+        permissions = "${database}/share/flatnix/flathub-permissions.json";
+        runtimes = "${database}/share/flatnix/flathub-runtimes.json";
+        desktopIndex = "${database}/share/flatnix/desktop-id-index.json";
+        meta = "${database}/share/flatnix/flathub-permissions.meta.json";
+      };
+      data = {
+        aliases = "${data.aliases}";
+        excludes = "${data.excludes}";
+        nixOverrides = "${data.nixOverrides}";
+      };
+      policy = cfg.policy or "strict";
+      force = force || (cfg.force or false);
+      useBuiltinExcludes = cfg.useBuiltinExcludes or true;
+      appIdOverride = pnameEntry.appId;
+      inherit overrides;
+      exclude = map nameOf (cfg.exclude or [ ]);
+      launcher = "${flatnix-run}/bin/flatnix-run";
+      shell = pkgs.runtimeShell;
+      fhs = {
+        binSh = "${bash}/bin/sh";
+        usrBinEnv = "${coreutils}/bin/env";
+      };
+      extraPath = [
+        "${xdgUtils}/bin"
+        "${coreutils}/bin"
+        "${bash}/bin"
+      ];
+      closureRoots = map toString closureRoots;
+      inherit propagated;
+      profileDefaults = {
+        hostClosures = defaultHostClosures // (cfg.hostClosures or { });
+        seccomp.filtersDir = "${seccomp-filters}";
+        tools = defaultTools // (cfg.tools or { }) // { waylandSecurityContext = "builtin"; };
+        flatpakInfo = {
+          runtime = "runtime/org.flatnix.Platform/${flatpakArch}/${lib.trivial.release}";
+          branch = "stable";
+          arch = flatpakArch;
+          flatpakVersion = pkgs.flatpak.version;
+        };
+        options = defaultOptions // (cfg.options or { });
+      };
+    };
+
+  # Like lib.extendDerivation, but the result has *all* outputs of the
+  # package: the built ones are the wrapper's, the others (dev, devdoc,
+  # debug, ...) are the original outputs, so buildEnv's
+  # extraOutputsToInstall still finds them without the wrapper depending on
+  # them.
+  mkResult =
+    package: built: drv: passthru:
+    let
+      outs = outputsOf package;
+      commonAttrs =
+        drv
+        // builtins.listToAttrs outputsList
+        // {
+          outputs = outs;
+          all = map (x: x.value) outputsList;
+        }
+        // passthru;
+      outAttr =
+        o:
+        if builtins.elem o built then
+          commonAttrs
+          // {
+            inherit (drv.${o})
+              type
+              outputName
+              drvPath
+              outPath
+              ;
+            outputSpecified = true;
+          }
+        else
+          package.${o};
+      outputsList = map (o: {
+        name = o;
+        value = outAttr o;
+      }) outs;
+    in
+    commonAttrs
+    // {
+      inherit (drv) drvPath outPath;
+    };
+
+  # ---------------------------------------------------------------------
+  # The wrapper derivation. `wrapFn` wraps propagated user-env packages.
+  mkWrapper =
+    cfg: wrapFn:
+    {
+      package,
+      direct ? emptyEntry,
+      force ? false,
+    }:
+    let
+      oti = outputsToInstallOf package;
+      built = builtOutputsOf package;
+      propagated = map (p: {
+        original = "${p}";
+        wrapped = "${wrapFn p}";
+      }) (builtins.filter lib.isDerivation (package.propagatedUserEnvPkgs or [ ]));
+      spec = mkSpec cfg {
+        inherit
+          package
+          direct
+          force
+          propagated
+          ;
+      };
+      drv = derivation (
+        {
+          inherit (package) name;
+          system = pkgs.stdenv.buildPlatform.system;
+          builder = "${mkprofile}/bin/flatnix-mkprofile";
+          args = [ "wrap" ];
+          outputs = built;
+          __structuredAttrs = true;
+          allowSubstitutes = false;
+          preferLocalBuild = true;
+          exportReferencesGraph.closure = map (o: "${package.${o}}") oti ++ map toString closureRoots;
+          flatnix = spec;
+        }
+        // lib.optionalAttrs (package ? pname) { inherit (package) pname; }
+        // lib.optionalAttrs (package ? version) { inherit (package) version; }
+      );
+      passthru = (package.passthru or { }) // {
+        unwrapped = package;
+        flatnixWrapped = true;
+        flatnixSpec = spec;
+        meta = package.meta or { };
+      };
+      wrapped = mkResult package built drv passthru;
+    in
+    if package.outputSpecified or false then wrapped.${package.outputName} else wrapped;
+
+  # Single-argument wrap function for `apply = map (mkWrapFn cfg)`.
+  mkWrapFn =
+    cfg:
+    let
+      wrap =
+        p:
+        if evalSkipReason cfg p != null then
+          p
+        else
+          mkWrapper cfg wrap {
+            package = p;
+            force = isForced cfg p;
+          };
+    in
+    wrap;
+
+  # wrapPackage { package; appId; permissions; ... } (interfaces.md 4)
+  wrapPackage =
+    {
+      package,
+      appId ? null,
+      permissions ? [ ],
+      replacePermissions ? false,
+      extraBinds ? [ ],
+      environment ? { },
+      envPassthrough ? [ ],
+      policy ? "strict",
+      force ? false,
+      overrides ? { },
+      options ? { },
+      hostClosures ? defaultHostClosures,
+      tools ? { },
+    }:
+    let
+      cfg = {
+        inherit
+          overrides
+          policy
+          options
+          hostClosures
+          tools
+          ;
+      };
+    in
+    mkWrapper cfg (mkWrapFn cfg) {
+      inherit package force;
+      direct = {
+        inherit
+          appId
+          permissions
+          replacePermissions
+          extraBinds
+          environment
+          envPassthrough
+          ;
+        enable = true;
+      };
+    };
+
+  # Profile(s) only: $out/<appId>.profile.json, <appId>.closure, manifest.json.
+  mkProfile =
+    args@{ package, ... }:
+    let
+      cfg = {
+        overrides = args.overrides or { };
+        policy = args.policy or "strict";
+        options = args.options or { };
+        hostClosures = args.hostClosures or defaultHostClosures;
+        tools = args.tools or { };
+      };
+      oti = outputsToInstallOf package;
+      direct = {
+        appId = args.appId or null;
+        permissions = args.permissions or [ ];
+        replacePermissions = args.replacePermissions or false;
+        extraBinds = args.extraBinds or [ ];
+        environment = args.environment or { };
+        envPassthrough = args.envPassthrough or [ ];
+        enable = true;
+      };
+    in
+    derivation {
+      name = "flatnix-profile-${package.name}";
+      system = pkgs.stdenv.buildPlatform.system;
+      builder = "${mkprofile}/bin/flatnix-mkprofile";
+      args = [ "wrap" ];
+      __structuredAttrs = true;
+      preferLocalBuild = true;
+      allowSubstitutes = false;
+      exportReferencesGraph.closure = map (o: "${package.${o}}") oti ++ map toString closureRoots;
+      flatnix = mkSpec cfg {
+        inherit package direct;
+        force = args.force or false;
+        mode = "profile";
+      };
+    };
+
+  # Classification only (architecture.md 5.1/5.2): JSON with decision,
+  # groups, app IDs and match methods. No outputs are wrapped.
+  resolveAppId =
+    args@{ package, ... }:
+    let
+      cfg = {
+        overrides = args.overrides or { };
+        policy = args.policy or "strict";
+      };
+    in
+    pkgs.runCommand "flatnix-classify-${package.name}.json"
+      {
+        __structuredAttrs = true;
+        preferLocalBuild = true;
+        allowSubstitutes = false;
+        flatnix = mkSpec cfg {
+          inherit package;
+          direct = emptyEntry // {
+            appId = args.appId or null;
+          };
+          force = args.force or false;
+          mode = "classify";
+        };
+      }
+      ''
+        ${mkprofile}/bin/flatnix-mkprofile classify > "$out"
+      '';
+
+  # Validate finish-args strings and return the parsed context layer (JSON).
+  parseFinishArgs =
+    args:
+    pkgs.runCommand "flatnix-finish-args.json" { preferLocalBuild = true; } ''
+      ${mkprofile}/bin/flatnix-mkprofile parse-finish-args -- ${lib.escapeShellArgs args} > "$out"
+    '';
+
+  # Report over a package list (module's system.build.flatnixReport).
+  report =
+    cfg: packages:
+    let
+      entry =
+        p:
+        let
+          skip = evalSkipReason cfg p;
+        in
+        {
+          name = p.name or (toString p);
+          pname = if lib.isDerivation p then lib.getName p else null;
+          evalReason = skip;
+          spec =
+            if skip != null then
+              null
+            else
+              mkSpec cfg {
+                package = p;
+                force = isForced cfg p;
+                mode = "classify";
+              };
+        };
+    in
+    derivation {
+      name = "flatnix-report";
+      system = pkgs.stdenv.buildPlatform.system;
+      builder = "${mkprofile}/bin/flatnix-mkprofile";
+      args = [ "report" ];
+      __structuredAttrs = true;
+      preferLocalBuild = true;
+      allowSubstitutes = false;
+      flatnix.report = map entry packages;
+    };
+in
+{
+  inherit
+    wrapPackage
+    mkWrapFn
+    mkProfile
+    resolveAppId
+    parseFinishArgs
+    report
+    builtinExcludes
+    evalSkipReason
+    mkSpec
+    ;
+  wrapPackages = cfg: map (mkWrapFn cfg);
+}

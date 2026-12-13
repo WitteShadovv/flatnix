@@ -1,0 +1,61 @@
+A = flatpak:org.gnome.TextEditor
+B = flatnix:org.gnome.TextEditor
+(changes read as: how B differs from A)
+
+=== MORE PERMISSIVE in B (5)
+  [filesystem] /etc entries: + [zoneinfo]
+  [filesystem] /run entries: + [flatnix, opengl-driver]
+  [filesystem] /run/host entries: + [profile-share]
+  [filesystem] /run/opengl-driver exists: false -> true
+  [filesystem] /var/run entries: + [flatnix, opengl-driver]
+
+=== LESS PERMISSIVE in B (28)
+  [filesystem] / entries: - [app, lib, lib64, sbin]
+  [filesystem] / writable: true -> false
+  [filesystem] /app exists: true -> false
+  [filesystem] /bin entries_count: 727 -> 1
+  [filesystem] /etc entries: - [debuginfod, e2scrub.conf, gtk-3.0, issue, issue.net, ld.so.cache, ld.so.conf, mke2fs.conf, moduli, mtab, profile.d, protocols, ... (+11)]
+  [filesystem] /etc writable: true -> false
+  [filesystem] /lib exists: true -> false
+  [filesystem] /lib64 exists: true -> false
+  [filesystem] /nix entries: - [var]
+  [filesystem] /nix/store entries_count: 106154 -> 546
+  [filesystem] /nix/var/nix/daemon-socket/socket exists: true -> false
+  [filesystem] /nix/var/nix/daemon-socket/socket writable: true -> false
+  [filesystem] /nix/var/nix/db exists: true -> false
+  [filesystem] /run writable: true -> false
+  [filesystem] /run/flatpak writable: true -> false
+  [filesystem] /run/host entries: - [fonts]
+  [filesystem] /run/host writable: true -> false
+  [filesystem] /run/systemd writable: true -> false
+  [filesystem] /run/user writable: true -> false
+  [filesystem] /run/user/1000/.flatpak writable: true -> false
+  [filesystem] /sbin exists: true -> false
+  [filesystem] /sys writable: true -> false
+  [filesystem] /usr entries: - [.ref, etc, lib, lib64, libexec, manifest.json, sbin, x86_64-unknown-linux-gnu]
+  [filesystem] /var writable: true -> false
+  [filesystem] /var/run writable: true -> false
+  [mounts] / writable: true -> false
+  [mounts] /nix writable: true -> false
+  [sockets] nix_daemon: true -> false
+
+=== NEUTRAL (29)
+  [env] variables: [ALSA_CONFIG_DIR, ALSA_CONFIG_PATH, DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FLATPAK_USER_DIR, GI_TYPELIB_PATH, GST_PLUGIN_SYSTEM_PATH, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, ... (+18)] -> [DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FONTCONFIG_FILE, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, HOST_XDG_STATE_HOME, LANG, LOGNAME, PATH, ... (+11)]
+  [env] ... 12 more (use --verbose)
+  [filesystem] ... 1 more (use --verbose)
+  [flatpak-info] Application.runtime: runtime/org.freedesktop.Platform/x86_64/24.08 -> runtime/org.flatnix.Platform/x86_64/27.05
+  [flatpak-info] Environment.ALSA_CONFIG_DIR: /usr/share/alsa -> null
+  [flatpak-info] Environment.ALSA_CONFIG_PATH: /usr/share/alsa/alsa-flatpak.conf -> null
+  [flatpak-info] Environment.GI_TYPELIB_PATH: /app/lib/girepository-1.0 -> null
+  [flatpak-info] Environment.GST_PLUGIN_SYSTEM_PATH: /app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0 -> null
+  [flatpak-info] Environment.PYTHONUSERBASE: /var/data/python -> null
+  [flatpak-info] Environment.XDG_DATA_DIRS: /app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share -> null
+  [flatpak-info] Environment.__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS: /etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d -> null
+  [identity] cgroup: app-flatpak-org.gnome.TextEditor-N.scope -> app-flatnix-org.gnome.TextEditor-N.scope
+  [mounts] /nix/store/* mounts: 38 -> 546
+  [mounts] /run/host/root/tmp/<env>/run/.dbus-proxy writable: false -> true  (sandbox-private fs 0:91, not on host)
+  [mounts] /run/host/root/tmp/<env>/run/.flatnix writable: false -> true  (sandbox-private fs 0:92, not on host)
+  [mounts] /run/host/root/tmp/<env>/run/.flatpak writable: false -> true  (sandbox-private fs 0:90, not on host)
+  [mounts] /tmp/<env>/home writable: false -> true  (sandbox-private fs 0:88, not on host)
+  [mounts] mountpoints: [/, /.flatpak-info, /app, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, ... (+116)] -> [/, /.flatpak-info, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, /dev/pts, ... (+100)]
+

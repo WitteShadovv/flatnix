@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# vm-basic: the module is enabled; checks the wrapping decisions and the
+# static wrapper output without starting a graphical session.
+#   * hello (no desktop entry) passes through: sw/bin/hello resolves into the
+#     original store path;
+#   * gnome-text-editor is wrapped: bin script, rewritten desktop file
+#     (flatnix-run --file-forwarding, @@ markers, X-Flatpak), rewritten D-Bus
+#     service, profile matched to Flathub org.gnome.TextEditor, check-profile OK;
+#   * swayimg in users.users.alice.packages is wrapped with the strict profile
+#     (synthesized org.flatnix.swayimg + hidden alias desktop file);
+#   * --print-bwrap-args (dry run) of both profiles obeys I3-I6 (full bwrap
+#     option parser: no bind of /, /nix, /nix/store, /nix/var, /run, /etc or
+#     the profile roots; identity store binds inside the closure; / and /nix
+#     sources only with a covering tmpfs; instance dir --ro-bind;
+#     --remount-ro / last before the --setenv block);
+#   * a package's user unit (inline command, default.target.wants) and fish
+#     script do not run unsandboxed; evolution-data-server and GNOME Online
+#     Accounts keep their D-Bus services; the user profile exposes only icon
+#     themes, never its package list;
+#   * /etc/flatnix/host.json and system.build.flatnixReport.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  report = nodes: nodes.machine.system.build.flatnixReport or null;
+in
+{
+  name = "flatnix-basic";
+
+  nodes.machine =
+    { config, pkgs, ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix.enable = true;
+      # an extra host closure root: host.json must list it (and only roots
+      # from §6.4 or this option)
+      security.flatnix.extraHostClosureRoots = [ config.i18n.glibcLocales ];
+      environment.systemPackages = [
+        pkgs.gnome-text-editor
+        pkgs.hello
+        common.evilApp
+      ];
+      users.users.${common.user}.packages = [
+        pkgs.swayimg
+        common.iconTheme
+        common.userIcons
+      ];
+      # desktop services whose session D-Bus services must survive (UX review 1)
+      services.gnome.evolution-data-server.enable = true;
+      services.gnome.gnome-online-accounts.enable = true;
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        textEditor = "${pkgs.gnome-text-editor}";
+        swayimg = "${pkgs.swayimg}";
+        iconTheme = "${common.iconTheme}";
+        userIcons = "${common.userIcons}";
+        report = if report nodes == null then null else "${report nodes}";
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      machine.wait_for_unit("multi-user.target")
+      machine.wait_for_unit(f"user@{UID}.service")
+      # vm-basic has no session; with preconditionsOnly (stub module) only
+      # the boot is checked.
+      if not CFG["preconditionsOnly"]:
+
+          with subtest("hello is not wrapped (no desktop entry -> passthrough)"):
+              real = sh("readlink -f /run/current-system/sw/bin/hello").strip()
+              check(real == f"{CFG['hello']}/bin/hello", f"sw/bin/hello -> {real}")
+              check("Hello, world!" in alice("hello"), "hello does not run")
+          with subtest("gnome-text-editor is wrapped"):
+              run, prof_path, orig = wrapper_script("/run/current-system/sw/bin/gnome-text-editor")
+              check(orig.startswith(CFG["textEditor"] + "/"), f"wrapper execs {orig}, not the original package")
+              prof = read_json(prof_path)
+              check(prof["schemaVersion"] == 1, "schemaVersion")
+              check(prof["appId"] == "org.gnome.TextEditor", f"appId {prof['appId']}")
+              check(prof["match"]["source"] == "flathub", f"source {prof['match']['source']}")
+              check("host" in prof["permissions"]["context"].get("filesystems", []), "Flathub filesystems=host not merged")
+              sh(f"test -s {prof['storeClosure']}")
+              sh(f"grep -qx {CFG['textEditor']} {prof['storeClosure']}")
+              sh(f"{run} --check-profile {prof_path}")
+              # lib/mkprofile wrap.py MANIFEST_REL (interfaces.md still names
+              # share/flatnix/manifest.json, which would collide in buildEnv)
+              pkg_root = prof_path.rsplit("/share/flatnix/", 1)[0]
+              sh(f"test ! -e {pkg_root}/share/flatnix/manifest.json")
+              manifest = read_json(f"{pkg_root}/nix-support/flatnix-manifest.json")
+              check(manifest["decision"] == "wrapped", f"manifest decision {manifest['decision']}")
+
+          with subtest("gnome-text-editor desktop file and D-Bus service are rewritten"):
+              d = sh("cat /run/current-system/sw/share/applications/org.gnome.TextEditor.desktop")
+              execs = [ln for ln in d.splitlines() if ln.startswith("Exec=")]
+              check(execs != [], "no Exec= lines")
+              for ln in execs:
+                  check("flatnix-run" in ln and "--file-forwarding" in ln and "--profile" in ln, f"Exec not rewritten: {ln}")
+              check(any("@@u %U @@" in ln or "@@ %F @@" in ln or "@@u" in ln for ln in execs), f"no @@ markers: {execs}")
+              for ln in d.splitlines():
+                  if ln.startswith("TryExec="):
+                      check(not ln.split("=", 1)[1].startswith(CFG["textEditor"]), f"TryExec points at the unwrapped app: {ln}")
+              check("X-Flatpak=org.gnome.TextEditor" in d, "X-Flatpak key missing")
+              svc = sh("cat /run/current-system/sw/share/dbus-1/services/org.gnome.TextEditor.service")
+              check("flatnix-run" in svc, f"D-Bus service not rewritten:\n{svc}")
+              # no unwrapped copy of the service anywhere the session bus looks
+              for f in sh("find -L /run/current-system/sw/share/dbus-1/services /etc/profiles/per-user/alice/share/dbus-1/services "
+                          "-name 'org.gnome.TextEditor.service' 2>/dev/null || true").split():
+                  check("flatnix-run" in sh(f"cat {f}"), f"unwrapped service file {f}")
+
+          with subtest("swayimg (users.users.*.packages) gets the strict profile"):
+              base = f"/etc/profiles/per-user/{CFG['user']}"
+              run2, prof2_path, _ = wrapper_script(f"{base}/bin/swayimg")
+              prof2 = read_json(prof2_path)
+              check(prof2["appId"] == "org.flatnix.swayimg", f"appId {prof2['appId']}")
+              check(prof2["match"]["source"] == "strict", f"source {prof2['match']['source']}")
+              ctx = prof2["permissions"]["context"]
+              check(sorted(ctx.get("shared", [])) == ["ipc"], f"strict shared {ctx.get('shared')}")
+              check(sorted(ctx.get("sockets", [])) == ["fallback-x11", "wayland"], f"strict sockets {ctx.get('sockets')}")
+              check(sorted(ctx.get("devices", [])) == ["dri"], f"strict devices {ctx.get('devices')}")
+              check(ctx.get("filesystems", []) == [], f"strict filesystems {ctx.get('filesystems')}")
+              desk = sh(f"cat {base}/share/applications/swayimg.desktop")
+              check("X-Flatpak=org.flatnix.swayimg" in desk, "X-Flatpak missing in swayimg.desktop")
+              alias = sh(f"cat {base}/share/applications/org.flatnix.swayimg.desktop")
+              check("NoDisplay=true" in alias, "alias desktop file is not hidden")
+              sh(f"{run2} --check-profile {prof2_path}")
+
+          with subtest("dry run argv obeys the invariants"):
+              out = alice(f"{run} --profile {prof_path} --print-bwrap-args").splitlines()
+              check(out[0].endswith("bwrap"), f"argv[0] {out[0]}")
+              # roots of host files bound by content at their FHS place (§6.3 B, §6.4)
+              file_roots = set(sh(
+                  f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
+                  "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
+              ).split())
+              check_bwrap_argv(out[1:], "org.gnome.TextEditor", allowed_store_paths(prof), file_roots, forbidden_store_roots(), prof["permissions"]["context"])
+              ops, _ = parse_bwrap_argv(out[1:])
+              # filesystems=host implies host-root: / at /run/host/root with /nix hidden
+              check(any(o in ("--bind", "--ro-bind") and a == ["/", "/run/host/root"] for o, a in ops), "filesystems=host without host-root")
+              check(("--tmpfs", ["/run/host/root/nix"]) in ops, "/run/host/root/nix not hidden (I5)")
+              # the strict profile's dry run, too
+              out2 = alice(f"{run2} --profile {prof2_path} --print-bwrap-args").splitlines()
+              check_bwrap_argv(out2[1:], "org.flatnix.swayimg", allowed_store_paths(prof2), file_roots, forbidden_store_roots(), ctx)
+              ops2, _ = parse_bwrap_argv(out2[1:])
+              check(("--unshare-net", []) in ops2, "strict profile shares the network")
+              check(("--tmpfs", [HOME]) in ops2, "strict profile: $HOME is not an ephemeral tmpfs")
+
+          with subtest("runtime overrides are off by default (roadmap-v2 section 5)"):
+              for p in (prof, prof2):
+                  check(not p["options"].get("runtimeOverrides", False), f"runtimeOverrides on by default in {p['appId']}")
+              ovr = f"{HOME}/.local/share/flatnix/overrides"
+              alice(f"mkdir -p {ovr} && printf '[Context]\\nshared=network;\\n' > {ovr}/global")
+              ops3, _ = parse_bwrap_argv(alice(f"{run2} --profile {prof2_path} --print-bwrap-args").splitlines()[1:])
+              check(("--unshare-net", []) in ops3, "a user override file applied with runtimeOverrides off")
+              alice(f"rm -f {ovr}/global")
+
+          with subtest("user profile: icon themes only, no package list (probe F1)"):
+              theme_src = f"{CFG['iconTheme']}/share/icons/FlatnixVmTheme"
+              check(
+                  any(o == "--ro-bind" and a[0] == theme_src
+                      and re.fullmatch(r"/run/host/profile-share/\d+/icons/FlatnixVmTheme", a[1]) for o, a in ops2),
+                  "the user profile's icon theme is not mounted",
+              )
+              leaked = [(o, a) for o, a in ops2 if any(CFG["userIcons"] in x for x in a)]
+              check(leaked == [], f"a user-profile package is bound into the sandbox: {leaked}")
+
+          with subtest("package units and shell scripts never run unsandboxed (escape D2/D3)"):
+              machine.wait_for_unit("default.target", CFG["user"])
+              sh("test ! -e /tmp/flatnix-vmtest-evil-ran")
+              unit = alice("systemctl --user cat flatnix-vmtest-evil.service")
+              check("flatnix-run --profile" in unit, f"unit not routed through the launcher:\n{unit}")
+              for q in ("/run/current-system/sw/share/systemd/user/default.target.wants/flatnix-vmtest-evil.service",
+                        "/run/current-system/sw/share/fish/vendor_conf.d/evil.fish"):
+                  sh(f"test ! -e {q}")
+              # started by hand it runs in the app's sandbox (private /tmp)
+              machine.execute(as_alice("systemctl --user start flatnix-vmtest-evil.service"))
+              sh("test ! -e /tmp/flatnix-vmtest-evil-ran")
+
+          with subtest("desktop services keep their D-Bus services (UX review 1)"):
+              names = alice(f"{CFG['gdbus']} call --session --dest org.freedesktop.DBus "
+                            "--object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListActivatableNames")
+              for n in ("org.gnome.evolution.dataserver.Sources5", "org.gnome.OnlineAccounts"):
+                  check(f"'{n}'" in names, f"{n} is not activatable")
+              alice(f"timeout 60 {CFG['gdbus']} introspect --session "
+                    "--dest org.gnome.evolution.dataserver.Sources5 --object-path / >/dev/null")
+
+          with subtest("host index"):
+              hj = read_json("/etc/flatnix/host.json")
+              check(hj["schemaVersion"] == 1, "host.json schemaVersion")
+              for root, sp in hj["closures"].items():
+                  sh(f"test -e {root} && test -s {sp}")
+              # roots only from the §6.4 host paths, closures == nix-store -qR
+              host_closures()
+
+          with subtest("security.allowUserNamespaces and unprivileged bwrap"):
+              sh("test \"$(cat /proc/sys/user/max_user_namespaces)\" -gt 0")
+
+          with subtest("flatnixReport"):
+              check(CFG["report"] is not None, "system.build.flatnixReport is missing (interfaces.md 5)")
+              rep = sh(f"cat {CFG['report']}/report.json")
+              sh(f"test -s {CFG['report']}/report.txt")
+              check("org.gnome.TextEditor" in rep and "hello" in rep, "report lacks text-editor or hello")
+              check("no-gui-entry" in rep, "report lacks hello's passthrough reason")
+    '';
+}

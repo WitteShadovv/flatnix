@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# flatnix-run (+ the flatnix-profile-tool debug binary), docs/interfaces.md 1.
+# `withProbeHook = true` builds `flatnix-run-probe` (honours FLATNIX_PROBE;
+# tests only, never the module default).
+{
+  lib,
+  rustPlatform,
+  withProbeHook ? false,
+}:
+
+let
+  # The unit tests read ../docs/examples/*.profile.json (the normative
+  # example profiles), so the source is the repository root restricted to
+  # what the crate needs.
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ./Cargo.toml
+      ./Cargo.lock
+      ./src
+      ../docs/examples
+    ];
+  };
+in
+rustPlatform.buildRustPackage {
+  pname = if withProbeHook then "flatnix-run-probe" else "flatnix-run";
+  version = "0.1.0";
+
+  inherit src;
+  cargoRoot = "launcher";
+  buildAndTestSubdir = "launcher";
+  cargoLock.lockFile = ./Cargo.lock;
+
+  buildFeatures = lib.optional withProbeHook "probe-hook";
+  checkFeatures = lib.optional withProbeHook "probe-hook";
+
+  doCheck = true;
+
+  passthru = {
+    inherit withProbeHook;
+  };
+
+  meta = {
+    description = "Flatpak-equivalent bubblewrap launcher for Nix-installed applications";
+    license = lib.licenses.lgpl21Plus;
+    platforms = lib.platforms.linux;
+    mainProgram = "flatnix-run";
+  };
+}

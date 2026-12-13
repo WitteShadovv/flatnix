@@ -1,0 +1,18 @@
+# Same rule set as the author's other projects.
+line-length = 100
+target-version = "py313"
+
+[lint]
+select = [
+  "E",  # pycodestyle errors
+  "F",  # pyflakes
+  "W",  # pycodestyle warnings
+  "I",  # import sorting
+  "UP", # pyupgrade
+  "B",  # flake8-bugbear
+]
+
+[lint.per-file-ignores]
+# The NixOS test driver runs these with `machine`, `subtest`, `start_all`
+# and the test's constants already defined.
+"tests/vm/*.py" = ["F821"]

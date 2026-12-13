@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flatnix/flatnix/launcher/profile.schema.json",
+  "title": "flatnix sandbox profile",
+  "description": "Profile embedded by a flatnix wrapper ($out/share/flatnix/<appId>.profile.json) and consumed by flatnix-run. Written only by flatnix-mkprofile. See docs/profile-schema.md for semantics. All overrides are already merged; the launcher applies no further permission layers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "appId",
+    "match",
+    "command",
+    "permissions",
+    "storeClosure",
+    "hostClosures",
+    "seccomp",
+    "tools",
+    "fhs",
+    "flatpakInfo",
+    "options"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "appId": { "$ref": "#/$defs/appId" },
+    "match": { "$ref": "#/$defs/match" },
+    "command": { "$ref": "#/$defs/command" },
+    "permissions": { "$ref": "#/$defs/permissions" },
+    "storeClosure": {
+      "description": "Absolute path of a file listing the store paths to --ro-bind (one per line, sorted, unique, each /nix/store/<hash>-<name>).",
+      "$ref": "#/$defs/absPath"
+    },
+    "hostClosures": { "$ref": "#/$defs/hostClosures" },
+    "seccomp": { "$ref": "#/$defs/seccomp" },
+    "tools": { "$ref": "#/$defs/tools" },
+    "fhs": { "$ref": "#/$defs/fhs" },
+    "flatpakInfo": { "$ref": "#/$defs/flatpakInfo" },
+    "options": { "$ref": "#/$defs/options" }
+  },
+  "$defs": {
+    "absPath": {
+      "type": "string",
+      "pattern": "^/[^\\u0000\\n]*$"
+    },
+    "storePath": {
+      "type": "string",
+      "pattern": "^/nix/store/[0-9a-df-np-sv-z]{32}-[^/\\u0000\\n]+(/[^\\u0000\\n]*)?$"
+    },
+    "appId": {
+      "description": "Flatpak/xdg-desktop-portal valid app id (xdp_is_valid_app_id): >=3 dot-separated elements, each [A-Za-z_][A-Za-z0-9_]*, '-' allowed only in the last element, <=255 chars.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+\\.[A-Za-z_-][A-Za-z0-9_-]*$"
+    },
+    "busName": {
+      "description": "Well-known D-Bus name, optionally ending in '.*' (prefix wildcard), as accepted by flatpak_verify_dbus_name.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[A-Za-z_-][A-Za-z0-9_-]*(\\.[A-Za-z_-][A-Za-z0-9_-]*)+(\\.\\*)?$"
+    },
+    "busPolicy": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/busName" },
+      "additionalProperties": { "enum": ["see", "talk", "own"] }
+    },
+    "condition": {
+      "type": "string",
+      "pattern": "^!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal)$"
+    },
+    "match": {
+      "description": "Provenance. Informational for the launcher (logged with FLATNIX_DEBUG); consumed by the report and tests.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "method", "package", "layers", "dropped"],
+      "properties": {
+        "source": {
+          "description": "Base layer: flathub = DB entry; strict = flatnix strict default context; empty = replacePermissions=true.",
+          "enum": ["flathub", "strict", "empty"]
+        },
+        "method": {
+          "description": "Which resolution step produced appId (architecture.md 5.2).",
+          "enum": [
+            "override",
+            "metainfo",
+            "launchable",
+            "desktop-id",
+            "alias",
+            "heuristic",
+            "own-id",
+            "synthesized"
+          ]
+        },
+        "dbRef": { "type": "string", "pattern": "^app/[^/]+/[^/]+/[^/]+$" },
+        "dbCommit": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "dbGenerated": { "type": "string" },
+        "eolRebasedFrom": { "type": "string" },
+        "heuristicCandidates": { "type": "array", "items": { "type": "string" } },
+        "package": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "outputs"],
+          "properties": {
+            "name": { "type": "string" },
+            "pname": { "type": "string" },
+            "version": { "type": "string" },
+            "outputs": {
+              "description": "Original output name -> store path (only outputs relevant to this group).",
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/storePath" }
+            },
+            "owner": {
+              "description": "Store path owning this group's desktop files (differs from outputs.out for aggregates).",
+              "$ref": "#/$defs/storePath"
+            }
+          }
+        },
+        "desktopFiles": {
+          "description": "Desktop file basenames sharing this profile; the first one is the primary.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^/]+\\.desktop$" }
+        },
+        "alias": {
+          "description": "Basename of the hidden <appId>.desktop alias, or null when the primary already has that name.",
+          "type": ["string", "null"]
+        },
+        "layers": {
+          "description": "Applied permission layers in order, e.g. flathub:<id>, strict, nix-overrides:<id>, module:apps.<name>.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "dropped": {
+          "description": "Items removed by mkprofile filters, with reasons.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "value", "reason"],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "environment",
+                  "filesystem",
+                  "socket",
+                  "device",
+                  "feature",
+                  "shared",
+                  "persistent",
+                  "bus-name",
+                  "dbus-service",
+                  "systemd-unit",
+                  "propagated",
+                  "other"
+                ]
+              },
+              "value": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default", "path", "xdgDataDirs", "xdgConfigDirs", "binaries"],
+      "properties": {
+        "default": {
+          "description": "argv used when flatnix-run is called without a command (e.g. from the alias desktop file).",
+          "type": "array",
+          "minItems": 1,
+          "prefixItems": [{ "$ref": "#/$defs/storePath" }],
+          "items": { "type": "string" }
+        },
+        "path": {
+          "description": "PATH inside the sandbox, in order (replaces Flatpak's /app/bin:/usr/bin).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/storePath" }
+        },
+        "xdgDataDirs": {
+          "description": "Leading XDG_DATA_DIRS entries (group outputs' share dirs); the launcher appends /run/host/user-share, /run/host/profile-share/<n>..., /run/host/share.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/storePath" }
+        },
+        "xdgConfigDirs": {
+          "description": "Leading XDG_CONFIG_DIRS entries; the launcher appends /etc/xdg.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/storePath" }
+        },
+        "binaries": {
+          "description": "Wrapper bin name -> original executable it launches (informational; mirrors $out/bin).",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/storePath" }
+        },
+        "extraArgs": {
+          "description": "Long options the launcher inserts right after the command when it is one of `binaries` (e.g. --no-sandbox for Chromium-family browsers). Only --name or --name=value; never positional arguments or a bare --.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^--[A-Za-z0-9][A-Za-z0-9_-]*(=[^\\u0000\\n]*)?$"
+          }
+        }
+      }
+    },
+    "context": {
+      "description": "Flatpak [Context] after merging (flattened: no '!' entries except in filesystems, where '!path' means hide). Values use exact Flatpak keyfile tokens; conditional entries use 'if:<perm>:<cond>'.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shared", "sockets", "devices", "features", "filesystems", "persistent"],
+      "properties": {
+        "shared": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^((network|ipc)|if:(network|ipc):!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal))$"
+          }
+        },
+        "sockets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^((x11|wayland|pulseaudio|session-bus|system-bus|fallback-x11|ssh-auth|pcsc|cups|gpg-agent|inherit-wayland-socket)|if:(x11|wayland|pulseaudio|session-bus|system-bus|fallback-x11|ssh-auth|pcsc|cups|gpg-agent|inherit-wayland-socket):!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal))$"
+          }
+        },
+        "devices": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^((dri|all|kvm|shm|input|usb)|if:(dri|all|kvm|shm|input|usb):!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal))$"
+          }
+        },
+        "features": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^((devel|multiarch|bluetooth|canbus|per-app-dev-shm)|if:(devel|multiarch|bluetooth|canbus|per-app-dev-shm):!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal))$"
+          }
+        },
+        "filesystems": {
+          "description": "Flatpak filesystem tokens with optional :ro|:rw|:create suffix (default rw), '!' prefix = hide. Refused prefixes (xdg-run/.flatpak*, xdg-run/.dbus-proxy, ...) never appear here.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^!?(host|host-os|host-etc|host-root|host-reset|home|xdg-(desktop|documents|download|music|pictures|public-share|templates|videos|config|cache|data|run)(/[^\\u0000\\n]*)?|~(/[^\\u0000\\n]*)?|/[^\\u0000\\n]+)(:(ro|rw|create|reset))?$",
+            "not": { "pattern": "^!?xdg-run/(\\.flatpak|\\.flatpak-helper|\\.dbus-proxy|\\.flatnix|flatpak-info)(/|:|$)" }
+          }
+        },
+        "persistent": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$", "not": { "pattern": "(^|/)\\.\\.(/|$)" } }
+        }
+      }
+    },
+    "extraBind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["src", "mode"],
+      "properties": {
+        "src": {
+          "description": "Absolute path, '~/…' (host $HOME) or '$XDG_RUNTIME_DIR/…'. Expanded at launch.",
+          "type": "string",
+          "pattern": "^(/|~/|\\$XDG_RUNTIME_DIR/)[^\\u0000\\n]*$"
+        },
+        "dest": {
+          "description": "Sandbox path; same expansion; default = src.",
+          "type": "string",
+          "pattern": "^(/|~/|\\$XDG_RUNTIME_DIR/)[^\\u0000\\n]*$"
+        },
+        "mode": { "enum": ["ro", "rw", "dev"] },
+        "optional": { "type": "boolean", "default": false, "description": "Use --*-bind-try semantics (missing src is skipped)." },
+        "create": { "type": "boolean", "default": false, "description": "mkdir -p src (0755) before binding (like :create)." }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["context", "sessionBus", "systemBus", "a11yBus", "environment", "policies", "usb", "dconf", "extraBinds"],
+      "properties": {
+        "context": { "$ref": "#/$defs/context" },
+        "sessionBus": { "$ref": "#/$defs/busPolicy" },
+        "systemBus": { "$ref": "#/$defs/busPolicy" },
+        "a11yBus": { "$ref": "#/$defs/busPolicy" },
+        "environment": {
+          "description": "[Environment]: string = set (may be empty), null = unset (from unset-environment / --unset-env).",
+          "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^[^=\\u0000\\n]+$" },
+          "additionalProperties": { "type": ["string", "null"] }
+        },
+        "policies": {
+          "description": "[Policy <subsystem>] groups: subsystem -> key -> values.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "usb": {
+          "description": "[USB Devices] group, copied verbatim.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enumerable-devices": { "type": "array", "items": { "type": "string" } },
+            "hidden-devices": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "dconf": {
+          "description": "[X-DConf] group, copied verbatim into /.flatpak-info (no bind effect in v1).",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "extraBinds": {
+          "description": "flatnix extension (not representable in Flatpak metadata, never written to /.flatpak-info).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/extraBind" }
+        }
+      }
+    },
+    "hostClosures": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "fallback"],
+      "properties": {
+        "index": {
+          "description": "Host closure index files, tried in order; missing files are skipped silently. Format: docs/profile-schema.md 'host.json'.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(/|~/)[^\\u0000\\n]*$" }
+        },
+        "fallback": {
+          "description": "What to do for a host store root not found in any index.",
+          "enum": ["nix-store", "none"]
+        }
+      }
+    },
+    "seccomp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filtersDir"],
+      "properties": {
+        "filtersDir": {
+          "description": "Output of seccomp/filters.nix. File = <filtersDir>/<name>.bpf, name = 'base' or enabled flags of devel,multiarch,bluetooth,canbus joined by '-' in that order.",
+          "$ref": "#/$defs/storePath"
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bwrap", "xdgDbusProxy", "waylandSecurityContext", "nixStore", "gpgconf"],
+      "properties": {
+        "bwrap": { "description": "bwrap executable (never looked up in PATH). setuid => no --unshare-user/--disable-userns (Flatpak rule).", "$ref": "#/$defs/absPath" },
+        "xdgDbusProxy": { "$ref": "#/$defs/absPath" },
+        "waylandSecurityContext": {
+          "description": "'builtin' = in-process wayland client in flatnix-run (v1). A path is reserved for a future external helper.",
+          "oneOf": [{ "const": "builtin" }, { "$ref": "#/$defs/absPath" }]
+        },
+        "nixStore": { "description": "nix-store for hostClosures.fallback = nix-store; null disables.", "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] },
+        "gpgconf": { "description": "gpgconf for the gpg-agent socket; null => gpg-agent socket unavailable.", "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] }
+      }
+    },
+    "fhs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binSh", "usrBinEnv"],
+      "properties": {
+        "binSh": { "description": "Target of /bin/sh symlink (must be in storeClosure).", "$ref": "#/$defs/storePath" },
+        "usrBinEnv": { "description": "Target of /usr/bin/env symlink (must be in storeClosure).", "$ref": "#/$defs/storePath" }
+      }
+    },
+    "flatpakInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "branch", "arch", "flatpakVersion"],
+      "properties": {
+        "runtime": { "type": "string", "pattern": "^runtime/[^/]+/[^/]+/[^/]+$" },
+        "branch": { "type": "string" },
+        "arch": { "enum": ["x86_64", "aarch64", "i386", "arm"] },
+        "flatpakVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readOnlyRoot", "waylandSecurityContext", "systemdScope", "documentPortal", "a11yBus", "extraEnvPassthrough"],
+      "properties": {
+        "readOnlyRoot": { "type": "boolean", "description": "--remount-ro / last; $HOME becomes --tmpfs (architecture.md 6.3)." },
+        "waylandSecurityContext": { "enum": ["auto", "require", "off"] },
+        "systemdScope": { "type": "boolean" },
+        "documentPortal": { "type": "boolean" },
+        "a11yBus": { "type": "boolean", "description": "false = Flatpak's no-a11y-bus (also written as [Instance] no-a11y-bus=true)." },
+        "runtimeOverrides": { "type": "boolean", "description": "Merge /etc/flatnix/overrides and $XDG_DATA_HOME/flatnix/overrides at launch (roadmap-v2.md section 5). Absent = false." },
+        "extraEnvPassthrough": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+        }
+      }
+    }
+  }
+}

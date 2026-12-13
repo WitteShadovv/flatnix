@@ -1,0 +1,447 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Checks one built flatnix wrapper against the contract and a set of
+# per-test expectations.
+#   python3 -I -B check_wrapper.py <lib/mkprofile> <profile.schema.json> <case.json>
+#
+# case.json: { name, wrapper: {out: path, ...}, original: {out: path, ...},
+#              launcher, forbiddenInClosure: [...], expect: {...} }
+
+import json
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import jsonschema  # noqa: E402
+from flatnix_mkprofile.cli import check_profile  # noqa: E402
+from flatnix_mkprofile.keyfile import KeyFile  # noqa: E402
+from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs  # noqa: E402
+
+with open(sys.argv[2]) as f:
+    SCHEMA = json.load(f)
+with open(sys.argv[3]) as f:
+    CASE = json.load(f)
+
+ERRORS = []
+# Independent of the implementation's own lists (wrap.py).
+UNIT_DIRS = ("lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user")
+HOST_LOADED = (
+    "share/fish",
+    "share/bash-completion",
+    "share/zsh",
+    "etc/profile.d",
+    "etc/xdg/plasma-workspace/env",
+    "lib/gtk-3.0",
+    "lib/gtk-4.0",
+    "lib/gio/modules",
+    "lib/gstreamer-1.0",
+    "lib/qt-*",
+    "share/p11-kit/modules",
+    "share/gnome-shell/extensions",
+)
+
+
+def _glob_prefix(base, pre):
+    d, _, stem = pre.rpartition("/")
+    try:
+        return [d + "/" + n for n in os.listdir(os.path.join(base, d)) if n.startswith(stem)]
+    except OSError:
+        return []
+
+
+def err(msg):
+    ERRORS.append(msg)
+
+
+def store_root(p):
+    if not p.startswith("/nix/store/"):
+        return None
+    return "/nix/store/" + p[len("/nix/store/") :].split("/", 1)[0]
+
+
+name = CASE["name"]
+W = CASE["wrapper"]
+ORIG = CASE["original"]
+E = CASE.get("expect", {})
+launcher = CASE["launcher"]
+
+# --- outputs -----------------------------------------------------------------
+for o, path in W.items():
+    if o in E.get("symlinkOutputs", []):
+        # not built by the wrapper (the original output itself), or a symlink
+        if path != ORIG[o] and (not os.path.islink(path) or os.readlink(path) != ORIG[o]):
+            err(f"output {o} should be the original {ORIG[o]}")
+
+if E.get("decision") == "passthrough":
+    for o, path in W.items():
+        if os.path.islink(path) and os.readlink(path) == ORIG[o]:
+            continue
+        if E.get("propagatedRewrite"):
+            continue
+        err(f"passthrough output {o} is not a symlink to the original")
+    if os.path.exists(os.path.join(W["out"], MANIFEST_REL)) and not os.path.islink(W["out"]):
+        err("passthrough output has a manifest")
+    out = W["out"]
+else:
+    out = W[E.get("primaryOutput", "out")]
+    mpath = os.path.join(out, MANIFEST_REL)
+    if os.path.lexists(os.path.join(out, "share/flatnix/manifest.json")) and not os.path.lexists(
+        os.path.join(ORIG[E.get("primaryOutput", "out")], "share/flatnix/manifest.json")
+    ):
+        err("share/flatnix/manifest.json must not exist (collides in buildEnv)")
+    if not os.path.isfile(mpath):
+        err(f"no manifest at {mpath}")
+        print("\n".join(ERRORS))
+        sys.exit(1)
+    with open(mpath) as f:
+        M = json.load(f)
+    if M["decision"] != "wrapped":
+        err("manifest decision {}".format(M["decision"]))
+    groups = {g["appId"]: g for g in M["groups"]}
+    if set(groups) != set(E.get("groups", {})):
+        err("groups {} != expected {}".format(sorted(groups), sorted(E.get("groups", {}))))
+    v = jsonschema.Draft202012Validator(SCHEMA)
+    group_owner_roots = set()
+    group_roots_by_app = {}
+    profiles = {}
+    for app_id, g in groups.items():
+        if g.get("passthrough"):
+            continue
+        ppath = os.path.join(out, g["profile"])
+        with open(ppath) as f:
+            prof = json.load(f)
+        profiles[app_id] = prof
+        for e in v.iter_errors(prof):
+            err(f"{app_id}: schema: {e.json_path}: {e.message}")
+        for e in check_profile(ppath):
+            err(f"{app_id}: check-profile: {e}")
+        if prof["appId"] != app_id:
+            err("profile appId mismatch")
+        if not prof["storeClosure"].startswith(out + "/"):
+            err("storeClosure not inside the wrapper")
+        with open(prof["storeClosure"]) as f:
+            closure = set(f.read().split())
+        for bad in CASE.get("forbiddenInClosure", []):
+            if bad in closure:
+                err(f"{app_id}: {bad} must not be in the closure (runs outside the sandbox)")
+        for k in ("binSh", "usrBinEnv"):
+            if store_root(prof["fhs"][k]) not in closure:
+                err(f"fhs.{k} not in closure")
+        for p in prof["command"]["path"]:
+            if store_root(p) not in closure:
+                err(f"path entry {p} not in closure")
+        pkg = prof["match"]["package"]
+        for p in pkg["outputs"].values():
+            group_owner_roots.add(p)
+        group_owner_roots.add(pkg["owner"])
+        group_roots_by_app[app_id] = set(pkg["outputs"].values()) | {pkg["owner"]}
+        # --- expectations per group
+        ex = E["groups"][app_id]
+        for k in ("method", "source"):
+            if k in ex and prof["match"][k] != ex[k]:
+                err("{}: match.{} = {}, expected {}".format(app_id, k, prof["match"][k], ex[k]))
+        if "desktopFiles" in ex and prof["match"]["desktopFiles"] != ex["desktopFiles"]:
+            err(
+                "{}: desktopFiles {} != {}".format(
+                    app_id, prof["match"]["desktopFiles"], ex["desktopFiles"]
+                )
+            )
+        if "alias" in ex and prof["match"]["alias"] != ex["alias"]:
+            err("{}: alias {} != {}".format(app_id, prof["match"]["alias"], ex["alias"]))
+        if "layers" in ex and prof["match"]["layers"] != ex["layers"]:
+            err("{}: layers {} != {}".format(app_id, prof["match"]["layers"], ex["layers"]))
+        for k, val in ex.get("permissions", {}).items():
+            if prof["permissions"][k] != val:
+                err(
+                    "{}: permissions.{} = {}, expected {}".format(
+                        app_id, k, prof["permissions"][k], val
+                    )
+                )
+        for k, val in ex.get("context", {}).items():
+            got = prof["permissions"]["context"][k]
+            if sorted(got) != sorted(val):
+                err(f"{app_id}: context.{k} = {got}, expected {val}")
+        for k, val in ex.get("options", {}).items():
+            if prof["options"][k] != val:
+                err("{}: options.{} = {}, expected {}".format(app_id, k, prof["options"][k], val))
+        if "dbusExported" in ex and sorted(g["dbusServices"]["exported"]) != sorted(
+            ex["dbusExported"]
+        ):
+            err(
+                "{}: exported services {} != {}".format(
+                    app_id, g["dbusServices"]["exported"], ex["dbusExported"]
+                )
+            )
+        if "dbusRemoved" in ex and sorted(g["dbusServices"]["removed"]) != sorted(
+            ex["dbusRemoved"]
+        ):
+            err(
+                "{}: removed services {} != {}".format(
+                    app_id, g["dbusServices"]["removed"], ex["dbusRemoved"]
+                )
+            )
+        if "units" in ex and sorted(g["systemdUnits"]) != sorted(ex["units"]):
+            err("{}: units {} != {}".format(app_id, g["systemdUnits"], ex["units"]))
+        if "bins" in ex and sorted(g["bins"]) != sorted(ex["bins"]):
+            err("{}: bins {} != {}".format(app_id, g["bins"], ex["bins"]))
+        for bad in ex.get("closureExcludes", []):
+            if bad in closure:
+                err(f"{app_id}: {bad} must not be in the group closure")
+        if (
+            "heuristicCandidates" in ex
+            and prof["match"].get("heuristicCandidates") != ex["heuristicCandidates"]
+        ):
+            err(
+                "{}: heuristicCandidates {} != {}".format(
+                    app_id, prof["match"].get("heuristicCandidates"), ex["heuristicCandidates"]
+                )
+            )
+        if "defaultCommand" in ex and prof["command"]["default"] != ex["defaultCommand"]:
+            err(
+                "{}: command.default {} != {}".format(
+                    app_id, prof["command"]["default"], ex["defaultCommand"]
+                )
+            )
+        if "extraArgs" in ex and prof["command"].get("extraArgs", []) != ex["extraArgs"]:
+            err(
+                "{}: command.extraArgs {} != {}".format(
+                    app_id, prof["command"].get("extraArgs"), ex["extraArgs"]
+                )
+            )
+        if (
+            "innerSandboxDisabled" in ex
+            and g.get("innerSandboxDisabled") != ex["innerSandboxDisabled"]
+        ):
+            err(
+                "{}: innerSandboxDisabled {} != {}".format(
+                    app_id, g.get("innerSandboxDisabled"), ex["innerSandboxDisabled"]
+                )
+            )
+        if "closureInfo" in ex:
+            with open(ex["closureInfo"]) as f:
+                want = set(f.read().split())
+            if want != closure:
+                err(
+                    f"{app_id}: storeClosure != closureInfo of the expected roots"
+                    f" (+{len(closure - want):d}/-{len(want - closure):d}):"
+                    f" {sorted(closure ^ want)[:5]}"
+                )
+        if "compareExample" in ex:
+            with open(ex["compareExample"]) as f:
+                txt = f.read()
+            for a, b in ex.get("compareReplace", {}).items():
+                txt = txt.replace(a, b)
+            exa = json.loads(txt)
+            if ex.get("compareSortContext"):
+                for d in (prof, exa):
+                    for k, val in d["permissions"]["context"].items():
+                        d["permissions"]["context"][k] = sorted(val)
+            for path in ex.get("compareKeys", []):
+                a, b = prof, exa
+                for k in path.split("."):
+                    a, b = a[k], b[k]
+                if a != b:
+                    err(
+                        f"{app_id}: {path} differs from docs example:\n"
+                        f"  got      {a}\n  expected {b}"
+                    )
+
+    # --- I8: everything executable of a group goes through the launcher ----
+    unwrapped = {u["bin"] for u in M.get("unwrappedBins", [])}
+    for wpath in W.values():
+        if os.path.islink(wpath):
+            continue
+        for bd in ("bin", "sbin"):
+            d = os.path.join(wpath, bd)
+            if not os.path.isdir(d):
+                continue
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                rel = bd + "/" + n
+                if os.path.islink(p):
+                    real = os.path.realpath(p)
+                    if (
+                        os.access(real, os.X_OK)
+                        and not os.path.isdir(real)
+                        and rel not in unwrapped
+                    ):
+                        if store_root(real) in group_owner_roots:
+                            err(f"I8: {rel} is an unwrapped symlink into a sandboxed group")
+                    continue
+                with open(p, errors="replace") as f:
+                    txt = f.read()
+                if not txt.startswith("#!") or (launcher + " --profile ") not in txt:
+                    err(f"{rel} is not a flatnix launch script")
+                else:
+                    prof = txt.split(" --profile ", 1)[1].split(" ", 1)[0]
+                    if not os.path.isfile(prof):
+                        err(f"{rel} references missing profile {prof}")
+        for sub, key, grp in (
+            ("share/applications", "Exec", None),
+            ("etc/xdg/autostart", "Exec", None),
+            ("share/dbus-1/services", "Exec", "D-BUS Service"),
+        ):
+            d = os.path.join(wpath, sub)
+            if not os.path.isdir(d):
+                continue
+            for n in sorted(os.listdir(d)):
+                p = os.path.join(d, n)
+                if not (n.endswith(".desktop") or n.endswith(".service")):
+                    continue
+                if os.path.islink(p):
+                    if store_root(os.path.realpath(p)) in group_owner_roots:
+                        kf = KeyFile.load(p)
+                        if grp is None and kf.get("Desktop Entry", "Type") != "Application":
+                            continue
+                        err(f"I8: {sub}/{n} of a sandboxed group was not rewritten")
+                    continue
+                kf = KeyFile.load(p)
+                groups_to_check = (
+                    [grp]
+                    if grp
+                    else [
+                        x
+                        for x in kf.group_names()
+                        if x == "Desktop Entry" or x.startswith("Desktop Action ")
+                    ]
+                )
+                for gname in groups_to_check:
+                    ex = kf.get(gname, key)
+                    if ex is not None and not ex.startswith(launcher + " --profile "):
+                        err(f"{sub}/{n} [{gname}] Exec does not go through the launcher: {ex}")
+                if grp is None and kf.get("Desktop Entry", "X-Flatpak") is None:
+                    err(f"{sub}/{n} has no X-Flatpak")
+        # units and drop-ins: every command line naming a group store path
+        # goes through the launcher; units of a group (rewritten files or
+        # links into a group) run nothing else outside it either (escape
+        # review D2), and none is enabled by a .wants/.requires link.
+        for ud in UNIT_DIRS:
+            d = os.path.join(wpath, ud)
+            for dirpath, _dn, filenames in os.walk(d, followlinks=True):
+                reld = os.path.relpath(dirpath, d)
+                for n in filenames:
+                    p = os.path.join(dirpath, n)
+                    ours = not os.path.islink(p) or (
+                        store_root(os.path.realpath(p)) in group_owner_roots | {wpath}
+                    )
+                    if reld.endswith((".wants", ".requires", ".upholds")):
+                        if ours:
+                            err(f"D2: {os.path.relpath(p, wpath)} enables a group unit")
+                        continue
+                    try:
+                        with open(p, errors="replace") as f:
+                            lines = f.read().splitlines()
+                    except OSError:
+                        continue
+                    for ln in lines:
+                        k = ln.split("=", 1)[0].strip()
+                        if k not in EXEC_KEYS:
+                            continue
+                        v = ln.split("=", 1)[1].lstrip("-@:+!").strip()
+                        through = (" " + v).startswith(" " + launcher + " --profile ")
+                        if through or not v:
+                            continue
+                        prog = v.split()[0]
+                        harmless = os.path.basename(prog) in ("kill", "true", "false") and (
+                            "/" not in prog
+                            or os.path.dirname(prog) in ("/run/current-system/sw/bin", "/bin")
+                        )
+                        if store_refs(ln) & group_owner_roots or (ours and not harmless):
+                            err(
+                                f"I8: {os.path.relpath(p, wpath)}: {ln}"
+                                " does not go through the launcher"
+                            )
+        # code that unsandboxed host programs load from every profile
+        # (escape review D3)
+        for t in HOST_LOADED:
+            for top in [t] if not t.endswith("*") else _glob_prefix(wpath, t[:-1]):
+                d = os.path.join(wpath, top)
+                if not os.path.lexists(d):
+                    continue
+                for dirpath, _dn, filenames in os.walk(d, followlinks=True):
+                    for n in filenames:
+                        p = os.path.join(dirpath, n)
+                        if store_root(os.path.realpath(p)) in group_owner_roots | {wpath}:
+                            err(f"D3: {os.path.relpath(p, wpath)}: host-loaded file of a group")
+                if os.path.isfile(d) and store_root(os.path.realpath(d)) in group_owner_roots:
+                    err(f"D3: {top}: host-loaded file of a group")
+        # nothing else may start a group program outside the launcher
+        for dirpath, dirnames, filenames in os.walk(wpath, followlinks=True):
+            rel = os.path.relpath(dirpath, wpath)
+            if rel.startswith(
+                ("share/icons", "share/locale", "share/man", "share/doc", "share/help")
+            ):
+                dirnames[:] = []
+                continue
+            for n in filenames:
+                p = os.path.join(dirpath, n)
+                try:
+                    if os.path.getsize(p) > 256 * 1024:
+                        continue
+                    with open(p, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    continue
+                if b"\0" in data:
+                    continue
+                for ln in data.decode("utf-8", "replace").splitlines():
+                    s2 = ln.strip()
+                    if not (s2.startswith("Exec") or s2.startswith('"path"')):
+                        continue
+                    if (
+                        store_refs(s2) & group_owner_roots
+                        and launcher not in s2
+                        and not s2.startswith("TryExec")
+                    ):
+                        if s2.startswith('"path"') and wpath in s2:
+                            continue
+                        err(
+                            f"I8: {os.path.relpath(p, wpath)}: {s2[:200]}"
+                            " starts a group program outside the launcher"
+                        )
+    for k, v in E.get("manifest", {}).items():
+        if M.get(k) != v:
+            err(f"manifest.{k} = {M.get(k)}, expected {v}")
+    for rel in E.get("mustExist", []):
+        if not os.path.lexists(os.path.join(out, rel)):
+            err(f"missing {rel}")
+    for rel in E.get("mustNotExist", []):
+        if os.path.lexists(os.path.join(out, rel)):
+            err(f"unexpected {rel}")
+    for rel, target in E.get("symlinks", {}).items():
+        p = os.path.join(out, rel)
+        if not os.path.islink(p) or os.readlink(p) != target:
+            err(f"{rel} should be a symlink to {target}")
+    if "unwrappedBins" in E and sorted(unwrapped) != sorted(E["unwrappedBins"]):
+        err("unwrappedBins {} != {}".format(sorted(unwrapped), E["unwrappedBins"]))
+
+for rel, needle in E.get("fileContains", {}).items():
+    p = os.path.join(W["out"], rel)
+    try:
+        with open(p) as f:
+            txt = f.read()
+    except OSError as e:
+        err(f"cannot read {rel}: {e}")
+        continue
+    for nd in [needle] if isinstance(needle, str) else needle:
+        if nd not in txt:
+            err(f"{rel} does not contain {nd!r}")
+
+for rel, needle in E.get("fileLacks", {}).items():
+    p = os.path.join(W["out"], rel)
+    try:
+        with open(p) as f:
+            txt = f.read()
+    except OSError as e:
+        err(f"cannot read {rel}: {e}")
+        continue
+    for nd in [needle] if isinstance(needle, str) else needle:
+        if nd in txt:
+            err(f"{rel} contains {nd!r}")
+
+if ERRORS:
+    print(f"FAIL {name}:")
+    for e in ERRORS:
+        print("  - " + e)
+    sys.exit(1)
+print(f"ok {name}")

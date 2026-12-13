@@ -1,0 +1,188 @@
+# Lint, unit-test, build and run the NixOS VM tests against nixos-unstable (the
+# lock file) and nixos-26.11, and push what was built (the launcher, the seccomp
+# filters, the VM test closures) to the Cachix cache named by the repository
+# variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
+name: CI
+on:
+  # main, and every pull request (one run per change: a branch pushed to this
+  # repository is tested through its pull request, not twice)
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # the weekly database update (db-update.yml) runs all of this on the commit
+  # it proposes, before it opens a pull request for it
+  workflow_call:
+    inputs:
+      ref:
+        description: the commit to test
+        type: string
+        required: true
+    secrets:
+      CACHIX_AUTH_TOKEN:
+        required: false
+  schedule:
+    # daily: catch nixpkgs changes that break the module, and fill the binary cache
+    # for the nixpkgs revisions users have just updated to
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: read
+
+# a newer push to the same branch replaces a run still in progress; the daily
+# run has a group of its own, so that a push to main does not cancel it
+concurrency:
+  group: ci-${{ github.event_name == 'schedule' && 'schedule' || inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Linters (nixfmt, deadnix, statix, ruff, rustfmt, clippy, clang-format, shellcheck, actionlint, zizmor, check-jsonschema, file hygiene)
+        run: nix develop --command just lint
+      - name: Unit tests (launcher, mkprofile, database, seccomp filters)
+        run: |
+          # The seccomp tests run bwrap, which needs an unprivileged user
+          # namespace; Ubuntu 24.04 keeps those from programs without an
+          # AppArmor profile, such as anything from the Nix store.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          nix develop --command just unit
+      - name: Every output of the flake evaluates
+        run: nix flake check --no-build
+
+  # x86_64 and aarch64 are separate jobs, so that the x86_64 VM tests need not wait
+  # for the aarch64 builds
+  build-x86_64:
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        runner: [ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+    steps: &build-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: vars.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build the packages and every check except the VM tests
+        run: |
+          # seccomp-behaviour runs bwrap inside the Nix build sandbox (see the
+          # lint job's unit tests for why this is needed on Ubuntu 24.04)
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          NIXPKGS="" HM=""
+          # Home Manager (checks-only input) from the matching release branch
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH" \
+            HM="github:nix-community/home-manager/release-$NIXPKGS_BRANCH"
+          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          # db-consistency fails when an alias names an app that left Flathub:
+          # the check a database update needs
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
+            ${HM:+--override-input home-manager "$HM"} \
+            ".#packages.$SYSTEM.flatnix-run" ".#packages.$SYSTEM.flatnix-run-probe" \
+            ".#packages.$SYSTEM.seccomp-filters" ".#packages.$SYSTEM.flathub-db" \
+            ".#packages.$SYSTEM.probe" ".#checks.$SYSTEM.profile-schema" \
+            ".#checks.$SYSTEM.lib-tests" ".#checks.$SYSTEM.consumer" \
+            ".#checks.$SYSTEM.db-consistency" ".#checks.$SYSTEM.db-units" \
+            ".#checks.$SYSTEM.seccomp-behaviour" ".#checks.$SYSTEM.options-doc" \
+            ".#checks.$SYSTEM.mkprofile" \
+            ".#checks.$SYSTEM.eval-home-manager-nixos" \
+            ".#checks.$SYSTEM.eval-home-manager-standalone" \
+            ".#checks.$SYSTEM.home-manager-standalone"
+
+  build-aarch64:
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        runner: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+    steps: *build-steps
+
+  vm-tests-x86_64:
+    needs: build-x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        # nixos-basic is an alias of vm-sandbox (tests/vm/default.nix)
+        test:
+          - vm-basic
+          - vm-sandbox
+          - vm-sandbox-dbus-daemon
+          - vm-strict
+          - vm-process
+          - vm-wayland
+          - vm-gpu
+          - vm-sockets
+          - vm-dbus-precedence-broker
+          - vm-dbus-precedence-dbus-daemon
+          - vm-electron
+          - vm-electron-inner-sandbox
+          - vm-home-manager-nixos
+          - vm-home-manager-standalone
+        runner: [ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    # the VM tests' own globalTimeout is 30 minutes
+    timeout-minutes: 90
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Enable KVM
+        # Without KVM a VM test would not finish in time; fail rather than skip, so
+        # that a green run means the tests ran. (GitHub's arm64 runners have no
+        # /dev/kvm, 2026-12, which is why aarch64 is only built here.)
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+            echo "HAVE_KVM=1" >> "$GITHUB_ENV"
+          else
+            echo "::error::no /dev/kvm on $RUNNER_ARCH: the VM tests cannot run"
+            exit 1
+          fi
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        if: env.HAVE_KVM == '1'
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: env.HAVE_KVM == '1' && vars.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Run the VM test
+        if: env.HAVE_KVM == '1'
+        run: |
+          NIXPKGS="" HM=""
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH" \
+            HM="github:nix-community/home-manager/release-$NIXPKGS_BRANCH"
+          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
+            ${HM:+--override-input home-manager "$HM"} ".#checks.$SYSTEM.$TEST"

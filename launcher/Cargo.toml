@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+[package]
+name = "flatnix"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.1-or-later"
+description = "Flatpak-equivalent bubblewrap sandbox launcher for Nix-installed applications"
+publish = false
+rust-version = "1.80"
+
+[lib]
+name = "flatnix"
+path = "src/lib.rs"
+
+[[bin]]
+name = "flatnix-run"
+path = "src/bin/flatnix-run.rs"
+
+# Debug/cross-check tool: the Rust context parser and the semantic profile
+# check. The build-time wrapper builder is the Python `flatnix-mkprofile`
+# in lib/mkprofile (docs/interfaces.md 3).
+[[bin]]
+name = "flatnix-profile-tool"
+path = "src/bin/flatnix-profile-tool.rs"
+
+# PROTOTYPE (docs/roadmap-v2.md): `flatpak run <flatnix app>` dispatcher.
+[[bin]]
+name = "flatpak-shim"
+path = "src/bin/flatpak-shim.rs"
+
+[features]
+default = []
+# Honour FLATNIX_PROBE / FLATNIX_PROBE_DIR (tests only; docs/interfaces.md 2.4).
+probe-hook = []
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = "debuginfo"

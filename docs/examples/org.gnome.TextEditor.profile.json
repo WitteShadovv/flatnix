@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.gnome.TextEditor",
+  "match": {
+    "source": "flathub",
+    "method": "metainfo",
+    "dbRef": "app/org.gnome.TextEditor/x86_64/stable",
+    "dbCommit": "8effd3457368016ed2bcb2a7b7c5058938c7ad949050d282c4337951a91941a4",
+    "dbGenerated": "2026-12-13T11:55:17Z",
+    "package": {
+      "name": "gnome-text-editor-51.0",
+      "pname": "gnome-text-editor",
+      "version": "51.0",
+      "outputs": { "out": "/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0" },
+      "owner": "/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0"
+    },
+    "desktopFiles": ["org.gnome.TextEditor.desktop"],
+    "alias": null,
+    "layers": ["flathub:org.gnome.TextEditor"],
+    "dropped": []
+  },
+  "command": {
+    "default": ["/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/bin/gnome-text-editor"],
+    "path": [
+      "/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/bin",
+      "/nix/store/s0ryk2sncfk30pcg9div4pkqizsw2cb4-flatpak-xdg-utils-1.0.6/bin",
+      "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin",
+      "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin"
+    ],
+    "xdgDataDirs": ["/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/share"],
+    "xdgConfigDirs": ["/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/etc/xdg"],
+    "binaries": {
+      "gnome-text-editor": "/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/bin/gnome-text-editor",
+      ".gnome-text-editor-wrapped": "/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped"
+    }
+  },
+  "permissions": {
+    "context": {
+      "shared": ["ipc"],
+      "sockets": ["fallback-x11", "wayland"],
+      "devices": ["dri"],
+      "features": [],
+      "filesystems": ["xdg-run/gvfsd", "host", "xdg-run/gvfs"],
+      "persistent": []
+    },
+    "sessionBus": {
+      "org.freedesktop.FileManager1": "talk",
+      "org.gtk.vfs.*": "talk"
+    },
+    "systemBus": {},
+    "a11yBus": {},
+    "environment": {},
+    "policies": {},
+    "usb": {},
+    "dconf": {},
+    "extraBinds": []
+  },
+  "storeClosure": "/nix/store/b5jw2rw7w1w5g3k9x8q4z2n6m0p1c7vd-gnome-text-editor-51.0/share/flatnix/org.gnome.TextEditor.closure",
+  "hostClosures": { "index": ["/etc/flatnix/host.json"], "fallback": "nix-store" },
+  "seccomp": { "filtersDir": "/nix/store/7xq0m3c9d2l5k8r1v4n6w0z3y7h2g5pa-flatnix-seccomp-filters" },
+  "tools": {
+    "bwrap": "/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin/bwrap",
+    "xdgDbusProxy": "/nix/store/wq824bdv7knz4k2y8db8nf1hsdgz3q4y-xdg-dbus-proxy-0.1.9/bin/xdg-dbus-proxy",
+    "waylandSecurityContext": "builtin",
+    "nixStore": "/run/current-system/sw/bin/nix-store",
+    "gpgconf": "/run/current-system/sw/bin/gpgconf"
+  },
+  "fhs": {
+    "binSh": "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/sh",
+    "usrBinEnv": "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin/env"
+  },
+  "flatpakInfo": {
+    "runtime": "runtime/org.flatnix.Platform/x86_64/26.11",
+    "branch": "stable",
+    "arch": "x86_64",
+    "flatpakVersion": "1.18.6"
+  },
+  "options": {
+    "readOnlyRoot": true,
+    "waylandSecurityContext": "auto",
+    "systemdScope": true,
+    "documentPortal": true,
+    "a11yBus": true,
+    "runtimeOverrides": false,
+    "extraEnvPassthrough": []
+  }
+}

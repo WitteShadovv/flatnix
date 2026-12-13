@@ -1,0 +1,152 @@
+{
+ "com.unique.Zapper": {
+  "command": "zapper-bin",
+  "context": {},
+  "environment": {},
+  "name": "com.unique.Zapper",
+  "sessionBus": {},
+  "systemBus": {}
+ },
+ "org.example.Good": {
+  "archOverrides": {
+   "aarch64": {
+    "command": "good-arm",
+    "dconf": null
+   }
+  },
+  "arches": [
+   "x86_64",
+   "aarch64"
+  ],
+  "command": "good-app",
+  "commits": {
+   "aarch64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "x86_64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "context": {
+   "devices": [
+    "dri",
+    "if:all:!has-input-device",
+    "if:kvm:no-such-condition"
+   ],
+   "features": [
+    "devel"
+   ],
+   "filesystems": [
+    "host",
+    "xdg-run/.flatpak/1234",
+    "xdg-run/pipewire-0",
+    "!~/.ssh",
+    "/run/user/1000/.dbus-proxy",
+    "home/Music:ro",
+    "xdg-config/foo//./bar/:create",
+    "/",
+    "/foo/../bar",
+    "nonsense"
+   ],
+   "persistent": [
+    ".mozilla/",
+    "",
+    "/abs",
+    ".."
+   ],
+   "shared": [
+    "ipc",
+    "network",
+    "bogus-share"
+   ],
+   "sockets": [
+    "x11",
+    "wayland",
+    "fallback-x11",
+    "if:pulseaudio:has-wayland",
+    "if:fallback-x11:true",
+    "made-up-socket"
+   ],
+   "unset-environment": [
+    "GTK_MODULES"
+   ]
+  },
+  "dconf": {
+   "migrate-path": "/org/example/good/"
+  },
+  "environment": {
+   "DATA": "/var/data/x",
+   "ELECTRON_TRASH": "gio",
+   "EMPTY": "",
+   "GIO_EXTRA_MODULES": "/app/lib/gio/modules",
+   "GTK_MODULES": "x",
+   "XCURSOR_PATH": "/run/host/user-share/icons:/run/host/share/icons"
+  },
+  "name": "org.example.Good",
+  "policy": {
+   "Tracker3": {
+    "dbus": [
+     "Music",
+     "!Pictures"
+    ]
+   }
+  },
+  "runtime": "org.gnome.Platform/x86_64/49",
+  "sessionBus": {
+   "1bad.name": "talk",
+   "org.example.Good.*": "own",
+   "org.gtk.vfs.*": "talk",
+   "org.weird.Policy": "bogus"
+  },
+  "systemBus": {
+   "org.freedesktop.UPower": "talk"
+  },
+  "usb": {
+   "enumerable-devices": [
+    "vnd:0FD9",
+    "all+vnd:1234",
+    "cls:0e:*"
+   ]
+  }
+ },
+ "org.example.New": {
+  "context": {
+   "shared": [
+    "network"
+   ]
+  },
+  "environment": {},
+  "name": "org.example.New",
+  "sessionBus": {},
+  "systemBus": {}
+ },
+ "org.example.Office": {
+  "command": "office",
+  "context": {},
+  "environment": {},
+  "name": "org.example.Office",
+  "sessionBus": {},
+  "systemBus": {}
+ },
+ "org.example.Old": {
+  "context": {},
+  "environment": {},
+  "eol": "renamed",
+  "eolRebase": "app/org.example.New/x86_64/stable",
+  "name": "org.example.Old",
+  "sessionBus": {},
+  "systemBus": {}
+ },
+ "org.one.Viewer": {
+  "command": "viewer",
+  "context": {},
+  "environment": {},
+  "name": "org.one.Viewer",
+  "sessionBus": {},
+  "systemBus": {}
+ },
+ "org.two.Viewer": {
+  "command": "viewer2",
+  "context": {},
+  "environment": {},
+  "name": "org.two.Viewer",
+  "sessionBus": {},
+  "systemBus": {}
+ }
+}

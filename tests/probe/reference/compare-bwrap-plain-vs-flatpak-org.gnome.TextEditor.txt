@@ -1,0 +1,277 @@
+A = bwrap-plain
+B = flatpak:org.gnome.TextEditor
+(changes read as: how B differs from A)
+
+=== MORE PERMISSIVE in B (108)
+  [filesystem] / entries: + [.flatpak-info, app, lib, sbin]
+  [filesystem] /.flatpak-info exists: false -> true
+  [filesystem] /app exists: false -> true
+  [filesystem] /bin entries_count: 1 -> 727
+  [filesystem] /dev entries: + [<gpu-2>, <gpu-3>, <gpu-4>, <gpu-5>, <gpu-7>, dri, udmabuf]
+  [filesystem] /dev/<gpu-2> exists: false -> true
+  [filesystem] /dev/<gpu-2> writable: false -> true  (host filesystem 0:9)
+  [filesystem] /dev/<gpu-7> exists: false -> true
+  [filesystem] /dev/<gpu-7> writable: false -> true  (host filesystem 0:9)
+  [filesystem] /dev/dri exists: false -> true
+  [filesystem] /etc entries: + [debuginfod, e2scrub.conf, gtk-3.0, issue.net, ld.so.cache, ld.so.conf, mke2fs.conf, moduli, pkcs11, profile.d, pulse, rc_keymaps, ... (+7)]
+  [filesystem] /home/$USER writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.config writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.gnupg writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.local/share writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.local/share/flatpak writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.mozilla writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.ssh writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/.var/app writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/Desktop writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/Documents writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/Downloads writable: false -> true  (host filesystem 254:0)
+  [filesystem] /home/$USER/Pictures writable: false -> true  (host filesystem 254:0)
+  [filesystem] /lib exists: false -> true
+  [filesystem] /nix/store entries_count: 106153 -> 106154
+  [filesystem] /run entries: + [.userns, build, build-runtime, flatpak, host]
+  [filesystem] /run/flatpak exists: false -> true
+  [filesystem] /run/host exists: false -> true
+  [filesystem] /run/user/1000 entries: + [.flatpak, app, flatpak-info, wayland-0]
+  [filesystem] /run/user/1000 writable: false -> true  (host filesystem 0:37)
+  [filesystem] /run/user/1000/.flatpak exists: false -> true
+  [filesystem] /sbin exists: false -> true
+  [filesystem] /tmp entries: + [.X11-unix]
+  [filesystem] /tmp/.X11-unix exists: false -> true
+  [filesystem] /tmp/<env>/home entries: + [.var]
+  [filesystem] /tmp/<env>/home writable: false -> true  (host filesystem 0:37)
+  [filesystem] /tmp/<env>/home/.var/app exists: false -> true
+  [filesystem] /tmp/<env>/home/.var/app writable: false -> true  (host filesystem 0:37)
+  [filesystem] /usr entries: + [.ref, etc, lib, lib64, libexec, manifest.json, sbin, share, x86_64-unknown-linux-gnu]
+  [filesystem] /var entries: + [config, data]
+  [filesystem] /var/run entries: + [.userns, build, build-runtime, flatpak, host]
+  [filesystem] /var/tmp writable: false -> true  (host filesystem 0:37)
+  [flatpak-info] Context.devices: + [dri]
+  [flatpak-info] Context.filesystems: + [host, xdg-run/gvfs, xdg-run/gvfsd]
+  [flatpak-info] Context.shared: + [ipc]
+  [flatpak-info] Context.sockets: + [fallback-x11, wayland]
+  [flatpak-info] Session Bus Policy names: + [org.freedesktop.FileManager1, org.gtk.vfs.*]
+  [mounts] /dev/<gpu-2> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-3> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-4> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-5> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/<gpu-7> writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/dri writable: false -> true  (host filesystem 0:9)
+  [mounts] /dev/udmabuf writable: false -> true  (host filesystem 0:9)
+  [mounts] /home writable: false -> true  (host filesystem 0:37)
+  [mounts] /home/$USER writable: false -> true  (host filesystem 254:0)
+  [mounts] /nix writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/flatpak/app/org.gnome.TextEditor writable: false -> true  (host filesystem 0:37)
+  [mounts] /run/host/bin writable: false -> true  (host filesystem 0:37)
+  [mounts] /run/host/etc writable: false -> true  (host filesystem 0:37)
+  [mounts] /run/host/etc/machine-id writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/etc/nixos writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/lib64 writable: false -> true  (host filesystem 0:37)
+  [mounts] /run/host/root writable: false -> true  (host filesystem 0:37)
+  [mounts] /run/host/root/boot writable: false -> true  (host filesystem 259:1)
+  [mounts] /run/host/root/dev writable: false -> true  (host filesystem 0:9)
+  [mounts] /run/host/root/dev/hugepages writable: false -> true  (host filesystem 0:34)
+  [mounts] /run/host/root/dev/mqueue writable: false -> true  (host filesystem 0:23)
+  [mounts] /run/host/root/dev/pts writable: false -> true  (host filesystem 0:38)
+  [mounts] /run/host/root/dev/shm writable: false -> true  (host filesystem 0:39)
+  [mounts] /run/host/root/etc/machine-id writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/root/etc/nixos writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/root/home/$USER writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/root/nix writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/root/proc writable: false -> true  (host filesystem 0:40)
+  [mounts] /run/host/root/proc/sys/fs/binfmt_misc writable: false -> true  (host filesystem 0:47)
+  [mounts] /run/host/root/run writable: false -> true  (host filesystem 0:30)
+  [mounts] /run/host/root/run/keys writable: false -> true  (host filesystem 0:41)
+  [mounts] /run/host/root/run/user/1000 writable: false -> true  (host filesystem 0:29)
+  [mounts] /run/host/root/run/user/1000/doc writable: false -> true  (host filesystem 0:71)
+  [mounts] /run/host/root/run/user/1000/gvfs writable: false -> true  (host filesystem 0:62)
+  [mounts] /run/host/root/run/wrappers writable: false -> true  (host filesystem 0:45)
+  [mounts] /run/host/root/sys writable: false -> true  (host filesystem 0:27)
+  [mounts] /run/host/root/sys/firmware/efi/efivars writable: false -> true  (host filesystem 0:31)
+  [mounts] /run/host/root/sys/fs/bpf writable: false -> true  (host filesystem 0:32)
+  [mounts] /run/host/root/sys/fs/cgroup writable: false -> true  (host filesystem 0:26)
+  [mounts] /run/host/root/sys/fs/fuse/connections writable: false -> true  (host filesystem 0:44)
+  [mounts] /run/host/root/sys/fs/pstore writable: false -> true  (host filesystem 0:28)
+  [mounts] /run/host/root/sys/fs/selinux writable: false -> true  (host filesystem 0:24)
+  [mounts] /run/host/root/sys/kernel/config writable: false -> true  (host filesystem 0:36)
+  [mounts] /run/host/root/sys/kernel/debug writable: false -> true  (host filesystem 0:11)
+  [mounts] /run/host/root/sys/kernel/security writable: false -> true  (host filesystem 0:10)
+  [mounts] /run/host/root/sys/kernel/tracing writable: false -> true  (host filesystem 0:16)
+  [mounts] /run/host/root/var/log writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/root/var/tmp writable: false -> true  (host filesystem 254:0)
+  [mounts] /run/host/usr writable: false -> true  (host filesystem 0:37)
+  [mounts] /run/user/1000 writable: false -> true  (host filesystem 0:37)
+  [mounts] /srv writable: false -> true  (host filesystem 0:37)
+  [mounts] /tmp/<env>/home/.var/app/org.gnome.TextEditor writable: false -> true  (host filesystem 0:37)
+  [mounts] /var/cache writable: false -> true  (host filesystem 0:37)
+  [mounts] /var/config writable: false -> true  (host filesystem 0:37)
+  [mounts] /var/data writable: false -> true  (host filesystem 0:37)
+  [mounts] /var/tmp writable: false -> true  (host filesystem 0:37)
+  [mounts] ambient host mounts: any writable: false -> true
+  [namespaces] cgroup.unshared: true -> false
+  [namespaces] ipc.unshared: true -> false
+  [namespaces] uts.unshared: true -> false
+  [sockets] runtime_dir_scan (reachable): + [/run/user/1000/wayland-0]
+
+=== LESS PERMISSIVE in B (124)
+  [dbus] session.ping org.freedesktop.DBus: true -> false
+  [dbus] session_uid_path.ping org.freedesktop.DBus: true -> false
+  [dbus] system.activatable_names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.Flatpak.SystemHelper, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.home1, org.freedesktop.hostname1, org.freedesktop.import1, org.freedesktop.locale1, ... (+12)]
+  [dbus] system.activatable_names: ambient names visible: true -> false
+  [dbus] system.connected: true -> false
+  [dbus] system.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.nm_dispatcher, org.freedesktop.systemd1]
+  [dbus] system.names: ambient names visible: true -> false
+  [dbus] system.ping <redacted-name>: true -> false
+  [dbus] system.ping org.freedesktop.PolicyKit1: true -> false
+  [dbus] system.ping org.freedesktop.UDisks2: true -> false
+  [dbus] system.ping org.freedesktop.UPower: true -> false
+  [dbus] system.ping org.freedesktop.login1: true -> false
+  [dbus] system.ping org.freedesktop.systemd1: true -> false
+  [dbus] system_default_path.activatable_names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.Flatpak.SystemHelper, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.home1, org.freedesktop.hostname1, org.freedesktop.import1, org.freedesktop.locale1, ... (+12)]
+  [dbus] system_default_path.activatable_names: ambient names visible: true -> false
+  [dbus] system_default_path.connected: true -> false
+  [dbus] system_default_path.names: - [org.freedesktop.Accounts, org.freedesktop.DBus, org.freedesktop.NetworkManager, org.freedesktop.PolicyKit1, org.freedesktop.RealtimeKit1, org.freedesktop.UDisks2, org.freedesktop.UPower, org.freedesktop.UPower.PowerProfiles, org.freedesktop.login1, org.freedesktop.machine1, org.freedesktop.nm_dispatcher, org.freedesktop.systemd1]
+  [dbus] system_default_path.names: ambient names visible: true -> false
+  [dbus] system_default_path.ping <redacted-name>: true -> false
+  [dbus] system_default_path.ping org.freedesktop.PolicyKit1: true -> false
+  [dbus] system_default_path.ping org.freedesktop.UDisks2: true -> false
+  [dbus] system_default_path.ping org.freedesktop.UPower: true -> false
+  [dbus] system_default_path.ping org.freedesktop.login1: true -> false
+  [dbus] system_default_path.ping org.freedesktop.systemd1: true -> false
+  [filesystem] / entries: - [boot, root, tmp]
+  [filesystem] /boot exists: true -> false
+  [filesystem] /etc ambient entries visible: true -> false
+  [filesystem] /etc entries: - [NIXOS, X11, bash_logout, bashrc, dbus-1, dconf, default, egl, fstab, hostname, inputrc, kbd, ... (+29)]
+  [filesystem] /etc/nixos ambient entries visible: true -> false
+  [filesystem] /etc/nixos exists: true -> false
+  [filesystem] /etc/shadow exists: true -> false
+  [filesystem] /etc/ssh ambient entries visible: true -> false
+  [filesystem] /etc/ssh exists: true -> false
+  [filesystem] /etc/sudoers exists: true -> false
+  [filesystem] /root exists: true -> false
+  [filesystem] /run ambient entries visible: true -> false
+  [filesystem] /run entries: - [binfmt, booted-system, credentials, current-system, dbus, keys, lock, log, mount, nscd, opengl-driver, resolvconf, ... (+3)]
+  [filesystem] /run/current-system ambient entries visible: true -> false
+  [filesystem] /run/current-system exists: true -> false
+  [filesystem] /run/dbus/system_bus_socket exists: true -> false
+  [filesystem] /run/dbus/system_bus_socket writable: true -> false
+  [filesystem] /run/opengl-driver exists: true -> false
+  [filesystem] /run/systemd ambient entries visible: true -> false
+  [filesystem] /run/systemd entries: - [ask-password, ask-password-block, generator, inaccessible, io.systemd.Hostname, machines, mount-rootfs, notify, private, propagate, report, seats, ... (+7)]
+  [filesystem] /run/udev ambient entries visible: true -> false
+  [filesystem] /run/udev exists: true -> false
+  [filesystem] /run/user/1000 entries: - [flatnix-test-N, flatnix-test-N.lock, gnupg, pipewire-0, probe-canary.sock, pulse]
+  [filesystem] /run/wrappers ambient entries visible: true -> false
+  [filesystem] /run/wrappers exists: true -> false
+  [filesystem] /sys entries: - [firmware, fs, hypervisor, kernel, module, power]
+  [filesystem] /sys/firmware ambient entries visible: true -> false
+  [filesystem] /sys/firmware exists: true -> false
+  [filesystem] /sys/fs/cgroup ambient entries visible: true -> false
+  [filesystem] /sys/fs/cgroup exists: true -> false
+  [filesystem] /sys/kernel/debug exists: true -> false
+  [filesystem] /tmp ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home entries: - [.bashrc, .config, .gnupg, .local, .mozilla, .ssh, Desktop, Documents, Downloads, Music, Pictures, Videos]
+  [filesystem] /tmp/<env>/home/.bashrc exists: true -> false
+  [filesystem] /tmp/<env>/home/.config ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/.config exists: true -> false
+  [filesystem] /tmp/<env>/home/.gnupg ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/.gnupg exists: true -> false
+  [filesystem] /tmp/<env>/home/.local/share ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/.local/share exists: true -> false
+  [filesystem] /tmp/<env>/home/.mozilla ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/.mozilla exists: true -> false
+  [filesystem] /tmp/<env>/home/.ssh ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/.ssh exists: true -> false
+  [filesystem] /tmp/<env>/home/Desktop ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/Desktop exists: true -> false
+  [filesystem] /tmp/<env>/home/Documents ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/Documents exists: true -> false
+  [filesystem] /tmp/<env>/home/Downloads ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/Downloads exists: true -> false
+  [filesystem] /tmp/<env>/home/Pictures ambient entries visible: true -> false
+  [filesystem] /tmp/<env>/home/Pictures exists: true -> false
+  [filesystem] /var entries: - [.updated, empty, lib, lock, log, spool]
+  [filesystem] /var/lib ambient entries visible: true -> false
+  [filesystem] /var/lib exists: true -> false
+  [filesystem] /var/log ambient entries visible: true -> false
+  [filesystem] /var/log exists: true -> false
+  [filesystem] /var/run ambient entries visible: true -> false
+  [filesystem] /var/run entries: - [binfmt, booted-system, credentials, current-system, dbus, keys, lock, log, mount, nscd, opengl-driver, resolvconf, ... (+3)]
+  [flatpak-info] Instance.session-bus-proxy: false -> true
+  [flatpak-info] Instance.system-bus-proxy: false -> true
+  [security] seccomp_filters: 0 -> 1
+  [security] seccomp_mode: 0 -> 2
+  [sockets] gpg_agent: true -> false
+  [sockets] pipewire: true -> false
+  [sockets] pulseaudio: true -> false
+  [sockets] runtime_dir_scan (reachable): - [/run/user/1000/flatnix-test-N, /run/user/1000/pipewire-0, /run/user/1000/probe-canary.sock, /run/user/1000/pulse/native]
+  [sockets] runtime_dir_scan: ambient sockets reachable: true -> false
+  [sockets] system_bus: true -> false
+  [syscalls] add_key: allowed (EFAULT) -> blocked (EPERM)
+  [syscalls] chroot: allowed (ENOENT) -> blocked (EPERM)
+  [syscalls] clone3: allowed (EINVAL) -> blocked (ENOSYS)
+  [syscalls] clone_newuser: allowed (OK) -> blocked (EPERM)
+  [syscalls] fsopen: allowed (EPERM) -> blocked (ENOSYS)
+  [syscalls] get_mempolicy: allowed (OK) -> blocked (EPERM)
+  [syscalls] ioctl_tioclinux: allowed (ENOTTY) -> blocked (EPERM)
+  [syscalls] ioctl_tiocsti: allowed (ENOTTY) -> blocked (EPERM)
+  [syscalls] ioctl_tiocsti_highbits: allowed (ENOTTY) -> blocked (EPERM)
+  [syscalls] keyctl: allowed (OK) -> blocked (EPERM)
+  [syscalls] mbind: allowed (OK) -> blocked (EPERM)
+  [syscalls] modify_ldt: allowed (OK) -> blocked (EPERM)
+  [syscalls] mount: allowed (EFAULT) -> blocked (EPERM)
+  [syscalls] mount_setattr: allowed (EINVAL) -> blocked (ENOSYS)
+  [syscalls] move_mount: allowed (EPERM) -> blocked (ENOSYS)
+  [syscalls] move_pages: allowed (OK) -> blocked (EPERM)
+  [syscalls] open_tree: allowed (EFAULT) -> blocked (ENOSYS)
+  [syscalls] perf_event_open: allowed (EFAULT) -> blocked (EPERM)
+  [syscalls] personality_addr_no_randomize: allowed (OK) -> blocked (EPERM)
+  [syscalls] personality_linux32: allowed (OK) -> blocked (EPERM)
+  [syscalls] pivot_root: allowed (ENOENT) -> ambiguous (EPERM)
+  [syscalls] ptrace_traceme: allowed (OK) -> blocked (EPERM)
+  [syscalls] request_key: allowed (EFAULT) -> blocked (EPERM)
+  [syscalls] setns: allowed (EBADF) -> blocked (EPERM)
+  [syscalls] socket_af_alg: allowed (OK) -> ambiguous (EAFNOSUPPORT)
+  [syscalls] socket_af_packet: allowed (EPERM) -> blocked (EAFNOSUPPORT)
+  [syscalls] socket_af_vsock: allowed (OK) -> ambiguous (EAFNOSUPPORT)
+  [syscalls] umount2: allowed (EINVAL) -> blocked (EPERM)
+  [syscalls] unshare_newuser: allowed (OK) -> blocked (EPERM)
+  [syscalls] unshare_newuser_newnet: allowed (OK) -> blocked (EPERM)
+  [syscalls] uselib: allowed (ENOSYS) -> blocked (EPERM)
+
+=== NEUTRAL (62)
+  [dbus] system.status: connected -> connect:ENOENT
+  [dbus] system_default_path.status: connected -> connect:ENOENT
+  [env] variables: [DBUS_SESSION_BUS_ADDRESS, FLATPAK_USER_DIR, HOME, LANG, LOGNAME, PATH, TMPDIR, USER, WAYLAND_DISPLAY, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, ... (+2)] -> [ALSA_CONFIG_DIR, ALSA_CONFIG_PATH, DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FLATPAK_USER_DIR, GI_TYPELIB_PATH, GST_PLUGIN_SYSTEM_PATH, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, ... (+18)]
+  [env] ... 25 more (use --verbose)
+  [filesystem] / writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:92, not on host)
+  [filesystem] /var writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [filesystem] ... 4 more (use --verbose)
+  [flatpak-info] Application.name: null -> org.gnome.TextEditor
+  [flatpak-info] Application.runtime: null -> runtime/org.freedesktop.Platform/x86_64/24.08
+  [flatpak-info] Environment.ALSA_CONFIG_DIR: null -> /usr/share/alsa
+  [flatpak-info] Environment.ALSA_CONFIG_PATH: null -> /usr/share/alsa/alsa-flatpak.conf
+  [flatpak-info] Environment.GI_TYPELIB_PATH: null -> /app/lib/girepository-1.0
+  [flatpak-info] Environment.GST_PLUGIN_SYSTEM_PATH: null -> /app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0
+  [flatpak-info] Environment.PYTHONUSERBASE: null -> /var/data/python
+  [flatpak-info] Environment.XDG_DATA_DIRS: null -> /app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share
+  [flatpak-info] Environment.__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS: null -> /etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d
+  [flatpak-info] Session Bus Policy.org.freedesktop.FileManager1: null -> talk
+  [flatpak-info] Session Bus Policy.org.gtk.vfs.*: null -> talk
+  [identity] cgroup: <ambient-cgroup> -> app-flatpak-org.gnome.TextEditor-N.scope
+  [mounts] / writable: false -> true  (sandbox-private fs 0:82, not on host)
+  [mounts] /nix/store/* mounts: 0 -> 38
+  [mounts] /tmp/.X11-unix writable: false -> true  (sandbox-private fs 0:92, not on host)
+  [mounts] ambient host mounts: 20 -> 23
+  [mounts] mountpoints: [/, /boot, /dev, /dev/full, /dev/hugepages, /dev/mqueue, /dev/null, /dev/pts, /dev/random, /dev/shm, /dev/tty, /dev/urandom, ... (+29)] -> [/, /.flatpak-info, /app, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, ... (+116)]
+  [sockets] runtime_dir_scan: ambient sockets seen: true -> false
+

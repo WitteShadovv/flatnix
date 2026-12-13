@@ -1,0 +1,48 @@
+{
+ "arches": [
+  "x86_64",
+  "aarch64"
+ ],
+ "branch": "stable",
+ "counts": {
+  "apps": 4197,
+  "apps_aarch64": 3611,
+  "apps_x86_64": 4197,
+  "eol": 744,
+  "extraData": 162,
+  "runtimes": 71,
+  "verified": 2561,
+  "withArchOverrides": 51
+ },
+ "desktopIndex": {
+  "apps": 3455,
+  "byBinary": 1033,
+  "byDesktopId": 3656,
+  "byMetainfoId": 3875,
+  "conflicts": 6,
+  "dbAppsWithoutAppstream": 750,
+  "refreshed": true
+ },
+ "download": {
+  "bytes": 18196674,
+  "requests": 10
+ },
+ "generated": "2026-12-13T12:11:32Z",
+ "missingFields": [],
+ "missingRuntimes": [
+  "org.gnome.Platform/i386/3.32"
+ ],
+ "mode": "summary.idx",
+ "repo": "https://dl.flathub.org/repo/",
+ "schemaVersion": 2,
+ "sources": {
+  "appstream": "appstream2/x86_64@44cc847976daec566aa98c0e11af17ef5bdaf242ff3a3de6beaa464ffa17b67b",
+  "subsummary:aarch64": "47e4030376e2c82728111ebe4ad443ffd660db93b4db77560dceb98813e67361",
+  "subsummary:floss-aarch64": "079b89998110b89931f1394ca0e3b20ef945857b99925960ec867c8713a826a7",
+  "subsummary:floss-x86_64": "5a34812c178025d384d6e291b3bb433f269fd1778ff4e922ee77292d75553875",
+  "subsummary:verified-aarch64": "9f942ad6efa29d12a5913677b95858dbb8d1642b083c32beec8ca360327272c7",
+  "subsummary:verified-x86_64": "0358f741138b68fcf55b2ccedc5a387689892f53a287dff208c4080a2e14f5be",
+  "subsummary:x86_64": "201aca82f1b87de09843bda7928aef24a03a8581fb076749a782404e7153046c",
+  "summary.idx": "https://dl.flathub.org/repo/summary.idx"
+ }
+}

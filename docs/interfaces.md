@@ -1,0 +1,439 @@
+# flatnix component interfaces (binding)
+
+Companion to `docs/architecture.md` (decisions) and `docs/profile-schema.md`
+(profile format). This file fixes the names, CLIs, file layouts and option
+types that the components use to talk to each other. It describes the
+implementation as it is (2026-12-13).
+
+---------------------------------------------------------------------------
+## 1. Files and ownership
+
+```
+flake.nix                         packages, lib, modules, overlay, checks, devShell, formatter
+LICENSE                           LGPL-2.1-or-later full text
+launcher/                         Cargo package, crate "flatnix"
+  Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-profile-tool
+  profile.schema.json             normative profile schema
+  src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
+  src/context/                    port of flatpak-context.c: parse/merge/evaluate/serialize, finish-args parser
+  src/run/                        instance, bwrap argv, host closures, exports, proxy, wayland, x11, sockets, portal, env
+  src/bin/flatnix-run.rs
+  src/bin/flatnix-profile-tool.rs debug: parse-finish-args / check-profile through the Rust code
+lib/default.nix                   wrapPackage & co
+lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
+lib/mkprofile/                    flatnix-mkprofile: the build-time wrapper builder (Python, stdlib only)
+lib/data/aliases.json             curated nixpkgs -> Flathub id table
+lib/data/excludes.json            built-in excluded pnames (with a reason each)
+lib/data/nix-overrides.json       appId -> extra finish-args for nixpkgs builds
+lib/tests/                        wrapper-builder test suite (flake check lib-tests)
+modules/common-options.nix        option declarations (shared NixOS/HM)
+modules/wrap.nix                  wrap function and warning helpers (shared NixOS/HM)
+modules/nixos.nix                 NixOS module
+modules/home-manager.nix          Home Manager module
+modules/options-doc.nix           rendered option docs (packages.options-doc)
+seccomp/                          Flatpak seccomp filter generator and the 16 filters
+db/                               Flathub permission DB, scraper, refresh script
+tests/default.nix                 VM tests, merged into checks (tests/vm)
+tests/flake-checks.nix            the other integration checks
+tests/vm/                         NixOS VM tests
+tests/probe/                      sandbox probe and the differential harness
+```
+
+---------------------------------------------------------------------------
+## 2. `flatnix-run` CLI
+
+```
+flatnix-run --profile <profile.json> [--file-forwarding] [--] [<cmd> [<arg>...]]
+flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
+flatnix-run --check-profile <profile.json>...
+flatnix-run --version | --help
+```
+
+* `--profile` is required. If no `<cmd>` is given, `profile.command.default`
+  is used. A `<cmd>` without `/` is resolved against `command.path`. The
+  command must pass the acceptance rule in profile-schema.md §2.
+* `--file-forwarding` works as in `flatpak run --file-forwarding`. Arguments
+  between `@@` and `@@` (local paths) or `@@u` and `@@` (URIs; `file://` only
+  is forwarded) are exported through the document portal unless they are
+  already visible in the sandbox. The markers are removed. Without the flag,
+  `@@` arguments are passed through literally (as Flatpak does).
+* Exit status: when the launch succeeds, the status is the sandboxed
+  command's (bwrap passes it through; 128+N if it died of signal N). The
+  launcher stays running as bwrap's parent, forwards SIGTERM, SIGINT,
+  SIGHUP and the other job-control signals to the sandbox's process group,
+  hands it the terminal, and returns only when the sandbox has exited
+  (architecture.md §6.12). Launcher errors before exec: `125`
+  for profile, CLI or validation errors (also refused commands), `126` for
+  setup failures (proxy, instance dir, bwrap missing), `127` when the command
+  is not found. Messages go to stderr, prefixed `flatnix-run: `.
+
+### 2.1 Environment read by the launcher
+
+`XDG_RUNTIME_DIR` (required), `HOME`, the host allowlist (architecture.md
+§6.6), socket inputs (`WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `DISPLAY`,
+`XAUTHORITY`, `PULSE_SERVER`, `PULSE_CLIENTCONFIG`, `PULSE_RUNTIME_PATH`,
+`SSH_AUTH_SOCK`, `PCSCLITE_CSOCK_NAME`, `CUPS_SERVER`,
+`DBUS_SESSION_BUS_ADDRESS`, `DBUS_SYSTEM_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`),
+`XDG_{DATA,CONFIG,CACHE,STATE}_HOME`, `TZ`, plus the flatnix switches below.
+
+The launcher creates unix sockets under the resolved `XDG_RUNTIME_DIR`
+with Flatpak's names: `.dbus-proxy/{session,system,a11y}-bus-proxy-XXXXXX`
+and `.flatpak/wl/wayland-XXXXXX` (Wayland security context). Each path must
+fit in `sun_path` (at most 107 bytes). If one would not, the launcher exits
+with `126` and names the path before starting any proxy or listener, also
+under `--print-bwrap-args`, instead of letting xdg-dbus-proxy truncate the
+address. For Wayland this applies whenever a security context would be used
+(`waylandSecurityContext` `auto` or `require` and the compositor offers the
+manager), so `auto` does not silently drop Wayland.
+
+| variable | effect |
+|---|---|
+| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up |
+| `FLATNIX_LOG_DBUS=session,system,a11y` | add `--log` for those buses on the proxy (same as `flatpak run --log-*-bus`) |
+| `FLATNIX_PROBE`, `FLATNIX_PROBE_DIR` | probe hook, only in `withProbeHook` builds (§2.4) |
+
+No other `FLATNIX_*` variable changes behaviour. In particular there is no
+environment switch that weakens the sandbox.
+
+### 2.2 `--print-bwrap-args`
+
+This is a dry run. It performs **read-only** host queries (stat, realpath,
+reading the profile and closures, D-Bus `Documents.GetMountPoint` and
+`RequestSession` lookups, the Wayland registry), and **creates nothing**: no
+directories, files, processes, scope or security context. It prints the exact
+app bwrap argv, `bwrap` (argv[0]) first and then every element of the
+would-be `--args` memfd in order, then `--` and the command. Format `lines`
+(default) prints one argument per line, the way a captured `flatpak run`
+argv is usually listed. Format `json` prints
+`{"bwrap": [...], "proxy": [...]|null, "env": {...}}`. Volatile values are
+replaced by stable tokens:
+
+| token | stands for |
+|---|---|
+| `{fd:<role>}` | an fd number. Roles: `args`, `seccomp`, `flatpak-info-file`, `flatpak-info-data`, `info`, `sync`, `passwd`, `group`, `pkcs11-conf`, `timezone`, `container-manager`, `nsswitch`, `xauthority`, `pulse-config`, `font-dirs`, `fonts-conf`, `user-dirs`, `persist:<path>`, `var-cache`, `var-data`, `var-config`, `var-tmp` |
+| `{instance-id}` | the allocated numeric instance ID |
+| `{wayland-socket}` | `$XDG_RUNTIME_DIR/.flatpak/wl/wayland-XXXXXX` |
+| `{proxy:session}`, `{proxy:system}`, `{proxy:a11y}` | proxy socket paths |
+
+`--with-proxy` also prints the proxy's bwrap argv after a line `----proxy----`.
+The output is deterministic for a fixed host state, so it can be diffed
+between two runs or two versions.
+
+### 2.3 Files the launcher creates (host)
+
+Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`: `<id>/{.ref,info,bwrapinfo.json,pid}`,
+`<id>-private/run-environ`, `<appId>/{.ref,tmp/,xdg-run/,dev-shm/}` and
+`wl/wayland-XXXXXX`. Also `$XDG_RUNTIME_DIR/.dbus-proxy/*-bus-proxy-XXXXXX`,
+`$XDG_RUNTIME_DIR/app/<appId>/`,
+`~/.var/app/<appId>/{data,cache,cache/fontconfig,cache/tmp,config,.local/state}`,
+and the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
+(architecture.md §6.4; dirs 0700, files 0600). Nothing else. The launcher never writes inside `~/.local/share/flatpak` or
+any Flatpak installation, and never writes override files.
+
+### 2.4 Probe hook (`withProbeHook = true` builds only)
+
+The Cargo feature `probe-hook` is off in `packages.flatnix-run` and on in
+`packages.flatnix-run-probe`. If it is compiled in and `FLATNIX_PROBE` is
+set:
+* `FLATNIX_PROBE` must be an absolute path to a regular executable file, and
+  `FLATNIX_PROBE_DIR` must be its parent directory. Otherwise exit 125.
+* `--ro-bind $FLATNIX_PROBE_DIR $FLATNIX_PROBE_DIR` is added at step M
+  (architecture.md §6.3). It is **not** recorded in `/.flatpak-info`
+  (`compare.py` normalizes `meta.probe_dir`).
+* The command acceptance rule additionally accepts exactly `$FLATNIX_PROBE`.
+* `PROBE_*` host variables are passed through.
+
+Usage with the existing harness (tests/probe/README.md):
+`FLATNIX_RUN=<flatnix-run-probe>/bin/flatnix-run tests/probe/run-flatnix.sh <wrapper> [<appId>] > flatnix-<appId>.json`
+(`<wrapper>` is a `wrapPackage` output or a profile JSON; `--raw CMD…` keeps
+the token mode with `{probe}`, `{probedir}`, `{hostns}`).
+
+---------------------------------------------------------------------------
+## 3. `flatnix-mkprofile` CLI (build time)
+
+`flatnix-mkprofile` is the Python program in `lib/mkprofile`
+(`packages.<system>.mkprofile`). It needs only `python3` (stdlib).
+
+```
+flatnix-mkprofile wrap            # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classification JSON (no outputs written)
+flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
+flatnix-mkprofile check-profile [--schema S] <profile.json>...   # semantic (+ JSON Schema if available) validation
+flatnix-mkprofile report          # builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+```
+
+The launcher package also ships `flatnix-profile-tool` with
+`parse-finish-args` and `check-profile` implemented by the Rust code (the
+latter also checks that every `command.path` entry is in the closure and
+that every seccomp variant the profile can select exists). It never writes
+profiles.
+
+`wrap` is the **only** builder step of the wrapper derivation
+(`builder = "${mkprofile}/bin/flatnix-mkprofile"; args = [ "wrap" ];`,
+`__structuredAttrs = true`). It reads the derivation attributes in §4.1 from
+`$NIX_ATTRS_JSON_FILE`, and writes every output directory, or symlink for
+passthrough, itself. A passthrough decision makes every output a symlink to
+the corresponding original output.
+
+Classification JSON (`classify`, and also `nix-support/flatnix-manifest.json`
+of the wrapper's primary output):
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "package": "gnome-text-editor-51.0",
+  "decision": "wrapped",              // wrapped | passthrough
+  "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
+  "groups": [ {
+      "appId": "org.gnome.TextEditor", "method": "metainfo", "source": "flathub",
+      "owner": "/nix/store/…-gnome-text-editor-51.0",
+      "profile": "share/flatnix/org.gnome.TextEditor.profile.json",
+      "closure": "share/flatnix/org.gnome.TextEditor.closure",
+      "desktopFiles": ["org.gnome.TextEditor.desktop"], "alias": null,
+      "bins": ["gnome-text-editor", ".gnome-text-editor-wrapped"],
+      "dbusServices": { "exported": ["org.gnome.TextEditor.service"], "removed": [] },
+      "systemdUnits": [], "autostart": [],
+      "heuristicCandidates": [],       // recorded only; never adopted (architecture.md 5.2),
+                                       // including uncorroborated desktop/metainfo ID hits
+      "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
+      "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
+                                       // after the overrides (informational, architecture.md 5.3)
+      "innerSandboxDisabled": []       // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+  } ],
+  "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
+  "droppedPropagated": [],
+  "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
+  "ignoredMarkers": [],               // system-component marker files that start nothing of the package
+  "unsandboxedGui": [],               // passthrough system component: its qualifying desktop entries
+  "chromiumSandbox": []               // where a Chromium/Electron sandbox helper was found
+}
+```
+
+---------------------------------------------------------------------------
+## 4. Nix library (`lib/default.nix`)
+
+```nix
+{ pkgs
+, lib ? pkgs.lib
+, flatnix-run ? pkgs.callPackage ../launcher/package.nix { }
+, seccomp-filters ? pkgs.callPackage ../seccomp/filters.nix { }
+, database ? pkgs.callPackage ../db { }
+, mkprofile ? pkgs.buildPackages.callPackage ./mkprofile/package.nix { }
+}:
+{
+  # Wrap one package. Returns a derivation (wrapper) or `package` itself
+  # (eval-time identity rules, architecture.md 5.1).
+  wrapPackage =
+    { package
+    , appId ? null                # force the app id (resolution step 1)
+    , permissions ? [ ]           # finish-args strings, `flatpak override` syntax (section 5.3)
+    , replacePermissions ? false  # base layer = empty context instead of DB/strict
+    , extraBinds ? [ ]            # [ { src; dest ? src; mode ? "ro"; optional ? false; create ? false; } ]
+    , environment ? { }           # attrsOf (nullOr str); null = unset
+    , envPassthrough ? [ ]        # extra host env names
+    , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
+    , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
+    , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; }
+    , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
+    , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
+    }: <derivation>;
+
+  # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
+  # Applies all eval-time identity rules (non-drv, flatnixSkip, flatnixWrapped, home-manager-path,
+  # excludes, apps.<pname>.enable = false) and selects the relevant `overrides` (architecture.md 5.9).
+  mkWrapFn =
+    { overrides ? { }, policy ? "strict", exclude ? [ ], useBuiltinExcludes ? true
+    , extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { … }, tools ? { } }:
+    pkg: <pkg or wrapper>;
+
+  wrapPackages = cfg: map (mkWrapFn cfg);
+  # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
+  mkProfile = args: <derivation>;
+  resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict" }: <classification JSON derivation>;
+  parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # build fails on invalid strings
+  strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
+  builtinExcludes = [ /* pnames from lib/data/excludes.json */ ];
+  # Report derivation (builder: `flatnix-mkprofile report`): report.json + report.txt.
+  report = cfg: packages: <derivation>;
+  mkprofile = <the builder package>;
+}
+```
+
+The flake exposes this as `lib.mkFlatnix pkgs`, as `lib.<system>` (the
+flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
+
+### 4.1 Wrapper derivation attributes (structured attrs, read by `mkprofile wrap`)
+
+```nix
+{
+  name = package.name; pname = package.pname or …; version = package.version or …;
+  outputs = package.outputs or [ "out" ];
+  __structuredAttrs = true;
+  builder = "${mkprofile}/bin/flatnix-mkprofile"; args = [ "wrap" ];
+  outputs = [ first output ] ++ outputsToInstall;   # only these are built (see 4.2)
+  allowSubstitutes = false; preferLocalBuild = true;
+  exportReferencesGraph.closure = map (o: package.${o}) outputsToInstall
+                                  ++ [ bash coreutils flatpak-xdg-utils ];
+  flatnix = {
+    specVersion = 1;
+    package = { name; pname; version; mainProgram; homepage; outputs = { out = "/nix/store/…"; … };
+                outputsToInstall = [ "out" ]; };
+    db = { permissions = "${database}/share/flatnix/flathub-permissions.json";
+           runtimes = "…/flathub-runtimes.json"; desktopIndex = "…/desktop-id-index.json"; meta = "…/flathub-permissions.meta.json"; };
+    data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
+    policy = "strict"; force = false; appIdOverride = null;
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; }; };
+    launcher = "${flatnix-run}/bin/flatnix-run";
+    shell = "${pkgs.runtimeShell}";       # shebang of bin/* scripts
+    fhs = { binSh = "${bash}/bin/sh"; usrBinEnv = "${coreutils}/bin/env"; };
+    extraPath = [ "${flatpak-xdg-utils}/bin" "${coreutils}/bin" "${bash}/bin" ];
+    propagated = [ /* wrapped propagatedUserEnvPkgs store paths (eval-time) */ ];
+    profileDefaults = { hostClosures; seccomp.filtersDir = "${seccomp-filters}"; tools = { bwrap; xdgDbusProxy;
+                        waylandSecurityContext = "builtin"; nixStore; gpgconf; };
+                        flatpakInfo = { runtime = "runtime/org.flatnix.Platform/${arch}/${lib.trivial.release}";
+                                        branch = "stable"; arch; flatpakVersion = pkgs.flatpak.version; };
+                        options = { … }; };
+  };
+  passthru = (package.passthru or { }) // { unwrapped = package; flatnixWrapped = true; flatnixSpec = spec; };
+  # (merged into the result's top-level attributes, as mkDerivation does)
+  meta = package.meta or { };     # outputsToInstall, priority, mainProgram, license preserved
+}
+```
+
+`exportReferencesGraph` with structured attrs gives `closure` in the attrs
+JSON as a list of `{path, references, …}` objects. mkprofile computes each
+group's sub-closure from it (architecture.md §5.1.4, §5.8).
+
+### 4.2 Wrapped output layout
+
+The wrapper derivation builds the package's first output and its
+`outputsToInstall`. For each of those that contains `bin/`, `sbin/`,
+`share/applications`, `share/dbus-1/services`, `lib/systemd/user`,
+`share/systemd/user` or `etc/xdg/autostart`:
+
+```
+$out/
+  bin/<x>, sbin/<x>                 sh script: exec <flatnix-run> --profile <P> -- <original bin/x> "$@"
+                                    (every executable entry, dotfiles included; non-executables stay symlinks)
+  share/applications/<orig>.desktop rewritten copy (Exec/TryExec/Actions, X-Flatpak=<appId>, DBusActivatable rule)
+  share/applications/<appId>.desktop  hidden alias (only if the primary basename differs)
+  share/dbus-1/services/<name>.service  rewritten (only names == appId, prefixed "<appId>.", or owned per policy)
+  lib/systemd/user/*, share/systemd/user/*, etc/xdg/systemd/user/*
+                                    rewritten: every Exec*= through the launcher; <unit>.wants/ etc. links removed
+  share/fish, share/bash-completion, share/zsh, etc/profile.d, lib/qt-*, lib/gtk-*, lib/gstreamer-1.0, …
+                                    removed (code that host programs load; architecture.md 5.4)
+  etc/xdg/autostart/*.desktop       rewritten
+  share/flatnix/<appId>.profile.json   one per group
+  share/flatnix/<appId>.closure        one per group
+  nix-support/flatnix-manifest.json    classification JSON (section 3), primary output only; also the
+                                       "already wrapped" marker (trusted only after verification).
+                                       Under nix-support/ so that buildEnv never links it (two wrapped
+                                       apps in one profile do not collide)
+  nix-support/propagated-user-env-packages   re-emitted (wrapped) list; omitted if empty
+  everything else                   symlinks into the original output (cp -rs semantics; directories are real dirs)
+```
+
+The result's other outputs (`dev`, `debug`, …) are the original package's
+own outputs (not built or fetched by wrapping). The default profile path
+used by D-Bus services, autostart entries and units is that of the group that
+owns the file.
+
+---------------------------------------------------------------------------
+## 5. Module options
+
+Declared once in `modules/common-options.nix`. NixOS and HM use the same
+names under `security.flatnix`.
+
+| option | type | default | meaning |
+|---|---|---|---|
+| `enable` | bool | `false` | turn on wrapping |
+| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` |
+| `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
+| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 BPF filters |
+| `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
+| `apps` | attrsOf (submodule, below) | `{ }` | per-app overrides; key = pname (eval-time match) or app ID (build-time match) |
+| `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; package compared by `lib.getName`) |
+| `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
+| `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a Flathub `filesystems=home`/`host`/`host-os`/`host-root` grant not revoked by overrides |
+| `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these (ignores no-gui, system-component and builtin excludes, but not `exclude`). On NixOS they are also added to `environment.systemPackages`; in HM, to `home.packages` |
+| `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
+| `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
+| `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
+| `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
+| `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
+| `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch (roadmap-v2.md section 5) |
+| `tools.{bwrap,xdgDbusProxy,nixStore,gpgconf}` | nullOr str | `null` | internal: host tool paths written into profiles; `bwrap` must be a plain store path (never setuid) |
+| `homeManager.enable` | bool | `true` | NixOS only: inject the HM module into `home-manager.sharedModules` when HM's NixOS module is present |
+| `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
+| `wayland.securityContext` | enum `"auto"` `"require"` `"off"` | `"auto"` | profile option |
+| `systemdScope` | bool | `true` | profile option |
+| `hostClosureFallback` | enum `"nix-store"` `"none"` | `"nix-store"` | profile `hostClosures.fallback` |
+
+`apps.<name>` submodule:
+
+| option | type | default | meaning |
+|---|---|---|---|
+| `appId` | nullOr str | `null` | force the app ID (only meaningful when `<name>` is a pname) |
+| `enable` | bool | `true` | `false` = do not wrap the package (pname key) or the app (appId key: passthrough at build time) |
+| `permissions` | listOf str | `[ ]` | finish-args (§5.3), applied in order after the DB layer |
+| `replacePermissions` | bool | `false` | start from an empty context instead of the DB entry or strict |
+| `extraBinds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw dev); optional ? false; create ? false; }`) | `[ ]` | profile `permissions.extraBinds` |
+| `environment` | attrsOf (nullOr str) | `{ }` | like `--env=K=V` (null = `--unset-env=K`); not filtered |
+| `envPassthrough` | listOf str | `[ ]` | profile `options.extraEnvPassthrough` |
+
+Read-only results: `system.build.flatnixReport` (NixOS) and
+`home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`
+listing every candidate package, its decision, reason, app ID, method and
+source. `report.json` also has a top-level `broadGrants` list
+(`[{ package, pname, appId, filesystems }]`): the groups of wrapped packages
+whose manifest `broadGrants` is not empty; `report.txt` marks those groups
+`NOTE` and repeats the list at the end.
+
+NixOS module behaviour:
+* Re-declare `environment.systemPackages`, `users.users.<n>.packages`
+  (through `attrsOf (submodule { options.packages = mkOption { apply = … }; })`)
+  and, if `wrapServicePackages`, `services.dbus.packages`, with **only**
+  `apply` (plus `type` for the submodule). The apply is the identity when
+  `!enable`. Before adding the `apply` on `services.dbus.packages`, verify
+  that nixpkgs declares none on it (`lib/modules.nix` throws on two
+  applies).
+* `environment.etc."flatnix/host.json".source`: generated with closureInfo
+  roots as in architecture.md §6.4.
+* `lib.optionalAttrs (options ? home-manager)` adds
+  `home-manager.sharedModules = [ ../modules/home-manager.nix ]` with defaults
+  taken from the NixOS config.
+* Assertions and warnings: assert `security.allowUserNamespaces` and a
+  non-zero `max_user_namespaces` (bwrap needs unprivileged userns), and
+  that no tool path is setuid or outside the store. Warn when
+  `!xdg.portal.enable` (no file access for strict apps), when HM is used
+  with `useUserPackages` but `homeManager.enable = false`, and the
+  diagnostics of architecture.md §4.4 (raw store-path launches, unmatched
+  `apps` keys, built-in-excluded editors/launchers/admin tools).
+* Must not read `config.environment.systemPackages`,
+  `config.system.path` or `config.environment.etc` (except the specific
+  `fonts`, `asound.conf` and `alsa` sources) anywhere `wrap` depends on.
+
+HM module behaviour: re-declare `home.packages` with `apply` only. Defaults
+come from `osConfig.security.flatnix` when `osConfig` is available. Then
+`hostClosures.index = [ "/etc/flatnix/host.json" ]`; standalone it is `[ ]`
+with fallback `nix-store` and `tools.nixStore = "${config.nix.package or pkgs.nix}/bin/nix-store"`.
+
+### 5.3 Accepted finish-args (for `permissions`)
+
+These are the `flatpak override` / `flatpak run` context options, parsed by
+the port of Flatpak's option parser (`flatnix-mkprofile parse-finish-args`):
+`--share=`, `--unshare=`, `--socket=`, `--nosocket=`, `--socket-if=`,
+`--device=`, `--nodevice=`, `--device-if=`, `--allow=`, `--disallow=`,
+`--allow-if=`, `--filesystem=`, `--nofilesystem=`, `--persist=`,
+`--env=K=V`, `--unset-env=K`, `--own-name=`, `--talk-name=`,
+`--no-talk-name=`, `--system-own-name=`, `--system-talk-name=`,
+`--system-no-talk-name=`, `--a11y-own-name=`, `--add-policy=S.K=V`,
+`--remove-policy=S.K=V`, `--usb=`, `--nousb=`. Anything else, including
+`--env-fd`, `--usb-list-file` and `--require-version`, is refused: by the
+module option type at evaluation time (`permissions` is a list of "Flatpak
+finish-arg string"), and by the builder as a **build error** that names the
+offending app and string (e.g. for direct `wrapPackage` calls). Refused filesystems (architecture.md
+§5.3) are a build error for user overrides, and are only dropped for the DB
+layer.

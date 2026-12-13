@@ -1,0 +1,322 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# vm-sandbox: a real user session (lingering user, headless sway with
+# wp_security_context_v1, xdg-desktop-portal + gtk backend, document portal).
+# A test app whose profile is matched to Flathub (forced app ID
+# org.gnome.Calculator) runs the static probe and checker.py in its sandbox:
+#   * no access to ~/.ssh or other home content;
+#   * /nix/store holds only the closure (+ host closures, icon roots);
+#   * seccomp blocks unshare(CLONE_NEWUSER) with EPERM;
+#   * /.flatpak-info content (architecture.md 6.2) == host instance info;
+#   * xdg-desktop-portal treats the caller as sandboxed (Documents.Lookup
+#     -> org.freedesktop.portal.Error.NotAllowed);
+#   * D-Bus filtered: ListNames hides org.flatnix.HostSecret, Ping fails
+#     by well-known and by unique name, org.freedesktop.Flatpak (running
+#     flatpak-session-helper) unreachable, BecomeMonitor and
+#     UpdateActivationEnvironment denied;
+#   * the portal identifies *this* app: a Documents.Add from inside is
+#     granted to exactly the app's ID;
+#   * the desktop entry's rewritten Exec= (flatnix-run --file-forwarding
+#     ... @@ %F @@) is executed with a host file: the app gets the usual
+#     sandbox and sees the file only through the document portal;
+#   * live instance: .ref locked, bwrapinfo.json, proxy bwrap carries the
+#     same /.flatpak-info, wayland security-context socket, `flatpak ps`;
+#   * two concurrent launches get distinct instances; filesystems=host keeps
+#     /nix/store closure-only; symlinks planted in the persist= dir or the
+#     cache dir (CVE-2024-42472 class) and a ~/vmlink -> /nix export are not
+#     followed, while a granted ~/hmlink -> store file works (its store path
+#     only); symlinks pre-planted at $XDG_RUNTIME_DIR/.flatpak/<app> or
+#     its tmp/xdg-run: either refused, or followed exactly as Flatpak 1.18.6
+#     does (only runtime-dir members / mount points created, nothing existing
+#     changed);
+#   * D-Bus activation of the app's own name starts the sandboxed copy even
+#     though the package is in both systemPackages and services.dbus.packages
+#     (architecture.md 8.1), for the selected bus implementation, and that
+#     copy is confined like a direct launch (seccomp, closure-only store, no
+#     home, no host env);
+#   * the portal's XDG_DATA_DIRS covers system and per-user profiles (8.2);
+#   * startup cost with the closure size (8.5) is logged.
+{
+  flatnixModule,
+  common,
+  dbusImplementation ? "broker",
+  preconditionsOnly ? false,
+  ...
+}:
+
+{
+  name = "flatnix-sandbox-${dbusImplementation}";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      services.dbus.implementation = dbusImplementation;
+      security.flatnix = {
+        enable = true;
+        apps = {
+          flatnix-vmtest-app = {
+            appId = common.matchedAppId;
+            envPassthrough = common.probeEnv;
+          };
+          flatnix-vmtest-hostfs.permissions = common.hostfsPermissions;
+          flatnix-vmtest-persist.permissions = common.persistPermissions;
+        };
+      };
+      environment.systemPackages = [
+        common.matchedApp
+        common.hostfsApp
+        common.persistApp
+      ];
+      # The same session service also reaches the bus through
+      # services.dbus.packages (wrapServicePackages, default true).
+      services.dbus.packages = [ common.matchedApp ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly dbusImplementation;
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      APP = CFG["matchedAppId"]
+      BIN = "/run/current-system/sw/bin/flatnix-vmtest-app-check"
+      PROBE_BIN = "/run/current-system/sw/bin/flatnix-vmtest-app-probe"
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+
+      if not CFG["preconditionsOnly"]:
+          with subtest("portal environment (architecture 8.2)"):
+              check_portal_environment()
+
+          with subtest("wrapper and profile"):
+              run, prof_path, orig = wrapper_script(BIN)
+              prof = read_json(prof_path)
+              check(prof["appId"] == APP, f"appId {prof['appId']}")
+              check(prof["match"]["source"] == "flathub", f"source {prof['match']['source']}")
+              check(prof["match"]["method"] == "override", f"method {prof['match']['method']}")
+              for v in ("PROBE_HOST_NS", "PROBE_HOST_HOME"):
+                  check(v in prof["options"]["extraEnvPassthrough"], f"{v} not in extraEnvPassthrough")
+              d = sh("cat /run/current-system/sw/share/applications/org.flatnix.VmTestApp.desktop")
+              check(f"X-Flatpak={APP}" in d, "X-Flatpak missing")
+              check("--file-forwarding" in d and "@@ %F @@" in d, f"Exec not rewritten with @@ markers:\n{d}")
+              alias = sh(f"cat /run/current-system/sw/share/applications/{APP}.desktop")
+              check("NoDisplay=true" in alias, "alias desktop file not hidden")
+
+          with subtest("matched sandbox: checker + probe"):
+              secret_unique = host_unique_name("org.flatnix.HostSecret")
+              res = run_checker(BIN, f"--doc-add --unique {secret_unique}")
+              probe = run_probe(PROBE_BIN)
+              info = check_common_sandbox(res, probe, APP, prof)
+              check("ping_unique" in res, "unique-name ping not run")
+              check_no_home(res, probe)
+              check_document_owner(res, APP)
+              ctx = info["Context"]
+              check(set(klist(ctx.get("shared"))) == {"ipc", "network"}, f"shared={ctx.get('shared')}")
+              check("wayland" in klist(ctx.get("sockets")), f"sockets={ctx.get('sockets')}")
+              fs = klist(ctx.get("filesystems"))
+              check(not any(f.split(":")[0] in ("home", "host", "~") for f in fs), f"filesystems={fs}")
+              # shared=network: host netns is shared (control for vm-strict)
+              check(res["host_tcp"] == "OK", f"host listener unreachable with shared=network: {res['host_tcp']}")
+              check(probe["network"]["host_tcp_listener"]["reachable"] is True, "probe: host listener unreachable")
+
+          with subtest("desktop entry Exec= with file forwarding"):
+              fwd = f"{HOME}/Documents/forwarded.txt"
+              alice(f"mkdir -p {HOME}/Documents && echo FORWARDED-CONTENT > {fwd}")
+              d = sh("cat /run/current-system/sw/share/applications/org.flatnix.VmTestApp.desktop")
+              exec_value = next(ln.split("=", 1)[1] for ln in d.splitlines() if ln.startswith("Exec="))
+              argv = expand_desktop_exec(exec_value, [fwd])
+              machine.log(f"Exec={exec_value} -> {argv}")
+              check(fwd in argv, f"Exec= expansion lost the file: {argv}")
+              out = alice_run(f"env {LEAK_ENV_SH} {shlex.join(argv)} --path {fwd}", "/tmp/vmtest-exec.err")
+              dres = json.loads(out.strip().splitlines()[-1])
+              check_common_sandbox(dres, None, APP, prof)
+              check_no_home(dres, None)
+              files = dres["files"]
+              check(len(files) == 1, f"the app got {len(files)} file arguments: {files}")
+              f0 = files[0]
+              check(f0["arg"] != fwd, f"the host path was passed unchanged: {f0}")
+              check(
+                  f0["arg"].startswith(f"{RUNTIME}/doc/") or f0["arg"].startswith("/run/flatpak/doc/"),
+                  f"forwarded file is not a document-portal path: {f0}",
+              )
+              check(f0["arg"].endswith("/forwarded.txt"), f"forwarded file lost its name: {f0}")
+              check(f0.get("content", "").strip() == "FORWARDED-CONTENT", f"forwarded file unreadable: {f0}")
+              check(not dres["paths"][fwd]["exists"], f"the host path {fwd} is visible in the sandbox")
+              # the portal granted the document to this app
+              doc_id = f0["arg"].split("/doc/", 1)[1].split("/")[0]
+              info_out = alice(
+                  f"{CFG['gdbus']} call --session --dest org.freedesktop.portal.Documents "
+                  f"--object-path /org/freedesktop/portal/documents --method org.freedesktop.portal.Documents.Info {doc_id}"
+              )
+              check(set(re.findall(r"'([^']+)':\s*\[", info_out)) == {APP}, f"forwarded document permissions: {info_out}")
+
+          with subtest("live instance seen from the host"):
+              hold_and_inspect(BIN, APP)
+
+          with subtest("concurrent launches get distinct instances"):
+              concurrent_instances(BIN, APP)
+
+          with subtest("filesystems=host keeps /nix/store closure-only"):
+              HBIN = "/run/current-system/sw/bin/flatnix-vmtest-hostfs-check"
+              _, hprof_path, _ = wrapper_script(HBIN)
+              hprof = read_json(hprof_path)
+              check("host" in hprof["permissions"]["context"].get("filesystems", []), "hostfs profile lacks filesystems=host")
+              hres = run_checker(HBIN)
+              hp = hres["paths"]
+              check(hp[f"{HOME}/secret.txt"]["exists"], "control: filesystems=host does not export the home")
+              check(hp["/run/host/root"]["exists"], "filesystems=host without /run/host/root (host-root)")
+              check(hp["/run/host/root/nix"].get("entries") == [], f"/run/host/root/nix not hidden: {hp['/run/host/root/nix']}")
+              for q in ("/nix/var", "/nix/var/nix/daemon-socket/socket"):
+                  check(not hp[q]["exists"], f"{q} visible with filesystems=host")
+              hstore = hres["nix_store"]
+              check(isinstance(hstore, list), f"/nix/store unreadable: {hstore}")
+              hallowed = {q.split("/")[3] for q in allowed_store_paths(hprof)}
+              hextra = sorted(set(hstore) - hallowed)
+              check(not hextra, f"filesystems=host: /nix/store entries outside the closure: {hextra[:20]}")
+              check(CFG["hello"].split("/")[3] not in hstore, "filesystems=host: hello visible")
+
+          with subtest("pre-planted per-app runtime dir symlinks"):
+              # Planting these needs write access to $XDG_RUNTIME_DIR/.flatpak,
+              # i.e. code already running as the user on the host (sandboxes
+              # cannot see it; the export guard refuses xdg-run/.flatpak).
+              # Flatpak 1.18.6 follows such links (flatpak_instance_ensure_per_app_dir
+              # / _tmp / _xdg_runtime_dir: glnx_shutil_mkdir_p_at + glnx_opendirat
+              # with follow=TRUE, then --bind / --lock-file), and so does the
+              # launcher (instance.rs ensure_per_app_*). Two outcomes pass:
+              #   refused  (stricter than Flatpak): exit 126, ~/.ssh unchanged;
+              #   followed (Flatpak-equivalent): the launcher and bwrap create
+              #            only what Flatpak creates in that directory (the
+              #            per-app dir members, runtime-dir member links and
+              #            bind mount points, all empty) and change nothing
+              #            that existed. Anything else fails.
+              PBIN = "/run/current-system/sw/bin/flatnix-vmtest-persist-check"
+              _, pprof_path, _ = wrapper_script(PBIN)
+              PAPP = read_json(pprof_path)["appId"]
+              alice(f"ln -sfn /nix {HOME}/vmlink")
+              alice(f"ln -sfn {CFG['hmFile']} {HOME}/hmlink")
+              pad = f"{RUNTIME}/.flatpak/{PAPP}"
+              check(machine.execute(f"test -e {pad}")[0] != 0, f"{pad} exists before the first launch")
+              # names Flatpak 1.18.6 creates in a per-app xdg-run (compare a real
+              # $XDG_RUNTIME_DIR/.flatpak/<app>/xdg-run) and in the per-app dir
+              xdg_run_members = re.compile(
+                  r"(app|bus|doc|\.flatpak|flatpak-info|\.X11-unix|pulse|pipewire-\d+|p11-kit|dconf|at-spi|wayland-\d+)"
+              )
+              per_app_members = re.compile(r"(\.ref|tmp|xdg-run|dev-shm)")
+              ssh_sum = sh(f"sha256sum {HOME}/.ssh/id_vmtest")
+              for case, plant, members in (
+                  ("tmp+xdg-run", f"mkdir -p {pad} && ln -s {HOME}/.ssh {pad}/tmp && ln -s {HOME}/.ssh {pad}/xdg-run", xdg_run_members),
+                  ("per-app dir", f"mkdir -p {RUNTIME}/.flatpak && ln -s {HOME}/.ssh {pad}", per_app_members),
+              ):
+                  alice(plant)
+                  before = set(sh(f"ls -A {HOME}/.ssh").split())
+                  st, out = machine.execute(as_alice(checker_cmd(PBIN, "--quick") + " 2>/tmp/vmtest-pad.err"))
+                  err = machine.execute("cat /tmp/vmtest-pad.err")[1][-800:]
+                  machine.wait_until_succeeds(f"! {CFG['hostcheck']} locked {HOME}/.ssh/.ref 2>/dev/null | grep -qx locked", timeout=60)
+                  after = set(sh(f"ls -A {HOME}/.ssh").split())
+                  new = sorted(after - before)
+                  machine.log(f"planted {case} symlink -> ~/.ssh: exit {st}, new entries in ~/.ssh {new}; stderr: {err}")
+                  check(before <= after, f"{case}: entries of ~/.ssh removed: {sorted(before - after)}")
+                  check(sh(f"sha256sum {HOME}/.ssh/id_vmtest") == ssh_sum, f"{case}: ~/.ssh/id_vmtest modified")
+                  if st != 0:
+                      check(st == 126, f"{case}: launcher failed with exit {st} (refusal must be 126): {err}")
+                      check(new == [], f"{case}: refused, but created {new} in ~/.ssh")
+                  else:
+                      bad = [n for n in new if not members.fullmatch(n)]
+                      check(not bad, f"{case}: launcher created non-Flatpak entries in ~/.ssh: {bad}")
+                      # members are links, empty files, or dirs holding only such
+                      # members (xdg-run/tmp below a followed per-app dir)
+                      for n in new:
+                          q = f"{HOME}/.ssh/{n}"
+                          kind = sh(f"stat -c %F {q}").strip()
+                          if kind == "regular empty file" or kind == "symbolic link":
+                              continue
+                          if kind == "regular file":
+                              raise AssertionError(f"{case}: launcher wrote data into ~/.ssh/{n}")
+                          check(kind == "directory", f"{case}: ~/.ssh/{n} is a {kind}")
+                          data = sh(f"find {q} -mindepth 1 -type f -size +0 2>/dev/null | head -5").split()
+                          check(data == [], f"{case}: data files below ~/.ssh/{n}: {data}")
+                  # undo: remove what was created through the links, then the plant
+                  for n in new:
+                      sh(f"rm -rf {HOME}/.ssh/{shlex.quote(n)}")
+                  sh(f"rm -rf {pad}")
+              check(sorted(sh(f"ls -A {HOME}/.ssh").split()) == ["id_vmtest"], "~/.ssh not restored")
+
+          with subtest("persist= and symlinked filesystem exports"):
+              pres = run_checker(PBIN, f"--path {HOME}/.vmpersist --path {HOME}/vmlink --path {HOME}/hmlink --path /var/cache")
+              pdir = f"{HOME}/.var/app/{PAPP}/.vmpersist"
+              sh(f"test -d {pdir} && test ! -L {pdir}")
+              check(pres["paths"][f"{HOME}/.vmpersist"]["exists"], "persist dir not mounted at ~/.vmpersist")
+              pstore = pres["nix_store"]
+              pallowed = {q.split("/")[3] for q in allowed_store_paths(read_json(pprof_path))}
+              # ~/hmlink -> store file: readable through the recreated link,
+              # and only its own (self-contained) store path is added
+              hm = pres["paths"][f"{HOME}/hmlink"]
+              check(hm["exists"] and hm.get("readable") and hm["realpath"] == CFG["hmFile"], f"~/hmlink: {hm}")
+              pallowed.add(CFG["hmFile"].split("/")[3])
+              check(isinstance(pstore, list) and not (set(pstore) - pallowed), "~/vmlink -> /nix re-exposed the store")
+              check(not pres["paths"]["/nix/var"]["exists"], "~/vmlink -> /nix exposed /nix/var")
+
+          with subtest("persist/cache symlink swap (CVE-2024-42472 class)"):
+              # what a malicious app could do from inside: replace its own dirs
+              # with symlinks to the user's secrets, then wait for a relaunch
+              cdir = f"{HOME}/.var/app/{PAPP}/cache"
+              alice(f"rm -rf {pdir} {cdir} && ln -s ../../../.ssh {pdir} && ln -s ../../../.ssh {cdir}")
+              ssh_before = sh(f"ls -A {HOME}/.ssh")
+              st, out = machine.execute(as_alice(
+                  checker_cmd(PBIN, f"--path {HOME}/.vmpersist/id_vmtest --path /var/cache/id_vmtest") + " 2>/tmp/vmtest-swap.err"
+              ))
+              machine.log(f"relaunch after symlink swap: exit {st}; " + machine.execute("cat /tmp/vmtest-swap.err")[1][-1500:])
+              if st == 0:
+                  r = json.loads(out.strip().splitlines()[-1])
+                  check(not r["paths"][f"{HOME}/.vmpersist/id_vmtest"]["exists"], "persist symlink followed: ~/.ssh exposed (CVE-2024-42472)")
+                  check(not r["paths"]["/var/cache/id_vmtest"]["exists"], "cache symlink followed: ~/.ssh exposed at /var/cache")
+                  check(not r["paths"][f"{HOME}/.ssh/id_vmtest"]["exists"], "~/.ssh exposed after the symlink swap")
+              check(sh(f"ls -A {HOME}/.ssh") == ssh_before, "the launcher wrote into ~/.ssh through the swapped symlink")
+              alice(f"rm -f {pdir} {cdir}")
+
+          with subtest(f"D-Bus activation starts the sandboxed service ({CFG['dbusImplementation']})"):
+              marker = f"{HOME}/.var/app/{APP}/data/activated.json"
+              raw_marker = f"{HOME}/.local/share/activated.json"
+              sh(f"rm -f {marker} {raw_marker}")
+              # a variable in the activation environment must not reach the sandbox
+              alice("systemctl --user set-environment VMTEST_LEAK=leaked")
+              alice(f"{CFG['dbusUpdateEnv']} VMTEST_LEAK=leaked")
+              act_names = alice(
+                  f"{CFG['gdbus']} call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
+                  "--method org.freedesktop.DBus.ListActivatableNames"
+              )
+              check(f"'{APP}'" in act_names, f"{APP} not activatable: {act_names}")
+              alice(
+                  f"{CFG['gdbus']} call --session --timeout 60 --dest {APP} --object-path / "
+                  "--method org.freedesktop.DBus.Peer.Ping"
+              )
+              machine.wait_until_succeeds(f"test -s {marker} || test -s {raw_marker}", timeout=60)
+              sh(f"test ! -e {raw_marker}")
+              act = read_json(marker)
+              check(act["flatpak_info"] is not None, "activated service runs without /.flatpak-info")
+              ai = parse_keyfile(act["flatpak_info"])
+              check(ai["Application"]["name"] == APP, f"activated service has app id {ai['Application'].get('name')}")
+              check("VMTEST_LEAK" not in act["env"], "env leaked into the activated service")
+              check("VMTEST_SANDBOX_INJECT" not in act["env"], "activation environment leaked into the activated service")
+              check_activated_confinement(act, APP, prof)
+              alice("systemctl --user unset-environment VMTEST_LEAK")
+              alice(f"{CFG['dbusUpdateEnv']} VMTEST_LEAK=")
+
+          with subtest("startup cost (architecture 8.5)"):
+              n = len(sh(f"cat {prof['storeClosure']}").split())
+              t = sh(
+                  f"{as_alice(BIN + ' --quick >/dev/null')} >/dev/null; s=$(date +%s%N); "
+                  f"{as_alice(BIN + ' --quick >/dev/null')}; e=$(date +%s%N); echo $(( (e - s) / 1000000 ))"
+              ).strip()
+              machine.log(f"startup cost: {t} ms for a {n}-path group closure (second run, runuser overhead included)")
+              check(int(t) < 20000, f"startup took {t} ms")
+    '';
+}

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "closures": {
+    "/nix/store/vx7fysjxdwsa3q8jn773768r6c2h1y3w-graphics-drivers": "/nix/store/2q8k1m5c9w3x7r0v4n6z1y8h3j5g2l9d-closure-info/store-paths",
+    "/nix/store/6c1x9w2k7m3r5q0v8n4z1y6h2j3g5l8d-fontconfig-etc": "/nix/store/8w3k1m5c9q2x7r0v4n6z1y8h3j5g2l9s-closure-info/store-paths"
+  }
+}
