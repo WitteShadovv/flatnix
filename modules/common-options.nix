@@ -728,9 +728,10 @@ in
           panels, notification daemons and portal backends; application
           launchers; file managers; editors and IDEs (VS Code and forks, the
           JetBrains IDEs, Sublime Text, Zed, Emacs, gVim, …); FHS / game
-          launchers (Steam, Lutris, Heroic, Bottles, itch, steam-run, …;
+          launchers (Lutris, Heroic, Bottles, itch, steam-run, …;
           `fhs.enable` can sandbox `buildFHSEnv` packages, but these stay
-          excluded until each one is tested); system administration tools (virt-manager,
+          excluded until each one is tested; Steam is not excluded and runs
+          in FHS mode as `com.valvesoftware.Steam`); system administration tools (virt-manager,
           GNOME Boxes, Seahorse, GNOME Logs, GParted, OpenRGB, Solaar,
           pavucontrol-qt, …); input methods; screen lockers; desktop
           appearance tools; Nix and Flatpak tooling. flatnix warns
@@ -762,8 +763,9 @@ in
           `ld.so.cache` on a small writable tmpfs) inside its single sandbox
           and never runs the package's own bubblewrap script. Multi-arch
           roots get the `multiarch` seccomp filter. `false`: such packages
-          are passed through unsandboxed (reason `fhs-disabled`). The
-          built-in excludes (Steam, Lutris, …) still apply either way.
+          are passed through unsandboxed (reason `fhs-disabled`), Steam
+          included. The built-in excludes (Lutris, steam-run, …) still apply
+          either way.
         '';
       }
       // dflt [ "fhs" "enable" ] true null

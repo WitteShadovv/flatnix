@@ -34,6 +34,10 @@ from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
 # Profile options.spawn values (docs/spawn.md 5.1).
 SPAWN_ACCESS = ("none", "sandbox", "all")
+# Built-in options.spawn per app ID, between apps.<name>.spawn and the global
+# default (docs/spawn.md 5.1, 7.5): Steam's pressure-vessel (Steam Linux
+# Runtime, Proton >= 5.13) relaunches Steam with its own /usr (usr-fd).
+BUILTIN_SPAWN = {"com.valvesoftware.Steam": "all"}
 
 STORE = "/nix/store"
 SELF = "SELF"
@@ -1076,13 +1080,16 @@ class Plan:
 
     def spawn_access(self, g):
         """Profile options.spawn (docs/spawn.md 5.1): the first apps.<key>.spawn
-        that is set (appId key, then pname), else the global default."""
+        that is set (appId key, then pname), then the built-in value for the
+        app ID (BUILTIN_SPAWN), else the global default."""
         for key, ent in self.override_entries(g):
             v = ent.get("spawn")
             if v is not None:
                 if v not in SPAWN_ACCESS:
                     raise BuildError(f"apps.{key}.spawn: invalid value {v!r}")
                 return v
+        if g.app_id in BUILTIN_SPAWN:
+            return BUILTIN_SPAWN[g.app_id]
         v = (self.spec["profileDefaults"].get("options") or {}).get("spawn")
         if v is not None and v not in SPAWN_ACCESS:
             raise BuildError(f"options.spawn: invalid value {v!r}")

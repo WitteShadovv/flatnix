@@ -495,6 +495,8 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
 
     def test_spawn_access(self):
+        from types import SimpleNamespace
+
         from flatnix_mkprofile.wrap import BuildError, Plan
 
         class P(Plan):
@@ -505,23 +507,27 @@ class EnvAndPaths(unittest.TestCase):
             def override_entries(self, g):
                 return self.entries
 
+        g = SimpleNamespace(app_id="org.x.A")
+        steam = SimpleNamespace(app_id="com.valvesoftware.Steam")
         # appId entry first, then pname; the first non-null wins
         self.assertEqual(
-            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(None),
+            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(g),
             "all",
         )
         self.assertEqual(
-            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(
-                None
-            ),
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(g),
             "sandbox",
         )
-        self.assertEqual(P([], "none").spawn_access(None), "none")
-        self.assertIsNone(P([], None).spawn_access(None))
+        self.assertEqual(P([], "none").spawn_access(g), "none")
+        self.assertIsNone(P([], None).spawn_access(g))
+        # built-in per app ID (Steam: pressure-vessel relaunches), below the
+        # user's apps.<name>.spawn and above the global default
+        self.assertEqual(P([], "none").spawn_access(steam), "all")
+        self.assertEqual(P([("steam", {"spawn": "none"})], "sandbox").spawn_access(steam), "none")
         with self.assertRaises(BuildError):
-            P([("a", {"spawn": "host"})], "none").spawn_access(None)
+            P([("a", {"spawn": "host"})], "none").spawn_access(g)
         with self.assertRaises(BuildError):
-            P([], "everything").spawn_access(None)
+            P([], "everything").spawn_access(g)
 
 
 class KeyFileAndExec(unittest.TestCase):
