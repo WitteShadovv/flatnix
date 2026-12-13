@@ -998,7 +998,10 @@ need `shared=network` and are only warned about.
   markers is exported through `Documents.Add` (a port of `forward_file`)
   unless it is already visible in the sandbox.
 * a11y: the address comes from `AT_SPI_BUS_ADDRESS`, else
-  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak.
+  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak (same fixed
+  rules). **Difference:** Flatpak skips the a11y proxy entirely when it
+  cannot connect to a session bus, even if `AT_SPI_BUS_ADDRESS` is set;
+  flatnix still proxies that address (with the same filter).
 * systemd: `StartTransientUnit("app-flatnix-<appId>-<id>.scope", PIDs=[self])`
   is called before the proxy starts, so the proxy lands in the same cgroup.
   Failure is non-fatal. **Deliberate differences:** the scope is named with
