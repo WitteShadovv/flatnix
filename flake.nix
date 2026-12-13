@@ -67,6 +67,8 @@
           mkprofile = pkgs.buildPackages.callPackage ./lib/mkprofile/package.nix { };
           # Rendered option docs (markdown + JSON) for both modules.
           options-doc = pkgs.callPackage ./modules/options-doc.nix { };
+          # zypak + flatnix's entry into it (docs/spawn.md 6.1).
+          zypak = pkgs.callPackage ./zypak/package.nix { };
           # Static so that it can be bind-mounted alone into any sandbox.
           probe = pkgs.pkgsStatic.callPackage ./tests/probe/package.nix { };
         };
