@@ -190,6 +190,16 @@
           "description": "Wrapper bin name -> original executable it launches (informational; mirrors $out/bin).",
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/storePath" }
+        },
+        "extraArgs": {
+          "description": "Long options the launcher inserts right after the command when it is one of `binaries` (e.g. --no-sandbox for Chromium-family browsers). Only --name or --name=value; never positional arguments or a bare --.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^--[A-Za-z0-9][A-Za-z0-9_-]*(=[^\\u0000\\n]*)?$"
+          }
         }
       }
     },

@@ -72,8 +72,17 @@ grant that lets the app run commands on the host, whose reason starts with
   `/run/host/share` for data, and `/etc/xdg` for config.
 * `binaries`: `$out/bin` name → original executable. This covers every
   executable entry in `bin/` and `sbin/`, including dotfiles such as
-  `.foo-wrapped`. Informational: the wrapper scripts pass the original path
-  explicitly.
+  `.foo-wrapped`. The wrapper scripts pass the original path explicitly;
+  the launcher uses `binaries` only to decide where `extraArgs` apply.
+* `extraArgs` (optional, at most 16): long options (`--name` or
+  `--name=value`; never a positional argument or a bare `--`) that the
+  launcher inserts right after the command, before the caller's arguments,
+  when the resolved command is exactly one of the `binaries` values. A shell
+  or helper started in the same sandbox gets the caller's arguments
+  unchanged. The builder writes `["--no-sandbox"]` for Chromium-family
+  browsers (layer `nix-chromium:*`, architecture.md 8.3); there is no
+  module option for it. They do not change the sandbox: the command runs
+  inside it either way.
 
 **Command acceptance rule (launcher):** the command after `--` must be an
 absolute path whose store root (`/nix/store/<hash>-<name>`) is in

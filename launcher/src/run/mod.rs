@@ -304,7 +304,19 @@ fn resolve_command(p: &Profile, argv: &[OsString], closure: &BTreeSet<String>) -
     if !util::exists(&resolved) {
         return Err(Error::notfound(format!("{}: no such file", resolved)));
     }
-    Ok((resolved, args))
+    Ok((resolved.clone(), with_extra_args(p, &resolved, args)))
+}
+
+/// `command.extraArgs` go right after the command, before the caller's
+/// arguments, but only when the command is one of the group's own programs
+/// (`command.binaries`): a shell or helper started in the same sandbox gets
+/// the caller's arguments unchanged (profile-schema.md 2).
+fn with_extra_args(p: &Profile, resolved: &str, args: Vec<OsString>) -> Vec<OsString> {
+    let c = &p.command;
+    if c.extra_args.is_empty() || !c.binaries.values().any(|b| b == resolved) {
+        return args;
+    }
+    c.extra_args.iter().map(OsString::from).chain(args).collect()
 }
 
 fn read_store_closure(p: &Profile) -> Result<BTreeSet<String>> {
@@ -1922,6 +1934,26 @@ mod tests {
         assert!(!s.contains("link"), "{}", s);
         assert!(!s.contains("missing"), "{}", s);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn extra_args_only_for_own_programs() {
+        let mut p =
+            Profile::from_json(include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json")).unwrap();
+        let own = p.command.binaries.values().next().unwrap().clone();
+        let args = || vec![OsString::from("--new-window"), OsString::from("x")];
+        assert_eq!(with_extra_args(&p, &own, args()), args());
+        p.command.extra_args = vec!["--no-sandbox".into()];
+        assert_eq!(
+            with_extra_args(&p, &own, args()),
+            vec![
+                OsString::from("--no-sandbox"),
+                OsString::from("--new-window"),
+                OsString::from("x")
+            ]
+        );
+        // another program of the closure (a shell, a helper) is left alone
+        assert_eq!(with_extra_args(&p, &p.fhs.bin_sh.clone(), args()), args());
     }
 
     #[test]
