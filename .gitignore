@@ -1,0 +1,24 @@
+# Nix
+result
+result-*
+.direnv/
+
+# Rust (launcher/)
+/launcher/target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+.ruff_cache/
+*.pyc
+
+# Probe / test scratch output
+/tests/probe/out/
+/tests/**/*.log
+*.tmp
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~

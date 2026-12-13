@@ -1,0 +1,6 @@
+# GNU style, as Flatpak's own sources (seccomp/src is a port of flatpak-run.c).
+# seccomp/src/flatpak-syscalls-private.h is a verbatim upstream copy and is
+# not formatted (see .pre-commit-config.yaml).
+BasedOnStyle: GNU
+ColumnLimit: 100
+SortIncludes: Never
