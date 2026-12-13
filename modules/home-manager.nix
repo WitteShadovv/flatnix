@@ -86,6 +86,7 @@ let
   candidates = glue.unwrapped config.home.packages;
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
   excludedApps = glue.builtinExcludedApps candidates;
+  broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path: user units and autostart entries.
   unitSources = lib.concatMapAttrs (n: u: {
@@ -183,6 +184,16 @@ in
         `security.flatnix.extraPackagesToWrap` (administration tools usually
         need the system bus or devices and do not work sandboxed); add them to
         `security.flatnix.exclude` to acknowledge and silence this warning.
+      ''
+      ++ lib.optional (broadGrantApps != [ ]) ''
+        security.flatnix (informational): these sandboxed apps in `home.packages`
+        keep a home/host filesystem grant of their Flathub entry:
+          ${lib.concatStringsSep "\n  " broadGrantApps}
+        They are kept (Flatpak grants the same); narrow one with e.g.
+        `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+        Only app IDs known at evaluation time are listed; the `broadGrants`
+        section of `home.flatnixReport` lists every app. Set
+        `security.flatnix.warnBroadGrants = false` to silence this.
       ''
       ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
         security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a

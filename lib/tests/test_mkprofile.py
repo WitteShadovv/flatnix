@@ -216,6 +216,22 @@ class FinishArgs(unittest.TestCase):
             base.profile_context()["filesystems"], ["!host:reset", "!host", "xdg-music"]
         )
 
+    def test_broad_filesystem_grants(self):
+        ctx = C.parse_finish_args(
+            [
+                "--filesystem=host-os:ro",
+                "--filesystem=~",
+                "--filesystem=xdg-music",
+                "--filesystem=host-etc",
+            ]
+        )
+        self.assertEqual(C.broad_filesystem_grants(ctx), ["host-os:ro", "home"])
+        ctx.merge(C.parse_finish_args(["--nofilesystem=home"]))
+        self.assertEqual(C.broad_filesystem_grants(ctx), ["host-os:ro"])
+        self.assertEqual(C.broad_filesystem_grants(ctx, {"home"}), [])
+        ctx.merge(C.parse_finish_args(["--nofilesystem=host:reset"]))
+        self.assertEqual(C.broad_filesystem_grants(ctx), [])
+
     def test_strict(self):
         p = C.strict_context().profile_permissions()
         self.assertEqual(

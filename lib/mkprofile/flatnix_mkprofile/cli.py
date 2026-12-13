@@ -206,6 +206,7 @@ def cmd_report(argv):
                                 "heuristicCandidates",
                                 "passthrough",
                                 "escapeGrantsDropped",
+                                "broadGrants",
                             )
                         }
                         | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
@@ -218,9 +219,23 @@ def cmd_report(argv):
             except (BuildError, ContextError) as ex:
                 row.update(decision="error", reason=str(ex), groups=[])
         rows.append(row)
+    # Wrapped apps that keep a home/host filesystem grant of their Flathub
+    # entry (informational: Flatpak grants the same).
+    broad = [
+        {
+            "package": r["package"],
+            "pname": r["pname"],
+            "appId": g["appId"],
+            "filesystems": g["broadGrants"],
+        }
+        for r in rows
+        if r["decision"] == "wrapped"
+        for g in r["groups"]
+        if g.get("broadGrants") and not g.get("passthrough")
+    ]
     os.makedirs(out)
     with open(os.path.join(out, "report.json"), "w") as f:
-        json.dump({"schemaVersion": 1, "packages": rows}, f, indent=2)
+        json.dump({"schemaVersion": 1, "packages": rows, "broadGrants": broad}, f, indent=2)
     with open(os.path.join(out, "report.txt"), "w") as f:
         for r in rows:
             f.write("{!s:<40} {!s:<12} {}\n".format(r["package"], r["decision"], r["reason"] or ""))
@@ -255,6 +270,11 @@ def cmd_report(argv):
                             " ".join(g["escapeGrantsDropped"])
                         )
                     )
+                if g.get("broadGrants") and not g.get("passthrough"):
+                    flags.append(
+                        "NOTE: broad Flathub filesystem grant: {}; narrow it with"
+                        " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
+                    )
                 if g.get("removedServices"):
                     flags.append(
                         "CHECK: D-Bus services removed: {}; exclude the package if it is a"
@@ -266,6 +286,17 @@ def cmd_report(argv):
                         g["method"],
                         g["source"],
                         "".join(f"  ({x})" for x in flags),
+                    )
+                )
+        if broad:
+            f.write(
+                "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"
+                " informational):\n"
+            )
+            for b in broad:
+                f.write(
+                    "    {!s:<40} {!s:<40} {}\n".format(
+                        b["pname"] or b["package"], b["appId"], " ".join(b["filesystems"])
                     )
                 )
     return 0

@@ -119,6 +119,89 @@ let
   likelyGui =
     n: apps ? ${n} || guiNames ? ${lib.toLower n} || guiNames ? ${lib.toLower (stripSuffixes n)};
 
+  # Broad filesystem grants of the Flathub entry (informational; the
+  # builder's report has the authoritative list, see cli.py cmd_report).
+  # Only app IDs fixed at evaluation time are known here: the `apps.<pname>`
+  # appId override, else the curated pname alias.
+  broadFilesystems = [
+    "host"
+    "host-os"
+    "host-root"
+    "home"
+  ];
+  # "host:ro" -> "host", "~" -> "home" (context.py parse_filesystem)
+  fsKey =
+    f:
+    let
+      k = builtins.head (lib.splitString ":" f);
+    in
+    if k == "~" then "home" else k;
+  # Filesystems revoked by finish-args (`--nofilesystem=host:reset`
+  # revokes every filesystem grant). apps.*.permissions only accepts the
+  # "--opt=value" form (permissionType).
+  revoked =
+    args:
+    let
+      nofs = map (a: fsKey (lib.removePrefix "--nofilesystem=" a)) (
+        lib.filter (lib.hasPrefix "--nofilesystem=") args
+      );
+    in
+    if lib.any (a: a == "--nofilesystem=host:reset") args then broadFilesystems else nofs;
+  # Parsed once, not per package (the permissions DB is several MB).
+  broadDb = cfg.database.permissions or (lib.importJSON ../db/flathub-permissions.json);
+  broadAliases = (lib.importJSON ../lib/data/aliases.json).byPname or { };
+  broadNixOverrides = lib.importJSON ../lib/data/nix-overrides.json;
+  # Flatpak arch name of the host (lib/wrapPackage.nix flatpakArch).
+  broadArch =
+    let
+      host = pkgs.stdenv.hostPlatform;
+    in
+    if host.isx86_64 then
+      "x86_64"
+    else if host.isAarch64 then
+      "aarch64"
+    else if host.isx86_32 then
+      "i386"
+    else
+      "arm";
+  # filesystems of a DB entry after archOverrides.<arch> (context.py
+  # entry_for_arch: an override key replaces the whole value, null drops it)
+  entryFilesystems =
+    e:
+    let
+      ov = (e.archOverrides or { }).${broadArch} or null;
+      context = if ov != null && ov ? context then ov.context else e.context or null;
+    in
+    if context == null then [ ] else context.filesystems or [ ];
+  broadGrantsOf =
+    p:
+    let
+      n = lib.getName p;
+      db = broadDb;
+      aliases = broadAliases;
+      nixOverrides = broadNixOverrides;
+      byName = apps.${n} or null;
+      appId = if byName != null && byName.appId != null then byName.appId else aliases.${n} or null;
+      byId = if appId == null then null else apps.${appId} or null;
+      entries = lib.filter (e: e != null) [
+        byId
+        byName
+      ];
+      grants = lib.unique (
+        lib.filter (f: builtins.elem (fsKey f) broadFilesystems && !(lib.hasPrefix "!" f)) (
+          entryFilesystems db.${appId}
+        )
+      );
+      gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
+      kept = lib.filter (f: !(builtins.elem (fsKey f) gone)) grants;
+    in
+    if
+      appId == null || !(db ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
+    then
+      null
+    else
+      "${n} (${appId}): ${lib.concatStringsSep " " kept}";
+
   # Store-path references in a value (string, list, path, null), as the
   # derivation paths of its string context. Errors count as no reference.
   contextDrvs =
@@ -240,6 +323,18 @@ in
           && !(builtins.elem n forcedNames)
         ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
       );
+
+  # Wrapped packages (of the hooked list `packages`) that keep a broad
+  # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
+  broadGrants =
+    packages:
+    lib.unique (
+      lib.filter (x: x != null) (
+        map (p: broadGrantsOf p.unwrapped) (
+          lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages
+        )
+      )
+    );
 
   # Raw (unsandboxed) uses of wrapped GUI packages: `sources` is an attrset
   # label -> value (unit ExecStart, script, autostart entry, ...); `packages`

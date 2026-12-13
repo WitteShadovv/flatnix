@@ -235,7 +235,12 @@ cat result/report.txt
 Lines marked `CHECK` need a look: a possible Flathub match that was not
 adopted, Flathub grants that were not applied, D-Bus services a wrapper
 removed, a system component whose launcher entries stay unsandboxed, or a
-Chromium/Electron app. The NixOS report shows Home Manager packages only as
+Chromium/Electron app. Lines marked `NOTE` (and the `broadGrants` list at
+the end) are apps that keep a `filesystems=home`/`host`/`host-os`/`host-root`
+grant of their Flathub entry; flatnix applies these as Flatpak does, and
+`apps.<name>.permissions = [ "--nofilesystem=host" ]` narrows one.
+`warnBroadGrants = true` also lists them (for app IDs known at evaluation
+time) in one evaluation warning. The NixOS report shows Home Manager packages only as
 the aggregate `home-manager-path`; their own report is
 `…config.home-manager.users.<user>.home.flatnixReport` (standalone:
 `.#homeConfigurations.<user>.config.home.flatnixReport`).
@@ -270,6 +275,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `apps.<name>` | `{ }` | per-app overrides, see below |
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |
+| `warnBroadGrants` | `false` | one informational warning listing apps that keep a Flathub home/host filesystem grant |
 | `extraPackagesToWrap` | `[ ]` | force-wrap (and install) these, ignoring heuristics and built-in excludes |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
 | `wayland.securityContext` | `"auto"` | `auto`, `require` or `off` |

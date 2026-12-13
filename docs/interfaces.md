@@ -196,7 +196,9 @@ of the wrapper's primary output):
       "systemdUnits": [], "autostart": [],
       "heuristicCandidates": [],       // recorded only; never adopted (architecture.md 5.2),
                                        // including uncorroborated desktop/metainfo ID hits
-      "escapeGrantsDropped": []        // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
+      "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
+      "broadGrants": ["host"]          // filesystems=home/host/host-os/host-root of the Flathub entry kept
+                                       // after the overrides (informational, architecture.md 5.3)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],
@@ -353,6 +355,7 @@ names under `security.flatnix`.
 | `apps` | attrsOf (submodule, below) | `{ }` | per-app overrides; key = pname (eval-time match) or app ID (build-time match) |
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; package compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
+| `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a Flathub `filesystems=home`/`host`/`host-os`/`host-root` grant not revoked by overrides |
 | `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these (ignores no-gui, system-component and builtin excludes, but not `exclude`). On NixOS they are also added to `environment.systemPackages`; in HM, to `home.packages` |
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
@@ -381,7 +384,10 @@ names under `security.flatnix`.
 Read-only results: `system.build.flatnixReport` (NixOS) and
 `home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`
 listing every candidate package, its decision, reason, app ID, method and
-source.
+source. `report.json` also has a top-level `broadGrants` list
+(`[{ package, pname, appId, filesystems }]`): the groups of wrapped packages
+whose manifest `broadGrants` is not empty; `report.txt` marks those groups
+`NOTE` and repeats the list at the end.
 
 NixOS module behaviour:
 * Re-declare `environment.systemPackages`, `users.users.<n>.packages`

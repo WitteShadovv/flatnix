@@ -442,6 +442,12 @@ reason.
   lists them as `escapeGrantsDropped` and the report marks the group
   `CHECK`. Re-granting one with `apps.<name>.permissions` restores Flatpak's
   behaviour for that app.
+  `filesystems=home`, `host`, `host-os` and `host-root` are equally broad but
+  are kept (about a quarter of Flathub uses one, mostly to open arbitrary
+  files): the manifest lists those that survive the overrides as
+  `broadGrants`, the report marks the group `NOTE` and collects them in a
+  `broadGrants` section, and the opt-in module option `warnBroadGrants`
+  repeats them in one evaluation warning for app IDs known at evaluation time.
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,

@@ -57,6 +57,21 @@ let
     };
 
   enabled = mkSystem { security.flatnix.enable = true; };
+  # warnBroadGrants: gimp (curated alias -> org.gimp.GIMP, filesystems=host)
+  broad =
+    extra:
+    mkSystem (
+      { pkgs, ... }:
+      {
+        imports = [ extra ];
+        security.flatnix = {
+          enable = true;
+          warnBroadGrants = true;
+        };
+        environment.systemPackages = [ pkgs.gimp ];
+      }
+    );
+  broadWarnings = sys: lib.filter (lib.hasInfix "home/host filesystem grant") sys.config.warnings;
   disabled = mkSystem { security.flatnix.enable = false; };
   baseline = nixpkgs.lib.nixosSystem {
     modules = [
@@ -191,10 +206,21 @@ in
         index = json.load(open(f"{db}/desktop-id-index.json"))
         runtimes = json.load(open(f"{db}/flathub-runtimes.json"))
         meta = json.load(open(f"{db}/flathub-permissions.meta.json"))
-        aliases = json.load(open(f"{data}/aliases.json"))
+        bad = []
+        # json.load keeps the last of duplicate keys silently; reject them.
+        def unique_pairs(pairs, where):
+            seen = set()
+            for k, _ in pairs:
+                if k in seen:
+                    bad.append(f"{where}: duplicate key {k!r}")
+                seen.add(k)
+            return dict(pairs)
+        aliases = json.load(
+            open(f"{data}/aliases.json"),
+            object_pairs_hook=lambda ps: unique_pairs(ps, "aliases.json"),
+        )
         excludes = json.load(open(f"{data}/excludes.json"))
         overrides = json.load(open(f"{data}/nix-overrides.json"))
-        bad = []
         idre = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*$")
         if meta["counts"]["apps"] != len(perms):
             bad.append(f"meta counts.apps {meta['counts']['apps']} != {len(perms)}")
@@ -214,11 +240,13 @@ in
                         bad.append(f"desktop-id-index {table}[{k!r}] -> {a!r} is not an app id")
                     elif a not in perms:
                         foreign += 1
+        nalias = 0
         for table, m in aliases.items():
             if not isinstance(m, dict):
                 continue
             for k, a in m.items():
-                if a not in perms:
+                nalias += 1
+                if not isinstance(a, str) or a not in perms:
                     bad.append(f"aliases {table}[{k!r}] -> {a!r} not in DB")
         for a in overrides:
             if not a.startswith("_") and not idre.match(a):
@@ -227,7 +255,7 @@ in
             bad.append("excludes.json: no 'excludes' object")
         for b in bad[:50]:
             print("FAIL", b)
-        print(f"# {len(perms)} apps, {len(runtimes)} runtimes, {foreign} index entries for non-DB components, {len(bad)} problems")
+        print(f"# {len(perms)} apps, {len(runtimes)} runtimes, {nalias} aliases, {foreign} index entries for non-DB components, {len(bad)} problems")
         sys.exit(1 if bad else 0)
         PY
         touch $out
@@ -264,6 +292,31 @@ in
       cfg.environment.etc ? "flatnix/host.json"
     ) "eval-nixos: /etc/flatnix/host.json missing";
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
+
+  # The aggregated informational warning (eval-time app IDs only).
+  eval-broad-grants =
+    let
+      on = broadWarnings (broad { });
+      revoked = broadWarnings (broad {
+        security.flatnix.apps.gimp.permissions = [ "--nofilesystem=host" ];
+      });
+      replaced = broadWarnings (broad {
+        security.flatnix.apps."org.gimp.GIMP".replacePermissions = true;
+      });
+    in
+    assert lib.assertMsg (
+      builtins.length on == 1
+    ) "eval-broad-grants: expected one warning, got ${toString on}";
+    assert lib.assertMsg (lib.hasInfix "gimp (org.gimp.GIMP): host" (
+      builtins.head on
+    )) "eval-broad-grants: gimp not listed: ${builtins.head on}";
+    assert lib.assertMsg (
+      !(lib.hasInfix "gnome-calculator" (builtins.head on))
+    ) "eval-broad-grants: gnome-calculator listed";
+    assert lib.assertMsg (revoked == [ ]) "eval-broad-grants: --nofilesystem=host not honoured";
+    assert lib.assertMsg (replaced == [ ]) "eval-broad-grants: replacePermissions not honoured";
+    # default false: no such warning (eval-nixos checks warnings == [ ])
+    evalCheck "eval-broad-grants" (builtins.head on);
 
   # enable = false must not change the system at all.
   eval-nixos-disabled =

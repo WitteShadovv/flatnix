@@ -1130,6 +1130,12 @@ let
         jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough"]' ${r}/report.json
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
+        # informational broad-grant listing (Flathub org.gnome.TextEditor has filesystems=host)
+        grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt
+        grep -q "^Broad filesystem grants kept from Flathub" ${r}/report.txt
+        jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '[.broadGrants[] | select(.appId == "org.gnome.TextEditor")] | length == 1' ${r}/report.json
+        jq -e '[.broadGrants[] | select(.appId == "org.flatnix.swayimg")] | length == 0' ${r}/report.json
         touch $out
       '';
   };
