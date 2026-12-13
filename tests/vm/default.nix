@@ -64,6 +64,9 @@ in
   # wp_security_context_v1 applied by the compositor (privileged globals
   # hidden, window metadata) and launch time; see README.md.
   vm-wayland = mk ./wayland.nix { };
+  # GPU: devices=dri, /run/opengl-driver and EGL/Vulkan through the host
+  # closure on a virtio-gpu VM; see README.md.
+  vm-gpu = mk ./gpu.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };

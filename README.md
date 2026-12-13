@@ -495,9 +495,9 @@ Checks:
 | `flathub-db`, `db-units`, `db-consistency` | the DB package; parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub` | module evaluation; with `enable = false` the system is unchanged |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-dbus-precedence-*` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
 Flakes only see files that git tracks. Before evaluating a checkout that
