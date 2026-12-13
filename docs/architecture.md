@@ -576,11 +576,10 @@ symlink is replaced by the file).
 * `Icon=` is kept. Icons are read on the host side.
 * **Chromium/Electron apps** (a `chrome-sandbox` in the package, or a `bin/`
   script that runs a store path carrying one) cannot start their own
-  sandbox inside flatnix (no user namespaces, no setuid helper, no zypak).
-  The build log warns, the manifest lists them in `chromiumSandbox` and the
-  report marks the package `CHECK`. Electron apps and Chromium-family
-  browsers get Chromium's sandbox switched off (§8.3); the report's group
-  line says so.
+  sandbox inside flatnix by themselves (no user namespaces, no setuid
+  helper). `chromiumSandbox` decides (§9.2): zypak, switched off (§8.3), or
+  not wrapped. The manifest lists the evidence in `chromiumSandbox` and the
+  mode per group in `innerSandbox`; the report says which.
 
 ### 5.5 Propagated user-env packages
 
@@ -1149,7 +1148,7 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when `security.flatnix.spawn.enable` (NixOS default) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
-| Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
+| Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is enabled (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
@@ -1198,11 +1197,10 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
    without a chromium-unwrapped package only gets the harmless variable; the
    report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a
    `CHECK` on the report's group line say which apps run without
-   Chromium's sandbox. **v2:** an `org.freedesktop.portal.Flatpak` Spawn
-   implementation (sub-sandboxes with `--sandbox` semantics) would let
-   zypak-style launchers keep per-process isolation and drop both rules.
-   The binding design for that is §9 and `docs/spawn.md`; it also changes
-   the default for browsers to "not wrapped" until zypak works (§9.2).
+   Chromium's sandbox. This is the `chromiumSandbox = "disabled"` mode
+   since v2: with Spawn enabled the default is zypak, which keeps
+   per-process isolation (§9.2, `vm-zypak`); without Spawn, browsers are
+   not wrapped and Electron apps use this mode.
 4. Heuristic ID matches (step 5) are not adopted (§5.2). Apps that only a
    heuristic would match get the strict profile under their own or a
    synthesized ID; `system.build.flatnixReport` marks them `CHECK`, so users
@@ -1236,9 +1234,10 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 **Status:** §9.1 is implemented for **sandbox mode** (P1: instance
 records, `flatnix-spawn`, sub-sandboxes, module wiring; tested by
 `spawn-units` and `vm-spawn`); relaunch mode is refused until P3 (spawn.md
-§12). §9.2 (zypak) and §9.3 (FHS mode, Steam) are binding design, not yet
-implemented; until they land, §8.3 describes the current Chromium/Electron
-behaviour and Steam stays excluded. The full design, the source
+§12). §9.2 (zypak) is implemented (P0, P2: spawn.md §13; tested by
+`vm-zypak` and `vm-zypak-off`); §8.3 describes the `disabled` mode. §9.3
+(FHS mode, Steam) is binding design, not yet implemented, and Steam stays
+excluded. The full design, the source
 analysis of the clients and the test plan are in
 [`docs/spawn.md`](spawn.md); this is the summary.
 
@@ -1280,16 +1279,20 @@ analysis of the clients and the test plan are in
 
 ### 9.2 Chromium and Electron: zypak
 
-flatnix packages zypak (BSD-3-Clause) and starts Chromium-family browsers
-and Electron apps through `zypak-wrapper`, so every renderer, GPU and
-utility process runs in a sandbox-mode sub-instance with Chromium's own
-seccomp-bpf layer on top of Flatpak's. Option
+flatnix packages zypak (BSD-3-Clause, two patches) and starts
+Chromium-family browsers and Electron apps through `flatnix-zypak-launch`
+(profile `command.wrapper`), which hands the Chromium binary at the end of
+nixpkgs' wrapper scripts to zypak (spawn.md §13). Chromium's sandboxed
+zygote, and so every renderer and sandboxed utility it forks, runs in a
+sandbox-mode sub-instance with Chromium's own seccomp-bpf layer on top of
+Flatpak's; processes Chromium starts unsandboxed (GPU, network service)
+stay in the app's sandbox, as on the host. Option
 `security.flatnix.chromiumSandbox.{browsers,electron}` =
 `zypak | disabled | unsandboxed-app` (per app:
-`apps.<name>.chromiumSandbox`). Owner-decided defaults: until the zypak VM
-test passes, browsers `unsandboxed-app` (build-time passthrough, reason
-`chromium-own-sandbox`) and Electron `disabled` (the §8.3 behaviour);
-afterwards both `zypak` when Spawn is enabled. Firefox stays sandboxed: its
+`apps.<name>.chromiumSandbox`). Owner-decided defaults: `zypak` for both
+when Spawn is enabled (since `vm-zypak` passed); without Spawn, browsers
+`unsandboxed-app` (build-time passthrough, reason `chromium-own-sandbox`)
+and Electron `disabled` (the §8.3 behaviour). Firefox stays sandboxed: its
 seccomp-bpf layer and file broker keep working inside flatnix (spawn.md §6).
 
 ### 9.3 FHS mode and Steam

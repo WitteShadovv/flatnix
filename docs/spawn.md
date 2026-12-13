@@ -3,9 +3,11 @@
 Status: **P1 sandbox mode implemented** (2026-12-13): instance records,
 `FLATNIX_INSTANCE_ID`, `flatnix-spawn` with pass-through, identity checks,
 sandbox-mode sub-instances and the module wiring (both modes), tested by
-unit tests and `vm-spawn`. Not implemented yet: relaunch mode (refused with
-125), zypak (P2), FHS mode and Steam (P3). §12 lists where the code differs
-from this design. This document is binding
+unit tests and `vm-spawn`. **P0 and P2 implemented** (2026-12-13):
+`chromiumSandbox` policy, the zypak package and `command.wrapper`, tested by
+`lib-tests`, `eval-chromium-sandbox`, `vm-zypak` and `vm-zypak-off`. Not
+implemented yet: relaunch mode (refused with 125), FHS mode and Steam (P3).
+§12 lists where the code differs from this design. This document is binding
 for the implementation of `org.freedesktop.portal.Flatpak` Spawn support,
 Chromium/Electron sandboxing through zypak, and FHS-environment apps such
 as Steam. `docs/architecture.md` §9 and `docs/interfaces.md` §6 summarise
@@ -602,11 +604,15 @@ pays a comparable `flatpak run` per child.
 
 ### 6.1 Package
 
-`packages.<system>.zypak` (`pkgs/zypak.nix` in the flake): upstream zypak at
-a pinned release, built with its Makefile against `dbus` (C++17; `nickle`
-is vendored in the tree). Outputs `bin/zypak-helper`, `bin/zypak-sandbox`,
-`bin/zypak-wrapper` (its `#!/usr/bin/bash` patched to the store bash) and
-`lib/libzypak-preload-*.so`. Licence BSD-3-Clause: permissive and
+`packages.<system>.zypak` (`zypak/package.nix` in the flake): upstream zypak at
+a pinned release, built with its Makefile against `dbus` and `libsystemd`
+(C++20; the `nickle` submodule is fetched separately). Outputs
+`bin/zypak-helper`, `bin/zypak-sandbox`, `bin/zypak-wrapper` (its
+`#!/usr/bin/bash` patched to the store bash) and
+`lib/libzypak-preload-*.so`, plus flatnix's entry into it (§6.2,
+`zypak/flatnix-zypak-exec.c`, GPL-3.0-or-later): `bin/flatnix-zypak-launch`
+and `lib/libflatnix-zypak-exec.so`. Two patches (§12) make zypak work
+with binaries built against glibc ≥ 2.33 and with nixpkgs' Electron. Licence BSD-3-Clause: permissive and
 compatible with GPL-3.0-or-later; flatnix copies no zypak code into its own
 sources, and any patch flatnix carries is offered upstream under zypak's
 licence. No zypak patch is needed for the bus name (D1).
@@ -616,33 +622,34 @@ licence. No zypak patch is needed for the bus name (D1).
 For a group whose policy is `zypak` (§6.4) the builder:
 
 * adds `zypak` to the group's closure (`exportReferencesGraph`);
-* writes the profile field `command.wrapper = ["<zypak>/bin/zypak-wrapper"]`:
-  the launcher puts it in front of the command when the resolved command is
-  one of the group's `binaries` (the same rule as `extraArgs`,
-  profile-schema.md §2). zypak-wrapper sets `ZYPAK_BIN`/`ZYPAK_LIB` and runs
-  `zypak-helper host - <command> <args>`, which sets `LD_PRELOAD` to its host
-  libraries and execs the command;
-* sets `ZYPAK_SANDBOX_FILENAME` to the name of the package's sandbox helper:
-  `__chromium-suid-sandbox` (nixpkgs chromium; its wrapper sets
-  `CHROME_DEVEL_SANDBOX=<sandbox output>/bin/__chromium-suid-sandbox`),
-  `chrome-sandbox` (google-chrome, Electron; brave **[unverified]**),
-  `msedge-sandbox` (microsoft-edge), `vivaldi-sandbox` (vivaldi). zypak's preload then
-  reports that helper as setuid root and redirects its exec to
-  `zypak-sandbox`, which turns each child launch into a `Spawn`;
+* writes the profile field `command.wrapper = ["<zypak>/bin/flatnix-zypak-launch"]`
+  (the design said `zypak-wrapper`; see below and §13): the launcher puts
+  it in front of the command when the resolved command is one of the
+  group's `binaries` (the same rule as `extraArgs`, profile-schema.md §2).
+  `flatnix-zypak-launch` runs the command with flatnix's exec hook in
+  `LD_PRELOAD`; when the wrapper script finally execs the Chromium binary,
+  the hook turns that into `zypak-helper host - <binary> <args>` (with
+  `ZYPAK_BIN`/`ZYPAK_LIB`), which sets `LD_PRELOAD` to zypak's host
+  libraries and execs the binary;
+* `ZYPAK_SANDBOX_FILENAME` names the package's sandbox helper: the hook
+  takes it from `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set
+  (`__chromium-suid-sandbox` for chromium, `chrome-sandbox` for Electron);
+  the builder writes it into the profile for `msedge-sandbox` and
+  `vivaldi-sandbox`; otherwise zypak's default `chrome-sandbox` applies
+  (google-chrome; brave **[unverified]**). zypak's preload then reports
+  that helper as setuid root and redirects its exec to `zypak-sandbox`,
+  which turns each child launch into a `Spawn`;
 * does **not** add `ELECTRON_DISABLE_SANDBOX` or `--no-sandbox` (layers
   `nix-electron:*`/`nix-chromium:*` are replaced by `nix-zypak:<why>`);
-* sets `options.spawn = "sandbox"`; leaves `ZYPAK_SPAWN_LATEST_ON_REEXEC`
-  unset.
+* sets `options.spawn = "sandbox"` (or keeps an explicit `"all"`); leaves
+  `ZYPAK_SPAWN_LATEST_ON_REEXEC` unset.
 
 zypak documents that it must be called on the ELF binary, while nixpkgs
-starts Chromium and Electron through shell wrappers. The preload libraries
-are inherited across the wrapper's final `exec`. **[unverified]**: whether
-zypak's host preload misbehaves in the wrapper shell before that `exec`
-(it overrides `fork` and installs a D-Bus thread). If `vm-zypak` shows it
-does, the builder targets the ELF named by the wrapper's last `exec` line
-(the forms that `makeWrapper`/`makeBinaryWrapper` and nixpkgs' chromium
-wrapper produce) and passes the wrapper's environment through a profile
-`command.environment`; the decision is recorded in the manifest.
+starts Chromium and Electron through shell wrappers. Calling it on the
+wrapper cannot work: zypak's host preload unsets `LD_PRELOAD` when the
+wrapper shell starts, and element-desktop's wrapper overwrites
+`LD_PRELOAD` itself. Rather than parse wrapper scripts at build time,
+flatnix hooks the wrapper's final `exec` (§13).
 
 ### 6.3 What it looks like inside
 
@@ -658,8 +665,7 @@ the setuid sandbox with pid and network namespaces (`SBX_CHROME_API_PRV`,
 chroot, which the sub-sandbox's own mount namespace replaces.
 `chrome://sandbox` shows Layer 1 "SUID Sandbox: Yes", PID and network
 namespaces Yes, Layer 2 "Seccomp-BPF sandbox: Yes" (with TSYNC), and
-"You are adequately sandboxed." **[unverified: exact wording, read it
-in vm-zypak]**.
+"You are adequately sandboxed." (verified in `vm-zypak`, §13).
 
 ### 6.4 Policy and option
 
@@ -1045,9 +1051,9 @@ cache, wrapped by flatnix in FHS mode), no network:
 
 | phase | content | done when |
 |---|---|---|
-| P0 | `chromiumSandbox` options with the pre-zypak defaults (browsers `unsandboxed-app`, Electron `disabled`), passthrough reason, report | `vm-electron` updated (explicit `disabled` for its chromium case) and an evaluation check of the defaults |
+| P0 | `chromiumSandbox` options with the pre-zypak defaults (browsers `unsandboxed-app`, Electron `disabled`), passthrough reason, report | `vm-electron` updated (explicit `disabled` for its chromium case) and an evaluation check of the defaults — **done** |
 | P1 | instance records, `FLATNIX_INSTANCE_ID`, `flatnix-spawn`, sub-instances (sandbox + relaunch without usr-fd), module wiring A/B | `spawn-units`, `vm-spawn` 1-9, 11, 12 |
-| P2 | zypak package, `command.wrapper`, `nix-zypak` layer, flip the defaults | `vm-zypak` |
+| P2 | zypak package, `command.wrapper`, `nix-zypak` layer, flip the defaults | `vm-zypak` — **done** (§13) |
 | P3 | FHS mode, `usr-fd`/`app-fd`/`/run/parent`, Steam profile, remove Steam from the excludes | `vm-spawn` 10, `vm-steam-fhs` |
 
 P2 and P3 can proceed in parallel after P1.
@@ -1115,3 +1121,92 @@ Where P1 differs from, or narrows, the design above:
 * Mode A (no `services.flatpak.enable`) is evaluated by the flake checks but
   `vm-spawn` runs mode B only: the VM session module installs flatpak's own
   D-Bus service file, which mode A's would duplicate.
+
+---------------------------------------------------------------------------
+## 13. Implementation notes (P0, P2)
+
+Code: `zypak/` (package, patches, `flatnix-zypak-exec.c`),
+`lib/mkprofile/flatnix_mkprofile/wrap.py` (`inner_sandbox_kind`,
+`inner_sandbox_policy`, the `nix-zypak` layer), `lib/wrapPackage.nix`
+(`chromiumSandbox`, `zypak` in the spec), `modules/wrap.nix`
+(`zypakByDefault`, the automatic values, `zypakRequests`),
+`launcher/src/run/mod.rs` (`with_wrapper`), `launcher/src/spawn/expose.rs`
+(`check_store`). Tests: `lib-tests` (`chromium-*`, `electron-*`, report),
+`eval-chromium-sandbox`, `vm-zypak`, `vm-zypak-off`, `vm-electron`.
+
+Where P0/P2 differ from, or narrow, §6:
+
+* **Entry into zypak.** zypak must start on the ELF binary: its host
+  preload unsets `LD_PRELOAD` when a process starts, and nixpkgs starts
+  Chromium and Electron through shell wrappers, some of which overwrite
+  `LD_PRELOAD` themselves (element-desktop: libsqlcipher). Putting
+  `zypak-wrapper` in front of the wrapper script therefore loses zypak
+  before the binary runs (read from zypak's
+  `preload/host/spawn_strategy/initialize.cc` and element-desktop's
+  wrapper; this variant was not run). Instead
+  `command.wrapper = ["<zypak>/bin/flatnix-zypak-launch"]`, which runs the
+  command with `libflatnix-zypak-exec.so` in `LD_PRELOAD`. That library
+  interposes `execve`/`execv`/`execvp`/`execvpe` in the wrapper scripts:
+  the exec of a Chromium binary (an ELF next to `icudtl.dat` and
+  `resources.pak` or `chrome_100_percent.pak`, not the crashpad handler or
+  a sandbox helper) becomes `zypak-helper host - <binary> <args>`, with the
+  script's `LD_PRELOAD` moved to `ZYPAK_LD_PRELOAD` (zypak keeps it, in
+  front of its own libraries) and `ZYPAK_SANDBOX_FILENAME` taken from the
+  basename of `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set
+  (chromium: `__chromium-suid-sandbox`); every other exec keeps the library
+  in `LD_PRELOAD`, so chains of wrappers (element-desktop → electron →
+  electron-unwrapped) are covered. The builder therefore does not parse
+  wrapper scripts. If the detection misses a binary nothing gets weaker:
+  without zypak and without `--no-sandbox` Chromium aborts with "SUID
+  sandbox helper … not configured correctly" (fails closed).
+  `ZYPAK_SANDBOX_FILENAME` is set in the profile only for `msedge-sandbox`
+  and `vivaldi-sandbox` helpers found in the package.
+* **zypak patches** (`zypak/patches`, offered upstream):
+  `0001` adds `stat`, `stat64`, `fstatat`, `fstatat64` overrides to the
+  host preload (zypak only had `__xstat64`; nixpkgs' Chromium and Electron
+  are built against glibc ≥ 2.33 and import `stat64@GLIBC_2.33`), and
+  `open`, `__open64_2`, `__open_2` to the child's `/proc/self/exe` fake.
+  `0002` makes every path with the helper's file name count as the helper:
+  Chromium first probes `<exe dir>/chrome-sandbox`, which locked zypak onto
+  that path, and nixpkgs' Electron then checks `CHROME_DEVEL_SANDBOX`, a
+  different copy (FATAL "SUID sandbox helper … not configured correctly"
+  for element-desktop before the patch).
+* **Store-path exposes.** zypak exposes its `ZYPAK_LD_PRELOAD` libraries
+  with `sandbox-expose-fd-ro`; these are store paths, which §5.7 reserves.
+  A read-only expose under `/nix/store` is now checked (O_PATH, file or
+  directory, same object at the same path in the caller, store root in the
+  caller's `storeClosure`) and then skipped, because the sub-sandbox
+  mounts the caller's closure anyway; anything else under `/nix` stays
+  refused, and read-write store exposes are refused.
+* **Detection** (§6.5) also reads the store paths that the group's own
+  wrapper scripts name (nixpkgs' `chromium` names
+  `chromium-unwrapped-<ver>`, element-desktop names `electron-<ver>`), so
+  `flatnixReport` (which has no reference graph) classifies them like the
+  real build. The `chromium-own-sandbox` passthrough is decided before the
+  closure is built (`check_group_policy`). The manifest's group fields are
+  `innerSandbox` (`zypak` | `disabled`), `chromiumKind` (`chromium` |
+  `electron`) and `gecko`; the package field `chromiumSandbox` keeps the
+  file evidence of v1.
+* **Defaults.** `chromiumSandbox.{browsers,electron}` are `null` =
+  automatic in the modules; `modules/wrap.nix` resolves them with
+  `zypakByDefault` (§6.4 table). Library users (`flatnix.lib.wrapPackage`)
+  get the pre-zypak defaults unless they pass `chromiumSandbox` or
+  `chromiumSandboxDefaults`. `spawn` for a zypak group is `sandbox` unless
+  the app sets `all`; an explicit `apps.<name>.spawn = "none"` with zypak
+  is a build error.
+* **What `vm-zypak` showed** (chromium 159, Electron 44/45, kernel in the
+  VM, software rendering): the browser process has flatnix's filter only;
+  Chromium's sandboxed zygote runs in a Spawn sub-sandbox (own pid, network
+  and mount namespace, only `lo`, no `~/.var/app`, `sandbox=true`); the
+  processes it forks (renderers, sandboxed utilities) have
+  `Seccomp_filters: 2`; chrome://sandbox reads "Layer 1 Sandbox SUID, PID
+  namespaces Yes, Network namespaces Yes, Seccomp-BPF sandbox Yes,
+  Seccomp-BPF sandbox supports TSYNC Yes, Ptrace Protection with Yama LSM
+  (Broker/Non-broker) Yes, You are adequately sandboxed." The process title
+  of processes forked from the zygote may still read `--type=zygote`, so
+  the test identifies them by parent, not by title. Processes Chromium
+  starts without its sandbox (GPU, network service, and Electron renderers
+  of windows with `webPreferences.sandbox = false`, e.g. Signal's main
+  window) stay in the app's sandbox as on the host: Signal (no
+  `app.enableSandbox()`) has its sandboxed zygote in a sub-sandbox but its
+  main renderer runs unsandboxed by its own choice.
