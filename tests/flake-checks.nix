@@ -337,11 +337,17 @@ in
     ) "eval-home-manager-stub: warnings: ${toString hmStub.config.warnings}";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
+  # A consumer system builds: the toplevel of the minimal system above,
+  # including the wrappers of its GUI packages and /etc/flatnix/host.json.
+  consumer = enabled.config.system.build.toplevel;
+}
+// lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # GPU host closures (architecture.md 6.4): with hardware.graphics the
   # roots of /run/opengl-driver and, with enable32Bit, /run/opengl-driver-32
   # (graphics-drivers-32bit) are keys of /etc/flatnix/host.json, exactly the
   # tmpfiles link targets; without enable32Bit there is no 32-bit key.
-  # Evaluation only: the 32-bit Mesa closure is never built.
+  # Evaluation only: the 32-bit Mesa closure is never built. x86_64 only:
+  # enable32Bit needs the i686 package set, which other platforms lack.
   eval-graphics-32bit =
     let
       gfx =
@@ -384,8 +390,4 @@ in
       on.config.warnings == [ ]
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
-
-  # A consumer system builds: the toplevel of the minimal system above,
-  # including the wrappers of its GUI packages and /etc/flatnix/host.json.
-  consumer = enabled.config.system.build.toplevel;
 }
