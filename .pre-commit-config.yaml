@@ -166,6 +166,10 @@ repos:
             IFS= read -r msg < "$1"
             types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
             scopes='launcher|lib|modules|seccomp|db|tests|probe|docs|ci|flake'
+            # git's own messages for merges and reverts are accepted as they are
+            if echo "$msg" | grep -qE "^(Merge (branch|remote-tracking branch|pull request) |Revert \")"; then
+              exit 0
+            fi
             if ! echo "$msg" | grep -qE "^($types)(\(($scopes)\))?!?: .+$"; then
               echo "Expected: <type>[(scope)]: <description>"
               echo "Types: ${types//|/ }"
