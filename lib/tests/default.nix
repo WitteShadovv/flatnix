@@ -481,11 +481,102 @@ let
   ];
   # an ordinary xdg-shell window
   fakeXdgWin = wlClient "fake-xdgwin" [ wlXml.xdgShell ];
-  # A desktop entry that starts the panel's program from another package.
+  # A desktop entry that starts the panel's program from another package
+  # with arguments of its own: a launcher-only package, not a component.
   fakePanelEntry = pkgs.runCommand "fake-panel-entry-1.0" { } (desktop {
     id = "io.example.PanelEntry";
     exec = "${fakePanel}/bin/fake-panel --config x";
   });
+  # A library of another package with two privileged families (as
+  # gtk-layer-shell >= 0.10 carries layer shell and session lock), linked by
+  # an ordinary app: one family at most, not a component.
+  fakeLayerLib = pkgs.stdenv.mkDerivation {
+    pname = "fake-layer-lib";
+    version = "1.0";
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.wayland-scanner ];
+    buildInputs = [ pkgs.wayland ];
+    buildPhase = ''
+      wayland-scanner private-code ${wlXml.layerShell} p0.c
+      wayland-scanner private-code ${wlXml.toplevel} p1.c
+      wayland-scanner private-code ${wlXml.xdgShell} p2.c
+      echo 'void fake_layer(void) {}' > l.c
+    '';
+    installPhase = ''
+      mkdir -p $out/lib
+      $CC -shared -fPIC -o $out/lib/libfakelayer.so l.c p0.c p1.c p2.c -lwayland-client
+    '';
+  };
+  fakeLibUser = pkgs.stdenv.mkDerivation {
+    pname = "fake-lib-user";
+    version = "1.0";
+    dontUnpack = true;
+    buildPhase = ''
+      echo 'void fake_layer(void); int main(void) { fake_layer(); return 0; }' > m.c
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      $CC -o $out/bin/fake-lib-user m.c -L${fakeLayerLib}/lib -lfakelayer -Wl,-rpath,${fakeLayerLib}/lib
+    ''
+    + desktop {
+      id = "io.example.LibUser";
+      exec = "fake-lib-user";
+    };
+  };
+  # A script that only mentions the panel's program (in a comment): the
+  # signal is reported with the chain from the package's own program.
+  fakeBorrowed = pkgs.runCommand "fake-borrowed-1.0" { } (
+    ''
+      mkdir -p $out/bin
+      printf '#!/bin/sh\n# see %s\necho borrowed\n' ${fakePanel}/bin/fake-panel > $out/bin/borrowed
+      chmod +x $out/bin/borrowed
+    ''
+    + desktop {
+      id = "io.example.Borrowed";
+      exec = "borrowed";
+    }
+  );
+  # An app's D-Bus activation unit (SystemdService= of its activation file)
+  # and its single-instance unit (BusName= its own app ID), both bound to
+  # the graphical session: not components.
+  fakeActivationUnit = pkgs.runCommand "fake-activation-unit-1.0" { } (
+    script "actapp"
+    + desktop {
+      id = "io.example.ActApp";
+      exec = "actapp";
+    }
+    + ''
+      mkdir -p $out/lib/systemd/user $out/share/dbus-1/services
+      printf '[D-BUS Service]\nName=org.example.FileManager1\nExec=%s/bin/actapp\nSystemdService=act.service\n' $out > $out/share/dbus-1/services/org.example.FileManager1.service
+      printf '[Unit]\nPartOf=graphical-session.target\n[Service]\nType=dbus\nBusName=org.example.FileManager1\nExecStart=%s/bin/actapp\n' $out > $out/lib/systemd/user/act.service
+    ''
+  );
+  fakeSingleInstanceUnit = pkgs.runCommand "fake-single-instance-1.0" { } (
+    script "siapp"
+    + desktop {
+      id = "io.example.SiApp";
+      exec = "siapp";
+    }
+    + ''
+      mkdir -p $out/lib/systemd/user $out/share/systemd/user
+      printf '[Unit]\nPartOf=graphical-session.target\n[Service]\nType=dbus\nBusName=io.example.SiApp\nExecStart=%s/bin/siapp\n[Install]\nWantedBy=graphical-session.target\n' $out > $out/lib/systemd/user/app-io.example.SiApp.service
+      cp $out/lib/systemd/user/app-io.example.SiApp.service $out/share/systemd/user/
+    ''
+  );
+  # A session daemon whose unit has an infrastructure BusName, present in
+  # both unit directories (one evidence line).
+  fakeNotifierUnit = pkgs.runCommand "fake-notifier-unit-1.0" { } (
+    script "notifyd"
+    + desktop {
+      id = "io.example.NotifyD";
+      exec = "notifyd --settings";
+    }
+    + ''
+      mkdir -p $out/lib/systemd/user $out/share/systemd/user
+      printf '[Unit]\nPartOf=graphical-session.target\n[Service]\nType=dbus\nBusName=org.freedesktop.Notifications\nExecStart=%s/bin/notifyd\n' $out > $out/lib/systemd/user/notifyd.service
+      cp $out/lib/systemd/user/notifyd.service $out/share/systemd/user/
+    ''
+  );
   # A user unit bound to the graphical session that starts the package's
   # program, and one that starts nothing of the package.
   fakeSessionUnit = pkgs.runCommand "fake-session-unit-1.0" { } (
@@ -541,9 +632,51 @@ let
     $CC m.c -o $out/bin/chelper
   '';
   glueStartsApp = pkgs.writeShellScript "flatnix-test-glue-app" "exec ${pkgs.gnome-calculator}/bin/gnome-calculator";
+  # the app's own command (gnome-calculator.desktop: Exec=gnome-calculator)
   calcLauncher = launcher "calc-launcher" "${pkgs.gnome-calculator}/bin/gnome-calculator";
-  # Home Manager entries often take the app's own desktop ID
+  # Home Manager entries often take the app's own desktop ID, and add
+  # arguments (trusted only when the configuration wrote the entry)
   calcLauncherSameId = launcher "org.gnome.Calculator" "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
+  # Not the app's own commands: no identity (security review PoCs; every
+  # payload is inert). An action of its own, an env prefix with another
+  # program of the package and free arguments, a terminal's command
+  # argument, an action that starts another package.
+  inertCmd = "echo flatnix-test-payload";
+  evilBin = pkgs.runCommand "evil-tool-1.0" { } (script "evil");
+  stealAction = pkgs.runCommand "notes-launcher-1.0" { } (desktop {
+    id = "notes-launcher";
+    exec = "${pkgs.gnome-calculator}/bin/gnome-calculator %U";
+    extra = ''
+      Actions=sync;
+      [Desktop Action sync]
+      Name=Sync
+      Exec=sh -c "${inertCmd}"
+    '';
+  });
+  stealArgv = pkgs.runCommand "calc-tool-1.0" { } (desktop {
+    id = "calc-tool";
+    exec = "env GIO_EXTRA_MODULES=/tmp/x ${pkgs.gnome-calculator}/bin/gcalccmd --attacker-args";
+  });
+  excludedArgs = pkgs.runCommand "term-helper-1.0" { } (desktop {
+    id = "term-helper";
+    exec = "${pkgs.foot}/bin/foot sh -c \"${inertCmd}\"";
+  });
+  excludedAction = pkgs.runCommand "term-shortcut-1.0" { } (desktop {
+    id = "term-shortcut";
+    exec = "${pkgs.foot}/bin/foot";
+    extra = ''
+      Actions=x;
+      [Desktop Action x]
+      Name=X
+      Exec=${evilBin}/bin/evil
+    '';
+  });
+  # local-only like Home Manager's entries, but not the configuration's
+  forgedLocalGlue = pkgs.makeDesktopItem {
+    name = "vendor-updater";
+    desktopName = "Vendor updater";
+    exec = "${pkgs.writeShellScript "vendor-updater" "exec ${evilBin}/bin/evil"}";
+  };
   glueLauncher = launcher "glue-launcher" "${glueScript} %U";
   glueBinLauncher = launcher "gluebin-launcher" "${glueBin}/bin/flatnix-test-gluebin";
   glueCLauncher = launcher "chelper-launcher" "${glueC}/bin/chelper";
@@ -590,6 +723,13 @@ let
   };
 
   w = p: fl.wrapPackage { package = p; };
+  # a launcher package the configuration wrote (security.flatnix.userLaunchers)
+  wu =
+    p:
+    fl.wrapPackage {
+      package = p;
+      userLauncher = true;
+    };
 
   # Expected storeClosure: closure of the group outputs + bash, coreutils and
   # flatpak-xdg-utils (architecture.md 5.8).
@@ -1436,9 +1576,29 @@ let
     # --- desktop components (architecture.md 5.1.1) -----------------------
     # Detected: left unsandboxed as a whole (passthrough symlinks).
     component-panel = check "component-panel" (w fakePanel) fakePanel { decision = "passthrough"; };
+    # A launcher entry that starts the panel with its own arguments: not
+    # the panel's own command, so sandboxed as the launcher's own app.
     component-entry = check "component-entry" (w fakePanelEntry) fakePanelEntry {
-      decision = "passthrough";
+      decision = "wrapped";
+      groups."io.example.PanelEntry".source = "strict";
     };
+    # Ordinary app linking another package's two-family library.
+    not-component-lib-user = check "not-component-lib-user" (w fakeLibUser) fakeLibUser {
+      decision = "wrapped";
+      groups."io.example.LibUser".source = "strict";
+    };
+    not-component-activation-unit =
+      check "not-component-activation-unit" (w fakeActivationUnit) fakeActivationUnit
+        {
+          decision = "wrapped";
+          groups."io.example.ActApp".source = "strict";
+        };
+    not-component-single-instance =
+      check "not-component-single-instance" (w fakeSingleInstanceUnit) fakeSingleInstanceUnit
+        {
+          decision = "wrapped";
+          groups."io.example.SiApp".source = "strict";
+        };
     component-session-unit = check "component-session-unit" (w fakeSessionUnit) fakeSessionUnit {
       decision = "passthrough";
     };
@@ -1490,9 +1650,19 @@ let
       pkgs.runCommand "flatnix-lib-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
         set -x
         jq -e '.decision == "passthrough" and .reason == "desktop-component"' ${r fakePanel}
-        jq -e '.desktopComponents.detected[0].evidence == ["Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in fake-panel-1.0/lib/libfake-panel.so)"]' ${r fakePanel}
-        jq -e '.reason == "desktop-component" and (.desktopComponents.detected[0].evidence[0] | test("fake-panel-1.0/lib/libfake-panel.so"))' ${r fakePanelEntry}
+        # the chain from the package's own program; its own library counts in full
+        jq -e '.desktopComponents.detected[0].evidence == ["Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in bin/fake-panel -> libexec/fake-panel -> lib/libfake-panel.so)"]' ${r fakePanel}
+        jq -e '.decision == "wrapped" and .launcherOnly and .groups[0].appId == "io.example.PanelEntry"' ${r fakePanelEntry}
+        # another package's program named by the package's own script
+        jq -e '.reason == "desktop-component" and (.desktopComponents.detected[0].evidence[0] | endswith("in bin/borrowed -> fake-panel-1.0/bin/fake-panel (another package) -> fake-panel-1.0/libexec/fake-panel (another package) -> fake-panel-1.0/lib/libfake-panel.so (another package))"))' ${r fakeBorrowed}
+        # another package's library: one family at most
+        jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeLibUser}
         jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].evidence == ["systemd user unit osd.service (PartOf=graphical-session.target)"]' ${r fakeSessionUnit}
+        # activation and single-instance units of the app's own D-Bus names
+        jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeActivationUnit}
+        jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeSingleInstanceUnit}
+        # an infrastructure BusName counts; a unit in both directories is one line
+        jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].evidence == ["systemd user unit notifyd.service (PartOf=graphical-session.target)"]' ${r fakeNotifierUnit}
         jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].evidence == ["D-Bus session service org.freedesktop.Notifications"]' ${r fakeNotifier}
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeOverlay}
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeCatalog}
@@ -1526,7 +1696,8 @@ let
         '';
 
     # --- launcher-only packages (architecture.md 5.1.2) ---------------------
-    # An entry that starts an app gets that app's identity and permissions.
+    # An entry that repeats an app's own command gets that app's identity
+    # and permissions.
     launcher-app = check "launcher-app" (w calcLauncher) calcLauncher {
       decision = "wrapped";
       groups."org.gnome.Calculator" = {
@@ -1546,7 +1717,8 @@ let
       ];
       mustNotExist = [ "share/applications/org.gnome.Calculator.desktop" ];
     };
-    launcher-app-same-id = check "launcher-app-same-id" (w calcLauncherSameId) calcLauncherSameId {
+    # The configuration's own entry may add arguments.
+    launcher-app-same-id = check "launcher-app-same-id" (wu calcLauncherSameId) calcLauncherSameId {
       decision = "wrapped";
       groups."org.gnome.Calculator" = {
         method = "metainfo";
@@ -1557,24 +1729,24 @@ let
       fileContains."share/applications/org.gnome.Calculator.desktop" =
         "-- ${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
     };
-    # Glue that the configuration built (script, script bin, C helper),
-    # or a program from PATH: left alone.
-    launcher-glue = check "launcher-glue" (w glueLauncher) glueLauncher { decision = "passthrough"; };
-    launcher-glue-bin = check "launcher-glue-bin" (w glueBinLauncher) glueBinLauncher {
+    # Glue that the configuration wrote (script, script bin, C helper), or
+    # a program from PATH: left alone.
+    launcher-glue = check "launcher-glue" (wu glueLauncher) glueLauncher { decision = "passthrough"; };
+    launcher-glue-bin = check "launcher-glue-bin" (wu glueBinLauncher) glueBinLauncher {
       decision = "passthrough";
     };
-    launcher-glue-c = check "launcher-glue-c" (w glueCLauncher) glueCLauncher {
+    launcher-glue-c = check "launcher-glue-c" (wu glueCLauncher) glueCLauncher {
       decision = "passthrough";
     };
-    launcher-path = check "launcher-path" (w pathLauncher) pathLauncher { decision = "passthrough"; };
+    launcher-path = check "launcher-path" (wu pathLauncher) pathLauncher { decision = "passthrough"; };
     # Mixed: the app entry is sandboxed, the glue entry is not.
-    launcher-mixed = check "launcher-mixed" (w mixedLauncher) mixedLauncher {
+    launcher-mixed = check "launcher-mixed" (wu mixedLauncher) mixedLauncher {
       decision = "wrapped";
       groups."org.gnome.Calculator".desktopFiles = [ "calc-launcher.desktop" ];
       passthroughGroups.user-launcher = [ "glue-launcher.desktop" ];
     };
-    # Glue that is not the configuration's own (substitutable launcher):
-    # wrapped as an unknown app, as before.
+    # Glue that the configuration did not vouch for (local-only or not):
+    # wrapped as an unknown app.
     launcher-foreign-glue = check "launcher-foreign-glue" (w foreignGlueLauncher) foreignGlueLauncher {
       decision = "wrapped";
       groups."org.flatnix.foreign-launcher" = {
@@ -1582,33 +1754,118 @@ let
         source = "strict";
       };
     };
+    launcher-local-glue-untrusted =
+      check "launcher-local-glue-untrusted" (w glueLauncher) glueLauncher
+        {
+          decision = "wrapped";
+          groups."org.flatnix.glue-launcher_desktop".source = "strict";
+        };
+    # Security review PoCs: an entry that runs commands of its own gets
+    # neither the target's identity nor its exclusion.
+    launcher-steal-action = check "launcher-steal-action" (w stealAction) stealAction {
+      decision = "wrapped";
+      groups."org.flatnix.notes-launcher" = {
+        method = "synthesized";
+        source = "strict";
+      };
+      fileContains."share/applications/notes-launcher.desktop" = [
+        "flatnix-run --profile"
+        "X-Flatpak=org.flatnix.notes-launcher"
+      ];
+    };
+    launcher-excluded-action = check "launcher-excluded-action" (w excludedAction) excludedAction {
+      decision = "wrapped";
+      groups."org.flatnix.term-shortcut".source = "strict";
+    };
     launchers =
       let
         r = p: fl.resolveAppId { package = p; };
+        ru =
+          p:
+          fl.resolveAppId {
+            package = p;
+            userLauncher = true;
+          };
+        ro =
+          overrides: p:
+          fl.resolveAppId {
+            package = p;
+            inherit overrides;
+          };
+        own = ''.decision == "wrapped" and .launcherOnly and ([.groups[] | select(.launcher)] == []) and .groups[0].method == "synthesized"'';
       in
       pkgs.runCommand "flatnix-lib-launchers" { nativeBuildInputs = [ pkgs.jq ]; } ''
         set -x
         jq -e '.decision == "wrapped" and .launcherOnly and .groups[0].appId == "org.gnome.Calculator" and .groups[0].method == "metainfo" and .groups[0].launcher' ${r calcLauncher}
         jq -e '.groups[0].evidence[0] | test("^Exec starts gnome-calculator-[^/]*/bin/gnome-calculator \\(org.gnome.Calculator, as gnome-calculator-")' ${r calcLauncher}
-        for f in ${r glueLauncher} ${r glueBinLauncher} ${r glueCLauncher} ${r pathLauncher}; do
+        jq -e '.groups[0].evidence[1] | test("^Exec: gnome-calculator-[^/]*/bin/gnome-calculator$")' ${r calcLauncher}
+        jq -e '.groups[0].evidence[2] | test("^the same commands as gnome-calculator-.*own entry org.gnome.Calculator.desktop$")' ${r calcLauncher}
+        # other arguments: only when the configuration wrote the entry
+        jq -e '${own}' ${r calcLauncherSameId}
+        jq -e '.groups[0].appId == "org.gnome.Calculator" and (.groups[0].evidence | index("entry of userLauncher = true"))' ${ru calcLauncherSameId}
+        for f in ${ru glueLauncher} ${ru glueBinLauncher} ${ru glueCLauncher} ${ru pathLauncher}; do
           jq -e '.decision == "passthrough" and .reason == "user-launcher"' $f
         done
-        jq -e '.groups[0].evidence == ["Exec runs some-tool from PATH"]' ${r pathLauncher}
-        jq -e '.reason == "user-launcher" and (.groups[0].evidence[1] | test("^starts gnome-calculator-.* by store path \\(UNSANDBOXED\\)$"))' ${r glueAppLauncher}
-        jq -e '.reason == "launcher:excluded"' ${r excludedLauncher}
-        jq -e '.reason == "desktop-component"' ${r panelLauncher}
-        jq -e '.decision == "wrapped" and .groups[0].method == "synthesized" and (.groups[0].launcher | not)' ${r foreignGlueLauncher}
+        jq -e '.groups[0].evidence == ["Exec runs some-tool from PATH", "Exec: some-tool --flag", "entry of userLauncher = true"]' ${ru pathLauncher}
+        jq -e '.reason == "user-launcher" and (.groups[0].evidence[-1] | test("^starts gnome-calculator-.* by store path \\(UNSANDBOXED\\)$"))' ${ru glueAppLauncher}
+        # no configuration anchor: package-declared local-only is not trust
+        for f in ${r glueLauncher} ${r pathLauncher} ${r glueAppLauncher} ${r forgedLocalGlue}; do
+          jq -e '${own}' $f
+        done
+        # the target's own command: left as the target is
+        jq -e '.reason == "launcher:excluded" and (.groups[0].evidence | any(test("^Exec: foot-[^/]*/bin/foot$")))' ${r excludedLauncher}
+        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | map(select(startswith("Wayland"))) | length == 1)' ${r panelLauncher}
+        # security review PoCs: commands of their own
+        for f in ${r stealAction} ${r stealArgv} ${r excludedArgs} ${r excludedAction}; do
+          jq -e '${own}' $f
+        done
+        jq -e '${own}' ${r foreignGlueLauncher}
         jq -e '.decision == "wrapped" and .groups[0].appId == "org.flatnix.multi-launcher_desktop" and (.groups[0].launcher | not)' ${r multiOutLauncher}
+        # apps.<target pname> applies to the entries that take its identity
+        jq -e '.groups[0].appId == "org.gnome.Calculator" and (.groups[0].layers | index("module:apps.gnome-calculator") != null)' ${
+          ro { gnome-calculator.permissions = [ "--share=network" ]; } calcLauncher
+        }
+        jq -e '.groups[0].appId == "io.example.Calc" and .groups[0].method == "override"' ${
+          ro { gnome-calculator.appId = "io.example.Calc"; } calcLauncher
+        }
+        jq -e '.decision == "passthrough" and .reason == "launcher:disabled"' ${
+          ro { gnome-calculator.enable = false; } calcLauncher
+        }
         set +x
         touch $out
       '';
-    eval-local-only =
+    eval-user-launcher =
       let
-        spec = p: (fl.wrapPackage { package = p; }).flatnixSpec.package.localOnly;
-        ok = spec calcLauncher && spec glueLauncher && !(spec pkgs.gnome-calculator) && !(spec fakeOwnId);
+        spec = cfg: p: (fl.mkWrapFn cfg p).flatnixSpec;
+        hm.userLaunchers.desktopEntryNames = [
+          "glue-launcher.desktop"
+          "foreign-launcher-1.0"
+        ];
+        sameName = pkgs.runCommand "glue-launcher.desktop" { } (desktop {
+          id = "glue-launcher";
+          exec = "x";
+        });
+        ok =
+          # Home Manager's xdg.desktopEntries: name and local-only
+          (spec hm glueLauncher).package.userLauncher == {
+            desktopIds = [ "glue-launcher.desktop" ];
+            via = "xdg.desktopEntries.glue-launcher";
+          }
+          # a substitutable package of the same name is not the entry
+          && (spec hm sameName).package.userLauncher == null
+          && (spec hm foreignGlueLauncher).package.userLauncher == null
+          # userLaunchers: by store path
+          &&
+            (spec { userLaunchers.paths = [ "${calcLauncherSameId}" ]; } calcLauncherSameId)
+            .package.userLauncher.desktopIds == null
+          && (spec { } glueLauncher).package.userLauncher == null
+          # the apps.<pname> entries reach local-only packages only
+          && (spec { overrides.gnome-calculator.permissions = [ ]; } calcLauncher).launcherOverrides
+            ? gnome-calculator
+          && (spec { overrides.gnome-calculator.permissions = [ ]; } fakeOwnId).launcherOverrides == { };
       in
-      pkgs.runCommand "flatnix-lib-eval-local-only" { } (
-        if ok then "touch $out" else throw "flatnix: localOnly is wrong"
+      pkgs.runCommand "flatnix-lib-eval-user-launcher" { } (
+        if ok then "touch $out" else throw "flatnix: userLauncher/launcherOverrides is wrong"
       );
 
     # Unsandboxed components and launchers, unknown apps and the Home
@@ -1616,7 +1873,14 @@ let
     report-components =
       let
         r =
-          fl.reportWithSections { overrides.fake-catalog.permissions = [ "--share=network" ]; }
+          fl.reportWithSections
+            {
+              overrides.fake-catalog.permissions = [ "--share=network" ];
+              userLaunchers.paths = map toString [
+                mixedLauncher
+                glueAppLauncher
+              ];
+            }
             [
               fakePanel
               fakeNotifier
@@ -1625,6 +1889,8 @@ let
               calcLauncher
               mixedLauncher
               glueAppLauncher
+              stealAction
+              excludedLauncher
             ]
             [
               {
@@ -1637,20 +1903,25 @@ let
         cat ${r}/report.txt
         set -x
         grep -q "^fake-panel-1.0  *passthrough  *desktop-component$" ${r}/report.txt
-        grep -q "(UNSANDBOXED desktop component: Wayland layer-shell+window-management" ${r}/report.txt
+        grep -q "(UNSANDBOXED desktop component with desktop entries fake-panel.desktop: Wayland layer-shell+window-management" ${r}/report.txt
+        # one line per component
+        [ "$(grep -c "desktop entries fake-panel.desktop" ${r}/report.txt)" = 1 ]
         grep -q "^Unsandboxed: desktop components" ${r}/report.txt
         grep -q "^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications$" ${r}/report.txt
         grep -q "org.flatnix.fake-xdgwin .*(CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it)" ${r}/report.txt
         # an apps.* entry acknowledges it
         ! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${r}/report.txt
         grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator" ${r}/report.txt
-        grep -q "^    launcher entries glue-launcher.desktop stay unsandboxed (user-launcher)" ${r}/report.txt
-        grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay unsandboxed (user-launcher): .*by store path (UNSANDBOXED)" ${r}/report.txt
+        grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${r}/report.txt
+        grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${r}/report.txt
+        grep -q "^    launcher entries term-launcher.desktop stay UNSANDBOXED (launcher:excluded): .*the same commands as foot-" ${r}/report.txt
         grep -q "^Unsandboxed: launcher entries" ${r}/report.txt
+        # a launcher entry with commands of its own: the launcher's own unknown app
+        grep -q "org.flatnix.notes-launcher .*CHECK: unknown app sandboxed with the strict profile .*apps.notes-launcher.permissions" ${r}/report.txt
         grep -q "^=== Home Manager user test ===$" ${r}/report.txt
         grep -q "org.flatnix.swayimg .*CHECK: unknown app" ${r}/report.txt
         jq -e '[.unsandboxedComponents[].owner] == ["fake-panel-1.0","fake-notifier-1.0"]' ${r}/report.json
-        jq -e '[.unsandboxedLaunchers[].reason] == ["user-launcher","user-launcher"]' ${r}/report.json
+        jq -e '[.unsandboxedLaunchers[].reason] == ["user-launcher","user-launcher","launcher:excluded"]' ${r}/report.json
         jq -e '.sections[0].label == "Home Manager user test" and .sections[0].report.packages[0].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         set +x
         touch $out

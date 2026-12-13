@@ -618,6 +618,82 @@ class DesktopComponentSignals(unittest.TestCase):
             img = _elf64(rodata=names + marker.encode() + b"\0")
             self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset(), marker)
 
+    def test_ranges_merged_and_clamped(self):
+        self.assertEqual(
+            D.merge_ranges([(10, 5), (0, 4), (12, 10), (100, 5)], 50), [(0, 4), (10, 12)]
+        )
+        self.assertEqual(D.merge_ranges([(-5, 10), (40, 100)], 50), [(0, 5), (40, 10)])
+        self.assertEqual(D.merge_ranges([(60, 10), (3, 0)], 50), [])
+
+    def test_crafted_sections_scan_fast(self):
+        """4095 .rodata sections over a 16 MiB file (security review H4):
+        every byte is searched once."""
+        import struct
+        import time
+
+        size = 16 * 1024 * 1024
+        n = 4095
+        shstr = b"\0.rodata\0"
+        shoff = 64 + len(shstr)
+        hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+        hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, n + 1, 1)
+        sh = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0)
+        sh += struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, 64, len(shstr), 0, 0, 1, 0)
+        sh += struct.pack("<IIQQQQIIQQ", 1, 1, 0, 0, 0, size, 0, 0, 1, 0) * (n - 1)
+        img = bytearray(hdr + shstr + sh)
+        img += b"\0" * (size - len(img))
+        img = bytes(img)
+        t0 = time.perf_counter()
+        ranges = D.parse_elf(img)[2]
+        self.assertEqual(ranges, [(0, size)])
+        self.assertEqual(D.ExecScanner._search(img, ranges), frozenset())
+        self.assertLess(time.perf_counter() - t0, 1.0)
+
+    def test_dynamic_lists_capped(self):
+        self.assertLessEqual(D.MAX_NEEDED, 256)
+        self.assertLessEqual(D.MAX_RUNPATH, 64)
+
+    def test_library_of_another_package_counts_once(self):
+        own = {"/nix/store/" + "a" * 32 + "-app-1.0"}
+        other = "/nix/store/" + "b" * 32 + "-toolkit-1.0/lib/libtk.so"
+        prog = "/nix/store/" + "a" * 32 + "-app-1.0/bin/app"
+        two = frozenset({"zwlr_layer_shell_v1", "ext_session_lock_manager_v1"})
+        lib = D.Hit(other, two, False, [prog, other], D.store_root_of(prog))
+        # an app linking a toolkit library with two families: one family
+        self.assertEqual(D.wayland_signal([lib], own)[0], ["layer-shell"])
+        # the same names in the package's own library or program: two
+        own_lib = D.Hit(prog.replace("bin/app", "lib/libapp.so"), two, False, [prog])
+        self.assertEqual(len(D.wayland_signal([own_lib], own)[0]), 2)
+        self.assertEqual(len(D.wayland_signal([D.Hit(prog, two, True, [prog])], own)[0]), 2)
+        # a program that already has one of the library's families: no more
+        p1 = D.Hit(prog, frozenset({"zwlr_layer_shell_v1"}), True, [prog])
+        self.assertEqual(D.wayland_signal([p1, lib], own)[0], ["layer-shell"])
+        # a library with a family the program does not have adds it
+        cap = D.Hit(
+            other,
+            frozenset({"zwlr_screencopy_manager_v1"}),
+            False,
+            [prog, other],
+            D.store_root_of(prog),
+        )
+        self.assertEqual(D.wayland_signal([p1, cap], own)[0], ["layer-shell", "screen-capture"])
+        self.assertEqual(
+            D.chain_text([prog, other], own),
+            "bin/app -> toolkit-1.0/lib/libtk.so (another package)",
+        )
+        # a program of another package (a wrapper's target) with its own
+        # library: that library is part of the program and counts in full
+        oprog = other.replace("lib/libtk.so", "bin/shell")
+        olib = D.Hit(other, two, False, [prog, oprog, other], D.store_root_of(oprog))
+        self.assertEqual(len(D.wayland_signal([olib], own)[0]), 2)
+
+    def test_unit_bus_name(self):
+        self.assertEqual(
+            D.unit_bus_name("[Unit]\nBusName=x\n[Service]\nType=dbus\nBusName=org.example.A\n"),
+            "org.example.A",
+        )
+        self.assertIsNone(D.unit_bus_name("[Service]\nExecStart=x\n"))
+
     def test_not_elf(self):
         self.assertIsNone(D.parse_elf(b"#!/bin/sh\nexec foo\n" + b"\0" * 64))
         # truncated headers: parsed as far as possible, whole file searched

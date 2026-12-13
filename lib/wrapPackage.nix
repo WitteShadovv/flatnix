@@ -149,6 +149,32 @@ let
       lib.filterAttrs (k: _: k == pname || lib.hasInfix "." k) (cfg.overrides or { })
     );
 
+  # A trivial-builder output (makeDesktopItem, writeTextFile,
+  # runCommandLocal, ...): built locally, never substituted. Package-declared,
+  # so never a reason to trust anything (see userLauncherOf).
+  isLocalOnly = p: (p.preferLocalBuild or false) && (p.allowSubstitutes or true) == false;
+
+  # cfg.userLaunchers = { paths = [ outPath ]; desktopEntryNames = [ "<key>.desktop" ]; via }
+  userLauncherOf =
+    cfg: p:
+    let
+      ul = cfg.userLaunchers or { };
+      out = builtins.unsafeDiscardStringContext (toString p);
+      names = ul.desktopEntryNames or [ ];
+    in
+    if builtins.elem out (ul.paths or [ ]) then
+      {
+        desktopIds = null;
+        via = ul.via or "security.flatnix.userLaunchers";
+      }
+    else if isLocalOnly p && builtins.elem (p.name or "") names then
+      {
+        desktopIds = [ p.name ];
+        via = "xdg.desktopEntries.${lib.removeSuffix ".desktop" p.name}";
+      }
+    else
+      null;
+
   outputsOf = p: p.outputs or [ "out" ];
   outputsToInstallOf =
     p:
@@ -208,13 +234,24 @@ let
           o: builtins.unsafeDiscardStringContext "${package.${o}}"
         );
         outputsToInstall = outputsToInstallOf package;
-        # A trivial-builder output (runCommandLocal, writeTextFile,
-        # makeDesktopItem, writeShellScript, symlinkJoin, ...): built from
-        # the configuration on this machine, never substituted. Launcher
-        # entries of such a package that start glue without an app identity
-        # are trusted like the configuration (architecture.md 5.1.2).
-        localOnly = (package.preferLocalBuild or false) && (package.allowSubstitutes or true) == false;
+        # A launcher package that the configuration itself wrote, or null
+        # (architecture.md 5.1.2). Anchored in the configuration, never in
+        # package attributes: listed in `userLaunchers`, or (Home Manager)
+        # the makeDesktopItem of an `xdg.desktopEntries.<key>`, whose
+        # derivation is named `<key>.desktop` and holds exactly that entry.
+        userLauncher = userLauncherOf cfg package;
       };
+      # `apps.<pname>` entries of other packages: a launcher-only package
+      # takes the identity of the app its entries start, and that app's
+      # entry applies. Only for local-only packages (trivial builders such
+      # as makeDesktopItem, what launchers are made with) and user
+      # launchers, so that other wrappers do not depend on every `apps`
+      # entry.
+      launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
+        lib.mapAttrs (_: normEntry) (
+          lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
+        )
+      );
       db = {
         permissions = "${database}/share/flatnix/flathub-permissions.json";
         runtimes = "${database}/share/flatnix/flathub-runtimes.json";
@@ -369,6 +406,17 @@ let
     in
     wrap;
 
+  # `userLauncher = true` in the lib functions: the package is a launcher the
+  # caller vouches for (as security.flatnix.userLaunchers does).
+  userLauncherCfg =
+    args:
+    lib.optionalAttrs (args.userLauncher or false) {
+      userLaunchers = {
+        paths = [ (builtins.unsafeDiscardStringContext (toString args.package)) ];
+        via = "userLauncher = true";
+      };
+    };
+
   # wrapPackage { package; appId; permissions; ... } (interfaces.md 4)
   wrapPackage =
     {
@@ -380,7 +428,9 @@ let
       environment ? { },
       envPassthrough ? [ ],
       policy ? "strict",
+      desktopComponents ? "unsandboxed",
       force ? false,
+      userLauncher ? false,
       overrides ? { },
       options ? { },
       hostClosures ? defaultHostClosures,
@@ -391,11 +441,13 @@ let
         inherit
           overrides
           policy
+          desktopComponents
           options
           hostClosures
           tools
           ;
-      };
+      }
+      // userLauncherCfg { inherit package userLauncher; };
     in
     mkWrapper cfg (mkWrapFn cfg) {
       inherit package force;
@@ -422,7 +474,9 @@ let
         options = args.options or { };
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
-      };
+        desktopComponents = args.desktopComponents or "unsandboxed";
+      }
+      // userLauncherCfg args;
       oti = outputsToInstallOf package;
       direct = {
         appId = args.appId or null;
@@ -459,7 +513,8 @@ let
         overrides = args.overrides or { };
         policy = args.policy or "strict";
         desktopComponents = args.desktopComponents or "unsandboxed";
-      };
+      }
+      // userLauncherCfg args;
     in
     pkgs.runCommand "flatnix-classify-${package.name}.json"
       {

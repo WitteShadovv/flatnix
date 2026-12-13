@@ -194,6 +194,7 @@ GROUP_KEYS = (
     "layers",
     "launcher",
     "evidence",
+    "pname",
 )
 
 
@@ -243,23 +244,21 @@ def _row_lines(r):
             "    (Home Manager's packages are wrapped by its own module: see the Home"
             " Manager sections below or home-manager.users.<user>.home.flatnixReport)"
         )
-    if r.get("unsandboxedGui"):
-        if r["reason"] == "desktop-component":
-            out.append(
-                "    (desktop component; desktop entries {} stay UNSANDBOXED)".format(
-                    ",".join(r["unsandboxedGui"])
-                )
-            )
-        else:
-            out.append(
-                "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
-                " extraPackagesToWrap forces wrapping)".format(",".join(r["unsandboxedGui"]))
-            )
+    if r.get("unsandboxedGui") and r["reason"] != "desktop-component":
+        out.append(
+            "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
+            " extraPackagesToWrap forces wrapping)".format(",".join(r["unsandboxedGui"]))
+        )
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
             out.append(
-                '    (UNSANDBOXED desktop component: {}; desktopComponents = "report-only"'
-                " or extraPackagesToWrap sandboxes it)".format("; ".join(c["evidence"]))
+                "    (UNSANDBOXED desktop component{}: {}; desktopComponents ="
+                ' "report-only" or extraPackagesToWrap sandboxes it)'.format(
+                    " with desktop entries " + ",".join(r["unsandboxedGui"])
+                    if r.get("unsandboxedGui")
+                    else "",
+                    "; ".join(c["evidence"]),
+                )
             )
         elif c.get("sandboxed"):
             out.append(
@@ -287,10 +286,17 @@ def _row_lines(r):
             )
         )
     for g in r["groups"]:
+        if g.get("passthrough") == "launcher:already-wrapped" and g.get("launcher"):
+            out.append(
+                "    launcher entries {} start an already sandboxed app: {}".format(
+                    ",".join(g.get("desktopFiles") or []), "; ".join(g.get("evidence") or [])
+                )
+            )
+            continue
         if g.get("passthrough") and g.get("launcher"):
             loud = any("UNSANDBOXED" in x for x in g.get("evidence") or [])
             out.append(
-                "    {}launcher entries {} stay unsandboxed ({}): {}".format(
+                "    {}launcher entries {} stay UNSANDBOXED ({}): {}".format(
                     "CHECK: " if loud else "",
                     ",".join(g.get("desktopFiles") or []),
                     g["passthrough"],
@@ -302,9 +308,10 @@ def _row_lines(r):
         if g.get("launcher") and g.get("evidence"):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g):
-            key = (
-                '"{}"'.format(g["appId"]) if g.get("launcher") or not r.get("pname") else r["pname"]
-            )
+            # a key with a dot is an app ID (common-options.nix `apps`)
+            key = g.get("pname") or r.get("pname")
+            if not key or "." in key:
+                key = '"{}"'.format(g["appId"])
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
@@ -386,7 +393,9 @@ def cmd_report(argv):
         }
         for r in rows
         for g in r["groups"]
-        if g.get("passthrough") and g.get("launcher")
+        if g.get("passthrough")
+        and g.get("launcher")
+        and g["passthrough"] != "launcher:already-wrapped"
     ]
     included = []
     for sec in sections:
@@ -441,7 +450,10 @@ def cmd_report(argv):
                     )
                 )
         if launchers:
-            f.write("\nUnsandboxed: launcher entries (they start no sandboxable app):\n")
+            f.write(
+                "\nUnsandboxed: launcher entries (configuration glue, or the own commands"
+                " of an unsandboxed package):\n"
+            )
             for x in launchers:
                 f.write(
                     "    {!s:<40} {}: {}\n".format(

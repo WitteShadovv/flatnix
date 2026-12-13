@@ -356,6 +356,9 @@ class Group:
         self.extra_args = []
         self.evidence = []  # why a launcher entry got its decision
         self.launcher = False  # entries of a launcher-only package (5.1.2)
+        # entries of a launcher-only package that follow no app: their own
+        # identity, never a Flathub one (appid.resolve adopt=False)
+        self.launcher_default = False
 
 
 class Plan:
@@ -423,10 +426,11 @@ class Plan:
             raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
         self.scanner = scanner or comp_mod.ExecScanner()
         self.components = {}  # owner -> [evidence]
-        # The package is a trivial-builder output (preferLocalBuild and not
-        # substitutable): built from the configuration, not fetched.
-        self.local_only = bool(self.pkg.get("localOnly"))
+        # `apps.<pname>` entries of other packages, for the targets of a
+        # launcher-only package (architecture.md 5.1.2)
+        self.launcher_overrides = spec.get("launcherOverrides") or {}
         self.launcher_only = False
+        self._subs = {}  # root -> classified sub-plan (launcher targets)
 
     # -- scanning ----------------------------------------------------------
 
@@ -868,6 +872,12 @@ class Plan:
             and it.qualifies
             and not self.owner_excluded(it.owner)
         ]
+        # Launcher-only packages (5.1.2): each entry follows the program it
+        # starts. Checked before the component signals, which would
+        # otherwise take a foreign Exec target's signals for the launcher's.
+        if qual and not self.force and self.is_launcher_only():
+            self.launcher_only = True
+            return self._finish_groups(self.launcher_groups())
         # Desktop components (5.1.1). Only owners with launcher entries, i.e.
         # those that would otherwise be sandboxed, are examined.
         for owner in sorted({it.owner for it in qual}, key=str):
@@ -887,9 +897,6 @@ class Plan:
         qual = [it for it in qual if not self.owner_excluded(it.owner)]
         if not qual and not self.force:
             return self._passthrough("no-gui-entry")
-        if not self.force and self.is_launcher_only():
-            self.launcher_only = True
-            return self._finish_groups(self.launcher_groups())
 
         # union-find over owner keys
         parent = {}
@@ -1097,14 +1104,18 @@ class Plan:
 
     def component_signals(self, owner, entries):
         """Evidence that `owner` is a desktop component, [] if none. Signals
-        (each one generic, none a program name):
-        - its programs (bins and the Exec targets of its entries, through
+        (each one generic, none a program name; architecture.md 5.1.1):
+        - A1: its programs (bins and the Exec targets of its entries, through
           wrapper chains and shared libraries) carry the client code of
-          privileged Wayland protocols of MIN_FAMILIES capability families;
-        - it ships a systemd user unit bound to the graphical session that
-          starts one of its programs;
-        - it ships a D-Bus session service for a session-infrastructure name
-          (notifications, tray watcher, screensaver, a11y bus, portal
+          privileged Wayland protocols of MIN_FAMILIES capability families
+          (comp_mod.wayland_signal: a library of another package adds at
+          most one family);
+        - A2: it ships a systemd user unit bound to the graphical session
+          that starts one of its programs, other than the activation unit
+          of one of its own D-Bus names (an app's single-instance or
+          D-Bus-activated service unit);
+        - A3: it ships a D-Bus session service for a session-infrastructure
+          name (notifications, tray watcher, screensaver, a11y bus, portal
           backend) that starts one of its programs."""
         roots, own = self._owner_roots(owner)
         ev = []
@@ -1112,20 +1123,43 @@ class Plan:
         bin_names = {fn for fn, _p in bins}
         progs = [p for _fn, p in bins if is_executable_file(p)]
         progs += [it.exec_path for it in entries if it.exec_path]
-        found = self.scanner.scan(progs)
-        fams = comp_mod.wayland_families(found)
+        hits = self.scanner.scan(progs)
+        fams, used = comp_mod.wayland_signal(hits, own)
         if len(fams) >= comp_mod.MIN_FAMILIES:
-            names = sorted(found)
-            ev.append(
-                "Wayland {} ({}{} in {})".format(
-                    "+".join(fams),
-                    " ".join(names[:4]),
-                    " ..." if len(names) > 4 else "",
-                    comp_mod.short(found[names[0]]),
+            for h in used[:3]:
+                names = sorted(h.protocols)
+                ev.append(
+                    "Wayland {} ({}{} in {})".format(
+                        "+".join(fams),
+                        " ".join(names[:4]),
+                        " ..." if len(names) > 4 else "",
+                        comp_mod.chain_text(h.chain, own),
+                    )
                 )
-            )
+        # D-Bus activation files: their names and the units they activate
+        services = []
+        own_names = {
+            appid_mod.strip_desktop(it.desktop_id)
+            for it in self.items
+            if it.kind == "desktop" and it.owner == owner and it.desktop_id
+        }
+        activation_units = set()
+        for _fn, p in self._own_files(roots, own, ("share/dbus-1/services",), ".service"):
+            try:
+                kf = KeyFile.load(p)
+            except (OSError, UnicodeDecodeError):
+                continue
+            name = kf.get("D-BUS Service", "Name")
+            unit = kf.get("D-BUS Service", "SystemdService")
+            services.append((name, kf, unit))
+            if name:
+                own_names.add(name)
+            if unit:
+                activation_units.add(unit)
         unit_names = set()
         for fn, p in self._own_files(roots, own, UNIT_DIRS):
+            if fn in unit_names:
+                continue  # the same unit in lib/ and share/systemd/user
             unit_names.add(fn)
             try:
                 with open(p, encoding="utf-8", errors="replace") as f:
@@ -1133,20 +1167,23 @@ class Plan:
             except OSError:
                 continue
             binding = comp_mod.unit_session_binding(text)
-            if binding and self._starts_own(text, own, bin_names):
-                ev.append(f"systemd user unit {fn} ({binding})")
-        for _fn, p in self._own_files(roots, own, ("share/dbus-1/services",), ".service"):
-            try:
-                kf = KeyFile.load(p)
-            except (OSError, UnicodeDecodeError):
+            if not binding or not self._starts_own(text, own, bin_names):
                 continue
-            name = kf.get("D-BUS Service", "Name")
-            if not comp_mod.bus_name_is_session_infrastructure(name):
+            bus = comp_mod.unit_bus_name(text)
+            if (
+                bus
+                and not comp_mod.bus_name_is_session_infrastructure(bus)
+                and (bus in own_names or fn in activation_units)
+            ):
+                continue  # an app's own (activation) service unit
+            ev.append(f"systemd user unit {fn} ({binding})")
+        seen_names = set()
+        for name, kf, unit in services:
+            if not comp_mod.bus_name_is_session_infrastructure(name) or name in seen_names:
                 continue
             text = "Exec=" + (kf.get("D-BUS Service", "Exec") or "")
-            if self._starts_own(text, own, bin_names) or (
-                kf.get("D-BUS Service", "SystemdService") in unit_names
-            ):
+            if self._starts_own(text, own, bin_names) or unit in unit_names:
+                seen_names.add(name)
                 ev.append(f"D-Bus session service {name}")
         return ev
 
@@ -1241,7 +1278,11 @@ class Plan:
         return notes
 
     def sub_plan(self, root):
-        """Classification of `root` as if it were installed itself."""
+        """Classification of `root` as if it were installed itself (with
+        the user's `apps.<pname>` entry of that package, if the spec carries
+        it: `launcherOverrides`). Cached per root."""
+        if root in self._subs:
+            return self._subs[root]
         name = store_name(root)
         pn, ver = parse_drv_name(name)
         spec = dict(self.spec)
@@ -1254,60 +1295,215 @@ class Plan:
             "outputs": {"out": root},
             "otherOutputs": {},
             "outputsToInstall": ["out"],
-            "localOnly": False,
         }
-        spec["appIdOverride"] = None
+        ent = self.launcher_overrides.get(pn)
+        spec["overrides"] = dict(self.overrides)
+        if ent is not None:
+            spec["overrides"][pn] = ent
+        spec["appIdOverride"] = (ent or {}).get("appId")
         spec["force"] = False
         sub = Plan(spec, mode="classify", db=self.db, scanner=self.scanner)
         sub.classify()
+        self._subs[root] = sub
         return sub
 
+    def trusted_entry(self, it):
+        """How the configuration vouches for this launcher entry (it wrote
+        it: Home Manager's xdg.desktopEntries, or listed in
+        security.flatnix.userLaunchers), or None. Anchored in the user's
+        configuration by the module, never by package attributes."""
+        ul = self.pkg.get("userLauncher")
+        if not isinstance(ul, dict):
+            return None
+        ids = ul.get("desktopIds")
+        if ids is not None and it.desktop_id not in ids:
+            return None
+        return ul.get("via") or "the configuration"
+
+    @staticmethod
+    def exec_lines(kf):
+        """[(group, Exec)] of an entry: the main command and every action."""
+        out = []
+        for grp in kf.group_names():
+            if grp == "Desktop Entry" or grp.startswith("Desktop Action "):
+                ex = kf.get(grp, "Exec")
+                if ex is not None:
+                    out.append((grp, ex))
+        return out
+
+    @staticmethod
+    def exec_evidence(kf):
+        """The entry's Exec lines for the report (store hashes elided)."""
+        return [
+            "{}: {}".format(
+                "Exec" if grp == "Desktop Entry" else grp[len("Desktop ") :] + " Exec",
+                re.sub(r"/nix/store/[0-9a-z]{32}-", "", ex),
+            )
+            for grp, ex in Plan.exec_lines(kf)
+        ]
+
+    def command_signature(self, ex):
+        """(realpath of the program, arguments without field codes) of an
+        Exec line that starts a store program directly (no `env` prefix, no
+        shell), else None."""
+        try:
+            argv = parse_exec(ex)
+        except ExecParseError:
+            return None
+        if not argv or env_prog_index(argv) != 0:
+            return None
+        _prog, tgt = self.exec_target(argv)
+        if not tgt or not tgt.startswith(STORE + "/") or not os.path.exists(tgt):
+            return None
+        real = os.path.realpath(tgt)
+        if not real.startswith(STORE + "/"):
+            return None
+        return real, tuple(a for a in argv[1:] if not FIELD_CODE_RE.match(a))
+
+    def match_own_entries(self, it, sub):
+        """The target package's own desktop entries whose commands this
+        launcher entry repeats, or None: EVERY Exec line of the entry (main
+        and actions) must start, without an `env` prefix, the very program
+        of one of the target's own entries or actions with the same
+        arguments (field codes aside). Anything else (an action of its own,
+        other arguments, another program of the package) is the launcher's
+        own command and gets no identity or trust from the target."""
+        lines = self.exec_lines(it.kf)
+        if not lines:
+            return None
+        own = {}  # signature -> [target items]
+        for t in sub.items:
+            if t.kind != "desktop" or t.kf is None or t.owner != SELF:
+                continue
+            for _grp, ex in sub.exec_lines(t.kf):
+                sig = sub.command_signature(ex)
+                if sig is not None:
+                    own.setdefault(sig, []).append(t)
+        matched = []
+        for _grp, ex in lines:
+            sig = self.command_signature(ex)
+            if sig is None or sig not in own:
+                return None
+            matched.append(own[sig])
+        return matched
+
+    @staticmethod
+    def same_commands(root, matched):
+        return f"the same commands as {store_name(root)}'s own entry {matched[0][0].desktop_id}"
+
     def launcher_decision(self, it):
-        """("app", root, res) | ("passthrough", reason, evidence) | ("default",)."""
+        """("app", root, res, evidence) | ("passthrough", reason, evidence)
+        | ("default",) for one entry of a launcher-only package
+        (architecture.md 5.1.2)."""
         tgt = it.exec_path
         prog = it.exec_prog or "(none)"
+        trusted = self.trusted_entry(it)
+        lines = self.exec_evidence(it.kf)
+        why = [f"entry of {trusted}"] if trusted else []
         if tgt and tgt.startswith(STORE + "/"):
             root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
             if root in (None, SELF):
                 return ("default",)
             starts = f"Exec starts {comp_mod.short(tgt)}"
+            try:
+                sub = self.sub_plan(root)
+            except (BuildError, ContextError, OSError) as e:
+                log(f"{it.desktop_id}: cannot classify {store_name(root)}: {e}")
+                return ("default",)
             ex = self.owner_excluded(root)
-            if ex:
-                return ("passthrough", "launcher:" + ex, [starts])
-            sub = self.sub_plan(root)
-            if sub.decision == "wrapped":
-                live = [g for g in sub.groups if not g.passthrough]
-                g = next((g for g in live if SELF in g.owners), live[0])
-                return ("app", root, g.res, [starts + f" ({g.app_id}, as {store_name(root)})"])
-            if sub.reason != "no-gui-entry":
-                ev = [starts + f" ({sub.reason})"] + sub.components.get(SELF, [])
-                return ("passthrough", "launcher:" + sub.reason, ev)
-            if self.local_only and self.glue_shaped(root):
-                return (
-                    "passthrough",
-                    "user-launcher",
-                    [starts + ", built by the configuration"] + self.glue_notes(tgt, root),
-                )
-            return ("default",)
+            if ex is None and sub.decision != "wrapped":
+                ex = sub.reason
+            if ex == "already-wrapped":
+                # The target is a flatnix wrapper: every command must start
+                # one of its programs (they sandbox themselves).
+                sigs = [self.command_signature(e) for _g, e in self.exec_lines(it.kf)]
+                if trusted or (
+                    sigs and all(s is not None and store_root(s[0]) == root for s in sigs)
+                ):
+                    return ("passthrough", "launcher:already-wrapped", [starts] + lines + why)
+                return ("default",)
+            if ex == "no-gui-entry":
+                # Not an app. Glue of the configuration (a script or small
+                # helper it built) is trusted like the configuration itself.
+                if trusted and self.glue_shaped(root):
+                    return (
+                        "passthrough",
+                        "user-launcher",
+                        [starts + " (glue without an app identity)"]
+                        + lines
+                        + why
+                        + self.glue_notes(tgt, root),
+                    )
+                return ("default",)
+            matched = self.match_own_entries(it, sub)
+            if ex is not None:
+                # excluded, system or desktop component, disabled, ...: the
+                # entry stays as it is only if it is the target's own command
+                # (or the configuration wrote it)
+                if trusted or matched:
+                    ev = [starts + f" ({ex})"] + lines + why
+                    if matched:
+                        ev.append(self.same_commands(root, matched))
+                    ev += sub.components.get(SELF, [])
+                    return ("passthrough", "launcher:" + ex, ev)
+                return ("default",)
+            live = [g for g in sub.groups if not g.passthrough]
+            g = None
+            if matched:
+                # one group must own an entry for every line (its identity
+                # then covers every command of the launcher entry)
+                common = None
+                for ts in matched:
+                    gs = [t.group for t in ts if t.group in live]
+                    common = gs if common is None else [x for x in common if x in gs]
+                if common:
+                    g = sorted(common, key=lambda x: x.app_id or "")[0]
+            elif trusted:
+                real = os.path.realpath(tgt)
+                for t in sub.items:
+                    if t.group in live and t.exec_path and os.path.realpath(t.exec_path) == real:
+                        g = t.group
+                        break
+                if g is None:
+                    g = next(
+                        (h for h in live if any(b.path == tgt or b.path == real for b in h.bins)),
+                        None,
+                    )
+                if g is None:
+                    g = next((h for h in live if SELF in h.owners), live[0] if live else None)
+            if g is None:
+                return ("default",)
+            ev = [starts + f" ({g.app_id}, as {store_name(root)})"] + lines + why
+            if matched:
+                ev.append(self.same_commands(root, matched))
+            return ("app", root, g.res, ev)
         if (
-            tgt is None
+            trusted
+            and tgt is None
             and it.exec_prog is not None
             and "/" not in prog
             and prog not in self.bin_index
-            and self.local_only
         ):
-            return ("passthrough", "user-launcher", [f"Exec runs {prog} from PATH"])
+            return (
+                "passthrough",
+                "user-launcher",
+                [f"Exec runs {prog} from PATH"] + lines + why,
+            )
         return ("default",)
 
     def launcher_groups(self):
-        """Groups of a launcher-only package: each entry follows the program
-        it starts. An app (a package with desktop entries or metainfo) gives
-        the entry its own identity and permissions, as if that package were
-        installed; an excluded, system or desktop component, or an already
-        wrapped target leaves the entry alone; glue that the configuration
-        built (a trivial-builder launcher starting a script or small helper
-        without an identity) is trusted like the configuration itself. All
-        other entries are wrapped as the launcher package's own app."""
+        """Groups of a launcher-only package (architecture.md 5.1.2): each
+        entry follows the program it starts (launcher_decision). An entry
+        that repeats an app's own commands gets that app's identity and
+        permissions; one that repeats the commands of an excluded, system or
+        desktop component, or starts an already wrapped program, is left
+        alone; an entry the configuration wrote (userLauncher) gets the
+        identity of the app it starts with any arguments, and is left alone
+        when it starts glue without an app identity. All other entries are
+        wrapped as the launcher package's own app."""
+        # the targets' own apps.<pname> entries apply to the entries that
+        # take their identity (override_entries, check_group_policy)
+        self.overrides = {**self.launcher_overrides, **self.overrides}
         groups = {}
         default = []
         for it in self.items:
@@ -1321,9 +1517,9 @@ class Plan:
             d = self.launcher_decision(it)
             if d[0] == "app":
                 _k, root, res, ev = d
-                g = groups.get(root)
+                g = groups.get((root, res["appId"]))
                 if g is None:
-                    g = groups[root] = Group(root)
+                    g = groups[(root, res["appId"])] = Group(root)
                     g.owners = {root}
                     g.res = dict(res)
                     g.app_id = res["appId"]
@@ -1361,6 +1557,7 @@ class Plan:
         if default:
             g = Group(SELF)
             g.owners = {SELF}
+            g.launcher_default = True
             g.desktops = default
             for it in default:
                 it.group = g
@@ -1468,6 +1665,7 @@ class Plan:
                 homepage=self.pkg.get("homepage") if SELF in g.owners else None,
                 pname=pname,
                 program_names=program_names,
+                adopt=not g.launcher_default,
             )
         g.app_id = g.res["appId"]
 
@@ -2570,6 +2768,8 @@ class Plan:
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "evidence": list(g.evidence),
+                # the `apps.<pname>` key that applies to the group
+                "pname": self.group_pname(g) if g.owners else None,
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

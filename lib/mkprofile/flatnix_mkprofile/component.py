@@ -101,12 +101,20 @@ GRAPHICAL_TARGET_RE = re.compile(
 UNIT_BIND_KEYS = ("PartOf", "BindsTo", "Requisite", "Requires")
 UNIT_INSTALL_KEYS = ("WantedBy", "RequiredBy", "UpheldBy")
 
-# Bounds of the executable scan (per scanned package).
+# Bounds of the executable scan (per scanned package). A crafted package
+# must not be able to make the build slow: section ranges are merged and
+# clamped, the bytes searched are capped per file and per scan, and so are
+# the dynamic-section lists that cost file lookups.
 MAX_FILES = 400  # executables and shared libraries
 MAX_CHAIN = 4  # wrapper -> wrapper -> ... hops
 SMALL_ELF = 256 * 1024  # binary wrappers (makeBinaryWrapper) are ~16 KiB
 SCRIPT_MAX = 256 * 1024
 FOLLOW_MAX = 32  # store paths followed out of one wrapper
+MAX_FILE_BYTES = 256 * 1024 * 1024  # searched per file
+MAX_SCAN_BYTES = 1024 * 1024 * 1024  # searched per scan
+MAX_NEEDED = 256  # DT_NEEDED entries resolved per ELF
+MAX_RUNPATH = 64  # RUNPATH/RPATH directories per ELF
+MAX_SECTIONS = 4096
 
 PATH_RE = re.compile(
     rb"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._?=@-]+)*"
@@ -118,6 +126,11 @@ DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
 
 def bus_name_is_session_infrastructure(name):
     return bool(name) and (name in SESSION_BUS_NAMES or name.startswith(SESSION_BUS_PREFIXES))
+
+
+def store_root_of(path):
+    """/nix/store/<hash>-name/rel -> /nix/store/<hash>-name."""
+    return "/".join(path.split("/")[:4])
 
 
 def short(path):
@@ -145,9 +158,10 @@ def _cstr(mm, off):
 
 
 def parse_elf(mm):
-    """(needed, runpath dirs, [(offset, size)] of .rodata*) of an ELF image,
-    or None if it is not ELF. Ranges are None when there are no section
-    headers (then the whole file is searched)."""
+    """(needed, runpath dirs, [(offset, size)] of .rodata*, merged) of an
+    ELF image, or None if it is not ELF. Ranges are None when there are no
+    section headers or no .rodata section (then the whole file is
+    searched)."""
     if len(mm) < 64 or mm[:4] != b"\x7fELF":
         return None
     cls, data = mm[4], mm[5]
@@ -206,28 +220,58 @@ def parse_elf(mm):
             stroff = v2o(strtab) if strtab is not None else None
             if stroff is not None:
                 needed = [_cstr(mm, stroff + v) for t, v in entries if t == DT_NEEDED]
+                needed = needed[:MAX_NEEDED]
                 rp = [_cstr(mm, stroff + v) for t, v in entries if t == DT_RUNPATH]
                 if not rp:
                     rp = [_cstr(mm, stroff + v) for t, v in entries if t == DT_RPATH]
                 for r in rp:
                     runpath += [d for d in r.split(":") if d]
+                runpath = list(dict.fromkeys(runpath))[:MAX_RUNPATH]
         ranges = None
         if shoff and shnum and shstrndx < shnum:
             secs = [
                 struct.unpack_from(sh_fmt, mm, shoff + i * shentsize)
-                for i in range(min(shnum, 4096))
+                for i in range(min(shnum, MAX_SECTIONS))
             ]
             stroff = secs[shstrndx][4]
-            ranges = []
-            for s in secs:
-                name = _cstr(mm, stroff + s[0])
+            spans = []
+            for sec in secs:
+                name = _cstr(mm, stroff + sec[0])
                 if name == ".rodata" or name.startswith(".rodata."):
-                    ranges.append((s[4], s[5]))
-            if not ranges:
-                ranges = None
+                    spans.append((sec[4], sec[5]))
+            ranges = merge_ranges(spans, len(mm)) if spans else None
         return [n for n in needed if n], runpath, ranges
     except (struct.error, IndexError, ValueError, OverflowError):
         return [], [], None
+
+
+def merge_ranges(spans, size):
+    """(offset, size) spans clamped to [0, size), sorted and merged: every
+    byte is searched at most once however many sections overlap."""
+    clamped = []
+    for off, n in spans:
+        a, b = max(0, off), min(size, off + n)
+        if b > a:
+            clamped.append((a, b))
+    out = []
+    for a, b in sorted(clamped):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return [(a, b - a) for a, b in out]
+
+
+class Hit:
+    """Protocol names found in one file, and how the scan reached it."""
+
+    def __init__(self, real, protocols, program, chain, prog_root=None):
+        self.real = real
+        self.protocols = protocols
+        self.program = program  # reached as a program (not as a library)
+        self.chain = chain  # [real, ...] from the package's program to this file
+        # store root of the program that loads this library
+        self.prog_root = prog_root
 
 
 class ExecScanner:
@@ -241,30 +285,35 @@ class ExecScanner:
         self._hits = {}  # realpath -> frozenset(protocols)
         self._elf = {}  # realpath -> parse_elf result
         self.files = 0
+        self._budget = 0
 
     def scan(self, entries):
-        """entries: paths of executables. Returns {protocol: file} (first
-        file where each protocol was found) and the number of files read."""
-        found = {}
+        """entries: paths of executables. Returns [Hit] for every file with
+        protocol names, in scan order."""
+        out = []
         seen = set()
-        queue = [(p, 0, True) for p in entries]
+        self._budget = MAX_SCAN_BYTES
+        queue = [(p, 0, True, (), None) for p in entries]
         while queue:
-            path, depth, follow = queue.pop(0)
+            path, depth, follow, via, prog_root = queue.pop(0)
             real = os.path.realpath(path)
             if real in seen or not real.startswith("/nix/store/"):
                 continue
             seen.add(real)
-            if len(seen) > MAX_FILES:
+            if len(seen) > MAX_FILES or self._budget <= 0:
                 break
+            chain = via + (real,)
+            if follow:
+                prog_root = store_root_of(real)
             hits, needed, refs = self._scan_file(real, follow)
-            for h in hits:
-                found.setdefault(h, real)
+            if hits:
+                out.append(Hit(real, hits, follow, list(chain), prog_root))
             for lib in needed:
-                queue.append((lib, depth, False))
+                queue.append((lib, depth, False, chain, prog_root))
             if follow and depth < MAX_CHAIN:
                 for r in refs:
-                    queue.append((r, depth + 1, True))
-        return found
+                    queue.append((r, depth + 1, True, chain, None))
+        return out
 
     def _scan_file(self, real, follow):
         """(protocol hits, resolved DT_NEEDED libs, exec targets to follow)."""
@@ -290,7 +339,9 @@ class ExecScanner:
                     needed, runpath, ranges = info
                     hits = self._hits.get(real)
                     if hits is None:
-                        hits = self._search(mm, ranges)
+                        spans = ranges if ranges is not None else [(0, len(mm))]
+                        hits = self._search(mm, spans, min(MAX_FILE_BYTES, self._budget))
+                        self._budget -= min(MAX_FILE_BYTES, sum(n for _o, n in spans))
                         self._hits[real] = hits
                     libs = self._resolve_needed(real, needed, runpath)
                     refs = ()
@@ -302,12 +353,22 @@ class ExecScanner:
         return (), (), ()
 
     @staticmethod
-    def _search(mm, ranges):
-        spans = ranges or [(0, len(mm))]
+    def _search(mm, ranges, limit=MAX_FILE_BYTES):
+        """Protocol names in the (merged) ranges, at most `limit` bytes.
+        One bytes.find per name over each range is linear and faster than a
+        regex alternation (measured: 0.05 s vs 0.16 s for 16 MiB)."""
+        spans = []
+        whole = [(0, len(mm))]
+        for off, size in merge_ranges(whole if ranges is None else ranges, len(mm)):
+            if limit <= 0:
+                break
+            size = min(size, limit)
+            spans.append((off, off + size))
+            limit -= size
 
         def has(name):
             needle = name.encode()
-            return any(mm.find(needle, off, off + size) >= 0 for off, size in spans)
+            return any(mm.find(needle, a, b) >= 0 for a, b in spans)
 
         out = frozenset(n for n in PRIVILEGED_WAYLAND if has(n))
         if out and any(has(m) for m in CATALOG_MARKERS):
@@ -319,11 +380,12 @@ class ExecScanner:
         out = []
         origin = os.path.dirname(real)
         dirs = [d.replace("$ORIGIN", origin).replace("${ORIGIN}", origin) for d in runpath]
-        for n in needed:
+        dirs = [d for d in dirs if d.startswith("/nix/store/")]
+        for n in needed[:MAX_NEEDED]:
             if "/" in n:
                 cands = [n]
             else:
-                cands = [os.path.join(d, n) for d in dirs]
+                cands = [os.path.join(d, n) for d in dirs[:MAX_RUNPATH]]
             for c in cands:
                 if c.startswith("/nix/store/") and os.path.isfile(c):
                     out.append(c)
@@ -347,6 +409,51 @@ class ExecScanner:
         return out
 
 
+def wayland_signal(hits, own_roots):
+    """(families, [Hit] that contributed) of a scan, by the A1 rule
+    (architecture.md 5.1.1): protocol names in a file reached as a program
+    (the package's executables, its entries' Exec targets, the programs
+    their wrappers exec) or in a library of the package's own outputs (or
+    of the same package as the program that loads it) count in full; a
+    library of another package adds at most one family, and only if it
+    shares none with what was already counted. Toolkit libraries that
+    implement several privileged protocols (gtk-layer-shell >= 0.10 and
+    gtk4-layer-shell >= 1.1 carry layer shell and session lock) are linked
+    by ordinary apps."""
+
+    def full(h):
+        root = store_root_of(h.real)
+        return h.program or root in own_roots or root == h.prog_root
+
+    fams, used = set(), []
+    for h in hits:
+        if full(h):
+            f = set(wayland_families(h.protocols))
+            if f - fams:
+                used.append(h)
+            fams |= f
+    for h in hits:
+        if full(h):
+            continue
+        f = wayland_families(h.protocols)
+        if f and not set(f) & fams:
+            fams.add(f[0])
+            used.append(h)
+    return sorted(fams), used
+
+
+def chain_text(chain, own_roots):
+    """'bin/x -> other-1.0/bin/.x-wrapped (another package)'."""
+    parts = []
+    for real in chain:
+        root = store_root_of(real)
+        if root in own_roots and len(real) > len(root):
+            parts.append(real[len(root) + 1 :])
+        else:
+            parts.append(short(real) + " (another package)")
+    return " -> ".join(parts)
+
+
 def unit_session_binding(text):
     """'Key=target' of the first graphical-session binding of a unit, or None."""
     section = None
@@ -363,4 +470,20 @@ def unit_session_binding(text):
             for t in v.split():
                 if GRAPHICAL_TARGET_RE.match(t):
                     return f"{k}={t}"
+    return None
+
+
+def unit_bus_name(text):
+    """BusName= of a unit's [Service] section (a D-Bus activated service
+    unit), or None."""
+    section = None
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if line.startswith("["):
+            section = line
+            continue
+        if section == "[Service]" and "=" in line and not line.startswith(("#", ";")):
+            k, v = (x.strip() for x in line.split("=", 1))
+            if k == "BusName" and v:
+                return v
     return None
