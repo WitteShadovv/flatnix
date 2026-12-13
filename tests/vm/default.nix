@@ -60,6 +60,7 @@ in
   vm-sandbox = mk ./sandbox.nix { dbusImplementation = "broker"; };
   vm-sandbox-dbus-daemon = mk ./sandbox.nix { dbusImplementation = "dbus"; };
   vm-strict = mk ./strict.nix { };
+  vm-process = mk ./process.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };

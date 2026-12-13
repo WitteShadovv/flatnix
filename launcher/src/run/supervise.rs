@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// Start bwrap as a child in its own process group and supervise it
+// (architecture.md 6.12).
+//
+// Flatpak 1.18.4+ puts bwrap in a new process group before it execs it, so
+// that `kill(0, sig)` from inside the sandbox cannot reach processes outside
+// it (CVE-2026-97029). Done in a process that then execs bwrap, that move
+// takes the sandbox out of its caller's process group: `timeout`, a shell
+// without job control or a terminal's ^C signal the caller's group and miss
+// the sandbox; the outer bwrap (the caller's only child) dies of a direct
+// signal while the app inside keeps running; and a terminal program is no
+// longer in the terminal's foreground group, so reading stdin stops it
+// (SIGTTIN). flatnix-run therefore stays in the caller's process group as a
+// small supervisor:
+//
+// * the child execs bwrap in a new process group (the CVE mitigation is
+//   kept: the launcher is outside the sandbox's group) and, if the launcher
+//   was in the terminal's foreground group, makes that group the
+//   foreground group;
+// * signals sent to the launcher (SIGTERM, SIGINT, SIGHUP, SIGQUIT,
+//   SIGUSR1/2, SIGALRM, SIGWINCH, SIGTSTP, SIGCONT) are forwarded to the
+//   sandbox's process group; signals the caller ignored stay ignored and are
+//   inherited, as with exec;
+// * bwrap does not forward signals, so a signal that kills the outer bwrap
+//   leaves the app running in its pid namespace. The launcher is a child
+//   subreaper: the sandbox's pid 1 is then reparented to it, and the
+//   launcher returns only when that has exited, with its status (the app's
+//   status, as bwrap would have reported it);
+// * job control: when the sandbox is stopped (^Z, SIGTTIN) the launcher
+//   takes the terminal back and stops itself, so the shell sees a stopped
+//   job; on SIGCONT it hands the terminal back (if it is in the foreground)
+//   and continues the sandbox;
+// * exit status: bwrap's exit code; if bwrap was killed by a signal, the
+//   status of the reparented sandbox pid 1 or, failing that, the same
+//   signal raised on the launcher.
+
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+use super::Launch;
+use crate::util::{self, Error};
+
+/// Signals forwarded to the sandbox's process group.
+const FORWARD: &[libc::c_int] = &[
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+    libc::SIGALRM,
+    libc::SIGWINCH,
+    libc::SIGTSTP,
+];
+
+fn sig_ignored(sig: libc::c_int) -> bool {
+    // SAFETY: query only (act == NULL).
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+/// The controlling terminal, if any, and whether we are in its foreground
+/// process group.
+fn controlling_tty() -> (Option<OwnedFd>, bool) {
+    // SAFETY: plain open of a constant path.
+    let fd = unsafe { libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return (None, false);
+    }
+    // SAFETY: fd was just opened and is owned here.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: plain syscalls.
+    let fg = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) == libc::getpgrp() };
+    (Some(fd), fg)
+}
+
+struct Tty {
+    fd: Option<OwnedFd>,
+}
+
+impl Tty {
+    fn foreground(&self) -> Option<libc::pid_t> {
+        let fd = self.fd.as_ref()?;
+        // SAFETY: plain syscall.
+        let p = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) };
+        (p > 0).then_some(p)
+    }
+
+    /// tcsetpgrp; SIGTTOU is blocked in the supervisor, so this also works
+    /// from a background group.
+    fn set_foreground(&self, pgrp: libc::pid_t) {
+        if let Some(fd) = &self.fd {
+            // SAFETY: plain syscall.
+            unsafe { libc::tcsetpgrp(fd.as_raw_fd(), pgrp) };
+        }
+    }
+}
+
+/// Raise `sig` on ourselves with the default action (no core dump), so the
+/// caller sees the same wait status as if it had waited for bwrap itself.
+fn die_of(sig: libc::c_int) -> ! {
+    // SAFETY: plain syscalls on our own process.
+    unsafe {
+        let rl = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &rl);
+        libc::signal(sig, libc::SIG_DFL);
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, sig);
+        libc::kill(libc::getpid(), sig);
+        libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+    }
+    std::process::exit(128 + sig);
+}
+
+/// Start bwrap and supervise it. Returns only on failure to start; otherwise
+/// exits with the sandbox's status.
+pub fn run(l: Launch) -> Error {
+    let cargv: Vec<CString> = match l
+        .argv
+        .iter()
+        .map(|a| {
+            CString::new(a.as_slice())
+                .map_err(|_| Error::usage(format!("argument contains NUL: {:?}", String::from_utf8_lossy(a))))
+        })
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let mut ptrs: Vec<*const libc::c_char> = cargv.iter().map(|c| c.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    let envp: [*const libc::c_char; 1] = [std::ptr::null()];
+    let inherit: Vec<RawFd> = l.inherit.iter().map(|f| f.as_raw_fd()).collect();
+
+    let (tty_fd, fg) = controlling_tty();
+    let tty = Tty { fd: tty_fd };
+    let tty_raw: RawFd = tty.fd.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
+
+    // Signals the caller ignored stay ignored (and are inherited by bwrap
+    // and the app across fork + execve, as with a plain exec).
+    let forward: Vec<libc::c_int> = FORWARD.iter().copied().filter(|s| !sig_ignored(*s)).collect();
+    // An ignored SIGCHLD (inherited across exec) makes the kernel reap our
+    // children itself, and their status would be lost: restore the default
+    // here and the caller's disposition in the child, as a plain exec would
+    // have left it to bwrap.
+    let chld_ignored = sig_ignored(libc::SIGCHLD);
+    if chld_ignored {
+        // SAFETY: plain syscall.
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+    }
+
+    // Error pipe: the child writes errno if execve fails; EOF means exec'd.
+    let mut p = [0 as RawFd; 2];
+    // SAFETY: valid array of two ints.
+    if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Error::setup(format!("pipe: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: both fds were just created and are owned here.
+    let (err_r, err_w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+
+    // SAFETY: plain syscalls on prepared memory.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut set);
+        for s in FORWARD
+            .iter()
+            .chain(&[libc::SIGCHLD, libc::SIGCONT, libc::SIGTTIN, libc::SIGTTOU])
+        {
+            libc::sigaddset(&mut set, *s);
+        }
+        libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        // Orphans of the sandbox (its pid 1 if the outer bwrap dies) are
+        // reparented to us, so we can wait for them.
+        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    }
+
+    // SAFETY: fork; the child only uses async-signal-safe calls on memory
+    // prepared before the fork, then execve or _exit.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Error::setup(format!("fork: {}", std::io::Error::last_os_error()));
+    }
+    if pid == 0 {
+        // SAFETY: see above.
+        unsafe {
+            // New process group (flatpak_bwrap_child_setup): kill(0, ...) in
+            // the sandbox must not reach the launcher or its callers.
+            libc::setpgid(0, 0);
+            if fg && tty_raw >= 0 {
+                libc::tcsetpgrp(tty_raw, libc::getpid());
+            }
+            libc::personality(0 /* PER_LINUX */);
+            // The Rust runtime sets SIGPIPE to SIG_IGN, which would survive
+            // execve into bwrap and the app; flatpak run leaves it at default.
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            if chld_ignored {
+                libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            }
+            let mut empty: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut empty);
+            libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+            for fd in &inherit {
+                libc::lseek(*fd, 0, libc::SEEK_SET);
+                let fl = libc::fcntl(*fd, libc::F_GETFD);
+                libc::fcntl(*fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC);
+            }
+            libc::execve(ptrs[0], ptrs.as_ptr(), envp.as_ptr());
+            let e: i32 = *libc::__errno_location();
+            libc::write(err_w.as_raw_fd(), &e as *const i32 as *const libc::c_void, 4);
+            libc::_exit(127);
+        }
+    }
+
+    // SAFETY: plain syscalls (racing the child's own setpgid/tcsetpgrp, as
+    // shells do; whichever runs first wins, the other is a no-op or EACCES).
+    unsafe { libc::setpgid(pid, pid) };
+    if fg {
+        tty.set_foreground(pid);
+    }
+    if let Some(pf) = &l.pid_file {
+        if let Err(e) = std::fs::write(pf, pid.to_string()) {
+            crate::warn(&format!("Failed to write pid file: {}", e));
+        }
+    }
+    drop(err_w);
+    let mut e = [0u8; 4];
+    let n = loop {
+        // SAFETY: valid buffer, our read end.
+        let n = unsafe { libc::read(err_r.as_raw_fd(), e.as_mut_ptr() as *mut libc::c_void, 4) };
+        if n < 0 && util::errno() == libc::EINTR {
+            continue;
+        }
+        break n;
+    };
+    drop(err_r);
+    if n == 4 {
+        // SAFETY: reap the failed child.
+        unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        if fg {
+            // SAFETY: plain syscall.
+            tty.set_foreground(unsafe { libc::getpgrp() });
+        }
+        return Error::setup(format!(
+            "Unable to start app: execve {}: {}",
+            String::from_utf8_lossy(&l.argv[0]),
+            std::io::Error::from_raw_os_error(i32::from_ne_bytes(e))
+        ));
+    }
+    // bwrap runs: drop our copies of everything passed to it (the proxy's
+    // sync fd must close when the sandbox exits) and the per-app lock.
+    drop(l);
+    drop(cargv);
+
+    let code = supervise(pid, &tty, &forward, &set);
+    std::process::exit(code);
+}
+
+/// Wait for the sandbox, forwarding signals. Returns the exit code, or
+/// dies of the signal that killed bwrap.
+fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::sigset_t) -> i32 {
+    // SAFETY: getpgrp has no preconditions.
+    let own_pgrp = unsafe { libc::getpgrp() };
+    let mut outer: Option<libc::c_int> = None;
+    let mut inner: Option<libc::c_int> = None;
+
+    // Hand the terminal to the sandbox if we are (again) in the foreground,
+    // then continue it.
+    let resume = || {
+        if tty.foreground() == Some(own_pgrp) {
+            tty.set_foreground(pid);
+        }
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(-pid, libc::SIGCONT) };
+    };
+
+    loop {
+        // Reap members of the sandbox's process group only: the outer bwrap
+        // and, if it was killed, the reparented sandbox pid 1 (it keeps the
+        // group: bwrap runs without --new-session). Children the launcher
+        // inherited from its caller across exec are not ours to wait for.
+        loop {
+            let mut st = 0;
+            // SAFETY: plain syscall.
+            let r = unsafe { libc::waitpid(-pid, &mut st, libc::WNOHANG | libc::WUNTRACED) };
+            if r == 0 {
+                break;
+            }
+            if r < 0 {
+                if util::errno() == libc::EINTR {
+                    continue;
+                }
+                // ECHILD: bwrap and the reparented sandbox pid 1 are gone.
+                // Take the terminal back if the sandbox still has it.
+                if tty.foreground() == Some(pid) {
+                    tty.set_foreground(own_pgrp);
+                }
+                return match outer {
+                    Some(o) => final_status(o, inner),
+                    None => {
+                        crate::warn("lost track of the sandbox process");
+                        1
+                    }
+                };
+            }
+            if libc::WIFSTOPPED(st) {
+                // Mirror job-control stops only. A SIGSTOP of the sandbox's
+                // group (a debugger, a freezer script) is not a stop of our
+                // caller's job: stopping ourselves then would leave the
+                // launcher stopped when that tool continues only the sandbox.
+                if r == pid && is_job_stop(libc::WSTOPSIG(st)) {
+                    crate::debug(&format!("sandbox stopped (signal {})", libc::WSTOPSIG(st)));
+                    if tty.foreground() == Some(pid) {
+                        tty.set_foreground(own_pgrp);
+                    }
+                    // Stop like the job we belong to; we continue here.
+                    // SAFETY: plain syscalls.
+                    unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
+                    resume();
+                }
+                continue;
+            }
+            if r == pid {
+                outer = Some(st);
+            } else {
+                crate::debug(&format!("reaped sandbox process {} status {:#x}", r, st));
+                inner = Some(st);
+            }
+        }
+
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: valid set and info.
+        let sig = unsafe { libc::sigwaitinfo(set, &mut info) };
+        if sig < 0 {
+            continue;
+        }
+        match sig {
+            libc::SIGCHLD | libc::SIGTTIN | libc::SIGTTOU => {}
+            libc::SIGCONT => resume(),
+            s if forward.contains(&s) => {
+                crate::debug(&format!("forwarding signal {} to the sandbox", s));
+                // SAFETY: plain syscall; the group exists while any member
+                // does, and its id is not reused before.
+                unsafe { libc::kill(-pid, s) };
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_job_stop(sig: libc::c_int) -> bool {
+    matches!(sig, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU)
+}
+
+/// bwrap's own exit code; if it was killed, the exit code of the sandbox's
+/// pid 1 (which bwrap would have reported), else the same signal.
+fn final_status(outer: libc::c_int, inner: Option<libc::c_int>) -> i32 {
+    if libc::WIFEXITED(outer) {
+        return libc::WEXITSTATUS(outer);
+    }
+    match inner {
+        Some(i) if libc::WIFEXITED(i) => libc::WEXITSTATUS(i),
+        Some(i) if libc::WIFSIGNALED(i) => die_of(libc::WTERMSIG(i)),
+        _ if libc::WIFSIGNALED(outer) => die_of(libc::WTERMSIG(outer)),
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exited(c: i32) -> i32 {
+        (c & 0xff) << 8
+    }
+
+    #[test]
+    fn status_of_bwrap_wins_when_it_exited() {
+        assert_eq!(final_status(exited(3), None), 3);
+        assert_eq!(final_status(exited(0), Some(exited(9))), 0);
+    }
+
+    #[test]
+    fn status_of_reparented_pid1_when_bwrap_was_killed() {
+        // bwrap killed by SIGTERM (status = signal number), pid 1 exited 115
+        assert_eq!(final_status(libc::SIGTERM, Some(exited(115))), 115);
+    }
+}
