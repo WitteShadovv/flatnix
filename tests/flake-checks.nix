@@ -294,6 +294,38 @@ in
     ) "eval-nixos: /etc/flatnix/host.json missing";
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
 
+  # security.flatnix.desktopComponents reaches every wrapper's spec.
+  eval-desktop-components =
+    let
+      ro = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "report-only";
+        };
+      };
+      bad = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "sometimes";
+        };
+      };
+      specOf = sys: (byName sys "swayimg").flatnixSpec;
+    in
+    assert lib.assertMsg (
+      enabled.config.security.flatnix.desktopComponents == "unsandboxed"
+      && (specOf enabled).desktopComponents == "unsandboxed"
+    ) "eval-desktop-components: default is not unsandboxed";
+    assert lib.assertMsg (
+      (specOf ro).desktopComponents == "report-only"
+    ) "eval-desktop-components: report-only is not passed to the wrappers";
+    assert lib.assertMsg (
+      !(builtins.tryEval bad.config.security.flatnix.desktopComponents).success
+    ) "eval-desktop-components: an invalid value is accepted";
+    assert lib.assertMsg (
+      enabled.config.system.build.flatnixReport.flatnix.sections == [ ]
+    ) "eval-desktop-components: report sections without Home Manager";
+    evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
+
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
     let

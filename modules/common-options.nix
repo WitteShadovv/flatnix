@@ -565,10 +565,12 @@ in
         keep a home/host filesystem grant of their Flathub entry. Build it with
         `nix build .#homeConfigurations.<user>.config.home.flatnixReport`
         (standalone) or `nix build .#nixosConfigurations.<host>.config.home-manager.users.<user>.home.flatnixReport`
-        (inside NixOS, where `system.build.flatnixReport` shows Home Manager's
-        packages only as the aggregate `home-manager-path`). Lines marked
-        `CHECK` need a look, among them Electron apps and Chromium-family
-        browsers that run with Chromium's own sandbox disabled.
+        (inside NixOS, where `system.build.flatnixReport` appends it as a
+        section of its own). Lines marked `CHECK` need a look, among them
+        unknown apps on the strict profile, and Electron apps and
+        Chromium-family browsers that run with Chromium's own sandbox
+        disabled. Desktop components and launcher entries that stay
+        unsandboxed are listed in sections of their own, with the evidence.
       '';
     };
 
@@ -642,9 +644,40 @@ in
           override: `strict` sandboxes it with the strict default profile
           (`shared=ipc`, `sockets=wayland;fallback-x11`, `devices=dri`, file
           access only through portals); `unsandboxed` leaves it unwrapped.
+          The report marks every app on the strict profile this way with a
+          `CHECK` line, until an `apps.<name>` entry grants what it needs.
         '';
       }
       // dflt [ "defaultPolicy" ] "strict" null
+    );
+
+    desktopComponents = mkOption (
+      {
+        type = types.enum [
+          "unsandboxed"
+          "report-only"
+        ];
+        description = ''
+          What to do with a desktop component: a package that is part of
+          the session itself (bar, shell, launcher, notification daemon,
+          lock screen, display tool, ...) and cannot work in a
+          Flatpak-equivalent sandbox. It is detected from generic signals,
+          never from program names: its programs carry the client code of
+          privileged Wayland protocols of at least two kinds (layer shell,
+          session lock, window management, screen capture, output control,
+          input injection), it ships a systemd user unit bound to
+          `graphical-session.target`, or a D-Bus service for
+          `org.freedesktop.Notifications`, `org.kde.StatusNotifierWatcher`,
+          `org.freedesktop.ScreenSaver`, `org.a11y.Bus` or
+          `org.freedesktop.impl.portal.*`. `unsandboxed` leaves it
+          unwrapped; `report-only` sandboxes it anyway. Either way the
+          report lists it with the evidence. The signals are declared by the
+          package: a malicious package could use them to stay unsandboxed
+          (as it could ship a session file to be taken for a system
+          component), so check the report's list.
+        '';
+      }
+      // dflt [ "desktopComponents" ] "unsandboxed" null
     );
 
     apps = mkOption {
