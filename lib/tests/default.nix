@@ -31,11 +31,30 @@ let
   examples = ../../docs/examples;
   # The swayimg store path the docs example was generated with (another
   # nixpkgs revision): the package directory of its command.
-  swayimgExamplePath = dirOf (
-    dirOf (
-      builtins.head (lib.importJSON (examples + "/org.flatnix.swayimg.profile.json")).command.default
+  # The docs examples were generated with the flake's own nixpkgs revision.
+  # Map their store paths (the app's package directory, then the sandbox
+  # helpers after the app's bin in command.path, in wrapPackage.nix's extraPath
+  # order) to this nixpkgs' packages, so the comparison holds on any nixpkgs
+  # (CI also tests nixos-26.11).
+  exampleReplace =
+    file: pkg:
+    let
+      ex = lib.importJSON (examples + "/${file}");
+    in
+    lib.listToAttrs (
+      lib.zipListsWith (old: new: lib.nameValuePair (dirOf old) "${new}") (lib.tail ex.command.path) [
+        pkgs.flatpak-xdg-utils
+        pkgs.coreutils
+        pkgs.bash
+      ]
     )
-  );
+    // lib.optionalAttrs (ex ? tools) {
+      ${dirOf (dirOf ex.tools.bwrap)} = "${pkgs.bubblewrap}";
+      ${dirOf (dirOf ex.tools.xdgDbusProxy)} = "${pkgs.xdg-dbus-proxy}";
+    }
+    // {
+      ${dirOf (dirOf (builtins.head ex.command.default))} = "${pkg}";
+    };
   py = pkgs.python3.withPackages (ps: [ ps.jsonschema ]);
   mkprofileLib = "${fl.mkprofile}/lib/flatnix-mkprofile";
   launcherPath = "${flatnix-run}/bin/flatnix-run";
@@ -530,6 +549,7 @@ let
           ".gnome-text-editor-wrapped"
         ];
         compareExample = "${examples}/org.gnome.TextEditor.profile.json";
+        compareReplace = exampleReplace "org.gnome.TextEditor.profile.json" pkgs.gnome-text-editor;
         compareKeys = [
           "permissions"
           "command"
@@ -597,7 +617,7 @@ let
         closureInfo = closureOf [ pkgs.swayimg ];
         compareExample = "${examples}/org.flatnix.swayimg.profile.json";
         # the docs example was generated from another nixpkgs revision
-        compareReplace.${swayimgExamplePath} = "${pkgs.swayimg}";
+        compareReplace = exampleReplace "org.flatnix.swayimg.profile.json" pkgs.swayimg;
         compareSortContext = true;
         compareKeys = [
           "permissions"
