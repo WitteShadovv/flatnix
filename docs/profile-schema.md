@@ -36,7 +36,7 @@ Ground rules:
 | `hostClosures` | object | where to look up closures of host store roots (§5) |
 | `seccomp` | object | `filtersDir`. The file name is derived from features (§6) |
 | `tools` | object | absolute paths of host-side tools (§7) |
-| `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks |
+| `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks; FHS mode fields (§10) |
 | `flatpakInfo` | object | constant `.flatpak-info` values (§8) |
 | `options` | object | flatnix behaviour switches (§9) |
 
@@ -231,6 +231,24 @@ flatpak-version`).
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
 | `spawn` | `"none"` (may be absent) | which `org.freedesktop.portal.Flatpak` Spawn requests this app's instances may make: `none` (every request exits 125), `sandbox` (sub-sandboxes, `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches; not implemented yet, refused). Recorded in the instance record; see docs/spawn.md 5.1 |
+
+## 10. `fhs`
+
+`binSh` and `usrBinEnv` (required) are the targets of the `/bin/sh` and
+`/usr/bin/env` symlinks. The other fields exist only for `buildFHSEnv`
+packages (FHS mode, architecture.md §5.10 and §6.13); with them the
+launcher mounts the FHS root instead of the two symlinks:
+
+| field | type | meaning |
+|---|---|---|
+| `rootfs` | store path root | the package's FHS root; requires `init` |
+| `init` | store path | the init script (ldconfig into `/run/flatnix/fhs/ld.so.cache`, `/etc/profile`, `exec <runScript>`); the program of the package's bubblewrap-script bins; requires `rootfs` |
+| `ldSoConf` | array of absolute paths (≤ 64) | content of `/etc/ld.so.conf` |
+| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links and their own `rpc` |
+| `multiArch` | bool | the root has 32-bit libraries (informational; the seccomp variant follows `permissions`) |
+| `dropped` | array of strings | the package's own bubblewrap options, never applied, with the reason (informational) |
+
+`rootfs`, `init` and the roots of `glibcEtc` must be in `storeClosure`.
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
 

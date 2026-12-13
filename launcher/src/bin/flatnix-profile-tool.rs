@@ -32,11 +32,15 @@ fn check_profile(files: &[String]) -> i32 {
                         errs.push(format!("storeClosure: {} missing", l));
                     }
                 }
-                for (what, path) in [
+                let mut need = vec![
                     ("command.default[0]", p.command.default[0].as_str()),
                     ("fhs.binSh", p.fhs.bin_sh.as_str()),
                     ("fhs.usrBinEnv", p.fhs.usr_bin_env.as_str()),
-                ] {
+                ];
+                need.extend(p.fhs.rootfs.as_deref().map(|r| ("fhs.rootfs", r)));
+                need.extend(p.fhs.init.as_deref().map(|i| ("fhs.init", i)));
+                need.extend(p.fhs.glibc_etc.iter().map(|g| ("fhs.glibcEtc", g.as_str())));
+                for (what, path) in need {
                     let r = flatnix::util::store_root(path).unwrap_or_default();
                     if !roots.contains(r.as_str()) {
                         errs.push(format!("{} {} is not in storeClosure", what, path));

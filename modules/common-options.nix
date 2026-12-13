@@ -728,8 +728,9 @@ in
           panels, notification daemons and portal backends; application
           launchers; file managers; editors and IDEs (VS Code and forks, the
           JetBrains IDEs, Sublime Text, Zed, Emacs, gVim, …); FHS / game
-          launchers that nest their own bubblewrap (Steam, Lutris, Heroic,
-          Bottles, itch, …); system administration tools (virt-manager,
+          launchers (Steam, Lutris, Heroic, Bottles, itch, steam-run, …;
+          `fhs.enable` can sandbox `buildFHSEnv` packages, but these stay
+          excluded until each one is tested); system administration tools (virt-manager,
           GNOME Boxes, Seahorse, GNOME Logs, GParted, OpenRGB, Solaar,
           pavucontrol-qt, …); input methods; screen lockers; desktop
           appearance tools; Nix and Flatpak tooling. flatnix warns
@@ -750,6 +751,23 @@ in
         also installed (added to ${if isNixOS then "`environment.systemPackages`" else "`home.packages`"}).
       '';
     };
+
+    fhs.enable = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Wrap `buildFHSEnv` packages (a `passthru.fhsenv` root, e.g.
+          `steam-run`) in FHS mode: flatnix builds the package's FHS root
+          (`/usr`, `/lib*`, `/bin`, the root's own `/etc` entries, an
+          `ld.so.cache` on a small writable tmpfs) inside its single sandbox
+          and never runs the package's own bubblewrap script. Multi-arch
+          roots get the `multiarch` seccomp filter. `false`: such packages
+          are passed through unsandboxed (reason `fhs-disabled`). The
+          built-in excludes (Steam, Lutris, …) still apply either way.
+        '';
+      }
+      // dflt [ "fhs" "enable" ] true null
+    );
 
     hardening.readOnlyRoot = mkOption (
       {

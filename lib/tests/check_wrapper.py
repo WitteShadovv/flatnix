@@ -217,6 +217,16 @@ else:
                     app_id, g.get("innerSandboxDisabled"), ex["innerSandboxDisabled"]
                 )
             )
+        # FHS mode (architecture.md 5.10): subset of the profile's fhs section,
+        # number of <glibc>/etc entries, the manifest's fhs entry
+        for k, val in ex.get("fhs", {}).items():
+            if prof["fhs"].get(k) != val:
+                err(f"{app_id}: fhs.{k} = {prof['fhs'].get(k)}, expected {val}")
+        if "fhsGlibcEtc" in ex and len(prof["fhs"].get("glibcEtc", [])) != ex["fhsGlibcEtc"]:
+            got = prof["fhs"].get("glibcEtc")
+            err(f"{app_id}: fhs.glibcEtc {got}, expected {ex['fhsGlibcEtc']} entries")
+        if "fhsCheck" in ex and (g.get("fhs") or {}).get("check") != ex["fhsCheck"]:
+            err(f"{app_id}: manifest fhs {g.get('fhs')}, expected check={ex['fhsCheck']}")
         if "closureInfo" in ex:
             with open(ex["closureInfo"]) as f:
                 want = set(f.read().split())

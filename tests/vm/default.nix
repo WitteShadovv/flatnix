@@ -89,6 +89,12 @@ in
   # pass-through (docs/spawn.md 10.2).
   vm-spawn = mk ./spawn.nix { };
 }
+// pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+  # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,
+  # 32-bit programs through the root's ld.so.cache (x86_64 only: multi-arch
+  # FHS roots exist only there); see README.md.
+  vm-fhs-env = mk ./fhs.nix { };
+}
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.
   vm-home-manager-nixos = mk ./home-manager.nix {

@@ -84,7 +84,7 @@ Security invariants. Every component must keep these. Tests check them.
 | I2 | xdg-dbus-proxy always runs inside its own bwrap that carries `/.flatpak-info` (FR §4.2). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
 | I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
-| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`. `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. |
+| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`. `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.13). |
 | I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs bwrap, and bwrap holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
 | I8 | When the wrapper builder cannot classify something, the result is "sandboxed with the strict profile" or "passthrough with a recorded reason". A wrapper must never run an app unsandboxed while claiming that it sandboxes it. |
@@ -262,7 +262,7 @@ options and has no host index: the launcher then falls back to
   tests `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`,
   `vm-process`, `vm-wayland`, `vm-gpu`, `vm-sockets` (PipeWire/pulse, X11
   under Xwayland, the a11y bus), `vm-dbus-precedence-{broker,dbus-daemon}`,
-  `vm-electron`, `vm-electron-inner-sandbox` and
+  `vm-electron`, `vm-electron-inner-sandbox`, `vm-fhs-env` and
   `vm-home-manager-{nixos,standalone}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps (under a headless
   compositor where the test needs a display), run the probe, and assert the
@@ -345,7 +345,9 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    and editors that are used as CLI tools (vim-full, emacs*, vscode*), Nix and
    flatpak tools, and Steam and the other FHS-env launchers. These are
    eval-time identity. The list is data so that users can see it. The
-   classifier also reports it.
+   classifier also reports it. FHS-env launchers stay excluded although FHS
+   mode (§5.10) can sandbox them: each needs its own profile check and VM
+   test first (Steam also needs the Spawn portal for pressure-vessel).
 
 Decision rationale: wrapping all of `bin/*` of a GUI package is the
 conservative choice. An app must not be reachable unsandboxed under another
@@ -648,6 +650,66 @@ wrapper (small runCommands, but on a desktop about 200 derivations including
 the system manuals, against about 17 for a package-name key). This is
 accepted for simplicity and correctness; the README recommends package-name
 keys.
+
+### 5.10 FHS mode (`buildFHSEnv` packages)
+
+Design: `docs/spawn.md` §7 (branch `feat/spawn-portal`); this section is
+what the code does. A `buildFHSEnv` package (nixpkgs
+`build-fhsenv-bubblewrap`) is a script that execs **bubblewrap** with an FHS
+root. Inside flatnix bwrap cannot create a user namespace, and allowing it
+would let the app rearrange its own mounts and replace `/.flatpak-info`.
+flatnix therefore builds the FHS root inside its single bwrap (§6.13) and
+never runs the package's script.
+
+* **Detection (evaluation, no IFD).** `passthru.fhsenv` (a derivation) and
+  `passthru.args` (set by `build-fhsenv-bubblewrap`), or
+  `passthru.flatnixFhs = { rootfs; runScript; multiArch; extraBwrapArgs; }`
+  for other builders. The spec gets `fhsEnv = { rootfs, init, multiArch,
+  extraBwrapArgs, extraPreBwrapCmds, privateTmp }`; `rootfs` and `init` are
+  added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
+  `disabled` and the builder passes the package through (reason
+  `fhs-disabled`, also with `force`: a normal wrapper would only start a
+  nested bwrap that fails).
+* **Init script** (an eval-time `writeShellScript`, so it is in the
+  closure): `/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache`
+  (the root's ldconfig, the 32-bit one for multi-arch roots, as in nixpkgs),
+  else the 64-bit glibc's (when the 32-bit one cannot run without the
+  multiarch filter); `source /etc/profile`; drop `/run/wrappers/bin` from
+  `PATH`; `exec <runScript> "$@"`. It replaces nixpkgs' static
+  `container-init` and `/init`: the environment is allowlisted (§6.6), so no
+  `LD_PRELOAD` can break the first dynamic exec.
+* **Builder.** The package's `bin/` entries that are its bubblewrap script
+  (a small text file naming the root and `bwrap`) count as the package's
+  own files (owner SELF); their `command.binaries` entry, and so the bin
+  script, desktop `Exec` and `command.default`, is the init script. The
+  group closure is that of the package's outputs, the root and the init,
+  without following the package's references to its bubblewrap script
+  (bubblewrap and `container-init` stay out). `command.path` starts with
+  the root's `usr/bin` and `usr/sbin`. A multi-arch root adds the layer
+  `nix-fhs:multiarch` (`--allow=multiarch`) after nix-overrides, so user
+  overrides can take it away again. The profile's `fhs` object gains
+  `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list),
+  `glibcEtc` (every plain `glibc-<version>` path in the closure with a
+  regular `etc/rpc`) and `multiArch`; the manifest group gets
+  `fhs = { rootfs, multiArch, dropped, check }`.
+* **The package's own bwrap options are never applied.** **Deviation
+  (security) from `docs/spawn.md` §7.4**, which translates
+  `--bind[-try]`/`--ro-bind[-try]` from `extraBwrapArgs` into `extraBinds`:
+  those strings are part of the package (`passthru.args`), and a package
+  must not pick its own grants (§1). Every entry is listed in `fhs.dropped`
+  with the reason; the two that Steam's FHS env sets (`--bind /etc/zoneinfo
+  /usr/share/zoneinfo`, covered by §6.13, and `--bind-try /tmp/dumps
+  /tmp/dumps`, host `/tmp` is not shared) are known and harmless, any
+  other entry and every non-empty `extraPreBwrapCmds` makes the report say
+  `CHECK`. Users grant what is needed with `apps.<name>.extraBinds` or
+  `permissions`. `privateTmp`, `unshare*`, `dieWithParent` and
+  `chdirToPwd` are ignored: flatnix's per-app `/tmp`, namespaces and cwd
+  rules apply.
+* **Excludes.** Steam, Lutris, Heroic, Bottles, itch, appimage-run and
+  steam-run stay in the built-in excludes (§5.1 rule 5). `steam-run`'s job
+  is to run arbitrary programs, which a sandbox without home access cannot
+  do usefully; `extraPackagesToWrap` sandboxes it (strict profile plus the
+  user's grants, `vm-fhs-env`).
 
 ---------------------------------------------------------------------------
 ## 6. Launch-time decisions
@@ -1115,6 +1177,33 @@ app and `timeout` returns 124; run `timeout --foreground` (or a shell with
 job control) for TUI apps, as for any program. Covered by `vm-process`
 (tests/vm/process.nix).
 
+### 6.13 FHS mode (`launcher/src/run/fhs.rs`)
+
+When the profile's `fhs.rootfs` is set, step A emits, after the store
+binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
+
+| nixpkgs FHS bwrap | flatnix FHS mode |
+|---|---|
+| `--bind /nix /nix` | only the closure (I5 unchanged) |
+| each top-level entry of the root except `etc`: `--ro-bind` or `--symlink` | the same for `usr`, `bin`, `sbin`, `lib`, `lib32`, `lib64`, `libexec`, `opt`; other entries (`nix-support`, …) are not mounted |
+| `rootfs/etc/*` except `fonts`, `ssl` | the same, except the names flatnix synthesizes (`passwd`, `group`, `nsswitch.conf`, `machine-id`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `localtime`, `timezone`, `zoneinfo`, `os-release`, `fonts`, `ssl`, `pki`, `pkcs11`, `ca-certificates`, `asound.conf`, `alsa`, `ld.so.conf`, `ld.so.cache`), which keep flatnix's content or stay absent; links become `--symlink <root>/etc/<name> /etc/<name>` |
+| host `/etc` at `/.host-etc`, links for `static`, `nix`, `shadow`, `sudoers`, `pam.d`, `profiles`, … | **none**: no host `/etc` beyond the synthesized set (§6.3 B) |
+| every other host top-level directory `--bind` (`/home`, `/mnt`, …) | **none**: the profile's filesystems decide |
+| `--dev-bind /dev /dev`, `--proc /proc` | flatnix's `/dev` per `devices`, its `/proc` |
+| `--tmpfs /etc` + `container-init` writing `/etc/ld.so.conf`, running `ldconfig` | `--ro-bind-data /etc/ld.so.conf` (`fhs.ldSoConf`), `--size 16777216 --tmpfs /run/flatnix/fhs` (writable, a separate mount, so it stays writable after `--remount-ro /`), `--symlink /run/flatnix/fhs/ld.so.cache /etc/ld.so.cache`; the init script runs `ldconfig` |
+| `--tmpfs <glibc>/etc`, `ld.so.conf`/`ld.so.cache` links, `--ro-bind <glibc>/etc/rpc`, `--remount-ro <glibc>/etc` (64- and 32-bit glibc) | the same for each `fhs.glibcEtc` entry (must be `<closure path>/etc`). The only mounts onto store subpaths: read-only, nothing from the host; the VM invariant checker allows exactly these |
+| `--bind /etc/zoneinfo /usr/share/zoneinfo` (Steam) | step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; nothing is mounted into the root's read-only `/usr` |
+| `--tmpfs /tmp` (privateTmp), `--chdir`, `--die-with-parent`, `--unshare-*` | flatnix's per-app `/tmp`, namespaces and cwd rules |
+| X11 socket guessing | flatnix's X11 handling (§6.9) |
+
+`fhs.rootfs`, `fhs.init` and every `fhs.glibcEtc` root must be in the
+store closure, or the launch is refused. `PATH`, `XDG_DATA_DIRS` and the
+other search paths are extended by the root's `/etc/profile` (sourced by
+the init script) on top of flatnix's values (§6.6). Read-only root, `$HOME`
+handling, the instance, proxy, Wayland, X11 and seccomp are unchanged.
+Covered by `vm-fhs-env` (a 32-bit program without RPATH found through the
+cache, SIGSYS without multiarch, nixpkgs' `steam-run`).
+
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
 
@@ -1133,6 +1222,7 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | process handling | **different** | launcher stays as a supervisor in the caller's process group: signals forwarded to the sandbox's group, terminal foreground handed over, waits for the sandbox's pid 1, exit status kept (§6.12); Flatpak execs bwrap after `setpgid` |
 | systemd scope | **different** | name `app-flatnix-…`; skipped inside `.service` |
 | `/usr` (runtime) and `/app` | **different** | the store closure at its own paths; `/bin/sh` and `/usr/bin/env` symlinks; there is no `/usr/bin`, `/lib` or `/app` |
+| `buildFHSEnv` packages | **flatnix-only** (FHS mode) | their FHS root inside the one sandbox, no host `/etc` or directories, their own bwrap options not applied (§5.10, §6.13) |
 | `/etc` | **different** | a synthesized minimal set (§6.3 B) instead of the runtime's /etc |
 | ld.so.conf / ld.so.cache, extensions, `[Extension …]` | **omitted** | not needed with Nix |
 | GL extension | **adapted** | host `/run/opengl-driver` (+32) and its closure, always mounted |
