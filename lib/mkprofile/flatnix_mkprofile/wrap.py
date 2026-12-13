@@ -1484,8 +1484,10 @@ class Plan:
                 ("systemdScope", True),
                 ("documentPortal", True),
                 ("a11yBus", True),
+                ("hostTheming", True),
             ):
                 opts.setdefault(k, v)
+            opts["hostTheming"] = self.host_theming(g, opts["hostTheming"])
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -2157,6 +2159,23 @@ class Plan:
 
     # -- manifest ----------------------------------------------------------
 
+    def host_theming(self, g, default):
+        """`options.hostTheming`: the last `apps.<key>.hostTheming` that is
+        set (appId-keyed, then pname-keyed entry), else `default`."""
+        for _key, ent in self.override_entries(g):
+            if ent.get("hostTheming") is not None:
+                default = bool(ent["hostTheming"])
+        return default
+
+    def group_host_theming(self, g):
+        """For the manifest and the report: the profile's value, or (classify
+        runs, no profile options) the value it would get."""
+        opts = (g.profile or {}).get("options")
+        if opts is not None and "hostTheming" in opts:
+            return opts["hostTheming"]
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        return self.host_theming(g, defaults.get("hostTheming", True))
+
     @staticmethod
     def inner_sandbox_disabled(g):
         """How the final profile switches Chromium's own sandbox off (after
@@ -2193,6 +2212,7 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+                "hostTheming": None if g.passthrough else self.group_host_theming(g),
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

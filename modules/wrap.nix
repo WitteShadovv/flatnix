@@ -49,6 +49,7 @@ let
       replacePermissions
       environment
       envPassthrough
+      hostTheming
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -79,6 +80,7 @@ let
         documentPortal
         a11yBus
         runtimeOverrides
+        hostTheming
         ;
     };
     tools = checkedTools;

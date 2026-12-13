@@ -491,6 +491,12 @@ let
           example = [ "MOZ_LOG" ];
           description = "Host environment variables copied into the sandbox in addition to the built-in allowlist.";
         };
+        hostTheming = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          example = false;
+          description = "Override `security.flatnix.hostTheming` for this app (`null` = the global setting).";
+        };
       };
     }
   );
@@ -800,6 +806,31 @@ in
         '';
       }
       // dflt [ "runtimeOverrides" ] false null
+    );
+
+    hostTheming = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Make sandboxed apps follow the host's theme (a flatnix extension;
+          Flatpak shows none of this). At every launch, read-only:
+          the GTK themes of the system profile and the user's Nix profiles
+          (one theme directory each, never the profile),
+          `$XDG_DATA_HOME/themes`, `~/.themes` and `~/.icons` (each entry
+          resolved on the host, symlinks followed only into the store or
+          those theme directories); the host's `$XDG_CONFIG_HOME/gtk-3.0`
+          and `gtk-4.0` (`settings.ini`, `gtk.css`; not `bookmarks` and
+          `servers`) over the app's own `~/.var/app/<id>/config/gtk-{3,4}.0`
+          inside the sandbox; `$XDG_CONFIG_HOME/kdeglobals`; and the
+          qt5ct/qt6ct or Kvantum configuration directory when
+          `QT_QPA_PLATFORMTHEME` / `QT_STYLE_OVERRIDE` selects it.
+          `XCURSOR_PATH` covers the mounted icon directories. The only
+          write on the host is an empty mount point
+          `~/.var/app/<id>/config/<dir>`. `false` gives Flatpak's
+          behaviour. Per app: `apps.<name>.hostTheming`.
+        '';
+      }
+      // dflt [ "hostTheming" ] true null
     );
 
     hostClosureFallback = mkOption (
