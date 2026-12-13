@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// flatnix-profile-tool: `parse-finish-args` through the launcher's port of
+// flatpak-context.c (a cross-check of the Python builder's parser) and a
+// semantic `check-profile` (store closure, command, seccomp variants, tools).
+// Profiles are generated only by the Python `flatnix-mkprofile` in
+// lib/mkprofile (docs/interfaces.md 3); this binary never writes one.
+
+use flatnix::context::parse_finish_args;
+use flatnix::profile::Profile;
+
+fn check_profile(files: &[String]) -> i32 {
+    let mut bad = 0;
+    for f in files {
+        let p = match Profile::load(f) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{}", e);
+                bad += 1;
+                continue;
+            }
+        };
+        // semantic checks that need the filesystem
+        let mut errs: Vec<String> = Vec::new();
+        match std::fs::read_to_string(&p.store_closure) {
+            Ok(s) => {
+                let roots: std::collections::BTreeSet<&str> = s.lines().filter(|l| !l.is_empty()).collect();
+                for l in &roots {
+                    if !flatnix::util::is_store_root(l) {
+                        errs.push(format!("storeClosure: invalid line {:?}", l));
+                    } else if flatnix::util::lstat(l).is_none() {
+                        errs.push(format!("storeClosure: {} missing", l));
+                    }
+                }
+                for (what, path) in [
+                    ("command.default[0]", p.command.default[0].as_str()),
+                    ("fhs.binSh", p.fhs.bin_sh.as_str()),
+                    ("fhs.usrBinEnv", p.fhs.usr_bin_env.as_str()),
+                ] {
+                    let r = flatnix::util::store_root(path).unwrap_or_default();
+                    if !roots.contains(r.as_str()) {
+                        errs.push(format!("{} {} is not in storeClosure", what, path));
+                    }
+                }
+            }
+            Err(e) => errs.push(format!("cannot read storeClosure {}: {}", p.store_closure, e)),
+        }
+        if let Ok(s) = std::fs::read_to_string(&p.store_closure) {
+            let roots: std::collections::BTreeSet<&str> = s.lines().filter(|l| !l.is_empty()).collect();
+            for d in &p.command.path {
+                let r = flatnix::util::store_root(&flatnix::util::canonicalize_filename(d)).unwrap_or_default();
+                if !roots.contains(r.as_str()) {
+                    errs.push(format!("command.path entry {} is not in storeClosure", d));
+                }
+            }
+        }
+        // Every seccomp variant the profile can select at run time (the
+        // conditions evaluated both ways) must exist.
+        match flatnix::context::Context::from_profile(&p.permissions) {
+            Ok(ctx) => {
+                for v in [false, true] {
+                    let features = ctx.compute_allowed(&mut |_| v).features;
+                    let bpf = format!(
+                        "{}/{}.bpf",
+                        p.seccomp.filters_dir,
+                        flatnix::context::seccomp_filter_name(features)
+                    );
+                    if !flatnix::util::is_regular(&bpf) && !errs.iter().any(|e| e.contains(&bpf)) {
+                        errs.push(format!("seccomp filter {} does not exist", bpf));
+                    }
+                }
+            }
+            Err(e) => errs.push(format!("permissions: {}", e)),
+        }
+        for (what, path) in [
+            ("seccomp.filtersDir", &p.seccomp.filters_dir),
+            ("tools.bwrap", &p.tools.bwrap),
+            ("tools.xdgDbusProxy", &p.tools.xdg_dbus_proxy),
+        ] {
+            if flatnix::util::lstat(path).is_none() {
+                errs.push(format!("{} {} does not exist", what, path));
+            }
+        }
+        if errs.is_empty() {
+            println!("{}: ok", f);
+        } else {
+            for e in errs {
+                eprintln!("{}: {}", f, e);
+            }
+            bad += 1;
+        }
+    }
+    if bad > 0 || files.is_empty() {
+        1
+    } else {
+        0
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(|s| s.as_str()) {
+        Some("parse-finish-args") => {
+            let rest: Vec<String> = args[1..].iter().filter(|a| a.as_str() != "--").cloned().collect();
+            match parse_finish_args(&rest) {
+                Ok(c) => {
+                    println!("{}", serde_json::to_string_pretty(&c.to_profile()).unwrap_or_default());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("flatnix-profile-tool: invalid finish-arg {}", e);
+                    2
+                }
+            }
+        }
+        Some("check-profile") => check_profile(&args[1..]),
+        Some("--version") => {
+            println!("flatnix-profile-tool {}", flatnix::VERSION);
+            0
+        }
+        Some(cmd) => {
+            eprintln!(
+                "flatnix-profile-tool: unknown subcommand {:?}; wrappers and profiles are built by flatnix-mkprofile (lib/mkprofile)",
+                cmd
+            );
+            2
+        }
+        None => {
+            eprintln!("usage: flatnix-profile-tool parse-finish-args [--] <arg>... | check-profile <profile.json>... | --version");
+            2
+        }
+    };
+    std::process::exit(code);
+}

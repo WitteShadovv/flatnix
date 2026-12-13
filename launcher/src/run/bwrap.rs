@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// bwrap argument builder, a port of the parts of Flatpak's
+// common/flatpak-bwrap.c the launcher needs (args, fds, envp, runtime dir
+// members, sync fd, bundling into a sealed memfd).
+//   Copyright © 2014-2019 Red Hat, Inc
+
+use std::collections::BTreeMap;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+use crate::util::{self, Error, Result};
+
+pub enum FdSource {
+    /// Content for a sealed memfd (`flatpak_bwrap_add_args_data`).
+    Data(Vec<u8>),
+    /// An already open fd (bind-fd dirs, seccomp filter, info files, ...).
+    Owned(OwnedFd),
+    /// Dry run: nothing is opened.
+    Dry,
+}
+
+struct FdSlot {
+    role: String,
+    src: FdSource,
+}
+
+#[derive(Clone)]
+enum Arg {
+    S(String),
+    Fd(usize),
+}
+
+pub struct Bwrap {
+    pub dry: bool,
+    args: Vec<Arg>,
+    fds: Vec<FdSlot>,
+    /// `bwrap->envp`; converted to sorted `--setenv` at the end.
+    pub env: BTreeMap<String, String>,
+    pub runtime_dir_members: Vec<String>,
+    sync_read: Option<usize>,
+    sync_write: Option<OwnedFd>,
+    sync_added: bool,
+    /// fds kept open (O_CLOEXEC) until exec, e.g. `.ref` locks.
+    noinherit: Vec<OwnedFd>,
+}
+
+/// Result of finalizing: argv for execve and the fds that must survive it.
+pub struct Finished {
+    pub argv: Vec<String>,
+    pub inherit: Vec<OwnedFd>,
+    pub noinherit: Vec<OwnedFd>,
+}
+
+impl Bwrap {
+    pub fn new(dry: bool) -> Self {
+        Bwrap {
+            dry,
+            args: Vec::new(),
+            fds: Vec::new(),
+            env: BTreeMap::new(),
+            runtime_dir_members: Vec::new(),
+            sync_read: None,
+            sync_write: None,
+            sync_added: false,
+            noinherit: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, args: &[&str]) {
+        for a in args {
+            self.args.push(Arg::S(a.to_string()));
+        }
+    }
+
+    pub fn add_string(&mut self, a: String) {
+        self.args.push(Arg::S(a));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.args.is_empty()
+    }
+
+    fn push_fd(&mut self, role: &str, src: FdSource) -> usize {
+        let src = if self.dry {
+            // Drop anything that was opened; nothing may leak in dry runs.
+            FdSource::Dry
+        } else {
+            src
+        };
+        self.fds.push(FdSlot {
+            role: role.to_string(),
+            src,
+        });
+        self.fds.len() - 1
+    }
+
+    /// `<opt> <fd> [dest]`, e.g. `--ro-bind-data <fd> /etc/passwd`.
+    pub fn add_fd_arg(&mut self, opt: &str, role: &str, src: FdSource, dest: Option<&str>) {
+        let i = self.push_fd(role, src);
+        self.args.push(Arg::S(opt.to_string()));
+        self.args.push(Arg::Fd(i));
+        if let Some(d) = dest {
+            self.args.push(Arg::S(d.to_string()));
+        }
+    }
+
+    /// `flatpak_bwrap_add_args_data`.
+    pub fn add_data(&mut self, role: &str, data: &[u8], dest: &str) {
+        self.add_fd_arg("--ro-bind-data", role, FdSource::Data(data.to_vec()), Some(dest));
+    }
+
+    /// Keep an fd open (CLOEXEC) until exec without passing it to bwrap.
+    pub fn add_noinherit(&mut self, fd: OwnedFd) {
+        if !self.dry {
+            self.noinherit.push(fd);
+        }
+    }
+
+    pub fn set_env(&mut self, k: &str, v: &str) {
+        self.env.insert(k.to_string(), v.to_string());
+    }
+
+    pub fn set_env_if_unset(&mut self, k: &str, v: &str) {
+        self.env.entry(k.to_string()).or_insert_with(|| v.to_string());
+    }
+
+    pub fn unset_env(&mut self, k: &str) {
+        self.env.remove(k);
+    }
+
+    pub fn add_runtime_dir_member(&mut self, name: &str) {
+        self.runtime_dir_members.push(name.to_string());
+    }
+
+    /// `flatpak_bwrap_add_sync_fd`: `--sync-fd <read end>` is added once; the
+    /// write end is returned (None in dry runs).
+    pub fn add_sync_fd(&mut self) -> Result<Option<RawFd>> {
+        if self.sync_added {
+            return Ok(self.sync_write.as_ref().map(|f| f.as_raw_fd()));
+        }
+        if self.dry {
+            let i = self.push_fd("sync", FdSource::Dry);
+            self.args.push(Arg::S("--sync-fd".into()));
+            self.args.push(Arg::Fd(i));
+            self.sync_added = true;
+            self.sync_read = Some(i);
+            return Ok(None);
+        }
+        let mut p = [0 as RawFd; 2];
+        // SAFETY: p is a valid 2-element array.
+        if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+            return Err(Error::setup(format!(
+                "Unable to create sync pipe: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: fresh fds from pipe2.
+        let (r, w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+        let i = self.push_fd("sync", FdSource::Owned(r));
+        self.args.push(Arg::S("--sync-fd".into()));
+        self.args.push(Arg::Fd(i));
+        self.sync_added = true;
+        self.sync_read = Some(i);
+        let raw = w.as_raw_fd();
+        self.sync_write = Some(w);
+        Ok(Some(raw))
+    }
+
+    pub fn sync_read_fd(&self) -> Option<RawFd> {
+        let i = self.sync_read?;
+        match &self.fds[i].src {
+            FdSource::Owned(f) => Some(f.as_raw_fd()),
+            _ => None,
+        }
+    }
+
+    /// Give up the launcher's copy of the sync write end (after the proxy
+    /// was spawned with its own copy).
+    pub fn take_sync_write(&mut self) -> Option<OwnedFd> {
+        self.sync_write.take()
+    }
+
+    /// `flatpak_bwrap_sort_envp` + `flatpak_bwrap_envp_to_args`.
+    pub fn envp_to_args(&mut self) {
+        let env = std::mem::take(&mut self.env);
+        for (k, v) in env {
+            self.args.push(Arg::S("--setenv".into()));
+            self.args.push(Arg::S(k));
+            self.args.push(Arg::S(v));
+        }
+    }
+
+    /// Render the arguments with `{fd:<role>}` placeholders.
+    pub fn render_dry(&self) -> Vec<String> {
+        self.args
+            .iter()
+            .map(|a| match a {
+                Arg::S(s) => s.clone(),
+                Arg::Fd(i) => format!("{{fd:{}}}", self.fds[*i].role),
+            })
+            .collect()
+    }
+
+    /// Materialize all fds and render the arguments with real fd numbers.
+    pub fn render_real(&mut self) -> Result<(Vec<String>, Vec<OwnedFd>)> {
+        let mut nums: Vec<RawFd> = Vec::with_capacity(self.fds.len());
+        let mut keep: Vec<OwnedFd> = Vec::new();
+        for slot in self.fds.drain(..) {
+            let fd = match slot.src {
+                FdSource::Owned(f) => f,
+                FdSource::Data(d) => util::sealed_memfd(&slot.role, &d)
+                    .map_err(|e| Error::setup(format!("memfd for {}: {}", slot.role, e)))?,
+                FdSource::Dry => return Err(Error::setup("internal: dry fd in real run")),
+            };
+            nums.push(fd.as_raw_fd());
+            keep.push(fd);
+        }
+        let argv = self
+            .args
+            .iter()
+            .map(|a| match a {
+                Arg::S(s) => s.clone(),
+                Arg::Fd(i) => nums[*i].to_string(),
+            })
+            .collect();
+        self.sync_read = None;
+        Ok((argv, keep))
+    }
+
+    /// `flatpak_bwrap_bundle_args(bwrap, 1, -1, FALSE)`: put every argument
+    /// into a sealed memfd and return `[bwrap, --args, N]` plus fds.
+    pub fn finish(mut self, bwrap_path: &str) -> Result<Finished> {
+        let (args, mut inherit) = self.render_real()?;
+        let mut data = Vec::new();
+        for a in &args {
+            data.extend_from_slice(a.as_bytes());
+            data.push(0);
+        }
+        let memfd = util::sealed_memfd("bwrap-args", &data).map_err(|e| Error::setup(format!("memfd: {}", e)))?;
+        let argv = vec![
+            bwrap_path.to_string(),
+            "--args".to_string(),
+            memfd.as_raw_fd().to_string(),
+        ];
+        inherit.push(memfd);
+        let mut noinherit = std::mem::take(&mut self.noinherit);
+        if let Some(w) = self.sync_write.take() {
+            noinherit.push(w);
+        }
+        Ok(Finished {
+            argv,
+            inherit,
+            noinherit,
+        })
+    }
+}
