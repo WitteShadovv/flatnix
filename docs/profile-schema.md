@@ -39,6 +39,7 @@ Ground rules:
 | `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks |
 | `flatpakInfo` | object | constant `.flatpak-info` values (§8) |
 | `options` | object | flatnix behaviour switches (§9) |
+| `cli` | object, optional | a sandbox for a command-line tool (§10). Present only in profiles written by `flatnix-mkprofile wrap-cli` |
 
 ## 1. `match`
 
@@ -197,7 +198,8 @@ architecture.md §6.4.
 no flag is set, else the enabled flags in the fixed order
 `devel, multiarch, bluetooth, canbus` joined by `-`, plus `.bpf`. Examples:
 `devel.bpf`, `multiarch-bluetooth.bpf`. Flags come from the **evaluated**
-`context.features`. A missing file is fatal. The filters are generated for
+`context.features`. A cli profile with `cli.userNamespaces` appends the
+flatnix-only flag `userns` (`userns.bpf`, `devel-userns.bpf`). A missing file is fatal. The filters are generated for
 `flatpakInfo.arch`. The launcher does not check this, but the module and lib
 use matching `pkgs`.
 
@@ -230,6 +232,32 @@ flatpak-version`).
 | `a11yBus` | `true` | proxy the a11y bus. false gives `[Instance] no-a11y-bus=true` |
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
+
+## 10. `cli` (sandboxes for command-line tools)
+
+The object switches `flatnix-run` into cli mode (cli-sandbox.md §5). With
+it, `appId` must be `org.flatnix.cli.<cli.name>` and `match.source` and
+`match.method` are `"cli"`; without it they never are. `permissions` is the
+empty base context plus the entry's grants. A launcher that does not know
+the object refuses the profile (unknown key), which fails closed. Example:
+[`docs/examples/org.flatnix.cli.my-agent.profile.json`](examples/org.flatnix.cli.my-agent.profile.json).
+
+| field | type | meaning |
+|---|---|---|
+| `name` | `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` | the entry; the private home is `~/.var/cli/<name>` |
+| `home.perProject` | bool | one home per project: `~/.var/cli/<name>/by-project/<16 hex of sha256(root)>-<basename>` |
+| `project.mode` | `cwd-git-root`, `cwd`, `path` | how the project root is found (`--project DIR` overrides) |
+| `project.path` | null or absolute path | the root for mode `path` |
+| `project.repositoryMetadata` | `protect`, `read-only`, `writable` | cli-sandbox.md §5.4 |
+| `project.readOnly` | list of project-relative paths | made read-only; a missing one becomes an empty read-only directory |
+| `gitConfig` | bool | bind `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` read-only into the private home |
+| `sessionBus` | bool | start the session-bus proxy (portals); false = no session bus at all |
+| `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (I5 exception) |
+| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and `/etc/nix`, set `NIX_REMOTE=daemon`; needs `nixStore = "all"` |
+| `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (I4 exception) |
+| `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
+| `shell` | store path | `$SHELL` inside |
+| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create? }` | `~/` in `src` is the real home, in `dest` the private home |
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
 

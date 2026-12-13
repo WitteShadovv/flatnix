@@ -1,11 +1,12 @@
-# Sandboxes for CLI tools and coding agents (design)
+# Sandboxes for CLI tools and coding agents
 
-Status: **design, not implemented** (branch `feat/cli-sandbox`, 2026-12-13).
-This document proposes an opt-in sandbox for command-line tools, aimed at
-coding-agent CLIs and other dev tools that you run in a project directory.
-When it is implemented, the binding parts move into `docs/architecture.md`,
-`docs/interfaces.md`, `docs/profile-schema.md` and the README, and this file
-keeps the rationale and the test plan.
+Status: **implemented** (branch `feat/cli-sandbox`, 2026-12-13), binding
+for cli mode. This document describes the opt-in sandbox for command-line
+tools, aimed at coding-agent CLIs and other dev tools that you run in a
+project directory. The README has the user-facing summary;
+`docs/architecture.md` (I4, I5), `docs/interfaces.md` (§2, §3, §4, §5) and
+`docs/profile-schema.md` (§10) carry the interface parts. Where the
+implementation differs from the original design, §11 says so.
 
 Contents:
 
@@ -19,6 +20,7 @@ Contents:
 8. [Test plan](#8-test-plan)
 9. [Implementation plan](#9-implementation-plan)
 10. [Open questions](#10-open-questions)
+11. [Implementation notes and differences from the design](#11-implementation-notes-and-differences-from-the-design)
 
 ---------------------------------------------------------------------------
 ## 1. Goal and scope
@@ -87,8 +89,9 @@ follows.
 * **The one piece of tool knowledge is git's repository layout**, used
   for three things: finding the project root (`projectDir =
   "cwd-git-root"`), protecting the files git executes implicitly
-  (`repositoryMetadata = "protect"`, §5.4) and sharing your git identity
-  read-only (`gitConfig`, §5.5). This is a property of the *project*, not
+  (`repositoryMetadata = "protect"`, §5.4, including the checks that a
+  `.git` file or `commondir` points back at the project) and sharing your
+  git identity read-only (`gitConfig`, §5.5). This is a property of the *project*, not
   of the sandboxed tool: whichever tool you sandbox, the project is a git
   checkout that you will later use with git on the host. Each of the three
   is a switch, and with all three off the design has no tool knowledge at
@@ -155,11 +158,14 @@ the other case, `allowUserNamespaces` (§5.10), off by default. It never
 looks at which tool is running.
 
 Even with user namespaces allowed, a nested bubblewrap that mounts a fresh
-`/proc` may fail. bwrap's own `--proc` covers parts of `/proc` with
-read-only mounts. In a nested user namespace those mounts are locked, and
-the kernel then refuses a new procfs (`mount_too_revealing`). This is the
-reason some tools offer a "no proc" mode for containers. The VM test
-(§8.3) will establish what works; the docs will state the result.
+`/proc` might fail: bwrap's own `--proc` covers parts of `/proc` with
+read-only mounts, those are locked in a nested user namespace, and the
+kernel can then refuse a new procfs (`mount_too_revealing`); some tools
+offer a "no proc" mode for containers for this reason. **Result
+(vm-cli-grants, nixos-unstable kernel, 2026-12-13):** with
+`allowUserNamespaces`, `unshare -U`, a nested `bwrap --ro-bind / / --dev
+/dev` and the same with `--proc /proc` all work. The test asserts it, so a
+kernel that starts refusing it shows up as a test failure.
 
 ---------------------------------------------------------------------------
 ## 4. Threat model
@@ -262,7 +268,7 @@ seccomp filter, same supervisor) with an extra top-level `cli` object
 
 ```
 EVAL                                   BUILD                                  LAUNCH
-security.flatnix.cli.<name> ─┐         flatnix-mkprofile wrap (cli spec)      bin/<prog>: exec flatnix-run --profile P -- <orig prog> "$@"
+security.flatnix.cli.<name> ─┐         flatnix-mkprofile wrap-cli            bin/<prog>: exec flatnix-run --profile P -- <orig prog> "$@"
   package, programs,         ├─ lib ─▶  no classification, no app-ID lookup,   flatnix-shell [-s name] [dir] [-- cmd]
   extraPackages, options     │ wrapCli   no DB; base context = empty;         flatnix-run (cli mode)
                              │           layers = options, then permissions    1. resolve project root (cwd, git root or path) + C1
@@ -647,7 +653,7 @@ including the project and git binds, with no side effects.
 
 ### 6.4 Wrapper builder
 
-`flatnix-mkprofile wrap` with `flatnix.cli` set in the spec: no
+`flatnix-mkprofile wrap-cli` (a separate subcommand, §11): no
 classification, no app-ID resolution, no DB or `lib/data` reads; one group
 with ID `org.flatnix.cli.<name>`; `bin/<prog>` scripts for the selected
 programs; the package's shell completions, `etc/profile.d` and other
@@ -676,15 +682,16 @@ The manifest has `"decision": "wrapped-cli"`.
 ## 8. Test plan
 
 All tests are NixOS VM tests or build-time checks; none touches a real
-session. The stand-in agent is `tests/vm/agent.py` (stdlib Python), packaged
-as `flatnix-vmtest-agent` with `bin/agent` and `bin/agent-helper`. Its
-subcommands print one JSON line: `probe` (environment, `$HOME`, `id`,
-visible paths, reads and writes it attempts, `unshare` result, socket
-connects), `http URL`, `tty` (isatty, foreground group, reads a line,
-`TIOCSTI` result, window size), `exit N`, `signal SIG`,
-`nested-bwrap [--proc]`, `nix-store-add`. The existing `listener.py`
-provides a host TCP listener and an abstract socket; `python3 -m
-http.server` on `127.0.0.1` serves the network check.
+session. The stand-in agent is `tests/vm/agent.py` (stdlib Python), wrapped
+under several entry names (one copy of the script per entry, so the bin/
+names differ). `agent ops JSON` runs a list of operations (read, write,
+mkdir, exists, listdir, env, id, http, unix connect, run a program, the
+namespace syscalls, `setupterm`) in one sandbox and prints the results;
+`exit N`, `signal SIG`, `wait MARK` and `tty` (isatty, window size,
+`TIOCSTI`, reads a line) cover the terminal and process handling. A
+`python3 -m http.server` on `127.0.0.1` serves the network check. As
+implemented (tests/vm/cli.nix, tests/vm/README.md), `vm-cli` covers §8.1
+and §8.2 and `vm-cli-grants` §8.3 except `portals`.
 
 ### 8.1 `vm-cli` (defaults plus `network = true`)
 
@@ -792,3 +799,37 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
 * With the Spawn portal (`feat/spawn-portal`), tools could get
   sub-sandboxes without user namespaces. That helps only tools that use the
   portal, which CLI tools do not today.
+
+---------------------------------------------------------------------------
+## 11. Implementation notes and differences from the design
+
+* **Builder.** `flatnix-mkprofile wrap-cli` (lib/mkprofile/
+  flatnix_mkprofile/wrapcli.py) instead of `wrap` with a `cli` spec: the
+  GUI builder's classification and app-ID code is never involved.
+  `lib.wrapCli` and `lib.mkCliShell` (lib/wrapCli.nix) build the wrapper
+  and `flatnix-shell`; modules/cli.nix connects them to the options.
+* **Per-entry `enable`** (default `true`) exists; the NixOS module adds
+  `system.build.flatnixCliReport`. Home Manager has no report option.
+* **Repository protection, beyond §5.4:** the git directories are bound at
+  themselves (mount points), so `.git` cannot be renamed or replaced; the
+  `.git` file of a linked worktree or submodule, `commondir` and `gitdir`
+  files and the `.git` files of submodules in the working tree are
+  read-only too. A `.git` file whose git directory is outside the project
+  is followed only when that directory points back at the project (its
+  `gitdir` file, or `core.worktree`), and `commondir` only when the git
+  directory is one of its `worktrees/<id>`; otherwise the launcher warns
+  and binds nothing, so a `.git` file the tool wrote cannot expose another
+  repository. A protected file that is a symbolic link is not protected
+  (the launcher warns); every bind source is a checked realpath.
+* **Mount points on the host.** Masking a missing `hooks/` or a missing
+  `projectReadOnly` path makes bwrap create an empty directory at that
+  path in the project on the host.
+* **Not covered by a VM test:** `portals` (implemented as the filtered
+  session-bus proxy plus the document portal; the test VM runs no portal
+  stack), the C3 tmpfs on `~/.var/cli` in GUI sandboxes that can see the
+  home directory, `repositoryMetadata = "read-only"`/`"writable"`, and
+  Landlock (not implemented, §5.12).
+* **Residual risk found while implementing:** a repository the tool
+  creates inside the project (a new `.git` directory or file) is the
+  tool's own code with its own `.git/config`; git on the host runs it when
+  you work in that directory.

@@ -49,6 +49,19 @@ The first release (v1). Everything below is new.
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
 
+- Opt-in sandboxes for command-line tools and coding agents:
+  `security.flatnix.cli.<name>` (NixOS and Home Manager, independent of
+  `enable`) wraps a tool's programs so they run with the project directory
+  read-write, a private home `~/.var/cli/<name>` as `$HOME` (the tool keeps
+  its configuration and login there; nothing is configured per tool), your
+  git configuration read-only, the repository's `config` and hooks
+  read-only, and no session bus, display, network, SSH agent or Nix daemon
+  unless granted. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
+  command in the same sandbox. Grants: `network`, `portals`,
+  `allowSshAgent`, `allowNixDaemon`, `allowUserNamespaces` (with
+  flatnix-only `userns` seccomp variants), `binds`, `envPassthrough`,
+  `inheritPath`, `homePerProject`. See `docs/cli-sandbox.md`.
+
 ### Configuration
 
 - Per-app overrides in `security.flatnix.apps.<name>`, keyed by package name

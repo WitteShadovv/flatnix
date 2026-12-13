@@ -31,6 +31,7 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Debugging](#debugging)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
 - [Using the library directly](#using-the-library-directly)
@@ -106,7 +107,8 @@ Flatpak: such an app can edit your shell start-up files.
 
 - The namespace setup: user namespace with `--disable-userns`, pid, ipc,
   net. The mount order is the same and the root is a tmpfs.
-- The seccomp filters: the 16 variants, byte-identical. This was checked
+- The seccomp filters: the 16 variants, byte-identical (the flatnix-only
+  `userns` variants exist only for cli sandboxes with `allowUserNamespaces`). This was checked
   against the BPF that `flatpak run` passes to bwrap on x86_64.
 - `/.flatpak-info`, the instance directories, the `.ref` locks,
   `bwrapinfo.json`, the per-app `tmp`/`xdg-run` directories and Flatpak's
@@ -333,6 +335,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `extraHostClosureRoots` (NixOS) | `[ ]` | extra roots for `/etc/flatnix/host.json` |
 | `package`, `database`, `seccompFilters` | from this repo | launcher, Flathub DB, BPF filters |
 | `wrapPackage` (read-only) | | the configured wrap function, for packages set elsewhere |
+| `cli.<name>` | `{ }` | opt-in sandboxes for command-line tools, see [below](#sandboxing-cli-tools-and-coding-agents) |
+| `cliShell.default` | `null` | the `cli` entry `flatnix-shell` uses without `-s` |
 
 Escape hatches:
 
@@ -419,6 +423,89 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Sandboxing CLI tools and coding agents
+
+Terminal programs are not sandboxed by `enable`: a compiler or `grep` must
+see your files. For tools that act on their own, such as coding agents
+that read a project, run commands and talk to a remote service, you can
+opt in per tool (independent of `enable`):
+
+```nix
+security.flatnix.cli.my-agent = {
+  package = pkgs.some-agent;      # any package with programs in bin/
+  network = true;
+  extraPackages = [ pkgs.git pkgs.ripgrep ];   # what it may run
+};
+```
+
+The programs in the package's `bin/` are then wrappers. Run from inside a
+git checkout, each starts in a sandbox with:
+
+- **the project**, read-write at its real path: the nearest directory at
+  or above the working directory that contains `.git` (`projectDir`:
+  `"cwd-git-root"`, `"cwd"` or a fixed path). Your home directory, its
+  ancestors, `/`, `~/.var` and system directories are refused;
+- **a private home** `~/.var/cli/my-agent` as `$HOME` and XDG directories.
+  The tool keeps its configuration, state and login there, wherever it
+  puts them: log in once inside the sandbox. flatnix knows nothing about
+  any tool; `homePerProject = true` gives each project its own home;
+- your git configuration files, read-only (`gitConfig`), so commits carry
+  your identity;
+- nothing else of your home, no session bus, display, sound or GPU, no
+  SSH agent, no Nix daemon, and only loopback networking unless granted;
+- an allowlisted environment (`envPassthrough` adds names, e.g. an API
+  key variable; `env` sets values);
+- Flatpak's seccomp filter, and a terminal that works as usual (TUIs,
+  ^C, ^Z, window size, exit status).
+
+`flatnix-shell [-s NAME] [DIR] [-- CMD...]` starts a shell (the entry's
+`shell`) or CMD in the same sandbox, limited to DIR: a lightweight dev
+container. An entry without `package` is a shell-only sandbox:
+
+```nix
+security.flatnix.cli.dev = { network = true; allowNixDaemon = true; };
+# flatnix-shell -s dev ~/src/project -- nix develop
+```
+
+Generic grants, all off by default: `network`, `allowSshAgent` (your
+agent's keys can be used, not read), `portals` (a session bus filtered to
+the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
+"~/.ssh/known_hosts"; }`: `~` is your home in `src`, the private home in
+`dest`), `inheritPath` (run what a `nix shell` put on `PATH`),
+`allowNixDaemon`, `allowUserNamespaces` and Flatpak finish-args in
+`permissions`.
+
+**What the tool still has, by design:**
+
+- **The project and its auth token.** It can read every file in the
+  project (including untracked secrets such as `.env`), rewrite or delete
+  it, including git history: keep a remote or a backup. With `network` it
+  **can send the project and its token anywhere**; the sandbox does not
+  filter destinations. With the host network namespace it also reaches
+  services on your loopback and abstract Unix sockets of the host.
+- **Code you run later.** Whatever the tool writes, you may run on the
+  host: build files, scripts, `.envrc`, a flake's `shellHook`, the code
+  itself. flatnix keeps the files git runs implicitly (`.git/config`,
+  `.git/hooks`, also of submodules and worktrees) read-only by default
+  (`repositoryMetadata`) and makes `projectReadOnly` paths read-only, but
+  review the diff before you run it outside the sandbox, or run it in
+  `flatnix-shell`. A repository the tool creates inside the project is
+  its own code, with its own `.git/config`.
+- **Your terminal.** It can write escape sequences (titles, hyperlinks,
+  clipboard writes on terminals that allow OSC 52); injecting input
+  (`TIOCSTI`) is blocked.
+- **`allowNixDaemon`** lets it build and realise arbitrary derivations,
+  see the whole `/nix/store` and download through the daemon even without
+  `network`. If your user is in `nix.settings.trusted-users`, it is
+  equivalent to root. The module warns.
+- **`allowUserNamespaces`** (for tools that start their own bubblewrap
+  sandbox) exposes the kernel's user-namespace attack surface and uses a
+  flatnix-only seccomp variant. Prefer turning the tool's own sandbox off
+  in its configuration, since flatnix already sandboxes it.
+
+`system.build.flatnixCliReport` lists the entries and their grants. Design,
+threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).
 
 ## Debugging
 
