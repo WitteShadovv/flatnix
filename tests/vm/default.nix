@@ -66,4 +66,8 @@ in
   # Verification items (architecture.md 8.1); see README.md.
   vm-dbus-precedence-broker = mk ./precedence.nix { dbusImplementation = "broker"; };
   vm-dbus-precedence-dbus-daemon = mk ./precedence.nix { dbusImplementation = "dbus"; };
+  # Electron apps (architecture.md 8.3) and the negative control without the
+  # nix-electron rule; both need element-desktop and signal-desktop.
+  vm-electron = mk ./electron.nix { };
+  vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
 }
