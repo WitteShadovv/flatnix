@@ -6,7 +6,7 @@ blobs for `bwrap --seccomp FD`.
 
 Upstream commit pinned: **flatpak/flatpak@7f83d9ed987b3bc00aeff005cca4ff7df09f635a**
 (2026-12-03). `src/flatpak-syscalls-private.h` is copied verbatim from that commit.
-License: LGPL-2.1-or-later, the same as Flatpak (see `COPYING.LGPL-2.1`).
+Licence: see [Licence and attribution](#licence-and-attribution).
 
 The generated BPF is byte-identical to what the host's `flatpak run` (1.18.6)
 gives bwrap for all 16 combinations of `--allow`/`--disallow` of
@@ -185,3 +185,25 @@ FLATNIX_COMPARE_APP=<installed flatpak app id> seccomp/tests/run.sh   # + byte c
 seccomp/tests/cli-and-nix.sh         # CLI edge cases + pathFor validation
 FLATNIX_CROSS_CHECK=1 seccomp/tests/cli-and-nix.sh  # + aarch64/i686 cross == native (uses qemu-user)
 ```
+
+## Licence and attribution
+
+The upstream Flatpak code is LGPL-2.1-or-later. flatnix as a whole is
+GPL-3.0-or-later (`../LICENSE`). Section 3 of the LGPL-2.1 lets a recipient
+apply the terms of the GNU GPL version 2, or any later version, to a copy of
+LGPL-2.1 code instead of the LGPL. flatnix uses that option for the code it
+derived from Flatpak and distributes that code under GPL-3.0-or-later.
+Flatpak's copyright notices are kept.
+
+| file | upstream source | copyright (upstream) | licence in flatnix |
+|---|---|---|---|
+| `src/flatnix-seccomp-gen.c` | `setup_seccomp()` in `common/flatpak-run.c` | Red Hat, Inc. and Flatpak contributors | GPL-3.0-or-later (derived work, LGPL-2.1 section 3) |
+| `src/flatpak-syscalls-private.h` | `common/flatpak-syscalls-private.h`, verbatim | Collabora Ltd. | LGPL-2.1-or-later, unchanged |
+| everything else in `seccomp/` | none (flatnix code) | flatnix contributors | GPL-3.0-or-later |
+
+`src/flatpak-syscalls-private.h` is a verbatim copy, so it keeps Flatpak's
+LGPL-2.1-or-later notice. LGPL-2.1-or-later code can be combined into a
+GPL-3.0-or-later program, so the built `flatnix-seccomp-gen` is distributed
+under GPL-3.0-or-later. `COPYING.LGPL-2.1` is the licence text that this
+header (and the upstream code the port derives from) is under. The LGPL
+requires that its text accompany the code, so the file stays here.

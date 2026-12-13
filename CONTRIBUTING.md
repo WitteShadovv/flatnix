@@ -102,9 +102,15 @@ user would notice.
 - Rust: `cargo fmt`, clippy with `-D warnings`. Python: stdlib only in
   `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`, `statix`.
   C: `clang-format`.
-- flatnix is LGPL-2.1-or-later. Start every new source file with
-  `SPDX-License-Identifier: LGPL-2.1-or-later`. Code ported from Flatpak
-  keeps Flatpak's copyright notice and names the upstream file;
-  `seccomp/src/flatpak-syscalls-private.h` stays a verbatim upstream copy.
+- flatnix is GPL-3.0-or-later. By contributing you agree that your
+  contribution is licensed under GPL-3.0-or-later. Start every new source
+  file with `SPDX-License-Identifier: GPL-3.0-or-later`.
+- Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
+  notice and names the upstream file. Its header also says that it is
+  derived from Flatpak and distributed under GPL-3.0-or-later as section 3
+  of the LGPL-2.1 permits (copy the note from an existing ported file such
+  as `launcher/src/run/exports.rs`).
+  `seccomp/src/flatpak-syscalls-private.h` stays a verbatim upstream copy
+  with its LGPL-2.1-or-later notice.
 - No personal data in commits: no user names, home paths, host names or
   machine IDs in code, tests or captured references.
