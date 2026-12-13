@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.flatnix.swayimg",
+  "match": {
+    "source": "strict",
+    "method": "synthesized",
+    "package": {
+      "name": "swayimg-5.7",
+      "pname": "swayimg",
+      "version": "5.7",
+      "outputs": { "out": "/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7" },
+      "owner": "/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7"
+    },
+    "desktopFiles": ["swayimg.desktop"],
+    "alias": "org.flatnix.swayimg.desktop",
+    "layers": ["strict"],
+    "dropped": []
+  },
+  "command": {
+    "default": ["/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7/bin/swayimg"],
+    "path": [
+      "/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7/bin",
+      "/nix/store/s0ryk2sncfk30pcg9div4pkqizsw2cb4-flatpak-xdg-utils-1.0.6/bin",
+      "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin",
+      "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin"
+    ],
+    "xdgDataDirs": ["/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7/share"],
+    "xdgConfigDirs": ["/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7/etc/xdg"],
+    "binaries": {
+      "swayimg": "/nix/store/ww1a1614pp4z7iq0lhbbxjf0cgpzzrgc-swayimg-5.7/bin/swayimg"
+    }
+  },
+  "permissions": {
+    "context": {
+      "shared": ["ipc"],
+      "sockets": ["wayland", "fallback-x11"],
+      "devices": ["dri"],
+      "features": [],
+      "filesystems": [],
+      "persistent": []
+    },
+    "sessionBus": {},
+    "systemBus": {},
+    "a11yBus": {},
+    "environment": {},
+    "policies": {},
+    "usb": {},
+    "dconf": {},
+    "extraBinds": []
+  },
+  "storeClosure": "/nix/store/3kd8w1zq9m2r7c4v6x0n5l1j8h3g2y4s-swayimg-5.7/share/flatnix/org.flatnix.swayimg.closure",
+  "hostClosures": { "index": ["/etc/flatnix/host.json"], "fallback": "nix-store" },
+  "seccomp": { "filtersDir": "/nix/store/7xq0m3c9d2l5k8r1v4n6w0z3y7h2g5pa-flatnix-seccomp-filters" },
+  "tools": {
+    "bwrap": "/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin/bwrap",
+    "xdgDbusProxy": "/nix/store/wq824bdv7knz4k2y8db8nf1hsdgz3q4y-xdg-dbus-proxy-0.1.9/bin/xdg-dbus-proxy",
+    "waylandSecurityContext": "builtin",
+    "nixStore": "/run/current-system/sw/bin/nix-store",
+    "gpgconf": "/run/current-system/sw/bin/gpgconf"
+  },
+  "fhs": {
+    "binSh": "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/sh",
+    "usrBinEnv": "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin/env"
+  },
+  "flatpakInfo": {
+    "runtime": "runtime/org.flatnix.Platform/x86_64/26.11",
+    "branch": "stable",
+    "arch": "x86_64",
+    "flatpakVersion": "1.18.6"
+  },
+  "options": {
+    "readOnlyRoot": true,
+    "waylandSecurityContext": "auto",
+    "systemdScope": true,
+    "documentPortal": true,
+    "a11yBus": true,
+    "extraEnvPassthrough": []
+  }
+}
