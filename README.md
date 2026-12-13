@@ -242,6 +242,29 @@ apps on the strict profile cannot open files.
 }
 ```
 
+### Binary cache
+
+CI pushes flatnix's own build outputs (the launcher, the seccomp filters, the
+profile builder) to a public Cachix cache, so you need not compile the Rust
+launcher yourself:
+
+```nix
+# configuration.nix
+nix.settings = {
+  extra-substituters = [ "https://flatnix.cachix.org" ];
+  extra-trusted-public-keys = [
+    "flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988="
+  ];
+};
+```
+
+The cache holds builds against the nixpkgs revisions CI uses: this flake's
+`flake.lock` (nixos-unstable) and nixos-26.11. With
+`inputs.nixpkgs.follows = "nixpkgs"` as above, flatnix is built against *your*
+nixpkgs, and the cache only helps when that revision is one CI has built; drop
+the `follows` to always get cache hits, at the cost of a second nixpkgs in
+your closure. Wrapped packages themselves are small and always built locally.
+
 Rebuild, then start any GUI app as usual. To see what flatnix did with each
 package (sandboxed or not, app ID, how it was matched, permission source):
 

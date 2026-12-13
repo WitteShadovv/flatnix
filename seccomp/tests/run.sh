@@ -69,7 +69,11 @@ for f in "$filters"/*.bpf; do
   fi
 
   for p in "${always_ok[@]}"; do check "$name" "$p" "${got[$p]}" "${base[$p]}"; done
-  for p in "${!always_blocked[@]}"; do check "$name" "$p" "${got[$p]}" "${always_blocked[$p]}"; done
+  for p in "${!always_blocked[@]}"; do
+    # a syscall this architecture does not have (uselib on aarch64) cannot be probed
+    [[ ${base[$p]} == n/a ]] && continue
+    check "$name" "$p" "${got[$p]}" "${always_blocked[$p]}"
+  done
 
   # Flatpak quirk (faithfully kept): with multiarch the x86 (socketcall) arch
   # makes seccomp_rule_add_exact() fail, so NO socket family filtering at all.
