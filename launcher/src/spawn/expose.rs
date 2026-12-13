@@ -143,6 +143,49 @@ pub fn check(fd: RawFd, writable: bool, caller_root: &OwnedFd, rec: &Record, uid
     })
 }
 
+/// The path of `fd` if it lies in the Nix store (`/nix/store/<x>/...` or a
+/// store path itself).
+pub fn store_path_of(fd: RawFd) -> Option<String> {
+    let raw = sys::fd_path(fd).ok()?;
+    let d = String::from_utf8(raw).ok()?;
+    util::store_root(&d).map(|_| d)
+}
+
+/// A read-only expose of a store path: allowed only for objects of the
+/// caller's own store closure (which the sub-sandbox mounts anyway), with
+/// rules 1-3 of `check`; the fd itself is not mounted.
+pub fn check_store(fd: RawFd, caller_root: &OwnedFd, closure: &std::collections::BTreeSet<String>) -> Result<()> {
+    let fl = sys::fd_status_flags(fd).map_err(|e| refuse(format!("expose fd {}: {}", fd, e)))?;
+    if fl & libc::O_PATH != libc::O_PATH {
+        return Err(refuse(format!("expose fd {} is not O_PATH", fd)));
+    }
+    let st = sys::fstat(fd).map_err(|e| refuse(format!("expose fd {}: {}", fd, e)))?;
+    let t = st.st_mode & libc::S_IFMT;
+    if t != libc::S_IFDIR && t != libc::S_IFREG {
+        return Err(refuse(format!("expose fd {} is not a directory or regular file", fd)));
+    }
+    let d = store_path_of(fd).ok_or_else(|| refuse(format!("expose fd {}: not a store path", fd)))?;
+    if !is_normalised(&d) || d.contains('\n') {
+        return Err(refuse(format!("expose {:?}: not a normalised absolute path", d)));
+    }
+    let root = util::store_root(&d).ok_or_else(|| refuse(format!("expose {}: not a store path", d)))?;
+    if !closure.contains(&root) {
+        return Err(refuse(format!("expose {}: store path outside the caller's closure", d)));
+    }
+    let inside = sys::openat2(
+        caller_root.as_raw_fd(),
+        &d,
+        libc::O_PATH | libc::O_NOFOLLOW,
+        sys::RESOLVE_CONFINED,
+    )
+    .map_err(|e| refuse(format!("expose {}: not visible in the caller: {}", d, e)))?;
+    let st2 = sys::fstat(inside.as_raw_fd()).map_err(|e| refuse(e.to_string()))?;
+    if st2.st_dev != st.st_dev || st2.st_ino != st.st_ino {
+        return Err(refuse(format!("expose {}: a different object in the caller", d)));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +337,41 @@ mod tests {
         std::fs::remove_file(&gone).unwrap();
         assert!(check(g.as_raw_fd(), false, &root, &r, uid).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Store-path exposes: only objects of the caller's closure, O_PATH,
+    /// visible at the same path in the caller.
+    #[test]
+    fn store_exposes() {
+        // Any store path of the test environment will do (the test binary's
+        // interpreter or libc lives in the store under Nix builds).
+        let Some(p) = ["/proc/self/exe"]
+            .iter()
+            .filter_map(|l| std::fs::read_link(l).ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .chain(std::env::var("NIX_STORE_TEST_PATH").ok())
+            .chain(
+                std::fs::read_dir("/nix/store")
+                    .ok()
+                    .and_then(|mut d| d.next())
+                    .and_then(|e| e.ok())
+                    .map(|e| e.path().to_string_lossy().into_owned()),
+            )
+            .find(|p| util::store_root(p).is_some() && util::exists(p))
+        else {
+            eprintln!("no store path available; skipped");
+            return;
+        };
+        let root = util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
+        let fd = util::open_fd(&p, libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0).unwrap();
+        assert_eq!(store_path_of(fd.as_raw_fd()).as_deref(), Some(p.as_str()));
+        let mut closure = std::collections::BTreeSet::new();
+        assert!(check_store(fd.as_raw_fd(), &root, &closure).is_err());
+        closure.insert(util::store_root(&p).unwrap());
+        assert!(check_store(fd.as_raw_fd(), &root, &closure).is_ok());
+        let rd = util::open_fd(&p, libc::O_RDONLY | libc::O_CLOEXEC, 0).unwrap();
+        assert!(check_store(rd.as_raw_fd(), &root, &closure).is_err());
+        let tmp = util::open_fd("/tmp", libc::O_PATH | libc::O_CLOEXEC, 0).unwrap();
+        assert!(store_path_of(tmp.as_raw_fd()).is_none());
     }
 }

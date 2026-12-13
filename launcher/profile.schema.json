@@ -200,6 +200,12 @@
             "maxLength": 4096,
             "pattern": "^--[A-Za-z0-9][A-Za-z0-9_-]*(=[^\\u0000\\n]*)?$"
           }
+        },
+        "wrapper": {
+          "description": "Programs (store paths in storeClosure) the launcher puts in front of the command when it is one of `binaries`, e.g. flatnix-zypak-launch for Chromium/Electron apps in zypak mode (docs/spawn.md 6.2).",
+          "type": "array",
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/storePath" }
         }
       }
     },
