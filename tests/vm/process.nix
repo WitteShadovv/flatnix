@@ -116,6 +116,10 @@ in
               # bwrap reports an app killed by signal N as 128+N
               out = alice(f"{BIN} raise USR1; echo rc=$?")
               soft("rc=138" in out, f"raise USR1 -> {out!r}")
+              # a child the launcher inherits across exec (`cmd & exec app`)
+              # is not part of the sandbox: the launcher must not wait for it
+              out = alice(f"timeout 15 sh -c 'sleep 30 </dev/null >/dev/null 2>&1 & exec {BIN} exit 3'; echo rc=$?")
+              soft("rc=3" in out, f"inherited child: {out!r}")
 
           for sig, num in (("TERM", 15), ("HUP", 1), ("INT", 2)):
               with subtest(f"SIG{sig} to the launcher pid reaches the app"):
