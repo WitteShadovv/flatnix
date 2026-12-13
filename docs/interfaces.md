@@ -184,7 +184,7 @@ of the wrapper's primary output):
   "schemaVersion": 1,
   "package": "gnome-text-editor-51.0",
   "decision": "wrapped",              // wrapped | passthrough
-  "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
+  "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped | fhs-disabled
   "groups": [ {
       "appId": "org.gnome.TextEditor", "method": "metainfo", "source": "flathub",
       "owner": "/nix/store/…-gnome-text-editor-51.0",
@@ -199,7 +199,12 @@ of the wrapper's primary output):
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
       "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
                                        // after the overrides (informational, architecture.md 5.3)
-      "innerSandboxDisabled": []       // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+      "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+      "fhs": {                         // FHS mode only (architecture.md 5.10)
+        "rootfs": "/nix/store/…-steam-run-1.0.0.87-fhsenv-rootfs", "multiArch": true,
+        "dropped": ["extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: …"],   // the package's own bwrap options, never applied
+        "check": false                 // true: unknown bwrap options or extraPreBwrapCmds (report CHECK)
+      }
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],
@@ -238,6 +243,7 @@ of the wrapper's primary output):
     , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
+    , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
     }: <derivation>;
 
   # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
@@ -245,7 +251,7 @@ of the wrapper's primary output):
   # excludes, apps.<pname>.enable = false) and selects the relevant `overrides` (architecture.md 5.9).
   mkWrapFn =
     { overrides ? { }, policy ? "strict", exclude ? [ ], useBuiltinExcludes ? true
-    , extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { … }, tools ? { } }:
+    , extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { … }, tools ? { }, fhs ? { } }:
     pkg: <pkg or wrapper>;
 
   wrapPackages = cfg: map (mkWrapFn cfg);
@@ -275,7 +281,8 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
   outputs = [ first output ] ++ outputsToInstall;   # only these are built (see 4.2)
   allowSubstitutes = false; preferLocalBuild = true;
   exportReferencesGraph.closure = map (o: package.${o}) outputsToInstall
-                                  ++ [ bash coreutils flatpak-xdg-utils ];
+                                  ++ [ bash coreutils flatpak-xdg-utils ]
+                                  ++ [ fhsEnv.rootfs fhsEnv.init ];   # FHS mode only
   flatnix = {
     specVersion = 1;
     package = { name; pname; version; mainProgram; homepage; outputs = { out = "/nix/store/…"; … };
@@ -288,6 +295,9 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     launcher = "${flatnix-run}/bin/flatnix-run";
     shell = "${pkgs.runtimeShell}";       # shebang of bin/* scripts
     fhs = { binSh = "${bash}/bin/sh"; usrBinEnv = "${coreutils}/bin/env"; };
+    # null, or for a buildFHSEnv package (architecture.md 5.10):
+    fhsEnv = { disabled = false; rootfs = "${package.fhsenv}"; init = "<eval-time init script>";
+               multiArch; extraBwrapArgs = [ … ]; extraPreBwrapCmds = "…"; privateTmp; };   # or { disabled = true; }
     extraPath = [ "${flatpak-xdg-utils}/bin" "${coreutils}/bin" "${bash}/bin" ];
     propagated = [ /* wrapped propagatedUserEnvPkgs store paths (eval-time) */ ];
     profileDefaults = { hostClosures; seccomp.filtersDir = "${seccomp-filters}"; tools = { bwrap; xdgDbusProxy;
@@ -358,6 +368,7 @@ names under `security.flatnix`.
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a Flathub `filesystems=home`/`host`/`host-os`/`host-root` grant not revoked by overrides |
 | `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these (ignores no-gui, system-component and builtin excludes, but not `exclude`). On NixOS they are also added to `environment.systemPackages`; in HM, to `home.packages` |
+| `fhs.enable` | bool | `true` | FHS mode for `buildFHSEnv` packages (architecture.md 5.10); `false` passes them through (reason `fhs-disabled`). NixOS warns when a wrapped multi-arch FHS package is installed without `hardware.graphics.enable32Bit` |
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |

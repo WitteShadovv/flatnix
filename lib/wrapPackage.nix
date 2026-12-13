@@ -174,6 +174,80 @@ let
     if builtins.isList h then (if h == [ ] then null else builtins.head h) else h;
 
   # ---------------------------------------------------------------------
+  # FHS mode (architecture.md 5.10, 6.13). A buildFHSEnv package
+  # (nixpkgs build-fhsenv-bubblewrap: passthru `fhsenv` and `args`) is a
+  # script that execs its own bubblewrap, which cannot run inside flatnix
+  # (no user namespaces). flatnix builds the FHS root in its own single
+  # bwrap instead and starts this init script, which replaces nixpkgs'
+  # container-init and `/init`. `passthru.flatnixFhs` (same attribute set
+  # as `fhsInfo` returns, minus `init`) lets other FHS builders opt in.
+  # Evaluation only reads attributes (no IFD).
+  isFhsPackage =
+    p:
+    (p ? flatnixFhs)
+    || (p ? fhsenv && p ? args && lib.isDerivation p.fhsenv && builtins.isAttrs p.args);
+
+  mkFhsInit =
+    name: runScript:
+    pkgs.writeShellScript "${name}-flatnix-fhs-init" ''
+      # flatnix FHS mode (architecture.md 6.13): runs inside the flatnix sandbox
+      # in place of the package's bubblewrap script and container-init.
+      # ld.so.cache for the FHS library directories (/etc/ld.so.conf), on the
+      # sandbox's writable /run/flatnix/fhs. The FHS root's ldconfig is the
+      # 32-bit one for multi-arch roots (as in nixpkgs); without the multiarch
+      # seccomp filter it cannot run, then the 64-bit one builds the cache.
+      { /bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache ||
+        ${pkgs.glibc.bin}/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache
+      } >/dev/null 2>&1 </dev/null
+      source /etc/profile
+      # setuid wrappers never exist in a sandbox (NoNewPrivs)
+      PATH=''${PATH#/run/wrappers/bin:}
+      exec ${runScript} "$@"
+    '';
+
+  fhsInfo =
+    cfg: p:
+    if !isFhsPackage p then
+      null
+    else if !(cfg.fhs.enable or true) then
+      { disabled = true; }
+    else
+      let
+        given = p.flatnixFhs or null;
+        a = p.args or { };
+        runScript = if given != null then given.runScript else toString (a.runScript or "bash");
+        rootfs = if given != null then given.rootfs else "${p.fhsenv}";
+      in
+      {
+        disabled = false;
+        inherit rootfs;
+        init = "${mkFhsInit p.name runScript}";
+        multiArch =
+          if given != null then given.multiArch or false else p.fhsenv.isMultiBuild or (a.multiArch or false);
+        # translated or dropped by the builder, never applied verbatim
+        # (architecture.md 5.10)
+        extraBwrapArgs = map toString (
+          if given != null then given.extraBwrapArgs or [ ] else a.extraBwrapArgs or [ ]
+        );
+        extraPreBwrapCmds = if given != null then "" else toString (a.extraPreBwrapCmds or "");
+        privateTmp = a.privateTmp or false;
+      };
+
+  # Extra exportReferencesGraph roots of an FHS package: the root and the init.
+  fhsRoots =
+    cfg: p:
+    let
+      f = fhsInfo cfg p;
+    in
+    if f == null || f.disabled then
+      [ ]
+    else
+      [
+        f.rootfs
+        f.init
+      ];
+
+  # ---------------------------------------------------------------------
   # spec.json (the `flatnix` structured attribute)
   mkSpec =
     cfg:
@@ -232,6 +306,8 @@ let
         binSh = "${bash}/bin/sh";
         usrBinEnv = "${coreutils}/bin/env";
       };
+      # FHS mode (buildFHSEnv packages); null for every other package
+      fhsEnv = fhsInfo cfg package;
       extraPath = [
         "${xdgUtils}/bin"
         "${coreutils}/bin"
@@ -329,7 +405,8 @@ let
           __structuredAttrs = true;
           allowSubstitutes = false;
           preferLocalBuild = true;
-          exportReferencesGraph.closure = map (o: "${package.${o}}") oti ++ map toString closureRoots;
+          exportReferencesGraph.closure =
+            map (o: "${package.${o}}") oti ++ map toString closureRoots ++ fhsRoots cfg package;
           flatnix = spec;
         }
         // lib.optionalAttrs (package ? pname) { inherit (package) pname; }
@@ -377,6 +454,7 @@ let
       options ? { },
       hostClosures ? defaultHostClosures,
       tools ? { },
+      fhs ? { },
     }:
     let
       cfg = {
@@ -386,6 +464,7 @@ let
           options
           hostClosures
           tools
+          fhs
           ;
       };
     in
@@ -414,6 +493,7 @@ let
         options = args.options or { };
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
+        fhs = args.fhs or { };
       };
       oti = outputsToInstallOf package;
       direct = {
@@ -434,7 +514,8 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
-      exportReferencesGraph.closure = map (o: "${package.${o}}") oti ++ map toString closureRoots;
+      exportReferencesGraph.closure =
+        map (o: "${package.${o}}") oti ++ map toString closureRoots ++ fhsRoots cfg package;
       flatnix = mkSpec cfg {
         inherit package direct;
         force = args.force or false;

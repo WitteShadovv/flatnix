@@ -412,6 +412,30 @@ let
     ];
   };
 
+  # FHS mode (architecture.md 5.10): a multi-arch buildFHSEnv with a desktop
+  # entry (like Steam), a package bwrap option and a pre-bwrap command that
+  # must not be applied, and a second (non-launcher) program.
+  fakeFhs = pkgs.buildFHSEnv {
+    name = "fake-fhs";
+    multiArch = true;
+    multiPkgs = p: [ p.zlib ];
+    runScript = pkgs.writeShellScript "fake-fhs-run" ''exec "$@"'';
+    extraBwrapArgs = [
+      "--bind /etc/zoneinfo /usr/share/zoneinfo"
+      "--ro-bind /srv /srv"
+    ];
+    extraPreBwrapCmds = "echo host";
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=fake\nExec=fake-fhs %%U\n' \
+        > $out/share/applications/io.example.FakeFhs.desktop
+      printf '#!${pkgs.runtimeShell}\necho other\n' > $out/bin/fake-fhs-other
+      chmod +x $out/bin/fake-fhs-other
+    '';
+  };
+  fakeFhsSpec = (fl.wrapPackage { package = fakeFhs; }).flatnixSpec.fhsEnv;
+  fhsMulti = pkgs.stdenv.hostPlatform.isx86_64;
+
   w = p: fl.wrapPackage { package = p; };
 
   # Expected storeClosure: closure of the group outputs + bash, coreutils and
@@ -608,6 +632,52 @@ let
     hello-passthrough = check "hello-passthrough" (w pkgs.hello) pkgs.hello {
       decision = "passthrough";
     };
+
+    # FHS mode: the init script replaces the package's bubblewrap script;
+    # the root, not bubblewrap or container-init, is in the closure; the
+    # multiarch layer; package bwrap options and pre-bwrap commands are
+    # never applied (CHECK).
+    fhs-env = check "fhs-env" (w fakeFhs) fakeFhs {
+      decision = "wrapped";
+      groups."io.example.FakeFhs" = {
+        method = "own-id";
+        source = "strict";
+        # multi-arch FHS roots exist only on x86_64 (nixpkgs' isMultiBuild)
+        layers = [ "strict" ] ++ lib.optional fhsMulti "nix-fhs:multiarch";
+        context = strictCtx // {
+          features = lib.optional fhsMulti "multiarch";
+        };
+        bins = [
+          "fake-fhs"
+          "fake-fhs-other"
+        ];
+        defaultCommand = [ fakeFhsSpec.init ];
+        fhs = {
+          inherit (fakeFhsSpec) rootfs init;
+          multiArch = fhsMulti;
+          dropped = [
+            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: flatnix binds the host zone database (/etc/zoneinfo, TZDIR of the FHS profile)"
+            "extraBwrapArgs --ro-bind /srv /srv: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+            "extraPreBwrapCmds: not run (host commands outside the sandbox)"
+          ];
+        };
+        fhsGlibcEtc = if fhsMulti then 2 else 1;
+        fhsCheck = true;
+        closureExcludes = [ "${pkgs.bubblewrap}" ];
+      };
+      fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.init} \"$@\"";
+      fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
+    };
+
+    # fhs.enable = false: passed through (its own bubblewrap cannot run)
+    fhs-disabled =
+      let
+        r = fl.report { fhs.enable = false; } [ fakeFhs ];
+      in
+      pkgs.runCommand "flatnix-lib-fhs-disabled" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        jq -e '.packages[0].decision == "passthrough" and .packages[0].reason == "fhs-disabled"' ${r}/report.json
+        touch $out
+      '';
 
     swayimg-strict = check "swayimg-strict" (w pkgs.swayimg) pkgs.swayimg {
       decision = "wrapped";

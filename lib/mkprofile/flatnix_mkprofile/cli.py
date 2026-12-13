@@ -147,10 +147,20 @@ def check_profile(path, schema=None):
     for n, p in (cmd.get("binaries") or {}).items():
         if store_root(p) not in closure:
             errs.append(f"command.binaries[{n}] {p} is not in storeClosure")
-    for k in ("binSh", "usrBinEnv"):
-        p = (prof.get("fhs") or {}).get(k)
+    fhs = prof.get("fhs") or {}
+    for k in ("binSh", "usrBinEnv", "rootfs", "init"):
+        p = fhs.get(k)
+        if k in ("rootfs", "init") and p is None:
+            continue
         if store_root(p or "") not in closure:
             errs.append(f"fhs.{k} {p} is not in storeClosure")
+    if ("rootfs" in fhs) != ("init" in fhs):
+        errs.append("fhs.rootfs and fhs.init must be given together")
+    if fhs.get("rootfs") and fhs["rootfs"] != store_root(fhs["rootfs"]):
+        errs.append(f"fhs.rootfs {fhs['rootfs']} is not a store path root")
+    for e in fhs.get("glibcEtc", []):
+        if store_root(e) not in closure or e != store_root(e) + "/etc":
+            errs.append(f"fhs.glibcEtc entry {e} is not <closure path>/etc")
     fd = (prof.get("seccomp") or {}).get("filtersDir")
     if fd and not os.path.isfile(os.path.join(fd, "base.bpf")):
         errs.append(f"seccomp.filtersDir {fd} has no base.bpf")
@@ -208,6 +218,7 @@ def cmd_report(argv):
                                 "escapeGrantsDropped",
                                 "broadGrants",
                                 "innerSandboxDisabled",
+                                "fhs",
                             )
                         }
                         | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
@@ -287,6 +298,13 @@ def cmd_report(argv):
                         " isolated only by the flatnix sandbox".format(
                             " ".join(g["innerSandboxDisabled"])
                         )
+                    )
+                fhs = g.get("fhs") or {}
+                if fhs.get("check"):
+                    # architecture.md 5.10: package bwrap options are never applied
+                    flags.append(
+                        "CHECK: FHS mode; the package's own bubblewrap options are not"
+                        " applied: {}".format("; ".join(fhs.get("dropped", [])))
                     )
                 if g.get("removedServices"):
                     flags.append(

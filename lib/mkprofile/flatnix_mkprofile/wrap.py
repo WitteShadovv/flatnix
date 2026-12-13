@@ -185,6 +185,32 @@ CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
 
+# FHS mode (architecture.md 5.10). nixpkgs' container-init writes this
+# /etc/ld.so.conf (build-fhsenv-bubblewrap/container-init.cc).
+FHS_LD_SO_CONF = [
+    "/lib",
+    "/lib/x86_64-linux-gnu",
+    "/lib64",
+    "/usr/lib",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/lib/i386-linux-gnu",
+    "/lib32",
+    "/usr/lib/i386-linux-gnu",
+    "/usr/lib32",
+    "/run/opengl-driver/lib",
+    "/run/opengl-driver-32/lib",
+]
+# glibc store paths whose etc/ gets nixpkgs' ld.so.conf / ld.so.cache links
+FHS_GLIBC_RE = re.compile(r"^glibc-[0-9][0-9.]*(?:-[0-9]+)?$")
+FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
+# extraBwrapArgs that flatnix already covers (architecture.md 5.10)
+FHS_KNOWN_BWRAP_ARGS = {
+    "--bind /etc/zoneinfo /usr/share/zoneinfo": "flatnix binds the host zone database"
+    " (/etc/zoneinfo, TZDIR of the FHS profile)",
+    "--bind-try /tmp/dumps /tmp/dumps": "the host /tmp is not shared (per-app /tmp)",
+}
+
 
 class BuildError(Exception):
     pass
@@ -400,6 +426,10 @@ class Plan:
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
         self.chromium = []
+        fe = spec.get("fhsEnv")
+        self.fhs_env = fe if fe and not fe.get("disabled") else None
+        self.fhs_disabled = bool(fe and fe.get("disabled"))
+        self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
 
     # -- scanning ----------------------------------------------------------
 
@@ -444,7 +474,35 @@ class Plan:
                         return True
         return False
 
+    def find_fhs_launchers(self):
+        """FHS mode: the package's bin/ entries that are its bubblewrap
+        script (a small text file naming the FHS root). They are the
+        package's own programs (owner SELF), are replaced by the init
+        script, and stay out of the closure (architecture.md 5.10)."""
+        if not self.fhs_env:
+            return
+        rootfs = self.fhs_env["rootfs"]
+        for o in self.oti:
+            for bd in ("bin", "sbin"):
+                d = os.path.join(self.orig[o], bd)
+                for fn in self._listdir(d):
+                    real = os.path.realpath(os.path.join(d, fn))
+                    root = store_root(real)
+                    if root is None or root in self.self_roots:
+                        continue
+                    try:
+                        if os.path.getsize(real) > SWEEP_MAX:
+                            continue
+                        with open(real, "rb") as f:
+                            data = f.read()
+                    except OSError:
+                        continue
+                    if b"\0" not in data and rootfs.encode() in data and b"bwrap" in data:
+                        self.fhs_launchers.add(root)
+        self.self_roots |= self.fhs_launchers
+
     def scan(self):
+        self.find_fhs_launchers()
         self.markers = {}  # owner -> [marker]
         self.ignored_markers = []
         self.unit_dep_links = []  # (output, rel, owner of the link target)
@@ -815,6 +873,10 @@ class Plan:
         self.scan()
         if self.verified_wrapper([self.orig[o] for o in self.oti]):
             return self._passthrough("already-wrapped")
+        if self.fhs_disabled:
+            # its own bubblewrap cannot run inside flatnix; forcing a normal
+            # wrapper would only produce an app that fails to start
+            return self._passthrough("fhs-disabled")
         if SELF in self.markers and not self.force:
             # A system component stays unsandboxed as a whole. Say so loudly
             # when it also has launcher entries (the report flags it too).
@@ -1168,6 +1230,11 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+        if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
+            # i386 programs of the FHS root (and its 32-bit ldconfig) need
+            # the multiarch seccomp filter (seccomp/README.md)
+            ctx.merge(parse_finish_args(FHS_MULTIARCH_ARGS))
+            layers.append("nix-fhs:multiarch")
         g.extra_args = []
         kind, why = self.inner_sandbox_reason(g)
         if kind == "electron":
@@ -1330,6 +1397,61 @@ class Plan:
             out["create"] = True
         return out
 
+    # -- FHS mode ----------------------------------------------------------
+
+    def is_fhs_group(self, g):
+        return self.fhs_env is not None and SELF in g.owners
+
+    def fhs_glibc_etc(self, closure):
+        """<glibc>/etc of every plain glibc output in the closure that has
+        etc/rpc (nixpkgs' FHS bwrap links ld.so.conf/ld.so.cache there for
+        the 64- and 32-bit glibc; their ld.so reads <glibc>/etc/ld.so.cache)."""
+        out = []
+        for p in closure:
+            if not FHS_GLIBC_RE.match(store_name(p)):
+                continue
+            etc = os.path.join(p, "etc")
+            if os.path.islink(etc) or not os.path.isfile(os.path.join(etc, "rpc")):
+                continue
+            if os.path.islink(os.path.join(etc, "rpc")):
+                continue
+            out.append(etc)
+        return sorted(out)
+
+    def fhs_dropped(self):
+        """extraBwrapArgs / extraPreBwrapCmds of the package: never applied
+        (architecture.md 5.10). Returns (entries, needs_check)."""
+        fe = self.fhs_env
+        out = []
+        check = False
+        for a in fe.get("extraBwrapArgs") or []:
+            norm = " ".join(a.split())
+            why = FHS_KNOWN_BWRAP_ARGS.get(norm)
+            if why is None:
+                check = True
+                why = (
+                    "not applied: a package does not pick its own sandbox grants;"
+                    " use apps.<name>.extraBinds or permissions"
+                )
+            out.append(f"extraBwrapArgs {norm}: {why}")
+        if (fe.get("extraPreBwrapCmds") or "").strip():
+            check = True
+            out.append("extraPreBwrapCmds: not run (host commands outside the sandbox)")
+        return out, check
+
+    def fhs_profile(self, g):
+        fe = self.fhs_env
+        dropped, check = self.fhs_dropped()
+        g.fhs_check = check
+        return {
+            "rootfs": fe["rootfs"],
+            "init": fe["init"],
+            "ldSoConf": list(FHS_LD_SO_CONF),
+            "glibcEtc": self.fhs_glibc_etc(g.store_closure),
+            "multiArch": bool(fe.get("multiArch")),
+            "dropped": dropped,
+        }
+
     # -- closure -----------------------------------------------------------
 
     def owner_paths(self, g):
@@ -1398,11 +1520,16 @@ class Plan:
             if g.passthrough:
                 continue
             # the closure first: build_permissions looks for Electron in it
+            fhs_roots = (
+                [self.fhs_env["rootfs"], self.fhs_env["init"]] if self.is_fhs_group(g) else []
+            )
+            skip = set(self.other_group_owners(g)) if SELF in g.owners else set()
+            if self.is_fhs_group(g):
+                # the package's own bubblewrap script (and through it
+                # bubblewrap and container-init) never runs in FHS mode
+                skip |= self.fhs_launchers
             g.store_closure = (
-                self.closure(
-                    self.owner_paths(g) + extra_roots,
-                    self.other_group_owners(g) if SELF in g.owners else (),
-                )
+                self.closure(self.owner_paths(g) + extra_roots + fhs_roots, skip)
                 if self.graph
                 else []
             )
@@ -1418,18 +1545,32 @@ class Plan:
             path = []
             data_dirs = []
             conf_dirs = []
+            fhs_group = self.is_fhs_group(g)
+            if fhs_group:
+                # the FHS root's /etc/profile puts /usr/bin first anyway;
+                # the package's own bin/ holds only its bubblewrap script
+                rootfs = self.fhs_env["rootfs"]
+                for bd in ("usr/bin", "usr/sbin"):
+                    if os.path.isdir(os.path.join(rootfs, bd)):
+                        path.append(os.path.join(rootfs, bd))
             for p in self.owner_paths(g):
                 for bd in ("bin", "sbin"):
-                    if os.path.isdir(os.path.join(p, bd)):
+                    if os.path.isdir(os.path.join(p, bd)) and not (
+                        fhs_group and p in self.orig.values()
+                    ):
                         path.append(os.path.join(p, bd))
                 data_dirs.append(os.path.join(p, "share"))
                 conf_dirs.append(os.path.join(p, "etc/xdg"))
             path += spec.get("extraPath") or []
 
-            # bins: original path inside the group closure
+            # bins: original path inside the group closure; in FHS mode the
+            # package's bubblewrap script is replaced by the init script
             binaries = {}
             for it in g.bins:
-                binaries[it.name] = self.orig_bin_path(it, closure_set)
+                if fhs_group and store_root(it.real) in self.fhs_launchers:
+                    binaries[it.name] = self.fhs_env["init"]
+                else:
+                    binaries[it.name] = self.orig_bin_path(it, closure_set)
             g.binaries = binaries
 
             default = self.default_command(g, path, closure_set)
@@ -1506,7 +1647,7 @@ class Plan:
                 "hostClosures": defaults["hostClosures"],
                 "seccomp": defaults["seccomp"],
                 "tools": defaults["tools"],
-                "fhs": spec["fhs"],
+                "fhs": dict(spec["fhs"], **(self.fhs_profile(g) if fhs_group else {})),
                 "flatpakInfo": defaults["flatpakInfo"],
                 "options": opts,
             }
@@ -2194,6 +2335,14 @@ class Plan:
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
             }
+            fhs = (g.profile or {}).get("fhs") or {}
+            if fhs.get("rootfs"):
+                d["fhs"] = {
+                    "rootfs": fhs["rootfs"],
+                    "multiArch": fhs.get("multiArch", False),
+                    "dropped": fhs.get("dropped", []),
+                    "check": bool(getattr(g, "fhs_check", False)),
+                }
             if g.passthrough:
                 d["passthrough"] = g.passthrough
             groups.append(d)
