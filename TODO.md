@@ -1,0 +1,113 @@
+# TODO
+
+Everything flatnix does not have yet compared with Flatpak, plus the
+non-code work a security tool needs. The reasoning and evidence are in
+[`docs/flatpak-comparison.md`](docs/flatpak-comparison.md); design notes
+for several items are in [`docs/roadmap-v2.md`](docs/roadmap-v2.md).
+
+State as of 2026-12-13 (`development` @ `e343a5a`).
+
+- **Priority.** P0 means a security hole in what flatnix claims today; there
+  is none at this point. P1 is next, P2 is important, P3 is nice to have.
+- **Effort.** S is days, M is one to two weeks, L is more.
+- **In-progress items** name their branch. Neither branch has commits or an
+  open PR yet.
+- **Planned branches** `feat/zypak`, `feat/steam` and `feat/fhs-env` do not
+  exist yet.
+
+Sections are ordered by the highest priority they contain.
+
+## Sub-sandboxes and nested sandboxes
+
+- [ ] **Spawn portal** — implement `org.freedesktop.portal.Flatpak` Spawn: same-app instances, a launcher `--sandbox` sub-sandbox mode, fd passing, `--parent-*`, `--instance-id-fd` and the `.flatpak-info` keys `extra-args` and `app-commit`. Never accept `--app-fd`/`--usr-fd`. Include the fd validation of Flatpak's CVE-2026-133845 fix (P1, L) [IN PROGRESS: `feat/spawn-portal`, design only; rm2 §3b]
+- [ ] **Chromium/Electron inner sandbox via zypak** — today `ELECTRON_DISABLE_SANDBOX=1`/`--no-sandbox` turns off renderer isolation for every Electron app and Chromium-family browser. Depends on the Spawn portal (P1, L) [planned `feat/zypak`; README Known gaps; `lib/mkprofile/flatnix_mkprofile/wrap.py:175-186`]
+- [ ] **Steam / pressure-vessel** — sandbox Steam instead of excluding it. Depends on the Spawn portal (P2, L) [planned `feat/steam`; `lib/data/excludes.json:215-217`]
+- [ ] **buildFHSEnv apps** — detect and sandbox FHS-env launchers (Lutris, Bottles, Heroic, appimage-run, ...) instead of excluding them by pname (P2, L) [planned `feat/fhs-env`; `lib/data/excludes.json`]
+- [ ] **Sandboxed mode for terminals and IDEs** — decide whether to offer one. Today they are excluded and run unsandboxed (P3, L) [README Known gaps]
+
+## Export sanitisation (security)
+
+- [ ] **Desktop-entry and D-Bus service key allowlist** — port `allowed_desktop_entry_keys` (Flatpak's CVE-2026-97027 fix). Today all keys other than Exec, TryExec, DBusActivatable and X-Flatpak pass through, and non-Application types are not refused (P1, M) [`wrap.py:1777-1806`; FP `common/flatpak-dir.c:311-360`]
+- [ ] **MIME package rewriting** — drop `<magic>` and force glob weight 5 in exported `share/mime/packages`, as `rewrite_mime_xml` does, so a package cannot take over file-type detection (P1, S) [`wrap.py:151`; FP `common/flatpak-dir.c:8591-8643`]
+- [ ] **Search providers disabled by default** — force `DefaultDisabled=true` in exported `gnome-shell/search-providers/*.ini`, and review KRunner D-Bus plugins (P1, S) [FP `common/flatpak-dir.c:8556`]
+- [ ] **Name filter for icons, MIME and metainfo** — consider an app-ID prefix filter for these, while keeping desktop IDs as they are (P3, M) [arch §5.4]
+
+## `flatpak` shim and portals that write `flatpak run`
+
+- [ ] **Require store-backed profiles in the shim** — `find_profile` must check that the profile's realpath is in `/nix/store`. Today it takes the first `XDG_DATA_DIRS` match. Do this before installing the shim (P1, S) [rm2 §0 Security; `launcher/src/shim.rs:93-107`]
+- [ ] **Install and wire the `flatpak` shim** — a profile index plus module wiring, so `flatpak run <flatnix id>` starts the flatnix app instead of a same-ID Flatpak or an error (P1, S) [rm2 §0]
+- [ ] **Background portal / autostart** — works once the shim is wired. Add a VM test for `RequestBackground` and the background monitor (P1, S) [rm2 §1]
+- [ ] **DynamicLauncher portal** — works once the shim is wired. Add a VM test (P1, S) [rm2 §2]
+- [ ] **Native `ps`/`kill` in the shim** — for systems without a real Flatpak (P2, S) [rm2 §4]
+- [ ] **Shim option handling** — document or stop silently ignoring `--installation=`, `--branch=` and `--arch=` (P3, S) [`shim.rs:71-75`]
+
+## Updates, identity and Flathub DB trust
+
+- [ ] **Permission-change visibility** — diff the reports of the old and new generation (or DB), list apps whose permissions changed, and offer an optional evaluation warning or assertion. This is the counterpart of Flatpak's "New permissions" prompt (P1, M) [FP `app/flatpak-cli-transaction.c:1264,1522`]
+- [ ] **DB staleness warning** — show `dbGenerated` in `report.txt` and warn when it is older than N days (P1, S) [`lib/mkprofile/flatnix_mkprofile/appid.py:226-228`]
+- [ ] **eol-rebase data migration** — when `eolRebasedFrom` is set and only `~/.var/app/<old>` exists, move it and leave a symlink, as Flatpak does. Otherwise a DB refresh can make an app's data look lost (P1, M) [FP `common/flatpak-run.c:3436-3512`]
+- [ ] **Verify Flathub DB provenance** — GPG-verify `summary.idx.sig`, checksum-verify the AppStream OSTree objects, and correct `db/README.md:29`, which overstates the checking (P2, M) [`db/scrape.py:258-328`]
+- [ ] **EOL notices** — show the `eol` message and `eolRebasedFrom` in the report (P2, S) [`wrap.py:1452-1453`]
+- [ ] **Use the `verified` and FLOSS flags** — show them in the report and offer an optional policy for unverified entries (P2, S) [`db/scrape.py:454-455`]
+- [ ] **Document imperative-install coverage** — `nix profile`, `nix-env`, `nix run`, `nix shell` and raw store paths bypass flatnix. Optionally add a `nix run flatnix#wrap -- <installable>` helper (P2, S) [README:408-414]
+- [ ] **Per-app update and rollback pattern** — document how to pin or overlay one app; optionally add a helper (P2, M)
+- [ ] **App identity binding** — a stronger binding than heuristics plus a corroborated Flathub match (P3, L) [arch §1, §5.2]
+- [ ] **Same-ID `~/.var/app` sharing** — document it, add an isolation switch, and test coexistence with an installed same-ID Flatpak (P3, S) [README Known gaps]
+- [ ] **Beta-branch permissions** — scrape flathub-beta and test it (P3, S) [`db/README.md:228-232`]
+
+## Permissions and overrides
+
+- [ ] **Effective-permissions view** — a launch-time equivalent of `flatpak info --show-permissions` (and `--file-access`) that includes runtime and Flatpak overrides (P1, S) [arch §6.10]
+- [ ] **Fail closed on malformed Flatpak override files** — today a broken file is ignored with a warning, so a user's restriction (for example `!network`) is silently lost. Flatpak aborts the launch (P2, S) [`launcher/src/run/mod.rs:1533-1536`]
+- [ ] **Accept `--share-if` in the Nix option type** — add it to `acceptedFinishArgs` so README:400 ("-if forms") is true (P2, S) [`modules/common-options.nix:44-71`]
+- [ ] **Graduate runtime overrides** — add the `host.json` switch, the shim `override` subcommand with `--show`/`--reset`, and decide on Flatpak-dir compatibility. Then reconsider the default (P2, M) [rm2 §5]
+- [ ] **Override writer / Flatseal grants** — a supported way for users to grant per app without a rebuild. Today Flatseal cannot list flatnix apps and its grants are ignored (P2, M) [rm2 §5, open questions]
+- [ ] **Per-run CLI options** — `--command`, context options, `--cwd`, `--die-with-parent`, `--devel` and per-run bus toggles in `flatnix-run` and the shim, where they do not weaken the declarative policy (P2, M) [`launcher/src/bin/flatnix-run.rs:38-95`]
+- [ ] **Document portal file access** — the FileChooser check asks the installed Flatpak of the same ID, not flatnix. Provide a flatnix answer (P2, M) [README Known gaps]
+- [ ] **Remaining finish-args** — `env-fd`, `usb-list`, `usb-list-file` and `no-desktop` in the launcher parser (P3, S) [`launcher/src/context/finish_args.rs:91-207`]
+- [ ] **Global permissions option** — `security.flatnix.overrides` generating `/etc/flatnix/overrides/global` (P3, S) [rm2:358]
+- [ ] **Per-app `no-a11y-bus` and `no-documents-portal`** — today these are global options. Also align a11y proxying with Flatpak when there is no session bus (P3, S) [`modules/common-options.nix:774-788`; arch §6.10]
+- [ ] **Permission-store CLI** — test that `flatpak permission-*` and `document-*` work for flatnix IDs, then document them or add a thin wrapper (P3, S)
+
+## Testing and validation
+
+- [ ] **Independent human security review** — a review of the launcher, the profile builder and the module guards by someone outside the project (P1, L)
+- [ ] **aarch64 VM tests and hardware runs** — today aarch64 is built only. Needs a KVM-capable runner or real hardware, and a byte comparison of the aarch64 seccomp filters (P1, M) [README status note; `.github/workflows/ci.yml`]
+- [ ] **Fuzz the launcher parsers** — `keyfile.rs`, `profile.rs`, `overrides.rs` and the shim parser (cargo-fuzz). Run the C seccomp generator under ASAN (P1, M)
+- [ ] **Real-hardware GPU tests** — Intel, AMD, NVIDIA, Mali and `/dev/kfd`. Only Mesa software rendering is tested (P2, M) [README Known gaps]
+- [ ] **Untested forwarding paths** — pcsc, cups, gpg-agent, ssh-auth, real PulseAudio, real Xorg and remote X11, `per-app-dev-shm`, systemd scope naming, setuid-bwrap refusal (P2, M) [README:202-213]
+- [ ] **`flatpak kill` and `enter` tests** (P2, S) [rm2 §4]
+- [ ] **`flatpak-spawn --host` positive test** — a VM test with an explicit `--talk-name=org.freedesktop.Flatpak` grant. Also fix rm2 §3a, because `flatpak-spawn` is already on the sandbox `PATH` via `flatpak-xdg-utils` (P2, S) [`lib/wrapPackage.nix:44,236`; rm2 §3a]
+- [ ] **USB portal test** — `--usb`/`--nousb` lists, `has-usb-portal`, `--device=usb` (P2, M)
+- [ ] **CI hardening** — run `nix flake check --option allow-import-from-derivation false`, and run `seccomp/tests/compare-with-flatpak.sh` and the probe parity diff on a schedule (P2, S) [`justfile`; `tests/probe/PARITY.md`]
+- [ ] **Portal end-to-end tests** — FileChooser, OpenURI (`xdg-open`), Notification, Settings, Secret, ScreenCast and Camera called from inside a sandbox (P3, S)
+- [ ] **Search-provider and KRunner activation test** — after the `DefaultDisabled` fix (P3, S)
+- [ ] **Tray, notifications and MPRIS end-to-end tests** (P3, S)
+- [ ] **Home Manager variants** — `useUserPackages=false`, `useGlobalPkgs=false` and `programs.gpg` are only evaluated (P3, S)
+
+## Project and security process
+
+- [ ] **Releases and support window** — tag v1.0, keep a changelog per release, and define which versions get security fixes (P1, S) [`CHANGELOG.md`; `SECURITY.md`]
+- [ ] **Governance** — a second maintainer, a code of conduct and a public advisory history (P1, M) [`CONTRIBUTING.md`]
+- [ ] **User documentation** — man pages (`flatnix-run(1)`, options from `options-doc`), a tutorial and per-app troubleshooting (P2, M)
+- [ ] **Shell completion** for `flatnix-run` (P3, S)
+- [ ] **i18n of user-facing messages** (P3, M)
+- [ ] **nixpkgs upstreaming** — check whether a package exists; package the launcher and filters (P3, L)
+
+## Sandbox features and hardening
+
+- [ ] **seccomp for 32-bit apps on 64-bit hosts** — a per-app-arch filter and `PER_LINUX32` (P2, M) [`seccomp/filters.nix:41-61`; `seccomp/README.md`]
+- [ ] **Run-time devel/debug mode** — an opt-in variant with gdb, strace, debug outputs and the devel filter. Map shim `--devel` to it and document the workflow (P2, M) [arch §6.5; `lib/wrapPackage.nix:165`]
+- [ ] **dconf `[X-DConf]` binds** (P2, M) [arch §7; README Known gaps]
+- [ ] **Desktop-component detection** — name-free detection, launcher-only entries, CHECK for strict unknowns, and merged HM reports (P2, M) [IN PROGRESS: `fix/desktop-components`, no commits; arch §5.1]
+- [ ] **Launcher fallback `--assert-userns-disabled` for a setuid bwrap** — defence in depth for `wrapPackage` users who bypass the module guard (P3, S) [`launcher/src/run/mod.rs:667-671`; `modules/common-options.nix:355-372`]
+- [ ] **Theme support** — an equivalent of GTK and Kvantum theme extensions, so `~/.themes` needs no manual grant (P3, M) [README Known gaps]
+- [ ] **Parental controls** — a malcontent app-filter check at launch, or a documented decision that it does not apply (P3, M) [FP `common/flatpak-run.c:3051`]
+- [ ] **Coredump helper** — an equivalent of `flatpak-coredumpctl` that opens a dump with the app's closure and symbols (P3, S)
+
+## Lifecycle conveniences
+
+- [ ] **`--delete-data` equivalent** — list or remove `~/.var/app/<id>` for app IDs no longer in the config (P3, S)
+- [ ] **Size reporting** — scrape the sizes in `xa.data` and/or report `nix path-info -S` per wrapped app (P3, S)
+- [ ] **Software-centre visibility** — a PackageKit/AppStream listing or a flatnix GUI/CLI. Do not fake a Flatpak deploy (P3, L) [rm2:400-405]
+- [ ] **Document Nix equivalents** — `nix copy` and `nix bundle` instead of bundles, `auto-optimise-store` instead of OSTree dedup, and no static deltas (P3, S)
