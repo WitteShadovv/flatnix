@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.flatnix.cli.my-agent",
+  "match": {
+    "source": "cli",
+    "method": "cli",
+    "package": {
+      "name": "some-agent-1.0",
+      "pname": "some-agent",
+      "version": "1.0",
+      "outputs": { "out": "/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0" },
+      "owner": "/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0"
+    },
+    "desktopFiles": [],
+    "alias": null,
+    "layers": ["cli", "cli:network"],
+    "dropped": []
+  },
+  "command": {
+    "default": ["/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0/bin/some-agent"],
+    "path": [
+      "/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0/bin",
+      "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin",
+      "/nix/store/s0ryk2sncfk30pcg9div4pkqizsw2cb4-flatpak-xdg-utils-1.0.6/bin",
+      "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin"
+    ],
+    "xdgDataDirs": ["/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0/share"],
+    "xdgConfigDirs": ["/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0/etc/xdg"],
+    "binaries": {
+      "some-agent": "/nix/store/0a1b2c3d4f5g6h7i8j9k0l1m2n3p4q5r-some-agent-1.0/bin/some-agent"
+    }
+  },
+  "permissions": {
+    "context": {
+      "shared": ["network"],
+      "sockets": [],
+      "devices": [],
+      "features": [],
+      "filesystems": [],
+      "persistent": []
+    },
+    "sessionBus": {},
+    "systemBus": {},
+    "a11yBus": {},
+    "environment": {},
+    "policies": {},
+    "usb": {},
+    "dconf": {},
+    "extraBinds": []
+  },
+  "storeClosure": "/nix/store/3kd8w1zq9m2r7c4v6x0n5l1j8h3g2y4s-flatnix-cli-my-agent/share/flatnix/org.flatnix.cli.my-agent.closure",
+  "hostClosures": { "index": ["/etc/flatnix/host.json"], "fallback": "nix-store" },
+  "seccomp": { "filtersDir": "/nix/store/7xq0m3c9d2l5k8r1v4n6w0z3y7h2g5pa-flatnix-seccomp-filters" },
+  "tools": {
+    "bwrap": "/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin/bwrap",
+    "xdgDbusProxy": "/nix/store/wq824bdv7knz4k2y8db8nf1hsdgz3q4y-xdg-dbus-proxy-0.1.9/bin/xdg-dbus-proxy",
+    "waylandSecurityContext": "builtin",
+    "nixStore": "/run/current-system/sw/bin/nix-store",
+    "gpgconf": "/run/current-system/sw/bin/gpgconf"
+  },
+  "fhs": {
+    "binSh": "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/sh",
+    "usrBinEnv": "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin/env"
+  },
+  "flatpakInfo": {
+    "runtime": "runtime/org.flatnix.Platform/x86_64/26.11",
+    "branch": "stable",
+    "arch": "x86_64",
+    "flatpakVersion": "1.18.6"
+  },
+  "options": {
+    "readOnlyRoot": true,
+    "waylandSecurityContext": "off",
+    "systemdScope": true,
+    "documentPortal": false,
+    "a11yBus": false,
+    "runtimeOverrides": false,
+    "extraEnvPassthrough": []
+  },
+  "cli": {
+    "name": "my-agent",
+    "home": { "perProject": false },
+    "project": { "mode": "cwd-git-root", "path": null, "repositoryMetadata": "protect", "readOnly": [] },
+    "gitConfig": true,
+    "sessionBus": false,
+    "nixStore": "closure",
+    "nixDaemon": false,
+    "userNamespaces": false,
+    "inheritPath": false,
+    "shell": "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/bash",
+    "binds": []
+  }
+}

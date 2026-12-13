@@ -35,7 +35,8 @@
     "tools": { "$ref": "#/$defs/tools" },
     "fhs": { "$ref": "#/$defs/fhs" },
     "flatpakInfo": { "$ref": "#/$defs/flatpakInfo" },
-    "options": { "$ref": "#/$defs/options" }
+    "options": { "$ref": "#/$defs/options" },
+    "cli": { "$ref": "#/$defs/cli" }
   },
   "$defs": {
     "absPath": {
@@ -74,8 +75,8 @@
       "required": ["source", "method", "package", "layers", "dropped"],
       "properties": {
         "source": {
-          "description": "Base layer: flathub = DB entry; strict = flatnix strict default context; empty = replacePermissions=true.",
-          "enum": ["flathub", "strict", "empty"]
+          "description": "Base layer: flathub = DB entry; strict = flatnix strict default context; empty = replacePermissions=true; cli = a cli sandbox (docs/cli-sandbox.md, empty base context; only with a `cli` object).",
+          "enum": ["flathub", "strict", "empty", "cli"]
         },
         "method": {
           "description": "Which resolution step produced appId (architecture.md 5.2).",
@@ -87,7 +88,8 @@
             "alias",
             "heuristic",
             "own-id",
-            "synthesized"
+            "synthesized",
+            "cli"
           ]
         },
         "dbRef": { "type": "string", "pattern": "^app/[^/]+/[^/]+/[^/]+$" },
@@ -400,6 +402,55 @@
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
         }
+      }
+    },
+    "cliBind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["src", "mode"],
+      "properties": {
+        "src": { "description": "Host path; ~/ is the real home.", "type": "string", "pattern": "^(/|~/)[^\\u0000\\n]*$" },
+        "dest": { "description": "Sandbox path; ~/ is the private home. Default: src.", "type": "string", "pattern": "^(/|~/)[^\\u0000\\n]*$" },
+        "mode": { "enum": ["ro", "rw"] },
+        "optional": { "type": "boolean" },
+        "create": { "type": "boolean" }
+      }
+    },
+    "cli": {
+      "description": "A sandbox for a command-line tool (docs/cli-sandbox.md 6.2). Its presence switches flatnix-run into cli mode; appId must be org.flatnix.cli.<name> and match.source/method \"cli\".",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "home", "project", "gitConfig", "sessionBus", "nixStore", "nixDaemon", "userNamespaces", "inheritPath", "shell", "binds"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$" },
+        "home": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["perProject"],
+          "properties": { "perProject": { "type": "boolean" } }
+        },
+        "project": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "repositoryMetadata", "readOnly"],
+          "properties": {
+            "mode": { "enum": ["cwd-git-root", "cwd", "path"] },
+            "path": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] },
+            "repositoryMetadata": { "enum": ["protect", "read-only", "writable"] },
+            "readOnly": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
+            }
+          }
+        },
+        "gitConfig": { "type": "boolean" },
+        "sessionBus": { "type": "boolean" },
+        "nixStore": { "enum": ["closure", "all"] },
+        "nixDaemon": { "type": "boolean" },
+        "userNamespaces": { "type": "boolean" },
+        "inheritPath": { "type": "boolean" },
+        "shell": { "$ref": "#/$defs/storePath" },
+        "binds": { "type": "array", "items": { "$ref": "#/$defs/cliBind" } }
       }
     }
   }

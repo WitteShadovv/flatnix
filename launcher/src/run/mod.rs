@@ -10,6 +10,7 @@
 // docs/architecture.md 6.3 (sections A-P below).
 
 pub mod bwrap;
+pub mod cli;
 pub mod env;
 pub mod exports;
 pub mod host;
@@ -47,6 +48,8 @@ pub struct Options {
     pub file_forwarding: bool,
     pub print: Option<PrintFormat>,
     pub with_proxy: bool,
+    /// `--project DIR` (cli profiles only, docs/cli-sandbox.md 6.3).
+    pub project: Option<String>,
     /// Command and arguments as raw bytes (arguments need not be UTF-8).
     pub command: Vec<OsString>,
 }
@@ -407,6 +410,111 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
+/// What cli mode computed before the sandbox is assembled.
+struct CliState {
+    project: cli::Project,
+    /// The private home (`$HOME` inside), below the real home path.
+    home: String,
+    /// The same, relative to the real home.
+    home_rel: String,
+    /// Repository protection, read-only project paths and git configuration
+    /// (step M, in this order).
+    mounts: Vec<cli::Mount>,
+    /// `TERMINFO_DIRS` inside (read-only store directories).
+    terminfo: Vec<String>,
+    /// `TERMINFO` inside (bound read-only at its real path).
+    terminfo_dir: Option<String>,
+}
+
+/// cli mode, part 1 (docs/cli-sandbox.md 5.2-5.6): project root and C1,
+/// private home, repository layout. Warnings go to stderr.
+fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliState> {
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .ok_or_else(|| Error::usage("cannot determine the working directory"))?;
+    let project = cli::resolve_project(c, opts.project.as_deref(), &cwd).map_err(Error::usage)?;
+    let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
+    if let Some(why) = cli::refuse_root(&project.root, &home_real, &h.real_rt) {
+        let hint = if project.root == home_real && c.project.mode == "cwd-git-root" {
+            " (your home directory is a git repository: set projectDir = \"cwd\", or name the              project with flatnix-shell DIR)"
+        } else {
+            " (choose another directory, or set projectDir)"
+        };
+        return Err(Error::usage(format!(
+            "refusing project root {}: it is {}{}",
+            project.root, why, hint
+        )));
+    }
+    if let Some(n) = &project.notice {
+        eprintln!("flatnix-run: {}", n);
+    }
+    let home_rel = cli::private_home_rel(&c.name, c.home.per_project, &project.root);
+    let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
+    let mut warnings = Vec::new();
+    let mut mounts = Vec::new();
+    match cli::git_layout(&project.root) {
+        Ok(Some(layout)) => {
+            for d in [&layout.gitdir, &layout.commondir] {
+                if !util::has_path_prefix(d, &project.root) {
+                    if let Some(why) = cli::refuse_root(d, &home_real, &h.real_rt) {
+                        return Err(Error::usage(format!(
+                            "refusing the git directory {} of the project: it is {}",
+                            d, why
+                        )));
+                    }
+                }
+            }
+            mounts.extend(cli::repository_mounts(
+                &layout,
+                &c.project.repository_metadata,
+                &mut warnings,
+            ));
+            if c.project.repository_metadata != "writable" {
+                if let Some(w) = cli::hooks_path_warning(&layout, &project.root, &c.project.read_only) {
+                    warnings.push(w);
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(e) => warnings.push(e),
+    }
+    mounts.extend(cli::project_read_only(
+        &project.root,
+        &c.project.read_only,
+        &mut warnings,
+    ));
+    if c.git_config {
+        mounts.extend(cli::git_config_mounts(&h.home, &h.config_home, &home));
+    }
+    for w in &warnings {
+        crate::warn(w);
+    }
+    let terminfo = std::env::var("TERMINFO_DIRS")
+        .map(|v| cli::terminfo_dirs(&v))
+        .unwrap_or_default();
+    let terminfo_dir = std::env::var("TERMINFO")
+        .ok()
+        .filter(|t| t.starts_with('/'))
+        .and_then(|t| util::realpath(&t))
+        .filter(|r| util::is_dir(r) && !util::has_path_prefix(r, &h.real_rt) && !util::has_path_prefix(&home_real, r));
+    crate::debug(&format!(
+        "cli: project {} (chdir {}), home {}, {} extra mounts",
+        project.root,
+        project.chdir,
+        home,
+        mounts.len()
+    ));
+    Ok(CliState {
+        project,
+        home,
+        home_rel,
+        mounts,
+        terminfo,
+        terminfo_dir,
+    })
+}
+
 pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
@@ -442,7 +550,17 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             "refusing to run inside a Flatpak/flatnix sandbox (/.flatpak-info exists)",
         ));
     }
+    let cli_cfg = profile.cli.clone();
+    if cli_cfg.is_none() && opts.project.is_some() {
+        return Err(Error::usage("--project is only accepted for cli profiles"));
+    }
     let h = host_info()?;
+    // [+] cli mode (docs/cli-sandbox.md): project root (C1), private home.
+    let cli_st = match &cli_cfg {
+        Some(c) => Some(prepare_cli(c, opts, &h)?),
+        None => None,
+    };
+    let is_cli = cli_st.is_some();
     // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
     // `flatpak override` (admin, then user; global, then app) when the
     // profile enables them. A bad override file aborts the launch. The
@@ -527,17 +645,34 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         shares, sockets, devices, features
     ));
 
-    let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_filter_name(features));
+    // [+] Desktop integration (fonts, icons, GPU host closures) only for
+    // GUI apps, or for a cli profile that is granted a display or the GPU.
+    let gui = !is_cli
+        || sockets & (SOCKET_WAYLAND | SOCKET_X11 | SOCKET_FALLBACK_X11) != 0
+        || devices & (DEVICE_DRI | DEVICE_ALL) != 0;
+    let userns = cli_cfg.as_ref().is_some_and(|c| c.user_namespaces);
+    let seccomp_path = format!(
+        "{}/{}.bpf",
+        profile.seccomp.filters_dir,
+        seccomp_filter_name_userns(features, userns)
+    );
     let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
         .map_err(|e| Error::setup(format!("seccomp filter {}: {}", seccomp_path, e)))?;
 
-    let app_id_dir = format!("{}/.var/app/{}", h.home, app_id);
+    let app_id_dir = match &cli_st {
+        Some(c) => c.home.clone(),
+        None => format!("{}/.var/app/{}", h.home, app_id),
+    };
     let base = instance::instances_dir(&h.real_rt);
     let opts_p = &profile.options;
 
     // ---- environment (architecture.md 6.6) ----
     let mut bw = Bwrap::new(dry);
-    bw.env = env::filter_host_env(&env::host_env(), &opts_p.extra_env_passthrough, probe.is_some());
+    let mut passthrough = opts_p.extra_env_passthrough.clone();
+    if is_cli {
+        passthrough.extend(cli::TERMINAL_ENV.iter().map(|s| s.to_string()));
+    }
+    bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
     if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
         match env::sandbox_locale_archive(&la, util::realpath) {
             Some(r) => {
@@ -549,7 +684,13 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         }
     }
     // 2. Flatpak defaults (adapted)
-    bw.set_env("PATH", &profile.command.path.join(":"));
+    let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
+        (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
+        _ => Vec::new(),
+    };
+    let mut sandbox_path = profile.command.path.clone();
+    sandbox_path.extend(inherited_path.iter().cloned());
+    bw.set_env("PATH", &sandbox_path.join(":"));
     let mut xcd = profile.command.xdg_config_dirs.clone();
     xcd.push("/etc/xdg".into());
     bw.set_env("XDG_CONFIG_DIRS", &xcd.join(":"));
@@ -561,7 +702,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     xdd.push("/run/host/share".into());
     bw.set_env("XDG_DATA_DIRS", &xdd.join(":"));
-    bw.set_env("SHELL", "/bin/sh");
+    match &cli_cfg {
+        Some(c) => bw.set_env("SHELL", &c.shell),
+        None => bw.set_env("SHELL", "/bin/sh"),
+    }
     // 3. context [Environment]
     for (k, v) in &ctx.env {
         match v {
@@ -572,11 +716,40 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // 4. FLATPAK_ID, PS1, FLATPAK_SANDBOX_DIR
     bw.set_env("FLATPAK_ID", &app_id);
     bw.set_env_if_unset("PS1", env::PS1);
-    bw.set_env("FLATPAK_SANDBOX_DIR", &format!("{}/sandbox", app_id_dir));
-    bw.set_env("FONTCONFIG_FILE", "/run/flatnix/fonts.conf");
+    if !is_cli {
+        bw.set_env("FLATPAK_SANDBOX_DIR", &format!("{}/sandbox", app_id_dir));
+    }
+    if gui {
+        bw.set_env("FONTCONFIG_FILE", "/run/flatnix/fonts.conf");
+    }
+    if let Some(c) = &cli_st {
+        bw.set_env("HOME", &c.home);
+        bw.unset_env("TERMINFO_DIRS");
+        bw.unset_env("TERMINFO");
+        if !c.terminfo.is_empty() {
+            bw.set_env("TERMINFO_DIRS", &c.terminfo.join(":"));
+        }
+        if let Some(t) = &c.terminfo_dir {
+            bw.set_env("TERMINFO", t);
+        }
+    }
 
     // Data dir (flatpak_ensure_data_dir).
     let app_dir_fd = if dry {
+        None
+    } else if let Some(c) = &cli_st {
+        // [+] The private home: created below the real home without
+        // following a symlink in any component (~/.var/cli/<name>[/...]).
+        let home_fd = util::open_fd(&h.home, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+            .map_err(|e| Error::setup(format!("{}: {}", h.home, e)))?;
+        let fd = mkdir_open_beneath(home_fd.as_raw_fd(), &c.home_rel, 0o700)
+            .map_err(|e| Error::setup(format!("{}: {}", c.home, e)))?;
+        for sub in [".config", ".local/share", ".cache", ".local/state"] {
+            mkdir_open_beneath(fd.as_raw_fd(), sub, 0o700)
+                .map_err(|e| Error::setup(format!("{}/{}: {}", c.home, sub, e)))?;
+        }
+        // Only the launcher creates it; the GUI path below binds /var/*.
+        drop(fd);
         None
     } else {
         util::mkdir_p(&app_id_dir, 0o755).map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
@@ -623,6 +796,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         if host_path == "/etc/asound.conf" && !want_alsa {
             continue;
         }
+        if !gui && host_path != "/etc/asound.conf" {
+            continue;
+        }
         if let Some(root) = HostClosures::root_of(host_path) {
             binds.extend(hc.closure_of(&root));
             if is_gpu {
@@ -645,7 +821,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         }
     }
     let sys_icons = "/run/current-system/sw/share/icons";
-    let sys_icons_real = util::realpath(sys_icons).filter(|r| util::is_dir(r));
+    let sys_icons_real = util::realpath(sys_icons).filter(|r| gui && util::is_dir(r));
     if sys_icons_real.is_some() {
         binds.extend(hc.farm_dirs(sys_icons));
     }
@@ -656,8 +832,20 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // /nix/store (and in mountinfo). Only their icon themes are mounted, at
     // /run/host/profile-share/<n>/icons/<theme> (step K).
     let user_icons = format!("{}/icons", h.data_home);
-    for p in &binds {
-        add_store_bind(&mut bw, p, &binds);
+    // [+] cli inheritPath: closures of the caller's store PATH entries.
+    for e in &inherited_path {
+        if let Some(root) = util::store_root(e) {
+            binds.extend(hc.closure_of(&root));
+        }
+    }
+    let whole_store = cli_cfg.as_ref().is_some_and(|c| c.nix_store == "all");
+    if whole_store {
+        // [+] cli nixStore = "all" (I5 exception, docs/cli-sandbox.md 5.8)
+        bw.add(&["--ro-bind", "/nix/store", "/nix/store"]);
+    } else {
+        for p in &binds {
+            add_store_bind(&mut bw, p, &binds);
+        }
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
@@ -665,7 +853,12 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // ---- B: flatpak_run_setup_base_argv ----
     if bwrap_unprivileged {
-        bw.add(&["--unshare-user", "--disable-userns"]);
+        if userns {
+            // [+] cli allowUserNamespaces (I4 exception, docs/cli-sandbox.md 5.10)
+            bw.add(&["--unshare-user"]);
+        } else {
+            bw.add(&["--unshare-user", "--disable-userns"]);
+        }
     }
     let run_dir = format!("/run/user/{}", h.uid);
     bw.add(&["--proc", "/proc", "--unshare-pid"]);
@@ -693,9 +886,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             bw.add(&["--ro-bind", d, d]);
         }
     }
+    let passwd_home = cli_st.as_ref().map(|c| c.home.as_str()).unwrap_or(&h.home);
     let passwd = format!(
         "{}:x:{}:{}:{}:{}:{}\nnfsnobody:x:65534:65534:Unmapped user:/:/sbin/nologin\n",
-        h.user, h.uid, h.gid, h.real_name, h.home, DEFAULT_SHELL
+        h.user, h.uid, h.gid, h.real_name, passwd_home, DEFAULT_SHELL
     );
     let mut group = String::new();
     if let Some(g) = group_name(h.gid) {
@@ -712,7 +906,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     // flatnix /etc set (replaces the runtime's /etc)
     bw.add_data("nsswitch", NSSWITCH.as_bytes(), "/etc/nsswitch.conf");
-    if let Some(r) = util::realpath("/etc/fonts").filter(|r| util::is_dir(r)) {
+    if let Some(r) = util::realpath("/etc/fonts").filter(|r| gui && util::is_dir(r)) {
         bw.add(&["--ro-bind", &r, "/etc/fonts"]);
     }
     for f in CA_BUNDLES {
@@ -733,6 +927,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         ("config", "/var/config"),
         ("cache/tmp", "/var/tmp"),
     ] {
+        if is_cli {
+            // Flatpak app conventions; a cli sandbox has its private home only
+            break;
+        }
         let role = format!("var-{}", util::basename(dst));
         let fd = match &app_dir_fd {
             Some(dfd) => FdSource::Owned(
@@ -806,7 +1004,8 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     kf.set_string("Instance", "branch", &profile.flatpak_info.branch);
     kf.set_string("Instance", "arch", &profile.flatpak_info.arch);
     kf.set_string("Instance", "flatpak-version", &profile.flatpak_info.flatpak_version);
-    if sockets & SOCKET_SESSION_BUS == 0 {
+    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus);
+    if sockets & SOCKET_SESSION_BUS == 0 && session_bus {
         kf.set_boolean("Instance", "session-bus-proxy", true);
     }
     if sockets & SOCKET_SYSTEM_BUS == 0 {
@@ -971,7 +1170,12 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         .collect();
     let mut ex = Exports::new(guard);
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, !dry);
+    let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
+    if let Some(c) = &cli_st {
+        // [+] The project root, read-write at its real path (C1 checked).
+        ex.add_path_expose(FsMode::ReadWrite, &c.project.root)
+            .map_err(|e| Error::usage(format!("cannot share the project {}: {}", c.project.root, e.msg())))?;
+    }
     // [+] Granted paths that are symlinks into the store (Home Manager's
     // dotfiles): Flatpak exports the target; flatnix binds the target's store
     // closure read-only (never the whole store) and recreates the link.
@@ -980,7 +1184,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         extra_store.extend(hc.closure_of(root).into_iter().filter(|p| !binds.contains(p)));
     }
     let all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
-    for p in &extra_store {
+    for p in extra_store.iter().filter(|_| !whole_store) {
         add_store_bind(&mut bw, p, &all_store);
     }
 
@@ -995,16 +1199,28 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
 
     // flatpak_context_append_bwrap_filesystem
-    for (k, sub) in [
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_STATE_HOME", ".local/state"),
-    ] {
+    // [+] cli mode: the XDG defaults below the private home (a fresh
+    // home), and no HOST_XDG_* (they name the real home).
+    let xdg_subs: [(&str, &str); 4] = if is_cli {
+        [
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_CACHE_HOME", ".cache"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ]
+    } else {
+        [
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ]
+    };
+    for (k, sub) in xdg_subs {
         bw.set_env(k, &format!("{}/{}", app_id_dir, sub));
     }
     for k in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
-        if let Ok(v) = std::env::var(k) {
+        if let Some(v) = std::env::var(k).ok().filter(|_| !is_cli) {
             bw.set_env(&format!("HOST_{}", k), &v);
         }
     }
@@ -1019,7 +1235,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     } else {
         None
     };
-    if !home_access {
+    if !home_access && !is_cli {
         for persist in &ctx.persistent {
             let dest = util::build_filename(&h.home, persist);
             let src = match &app_dir_fd {
@@ -1061,10 +1277,13 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         let Some((prefix, rest)) = xdg_user_dir_prefix(fs) else {
             continue;
         };
-        let (base_dir, where_) = match prefix {
-            "xdg-data" => (&h.data_home, "data"),
-            "xdg-cache" => (&h.cache_home, "cache"),
-            "xdg-config" => (&h.config_home, "config"),
+        let (base_dir, where_) = match (prefix, is_cli) {
+            ("xdg-data", false) => (&h.data_home, "data"),
+            ("xdg-cache", false) => (&h.cache_home, "cache"),
+            ("xdg-config", false) => (&h.config_home, "config"),
+            ("xdg-data", true) => (&h.data_home, ".local/share"),
+            ("xdg-cache", true) => (&h.cache_home, ".cache"),
+            ("xdg-config", true) => (&h.config_home, ".config"),
             _ => continue,
         };
         if rest.is_empty() || *mode < FsMode::ReadOnly {
@@ -1081,6 +1300,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             add_bind_arg(&mut bw, opt, &xdg_path, &in_app);
         }
     }
+    let config_sub = if is_cli { ".config" } else { "config" };
     if home_access {
         let src = format!("{}/user-dirs.dirs", h.config_home);
         if util::exists(&src) {
@@ -1088,14 +1308,14 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
                 &mut bw,
                 "--ro-bind",
                 &src,
-                &format!("{}/config/user-dirs.dirs", app_id_dir),
+                &format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub),
             );
         }
     } else if !xdg_dirs_conf.is_empty() {
         bw.add_data(
             "user-dirs",
             xdg_dirs_conf.as_bytes(),
-            &format!("{}/config/user-dirs.dirs", app_id_dir),
+            &format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub),
         );
     }
 
@@ -1122,9 +1342,12 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
-    proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"))?;
+    // [+] cli mode: no session bus unless granted (C2)
+    if session_bus {
+        proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"))?;
+    }
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
-    if opts_p.a11y_bus {
+    if opts_p.a11y_bus && !is_cli {
         let addr = portal::a11y_address(&mut session);
         proxy::add_a11y_dbus_args(&mut bw, &mut px, &ctx, &app_id, addr, log_bus("a11y"))?;
     }
@@ -1176,14 +1399,16 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);
 
     // ---- K: fonts, icons, GPU ----
-    add_font_args(&mut bw, &h);
+    if gui {
+        add_font_args(&mut bw, &h);
+    }
     if let Some(r) = &sys_icons_real {
         bw.add(&["--ro-bind", r, "/run/host/share/icons"]);
     }
-    if util::exists(&user_icons) {
+    if gui && util::exists(&user_icons) {
         bw.add(&["--ro-bind", &user_icons, "/run/host/user-share/icons"]);
     }
-    for (i, d) in user_profiles.iter().enumerate() {
+    for (i, d) in user_profiles.iter().enumerate().filter(|_| gui) {
         for (name, real) in profile_icon_themes(d) {
             bw.add(&[
                 "--ro-bind",
@@ -1226,6 +1451,45 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
+    }
+    // [+] cli mode: repository metadata, read-only project paths, git
+    // configuration, the user's binds, the Nix daemon, the terminal
+    // database, and the working directory (docs/cli-sandbox.md 5.3-5.9).
+    if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
+        for m in &c.mounts {
+            let a = m.args();
+            bw.add(&a.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        for b in &cfg.binds {
+            match cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? {
+                Some((opt, src, dest)) => {
+                    check_extra_bind(&src, &dest, if opt.contains("ro") { "ro" } else { "rw" }, &h, &closure)?;
+                    bw.add(&[&opt, &src, &dest]);
+                }
+                None => crate::debug(&format!("optional bind {} does not exist", b.src)),
+            }
+        }
+        if cfg.nix_daemon {
+            let sock_dir = "/nix/var/nix/daemon-socket";
+            if util::is_dir(sock_dir) {
+                bw.add(&["--ro-bind", sock_dir, sock_dir]);
+                bw.set_env("NIX_REMOTE", "daemon");
+            } else {
+                crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
+            }
+            if let Some(r) = util::realpath("/etc/nix").filter(|r| util::is_dir(r)) {
+                bw.add(&["--ro-bind", &r, "/etc/nix"]);
+            }
+        }
+        if !whole_store {
+            for d in &c.terminfo {
+                bw.add(&["--ro-bind", d, d]);
+            }
+        }
+        if let Some(t) = &c.terminfo_dir {
+            bw.add(&["--ro-bind", t, t]);
+        }
+        bw.add(&["--chdir", &c.project.chdir]);
     }
 
     // ---- N: runtime dir members (on the host, in the shared xdg-run) ----
@@ -1758,6 +2022,7 @@ fn export_context(
     h: &Host,
     special: &BTreeMap<String, String>,
     app_id_dir: &str,
+    is_cli: bool,
     do_create: bool,
 ) -> (String, bool) {
     let mut home_access = false;
@@ -1919,9 +2184,23 @@ fn export_context(
         }
     }
     // app_id_dir: hide ~/.var/app, expose ours
-    let apps_dir = util::dirname(app_id_dir);
-    if let Err(e) = ex.add_path_tmpfs(&apps_dir) {
-        log(FsMode::None, &apps_dir, &e);
+    // [+] ~/.var/cli (the private homes of cli sandboxes, C3) is hidden in
+    // every sandbox that can see it; in a cli sandbox it is hidden always,
+    // and ~/.var/app whenever it is visible.
+    let apps_dir = format!("{}/.var/app", h.home);
+    let cli_dir = format!("{}/.var/cli", h.home);
+    let (always, if_visible) = if is_cli {
+        (&cli_dir, &apps_dir)
+    } else {
+        (&apps_dir, &cli_dir)
+    };
+    if let Err(e) = ex.add_path_tmpfs(always) {
+        log(FsMode::None, always, &e);
+    }
+    if ex.path_is_visible(if_visible) {
+        if let Err(e) = ex.add_path_tmpfs(if_visible) {
+            log(FsMode::None, if_visible, &e);
+        }
     }
     if !do_create && !util::exists(app_id_dir) {
         // dry run: the real launch creates it before exporting

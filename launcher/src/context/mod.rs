@@ -1377,6 +1377,17 @@ impl Context {
 }
 
 /// Seccomp filter file name from evaluated features (architecture.md 6.5).
+/// [+] `seccomp_filter_name` plus the flatnix-only `userns` flag (cli
+/// `allowUserNamespaces`, docs/cli-sandbox.md 5.10), last in the order.
+pub fn seccomp_filter_name_userns(features: u32, userns: bool) -> String {
+    let base = seccomp_filter_name(features);
+    match (userns, base.as_str()) {
+        (false, _) => base,
+        (true, "base") => "userns".to_string(),
+        (true, _) => format!("{}-userns", base),
+    }
+}
+
 pub fn seccomp_filter_name(features: u32) -> String {
     let mut parts = Vec::new();
     if features & FEATURE_DEVEL != 0 {
