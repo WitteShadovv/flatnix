@@ -47,6 +47,16 @@ let
     };
   };
 
+  # security.flatnix.cli.* (docs/cli-sandbox.md)
+  cliGlue = import ./cli.nix {
+    inherit lib pkgs glue;
+    inherit (cfg) cli;
+    defaultShell = cfg.cliShell.default;
+    nixPackage = config.nix.package;
+    trustedUsers = config.nix.settings.trusted-users or [ ];
+  };
+  cliEnabled = cliGlue.wrapped != { };
+
   # services.dbus.packages contains `config.system.path` (dbus.nix), whose
   # members are already wrapped by the systemPackages hook. Wrapping the
   # aggregate again would re-group every unwrapped member (e.g. excluded
@@ -223,11 +233,19 @@ in
       # Always available (also with enable = false, as a preview): every
       # candidate package, its decision, reason, app ID, method and source.
       system.build.flatnixReport = glue.report candidates;
+      # The cli sandboxes and their grants (CHECK lines need a look).
+      system.build.flatnixCliReport = cliGlue.report;
     }
 
-    (mkIf (cfg.enable || hmEnabled) {
+    (mkIf (cfg.enable || hmEnabled || cliEnabled) {
       environment.etc."flatnix/host.json".source = hostJson;
     })
+
+    # cli sandboxes: independent of `enable` (which governs GUI wrapping).
+    {
+      environment.systemPackages = cliGlue.packages;
+      inherit (cliGlue) assertions warnings;
+    }
 
     (mkIf cfg.enable {
       environment.systemPackages = cfg.extraPackagesToWrap;

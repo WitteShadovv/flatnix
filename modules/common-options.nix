@@ -406,6 +406,260 @@ let
     };
   };
 
+  # cli sandbox binds (docs/cli-sandbox.md 5.5): `~/` in src is the real
+  # home, in dest the sandbox's private home.
+  cliPathType =
+    types.addCheck types.str (
+      s:
+      let
+        p = parseBindPath s;
+      in
+      p != null && p.base != "run"
+    )
+    // {
+      name = "flatnixCliPath";
+      description = "absolute or `~/…` path without `.`, `..` or empty components";
+    };
+
+  cliBindType = types.submodule {
+    options = {
+      src = mkOption {
+        type = cliPathType;
+        description = "Host path: absolute or `~/…` (your real home).";
+      };
+      dest = mkOption {
+        type = types.nullOr cliPathType;
+        default = null;
+        description = "Sandbox path: absolute or `~/…` (the sandbox's private home). `null`: the same as `src`.";
+      };
+      mode = mkOption {
+        type = types.enum [
+          "ro"
+          "rw"
+        ];
+        default = "ro";
+        description = "`ro` or `rw`.";
+      };
+      optional = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Skip the bind when `src` does not exist.";
+      };
+      create = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Create `src` (a directory, mode 0700) before binding.";
+      };
+    };
+  };
+
+  cliType = types.submodule (
+    { name, ... }:
+    {
+      options = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Whether to build this cli sandbox.";
+        };
+        package = mkOption {
+          type = types.nullOr types.package;
+          default = null;
+          example = literalExpression "pkgs.some-tool";
+          description = ''
+            The tool. Its programs (`programs`) are installed as wrappers
+            that start them in the sandbox `org.flatnix.cli.${name}`, with
+            priority over an unwrapped copy of the same package. `null`: no
+            programs, a sandbox for `flatnix-shell -s ${name}` only.
+          '';
+        };
+        programs = mkOption {
+          type = types.nullOr (types.listOf (types.strMatching "[^/.][^/]*"));
+          default = null;
+          description = ''
+            Names in the package's `bin/` to wrap; `null` wraps every
+            executable. Programs not listed are not installed (never exposed
+            unsandboxed).
+          '';
+        };
+        extraPackages = mkOption {
+          type = types.listOf types.package;
+          default = [ ];
+          example = literalExpression "[ pkgs.git pkgs.ripgrep ]";
+          description = "Packages on the sandbox's `PATH` (and in its closure): the tools the program may run.";
+        };
+        shell = mkOption {
+          type = types.package;
+          default = pkgs.bashInteractive;
+          defaultText = literalExpression "pkgs.bashInteractive";
+          description = "`$SHELL` inside, and the default command of `flatnix-shell` (`meta.mainProgram`).";
+        };
+        projectDir = mkOption {
+          type = types.either (types.enum [
+            "cwd-git-root"
+            "cwd"
+          ]) (types.strMatching "/.*");
+          default = "cwd-git-root";
+          description = ''
+            The project directory, bound read-write at its real path:
+            `"cwd-git-root"`, the nearest directory at or above the working
+            directory that contains `.git` (else the working directory);
+            `"cwd"`, the working directory; or an absolute path.
+            `/`, your home directory and its ancestors, `~/.var`, the
+            runtime directory and system directories are refused.
+          '';
+        };
+        repositoryMetadata = mkOption {
+          type = types.enum [
+            "protect"
+            "read-only"
+            "writable"
+          ];
+          default = "protect";
+          description = ''
+            The project's git directory. `"protect"`: writable (commits
+            work), but the files that git on the host runs or interprets as
+            commands (`config`, `config.worktree`, `hooks/`, also of
+            submodules and linked worktrees) are read-only. `"read-only"`:
+            all of it. `"writable"`: no protection.
+          '';
+        };
+        projectReadOnly = mkOption {
+          type = types.listOf (types.strMatching "[^/].*");
+          default = [ ];
+          example = [ ".envrc" ];
+          description = ''
+            Project-relative paths made read-only (a missing one is masked by
+            an empty read-only directory): name the files in your projects
+            that something on your host runs (a hook directory, `.envrc`).
+          '';
+        };
+        homePerProject = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            One private home per project (`~/.var/cli/${name}/by-project/…`)
+            instead of one per tool (`~/.var/cli/${name}`). State and history
+            of one project are then invisible in another, but you log in
+            once per project.
+          '';
+        };
+        network = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Share the host network namespace (Flatpak's `--share=network`).
+            Without it the sandbox has loopback only.
+          '';
+        };
+        portals = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            A session bus filtered to the desktop portals (opening URLs,
+            notifications, file chooser) and the document portal. Without it
+            the sandbox has no session bus.
+          '';
+        };
+        gitConfig = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Bind your git configuration files (`~/.gitconfig`,
+            `$XDG_CONFIG_HOME/git/config`), if present, read-only into the
+            private home.
+          '';
+        };
+        binds = mkOption {
+          type = types.listOf cliBindType;
+          default = [ ];
+          example = literalExpression ''[ { src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; } ]'';
+          description = ''
+            Further host paths. `~/` in `src` is your real home, in `dest`
+            the private home. Your home directory itself, `~/.var` and
+            `/nix/var` are refused.
+          '';
+        };
+        env = mkOption {
+          type = types.addCheck (types.attrsOf (types.nullOr types.str)) envKeyCheck;
+          default = { };
+          description = "Variables set inside (`null` unsets).";
+        };
+        envPassthrough = mkOption {
+          type = types.listOf envNameType;
+          default = [ ];
+          example = [ "MY_API_KEY" ];
+          description = ''
+            Names of host variables copied in when set, e.g. an API key.
+            The environment is otherwise an allowlist.
+          '';
+        };
+        inheritPath = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Keep the caller's `PATH` entries that are store directories (a
+            `nix shell`/`nix develop` environment; never a profile such as
+            `/run/current-system/sw/bin`) and bind their closures read-only.
+          '';
+        };
+        nixStore = mkOption {
+          type = types.enum [
+            "closure"
+            "all"
+          ];
+          default = "closure";
+          description = ''
+            `"closure"`: only the store paths the sandbox needs.
+            `"all"`: the whole `/nix/store` read-only (forced by
+            `allowNixDaemon`).
+          '';
+        };
+        allowNixDaemon = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Bind the Nix daemon socket, `/etc/nix` and the whole store, and
+            put Nix on `PATH`: `nix build` and `nix develop` work inside.
+            The tool can then build and realise arbitrary derivations, the
+            daemon fetches from the network even when `network` is false,
+            and if you are in `nix.settings.trusted-users` this grant is
+            equivalent to root.
+          '';
+        };
+        allowSshAgent = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Your SSH agent (Flatpak's `--socket=ssh-auth`): the tool can use
+            every key in it, for any host, while it runs.
+          '';
+        };
+        allowUserNamespaces = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let the tool create user and mount namespaces, for tools that
+            start their own bubblewrap sandbox. Drops `--disable-userns` and
+            uses a flatnix-only seccomp filter that allows `unshare`,
+            `mount`, `umount`, `pivot_root`, `chroot` and
+            `clone(CLONE_NEWUSER)`: more kernel attack surface. Prefer
+            turning the tool's own sandbox off.
+          '';
+        };
+        permissions = mkOption {
+          type = types.listOf finishArgType;
+          default = [ ];
+          example = [ "--socket=wayland" ];
+          description = ''
+            Further Flatpak finish-args, applied last (as for
+            `apps.<name>.permissions`).
+          '';
+        };
+      };
+    }
+  );
+
   appType = types.submodule (
     { name, ... }:
     {
@@ -848,6 +1102,39 @@ in
           { default = { }; }
       )
     );
+
+    cli = mkOption {
+      type = types.attrsOf cliType;
+      default = { };
+      example = literalExpression ''
+        {
+          my-agent = {
+            package = pkgs.some-agent;
+            network = true;
+            extraPackages = [ pkgs.git ];
+          };
+        }
+      '';
+      description = ''
+        Sandboxes for command-line tools (docs/cli-sandbox.md), independent
+        of `enable`. Each entry installs its programs as wrappers that run
+        them in a sandbox with the project directory (read-write), a private
+        home `~/.var/cli/<name>` as `$HOME` (the tool keeps its
+        configuration, state and login there) and nothing else of your home,
+        no desktop session and no network unless granted. Also installs
+        `flatnix-shell`, which starts a shell or command in an entry's
+        sandbox. The entry name must match `[A-Za-z_][A-Za-z0-9_-]{0,63}`.
+      '';
+    };
+
+    cliShell.default = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = ''
+        The `cli` entry `flatnix-shell` uses without `-s NAME` (when there
+        is more than one).
+      '';
+    };
   }
   // lib.optionalAttrs isNixOS {
     wrapServicePackages = mkOption {
