@@ -90,12 +90,28 @@ enum SecCtx {
     Unavailable,
     /// Available but setting it up failed.
     Failed(String),
+    /// Available, but the listener path would not fit in `sun_path`.
+    PathTooLong(String),
+}
+
+/// `mkstemp` template for the security-context listener socket.
+fn wl_socket_template(real_runtime_dir: &str) -> String {
+    format!("{}/.flatpak/wl/wayland-XXXXXX", real_runtime_dir)
+}
+
+/// The listener path must fit in `sun_path`; checked once the compositor
+/// offers the manager, so dry and real runs both report it instead of
+/// silently dropping Wayland.
+fn check_wl_socket_path(real_runtime_dir: &str) -> Result<(), String> {
+    util::check_unix_socket_path("Wayland security-context socket", &wl_socket_template(real_runtime_dir))
+        .map_err(|e| e.msg)
 }
 
 fn create_wl_socket(real_runtime_dir: &str) -> Result<(String, OwnedFd), String> {
+    check_wl_socket_path(real_runtime_dir)?;
     let dir = format!("{}/.flatpak/wl", real_runtime_dir);
     util::mkdir_p(&dir, 0o755).map_err(|e| format!("mkdir {}: {}", dir, e))?;
-    let mut tmpl = format!("{}/wayland-XXXXXX", dir).into_bytes();
+    let mut tmpl = wl_socket_template(real_runtime_dir).into_bytes();
     tmpl.push(0);
     // SAFETY: NUL-terminated mutable template.
     let fd = unsafe { libc::mkstemp(tmpl.as_mut_ptr() as *mut libc::c_char) };
@@ -161,6 +177,11 @@ fn security_context(bw: &mut Bwrap, real_runtime_dir: &str, display: &str, app_i
         Ok(m) => m,
         Err(_) => return SecCtx::Unavailable,
     };
+    if let Err(e) = check_wl_socket_path(real_runtime_dir) {
+        mgr.destroy();
+        let _ = queue.roundtrip(&mut State);
+        return SecCtx::PathTooLong(e);
+    }
     if bw.dry {
         mgr.destroy();
         let _ = queue.roundtrip(&mut State);
@@ -202,7 +223,8 @@ fn security_context(bw: &mut Bwrap, real_runtime_dir: &str, display: &str, app_i
 
 /// `flatpak_run_add_wayland_args`. `mode` is the profile's
 /// `options.waylandSecurityContext` (auto | require | off).
-/// Returns Err only for `require` failures.
+/// Returns Err for `require` failures and, in any mode, when the
+/// security-context socket path would not fit in `sun_path`.
 pub fn add_wayland_args(
     bw: &mut Bwrap,
     real_runtime_dir: &str,
@@ -235,6 +257,9 @@ pub fn add_wayland_args(
                 // Flatpak: security context available but failed -> no wayland
                 return Ok(false);
             }
+            // An environment error, not a compositor one: report it in every
+            // mode instead of silently running without Wayland.
+            SecCtx::PathTooLong(e) => return Err(e),
             SecCtx::Unavailable => {
                 if mode == "require" {
                     return Err(
@@ -282,4 +307,22 @@ pub fn add_wayland_args(
         }
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wl_socket_path_limit() {
+        let fixed = "/.flatpak/wl/wayland-XXXXXX".len();
+        let ok = format!("/{}", "r".repeat(util::UNIX_PATH_MAX - fixed - 1));
+        assert_eq!(wl_socket_template(&ok).len(), util::UNIX_PATH_MAX);
+        assert!(check_wl_socket_path(&ok).is_ok());
+        let long = format!("{}r", ok);
+        let e = check_wl_socket_path(&long).unwrap_err();
+        assert!(e.contains(&wl_socket_template(&long)), "{}", e);
+        assert!(e.starts_with("Wayland security-context socket path "), "{}", e);
+        assert!(create_wl_socket(&long).is_err());
+    }
 }
