@@ -180,46 +180,181 @@ def cmd_check_profile(argv):
     return 1 if bad else 0
 
 
+UNKNOWN_METHODS = ("synthesized", "own-id")
+GROUP_KEYS = (
+    "appId",
+    "method",
+    "source",
+    "desktopFiles",
+    "heuristicCandidates",
+    "passthrough",
+    "escapeGrantsDropped",
+    "broadGrants",
+    "innerSandboxDisabled",
+    "layers",
+    "launcher",
+    "evidence",
+)
+
+
+def _report_row(e):
+    row = {"package": e["name"], "pname": e.get("pname")}
+    if e.get("spec") is None:
+        row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
+        return row
+    try:
+        m = classify_spec(e["spec"])
+    except (BuildError, ContextError) as ex:
+        row.update(decision="error", reason=str(ex), groups=[])
+        return row
+    row.update(
+        decision=m["decision"],
+        reason=m["reason"],
+        groups=[
+            {k: g.get(k) for k in GROUP_KEYS}
+            | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
+            for g in m["groups"]
+        ],
+        unwrappedBins=m["unwrappedBins"],
+        unsandboxedGui=m.get("unsandboxedGui", []),
+        chromiumSandbox=m.get("chromiumSandbox", []),
+        desktopComponents=m.get("desktopComponents", {}).get("detected", []),
+        desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
+    )
+    return row
+
+
+def unknown_app(g):
+    """A sandboxed group on the strict profile because nothing identifies
+    it (no Flathub entry, no override) and no apps.* entry touched it."""
+    return (
+        not g.get("passthrough")
+        and g.get("method") in UNKNOWN_METHODS
+        and g.get("source") == "strict"
+        and not any(str(x).startswith("module:apps.") for x in g.get("layers") or [])
+    )
+
+
+def _row_lines(r):
+    """The report.txt lines of one package."""
+    out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
+    if r["reason"] == "home-manager-path":
+        out.append(
+            "    (Home Manager's packages are wrapped by its own module: see the Home"
+            " Manager sections below or home-manager.users.<user>.home.flatnixReport)"
+        )
+    if r.get("unsandboxedGui"):
+        if r["reason"] == "desktop-component":
+            out.append(
+                "    (desktop component; desktop entries {} stay UNSANDBOXED)".format(
+                    ",".join(r["unsandboxedGui"])
+                )
+            )
+        else:
+            out.append(
+                "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
+                " extraPackagesToWrap forces wrapping)".format(",".join(r["unsandboxedGui"]))
+            )
+    for c in r.get("desktopComponents") or []:
+        if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
+            out.append(
+                '    (UNSANDBOXED desktop component: {}; desktopComponents = "report-only"'
+                " or extraPackagesToWrap sandboxes it)".format("; ".join(c["evidence"]))
+            )
+        elif c.get("sandboxed"):
+            out.append(
+                "    (CHECK: desktop component {} is SANDBOXED ({}): {}; it may not work)".format(
+                    c["owner"],
+                    "desktopComponents = report-only"
+                    if r.get("desktopComponentsMode") == "report-only"
+                    else "extraPackagesToWrap",
+                    "; ".join(c["evidence"]),
+                )
+            )
+        else:
+            out.append(
+                "    (desktop component {} stays UNSANDBOXED: {})".format(
+                    c["owner"], "; ".join(c["evidence"])
+                )
+            )
+    if r.get("chromiumSandbox"):
+        disabled = any(g.get("innerSandboxDisabled") for g in r["groups"])
+        out.append(
+            "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
+            " flatnix, {})".format(
+                ",".join(r["chromiumSandbox"]),
+                "so it is disabled" if disabled else "it may need --no-sandbox",
+            )
+        )
+    for g in r["groups"]:
+        if g.get("passthrough") and g.get("launcher"):
+            loud = any("UNSANDBOXED" in x for x in g.get("evidence") or [])
+            out.append(
+                "    {}launcher entries {} stay unsandboxed ({}): {}".format(
+                    "CHECK: " if loud else "",
+                    ",".join(g.get("desktopFiles") or []),
+                    g["passthrough"],
+                    "; ".join(g.get("evidence") or []),
+                )
+            )
+            continue
+        flags = []
+        if g.get("launcher") and g.get("evidence"):
+            flags.append("launcher: " + "; ".join(g["evidence"]))
+        if unknown_app(g):
+            key = (
+                '"{}"'.format(g["appId"]) if g.get("launcher") or not r.get("pname") else r["pname"]
+            )
+            flags.append(
+                "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
+                f" names, no host files): grant permissions with apps.{key}.permissions or"
+                " exclude it"
+            )
+        if g.get("source") == "strict" and g.get("heuristicCandidates"):
+            # never adopted automatically (see appid.resolve step 5)
+            flags.append(
+                "CHECK: possible Flathub match {}; add an alias or appId override".format(
+                    ",".join(g["heuristicCandidates"][:5])
+                )
+            )
+        if g.get("escapeGrantsDropped"):
+            flags.append(
+                "CHECK: host-escape grants not applied: {}; grant them with"
+                " apps.<name>.permissions if intended".format(" ".join(g["escapeGrantsDropped"]))
+            )
+        if g.get("broadGrants") and not g.get("passthrough"):
+            flags.append(
+                "NOTE: broad Flathub filesystem grant: {}; narrow it with"
+                " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
+            )
+        if g.get("innerSandboxDisabled"):
+            # architecture.md 8.3: no userns/setuid helper/zypak inside
+            flags.append(
+                "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
+                " isolated only by the flatnix sandbox".format(" ".join(g["innerSandboxDisabled"]))
+            )
+        if g.get("removedServices"):
+            flags.append(
+                "CHECK: D-Bus services removed: {}; exclude the package if it is a"
+                " desktop service".format(",".join(g["removedServices"]))
+            )
+        out.append(
+            "    {!s:<40} method={!s:<11} source={}{}".format(
+                g["appId"],
+                g["method"],
+                g["source"],
+                "".join(f"  ({x})" for x in flags),
+            )
+        )
+    return out
+
+
 def cmd_report(argv):
     attrs = _attrs()
     entries = attrs["flatnix"]["report"]
+    sections = attrs["flatnix"].get("sections") or []
     out = attrs["outputs"]["out"]
-    rows = []
-    for e in entries:
-        row = {"package": e["name"], "pname": e.get("pname")}
-        if e.get("spec") is None:
-            row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
-        else:
-            try:
-                m = classify_spec(e["spec"])
-                row.update(
-                    decision=m["decision"],
-                    reason=m["reason"],
-                    groups=[
-                        {
-                            k: g.get(k)
-                            for k in (
-                                "appId",
-                                "method",
-                                "source",
-                                "desktopFiles",
-                                "heuristicCandidates",
-                                "passthrough",
-                                "escapeGrantsDropped",
-                                "broadGrants",
-                                "innerSandboxDisabled",
-                            )
-                        }
-                        | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
-                        for g in m["groups"]
-                    ],
-                    unwrappedBins=m["unwrappedBins"],
-                    unsandboxedGui=m.get("unsandboxedGui", []),
-                    chromiumSandbox=m.get("chromiumSandbox", []),
-                )
-            except (BuildError, ContextError) as ex:
-                row.update(decision="error", reason=str(ex), groups=[])
-        rows.append(row)
+    rows = [_report_row(e) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
     # entry (informational: Flatpak grants the same).
     broad = [
@@ -234,73 +369,52 @@ def cmd_report(argv):
         for g in r["groups"]
         if g.get("broadGrants") and not g.get("passthrough")
     ]
+    # Everything that runs unsandboxed because of a package-level signal
+    # (architecture.md 5.1.1, 5.1.2): listed loudly with its evidence.
+    components = [
+        {"package": r["package"], "owner": c["owner"], "evidence": c["evidence"]}
+        for r in rows
+        for c in r.get("desktopComponents") or []
+        if not c.get("sandboxed")
+    ]
+    launchers = [
+        {
+            "package": r["package"],
+            "desktopFiles": g.get("desktopFiles") or [],
+            "reason": g["passthrough"],
+            "evidence": g.get("evidence") or [],
+        }
+        for r in rows
+        for g in r["groups"]
+        if g.get("passthrough") and g.get("launcher")
+    ]
+    included = []
+    for sec in sections:
+        try:
+            with open(os.path.join(sec["path"], "report.json"), encoding="utf-8") as f:
+                rep = json.load(f)
+            with open(os.path.join(sec["path"], "report.txt"), encoding="utf-8") as f:
+                txt = f.read()
+        except (OSError, ValueError) as ex:
+            rep, txt = None, f"(cannot read {sec['path']}: {ex})\n"
+        included.append((sec["label"], rep, txt))
     os.makedirs(out)
     with open(os.path.join(out, "report.json"), "w") as f:
-        json.dump({"schemaVersion": 1, "packages": rows, "broadGrants": broad}, f, indent=2)
+        json.dump(
+            {
+                "schemaVersion": 1,
+                "packages": rows,
+                "broadGrants": broad,
+                "unsandboxedComponents": components,
+                "unsandboxedLaunchers": launchers,
+                "sections": [{"label": lbl, "report": rep} for lbl, rep, _t in included],
+            },
+            f,
+            indent=2,
+        )
     with open(os.path.join(out, "report.txt"), "w") as f:
         for r in rows:
-            f.write("{!s:<40} {!s:<12} {}\n".format(r["package"], r["decision"], r["reason"] or ""))
-            if r["reason"] == "home-manager-path":
-                f.write(
-                    "    (Home Manager's packages are wrapped by its own module: see"
-                    " home-manager.users.<user>.home.flatnixReport)\n"
-                )
-            if r.get("unsandboxedGui"):
-                f.write(
-                    "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
-                    " extraPackagesToWrap forces wrapping)\n".format(",".join(r["unsandboxedGui"]))
-                )
-            if r.get("chromiumSandbox"):
-                disabled = any(g.get("innerSandboxDisabled") for g in r["groups"])
-                f.write(
-                    "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
-                    " flatnix, {})\n".format(
-                        ",".join(r["chromiumSandbox"]),
-                        "so it is disabled" if disabled else "it may need --no-sandbox",
-                    )
-                )
-            for g in r["groups"]:
-                flags = []
-                if g.get("source") == "strict" and g.get("heuristicCandidates"):
-                    # never adopted automatically (see appid.resolve step 5)
-                    flags.append(
-                        "CHECK: possible Flathub match {}; add an alias or appId override".format(
-                            ",".join(g["heuristicCandidates"][:5])
-                        )
-                    )
-                if g.get("escapeGrantsDropped"):
-                    flags.append(
-                        "CHECK: host-escape grants not applied: {}; grant them with"
-                        " apps.<name>.permissions if intended".format(
-                            " ".join(g["escapeGrantsDropped"])
-                        )
-                    )
-                if g.get("broadGrants") and not g.get("passthrough"):
-                    flags.append(
-                        "NOTE: broad Flathub filesystem grant: {}; narrow it with"
-                        " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
-                    )
-                if g.get("innerSandboxDisabled"):
-                    # architecture.md 8.3: no userns/setuid helper/zypak inside
-                    flags.append(
-                        "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
-                        " isolated only by the flatnix sandbox".format(
-                            " ".join(g["innerSandboxDisabled"])
-                        )
-                    )
-                if g.get("removedServices"):
-                    flags.append(
-                        "CHECK: D-Bus services removed: {}; exclude the package if it is a"
-                        " desktop service".format(",".join(g["removedServices"]))
-                    )
-                f.write(
-                    "    {!s:<40} method={!s:<11} source={}{}\n".format(
-                        g["appId"],
-                        g["method"],
-                        g["source"],
-                        "".join(f"  ({x})" for x in flags),
-                    )
-                )
+            f.write("".join(x + "\n" for x in _row_lines(r)))
         if broad:
             f.write(
                 "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"
@@ -312,6 +426,31 @@ def cmd_report(argv):
                         b["pname"] or b["package"], b["appId"], " ".join(b["filesystems"])
                     )
                 )
+        if components:
+            f.write(
+                "\nUnsandboxed: desktop components (package-declared signals; set"
+                ' desktopComponents = "report-only" to sandbox them):\n'
+            )
+            for c in components:
+                f.write(
+                    "    {!s:<40} {}\n".format(
+                        c["owner"]
+                        if c["owner"] == c["package"]
+                        else "{} (in {})".format(c["owner"], c["package"]),
+                        "; ".join(c["evidence"]),
+                    )
+                )
+        if launchers:
+            f.write("\nUnsandboxed: launcher entries (they start no sandboxable app):\n")
+            for x in launchers:
+                f.write(
+                    "    {!s:<40} {}: {}\n".format(
+                        ",".join(x["desktopFiles"]), x["reason"], "; ".join(x["evidence"])
+                    )
+                )
+        for label, _rep, txt in included:
+            f.write(f"\n=== {label} ===\n")
+            f.write(txt if txt.endswith("\n") or not txt else txt + "\n")
     return 0
 
 

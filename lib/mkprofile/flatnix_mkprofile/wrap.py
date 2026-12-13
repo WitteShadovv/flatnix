@@ -14,6 +14,7 @@ import stat
 import sys
 
 from . import appid as appid_mod
+from . import component as comp_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
@@ -184,6 +185,19 @@ ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
+# Launcher-only packages (architecture.md 5.1.2): nothing but desktop
+# entries and their icons (makeDesktopItem, Home Manager's
+# xdg.desktopEntries). Each entry is classified by the program it starts.
+LAUNCHER_TREES = ("share/applications/", "share/icons/", "share/pixmaps/", "nix-support/")
+LAUNCHER_MAX_FILES = 2000
+# A store path built from the configuration as glue (writeShellScript,
+# writeShellScriptBin, a small compiled helper): one file, or nothing but
+# programs. Anything with share/ (desktop entries, metainfo, data) is a
+# package in its own right.
+GLUE_TREES = ("bin/", "sbin/", "libexec/", "nix-support/")
+GLUE_MAX_FILES = 64
+# The two methods of an app ID that no Flathub entry backs.
+UNKNOWN_METHODS = ("synthesized", "own-id")
 
 
 class BuildError(Exception):
@@ -307,6 +321,7 @@ class Item:
         self.owner = None  # set by Plan
         self.exec_owner = None
         self.exec_prog = None
+        self.exec_path = None  # resolved Exec program (store path), if any
         self.kf = None
         self.qualifies = False
         self.desktop_id = None
@@ -339,10 +354,12 @@ class Group:
         self.profile_rel = None
         self.closure_rel = None
         self.extra_args = []
+        self.evidence = []  # why a launcher entry got its decision
+        self.launcher = False  # entries of a launcher-only package (5.1.2)
 
 
 class Plan:
-    def __init__(self, spec, outputs=None, graph=None, mode="wrap"):
+    def __init__(self, spec, outputs=None, graph=None, mode="wrap", db=None, scanner=None):
         self.spec = spec
         self.mode = mode
         self.pkg = spec["package"]
@@ -363,7 +380,7 @@ class Plan:
         data = spec.get("data") or {}
         dbs = spec.get("db") or {}
         arch = (spec.get("profileDefaults") or {}).get("flatpakInfo", {}).get("arch", "x86_64")
-        self.db = appid_mod.Database(
+        self.db = db or appid_mod.Database(
             dbs.get("permissions"),
             dbs.get("desktopIndex"),
             dbs.get("meta"),
@@ -400,6 +417,16 @@ class Plan:
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
         self.chromium = []
+        # desktop components (architecture.md 5.1.1)
+        self.component_mode = spec.get("desktopComponents") or "unsandboxed"
+        if self.component_mode not in ("unsandboxed", "report-only"):
+            raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
+        self.scanner = scanner or comp_mod.ExecScanner()
+        self.components = {}  # owner -> [evidence]
+        # The package is a trivial-builder output (preferLocalBuild and not
+        # substitutable): built from the configuration, not fetched.
+        self.local_only = bool(self.pkg.get("localOnly"))
+        self.launcher_only = False
 
     # -- scanning ----------------------------------------------------------
 
@@ -716,6 +743,8 @@ class Plan:
             return "already-wrapped"
         if owner in self.markers:
             return "system-component:" + self.markers[owner][0]
+        if owner in self.components and self.component_mode == "unsandboxed":
+            return "desktop-component"
         pn = parse_drv_name(store_name(owner))[0]
         if pn in self.user_excludes:
             return "excluded"
@@ -754,6 +783,7 @@ class Plan:
                 try:
                     argv = parse_exec(ex)
                     it.exec_prog, tgt = self.exec_target(argv)
+                    it.exec_path = tgt
                     if tgt:
                         it.exec_owner = (
                             self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -838,8 +868,28 @@ class Plan:
             and it.qualifies
             and not self.owner_excluded(it.owner)
         ]
+        # Desktop components (5.1.1). Only owners with launcher entries, i.e.
+        # those that would otherwise be sandboxed, are examined.
+        for owner in sorted({it.owner for it in qual}, key=str):
+            ev = self.component_signals(owner, [it for it in qual if it.owner == owner])
+            if ev:
+                self.components[owner] = ev
+        if SELF in self.components and not self.force and self.component_mode == "unsandboxed":
+            self.unsandboxed_gui = sorted(
+                it.desktop_id for it in self.items if it.kind == "desktop" and it.qualifies
+            )
+            log(
+                "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
+                ' (desktopComponents = "report-only" or extraPackagesToWrap'
+                " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
+            )
+            return self._passthrough("desktop-component")
+        qual = [it for it in qual if not self.owner_excluded(it.owner)]
         if not qual and not self.force:
             return self._passthrough("no-gui-entry")
+        if not self.force and self.is_launcher_only():
+            self.launcher_only = True
+            return self._finish_groups(self.launcher_groups())
 
         # union-find over owner keys
         parent = {}
@@ -982,9 +1032,13 @@ class Plan:
             g.units.append(it)
             if it.dropin_of is None:
                 unit_group.setdefault(it.name, g)
-        self.groups = list(groups.values()) + synth
+        return self._finish_groups(list(groups.values()) + synth)
+
+    def _finish_groups(self, groups):
+        self.groups = groups
         for g in self.groups:
-            self.resolve_group(g)
+            if g.res is None and not g.passthrough:
+                self.resolve_group(g)
         self.merge_same_appid()
         for g in self.groups:
             self.check_group_policy(g)
@@ -994,12 +1048,324 @@ class Plan:
             return self._passthrough(reasons[0])
         self.decision = "wrapped"
         self.detect_chromium()
+        for g in live:
+            if g.res and g.res["method"] in UNKNOWN_METHODS and self.policy == "strict":
+                log(
+                    f"note: {g.app_id} is an unknown app (no Flathub entry): the strict"
+                    " profile applies (no network, no bus names, no host files)"
+                )
         return self
 
     def _passthrough(self, reason):
         self.decision = "passthrough"
         self.reason = reason
         return self
+
+    # -- desktop components (architecture.md 5.1.1) --------------------------
+
+    def _owner_roots(self, owner):
+        """(directories to look in, store roots that count as the owner's)."""
+        if owner == SELF:
+            return [self.orig[o] for o in self.oti], self.self_roots
+        return [owner], {owner}
+
+    def _own_files(self, roots, own, rel_dirs, suffix=None):
+        out = []
+        for r in roots:
+            for rd in rel_dirs:
+                d = os.path.join(r, rd)
+                for fn in self._listdir(d):
+                    p = os.path.join(d, fn)
+                    if suffix and not fn.endswith(suffix):
+                        continue
+                    if not os.path.isfile(p) or store_root(os.path.realpath(p)) not in own:
+                        continue
+                    out.append((fn, p))
+        return out
+
+    @staticmethod
+    def _starts_own(text, own, bin_names):
+        """True if a unit or D-Bus service text starts one of the owner's
+        programs (a store path of the owner, or the name of one of its bins):
+        a declaration that starts nothing of the package is no signal."""
+        if any(r in own for r in store_refs(text)):
+            return True
+        for prog in re.findall(r"(?m)^[ \t]*Exec[A-Za-z]*[ \t]*=[ \t]*[-@:+!|]*(\S+)", text):
+            if "/" not in prog and prog in bin_names:
+                return True
+        return False
+
+    def component_signals(self, owner, entries):
+        """Evidence that `owner` is a desktop component, [] if none. Signals
+        (each one generic, none a program name):
+        - its programs (bins and the Exec targets of its entries, through
+          wrapper chains and shared libraries) carry the client code of
+          privileged Wayland protocols of MIN_FAMILIES capability families;
+        - it ships a systemd user unit bound to the graphical session that
+          starts one of its programs;
+        - it ships a D-Bus session service for a session-infrastructure name
+          (notifications, tray watcher, screensaver, a11y bus, portal
+          backend) that starts one of its programs."""
+        roots, own = self._owner_roots(owner)
+        ev = []
+        bins = self._own_files(roots, own, ("bin", "sbin"))
+        bin_names = {fn for fn, _p in bins}
+        progs = [p for _fn, p in bins if is_executable_file(p)]
+        progs += [it.exec_path for it in entries if it.exec_path]
+        found = self.scanner.scan(progs)
+        fams = comp_mod.wayland_families(found)
+        if len(fams) >= comp_mod.MIN_FAMILIES:
+            names = sorted(found)
+            ev.append(
+                "Wayland {} ({}{} in {})".format(
+                    "+".join(fams),
+                    " ".join(names[:4]),
+                    " ..." if len(names) > 4 else "",
+                    comp_mod.short(found[names[0]]),
+                )
+            )
+        unit_names = set()
+        for fn, p in self._own_files(roots, own, UNIT_DIRS):
+            unit_names.add(fn)
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    text = f.read(SWEEP_MAX)
+            except OSError:
+                continue
+            binding = comp_mod.unit_session_binding(text)
+            if binding and self._starts_own(text, own, bin_names):
+                ev.append(f"systemd user unit {fn} ({binding})")
+        for _fn, p in self._own_files(roots, own, ("share/dbus-1/services",), ".service"):
+            try:
+                kf = KeyFile.load(p)
+            except (OSError, UnicodeDecodeError):
+                continue
+            name = kf.get("D-BUS Service", "Name")
+            if not comp_mod.bus_name_is_session_infrastructure(name):
+                continue
+            text = "Exec=" + (kf.get("D-BUS Service", "Exec") or "")
+            if self._starts_own(text, own, bin_names) or (
+                kf.get("D-BUS Service", "SystemdService") in unit_names
+            ):
+                ev.append(f"D-Bus session service {name}")
+        return ev
+
+    # -- launcher-only packages (architecture.md 5.1.2) ------------------------
+
+    def is_launcher_only(self):
+        """True if the package holds nothing but desktop entries (and
+        icons): a launcher, as makeDesktopItem or Home Manager's
+        xdg.desktopEntries build."""
+        n = 0
+        for o in self.oti:
+            root = self.orig[o]
+            for dirpath, dirnames, filenames in os.walk(root):
+                rel = os.path.relpath(dirpath, root)
+                names = list(filenames) + [
+                    d for d in dirnames if os.path.islink(os.path.join(dirpath, d))
+                ]
+                for fn in names:
+                    n += 1
+                    if n > LAUNCHER_MAX_FILES:
+                        return False
+                    relf = os.path.normpath(os.path.join(rel, fn))
+                    if not relf.startswith(LAUNCHER_TREES):
+                        return False
+        return any(it.kind == "desktop" and it.qualifies for it in self.items)
+
+    @staticmethod
+    def glue_shaped(root):
+        """A single small file, or a directory with nothing but a few small
+        programs (see GLUE_TREES), that is not one output of a multi-output
+        package (it would reference its sibling, e.g. <name>-bin -> <name>)."""
+        if os.path.isfile(root):
+            files = [root]
+        elif os.path.isdir(root):
+            files = []
+            for dirpath, dirnames, filenames in os.walk(root):
+                rel = os.path.relpath(dirpath, root)
+                for fn in list(filenames) + [
+                    d for d in dirnames if os.path.islink(os.path.join(dirpath, d))
+                ]:
+                    if len(files) >= GLUE_MAX_FILES:
+                        return False
+                    if not os.path.normpath(os.path.join(rel, fn)).startswith(GLUE_TREES):
+                        return False
+                    files.append(os.path.join(dirpath, fn))
+            if not files:
+                return False
+        else:
+            return False
+        name = store_name(root)
+        for f in files:
+            try:
+                if os.path.getsize(f) > SWEEP_MAX:
+                    return False  # a real program, not glue
+                with open(f, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            for ref in store_refs(data.decode("utf-8", "replace")):
+                if ref != root and name.startswith(store_name(ref) + "-"):
+                    return False
+        return True
+
+    @staticmethod
+    def has_app_identity(root):
+        if not os.path.isdir(root):
+            return False
+        for d in ("share/applications", "share/metainfo", "share/appdata"):
+            try:
+                if any(f.endswith((".desktop", ".xml")) for f in os.listdir(os.path.join(root, d))):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def glue_notes(self, path, root):
+        """Apps (packages with an identity) that glue starts by store path:
+        they run unsandboxed through this launcher."""
+        notes = []
+        if not os.path.isfile(path):
+            return notes
+        try:
+            if os.path.getsize(path) > SWEEP_MAX:
+                return notes
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return notes
+        for ref in sorted(store_refs(data.decode("utf-8", "replace"))):
+            if ref != root and self.has_app_identity(ref):
+                notes.append(f"starts {store_name(ref)} by store path (UNSANDBOXED)")
+        return notes
+
+    def sub_plan(self, root):
+        """Classification of `root` as if it were installed itself."""
+        name = store_name(root)
+        pn, ver = parse_drv_name(name)
+        spec = dict(self.spec)
+        spec["package"] = {
+            "name": name,
+            "pname": pn,
+            "version": ver or None,
+            "mainProgram": None,
+            "homepage": None,
+            "outputs": {"out": root},
+            "otherOutputs": {},
+            "outputsToInstall": ["out"],
+            "localOnly": False,
+        }
+        spec["appIdOverride"] = None
+        spec["force"] = False
+        sub = Plan(spec, mode="classify", db=self.db, scanner=self.scanner)
+        sub.classify()
+        return sub
+
+    def launcher_decision(self, it):
+        """("app", root, res) | ("passthrough", reason, evidence) | ("default",)."""
+        tgt = it.exec_path
+        prog = it.exec_prog or "(none)"
+        if tgt and tgt.startswith(STORE + "/"):
+            root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+            if root in (None, SELF):
+                return ("default",)
+            starts = f"Exec starts {comp_mod.short(tgt)}"
+            ex = self.owner_excluded(root)
+            if ex:
+                return ("passthrough", "launcher:" + ex, [starts])
+            sub = self.sub_plan(root)
+            if sub.decision == "wrapped":
+                live = [g for g in sub.groups if not g.passthrough]
+                g = next((g for g in live if SELF in g.owners), live[0])
+                return ("app", root, g.res, [starts + f" ({g.app_id}, as {store_name(root)})"])
+            if sub.reason != "no-gui-entry":
+                ev = [starts + f" ({sub.reason})"] + sub.components.get(SELF, [])
+                return ("passthrough", "launcher:" + sub.reason, ev)
+            if self.local_only and self.glue_shaped(root):
+                return (
+                    "passthrough",
+                    "user-launcher",
+                    [starts + ", built by the configuration"] + self.glue_notes(tgt, root),
+                )
+            return ("default",)
+        if (
+            tgt is None
+            and it.exec_prog is not None
+            and "/" not in prog
+            and prog not in self.bin_index
+            and self.local_only
+        ):
+            return ("passthrough", "user-launcher", [f"Exec runs {prog} from PATH"])
+        return ("default",)
+
+    def launcher_groups(self):
+        """Groups of a launcher-only package: each entry follows the program
+        it starts. An app (a package with desktop entries or metainfo) gives
+        the entry its own identity and permissions, as if that package were
+        installed; an excluded, system or desktop component, or an already
+        wrapped target leaves the entry alone; glue that the configuration
+        built (a trivial-builder launcher starting a script or small helper
+        without an identity) is trusted like the configuration itself. All
+        other entries are wrapped as the launcher package's own app."""
+        groups = {}
+        default = []
+        for it in self.items:
+            if (
+                it.kind != "desktop"
+                or it.kf is None
+                or not it.kf.has_group("Desktop Entry")
+                or it.kf.get("Desktop Entry", "Type") != "Application"
+            ):
+                continue
+            d = self.launcher_decision(it)
+            if d[0] == "app":
+                _k, root, res, ev = d
+                g = groups.get(root)
+                if g is None:
+                    g = groups[root] = Group(root)
+                    g.owners = {root}
+                    g.res = dict(res)
+                    g.app_id = res["appId"]
+                    g.launcher = True
+                g.evidence += [e for e in ev if e not in g.evidence]
+            elif d[0] == "passthrough":
+                _k, reason, ev = d
+                key = ("passthrough", reason)
+                g = groups.get(key)
+                if g is None:
+                    g = groups[key] = Group(key)
+                    g.passthrough = reason
+                    g.launcher = True
+                g.evidence += [e for e in ev if e not in g.evidence]
+            else:
+                default.append(it)
+                continue
+            it.group = g
+            g.desktops.append(it)
+        for g in groups.values():
+            qual = sorted((it for it in g.desktops if it.qualifies), key=lambda x: x.desktop_id)
+            rest = sorted((it for it in g.desktops if not it.qualifies), key=lambda x: x.desktop_id)
+            g.desktops = qual + rest
+            g.primary = g.desktops[0] if g.desktops else None
+            if g.passthrough:
+                log(
+                    "{}: launcher entries {} stay unsandboxed ({}: {})".format(
+                        self.pkg["name"],
+                        ",".join(it.desktop_id for it in g.desktops),
+                        g.passthrough,
+                        "; ".join(g.evidence),
+                    )
+                )
+        out = list(groups.values())
+        if default:
+            g = Group(SELF)
+            g.owners = {SELF}
+            g.desktops = default
+            for it in default:
+                it.group = g
+            out.insert(0, g)
+        return out
 
     # -- per group ---------------------------------------------------------
 
@@ -1109,7 +1475,9 @@ class Plan:
         by = {}
         merged = []
         for g in self.groups:
-            if g.app_id in by:
+            if g.passthrough or g.app_id is None:
+                merged.append(g)
+            elif g.app_id in by:
                 h = by[g.app_id]
                 h.owners |= g.owners
                 for attr in (
@@ -1130,6 +1498,8 @@ class Plan:
         self.groups = merged
 
     def check_group_policy(self, g):
+        if g.passthrough:
+            return
         for _key, ent in self.override_entries(g):
             if ent.get("enable") is False:
                 g.passthrough = "disabled"
@@ -1434,8 +1804,12 @@ class Plan:
 
             default = self.default_command(g, path, closure_set)
             g.alias = None
+            # A launcher entry does not get an app-ID alias: the target
+            # package ships its own desktop file of that name (a collision
+            # in buildEnv when both are installed).
             if (
-                g.primary is not None
+                not g.launcher
+                and g.primary is not None
                 and g.primary.kind == "desktop"
                 and g.primary.desktop_id != g.app_id + ".desktop"
                 and not any(
@@ -2193,6 +2567,9 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+                "layers": (g.profile or {}).get("match", {}).get("layers", []),
+                "launcher": g.launcher,
+                "evidence": list(g.evidence),
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough
@@ -2209,6 +2586,19 @@ class Plan:
             "ignoredMarkers": sorted(getattr(self, "ignored_markers", [])),
             "unsandboxedGui": self.unsandboxed_gui,
             "chromiumSandbox": self.chromium,
+            "desktopComponents": {
+                "mode": self.component_mode,
+                "detected": [
+                    {
+                        "owner": self.pkg["name"] if o == SELF else store_name(o),
+                        "evidence": ev,
+                        "sandboxed": self.decision == "wrapped"
+                        and any(o in g.owners for g in self.groups if not g.passthrough),
+                    }
+                    for o, ev in sorted(self.components.items(), key=lambda kv: str(kv[0]))
+                ],
+            },
+            "launcherOnly": self.launcher_only,
         }
 
 

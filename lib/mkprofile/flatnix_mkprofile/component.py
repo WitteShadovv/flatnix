@@ -1,0 +1,366 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Desktop-component detection (architecture.md 5.1.1). A desktop component
+# is a program that is part of the session itself (bar, shell, launcher,
+# notification daemon, lock screen, portal backend, screen reader, ...): it
+# needs privileges that a Flatpak-equivalent sandbox withholds by design, so
+# it cannot work sandboxed at all. The signals are generic capabilities
+# (Wayland protocol and D-Bus interface names, session units), never program
+# names. They are package-controlled: a package can declare itself a
+# component, exactly as it can ship a wayland-sessions file (system
+# component). The report lists every component with its evidence, and
+# `desktopComponents = "report-only"` keeps them sandboxed.
+
+import mmap
+import os
+import re
+import stat
+import struct
+
+# Wayland globals that a compositor hides from clients behind a
+# security-context listener (sway's is_privileged(), the set that
+# tests/vm/wayland.nix checks) and that ordinary applications do not bind,
+# grouped by the capability they give. A program is a desktop component when
+# it carries the client code of privileged protocols of at least two of
+# these families (MIN_FAMILIES).
+PRIVILEGED_WAYLAND = {
+    # panels, bars, docks, launchers, OSDs, wallpapers
+    "zwlr_layer_shell_v1": "layer-shell",
+    # lock screens
+    "ext_session_lock_manager_v1": "session-lock",
+    # task bars, window switchers, workspace indicators
+    "zwlr_foreign_toplevel_manager_v1": "window-management",
+    "ext_foreign_toplevel_list_v1": "window-management",
+    "ext_workspace_manager_v1": "window-management",
+    # screenshot and screen recording tools
+    "zwlr_screencopy_manager_v1": "screen-capture",
+    "ext_image_copy_capture_manager_v1": "screen-capture",
+    "zwlr_export_dmabuf_manager_v1": "screen-capture",
+    # display configuration, DPMS, night light
+    "zwlr_output_manager_v1": "output-control",
+    "zwlr_output_power_manager_v1": "output-control",
+    "zwlr_gamma_control_manager_v1": "output-control",
+    # on-screen keyboards, input injection, input methods, remote desktop
+    "zwp_virtual_keyboard_manager_v1": "input-injection",
+    "zwlr_virtual_pointer_manager_v1": "input-injection",
+    "zwp_input_method_manager_v2": "input-injection",
+    "ext_transient_seat_manager_v1": "input-injection",
+}
+# One family is not enough: toolkits and apps compile in optional support for
+# one privileged protocol without being components (Zed/gpui and KDE apps
+# through LayerShellQt carry zwlr_layer_shell_v1). Bars, shells and display
+# tools use several.
+MIN_FAMILIES = 2
+# Hidden as well, but NOT signals, because ordinary toolkits and apps bind
+# them (checked against nixpkgs builds): zxdg_output_manager_v1 (GTK 4,
+# Qt 5, SDL 3, Electron), zwp_keyboard_shortcuts_inhibit_manager_v1 (GTK 4,
+# SDL 3, Electron, VM/remote viewers), zwlr_data_control_manager_v1 and
+# ext_data_control_manager_v1 (Qt 6's QtWaylandClient and mpv, for the
+# clipboard), wp_security_context_manager_v1 (sandbox launchers),
+# wp_drm_lease_device_v1 (VR runtimes). ext_idle_notifier_v1 is not hidden
+# (and Electron binds it).
+#
+# Protocol catalogs: some programs compile in the client code of a whole
+# protocol collection whether they bind it or not (the Rust
+# wayland-protocols and wayland-protocols-wlr crates; e.g. Tauri apps carry
+# every staging and wlr protocol). Interface names that no current client
+# binds (Weston's fullscreen shell and input-method v1, the deprecated wlr
+# input inhibitor) or that only sandbox engines bind (security-context)
+# betray such a catalog; protocol names in a file that has one of these say
+# nothing and are ignored.
+CATALOG_MARKERS = (
+    "zwp_fullscreen_shell_v1",
+    "zwp_input_method_context_v1",
+    "zwlr_input_inhibit_manager_v1",
+    "wp_security_context_manager_v1",
+)
+
+
+def wayland_families(found):
+    """Sorted capability families of the protocol names in `found`."""
+    return sorted({PRIVILEGED_WAYLAND[p] for p in found if p in PRIVILEGED_WAYLAND})
+
+
+# D-Bus names of session infrastructure: owning one is the job of a desktop
+# component. None of them is an own-name of any Flathub app (a sandboxed app
+# may own org.freedesktop.secrets, e.g. password managers, so it is not
+# here).
+SESSION_BUS_NAMES = (
+    "org.freedesktop.Notifications",  # notification daemons
+    "org.kde.StatusNotifierWatcher",  # tray hosts
+    "org.freedesktop.ScreenSaver",  # screen lockers, idle managers
+    "org.a11y.Bus",  # the accessibility bus
+)
+SESSION_BUS_PREFIXES = ("org.freedesktop.impl.portal.",)  # portal backends
+
+# systemd user targets of the graphical session. A unit that is part of
+# (or wanted by) one of them is started with the session.
+GRAPHICAL_TARGET_RE = re.compile(
+    r"^(?:graphical-session(?:-pre)?\.target|wayland-session[A-Za-z0-9_.@-]*\.target)$"
+)
+UNIT_BIND_KEYS = ("PartOf", "BindsTo", "Requisite", "Requires")
+UNIT_INSTALL_KEYS = ("WantedBy", "RequiredBy", "UpheldBy")
+
+# Bounds of the executable scan (per scanned package).
+MAX_FILES = 400  # executables and shared libraries
+MAX_CHAIN = 4  # wrapper -> wrapper -> ... hops
+SMALL_ELF = 256 * 1024  # binary wrappers (makeBinaryWrapper) are ~16 KiB
+SCRIPT_MAX = 256 * 1024
+FOLLOW_MAX = 32  # store paths followed out of one wrapper
+
+PATH_RE = re.compile(
+    rb"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._?=@-]+)*"
+)
+
+PT_LOAD, PT_DYNAMIC = 1, 2
+DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
+
+
+def bus_name_is_session_infrastructure(name):
+    return bool(name) and (name in SESSION_BUS_NAMES or name.startswith(SESSION_BUS_PREFIXES))
+
+
+def short(path):
+    """/nix/store/<hash>-name/rel -> name/rel (for evidence strings)."""
+    if path.startswith("/nix/store/") and len(path) > 44:
+        return path[44:]
+    return path
+
+
+def _is_exec_file(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
+
+
+def _cstr(mm, off):
+    if off < 0 or off >= len(mm):
+        return ""
+    end = mm.find(b"\0", off, min(len(mm), off + 4096))
+    if end < 0:
+        return ""
+    return mm[off:end].decode("utf-8", "replace")
+
+
+def parse_elf(mm):
+    """(needed, runpath dirs, [(offset, size)] of .rodata*) of an ELF image,
+    or None if it is not ELF. Ranges are None when there are no section
+    headers (then the whole file is searched)."""
+    if len(mm) < 64 or mm[:4] != b"\x7fELF":
+        return None
+    cls, data = mm[4], mm[5]
+    end = "<" if data == 1 else ">"
+    try:
+        if cls == 2:
+            phoff, shoff = struct.unpack_from(end + "QQ", mm, 0x20)
+            phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(
+                end + "HHHHH", mm, 0x36
+            )
+
+            def ph(i):
+                t, _f, off, vaddr, _pa, filesz, _ms, _al = struct.unpack_from(
+                    end + "IIQQQQQQ", mm, phoff + i * phentsize
+                )
+                return t, off, vaddr, filesz
+
+            dyn_fmt, dyn_size = end + "qQ", 16
+            sh_fmt = end + "IIQQQQIIQQ"
+        elif cls == 1:
+            phoff, shoff = struct.unpack_from(end + "II", mm, 0x1C)
+            phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(
+                end + "HHHHH", mm, 0x2A
+            )
+
+            def ph(i):
+                t, off, vaddr, _pa, filesz, _ms, _f, _al = struct.unpack_from(
+                    end + "IIIIIIII", mm, phoff + i * phentsize
+                )
+                return t, off, vaddr, filesz
+
+            dyn_fmt, dyn_size = end + "iI", 8
+            sh_fmt = end + "IIIIIIIIII"
+        else:
+            return None
+        phdrs = [ph(i) for i in range(min(phnum, 256))]
+        loads = [p for p in phdrs if p[0] == PT_LOAD]
+
+        def v2o(vaddr):
+            for _t, off, va, fs in loads:
+                if va <= vaddr < va + fs:
+                    return vaddr - va + off
+            return None
+
+        needed, runpath = [], []
+        dyn = [p for p in phdrs if p[0] == PT_DYNAMIC]
+        if dyn:
+            _t, doff, _va, dsz = dyn[0]
+            entries = []
+            for i in range(min(dsz // dyn_size, 4096)):
+                tag, val = struct.unpack_from(dyn_fmt, mm, doff + i * dyn_size)
+                if tag == DT_NULL:
+                    break
+                entries.append((tag, val))
+            strtab = next((v for t, v in entries if t == DT_STRTAB), None)
+            stroff = v2o(strtab) if strtab is not None else None
+            if stroff is not None:
+                needed = [_cstr(mm, stroff + v) for t, v in entries if t == DT_NEEDED]
+                rp = [_cstr(mm, stroff + v) for t, v in entries if t == DT_RUNPATH]
+                if not rp:
+                    rp = [_cstr(mm, stroff + v) for t, v in entries if t == DT_RPATH]
+                for r in rp:
+                    runpath += [d for d in r.split(":") if d]
+        ranges = None
+        if shoff and shnum and shstrndx < shnum:
+            secs = [
+                struct.unpack_from(sh_fmt, mm, shoff + i * shentsize)
+                for i in range(min(shnum, 4096))
+            ]
+            stroff = secs[shstrndx][4]
+            ranges = []
+            for s in secs:
+                name = _cstr(mm, stroff + s[0])
+                if name == ".rodata" or name.startswith(".rodata."):
+                    ranges.append((s[4], s[5]))
+            if not ranges:
+                ranges = None
+        return [n for n in needed if n], runpath, ranges
+    except (struct.error, IndexError, ValueError, OverflowError):
+        return [], [], None
+
+
+class ExecScanner:
+    """Finds privileged Wayland protocol names in the programs a package
+    runs: its executables, the store programs their wrapper scripts and
+    binary wrappers exec (bounded chain), and the DT_NEEDED closure of every
+    ELF reached. Only .rodata is searched where section headers exist.
+    Results are cached per file for the lifetime of the scanner (one build)."""
+
+    def __init__(self):
+        self._hits = {}  # realpath -> frozenset(protocols)
+        self._elf = {}  # realpath -> parse_elf result
+        self.files = 0
+
+    def scan(self, entries):
+        """entries: paths of executables. Returns {protocol: file} (first
+        file where each protocol was found) and the number of files read."""
+        found = {}
+        seen = set()
+        queue = [(p, 0, True) for p in entries]
+        while queue:
+            path, depth, follow = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith("/nix/store/"):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_FILES:
+                break
+            hits, needed, refs = self._scan_file(real, follow)
+            for h in hits:
+                found.setdefault(h, real)
+            for lib in needed:
+                queue.append((lib, depth, False))
+            if follow and depth < MAX_CHAIN:
+                for r in refs:
+                    queue.append((r, depth + 1, True))
+        return found
+
+    def _scan_file(self, real, follow):
+        """(protocol hits, resolved DT_NEEDED libs, exec targets to follow)."""
+        try:
+            st = os.stat(real)
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                return (), (), ()
+            f = open(real, "rb")
+        except OSError:
+            return (), (), ()
+        with f:
+            try:
+                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                return (), (), ()
+            with mm:
+                self.files += 1
+                if mm[:4] == b"\x7fELF":
+                    info = self._elf.get(real)
+                    if info is None:
+                        info = parse_elf(mm) or ([], [], None)
+                        self._elf[real] = info
+                    needed, runpath, ranges = info
+                    hits = self._hits.get(real)
+                    if hits is None:
+                        hits = self._search(mm, ranges)
+                        self._hits[real] = hits
+                    libs = self._resolve_needed(real, needed, runpath)
+                    refs = ()
+                    if follow and st.st_size <= SMALL_ELF:
+                        refs = self._exec_refs(mm[:], real)
+                    return hits, libs, refs
+                if follow and mm[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
+                    return (), (), self._exec_refs(mm[:], real)
+        return (), (), ()
+
+    @staticmethod
+    def _search(mm, ranges):
+        spans = ranges or [(0, len(mm))]
+
+        def has(name):
+            needle = name.encode()
+            return any(mm.find(needle, off, off + size) >= 0 for off, size in spans)
+
+        out = frozenset(n for n in PRIVILEGED_WAYLAND if has(n))
+        if out and any(has(m) for m in CATALOG_MARKERS):
+            return frozenset()  # a protocol catalog: says nothing
+        return out
+
+    @staticmethod
+    def _resolve_needed(real, needed, runpath):
+        out = []
+        origin = os.path.dirname(real)
+        dirs = [d.replace("$ORIGIN", origin).replace("${ORIGIN}", origin) for d in runpath]
+        for n in needed:
+            if "/" in n:
+                cands = [n]
+            else:
+                cands = [os.path.join(d, n) for d in dirs]
+            for c in cands:
+                if c.startswith("/nix/store/") and os.path.isfile(c):
+                    out.append(c)
+                    break
+        return out
+
+    @staticmethod
+    def _exec_refs(data, real):
+        own = real[:44]
+        out = []
+        for m in dict.fromkeys(PATH_RE.findall(data)):
+            p = m.decode("ascii", "replace")
+            if p.count("/") < 4 or ".so" in os.path.basename(p):
+                continue  # a bare store root (directory) or a library
+            if p.startswith(own) and os.path.realpath(p) == real:
+                continue
+            if _is_exec_file(p):
+                out.append(p)
+                if len(out) >= FOLLOW_MAX:
+                    break
+        return out
+
+
+def unit_session_binding(text):
+    """'Key=target' of the first graphical-session binding of a unit, or None."""
+    section = None
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if line.startswith("["):
+            section = line
+            continue
+        if "=" not in line or line.startswith(("#", ";")):
+            continue
+        k, v = (x.strip() for x in line.split("=", 1))
+        keys = UNIT_BIND_KEYS if section == "[Unit]" else UNIT_INSTALL_KEYS
+        if section in ("[Unit]", "[Install]") and k in keys:
+            for t in v.split():
+                if GRAPHICAL_TARGET_RE.match(t):
+                    return f"{k}={t}"
+    return None

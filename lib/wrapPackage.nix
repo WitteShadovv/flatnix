@@ -208,6 +208,12 @@ let
           o: builtins.unsafeDiscardStringContext "${package.${o}}"
         );
         outputsToInstall = outputsToInstallOf package;
+        # A trivial-builder output (runCommandLocal, writeTextFile,
+        # makeDesktopItem, writeShellScript, symlinkJoin, ...): built from
+        # the configuration on this machine, never substituted. Launcher
+        # entries of such a package that start glue without an app identity
+        # are trusted like the configuration (architecture.md 5.1.2).
+        localOnly = (package.preferLocalBuild or false) && (package.allowSubstitutes or true) == false;
       };
       db = {
         permissions = "${database}/share/flatnix/flathub-permissions.json";
@@ -221,6 +227,8 @@ let
         nixOverrides = "${data.nixOverrides}";
       };
       policy = cfg.policy or "strict";
+      # architecture.md 5.1.1: "unsandboxed" or "report-only"
+      desktopComponents = cfg.desktopComponents or "unsandboxed";
       force = force || (cfg.force or false);
       useBuiltinExcludes = cfg.useBuiltinExcludes or true;
       appIdOverride = pnameEntry.appId;
@@ -450,6 +458,7 @@ let
       cfg = {
         overrides = args.overrides or { };
         policy = args.policy or "strict";
+        desktopComponents = args.desktopComponents or "unsandboxed";
       };
     in
     pkgs.runCommand "flatnix-classify-${package.name}.json"
@@ -478,8 +487,11 @@ let
     '';
 
   # Report over a package list (module's system.build.flatnixReport).
-  report =
-    cfg: packages:
+  # `sections`: [ { label; report = <another report derivation>; } ], whose
+  # report.txt and report.json are appended (the Home Manager users' reports
+  # in the NixOS report).
+  reportWithSections =
+    cfg: packages: sections:
     let
       entry =
         p:
@@ -510,7 +522,12 @@ let
       preferLocalBuild = true;
       allowSubstitutes = false;
       flatnix.report = map entry packages;
+      flatnix.sections = map (s: {
+        inherit (s) label;
+        path = "${s.report}";
+      }) sections;
     };
+  report = cfg: packages: reportWithSections cfg packages [ ];
 in
 {
   inherit
@@ -520,6 +537,7 @@ in
     resolveAppId
     parseFinishArgs
     report
+    reportWithSections
     builtinExcludes
     evalSkipReason
     mkSpec

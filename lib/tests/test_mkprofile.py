@@ -29,6 +29,7 @@ FIXDB = (
 )
 
 from flatnix_mkprofile import appid as A  # noqa: E402
+from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 
@@ -516,6 +517,111 @@ class KeyFileAndExec(unittest.TestCase):
         self.assertEqual(K.parse_exec(K.join_exec(["a b", 'q"`$\\'])), ["a b", 'q"`$\\'])
         self.assertEqual(K.escape("a\\b"), "a\\\\b")
         self.assertEqual(K.unescape("a\\\\b\\s"), "a\\b ")
+
+
+def _elf64(rodata=b"", other=b""):
+    """A minimal little-endian ELF64 image with section headers: [null,
+    .shstrtab, .rodata, .data]; `rodata` and `other` are section contents."""
+    import struct
+
+    shstr = b"\0.shstrtab\0.rodata\0.data\0"
+    body = shstr + rodata + other
+    off_shstr, off_ro = 64, 64 + len(shstr)
+    off_other = off_ro + len(rodata)
+    shoff = 64 + len(body)
+    hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 4, 1)
+
+    def sh(name, typ, off, size):
+        return struct.pack("<IIQQQQIIQQ", name, typ, 0, 0, off, size, 0, 0, 1, 0)
+
+    shdrs = (
+        sh(0, 0, 0, 0)
+        + sh(1, 3, off_shstr, len(shstr))
+        + sh(11, 1, off_ro, len(rodata))
+        + sh(19, 1, off_other, len(other))
+    )
+    return hdr + body + shdrs
+
+
+class DesktopComponentSignals(unittest.TestCase):
+    def test_bus_names(self):
+        for n in (
+            "org.freedesktop.Notifications",
+            "org.kde.StatusNotifierWatcher",
+            "org.freedesktop.ScreenSaver",
+            "org.a11y.Bus",
+            "org.freedesktop.impl.portal.desktop.gtk",
+        ):
+            self.assertTrue(D.bus_name_is_session_infrastructure(n), n)
+        for n in (
+            "org.freedesktop.secrets",  # password managers own it sandboxed
+            "org.kde.StatusNotifierItem-1-1",
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.NotificationsX",
+            "",
+            None,
+        ):
+            self.assertFalse(D.bus_name_is_session_infrastructure(n), n)
+
+    def test_unit_binding(self):
+        self.assertEqual(
+            D.unit_session_binding(
+                "[Unit]\nPartOf=graphical-session.target\n[Service]\nExecStart=x\n"
+            ),
+            "PartOf=graphical-session.target",
+        )
+        self.assertEqual(
+            D.unit_session_binding(
+                "[Service]\nExecStart=x\n[Install]\nWantedBy=wayland-session@sway.target\n"
+            ),
+            "WantedBy=wayland-session@sway.target",
+        )
+        # ordering only, other targets, or the key in the wrong section
+        for t in (
+            "[Unit]\nAfter=graphical-session.target\n",
+            "[Install]\nWantedBy=default.target\n",
+            "[Service]\nPartOf=graphical-session.target\n",
+            "[Unit]\n# PartOf=graphical-session.target\n",
+        ):
+            self.assertIsNone(D.unit_session_binding(t), t)
+
+    def test_families(self):
+        self.assertEqual(
+            D.wayland_families(["zwlr_layer_shell_v1", "ext_workspace_manager_v1"]),
+            ["layer-shell", "window-management"],
+        )
+        self.assertEqual(
+            D.wayland_families(["zwlr_screencopy_manager_v1", "ext_image_copy_capture_manager_v1"]),
+            ["screen-capture"],
+        )
+        for p in ("zxdg_output_manager_v1", "zwlr_data_control_manager_v1"):
+            self.assertNotIn(p, D.PRIVILEGED_WAYLAND)
+
+    def test_search_rodata_only(self):
+        names = b"\0zwlr_layer_shell_v1\0ext_session_lock_manager_v1\0xdg_wm_base\0"
+        img = _elf64(rodata=names)
+        needed, runpath, ranges = D.parse_elf(img)
+        self.assertEqual((needed, runpath), ([], []))
+        self.assertEqual(len(ranges), 1)
+        self.assertEqual(
+            D.ExecScanner._search(img, ranges),
+            {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1"},
+        )
+        # outside .rodata (e.g. debug strings in .data): ignored
+        img = _elf64(other=names)
+        self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset())
+
+    def test_catalog_says_nothing(self):
+        names = b"zwlr_layer_shell_v1\0zwlr_foreign_toplevel_manager_v1\0"
+        for marker in D.CATALOG_MARKERS:
+            img = _elf64(rodata=names + marker.encode() + b"\0")
+            self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset(), marker)
+
+    def test_not_elf(self):
+        self.assertIsNone(D.parse_elf(b"#!/bin/sh\nexec foo\n" + b"\0" * 64))
+        # truncated headers: parsed as far as possible, whole file searched
+        self.assertEqual(D.parse_elf(b"\x7fELF\x02\x01" + b"\xff" * 58), ([], [], None))
 
 
 if __name__ == "__main__":
