@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# vm-landlock: Landlock IPC scoping of the sandbox (docs/wayland-only.md 3).
+# The test kernel has Landlock ABI >= 6 and NixOS enables it (lsm=landlock,...).
+#   * an app with shared=network (the host network namespace, so the host's
+#     abstract sockets are visible) cannot connect to the host listener's
+#     abstract socket nor to the X server's @/tmp/.X11-unix/X5: EPERM. The
+#     same app with apps.<n>.landlock = "off" reaches both (Flatpak's
+#     behaviour). The dry run shows the decision;
+#   * abstract sockets inside one sandbox still work (same process and a
+#     child); a second instance of the same app cannot reach the first's
+#     (sibling domains), while the host and an unscoped sandbox can;
+#   * signals: a process that joins the sandbox's pid namespace from outside
+#     (as `flatpak enter` would; started by root with nsenter, uid alice) is
+#     outside the domain: kill(2) and pidfd_send_signal from inside give
+#     EPERM and it lives on; with landlock = "off" it dies. Killing the
+#     app's own child works. (A host pid cannot even be named from inside:
+#     the sandbox always has its own pid namespace, and a pidfd of a host
+#     process gives EINVAL there, Landlock or not.)
+#   * X11 granted together with the network: the launcher scopes signals
+#     only (dry run), and xdpyinfo works. Negative control: the same app
+#     adding the abstract scope itself before it execs xdpyinfo fails, since
+#     libxcb does not fall back to the path socket on EPERM. X11 without the
+#     network keeps both scopes and works (own netns: ECONNREFUSED, then
+#     the bound path socket);
+#   * ssh-agent and gpg-agent (path sockets) work under the domain.
+# With withLandlock = false (vm-landlock-unavailable) the VM boots with
+# lsm= without landlock: apps start without it (debug log "Landlock
+# unavailable", dry run null, the host abstract socket is reachable as in
+# Flatpak) and apps.<n>.landlock = "require" refuses to start (exit 126).
+{
+  pkgs,
+  flatnixModule,
+  common,
+  withLandlock ? true,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  inherit (pkgs) lib;
+  toolPath = lib.makeBinPath [
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.python3
+    pkgs.xdpyinfo
+    pkgs.xauth
+    pkgs.openssh
+    pkgs.gnupg
+  ];
+  # A GUI app whose bin/ entry runs its arguments; `llcheck` on PATH.
+  mkLlApp =
+    pname:
+    pkgs.runCommand "${pname}-1" { } ''
+      mkdir -p $out/bin $out/libexec $out/share/applications
+      cat > $out/libexec/llcheck <<EOF
+      #!${pkgs.bash}/bin/bash
+      exec ${pkgs.python3}/bin/python3 -I ${./llcheck.py} "\$@"
+      EOF
+      cat > $out/bin/${pname} <<EOF
+      #!${pkgs.bash}/bin/bash
+      export PATH=$out/libexec:${toolPath}
+      exec "\$@"
+      EOF
+      chmod 0755 $out/bin/${pname} $out/libexec/llcheck
+      cat > $out/share/applications/${pname}.desktop <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=flatnix VM test (${pname})
+      Exec=${pname}
+      Terminal=false
+      Categories=Utility;
+      EOF
+    '';
+  names = [
+    "net"
+    "off"
+    "x11net"
+    "x11"
+    "req"
+  ];
+  apps = lib.genAttrs names (n: mkLlApp "flatnix-vmtest-ll-${n}");
+  netPerms = [
+    "--share=ipc"
+    "--share=network"
+    "--socket=wayland"
+    "--socket=ssh-auth"
+    "--socket=gpg-agent"
+  ];
+in
+{
+  name = "flatnix-landlock${lib.optionalString (!withLandlock) "-unavailable"}";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      # NixOS enables landlock by default; the fallback variant boots without
+      security.lsm = lib.mkIf (!withLandlock) (
+        lib.mkForce [
+          "yama"
+          "bpf"
+        ]
+      );
+      security.flatnix = {
+        enable = true;
+        apps = {
+          flatnix-vmtest-ll-net = {
+            replacePermissions = true;
+            permissions = netPerms;
+          };
+          flatnix-vmtest-ll-off = {
+            replacePermissions = true;
+            permissions = netPerms;
+            landlock = "off";
+          };
+          flatnix-vmtest-ll-x11net = {
+            replacePermissions = true;
+            permissions = [
+              "--share=network"
+              "--socket=x11"
+            ];
+          };
+          flatnix-vmtest-ll-x11 = {
+            replacePermissions = true;
+            permissions = [ "--socket=x11" ];
+          };
+          flatnix-vmtest-ll-req = {
+            replacePermissions = true;
+            permissions = [ "--share=network" ];
+            landlock = "require";
+          };
+        };
+      };
+      environment.systemPackages = lib.attrValues apps ++ [
+        pkgs.gnupg
+        pkgs.openssh
+      ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    + ''
+      import time
+
+      WITH_LANDLOCK = ${if withLandlock then "True" else "False"}
+      SW = "/run/current-system/sw/bin"
+      XWAYLAND = "${pkgs.xwayland}/bin/Xwayland"
+      XAUTH = "${pkgs.xauth}/bin/xauth"
+      XDPYINFO = "${pkgs.xdpyinfo}/bin/xdpyinfo"
+      NSENTER = "${pkgs.util-linux}/bin/nsenter"
+      PY = CFG["python"]
+      HOSTCHECK = "${./llcheck.py}"
+      XA = f"{HOME}/.Xauthority-vmtest-ll"
+      X11ENV = f"DISPLAY=:5 XAUTHORITY={XA}"
+
+
+      def app(n: str) -> str:
+          return f"{SW}/flatnix-vmtest-ll-{n}"
+
+
+      def inside(n: str, cmd: str, env: str = "") -> tuple[int, str, str]:
+          """(status, stdout, launcher stderr) of `cmd` in app n's sandbox."""
+          err = f"/tmp/ll-{n}.err"
+          status, out = machine.execute(as_alice(f"{env} {app(n)} {cmd} 2>{err}"))  # noqa: F821
+          return status, out, machine.execute(f"cat {err}")[1]  # noqa: F821
+
+
+      def inside_json(n: str, cmd: str, env: str = "") -> dict:
+          status, out, err = inside(n, f"llcheck {cmd}", env)
+          check(status == 0 and bool(out.strip()), f"{n}: llcheck {cmd} exited {status}:\n{out}\n{err}")
+          return json.loads(out.strip().splitlines()[-1])
+
+
+      def dry(n: str, env: str = "") -> dict:
+          run, prof, _ = wrapper_script(app(n))
+          return json.loads(alice(f"{env} {run} --profile {prof} --print-bwrap-args=json -- true"))
+
+
+      def host_connect(name: str) -> str:
+          return json.loads(alice(f"{PY} -I {HOSTCHECK} connect {shlex.quote(name)}"))["result"]
+
+
+      BOTH = ["abstract-unix-socket", "signal"]
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+
+      if not CFG["preconditionsOnly"]:
+          with subtest("host: Xwayland :5, ssh-agent, gpg-agent"):
+              sh("mkdir -p -m 1777 /tmp/.X11-unix")
+              alice(f"rm -f {XA}; {XAUTH} -f {XA} add :5 MIT-MAGIC-COOKIE-1 {'e9' * 16}")
+              alice(f"{XWAYLAND} :5 -auth {XA} -nolisten tcp >/tmp/vmtest-xwayland.log 2>&1 &")
+              machine.wait_until_succeeds(as_alice(f"{X11ENV} {XDPYINFO} >/dev/null"), timeout=60)  # noqa: F821
+              # the X server listens on the path and the abstract socket
+              check(host_connect("/tmp/.X11-unix/X5") == "OK", "no abstract X11 socket on the host")
+              check(host_connect(CFG["abstract"]) == "OK", "host listener's abstract socket missing")
+              alice(
+                  "ssh-keygen -q -t ed25519 -N ''' -C vmtest-agent-key -f $HOME/.ssh/vmtest_agent && "
+                  "ssh-agent -a $XDG_RUNTIME_DIR/vmtest-ssh.sock >/dev/null && "
+                  "SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/vmtest-ssh.sock ssh-add -q $HOME/.ssh/vmtest_agent"
+              )
+              alice(
+                  "mkdir -p -m 0700 $HOME/.gnupg && gpgconf --create-socketdir && "
+                  "(gpg-agent --daemon >/tmp/vmtest-gpg-agent.log 2>&1 || true)"
+              )
+              machine.wait_until_succeeds(as_alice("gpg-connect-agent --no-autostart /bye"), timeout=30)  # noqa: F821
+              machine.log(alice("gpgconf --list-dirs agent-socket"))  # noqa: F821
+
+          for n in ("net", "off", "x11net", "x11", "req"):
+              with subtest(f"{n}: profile"):
+                  prof = read_json(wrapper_script(app(n))[1])
+                  machine.log(f"{n}: options {prof['options']} sockets {prof['permissions']['context']['sockets']}")
+                  want = {"off": "off", "req": "require"}.get(n, "auto")
+                  check(prof["options"]["landlock"] == want, f"{n}: options.landlock {prof['options']}")
+
+          if WITH_LANDLOCK:
+              with subtest("dry runs: the scope decision"):
+                  for n, env, want in (
+                      ("net", "", BOTH),
+                      ("req", "", BOTH),
+                      ("off", "", None),
+                      # X11 + network: signals only (libxcb, wayland-only.md 3.3)
+                      ("x11net", X11ENV, ["signal"]),
+                      ("x11net", "unset DISPLAY;", BOTH),
+                      ("x11", X11ENV, BOTH),
+                  ):
+                      ll = dry(n, env)["landlock"]
+                      machine.log(f"{n} ({env}): landlock {ll}")  # noqa: F821
+                      if want is None:
+                          check(ll is None, f"{n}: landlock {ll}")
+                      else:
+                          check(ll is not None and ll["abi"] >= 6 and ll["scoped"] == want, f"{n} ({env}): landlock {ll}")
+
+              with subtest("network app: host abstract sockets refused (EPERM)"):
+                  for name in (CFG["abstract"], "/tmp/.X11-unix/X5"):
+                      r = inside_json("net", f"connect {shlex.quote(name)}")
+                      check(r["result"] == "EPERM", f"net: @{name}: {r}")
+                      r = inside_json("off", f"connect {shlex.quote(name)}")
+                      check(r["result"] == "OK", f"off (control): @{name}: {r}")
+                  # the TCP listener in the same netns is unaffected
+                  st, out, err = inside("net", f"python3 -I -c 'import socket; socket.create_connection((\"127.0.0.1\", {CFG['port']}), 5)'")
+                  check(st == 0, f"net: host TCP listener unreachable:\n{out}\n{err}")
+
+              with subtest("abstract sockets inside one sandbox work"):
+                  r = inside_json("net", "pair")
+                  check(r == {"same_process": "OK", "child": "OK"}, f"pair: {r}")
+
+              with subtest("a second instance cannot reach the first's abstract socket"):
+                  machine.execute(as_alice(f"{app('net')} llcheck listen vmtest-inst-a 90 >/tmp/ll-listen.out 2>&1 &"))  # noqa: F821
+                  machine.wait_until_succeeds("grep -q listening /tmp/ll-listen.out", timeout=60)  # noqa: F821
+                  r = inside_json("net", "connect vmtest-inst-a")
+                  check(r["result"] == "EPERM", f"second instance: {r}")
+                  # from outside any domain (the host, an unscoped sandbox) it is reachable
+                  check(host_connect("vmtest-inst-a") == "OK", "host cannot reach the sandbox's socket")
+                  r = inside_json("off", "connect vmtest-inst-a")
+                  check(r["result"] == "OK", f"off (control): {r}")
+                  sh("pkill -f '[l]lcheck.py listen vmtest-inst-a' || true")
+
+          def signal_case(n: str, mark: str) -> tuple[dict, bool]:
+              """kill(2)/pidfd from inside app n to a process that joined its
+              pid namespace from outside: (result, target still alive)."""
+              outf = f"/tmp/ll-kill-{n}.out"
+              machine.execute(as_alice(f"{app(n)} llcheck kill-marker {mark} >{outf} 2>&1 &"))  # noqa: F821
+              machine.wait_until_succeeds(f"pgrep -f '[l]lcheck.py kill-marker {mark}'", timeout=60)  # noqa: F821
+              target = sh(f"pgrep -f '[l]lcheck.py kill-marker {mark}' | head -n1").strip()
+              sh(
+                  f"{NSENTER} -t {target} -p -S {UID} -G 100 -- "
+                  f"${pkgs.coreutils}/bin/sleep {mark} >/dev/null 2>&1 &"
+              )
+              machine.wait_until_succeeds(f"grep -q result {outf}", timeout=90)  # noqa: F821
+              res = json.loads(sh(f"cat {outf}").strip().splitlines()[-1])
+              # (the sandbox holds its pid namespace, and so the target, 10 s)
+              time.sleep(1)
+              alive = machine.execute(f"pgrep -x -f '${pkgs.coreutils}/bin/sleep {mark}'")[0] == 0  # noqa: F821
+              sh(f"pkill -x -f '${pkgs.coreutils}/bin/sleep {mark}' || true")
+              machine.log(f"{n}: signal {res}, target alive {alive}")  # noqa: F821
+              return res, alive
+
+          if WITH_LANDLOCK:
+              with subtest("signals to a process outside the domain: EPERM"):
+                  res, alive = signal_case("net", "6170")
+                  check(res["result"] == "EPERM" and res["pidfd"] == "EPERM", f"net: {res}")
+                  check(alive, "net: the target died")
+                  res, alive = signal_case("off", "6171")
+                  check(res["result"] == "OK" and res["pidfd"] == "OK", f"off (control): {res}")
+                  check(not alive, "off (control): the target survived")
+                  r = inside_json("net", "kill-own-child")
+                  check(r["result"] == "OK" and r["returncode"] == -15, f"own child: {r}")
+
+              with subtest("X11 + network: signal scope only, X11 works"):
+                  st, out, err = inside("x11net", "xdpyinfo -display :5", X11ENV)
+                  check(st == 0, f"x11net: xdpyinfo failed:\n{out[-2000:]}\n{err}")
+                  # negative control: the abstract scope makes libxcb fail
+                  # (EPERM on @/tmp/.X11-unix/X5, no fallback to the path)
+                  st, out, err = inside("x11net", "llcheck scope-abstract xdpyinfo -display :5", X11ENV)
+                  machine.log(f"x11net with the abstract scope: rc {st}\n{out[-1000:]}\n{err[-1000:]}")  # noqa: F821
+                  check(st != 0, "x11net: xdpyinfo worked under the abstract scope (libxcb fell back?)")
+                  # without the network: both scopes and X11 still works
+                  st, out, err = inside("x11", "xdpyinfo -display :5", X11ENV)
+                  check(st == 0, f"x11: xdpyinfo failed:\n{out[-2000:]}\n{err}")
+                  st, out, err = inside("x11", "llcheck scope-abstract xdpyinfo -display :5", X11ENV)
+                  check(st == 0, f"x11 (own netns): xdpyinfo failed under the abstract scope:\n{err}")
+
+          with subtest("ssh-agent and gpg-agent through path sockets"):
+              st, out, err = inside("net", "ssh-add -l", "SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/vmtest-ssh.sock")
+              check(st == 0 and "vmtest-agent-key" in out, f"ssh-add -l inside: {st}\n{out}\n{err}")
+              st, out, err = inside("net", "gpg-connect-agent --no-autostart 'GETINFO version' /bye")
+              check(st == 0 and "\nOK" in "\n" + out and "D " in out, f"gpg-agent inside: {st}\n{out}\n{err}")
+
+          if not WITH_LANDLOCK:
+              with subtest("no Landlock: apps start, Flatpak's behaviour"):
+                  check(dry("net")["landlock"] is None, "net: dry run has a Landlock plan")
+                  st, out, err = inside("net", f"llcheck connect {CFG['abstract']}", "FLATNIX_DEBUG=1")
+                  check(st == 0, f"net did not start:\n{err[-3000:]}")
+                  check("Landlock unavailable" in err, f"no debug note:\n{err[-3000:]}")
+                  check(json.loads(out.strip().splitlines()[-1])["result"] == "OK", f"abstract: {out}")
+                  r = inside_json("net", "pair")
+                  check(r == {"same_process": "OK", "child": "OK"}, f"pair: {r}")
+
+              with subtest("landlock = require refuses to start"):
+                  st, out, err = inside("req", "true")
+                  check(st == 126 and "landlock = require" in err, f"req: {st}\n{err[-2000:]}")
+    '';
+}
