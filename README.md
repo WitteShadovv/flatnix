@@ -116,20 +116,36 @@ service for a session-infrastructure name such as
 `org.freedesktop.Notifications`. A malicious package could declare these to
 escape the sandbox, as it could ship a session file. So:
 
-- every signal must start the package's own programs, and each one is
-  listed with its evidence in the report's `Unsandboxed: desktop
-  components` section;
+- every detected component is listed with its evidence in the report's
+  `Unsandboxed: desktop components` section. The units and D-Bus services
+  must start the package's own programs. The Wayland signal is read from
+  the programs the package runs, which can be another package's program
+  named by one of its scripts (the evidence shows that chain), and two
+  interface names in a binary are easy to forge, so read the list;
 - `desktopComponents = "report-only"` sandboxes them anyway, and
   `extraPackagesToWrap` does so for one package.
 
 Desktop entries that hold nothing but a launcher (`makeDesktopItem`, Home
-Manager's `xdg.desktopEntries`) are classified by the program they start:
-an app gets its own identity and permissions (an entry for
-`gnome-calculator` runs as `org.gnome.Calculator` from Flathub), and a
-script or small helper that your configuration built (the launcher is a
-local-only trivial-builder output, the target has no desktop entries) is
-trusted like the configuration itself and stays unsandboxed. The report
-lists those entries under `Unsandboxed: launcher entries`.
+Manager's `xdg.desktopEntries`) are classified by the program they start.
+What a launcher package declares about itself is never trusted:
+
+- An entry whose every command (main `Exec` and every action) is one of an
+  app's own entries' commands gets that app's identity and permissions (an
+  entry that starts `gnome-calculator` as its own entry does runs as
+  `org.gnome.Calculator` from Flathub). The same entry for an excluded
+  program (a terminal, an editor) stays as unsandboxed as that program's
+  own entry.
+- An entry your configuration wrote is trusted like the configuration
+  itself: Home Manager's `xdg.desktopEntries`, or a package you list in
+  `security.flatnix.userLaunchers`. It gets the identity of the app it
+  starts whatever its arguments, and when it starts a script or small
+  helper of yours (no app identity) or a program from `PATH`, it stays
+  unsandboxed.
+- Every other entry (its own action, other arguments, an `env` prefix, a
+  shell) is sandboxed as an unknown app with the strict profile.
+
+The report lists the entries left alone under `Unsandboxed: launcher
+entries`, with all their `Exec` lines.
 
 ### Identical to Flatpak
 
@@ -223,7 +239,12 @@ the FileChooser and Documents portals.
   A component that uses only one privileged Wayland protocol (a launcher or
   OSD with only the layer shell) and ships no session unit or session
   D-Bus service is not detected: it is sandboxed and does not work until
-  you exclude it.
+  you exclude it. The same holds when its second protocol comes only from
+  a toolkit library of another package (gtk-layer-shell carries the layer
+  shell and the session lock, and ordinary GTK apps link it, so such a
+  library counts for one protocol kind), and for components whose
+  protocols are loaded at run time (Python programs through GObject
+  introspection, `dlopen`).
 - **Launching by raw store path bypasses the wrapper.** This includes a
   systemd service with `ExecStart=${pkgs.foo}/bin/foo` and an autostart
   entry that points into the unwrapped package. flatnix warns about the
@@ -356,6 +377,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `enable` | `false` | wrap GUI apps |
 | `defaultPolicy` | `"strict"` | unmatched apps: `strict` profile, or `unsandboxed` |
 | `desktopComponents` | `"unsandboxed"` | detected desktop components: `unsandboxed`, or `report-only` (sandbox them anyway) |
+| `userLaunchers` | `[ ]` | launcher packages your configuration wrote, trusted like it (Home Manager's `xdg.desktopEntries` are recognised without this) |
 | `apps.<name>` | `{ }` | per-app overrides, see below |
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |

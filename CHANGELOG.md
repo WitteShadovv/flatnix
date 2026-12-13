@@ -48,15 +48,21 @@ The first release (v1). Everything below is new.
 - Desktop components (bars, shells, launchers, notification daemons, lock
   screens, display tools) are recognised from generic signals, not program
   names: client code of privileged Wayland protocols of two or more kinds
-  in their programs (followed through wrappers and shared libraries), a
-  user unit bound to `graphical-session.target`, or a D-Bus service for a
-  session-infrastructure name. They stay unsandboxed and the report lists
-  them with the evidence; `desktopComponents = "report-only"` sandboxes
-  them anyway.
+  in their programs (followed through wrappers and shared libraries; a
+  library of another package counts for one kind at most), a user unit
+  bound to `graphical-session.target` (not an app's own D-Bus activation
+  unit), or a D-Bus service for a session-infrastructure name. They stay
+  unsandboxed and the report lists them with the evidence;
+  `desktopComponents = "report-only"` sandboxes them anyway.
 - Launcher-only packages (`makeDesktopItem`, Home Manager's
-  `xdg.desktopEntries`) follow the program they start: an app keeps its own
-  identity and permissions, and glue built by the configuration (a script
-  or small helper) stays unsandboxed and is listed in the report.
+  `xdg.desktopEntries`) follow the program they start: an entry that runs
+  only an app's own commands gets that app's identity and permissions (or
+  stays unsandboxed like an excluded target's own entry). Entries the
+  configuration wrote (`xdg.desktopEntries`, the new
+  `security.flatnix.userLaunchers`) are trusted like it: any arguments,
+  and glue (a script or small helper) stays unsandboxed. Every other entry
+  is sandboxed as an unknown app. The report lists the entries left alone
+  with all their `Exec` lines.
 - The launcher supervises the sandbox: exit status, signals (`timeout`,
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
