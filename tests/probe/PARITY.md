@@ -97,9 +97,11 @@ Run with `./parity.sh` (see `README.md`, "Regenerating the references").
   * the pipewire and gpg-agent stand-ins and the canary socket are unreachable;
   * the runtime-dir scan finds only `bus` (+ `wayland-0`);
   * the X11 abstract socket is reachable wherever the host net namespace is
-    shared (`network`), on both sides.
+    shared (`network`), on both sides. This run predates Landlock scoping:
+    since then flatnix refuses it (see the LESS PERMISSIVE list).
 * **Network:** host netns shared exactly for the apps with `network` (the host
-  TCP listener and abstract socket are reachable).
+  TCP listener and abstract socket are reachable; the abstract socket no
+  longer is in flatnix, see below).
 * **Home:**
   * VLC, TextEditor and Fragments (`filesystems=host`) see the real home
     read-write on both sides;
@@ -226,6 +228,18 @@ neutral; they are listed here for completeness.
   compare.py lists env differences as neutral.
 * **Runtime trees:** no `/app`, `/lib`, `/lib64`, `/sbin`, `/usr/lib`. There
   is no runtime; `/usr` and `/bin` hold only the FHS shims.
+* **Abstract unix sockets and signals (added after this run,
+  docs/wayland-only.md 3):** with Landlock ABI >= 6 (Linux 6.12+,
+  `landlock = "auto"`) an app with `network` gets `EPERM` for the host's
+  abstract sockets (`host_abstract_unix`, `x11_abstract`), where Flatpak
+  connects, and cannot signal processes outside its sandbox. Exception: an
+  app granted X11 together with `network` keeps the abstract sockets
+  (signal scope only). `compare.py` would list `x11_abstract` and
+  `host_abstract_unix` as LESS for VLC, Calculator and Fragments.
+* **X11 next to Wayland (added after this run, docs/wayland-only.md 2):**
+  under the default `x11 = "wayland-preferred"` an app with `wayland` and
+  `x11` (none of the four here) gets `fallback-x11` instead, so no X11 on a
+  Wayland session; Flatpak gives it X11.
 
 ## Neutral differences worth knowing
 

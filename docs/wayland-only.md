@@ -1,8 +1,9 @@
 # Design: X11 policy (`wayland-preferred`) and Landlock IPC scoping
 
-Status: design only (branch `feat/wayland-only`, 2026-12-13). Nothing in this
-document is implemented yet. Sections marked **[verify]** are claims that the
-implementation must confirm in a VM before it relies on them.
+Status: implemented on branch `feat/wayland-only` (2026-12-13). Section 8
+lists where the implementation differs from this design and what the VM
+tests found. Sections marked **[verify]** were claims to confirm in a VM;
+section 8 says how each was settled.
 
 Two changes, which only help together:
 
@@ -472,3 +473,43 @@ updated for the abstract-socket rows.
 * A signal-only domain for the D-Bus proxy.
 * Coordination with `feat/spawn-portal`: sub-sandboxes must use the same
   scopes, and portal-mediated signalling must keep working.
+
+## 8. Implementation notes (what changed against the design)
+
+* **Signal test.** §3.6 and §6 planned a pidfd of a host process sent into
+  the sandbox, expecting `EPERM`. The kernel refuses that earlier:
+  `pidfd_send_signal` requires the target to be in the caller's pid
+  namespace or a descendant (`access_pidfd_pidns`), so a host process gives
+  `EINVAL` whether or not Landlock is active. With `--unshare-pid` always on,
+  a sandbox can neither name nor pidfd-signal a host process. What signal
+  scoping adds is protection against processes that are *in* the sandbox's
+  pid namespace but outside its domain (`flatpak enter`, `nsenter`, a future
+  shared-pid Spawn portal). `vm-landlock` tests exactly that: root joins the
+  sandbox's pid namespace with `nsenter -p` and alice's uid; `kill` and
+  `pidfd_send_signal` from inside give `EPERM`, and with `landlock = "off"`
+  the process dies.
+* **Runtime overrides can grant.** §2.4 assumed runtime override files only
+  narrow; `runtimeOverrides` files can grant (only Flatpak/Flatseal override
+  files are restricted to narrowing). The launcher therefore applies the X11
+  policy again after all overrides (`Context::apply_x11_policy`), and writes
+  `/.flatpak-info` from that context. The profile itself is still refused
+  when it contradicts its policy.
+* **The `policy:x11=<mode>` layer** is only recorded when the policy changed
+  the context (so the layers of the 2992 `wayland` + `fallback-x11` apps are
+  unchanged). `nix-ozone:<kind>` likewise only when it added something.
+* **Report actions:** `fallback-x11` without `wayland` gets `no-display`
+  under `wayland-preferred` too (`CHECK: fallback-x11 without wayland`).
+* **Toolkit settings (open).** Two Flathub apps declare `wayland` + `x11`
+  but force an X11-only backend in their own `environment`
+  (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`); under
+  `wayland-preferred` they have no display on a Wayland session. Detecting
+  that would need a list of toolkit variables and values, which the
+  no-per-app-knowledge rule leaves out; the README tells users to set
+  `apps.<name>.x11 = "flatpak"` or unset the variable.
+* **[verify] items:** bwrap's set-up under the domain (mounts,
+  `pivot_root`, user namespaces) and kernel-generated signals are covered by
+  every VM test, which now run with Landlock (6.18 kernel), in particular
+  `vm-process` (signal forwarding, job control). Whether Xwayland under
+  sway runs without `-auth` was not needed: the tests use a standalone
+  Xwayland with a cookie, and Landlock refuses the abstract socket before
+  any authentication.

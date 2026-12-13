@@ -36,6 +36,19 @@ The first release (v1). Everything below is new.
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping
   directories.
+- X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
+  `wayland-preferred`: an app that declares Wayland gets X11 only on a
+  session without Wayland (its `x11` grant becomes `fallback-x11`), x11-only
+  Electron/Chromium apps get Wayland, and Electron/Chromium apps get the
+  Ozone hint to pick Wayland themselves. `deny` removes X11 everywhere,
+  `flatpak` keeps the declared permissions. The report marks X11 apps
+  `CHECK`. This changes what Flathub-matched apps with `wayland` and `x11`
+  get on a Wayland session (234 Flathub apps).
+- Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
+  6.12+): the sandbox cannot connect to abstract unix sockets created
+  outside it (with `--share=network`: the X server's, other sandboxes',
+  host services') nor signal processes outside it. Apps granted X11 and the
+  network get the signal scope only. Stricter than Flatpak.
 - Launch points are rewritten: `bin/*`, desktop files, D-Bus services,
   systemd user units and autostart entries all go through the launcher.
   Shell start-up and completion scripts and plugin directories of sandboxed

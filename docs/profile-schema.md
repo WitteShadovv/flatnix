@@ -80,8 +80,10 @@ grant that lets the app run commands on the host, whose reason starts with
   when the resolved command is exactly one of the `binaries` values. A shell
   or helper started in the same sandbox gets the caller's arguments
   unchanged. The builder writes `["--no-sandbox"]` for Chromium-family
-  browsers (layer `nix-chromium:*`, architecture.md 8.3); there is no
-  module option for it. They do not change the sandbox: the command runs
+  browsers (layer `nix-chromium:*`, architecture.md 8.3), followed by
+  `--ozone-platform-hint=auto` when X11 may be withheld at launch (layer
+  `nix-ozone:chromium`, docs/wayland-only.md 2.3); there is no module
+  option for it. They do not change the sandbox: the command runs
   inside it either way.
 
 **Command acceptance rule (launcher):** the command after `--` must be an
@@ -229,6 +231,8 @@ flatpak-version`).
 | `documentPortal` | `true` | `by-app` doc bind and file forwarding |
 | `a11yBus` | `true` | proxy the a11y bus. false gives `[Instance] no-a11y-bus=true` |
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
+| `x11` | `"flatpak"` when absent; the builder writes the effective policy (default `"wayland-preferred"`) | X11 policy (docs/wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`. A profile whose `context.sockets` contradicts it (`x11` next to `wayland` without `fallback-x11` under `wayland-preferred`; any X11 under `deny`) is refused (exit 125, also `--check-profile`). The launcher applies the policy again after runtime overrides |
+| `landlock` | `"auto"` | Landlock IPC scoping (docs/wayland-only.md 3): `auto` scopes abstract unix sockets and signals when the kernel has Landlock ABI >= 6, `require` refuses to start without (exit 126), `off` never. X11 allowed with a local `DISPLAY` and `shared=network`: signals only |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
@@ -328,6 +332,8 @@ real (nixpkgs 1aa1414).
     "systemdScope": true,
     "documentPortal": true,
     "a11yBus": true,
+    "x11": "wayland-preferred",
+    "landlock": "auto",
     "extraEnvPassthrough": []
   }
 }
@@ -420,6 +426,8 @@ portal (`--file-forwarding`). File: `docs/examples/org.flatnix.swayimg.profile.j
     "systemdScope": true,
     "documentPortal": true,
     "a11yBus": true,
+    "x11": "wayland-preferred",
+    "landlock": "auto",
     "extraEnvPassthrough": []
   }
 }
