@@ -426,6 +426,18 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         ));
     }
     let h = host_info()?;
+    // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
+    // `flatpak override` (admin, then user; global, then app) when the
+    // profile enables them. A bad override file aborts the launch. The
+    // user directory is masked in every sandbox either way
+    // (export_context).
+    if profile.options.runtime_overrides {
+        let files = crate::overrides::apply(&mut ctx, &app_id, &crate::overrides::default_dirs(&h.data_home), h.uid)
+            .map_err(|e| Error::usage(format!("permission overrides: {}", e)))?;
+        for f in &files {
+            crate::debug(&format!("applied override {}", f));
+        }
+    }
 
     // [+] An app ID that only the package claims (no corroborated Flathub
     // match, no explicit appId) must not take over an installed Flatpak's
@@ -1672,6 +1684,29 @@ fn export_context(
             _ => crate::warn(&msg),
         }
     };
+    // [+] The runtime override dir (docs/roadmap-v2.md section 5) is masked
+    // below; a grant of it or of anything inside it would undo the mask
+    // (the more specific export wins), so such grants are refused.
+    let user_overrides = format!("{}/flatnix/overrides", h.data_home);
+    if do_create && util::mkdir_p(&user_overrides, 0o700).is_err() {
+        crate::debug(&format!("Unable to create directory {}", user_overrides));
+    }
+    let overrides_real =
+        util::realpath(&user_overrides).unwrap_or_else(|| util::canonicalize_filename(&user_overrides));
+    let reaches_overrides = |mode: FsMode, path: &str| {
+        if mode == FsMode::None {
+            return false;
+        }
+        let c = util::realpath(path).unwrap_or_else(|| util::canonicalize_filename(path));
+        if util::has_path_prefix(&c, &overrides_real) {
+            crate::warn(&format!(
+                "Not sharing \"{}\" with sandbox: the permission override directory {} is never exported",
+                path, user_overrides
+            ));
+            return true;
+        }
+        false
+    };
     let fs_mode = ctx.filesystem_mode("host").unwrap_or(FsMode::None);
     if fs_mode != FsMode::None {
         home_access = true;
@@ -1757,6 +1792,9 @@ fn export_context(
                 crate::debug(&format!("Unable to create directory {}", subpath));
             }
             if util::exists(&subpath) {
+                if reaches_overrides(mode, &subpath) {
+                    continue;
+                }
                 if let Some(k) = config_key {
                     xdg_conf.push_str(&format!("{}=\"{}\"\n", k, path));
                 }
@@ -1769,12 +1807,18 @@ fn export_context(
             if mode == FsMode::Create && do_create && util::mkdir_p(&path, 0o755).is_err() {
                 crate::debug(&format!("Unable to create directory {}", path));
             }
+            if reaches_overrides(mode, &path) {
+                continue;
+            }
             if let Err(e) = ex.add_path_expose_or_hide(mode, &path) {
                 log(mode, &path, &e);
             }
         } else if fs.starts_with('/') {
             if mode == FsMode::Create && do_create && util::mkdir_p(fs, 0o755).is_err() {
                 crate::debug(&format!("Unable to create directory {}", fs));
+            }
+            if reaches_overrides(mode, fs) {
+                continue;
             }
             if let Err(e) = ex.add_path_expose_or_hide(mode, fs) {
                 log(mode, fs, &e);
@@ -1798,6 +1842,14 @@ fn export_context(
     let user_flatpak = std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home));
     if let Err(e) = ex.add_path_tmpfs(&user_flatpak) {
         log(FsMode::None, &user_flatpak, &e);
+    }
+    // [+] Hide the runtime override dir as Flatpak hides its own user dir,
+    // else an app with home/xdg-data could grant itself (or, via `global`,
+    // every app) more on the next launch. Always, not only when the profile
+    // enables runtime overrides: a file planted while they are off would
+    // apply once they are turned on. Created above so the tmpfs applies.
+    if let Err(e) = ex.add_path_tmpfs(&user_overrides) {
+        log(FsMode::None, &user_overrides, &e);
     }
     if let Err(e) = ex.add_path_dir(&h.home) {
         crate::warn(&format!(
