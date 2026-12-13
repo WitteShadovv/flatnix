@@ -73,6 +73,8 @@ in
   # GPU: devices=dri, /run/opengl-driver and EGL/Vulkan through the host
   # closure on a virtio-gpu VM; see README.md.
   vm-gpu = mk ./gpu.nix { };
+  # pulseaudio/pipewire, X11 (Xwayland) and a11y sockets with real servers.
+  vm-sockets = mk ./sockets.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };

@@ -256,11 +256,13 @@ options and has no host index: the launcher then falls back to
   real Home Manager, from the checks-only flake input `home-manager`),
   `consumer` (a minimal NixOS system using the module builds), and the VM
   tests `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`,
-  `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-{broker,dbus-daemon}` and
+  `vm-process`, `vm-wayland`, `vm-gpu`, `vm-sockets` (PipeWire/pulse, X11
+  under Xwayland, the a11y bus), `vm-dbus-precedence-{broker,dbus-daemon}`,
+  `vm-electron`, `vm-electron-inner-sandbox` and
   `vm-home-manager-{nixos,standalone}` (`nixos-basic` is an alias of
-  `vm-sandbox`): enable the module, start wrapped apps under a headless
-  compositor, run the probe, and assert the invariants in §1. There is no
-  golden-argv suite; the VM tests check the argv of real launches instead.
+  `vm-sandbox`): enable the module, start wrapped apps (under a headless
+  compositor where the test needs a display), run the probe, and assert the
+  invariants in §1. There is no golden-argv suite; the VM tests check the argv of real launches instead.
 * Differential test (not a flake check; it needs a real Flatpak):
   `tests/probe/compare.py flatpak-<id>.json flatnix-<id>.json --fail-on-more-permissive`
   must report **no MORE PERMISSIVE** differences for the reference apps
@@ -977,7 +979,8 @@ not `org.flatnix`, so that compositors apply their Flatpak policy.
 ### 6.9 X11
 
 An exact port: `--tmpfs /tmp/.X11-unix` always. A local display is bound
-read-only. `$XAUTHORITY` (or `~/.Xauthority`) is filtered to entries with
+read-only. `$XAUTHORITY` (or `~/.Xauthority` when it is unset; when it is
+set but empty, no file, as libXau's `XauFileName`) is filtered to entries with
 family Local or Wild that match the hostname and display number. The result
 is written to a memfd and bound with `--ro-bind-data` at
 `/run/flatpak/Xauthority`, and `XAUTHORITY` is set to that path. TCP displays
@@ -999,7 +1002,10 @@ need `shared=network` and are only warned about.
   markers is exported through `Documents.Add` (a port of `forward_file`)
   unless it is already visible in the sandbox.
 * a11y: the address comes from `AT_SPI_BUS_ADDRESS`, else
-  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak.
+  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak (same fixed
+  rules). **Difference:** Flatpak skips the a11y proxy entirely when it
+  cannot connect to a session bus, even if `AT_SPI_BUS_ADDRESS` is set;
+  flatnix still proxies that address (with the same filter).
 * systemd: `StartTransientUnit("app-flatnix-<appId>-<id>.scope", PIDs=[self])`
   is called before the proxy starts, so the proxy lands in the same cgroup.
   Failure is non-fatal. **Deliberate differences:** the scope is named with

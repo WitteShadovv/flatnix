@@ -1,0 +1,486 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# vm-sockets: the sound, X11 and accessibility sockets with real servers in
+# the VM (architecture.md 6.3, 6.9, 6.10; Flatpak's flatpak-run-pulseaudio.c,
+# flatpak-run-x11.c and flatpak_run_add_a11y_dbus_args):
+#   * PipeWire with pipewire-pulse and WirePlumber run in alice's session, a
+#     null sink stands in for a sound card. A wrapped app with
+#     sockets=pulseaudio gets the socket at /run/flatpak/pulse/native
+#     (PULSE_SERVER, PULSE_CLIENTCONFIG with enable-shm=no): `pactl info`
+#     reaches "PulseAudio (on PipeWire)" and `paplay` plays a tone into the
+#     null sink; the host sees the stream on that sink, from a client that
+#     PipeWire identified as the Flatpak app. It gets no pipewire-0. An app
+#     with filesystems=xdg-run/pipewire-0 reaches PipeWire natively
+#     (`pw-cli info 0`) and gets no pulse socket. An app with neither (the
+#     strict profile) sees no pulse or pipewire socket and reaches neither
+#     server, even when it names the host path itself.
+#   * X11 under a standalone Xwayland (:5, cookie authentication enforced:
+#     the host itself fails without the cookie). The host's Xauthority holds
+#     cookies for :5, :6, another host's :5 and a TCP :5. An app with
+#     sockets=x11 (and a Wayland socket present) gets DISPLAY=:5,
+#     XAUTHORITY=/run/flatpak/Xauthority with exactly the :5 cookie,
+#     /tmp/.X11-unix with only X5, and xdpyinfo works without a network. With
+#     only the other cookies on the host, the filtered file is empty and
+#     xdpyinfo fails. The host file is found as libXau finds it: with
+#     XAUTHORITY unset ~/.Xauthority is filtered, with XAUTHORITY set but
+#     empty no file is (and no cookie reaches the sandbox, as for a host
+#     client). fallback-x11 (strict profile): no X11 at all while the
+#     Wayland socket exists; with WAYLAND_DISPLAY naming no socket it gets
+#     X11 exactly as sockets=x11 does.
+#   * a11y bus (at-spi2-core): every app gets the proxy socket at
+#     /run/flatpak/at-spi-bus (AT_SPI_BUS_ADDRESS), not the host's
+#     $XDG_RUNTIME_DIR/at-spi. The proxy's a11y argv is exactly Flatpak's
+#     fixed rule set, also for an app with session-bus talk/own grants;
+#     inside, the registry's GetRegisteredEvents works while Introspect and
+#     Ping on the same peer, a host name on the a11y bus (by well-known and
+#     unique name) and RequestName are refused; the host reaches all of
+#     them. With options.a11yBus = false there is no a11y socket.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  inherit (pkgs) lib;
+  py = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+  typelibs = lib.concatStringsSep ":" [
+    "${lib.getLib pkgs.glib}/lib/girepository-1.0"
+    "${lib.getLib pkgs.gobject-introspection}/lib/girepository-1.0"
+  ];
+  toolPath = lib.makeBinPath [
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.pulseaudio
+    pkgs.pipewire
+    pkgs.xdpyinfo
+    pkgs.xauth
+  ];
+
+  # A GUI app whose one bin/ entry runs its arguments as a command, with
+  # pactl/paplay, pw-cli, xdpyinfo, xauth and the a11y checker on PATH.
+  # Built once per pname, so each copy gets its own profile.
+  mkAvApp =
+    pname:
+    pkgs.runCommand "${pname}-1" { } ''
+      mkdir -p $out/bin $out/libexec $out/share/applications $out/share/${pname}
+      cat > $out/libexec/a11ycheck <<EOF
+      #!${pkgs.bash}/bin/bash
+      export GI_TYPELIB_PATH=${typelibs}
+      exec ${py}/bin/python3 -I ${./a11ycheck.py} "\$@"
+      EOF
+      cat > $out/bin/${pname} <<EOF
+      #!${pkgs.bash}/bin/bash
+      export PATH=$out/libexec:${toolPath}
+      exec "\$@"
+      EOF
+      chmod 0755 $out/bin/${pname} $out/libexec/a11ycheck
+      # 8 s of a 440 Hz tone, 48 kHz stereo s16le
+      ${pkgs.python3}/bin/python3 -I -c '
+      import math, struct, sys, wave
+      w = wave.open(sys.argv[1], "wb")
+      w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+      s = [int(8000 * math.sin(2 * math.pi * 440 * i / 48000)) for i in range(48000)]
+      w.writeframes(b"".join(struct.pack("<hh", v, v) for v in s) * 8)
+      w.close()
+      ' $out/share/${pname}/tone.wav
+      cat > $out/share/applications/${pname}.desktop <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=flatnix VM test (${pname})
+      Exec=${pname}
+      Icon=utilities-terminal
+      Terminal=false
+      Categories=AudioVideo;
+      EOF
+    '';
+
+  apps = {
+    pulse = mkAvApp "flatnix-vmtest-pulse";
+    pw = mkAvApp "flatnix-vmtest-pw";
+    x11 = mkAvApp "flatnix-vmtest-x11";
+    plain = mkAvApp "flatnix-vmtest-plain";
+    a11y = mkAvApp "flatnix-vmtest-a11y";
+  };
+in
+{
+  name = "flatnix-sockets";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix = {
+        enable = true;
+        apps = {
+          flatnix-vmtest-pulse.permissions = [ "--socket=pulseaudio" ];
+          flatnix-vmtest-pw.permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+          flatnix-vmtest-x11.permissions = [ "--socket=x11" ];
+          flatnix-vmtest-a11y.permissions = [
+            "--talk-name=org.flatnix.A11ySecret"
+            "--own-name=org.flatnix.A11yOwn"
+          ];
+        };
+      };
+      environment.systemPackages = lib.attrValues apps;
+
+      services.pipewire = {
+        enable = true;
+        pulse.enable = true;
+      };
+      services.gnome.at-spi2-core.enable = true;
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    + ''
+      import time
+
+      SW = "/run/current-system/sw/bin"
+      PACTL = "${pkgs.pulseaudio}/bin/pactl"
+      XWAYLAND = "${pkgs.xwayland}/bin/Xwayland"
+      XAUTH = "${pkgs.xauth}/bin/xauth"
+      XDPYINFO = "${pkgs.xdpyinfo}/bin/xdpyinfo"
+      A11Y_HOST = "${apps.a11y}/libexec/a11ycheck"
+      TONE = "${apps.pulse}/share/flatnix-vmtest-pulse/tone.wav"
+      SINK = "vmtest_null"
+
+
+      def av(app: str) -> str:
+          return f"{SW}/flatnix-vmtest-{app}"
+
+
+      def inside(app: str, script: str, env: str = "") -> tuple[int, str]:
+          """Run a bash script in app's sandbox; (status, stdout + launcher stderr)."""
+          err = f"/tmp/av-{app}.err"
+          status, out = machine.execute(  # noqa: F821
+              as_alice(f"{env} {av(app)} bash -c {shlex.quote(script)} 2>{err}")
+          )
+          err_text = machine.execute(f"cat {err}")[1]  # noqa: F821
+          return status, out + "\n--- stderr ---\n" + err_text
+
+
+      def inside_ok(app: str, script: str, env: str = "") -> str:
+          status, out = inside(app, script, env)
+          check(status == 0, f"{app}: `{script}` exited {status}:\n{out[-4000:]}")
+          return out
+
+
+      def kv(out: str) -> dict[str, str]:
+          """KEY=value lines of a script's output."""
+          return dict(
+              line.split("=", 1) for line in out.splitlines() if re.fullmatch(r"[A-Z_0-9]+=.*", line)
+          )
+
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+
+      if not CFG["preconditionsOnly"]:
+          prof = {a: read_json(wrapper_script(av(a))[1]) for a in ("pulse", "pw", "x11", "plain", "a11y")}
+          for a, p in prof.items():
+              machine.log(f"{a}: {p['appId']} sockets={p['permissions']['context'].get('sockets')} "  # noqa: F821
+                          f"filesystems={p['permissions']['context'].get('filesystems')}")
+          sockets = {a: set(p["permissions"]["context"].get("sockets", [])) for a, p in prof.items()}
+          check("pulseaudio" in sockets["pulse"], f"pulse profile: {sockets['pulse']}")
+          check("pulseaudio" not in sockets["plain"] | sockets["pw"], "plain/pw profile has pulseaudio")
+          check(
+              "xdg-run/pipewire-0" in prof["pw"]["permissions"]["context"].get("filesystems", []),
+              "pw profile lacks xdg-run/pipewire-0",
+          )
+          check(sockets["plain"] == {"wayland", "fallback-x11"}, f"plain sockets {sockets['plain']}")
+          check("x11" in sockets["x11"], f"x11 sockets {sockets['x11']}")
+          # X11 must work through the bound socket, not the abstract one or TCP
+          for a in ("x11", "plain"):
+              shared = prof[a]["permissions"]["context"].get("shared", [])
+              check("network" not in shared, f"{a} profile shares the network: {shared}")
+
+          # ------------------------------------------------------------ sound
+          with subtest("host: PipeWire with pipewire-pulse and a null sink"):
+              machine.wait_until_succeeds(as_alice(f"{PACTL} info"), timeout=90)  # noqa: F821
+              info = alice(f"{PACTL} info")
+              check("on PipeWire" in info, f"pulse server is not pipewire-pulse:\n{info}")
+              alice(f"{PACTL} load-module module-null-sink sink_name={SINK}")
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"{PACTL} list short sinks | grep -q {SINK}"), timeout=30
+              )
+              sh(f"test -S {RUNTIME}/pulse/native && test -S {RUNTIME}/pipewire-0")
+
+          with subtest("sockets=pulseaudio: pactl info and paplay into the null sink"):
+              out = inside_ok(
+                  "pulse",
+                  'echo "PULSE_SERVER=$PULSE_SERVER"; echo "PULSE_CLIENTCONFIG=$PULSE_CLIENTCONFIG"; '
+                  'echo "CONFIG=$(cat "$PULSE_CLIENTCONFIG")"; '
+                  'test -S /run/flatpak/pulse/native && echo FP_SOCKET=yes; '
+                  'test -S "$XDG_RUNTIME_DIR/pulse/native" && echo RT_SOCKET=yes; '
+                  'test -e "$XDG_RUNTIME_DIR/pipewire-0" && echo PW0=yes; '
+                  "pactl info",
+              )
+              v = kv(out)
+              check(v.get("PULSE_SERVER") == "unix:/run/flatpak/pulse/native", f"PULSE_SERVER:\n{out}")
+              check(v.get("PULSE_CLIENTCONFIG") == "/run/flatpak/pulse/config", f"PULSE_CLIENTCONFIG:\n{out}")
+              check(v.get("CONFIG") == "enable-shm=no", f"client config:\n{out}")
+              check(v.get("FP_SOCKET") == "yes" and v.get("RT_SOCKET") == "yes", f"pulse socket:\n{out}")
+              check("PW0" not in v, f"sockets=pulseaudio also exposes pipewire-0:\n{out}")
+              check("on PipeWire" in out, f"pactl info inside did not reach the server:\n{out}")
+
+              machine.succeed(  # noqa: F821
+                  as_alice(
+                      f"(date +%s.%N; {av('pulse')} paplay -d {SINK} {TONE}; echo $? >/tmp/av-paplay.rc; date +%s.%N) "
+                      ">/tmp/av-paplay.log 2>&1 &"
+                  )
+              )
+              sink_index = next(
+                  s["index"] for s in json.loads(alice(f"{PACTL} -f json list sinks")) if s["name"] == SINK
+              )
+
+              def stream() -> dict[str, Any] | None:
+                  for si in json.loads(alice(f"{PACTL} -f json list sink-inputs")):
+                      if si.get("properties", {}).get("application.name") == "paplay":
+                          return si
+                  return None
+
+              si = None
+              for _ in range(30):
+                  si = stream()
+                  if si is not None or machine.execute("test -s /tmp/av-paplay.rc")[0] == 0:  # noqa: F821
+                      break
+                  time.sleep(1)
+              if si is None:
+                  diag = machine.execute(  # noqa: F821
+                      f"cat /tmp/av-paplay.rc /tmp/av-paplay.log; {CFG['asAlice']} '{PACTL} list sink-inputs'"
+                  )[1]
+                  raise AssertionError(f"no paplay stream on the host:\n{diag}")
+              check(si is not None, "paplay stream vanished")
+              assert si is not None
+              props = si["properties"]
+              machine.log(f"sandboxed sink-input: sink={si['sink']} props={json.dumps(props, sort_keys=True)}")  # noqa: F821
+              check(si["sink"] == sink_index, f"stream plays to sink {si['sink']}, not {SINK} ({sink_index})")
+              # pipewire-pulse identifies Flatpak clients by the peer's
+              # /proc/<pid>/root/.flatpak-info (pw_check_flatpak)
+              check(props.get("pipewire.client.access") == "flatpak", f"PipeWire did not see a Flatpak client: {props}")
+              check(
+                  props.get("pipewire.access.portal.app_id") == prof["pulse"]["appId"],
+                  f"PipeWire's app ID for the stream: {props.get('pipewire.access.portal.app_id')}",
+              )
+              check(
+                  re.fullmatch(r"[0-9]+", props.get("pipewire.access.portal.instance_id", "")) is not None,
+                  f"instance id {props.get('pipewire.access.portal.instance_id')}",
+              )
+              machine.wait_until_succeeds("test -s /tmp/av-paplay.rc", timeout=60)  # noqa: F821
+              rc = sh("cat /tmp/av-paplay.rc").strip()
+              check(rc == "0", f"paplay exited {rc}:\n{sh('cat /tmp/av-paplay.log')}")
+
+          with subtest("filesystems=xdg-run/pipewire-0: native PipeWire, no pulse"):
+              out = inside_ok(
+                  "pw",
+                  'test -S "$XDG_RUNTIME_DIR/pipewire-0" && echo PW0=yes; '
+                  'test -e "$XDG_RUNTIME_DIR/pulse" && echo RT_PULSE=yes; '
+                  'test -e /run/flatpak/pulse && echo FP_PULSE=yes; '
+                  "timeout 20 pw-cli info 0",
+              )
+              v = kv(out)
+              check(v.get("PW0") == "yes", f"no pipewire-0 inside:\n{out}")
+              check("RT_PULSE" not in v and "FP_PULSE" not in v, f"pipewire-0 grant exposes pulse:\n{out}")
+              check("PipeWire:Interface:Core" in out, f"pw-cli info 0 failed:\n{out}")
+
+          with subtest("no sound permission: neither server is reachable"):
+              status, out = inside(
+                  "plain",
+                  'echo "PULSE_SERVER=''${PULSE_SERVER-unset}"; '
+                  'for p in "$XDG_RUNTIME_DIR/pulse" /run/flatpak/pulse "$XDG_RUNTIME_DIR/pipewire-0" '
+                  '"$XDG_RUNTIME_DIR/pipewire-0-manager"; do test -e "$p" && echo "VISIBLE=$p"; done; '
+                  "timeout 20 pactl info; echo PACTL_RC=$?; "
+                  'PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native timeout 20 pactl info; echo PACTL_HOST_RC=$?; '
+                  "timeout 20 pw-cli info 0; echo PW_RC=$?",
+              )
+              check(status == 0, f"plain app failed to run ({status}):\n{out}")
+              v = kv(out)
+              check(v.get("PULSE_SERVER") == "unset", f"PULSE_SERVER inside:\n{out}")
+              check("VISIBLE" not in v, f"sound socket visible without permission:\n{out}")
+              # pw-cli's exit status does not reflect a failed connection
+              for k in ("PACTL_RC", "PACTL_HOST_RC"):
+                  check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: server reachable without permission:\n{out}")
+              check("on PipeWire" not in out and "PipeWire:Interface:Core" not in out, f"reached a server:\n{out}")
+
+          # ------------------------------------------------------------ X11
+          hostname = sh("uname -n").strip()
+          XA = f"{HOME}/.Xauthority-vmtest-av"
+          XA_BAD = f"{HOME}/.Xauthority-vmtest-bad"
+          XA_SERVER = "/tmp/vmtest-xwayland.auth"
+          C5, C6, CO, CI = "a5" * 16, "b6" * 16, "c7" * 16, "d8" * 16
+
+          with subtest("host: Xwayland :5 with cookie authentication"):
+              sh("mkdir -p -m 1777 /tmp/.X11-unix")
+              alice(
+                  f"rm -f {XA} {XA_BAD} {XA_SERVER}; "
+                  f"{XAUTH} -f {XA_SERVER} add :5 MIT-MAGIC-COOKIE-1 {C5}; "
+                  f"{XAUTH} -f {XA} add :5 MIT-MAGIC-COOKIE-1 {C5}; "
+                  f"{XAUTH} -f {XA} add :6 MIT-MAGIC-COOKIE-1 {C6}; "
+                  f"{XAUTH} -f {XA} add otherhost/unix:5 MIT-MAGIC-COOKIE-1 {CO}; "
+                  f"{XAUTH} -f {XA} add 10.0.0.1:5 MIT-MAGIC-COOKIE-1 {CI}; "
+                  f"{XAUTH} -f {XA_BAD} add :6 MIT-MAGIC-COOKIE-1 {C6}; "
+                  f"{XAUTH} -f {XA_BAD} add otherhost/unix:5 MIT-MAGIC-COOKIE-1 {CO}"
+              )
+              machine.log(alice(f"{XAUTH} -n -f {XA} list"))  # noqa: F821
+              alice(f"{XWAYLAND} :5 -auth {XA_SERVER} -nolisten tcp >/tmp/vmtest-xwayland.log 2>&1 &")
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"XAUTHORITY={XA} {XDPYINFO} -display :5 >/dev/null"), timeout=60
+              )
+              sh("test -S /tmp/.X11-unix/X5")
+              # the cookie is what lets a client in
+              machine.fail(as_alice(f"XAUTHORITY=/dev/null {XDPYINFO} -display :5"))  # noqa: F821
+              machine.fail(as_alice(f"XAUTHORITY={XA_BAD} {XDPYINFO} -display :5"))  # noqa: F821
+
+          X11_PROBE = (
+              'echo "DISPLAY=''${DISPLAY-unset}"; echo "XAUTHORITY=''${XAUTHORITY-unset}"; '
+              'echo "X11DIR=$(ls -A /tmp/.X11-unix | tr "\\n" " ")"; '
+              'test -e /run/flatpak/Xauthority && echo FP_XAUTH=yes; '
+              'if [ -n "''${XAUTHORITY-}" ]; then xauth -i -n -f "$XAUTHORITY" list | while read -r l; do echo "COOKIE $l"; done; fi; '
+              "timeout 20 xdpyinfo -display :5 >/dev/null; echo XDPY_RC=$?"
+          )
+
+          def cookies(out: str) -> list[list[str]]:
+              return [line.split()[1:] for line in out.splitlines() if line.startswith("COOKIE ")]
+
+          def check_x11_granted(app: str, out: str) -> None:
+              v = kv(out)
+              check(v.get("DISPLAY") == ":5", f"{app}: DISPLAY {v.get('DISPLAY')}:\n{out}")
+              check(v.get("XAUTHORITY") == "/run/flatpak/Xauthority", f"{app}: XAUTHORITY:\n{out}")
+              check(v.get("X11DIR", "").split() == ["X5"], f"{app}: /tmp/.X11-unix holds {v.get('X11DIR')}")
+              got = cookies(out)
+              check(
+                  got == [[f"{hostname}/unix:5", "MIT-MAGIC-COOKIE-1", C5]],
+                  f"{app}: filtered Xauthority holds {got}, expected only the :5 cookie:\n{out}",
+              )
+              check(v.get("XDPY_RC") == "0", f"{app}: xdpyinfo failed inside:\n{out}")
+
+          with subtest("sockets=x11: filtered Xauthority, xdpyinfo works"):
+              out = inside_ok("x11", X11_PROBE, env=f"DISPLAY=:5 XAUTHORITY={XA}")
+              check_x11_granted("x11", out)
+
+          with subtest("sockets=x11 with only foreign cookies: empty Xauthority, no access"):
+              out = inside_ok("x11", X11_PROBE, env=f"DISPLAY=:5 XAUTHORITY={XA_BAD}")
+              v = kv(out)
+              check(v.get("FP_XAUTH") == "yes" and cookies(out) == [], f"bad cookies propagated:\n{out}")
+              check(v.get("XDPY_RC") not in (None, "0"), f"xdpyinfo worked without the cookie:\n{out}")
+
+          with subtest("Xauthority file name as libXau's XauFileName"):
+              alice(f"cp {XA} {HOME}/.Xauthority")
+              # unset: ~/.Xauthority
+              out = inside_ok("x11", X11_PROBE, env="unset XAUTHORITY; DISPLAY=:5")
+              check_x11_granted("x11 (XAUTHORITY unset)", out)
+              # set but empty: names no file (not ~/.Xauthority), like a host client
+              machine.fail(as_alice(f"XAUTHORITY= {XDPYINFO} -display :5"))  # noqa: F821
+              out = inside_ok("x11", X11_PROBE, env="DISPLAY=:5 XAUTHORITY=")
+              v = kv(out)
+              check(cookies(out) == [] and v.get("XDPY_RC") not in (None, "0"), f"empty XAUTHORITY:\n{out}")
+              alice(f"rm {HOME}/.Xauthority")
+
+          with subtest("fallback-x11 with a Wayland socket: no X11"):
+              out = inside_ok("plain", X11_PROBE, env=f"DISPLAY=:5 XAUTHORITY={XA}")
+              v = kv(out)
+              check(v.get("DISPLAY") == "unset", f"DISPLAY inside:\n{out}")
+              check(v.get("X11DIR", "").strip() == "", f"/tmp/.X11-unix not empty:\n{out}")
+              check("FP_XAUTH" not in v and v.get("XAUTHORITY") == "unset", f"Xauthority inside:\n{out}")
+              check(v.get("XDPY_RC") not in (None, "0"), f"X server reachable:\n{out}")
+
+          with subtest("fallback-x11 without a Wayland socket: X11 as with sockets=x11"):
+              out = inside_ok(
+                  "plain", X11_PROBE, env=f"WAYLAND_DISPLAY=wayland-vmtest-none DISPLAY=:5 XAUTHORITY={XA}"
+              )
+              check_x11_granted("plain (no wayland)", out)
+
+          # ------------------------------------------------------------ a11y
+          with subtest("host: at-spi bus with a secret name"):
+              ctl_addr = alice(
+                  f"{CFG['gdbus']} call --session --dest org.a11y.Bus --object-path /org/a11y/bus "
+                  "--method org.a11y.Bus.GetAddress"
+              )
+              check("unix:path=" in ctl_addr, f"a11y address {ctl_addr}")
+              sh("rm -f /tmp/a11y-secret.unique")
+              alice(f"{A11Y_HOST} own org.flatnix.A11ySecret /tmp/a11y-secret.unique >/tmp/a11y-owner.log 2>&1 &")
+              machine.wait_until_succeeds("test -s /tmp/a11y-secret.unique", timeout=30)  # noqa: F821
+              unique = sh("cat /tmp/a11y-secret.unique").strip()
+              host = json.loads(alice(f"{A11Y_HOST} host {unique}"))
+              machine.log(f"a11y host control: {json.dumps(host, sort_keys=True)}")  # noqa: F821
+              check(host["connect"] == "OK", f"host a11y connect: {host}")
+              check("org.flatnix.A11ySecret" in host["list_names"], f"host ListNames: {host['list_names']}")
+              for k in ("registered_events", "registry_introspect", "registry_ping", "ping_secret", "ping_secret_unique"):
+                  check(host[k]["ok"] is True, f"host control {k}: {host[k]}")
+
+          FIXED_A11Y = [
+              "--filter",
+              "--sloppy-names",
+              "--broadcast=org.a11y.atspi.Registry=org.a11y.atspi.Registry.EventListenerRegistered@/org/a11y/atspi/registry",
+              "--broadcast=org.a11y.atspi.Registry=org.a11y.atspi.Registry.EventListenerDeregistered@/org/a11y/atspi/registry",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Embed@/org/a11y/atspi/accessible/root",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Unembed@/org/a11y/atspi/accessible/root",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.Registry.GetRegisteredEvents@/org/a11y/atspi/registry",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetKeystrokeListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetDeviceEventListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersSync@/org/a11y/atspi/registry/deviceeventcontroller",
+              "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersAsync@/org/a11y/atspi/registry/deviceeventcontroller",
+              "--filter",
+          ]
+
+          with subtest("a11y proxy argv: only Flatpak's fixed rules"):
+              run, prof_path, _ = wrapper_script(av("a11y"))
+              app = prof["a11y"]["appId"]
+              dry = json.loads(alice(f"{run} --profile {prof_path} --print-bwrap-args=json --with-proxy"))
+              px = dry["proxy"]
+              check(px is not None and "{proxy:a11y}" in px, f"no a11y bus in the proxy argv: {px}")
+              i = px.index("{proxy:a11y}")
+              check(px[i - 1].startswith("unix:path=") and "/at-spi/" in px[i - 1], f"a11y address {px[i - 1]}")
+              a11y_args = px[i + 1 :]
+              want = FIXED_A11Y + [f"--call={app}.Sandboxed.*=org.a11y.atspi.Socket.Embedded"]
+              check(a11y_args == want, f"a11y proxy rules differ from Flatpak's:\n{a11y_args}\nwant\n{want}")
+              session = px[: i - 1]
+              check(
+                  "--talk=org.flatnix.A11ySecret" in session and "--own=org.flatnix.A11yOwn" in session,
+                  f"session grants missing from the session bus rules: {session}",
+              )
+              check(dry["env"].get("AT_SPI_BUS_ADDRESS") == "unix:path=/run/flatpak/at-spi-bus", f"env {dry['env']}")
+
+          with subtest("a11y bus inside: the proxy socket, filtered"):
+              for a in ("a11y", "plain"):
+                  out = inside_ok(a, f"a11ycheck inside {unique}")
+                  res = json.loads(out.split("\n--- stderr ---\n")[0].strip().splitlines()[-1])
+                  machine.log(f"a11y inside {a}: {json.dumps(res, sort_keys=True)}")  # noqa: F821
+                  check(res["env"] == "unix:path=/run/flatpak/at-spi-bus", f"{a}: AT_SPI_BUS_ADDRESS {res['env']}")
+                  check(res["flatpak_socket"] is True, f"{a}: /run/flatpak/at-spi-bus {res['flatpak_socket']}")
+                  check(res["runtime_at_spi"] is False, f"{a}: host $XDG_RUNTIME_DIR/at-spi visible")
+                  check(res["connect"] == "OK", f"{a}: connect {res.get('connect')}")
+                  check(res["registered_events"]["ok"] is True, f"{a}: GetRegisteredEvents {res['registered_events']}")
+                  names = res["list_names"]
+                  check(isinstance(names, list), f"{a}: ListNames {names}")
+                  check("org.flatnix.A11ySecret" not in names, f"{a}: secret visible: {names}")
+                  wk = {n for n in names if not n.startswith(":")}
+                  check(wk <= {"org.freedesktop.DBus", "org.a11y.atspi.Registry"}, f"{a}: names {sorted(wk)}")
+                  for k in ("registry_introspect", "registry_ping", "ping_secret", "ping_secret_unique", "request_name"):
+                      check(res[k]["ok"] is False, f"{a}: {k} allowed on the a11y bus: {res[k]}")
+
+          with subtest("options.a11yBus = false: no a11y socket"):
+              _, plain_prof, plain_orig = wrapper_script(av("plain"))
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  f"p[\"options\"][\"a11yBus\"]=False; json.dump(p,open(sys.argv[2],\"w\"))' "
+                  f"{plain_prof} /tmp/av-noa11y.profile.json && chmod 0644 /tmp/av-noa11y.profile.json"
+              )
+              out = alice_run(
+                  f"{run} --profile /tmp/av-noa11y.profile.json -- {plain_orig} a11ycheck inside",
+                  "/tmp/av-noa11y.err",
+              )
+              res = json.loads(out.strip().splitlines()[-1])
+              check(res["env"] is None and res["flatpak_socket"] is not True, f"a11y bus without a11yBus: {res}")
+              check(res["runtime_at_spi"] is False, "host at-spi dir visible")
+
+          sh("pkill -f 'a11ycheck.py [o]wn' || true; pkill -x Xwayland || true")
+    '';
+}

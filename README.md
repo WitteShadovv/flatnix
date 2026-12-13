@@ -200,7 +200,9 @@ the FileChooser and Documents portals.
   identity. An app ID that only the package claims (no corroborated Flathub
   match, no `appId` override) is refused while such a Flatpak is installed.
 - **Not yet exercised in tests:** pcsc, cups, gpg-agent forwarding,
-  `per-app-dev-shm`, real X11 sessions and setuid bwrap. Setuid bwrap is
+  `per-app-dev-shm`, an X11 session on a real Xorg server (X11 is tested
+  under Xwayland), remote and TCP X11 displays, PulseAudio itself (sound is
+  tested with PipeWire's pulse server), and setuid bwrap. Setuid bwrap is
   refused by the module.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
@@ -498,7 +500,8 @@ Checks:
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches under a headless sway, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron*`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1 (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
 Flakes only see files that git tracks. Before evaluating a checkout that
