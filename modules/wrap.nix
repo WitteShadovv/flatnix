@@ -137,7 +137,8 @@ let
     in
     if k == "~" then "home" else k;
   # Filesystems revoked by finish-args (`--nofilesystem=host:reset`
-  # revokes every filesystem grant).
+  # revokes every filesystem grant). apps.*.permissions only accepts the
+  # "--opt=value" form (permissionType).
   revoked =
     args:
     let
@@ -146,13 +147,39 @@ let
       );
     in
     if lib.any (a: a == "--nofilesystem=host:reset") args then broadFilesystems else nofs;
+  # Parsed once, not per package (the permissions DB is several MB).
+  broadDb = cfg.database.permissions or (lib.importJSON ../db/flathub-permissions.json);
+  broadAliases = (lib.importJSON ../lib/data/aliases.json).byPname or { };
+  broadNixOverrides = lib.importJSON ../lib/data/nix-overrides.json;
+  # Flatpak arch name of the host (lib/wrapPackage.nix flatpakArch).
+  broadArch =
+    let
+      host = pkgs.stdenv.hostPlatform;
+    in
+    if host.isx86_64 then
+      "x86_64"
+    else if host.isAarch64 then
+      "aarch64"
+    else if host.isx86_32 then
+      "i386"
+    else
+      "arm";
+  # filesystems of a DB entry after archOverrides.<arch> (context.py
+  # entry_for_arch: an override key replaces the whole value, null drops it)
+  entryFilesystems =
+    e:
+    let
+      ov = (e.archOverrides or { }).${broadArch} or null;
+      context = if ov != null && ov ? context then ov.context else e.context or null;
+    in
+    if context == null then [ ] else context.filesystems or [ ];
   broadGrantsOf =
     p:
     let
       n = lib.getName p;
-      db = cfg.database.permissions or (lib.importJSON ../db/flathub-permissions.json);
-      aliases = (lib.importJSON ../lib/data/aliases.json).byPname or { };
-      nixOverrides = lib.importJSON ../lib/data/nix-overrides.json;
+      db = broadDb;
+      aliases = broadAliases;
+      nixOverrides = broadNixOverrides;
       byName = apps.${n} or null;
       appId = if byName != null && byName.appId != null then byName.appId else aliases.${n} or null;
       byId = if appId == null then null else apps.${appId} or null;
@@ -162,7 +189,7 @@ let
       ];
       grants = lib.unique (
         lib.filter (f: builtins.elem (fsKey f) broadFilesystems && !(lib.hasPrefix "!" f)) (
-          db.${appId}.context.filesystems or [ ]
+          entryFilesystems db.${appId}
         )
       );
       gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
