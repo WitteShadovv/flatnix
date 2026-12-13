@@ -1090,8 +1090,9 @@ need `shared=network` and are only warned about.
    package in the group closure) writes the profile field
    `command.extraArgs = ["--no-sandbox"]`, which the launcher inserts after
    the group's own programs only (profile-schema.md 2). `vm-electron` runs
-   nixpkgs' chromium as well and starts its unwrapped binary (not a group
-   program, so no `--no-sandbox`) as the negative control. A bundled
+   nixpkgs' chromium as well; `vm-electron-inner-sandbox` starts its
+   unwrapped binary (not a group program, so no `--no-sandbox`) through
+   `flatnix-run`, which then crashes in Chromium's setuid sandbox host. A bundled
    `chrome-sandbox` alone counts as Electron, so an unmatched browser
    without a chromium-unwrapped package only gets the harmless variable; the
    report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a
