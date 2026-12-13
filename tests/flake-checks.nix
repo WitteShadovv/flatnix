@@ -191,10 +191,21 @@ in
         index = json.load(open(f"{db}/desktop-id-index.json"))
         runtimes = json.load(open(f"{db}/flathub-runtimes.json"))
         meta = json.load(open(f"{db}/flathub-permissions.meta.json"))
-        aliases = json.load(open(f"{data}/aliases.json"))
+        bad = []
+        # json.load keeps the last of duplicate keys silently; reject them.
+        def unique_pairs(pairs, where):
+            seen = set()
+            for k, _ in pairs:
+                if k in seen:
+                    bad.append(f"{where}: duplicate key {k!r}")
+                seen.add(k)
+            return dict(pairs)
+        aliases = json.load(
+            open(f"{data}/aliases.json"),
+            object_pairs_hook=lambda ps: unique_pairs(ps, "aliases.json"),
+        )
         excludes = json.load(open(f"{data}/excludes.json"))
         overrides = json.load(open(f"{data}/nix-overrides.json"))
-        bad = []
         idre = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*$")
         if meta["counts"]["apps"] != len(perms):
             bad.append(f"meta counts.apps {meta['counts']['apps']} != {len(perms)}")
@@ -214,11 +225,13 @@ in
                         bad.append(f"desktop-id-index {table}[{k!r}] -> {a!r} is not an app id")
                     elif a not in perms:
                         foreign += 1
+        nalias = 0
         for table, m in aliases.items():
             if not isinstance(m, dict):
                 continue
             for k, a in m.items():
-                if a not in perms:
+                nalias += 1
+                if not isinstance(a, str) or a not in perms:
                     bad.append(f"aliases {table}[{k!r}] -> {a!r} not in DB")
         for a in overrides:
             if not a.startswith("_") and not idre.match(a):
@@ -227,7 +240,7 @@ in
             bad.append("excludes.json: no 'excludes' object")
         for b in bad[:50]:
             print("FAIL", b)
-        print(f"# {len(perms)} apps, {len(runtimes)} runtimes, {foreign} index entries for non-DB components, {len(bad)} problems")
+        print(f"# {len(perms)} apps, {len(runtimes)} runtimes, {nalias} aliases, {foreign} index entries for non-DB components, {len(bad)} problems")
         sys.exit(1 if bad else 0)
         PY
         touch $out
