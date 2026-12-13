@@ -197,8 +197,9 @@ of the wrapper's primary output):
       "heuristicCandidates": [],       // recorded only; never adopted (architecture.md 5.2),
                                        // including uncorroborated desktop/metainfo ID hits
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
-      "broadGrants": ["host"]          // filesystems=home/host/host-os/host-root of the Flathub entry kept
+      "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
                                        // after the overrides (informational, architecture.md 5.3)
+      "innerSandboxDisabled": []       // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],

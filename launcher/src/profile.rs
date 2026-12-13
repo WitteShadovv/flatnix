@@ -84,6 +84,33 @@ pub struct Command {
     pub xdg_data_dirs: Vec<String>,
     pub xdg_config_dirs: Vec<String>,
     pub binaries: BTreeMap<String, String>,
+    /// Options inserted right after the command when it is one of
+    /// `binaries` (profile-schema.md 2): `--no-sandbox` for Chromium-family
+    /// browsers, whose own sandbox cannot start inside flatnix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+}
+
+/// Most `command.extraArgs` entries a profile may carry.
+pub const EXTRA_ARGS_MAX: usize = 16;
+
+/// A `command.extraArgs` entry: a long option `--name` or `--name=value`
+/// (name `[A-Za-z0-9][A-Za-z0-9_-]*`, value without NUL or newline). Never a
+/// positional argument and never the bare `--` terminator.
+pub fn is_valid_extra_arg(a: &str) -> bool {
+    let Some(rest) = a.strip_prefix("--") else {
+        return false;
+    };
+    let (name, value) = match rest.split_once('=') {
+        Some((n, v)) => (n, Some(v)),
+        None => (rest, None),
+    };
+    let mut nb = name.bytes();
+    let first_ok = nb.next().is_some_and(|b| b.is_ascii_alphanumeric());
+    first_ok
+        && nb.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && value.map_or(true, |v| !v.contains('\0') && !v.contains('\n'))
+        && a.len() <= 4096
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -273,6 +300,14 @@ impl Profile {
                 return Err(format!("command: not a store path: {}", p));
             }
         }
+        if c.extra_args.len() > EXTRA_ARGS_MAX {
+            return Err(format!("command.extraArgs: more than {} entries", EXTRA_ARGS_MAX));
+        }
+        for a in &c.extra_args {
+            if !is_valid_extra_arg(a) {
+                return Err(format!("command.extraArgs: {:?} is not a --option", a));
+            }
+        }
         if !is_abs(&self.store_closure) {
             return Err("storeClosure must be an absolute path".into());
         }
@@ -372,6 +407,26 @@ mod tests {
         // round trip keeps everything
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(Profile::from_json(&s).unwrap(), p);
+    }
+
+    #[test]
+    fn extra_args_are_long_options() {
+        for ok in ["--no-sandbox", "--ozone-platform=wayland", "--a", "--x_y=", "--k=a b=c"] {
+            assert!(is_valid_extra_arg(ok), "{}", ok);
+        }
+        for bad in [
+            "", "--", "---x", "-x", "x", "--=v", "--a b", "--a\n", "--a=\n", "--a=\0", "--\u{e9}",
+        ] {
+            assert!(!is_valid_extra_arg(bad), "{:?}", bad);
+        }
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["command"]["extraArgs"] = serde_json::json!(["--no-sandbox"]);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(p.command.extra_args, ["--no-sandbox"]);
+        v["command"]["extraArgs"] = serde_json::json!(["--no-sandbox", "https://example.org"]);
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        v["command"]["extraArgs"] = serde_json::json!(vec!["--x"; EXTRA_ARGS_MAX + 1]);
+        assert!(Profile::from_json(&v.to_string()).is_err());
     }
 
     #[test]

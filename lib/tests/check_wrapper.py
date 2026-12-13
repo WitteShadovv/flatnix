@@ -202,6 +202,21 @@ else:
                     app_id, prof["command"]["default"], ex["defaultCommand"]
                 )
             )
+        if "extraArgs" in ex and prof["command"].get("extraArgs", []) != ex["extraArgs"]:
+            err(
+                "{}: command.extraArgs {} != {}".format(
+                    app_id, prof["command"].get("extraArgs"), ex["extraArgs"]
+                )
+            )
+        if (
+            "innerSandboxDisabled" in ex
+            and g.get("innerSandboxDisabled") != ex["innerSandboxDisabled"]
+        ):
+            err(
+                "{}: innerSandboxDisabled {} != {}".format(
+                    app_id, g.get("innerSandboxDisabled"), ex["innerSandboxDisabled"]
+                )
+            )
         if "closureInfo" in ex:
             with open(ex["closureInfo"]) as f:
                 want = set(f.read().split())
