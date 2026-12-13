@@ -174,10 +174,13 @@ in
               "\"b'/'\" \"[b'/run/current-system/sw/bin/true']\" '{}' '{}' 4 '{}' 2>&1"))
           check(st != 0 and "only works in a flatpak" in out, f"host Spawn: {st} {out}")
 
-      with subtest("spawn = none: refused with 125"):
+      with subtest("spawn = none: refused with 125; spawn = sandbox cannot relaunch"):
           c = one({"argv": [NPROBE, "none", "exit", "0"], "flags": SANDBOX | NO_NETWORK}, NCLIENT)
           check(c["status"] == 125 << 8, f"spawn=none -> {c}")
           check(c["probe"] is None, "payload ran for spawn=none")
+          # relaunch (no SANDBOX) needs spawn = all; this caller has sandbox
+          c = one({"argv": [PROBE, "relaunch", "exit", "0"], "flags": NO_NETWORK})
+          check(c["status"] == 125 << 8 and c["probe"] is None, f"spawn=sandbox relaunch -> {c}")
 
       with subtest("sandbox mode: narrower than the caller"):
           c = one({"argv": [PROBE, "m-basic", "exit", "7", f"{APPDIR}", f"{HOME}/spawnrw",

@@ -143,6 +143,50 @@ pub fn check(fd: RawFd, writable: bool, caller_root: &OwnedFd, rec: &Record, uid
     })
 }
 
+/// `--usr-fd`/`--app-fd` of a relaunch (docs/spawn.md 5.3, 5.7): rules 1-3
+/// and 5 of `check`, with a directory required; always mounted read-only.
+/// Returns the verified fd and the caller-side path.
+pub fn check_tree(fd: RawFd, what: &str, caller_root: &OwnedFd, rec: &Record, uid: u32) -> Result<Exposed> {
+    let st = sys::fstat(fd).map_err(|e| refuse(format!("{} fd {}: {}", what, fd, e)))?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        return Err(refuse(format!("{} fd {} is not a directory", what, fd)));
+    }
+    let e = check(fd, false, caller_root, rec, uid).map_err(|e| refuse(format!("{}: {}", what, e.msg)))?;
+    Ok(e)
+}
+
+/// Bounded listing of a directory reached through an O_PATH fd: plain
+/// UTF-8 names only (no `/`, NUL, newline, `.`/`..`), sorted, at most
+/// `max` of them (more is an error: the request is refused rather than
+/// silently truncated).
+pub fn list_dir(dirfd: &OwnedFd, max: usize) -> Result<Vec<String>> {
+    let fd = sys::openat2(
+        dirfd.as_raw_fd(),
+        ".",
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        sys::RESOLVE_BENEATH_NOLINKS,
+    )
+    .map_err(|e| refuse(format!("listing a directory: {}", e)))?;
+    let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+    let rd = std::fs::read_dir(&path).map_err(|e| refuse(format!("listing a directory: {}", e)))?;
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| refuse(format!("listing a directory: {}", e)))?;
+        let Ok(n) = e.file_name().into_string() else {
+            continue;
+        };
+        if n.is_empty() || n == "." || n == ".." || n.contains(['/', '\0', '\n']) {
+            continue;
+        }
+        if out.len() >= max {
+            return Err(refuse(format!("directory has more than {} entries", max)));
+        }
+        out.push(n);
+    }
+    out.sort();
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

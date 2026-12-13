@@ -17,6 +17,7 @@ pub mod host;
 pub mod instance;
 pub mod portal;
 pub mod proxy;
+pub mod relaunch;
 pub mod sockets;
 pub mod sub;
 pub mod supervise;
@@ -445,7 +446,31 @@ pub enum Outcome {
 
 /// Build everything. In dry runs nothing is created on the host.
 pub fn prepare(opts: &Options) -> Result<Outcome> {
+    prepare_full(opts, None).map(|(o, _)| o)
+}
+
+/// A relaunch (docs/spawn.md 5.3; run/relaunch.rs): the caller's profile
+/// `profile` launched again with the request's modifiers. Returns the
+/// launch and the instance record, which the caller writes.
+pub fn prepare_relaunch(
+    profile: &str,
+    dry: bool,
+    rl: relaunch::Relaunch,
+) -> Result<(Outcome, Option<crate::spawn::record::Record>)> {
+    let opts = Options {
+        profile: profile.to_string(),
+        print: dry.then_some(PrintFormat::Lines),
+        ..Default::default()
+    };
+    prepare_full(&opts, Some(rl))
+}
+
+fn prepare_full(
+    opts: &Options,
+    mut rl: Option<relaunch::Relaunch>,
+) -> Result<(Outcome, Option<crate::spawn::record::Record>)> {
     let dry = opts.print.is_some();
+    let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
     let mut ctx = Context::from_profile(&profile.permissions).map_err(Error::usage)?;
     let app_id = profile.app_id.clone();
@@ -516,9 +541,21 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     };
     #[cfg(not(feature = "probe-hook"))]
     let probe: Option<String> = None;
+    // never in a relaunch: flatnix-spawn's environment is the caller's
+    // run-environ
+    let probe = if relaunching { None } else { probe };
 
     let closure = read_store_closure(&profile)?;
-    let (command0, command_args) = resolve_command(&profile, &opts.command, &closure)?;
+    // A relaunch's command is resolved by execvp inside the new instance,
+    // whose filesystem is that of a fresh launch of the same profile
+    // (docs/spawn.md 5.5); it always follows `--`.
+    let (command0, command_args) = match &rl {
+        Some(r) => (String::from_utf8_lossy(&r.command).into_owned(), Vec::new()),
+        None => resolve_command(&profile, &opts.command, &closure)?,
+    };
+    if rl.as_ref().map(|r| r.no_network).unwrap_or(false) {
+        ctx.shares.set_not_allowed("network");
+    }
 
     let bwrap_path = profile.tools.bwrap.clone();
     let bwrap_st = util::stat(&bwrap_path).ok_or_else(|| Error::setup(format!("bwrap {} not found", bwrap_path)))?;
@@ -554,7 +591,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // ---- environment (architecture.md 6.6) ----
     let mut bw = Bwrap::new(dry);
-    bw.env = env::filter_host_env(&env::host_env(), &opts_p.extra_env_passthrough, probe.is_some());
+    let clear_env = rl.as_ref().map(|r| r.clear_env).unwrap_or(false);
+    if !clear_env {
+        bw.env = env::filter_host_env(&env::host_env(), &opts_p.extra_env_passthrough, probe.is_some());
+    }
     if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
         match env::sandbox_locale_archive(&la, util::realpath) {
             Some(r) => {
@@ -585,6 +625,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             Some(v) => bw.set_env(k, v),
             None => bw.unset_env(k),
         }
+    }
+    // [+] relaunch: the caller's variables (docs/spawn.md 5.6)
+    if let Some(r) = &rl {
+        relaunch::apply_caller_env(&mut bw, &r.env, &r.unset_env);
     }
     // 4. FLATPAK_ID, PS1, FLATPAK_SANDBOX_DIR
     bw.set_env("FLATPAK_ID", &app_id);
@@ -678,21 +722,48 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     let fhs_mode = profile.fhs.rootfs.is_some();
-    if fhs_mode {
+    let custom_usr = rl.as_mut().and_then(|r| r.usr.take());
+    let has_custom_usr = custom_usr.is_some();
+    if let Some(usr) = custom_usr {
+        // relaunch with usr-fd (pressure-vessel): that tree at /usr, the
+        // caller's root at /run/parent (docs/spawn.md 5.3)
+        relaunch::add_usr_args(&mut bw, usr, fhs_mode.then_some(&profile.fhs), &closure, &gpu)?;
+    } else if fhs_mode {
         // FHS mode (architecture.md 6.13): the package's FHS root instead of
         // the two shims; it has its own /bin/sh and /usr/bin/env.
         fhs::add_root_args(&mut bw, &profile.fhs, &closure)?;
+        if let Some(r) = &rl {
+            if let Some(data) = relaunch::caller_ld_cache(r.caller_proc_root) {
+                bw.add_data("fhs-ld-cache", &data, fhs::CACHE_FILE);
+            }
+        }
     } else {
         bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
         bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
     }
 
     // ---- B: flatpak_run_setup_base_argv ----
-    if bwrap_unprivileged {
+    let pid_mode = rl.as_ref().map(|r| r.pid_mode).unwrap_or(relaunch::PidMode::New);
+    if pid_mode != relaunch::PidMode::New {
+        if !bwrap_unprivileged {
+            return Err(Error::setup("refusing a setuid bwrap for sub-instances"));
+        }
+        // joining the caller's user namespace, which already has nested
+        // user namespaces disabled
+        bw.add(&["--assert-userns-disabled"]);
+    } else if bwrap_unprivileged {
         bw.add(&["--unshare-user", "--disable-userns"]);
     }
     let run_dir = format!("/run/user/{}", h.uid);
-    bw.add(&["--proc", "/proc", "--unshare-pid"]);
+    bw.add(&["--proc", "/proc"]);
+    if pid_mode != relaunch::PidMode::Share {
+        bw.add(&["--unshare-pid"]);
+    }
+    if relaunching {
+        // docs/spawn.md 5.8: the portal tracks flatnix-spawn's pid and may
+        // SIGKILL it; the kernel then ends the sandbox
+        bw.add(&["--die-with-parent"]);
+    }
     bw.add(&["--dir", "/tmp", "--dir", "/var/tmp", "--dir", "/run/host"]);
     bw.add(&[
         "--perms",
@@ -769,7 +840,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     // tzdata
     let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode) {
+    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode || has_custom_usr) {
         fhs::add_tz_args(&mut bw, &tzdir, &tz);
     } else if let Some(tzdir) = host_tzdir() {
         bw.add(&["--ro-bind", &tzdir, "/usr/share/zoneinfo"]);
@@ -1168,7 +1239,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // systemd scope (before the proxy so it lands in the same cgroup)
     if !dry && opts_p.systemd_scope {
-        if portal::in_service_cgroup() {
+        // [+] a relaunch always gets its own scope (docs/spawn.md 5.8): it
+        // would otherwise run in the portal service's cgroup
+        if !relaunching && portal::in_service_cgroup() {
             crate::debug("already in a .service cgroup; not creating a scope");
         } else if let Err(e) = portal::run_in_transient_unit(h.uid, &app_id, &instance_id) {
             crate::debug(&format!("Failed to run in transient scope: {}", e));
@@ -1208,6 +1281,11 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         "--lock-file",
         "/run/flatpak/per-app-dirs-ref",
     ]);
+
+    // [+] relaunch: pid namespace of / below the caller (docs/spawn.md 5.8)
+    if let Some(r) = &rl {
+        relaunch::add_pidns_args(&mut bw, pid_mode, r.caller_proc_root, r.caller_pid)?;
+    }
 
     // ---- J: late sockets ----
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);
@@ -1264,6 +1342,24 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
     }
+    // [+] relaunch: /app and the verified exposes (docs/spawn.md 5.3, 5.7)
+    let mut expose_entries: Vec<(String, i32)> = Vec::new();
+    if let Some(r) = rl.as_mut() {
+        relaunch::add_app_args(&mut bw, std::mem::replace(&mut r.app, relaunch::App::None));
+        for (i, e) in std::mem::take(&mut r.exposes).into_iter().enumerate() {
+            let opt = if e.writable { "--bind-fd" } else { "--ro-bind-fd" };
+            expose_entries.push((
+                e.dest.clone(),
+                if e.writable {
+                    FsMode::ReadWrite as i32
+                } else {
+                    FsMode::ReadOnly as i32
+                },
+            ));
+            let src = if dry { FdSource::Dry } else { FdSource::Owned(e.fd) };
+            bw.add_fd_arg(opt, &format!("expose:{}", i), src, Some(&e.dest));
+        }
+    }
 
     // ---- N: runtime dir members (on the host, in the shared xdg-run) ----
     if !dry {
@@ -1277,6 +1373,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     if opts_p.read_only_root {
         bw.add(&["--remount-ro", "/"]);
     }
+    if let Some(cwd) = rl.as_ref().and_then(|r| r.cwd.clone()) {
+        bw.add(&["--chdir", &cwd]);
+    }
 
     // ---- P ----
     let env_snapshot = bw.env.clone();
@@ -1285,7 +1384,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // command + file forwarding (add_rest_args). Arguments are kept as raw
     // bytes: filenames from `@@ %F @@` need not be UTF-8.
     let mut rest: Vec<Vec<u8>> = Vec::new();
-    {
+    if let Some(r) = &rl {
+        // never file forwarding for sub-instances (CVE-2021-21381 class)
+        rest = r.args.clone();
+    } else {
         let mut forwarding = false;
         let mut forwarding_uri = false;
         let can_forward = opts.file_forwarding && doc_portal_available;
@@ -1354,11 +1456,14 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         v.push("--".into());
         v.push(command0.clone());
         v.extend(rest.iter().map(|r| String::from_utf8_lossy(r).into_owned()));
-        return Ok(Outcome::Printed(DryRun {
-            bwrap: v,
-            proxy: proxy_dry,
-            env: env_snapshot,
-        }));
+        return Ok((
+            Outcome::Printed(DryRun {
+                bwrap: v,
+                proxy: proxy_dry,
+                env: env_snapshot,
+            }),
+            None,
+        ));
     }
 
     let mut noinherit_extra = Vec::new();
@@ -1368,7 +1473,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
-    argv.push(command0.into_bytes());
+    match &rl {
+        Some(r) => argv.push(r.command.clone()),
+        None => argv.push(command0.into_bytes()),
+    }
     argv.extend(rest);
     let mut noinherit = fin.noinherit;
     noinherit.extend(noinherit_extra);
@@ -1378,15 +1486,41 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // [+] The instance record (docs/spawn.md 3.2), read by flatnix-spawn.
     // A launch does not fail without it; Spawn then refuses the instance.
     let profile_path = util::realpath(&opts.profile).unwrap_or_else(|| opts.profile.clone());
-    let rec = sub::app_record(
+    let mut entries = ex.entries();
+    entries.extend(expose_entries);
+    let mut rec = sub::app_record(
         &instance_id,
         &app_id,
         &profile_path,
         &profile,
         (shares, sockets, devices, features),
-        &ex.entries(),
+        &entries,
         &h.home,
     );
+    if let Some(mut r) = rl {
+        rec.kind = crate::spawn::record::Kind::Relaunch;
+        rec.parent = Some(r.caller_id.to_string());
+        rec.root = r.caller_root_id.to_string();
+        crate::debug(&format!(
+            "exec {}",
+            argv.iter()
+                .map(|a| util::quote(&String::from_utf8_lossy(a)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+        return Ok((
+            Outcome::Exec(Launch {
+                argv,
+                inherit: fin.inherit,
+                noinherit,
+                pid_file: Some(format!("{}/pid", instance_dir)),
+                notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
+                cleanup: Vec::new(),
+                spare_outer: true,
+            }),
+            Some(rec),
+        ));
+    }
     let mut cleanup = Vec::new();
     match crate::spawn::record::write(&h.real_rt, &rec) {
         Ok(p) => cleanup.push(p),
@@ -1402,15 +1536,18 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             .collect::<Vec<_>>()
             .join(" ")
     ));
-    Ok(Outcome::Exec(Launch {
-        argv,
-        inherit: fin.inherit,
-        noinherit,
-        pid_file: Some(format!("{}/pid", instance_dir)),
-        notify: None,
-        cleanup,
-        spare_outer: false,
-    }))
+    Ok((
+        Outcome::Exec(Launch {
+            argv,
+            inherit: fin.inherit,
+            noinherit,
+            pid_file: Some(format!("{}/pid", instance_dir)),
+            notify: None,
+            cleanup,
+            spare_outer: false,
+        }),
+        None,
+    ))
 }
 
 /// `g_canonicalize_filename` on raw bytes (absolute input).

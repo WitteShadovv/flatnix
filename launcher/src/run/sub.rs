@@ -85,6 +85,46 @@ fn ns_fd_if_needed(dirfd: Option<&OwnedFd>, path: &str, other: &str) -> Option<O
     (st.st_ino != ost.st_ino || st.st_dev != ost.st_dev).then_some(fd)
 }
 
+/// Namespace fds for a pid namespace below (EXPOSE_PIDS) or equal to
+/// (SHARE_PIDS) the caller's (port of flatpak-run.c:3879-3906), opened from
+/// the pidfd-verified caller pid. Nothing for PidMode::New.
+pub fn add_pidns_args(bw: &mut Bwrap, mode: PidMode, caller_root: &OwnedFd, caller_pid: libc::pid_t) -> Result<()> {
+    if mode == PidMode::New {
+        return Ok(());
+    }
+    let dry = bw.dry;
+    if let Some(fd) = ns_fd_if_needed(Some(caller_root), "/run/.userns", "/proc/self/ns/user") {
+        bw.add_fd_arg(
+            "--userns",
+            "userns",
+            if dry { FdSource::Dry } else { FdSource::Owned(fd) },
+            None,
+        );
+        let p2 = format!("/proc/{}/ns/user", caller_pid);
+        if let Some(fd2) = ns_fd_if_needed(None, &p2, &format!("/proc/{}/root/run/.userns", caller_pid)) {
+            bw.add_fd_arg(
+                "--userns2",
+                "userns2",
+                if dry { FdSource::Dry } else { FdSource::Owned(fd2) },
+                None,
+            );
+        }
+    }
+    let pidns = util::open_fd(
+        &format!("/proc/{}/ns/pid", caller_pid),
+        libc::O_RDONLY | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|e| Error::setup(format!("caller pid namespace: {}", e)))?;
+    bw.add_fd_arg(
+        "--pidns",
+        "pidns",
+        if dry { FdSource::Dry } else { FdSource::Owned(pidns) },
+        None,
+    );
+    Ok(())
+}
+
 /// Build the sub-sandbox. Returns the launch (or a dry run) plus the
 /// record of the new instance (written by the caller of this function
 /// after a real build).
@@ -455,38 +495,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     }
 
     // ---- pid namespace ----
-    if s.pid_mode != PidMode::New {
-        let root = Some(s.caller_proc_root);
-        if let Some(fd) = ns_fd_if_needed(root, "/run/.userns", "/proc/self/ns/user") {
-            bw.add_fd_arg(
-                "--userns",
-                "userns",
-                if dry { FdSource::Dry } else { FdSource::Owned(fd) },
-                None,
-            );
-            let p2 = format!("/proc/{}/ns/user", s.caller_pid);
-            if let Some(fd2) = ns_fd_if_needed(None, &p2, &format!("/proc/{}/root/run/.userns", s.caller_pid)) {
-                bw.add_fd_arg(
-                    "--userns2",
-                    "userns2",
-                    if dry { FdSource::Dry } else { FdSource::Owned(fd2) },
-                    None,
-                );
-            }
-        }
-        let pidns = util::open_fd(
-            &format!("/proc/{}/ns/pid", s.caller_pid),
-            libc::O_RDONLY | libc::O_CLOEXEC,
-            0,
-        )
-        .map_err(|e| Error::setup(format!("caller pid namespace: {}", e)))?;
-        bw.add_fd_arg(
-            "--pidns",
-            "pidns",
-            if dry { FdSource::Dry } else { FdSource::Owned(pidns) },
-            None,
-        );
-    }
+    add_pidns_args(&mut bw, s.pid_mode, s.caller_proc_root, s.caller_pid)?;
 
     // ---- late sockets, fonts, GPU ----
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);

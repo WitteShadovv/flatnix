@@ -198,12 +198,10 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
             rec.app_id, rec.spawn
         )));
     }
-    if req.is_relaunch() {
-        return Err(Error::usage(
-            "relaunch (Spawn without SANDBOX) is not implemented yet (docs/spawn.md 5.3, phase P1b)",
-        ));
+    if req.is_relaunch() && rec.kind == record::Kind::SubSandbox {
+        return Err(Error::usage("a sub-sandbox cannot relaunch its app"));
     }
-    if req.parent_share_pids {
+    if req.parent_share_pids && !req.is_relaunch() {
         return Err(Error::usage("--parent-share-pids is not accepted for sub-sandboxes"));
     }
     if !dry {
@@ -217,6 +215,10 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
             "{} live sub-instances of instance {}: limit {} reached",
             n, rec.root, cfg.max_instances
         )));
+    }
+
+    if req.is_relaunch() {
+        return handle_relaunch(&req, &caller, dry);
     }
 
     // permissions
@@ -253,26 +255,10 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
     }
 
     // the profile the caller was started from
-    if util::store_root(&rec.profile).is_none() {
-        return Err(Error::usage("the caller's profile is not a store path"));
-    }
-    let profile = Profile::load(&rec.profile).map_err(Error::usage)?;
-    if profile.app_id != rec.app_id {
-        return Err(Error::usage("the caller's profile is for another app"));
-    }
+    let profile = caller_profile(rec)?;
 
     // command and cwd (after `--`; argv[0] never starts with '-')
-    let (command, mut args) = match &req.command {
-        Some(c) => (c.clone(), Vec::new()),
-        None => {
-            let d = &profile.command.default;
-            (
-                d[0].as_bytes().to_vec(),
-                d[1..].iter().map(|s| s.as_bytes().to_vec()).collect(),
-            )
-        }
-    };
-    args.extend(req.args.iter().cloned());
+    let (command, args) = command_and_args(&req, &profile)?;
     let cwd = match &req.cwd {
         Some(c) => Some(utf8("--cwd", c.clone())?),
         None => None,
@@ -318,6 +304,123 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
         args,
         notify_fd,
     })
+}
+
+/// The caller's profile (a store path named by its record) and its command.
+fn caller_profile(rec: &record::Record) -> Result<Profile> {
+    if util::store_root(&rec.profile).is_none() {
+        return Err(Error::usage("the caller's profile is not a store path"));
+    }
+    let profile = Profile::load(&rec.profile).map_err(Error::usage)?;
+    if profile.app_id != rec.app_id {
+        return Err(Error::usage("the caller's profile is for another app"));
+    }
+    Ok(profile)
+}
+
+/// argv[0] and the arguments: `--command=` (never starting with '-') or the
+/// profile's `command.default`, then the request's arguments.
+fn command_and_args(req: &request::Request, profile: &Profile) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
+    let (command, mut args) = match &req.command {
+        Some(c) => (c.clone(), Vec::new()),
+        None => {
+            let d = &profile.command.default;
+            let Some(first) = d.first() else {
+                return Err(Error::usage("no --command and the profile has no command.default"));
+            };
+            (
+                first.as_bytes().to_vec(),
+                d[1..].iter().map(|s| s.as_bytes().to_vec()).collect(),
+            )
+        }
+    };
+    if command.is_empty() || command[0] == b'-' {
+        return Err(Error::usage("the command must not be empty or start with '-'"));
+    }
+    args.extend(req.args.iter().cloned());
+    Ok((command, args))
+}
+
+/// Relaunch mode (docs/spawn.md 5.3): the caller's profile launched again
+/// by the launcher's normal code, with the request's modifiers.
+fn handle_relaunch(
+    req: &request::Request,
+    caller: &identity::Caller,
+    dry: bool,
+) -> Result<(Outcome, Option<record::Record>)> {
+    let rec = &caller.record;
+    let profile = caller_profile(rec)?;
+    let mut env = Vec::new();
+    if let Some(fd) = req.env_fd {
+        for (k, v) in envfd::read(fd)? {
+            env.push((utf8("--env-fd name", k)?, utf8("--env-fd value", v)?));
+        }
+    }
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let mut exposes = Vec::new();
+    for (fds, writable) in [(&req.bind_fds, true), (&req.ro_bind_fds, false)] {
+        for fd in fds {
+            exposes.push(expose::check(*fd, writable, &caller.root, rec, uid)?);
+        }
+    }
+    let usr = match req.usr_fd {
+        Some(fd) => Some(expose::check_tree(fd, "usr-fd", &caller.root, rec, uid)?),
+        None => None,
+    };
+    let app = match (req.app_fd, req.empty_app) {
+        (Some(fd), _) => crate::run::relaunch::App::Tree(expose::check_tree(fd, "app-fd", &caller.root, rec, uid)?),
+        (None, true) => crate::run::relaunch::App::Empty,
+        (None, false) => crate::run::relaunch::App::None,
+    };
+    let (command, args) = command_and_args(req, &profile)?;
+    let cwd = match &req.cwd {
+        Some(c) => Some(utf8("--cwd", c.clone())?),
+        None => None,
+    };
+    let notify_fd = match req.instance_id_fd {
+        Some(fd) => Some(sys::dup_cloexec(fd).map_err(|e| Error::usage(e.to_string()))?),
+        None => None,
+    };
+    for fd in req.option_fds() {
+        sys::close(fd);
+    }
+    let inherited = sys::inherited_fds();
+    if inherited.len() > MAX_INHERITED_FDS {
+        return Err(Error::usage(format!("more than {} inherited fds", MAX_INHERITED_FDS)));
+    }
+    let pid_mode = if req.parent_share_pids {
+        PidMode::Share
+    } else if req.parent_expose_pids {
+        PidMode::Expose
+    } else {
+        PidMode::New
+    };
+    if !dry && !sys::pidfd_alive(&caller.pidfd) {
+        return Err(Error::usage("the caller sandbox exited"));
+    }
+    crate::run::prepare_relaunch(
+        &rec.profile,
+        dry,
+        crate::run::relaunch::Relaunch {
+            caller_id: &caller.id,
+            caller_root_id: &rec.root,
+            caller_proc_root: &caller.root,
+            caller_pid: caller.child_pid,
+            clear_env: req.clear_env,
+            env,
+            unset_env: req.unset_env.clone(),
+            no_network: req.network == Some(false),
+            exposes,
+            pid_mode,
+            cwd,
+            command,
+            args,
+            notify_fd,
+            usr,
+            app,
+        },
+    )
 }
 
 /// The whole program; returns an exit code (or does not return).
