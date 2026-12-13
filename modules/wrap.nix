@@ -119,6 +119,62 @@ let
   likelyGui =
     n: apps ? ${n} || guiNames ? ${lib.toLower n} || guiNames ? ${lib.toLower (stripSuffixes n)};
 
+  # Broad filesystem grants of the Flathub entry (informational; the
+  # builder's report has the authoritative list, see cli.py cmd_report).
+  # Only app IDs fixed at evaluation time are known here: the `apps.<pname>`
+  # appId override, else the curated pname alias.
+  broadFilesystems = [
+    "host"
+    "host-os"
+    "host-root"
+    "home"
+  ];
+  # "host:ro" -> "host", "~" -> "home" (context.py parse_filesystem)
+  fsKey =
+    f:
+    let
+      k = builtins.head (lib.splitString ":" f);
+    in
+    if k == "~" then "home" else k;
+  # Filesystems revoked by finish-args (`--nofilesystem=host:reset`
+  # revokes every filesystem grant).
+  revoked =
+    args:
+    let
+      nofs = map (a: fsKey (lib.removePrefix "--nofilesystem=" a)) (
+        lib.filter (lib.hasPrefix "--nofilesystem=") args
+      );
+    in
+    if lib.any (a: a == "--nofilesystem=host:reset") args then broadFilesystems else nofs;
+  broadGrantsOf =
+    p:
+    let
+      n = lib.getName p;
+      db = cfg.database.permissions or (lib.importJSON ../db/flathub-permissions.json);
+      aliases = (lib.importJSON ../lib/data/aliases.json).byPname or { };
+      nixOverrides = lib.importJSON ../lib/data/nix-overrides.json;
+      byName = apps.${n} or null;
+      appId = if byName != null && byName.appId != null then byName.appId else aliases.${n} or null;
+      byId = if appId == null then null else apps.${appId} or null;
+      entries = lib.filter (e: e != null) [
+        byId
+        byName
+      ];
+      grants = lib.unique (
+        lib.filter (f: builtins.elem (fsKey f) broadFilesystems && !(lib.hasPrefix "!" f)) (
+          db.${appId}.context.filesystems or [ ]
+        )
+      );
+      gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
+      kept = lib.filter (f: !(builtins.elem (fsKey f) gone)) grants;
+    in
+    if
+      appId == null || !(db ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
+    then
+      null
+    else
+      "${n} (${appId}): ${lib.concatStringsSep " " kept}";
+
   # Store-path references in a value (string, list, path, null), as the
   # derivation paths of its string context. Errors count as no reference.
   contextDrvs =
@@ -240,6 +296,18 @@ in
           && !(builtins.elem n forcedNames)
         ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
       );
+
+  # Wrapped packages (of the hooked list `packages`) that keep a broad
+  # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
+  broadGrants =
+    packages:
+    lib.unique (
+      lib.filter (x: x != null) (
+        map (p: broadGrantsOf p.unwrapped) (
+          lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages
+        )
+      )
+    );
 
   # Raw (unsandboxed) uses of wrapped GUI packages: `sources` is an attrset
   # label -> value (unit ExecStart, script, autostart entry, ...); `packages`

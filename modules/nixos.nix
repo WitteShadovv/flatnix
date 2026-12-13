@@ -163,6 +163,7 @@ let
 
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
+  broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
 
   # Places where NixOS modules start programs by store path: user units and
   # XDG autostart entries in /etc/xdg/autostart.
@@ -327,6 +328,16 @@ in
           `security.flatnix.extraPackagesToWrap` (administration tools usually
           need the system bus or devices and do not work sandboxed); add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
+        ''
+        ++ lib.optional (broadGrantApps != [ ]) ''
+          security.flatnix (informational): these sandboxed apps keep a
+          home/host filesystem grant of their Flathub entry:
+            ${lib.concatStringsSep "\n  " broadGrantApps}
+          They are kept (Flatpak grants the same); narrow one with e.g.
+          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          Only app IDs known at evaluation time are listed; the `broadGrants`
+          section of `system.build.flatnixReport` lists every app. Set
+          `security.flatnix.warnBroadGrants = false` to silence this.
         ''
         ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without

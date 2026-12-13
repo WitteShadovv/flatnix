@@ -555,7 +555,8 @@ in
       description = ''
         Read-only: a derivation with `report.json` and `report.txt` listing
         every candidate package of `home.packages`, its decision, reason, app
-        ID, match method and source. Build it with
+        ID, match method and source, and (`broadGrants`) the wrapped apps that
+        keep a home/host filesystem grant of their Flathub entry. Build it with
         `nix build .#homeConfigurations.<user>.config.home.flatnixReport`
         (standalone) or `nix build .#nixosConfigurations.<host>.config.home-manager.users.<user>.home.flatnixReport`
         (inside NixOS, where `system.build.flatnixReport` shows Home Manager's
@@ -661,6 +662,26 @@ in
         }
       '';
     };
+
+    warnBroadGrants = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Emit one informational warning listing the wrapped apps that keep a
+          `filesystems=home`, `host`, `host-os` or `host-root` grant of their
+          Flathub entry (about a quarter of Flathub uses one; Flatpak grants
+          the same). Narrow one with e.g.
+          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          The warning only knows app IDs that are fixed at evaluation time
+          (`apps.<name>.appId` or a curated alias in `lib/data/aliases.json`);
+          the `broadGrants` section of
+          ${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"}
+          (`report.json`, `report.txt`) lists every app after app ID
+          resolution.
+        '';
+      }
+      // dflt [ "warnBroadGrants" ] false null
+    );
 
     exclude = mkOption {
       type = types.listOf (types.either types.str types.package);
