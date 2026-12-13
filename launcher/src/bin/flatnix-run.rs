@@ -16,6 +16,19 @@ const USAGE: &str = "usage:
   flatnix-run --version | --help
 ";
 
+// --help only: USAGE plus what a user debugging an app needs (README.md, Debugging).
+const HELP_EXTRA: &str = "
+environment:
+  FLATNIX_DEBUG=1                         log every launcher decision to stderr
+  FLATNIX_LOG_DBUS=session,system,a11y    log the D-Bus traffic the proxy filters
+
+exit status:
+  125  bad profile, bad command line or refused command
+  126  sandbox setup failed (D-Bus proxy, instance directory, bwrap)
+  127  command not found
+  otherwise the app's own exit status (128+N when it died of signal N)
+";
+
 enum Mode {
     Run(Options),
     Check(Vec<String>),
@@ -38,7 +51,7 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
             break;
         }
         if raw == "-h" {
-            print!("{}", USAGE);
+            print!("{}{}", USAGE, HELP_EXTRA);
             return Ok(Mode::Exit(0));
         }
         if !raw.as_bytes().starts_with(b"--") {
@@ -48,7 +61,7 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
         let a = utf8(raw)?;
         match a.as_str() {
             "--help" => {
-                print!("{}", USAGE);
+                print!("{}{}", USAGE, HELP_EXTRA);
                 return Ok(Mode::Exit(0));
             }
             "--version" => {
