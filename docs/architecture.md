@@ -194,7 +194,8 @@ Responsibilities, in this order:
    conditions, compute shares/sockets/devices/features bitmasks, filesystems
    and exports, and serialize back into keyfile form for `.flatpak-info`.
 4. Instance lifecycle (§6.1), proxy (§6.7), Wayland (§6.8), X11 (§6.9),
-   document portal (§6.10), argv assembly (§6.3), exec.
+   document portal (§6.10), argv assembly (§6.3), then start bwrap as a
+   supervised child (§6.12).
 
 Debug output: `FLATNIX_DEBUG=1` logs every decision to stderr.
 `flatnix-run --print-bwrap-args` prints the argv without side effects
@@ -646,8 +647,9 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
 2. **Allocate**: loop: `id = getrandom u32` as decimal; `mkdir(base/id, 0755)`;
    on `EEXIST` retry, on anything else fail. Create `id/.ref` (O_CREAT,
    0644, empty) and take `F_SETLK F_RDLCK` on it, held on an fd that is
-   `O_CLOEXEC`. The lock is released at execve, and bwrap's `--lock-file`
-   takes it again. The window is safe because of the 3-second mtime grace in
+   `O_CLOEXEC`. The launcher releases it once bwrap has exec'd (§6.12;
+   fcntl locks are not inherited by the forked child), and bwrap's
+   `--lock-file` takes it again. The window is safe because of the 3-second mtime grace in
    step 1, which Flatpak relies on too. Numeric IDs are deliberate: flatnix
    instances are then indistinguishable from Flatpak instances to the portal,
    the Background portal, `flatpak ps` and Flatpak's GC.
@@ -656,7 +658,8 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
 4. `id/info`: the full keyfile (§6.2), 0644, written atomically. Two fds
    opened O_RDONLY on it are used for `--file` and `--ro-bind-data`.
 5. `id/bwrapinfo.json`: `open(O_RDWR|O_CREAT|O_TRUNC, 0644)` → `--info-fd`.
-6. `id/pid`: the launcher's pid, which becomes bwrap's pid after execve.
+6. `id/pid`: bwrap's pid (the launcher's child, §6.12), as in Flatpak's
+   spawn path.
 7. **Per-app directory** `base/<appId>/` with `.ref`, `tmp/`, `xdg-run/` and
    `dev-shm/` (if `per-app-dev-shm`), exactly as
    `flatpak_instance_ensure_per_app_*`. The runtime-dir members are created
@@ -1015,6 +1018,68 @@ need `shared=network` and are only warned about.
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
   `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
 
+### 6.12 Processes, signals, exit status and the terminal
+
+`flatpak run` execs bwrap in the foreground (no `--die-with-parent`, no
+`--new-session`; `TIOCSTI`/`TIOCLINUX` are blocked by seccomp instead), and
+since 1.18.4 it first moves itself into a new process group so that
+`kill(0, sig)` from the sandbox cannot reach processes outside it
+(CVE-2026-97029). A process that changes its group and then execs bwrap
+breaks the usual process contract with its caller:
+
+* `timeout`, a shell without job control or a terminal's ^C signal the
+  caller's process group, which no longer contains the sandbox; the outer
+  bwrap gets only signals sent to its own pid and dies of them, and bwrap
+  forwards nothing, so the app keeps running in its pid namespace while
+  the caller sees bwrap's death (observed: apps outliving `timeout 25`; a
+  later launch of a single-instance app such as Firefox then hands its
+  arguments to the leftover instance over D-Bus and exits 0);
+* a terminal program is no longer in the terminal's foreground group, so
+  its first read of stdin stops it (SIGTTIN) and the caller hangs.
+
+flatnix-run therefore keeps the caller's process group and supervises bwrap
+(`launcher/src/run/supervise.rs`):
+
+1. **Process group.** The child execs bwrap in a new process group (the
+   CVE mitigation is kept: the launcher and its callers are outside it). If
+   the launcher was in its controlling terminal's foreground group, that
+   group becomes the foreground group (`tcsetpgrp`), so a TUI app reads and
+   receives ^C, ^\ and ^Z directly; the terminal is handed back when the
+   sandbox exits. bwrap runs without `--new-session`, so the app keeps its
+   controlling terminal.
+2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
+   SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
+   process group, SIGCONT too (after handing the terminal back if the
+   launcher is in the foreground). A signal the caller left ignored stays
+   ignored and is inherited, as it would be across exec. SIGKILL cannot be
+   forwarded: like SIGKILL to `flatpak run`'s bwrap, it leaves the app
+   running.
+3. **Outliving bwrap.** A signal kills the outer bwrap, but the app may
+   handle it (or ignore ^C). The launcher is a child subreaper
+   (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it,
+   and it returns only when that has exited. The caller's "the launcher
+   exited" therefore always means "the sandbox exited" (except after
+   SIGKILL). Sandbox processes that double-fork stay inside the pid
+   namespace and die with its pid 1.
+4. **Job control.** When the sandbox's group stops (^Z, SIGTTIN, SIGTSTP),
+   the launcher takes the terminal back and stops itself with SIGSTOP, so
+   the shell sees a stopped job; `fg`/`bg` (SIGCONT) resume the sandbox.
+5. **Exit status.** bwrap's exit status (the app's code, or 128+N if the
+   app died of signal N). If bwrap itself was killed, the exit code of the
+   reparented sandbox pid 1, which is what bwrap would have reported; if
+   that is unavailable, the launcher dies of the same signal (no core
+   dump), so the caller sees the same wait status as with an exec.
+6. **Descriptors.** After bwrap has exec'd (reported over a CLOEXEC pipe;
+   an `execve` failure is still exit 126) the launcher closes every fd it
+   passed to bwrap and the per-app lock, so the D-Bus proxy (whose sync fd
+   the sandbox holds) exits with the sandbox, not with the launcher.
+
+The systemd scope (§6.10) is created before the fork and contains the
+launcher, the proxy and the sandbox. Under `timeout`, SIGTERM reaches the
+app and `timeout` returns 124; run `timeout --foreground` (or a shell with
+job control) for TUI apps, as for any program. Covered by `vm-process`
+(tests/vm/process.nix).
+
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
 
@@ -1030,6 +1095,7 @@ need `shared=network` and are only warned about.
 | `filesystems=host` / `host-root` | **stricter** | the guarded runtime dirs above are masked with a tmpfs under `/run/host/root`. As in Flatpak, the raw `bus` and `wayland-*` sockets in the runtime dir stay reachable through `host-root`: an app granted `host` or `host-root` is not meaningfully sandboxed |
 | proxy's `/.flatpak-info` | **exact** | `--perms 0600 --file` only (flatpak-run-dbus.c); the app's copy also gets `--ro-bind-data` (I3) |
 | document portal by-app bind, file forwarding | **exact** | |
+| process handling | **different** | launcher stays as a supervisor in the caller's process group: signals forwarded to the sandbox's group, terminal foreground handed over, waits for the sandbox's pid 1, exit status kept (§6.12); Flatpak execs bwrap after `setpgid` |
 | systemd scope | **different** | name `app-flatnix-…`; skipped inside `.service` |
 | `/usr` (runtime) and `/app` | **different** | the store closure at its own paths; `/bin/sh` and `/usr/bin/env` symlinks; there is no `/usr/bin`, `/lib` or `/app` |
 | `/etc` | **different** | a synthesized minimal set (§6.3 B) instead of the runtime's /etc |

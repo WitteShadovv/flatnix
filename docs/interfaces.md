@@ -59,7 +59,11 @@ flatnix-run --version | --help
   already visible in the sandbox. The markers are removed. Without the flag,
   `@@` arguments are passed through literally (as Flatpak does).
 * Exit status: when the launch succeeds, the status is the sandboxed
-  command's (bwrap passes it through). Launcher errors before exec: `125`
+  command's (bwrap passes it through; 128+N if it died of signal N). The
+  launcher stays running as bwrap's parent, forwards SIGTERM, SIGINT,
+  SIGHUP and the other job-control signals to the sandbox's process group,
+  hands it the terminal, and returns only when the sandbox has exited
+  (architecture.md §6.12). Launcher errors before exec: `125`
   for profile, CLI or validation errors (also refused commands), `126` for
   setup failures (proxy, instance dir, bwrap missing), `127` when the command
   is not found. Messages go to stderr, prefixed `flatnix-run: `.

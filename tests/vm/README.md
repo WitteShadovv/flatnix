@@ -147,6 +147,9 @@ See the final report of the last run; summary:
   `vm-strict`, `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`)
   run against the module and launcher in this tree, with no instrumented
   copies.
+* `vm-process` (added with the launcher's supervisor, architecture.md
+  §6.12) passes together with `vm-basic` and `vm-sandbox`; against the
+  previous exec-after-`setpgid` launcher only its exit-code subtest passed.
 * §8.1: both dbus-broker and dbus-daemon activate the wrapped copy, also
   with `wrapServicePackages = false`, and that copy is confined like a
   direct launch.

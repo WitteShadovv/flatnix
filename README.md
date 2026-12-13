@@ -406,7 +406,12 @@ flatpak ps
 Launcher exit codes: `125` for a bad profile, command line or refused
 command; `126` when setup fails (proxy, instance directory, bwrap); `127`
 when the command is not found. Otherwise the app's own exit status is
-returned.
+returned. The launcher waits for the sandbox and forwards signals to it, so
+`timeout`, `kill <launcher pid>`, ^C and ^Z behave as for an unsandboxed
+program, and terminal programs keep their terminal (architecture.md §6.12).
+A single-instance app (Firefox, for example) that is already running
+receives a new launch's arguments over D-Bus; the new launch then exits 0
+at once while the first instance keeps running, as with Flatpak.
 
 If an app misbehaves, first check its report line, then try a temporary
 override:
