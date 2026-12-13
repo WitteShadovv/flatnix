@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# vm-wayland: the Wayland security context (wp_security_context_v1) is
+# created by flatnix-run and applied by the compositor (headless sway, which
+# hides its privileged globals from security-context clients):
+#   * the host client (unsandboxed wayland-info) sees the privileged globals
+#     (screencopy / image-copy-capture, wlr and ext data-control, virtual
+#     keyboard and pointer, layer-shell, security-context manager, ...);
+#   * the same wayland-info inside the sandbox (security.flatnix.wayland.
+#     securityContext = "require", so a missing context is a launch error)
+#     sees none of them, but still the ordinary globals (wl_compositor,
+#     wl_shm, wl_seat, xdg_wm_base); the launch made exactly one new
+#     $XDG_RUNTIME_DIR/.flatpak/wl socket;
+#   * control: the same profile with waylandSecurityContext = "off" (raw
+#     compositor socket) sees exactly the host's globals, so the difference
+#     comes from the security context and nothing else;
+#   * a sandboxed window carries the context's metadata in sway's IPC tree:
+#     sandbox_engine "org.flatpak", sandbox_app_id = the app ID and
+#     sandbox_instance_id = the live flatnix instance;
+#   * the launch time (time to exec inside the sandbox) is logged.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  # A wrapped app (strict profile: sockets=wayland;fallback-x11) whose bin/
+  # entries are wayland-info and a toytoolkit window, both in its closure.
+  wlApp = pkgs.runCommand "flatnix-vmtest-wl" { } ''
+    mkdir -p $out/bin $out/share/applications
+    cat > $out/bin/flatnix-vmtest-wl-info <<EOF
+    #!${pkgs.bash}/bin/bash
+    exec ${pkgs.wayland-utils}/bin/wayland-info "\$@"
+    EOF
+    cat > $out/bin/flatnix-vmtest-wl-window <<EOF
+    #!${pkgs.bash}/bin/bash
+    exec ${pkgs.weston}/bin/weston-flower "\$@"
+    EOF
+    cat > $out/bin/flatnix-vmtest-wl-date <<EOF
+    #!${pkgs.bash}/bin/bash
+    exec ${pkgs.coreutils}/bin/date "\$@"
+    EOF
+    chmod 0755 $out/bin/*
+    cat > $out/share/applications/flatnix-vmtest-wl.desktop <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=flatnix VM test (wayland)
+    Exec=flatnix-vmtest-wl-info
+    Icon=utilities-terminal
+    Terminal=false
+    Categories=Utility;
+    EOF
+  '';
+in
+{
+  name = "flatnix-wayland";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix = {
+        enable = true;
+        wayland.securityContext = "require";
+      };
+      environment.systemPackages = [ wlApp ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    + ''
+      SW = "/run/current-system/sw/bin"
+      INFO_BIN = f"{SW}/flatnix-vmtest-wl-info"
+      WIN_BIN = f"{SW}/flatnix-vmtest-wl-window"
+      DATE_BIN = f"{SW}/flatnix-vmtest-wl-date"
+      SWAYMSG = "${pkgs.sway}/bin/swaymsg"
+
+      # sway 1.12 sway/server.c is_privileged(): hidden from every client that
+      # connected through a security-context listener.
+      PRIVILEGED = {
+          "zwlr_output_manager_v1", "zwlr_output_power_manager_v1", "zwp_input_method_manager_v2",
+          "ext_foreign_toplevel_list_v1", "zwlr_foreign_toplevel_manager_v1",
+          "zwlr_data_control_manager_v1", "ext_data_control_manager_v1",
+          "zwlr_screencopy_manager_v1", "ext_image_copy_capture_manager_v1", "zwlr_export_dmabuf_manager_v1",
+          "wp_security_context_manager_v1", "zwlr_gamma_control_manager_v1", "zwlr_layer_shell_v1",
+          "ext_session_lock_manager_v1", "zwp_keyboard_shortcuts_inhibit_manager_v1",
+          "zwp_virtual_keyboard_manager_v1", "zwlr_virtual_pointer_manager_v1",
+          "ext_transient_seat_manager_v1", "zxdg_output_manager_v1", "ext_workspace_manager_v1",
+          "wp_drm_lease_device_v1",
+      }
+      # must be offered to the host, so their absence inside means something
+      MUST_HIDE = {
+          "wp_security_context_manager_v1", "zwlr_screencopy_manager_v1", "ext_image_copy_capture_manager_v1",
+          "zwlr_data_control_manager_v1", "ext_data_control_manager_v1", "zwp_virtual_keyboard_manager_v1",
+          "zwlr_virtual_pointer_manager_v1", "zwlr_layer_shell_v1", "zwlr_foreign_toplevel_manager_v1",
+      }
+      ORDINARY = {"wl_compositor", "wl_shm", "wl_seat", "xdg_wm_base", "wl_data_device_manager"}
+
+
+      def wl_globals(out: str) -> set[str]:
+          g = set(re.findall(r"interface: '([A-Za-z0-9_]+)'", out))
+          check(g != set(), f"no globals in wayland-info output:\n{out[:2000]}")
+          return g
+
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+
+      if not CFG["preconditionsOnly"]:
+          run, prof_path, orig = wrapper_script(INFO_BIN)
+          prof = read_json(prof_path)
+          APP = prof["appId"]
+          check(prof["options"]["waylandSecurityContext"] == "require", f"options {prof['options']}")
+          check("wayland" in prof["permissions"]["context"].get("sockets", []), "profile has no wayland socket")
+
+          with subtest("host client sees the privileged globals"):
+              host = wl_globals(alice(CFG["waylandInfo"]))
+              missing = MUST_HIDE - host
+              check(not missing, f"sway does not offer {sorted(missing)} to the host; the test would prove nothing")
+              machine.log(f"host globals: {len(host)}, privileged: {sorted(host & PRIVILEGED)}")
+
+          with subtest("sandboxed client: security context, privileged globals hidden"):
+              before = flatpak_wl_sockets()
+              out = alice_run(f"FLATNIX_DEBUG=1 {INFO_BIN}", "/tmp/wl-info.err")
+              err = sh("cat /tmp/wl-info.err")
+              check("Created Wayland socket with security context" in err, f"no security context in debug log:\n{err[-3000:]}")
+              new = flatpak_wl_sockets() - before
+              check(len(new) == 1, f"expected one new .flatpak/wl socket, got {sorted(new)}")
+              inside = wl_globals(out)
+              leaked = inside & PRIVILEGED
+              check(not leaked, f"privileged globals visible inside the sandbox: {sorted(leaked)}")
+              check(ORDINARY <= inside, f"ordinary globals missing inside: {sorted(ORDINARY - inside)}")
+              check(inside <= host, f"sandbox sees globals the host does not: {sorted(inside - host)}")
+              machine.log(f"sandbox globals: {len(inside)}; hidden: {sorted(host - inside)}")
+
+          with subtest("control: the raw socket (waylandSecurityContext = off) shows everything"):
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  f"p[\"options\"][\"waylandSecurityContext\"]=\"off\"; json.dump(p,open(sys.argv[2],\"w\"))' "
+                  f"{prof_path} /tmp/wl-off.profile.json && chmod 0644 /tmp/wl-off.profile.json"
+              )
+              before = flatpak_wl_sockets()
+              out = alice_run(f"FLATNIX_DEBUG=1 {run} --profile /tmp/wl-off.profile.json -- {orig}", "/tmp/wl-off.err")
+              err = sh("cat /tmp/wl-off.err")
+              check("Using ordinary Wayland socket, without security context" in err, f"control did not use the raw socket:\n{err[-3000:]}")
+              check(flatpak_wl_sockets() == before, "control created a security-context socket")
+              raw = wl_globals(out)
+              check(raw == host, f"raw-socket sandbox differs from the host: +{sorted(raw - host)} -{sorted(host - raw)}")
+
+          with subtest("compositor tags the sandboxed window (sway IPC)"):
+              machine.succeed(as_alice(f"{WIN_BIN} >/tmp/wl-window.log 2>&1 &"))  # noqa: F821
+
+              def sandboxed_views() -> list[dict[str, Any]]:
+                  tree = json.loads(alice(f"{SWAYMSG} -t get_tree -r"))
+                  views: list[dict[str, Any]] = []
+                  stack = [tree]
+                  while stack:
+                      n = stack.pop()
+                      if n.get("pid") and n.get("sandbox_engine"):
+                          views.append(n)
+                      stack.extend(n.get("nodes", []) + n.get("floating_nodes", []))
+                  return views
+
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"{SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=60
+              )
+              views = sandboxed_views()
+              check(len(views) == 1, f"expected one sandboxed view, got {views}")
+              v = views[0]
+              check(v["sandbox_engine"] == "org.flatpak", f"sandbox_engine {v['sandbox_engine']}")
+              check(v["sandbox_app_id"] == APP, f"sandbox_app_id {v['sandbox_app_id']} != {APP}")
+              inst = v["sandbox_instance_id"]
+              check(re.fullmatch(r"[0-9]+", inst or "") is not None, f"sandbox_instance_id {inst!r}")
+              info = parse_keyfile(sh(f"cat {RUNTIME}/.flatpak/{inst}/info"))
+              check(info["Application"]["name"] == APP, f"instance {inst} belongs to {info['Application']['name']}")
+              check(info["Instance"]["instance-id"] == inst, f"instance-id {info['Instance'].get('instance-id')}")
+              machine.log(f"sandboxed view: app_id={v.get('app_id')} sandbox={v['sandbox_engine']}/{v['sandbox_app_id']}/{inst}")
+              sh("pkill -f weston-flower")
+              machine.wait_until_fails(as_alice(f"{SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=30)  # noqa: F821
+
+          with subtest("launch time (time to exec inside the sandbox)"):
+              # first launch after the boot fills the host-closure cache
+              cmd = f"s=$(date +%s%N); e=$({DATE_BIN} +%s%N); echo $(( (e - s) / 1000 ))"
+              runs = [int(alice(cmd).strip()) for _ in range(6)]
+              direct = [int(alice("s=$(date +%s%N); e=$(date +%s%N); echo $(( (e - s) / 1000 ))").strip()) for _ in range(3)]
+              nbinds = len(sh(f"cat {prof['storeClosure']}").split())
+              machine.log(
+                  f"time to exec (us): first {runs[0]}, then {sorted(runs[1:])}; plain fork+exec {sorted(direct)}; "
+                  f"{nbinds}-path app closure"
+              )
+              check(sorted(runs[1:])[2] < 5_000_000, f"warm launch took {sorted(runs[1:])[2]} us")
+    '';
+}
