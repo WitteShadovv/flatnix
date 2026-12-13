@@ -200,6 +200,8 @@ fn ro(p: &str) -> Mount {
 /// Where git keeps the repository of the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitLayout {
+    /// The project root the layout belongs to.
+    pub root: String,
     /// `<root>/.git` when it is a file (linked worktree, submodule).
     pub dot_git_file: Option<String>,
     /// realpath of the git directory.
@@ -281,6 +283,7 @@ pub fn git_layout(root: &str) -> Result<Option<GitLayout>, String> {
         }
     }
     Ok(Some(GitLayout {
+        root: root.to_string(),
         dot_git_file,
         gitdir,
         commondir,
@@ -390,7 +393,14 @@ pub fn repository_mounts(layout: &GitLayout, mode: &str, warnings: &mut Vec<Stri
         }
     }
     // submodules: every git directory below modules/
-    walk_modules(&format!("{}/modules", layout.commondir), 0, &mut v, &mut seen, warnings);
+    walk_modules(
+        &format!("{}/modules", layout.commondir),
+        &layout.root,
+        0,
+        &mut v,
+        &mut seen,
+        warnings,
+    );
     if v.len() > MAX_PROTECTED {
         warnings.push(format!(
             "the repository has more than {} protected paths; protecting the first ones only",
@@ -422,7 +432,14 @@ fn protect_gitdir(g: &str, mask_hooks: bool, v: &mut Vec<Mount>, seen: &mut BTre
     }
 }
 
-fn walk_modules(dir: &str, depth: usize, v: &mut Vec<Mount>, seen: &mut BTreeSet<String>, w: &mut Vec<String>) {
+fn walk_modules(
+    dir: &str,
+    root: &str,
+    depth: usize,
+    v: &mut Vec<Mount>,
+    seen: &mut BTreeSet<String>,
+    w: &mut Vec<String>,
+) {
     if depth > MAX_MODULE_DEPTH || v.len() > MAX_PROTECTED {
         return;
     }
@@ -437,10 +454,22 @@ fn walk_modules(dir: &str, depth: usize, v: &mut Vec<Mount>, seen: &mut BTreeSet
         }
         if looks_like_gitdir(&p) {
             protect_gitdir(&p, true, v, seen, w);
-            walk_modules(&format!("{}/modules", p), depth + 1, v, seen, w);
+            // the submodule's `.git` file in the working tree: rewritten,
+            // it would point git on the host at a directory the tool made
+            if let Some(wt) = util::read_to_string(&format!("{}/config", p))
+                .and_then(|t| config_value(&t, "core", "worktree"))
+                .and_then(|wt| util::realpath(&resolve_rel(&p, &wt)))
+                .filter(|wt| util::has_path_prefix(wt, root))
+            {
+                let f = format!("{}/.git", wt);
+                if util::lstat(&f).is_some_and(|st| util::is_type(&st, libc::S_IFREG)) {
+                    add_existing(&f, root, v, seen, w);
+                }
+            }
+            walk_modules(&format!("{}/modules", p), root, depth + 1, v, seen, w);
         } else {
             // module names may contain slashes: modules/a/b
-            walk_modules(&p, depth + 1, v, seen, w);
+            walk_modules(&p, root, depth + 1, v, seen, w);
         }
     }
 }
@@ -951,22 +980,24 @@ mod tests {
         std::fs::write(format!("{}/config", m), "[core]\n\tworktree = ../../../../lib/inner\n").unwrap();
         std::fs::write(format!("{}/modules/deep/HEAD", m), "x\n").unwrap();
         std::fs::write(format!("{}/modules/deep/config", m), "").unwrap();
-        let l = git_layout(&d).unwrap().unwrap();
-        let mut w = Vec::new();
-        let ms = repository_mounts(&l, "protect", &mut w);
-        assert!(ms.contains(&ro(&format!("{}/config", m))));
-        assert!(ms.contains(&ro(&format!("{}/hooks", m))));
-        assert!(ms.contains(&ro(&format!("{}/modules/deep/config", m))));
-        assert!(ms.contains(&Mount::EmptyRo {
-            path: format!("{}/modules/deep/hooks", m)
-        }));
-        // the submodule's working tree: its .git file points into modules/
         std::fs::create_dir_all(format!("{}/lib/inner", d)).unwrap();
         std::fs::write(
             format!("{}/lib/inner/.git", d),
             "gitdir: ../../.git/modules/lib/inner\n",
         )
         .unwrap();
+        let l = git_layout(&d).unwrap().unwrap();
+        let mut w = Vec::new();
+        let ms = repository_mounts(&l, "protect", &mut w);
+        // the submodule's .git file in the superproject's working tree
+        assert!(ms.contains(&ro(&format!("{}/lib/inner/.git", d))), "{:?}", ms);
+        assert!(ms.contains(&ro(&format!("{}/config", m))));
+        assert!(ms.contains(&ro(&format!("{}/hooks", m))));
+        assert!(ms.contains(&ro(&format!("{}/modules/deep/config", m))));
+        assert!(ms.contains(&Mount::EmptyRo {
+            path: format!("{}/modules/deep/hooks", m)
+        }));
+        // the submodule's working tree as the project: its .git file points into modules/
         let l = git_layout(&format!("{}/lib/inner", d)).unwrap().unwrap();
         assert_eq!(l.gitdir, m);
         assert_eq!(
