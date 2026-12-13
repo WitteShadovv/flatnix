@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Validate db/flathub-permissions.json against `flatpak remote-info`.
 
 For a sample of apps this runs

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Scrub probe reports: remove personal data and reduce ambient host state to
 allowlisted names and counts.
 

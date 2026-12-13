@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Minimal GKeyFile-compatible reader/editor for .desktop and D-Bus .service
 # files. It keeps comments, blank lines, key order and translations, so that

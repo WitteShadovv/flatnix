@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix-seccomp-gen: port of Flatpak's setup_seccomp() (see src/ header for
 # the pinned upstream commit). Call with `pkgs.callPackage ./package.nix { }`.
@@ -39,7 +39,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = "Generate Flatpak-equivalent seccomp BPF filters for bubblewrap";
-    license = lib.licenses.lgpl21Plus;
+    license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "flatnix-seccomp-gen";
   };

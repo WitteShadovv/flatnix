@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # (a) Run the probe directly on the host (baseline, no sandbox).
 # Inside controlled-env.sh it runs in a mount namespace that only swaps the

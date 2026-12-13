@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // PROTOTYPE `flatpak` shim (docs/roadmap-v2.md). Installed as `flatpak` in
 // front of the real one: `flatpak run <flatnix app id>` goes to flatnix-run,

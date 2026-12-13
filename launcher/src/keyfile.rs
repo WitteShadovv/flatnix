@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Minimal GKeyFile-compatible writer and reader. Output is byte-compatible
 // with g_key_file_to_data() for the subset used by Flatpak's metadata

@@ -7,9 +7,13 @@ deliberately departs from the original design, the text says so and gives
 the reason (look for "**Deviation**"). If code and these documents disagree,
 that is a bug in one of them: fix it or raise it, do not silently diverge.
 
-License of everything in this repository: **LGPL-2.1-or-later** (`LICENSE`).
-Code ported from Flatpak keeps Flatpak's copyright headers. Do not copy code
-from NixPak (EUPL-1.2), nix-bwrapper (GPL-3) or jail.nix (GPL-3).
+License of this repository: **GPL-3.0-or-later** (`LICENSE`).
+Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
+headers and is distributed under GPL-3.0-or-later as LGPL-2.1 section 3
+permits. The one exception is `seccomp/src/flatpak-syscalls-private.h`, a
+verbatim upstream copy that keeps its LGPL-2.1-or-later notice
+(`seccomp/COPYING.LGPL-2.1`). Do not copy code from NixPak (EUPL-1.2),
+nix-bwrapper (GPL-3) or jail.nix (GPL-3).
 Reimplementing ideas from them is fine.
 
 Upstream pin for "Flatpak behaviour": flatpak @ `7f83d9ed987b3bc00aeff005cca4ff7df09f635a`

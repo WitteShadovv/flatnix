@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix-run (+ the flatnix-profile-tool debug binary), docs/interfaces.md 1.
 # `withProbeHook = true` builds `flatnix-run-probe` (honours FLATNIX_PROBE;
@@ -43,7 +43,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Flatpak-equivalent bubblewrap launcher for Nix-installed applications";
-    license = lib.licenses.lgpl21Plus;
+    license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "flatnix-run";
   };

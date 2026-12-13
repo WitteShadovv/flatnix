@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-process: process, signal and terminal handling of flatnix-run
 # (architecture.md 6.12). No compositor is needed; the test app (proc.py) is

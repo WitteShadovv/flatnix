@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Run a command in a minimal, throwaway session so that probe reports capture
 # the sandbox definition and as little of the real desktop as possible.

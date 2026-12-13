@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Checks for lib/ (wrapPackage & co). Every attribute is a derivation that
 # builds a wrapper and verifies it (lib/tests/check_wrapper.py), or runs the

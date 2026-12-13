@@ -10,7 +10,7 @@ implementation as it is (2026-12-13).
 
 ```
 flake.nix                         packages, lib, modules, overlay, checks, devShell, formatter
-LICENSE                           LGPL-2.1-or-later full text
+LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
   package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-profile-tool

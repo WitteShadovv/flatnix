@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Host-side helpers for the flatnix VM tests (run as root on the VM).
 
 hostcheck.py locked PATH          print "locked" if a POSIX (fcntl) lock is

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // `flatpak` shim: dispatch logic (docs/roadmap-v2.md section 0). PROTOTYPE.
 //

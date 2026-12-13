@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Shared pieces of the flatnix VM tests: test apps, the user-session module
 # (lingering user, headless sway, portals, host-side helper services) and the

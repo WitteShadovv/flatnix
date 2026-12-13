@@ -1,4 +1,8 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Derived from Flatpak (https://github.com/flatpak/flatpak), which is
+// LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
+// by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
 // Host-side D-Bus queries made by `flatpak run`, ported from
 // common/flatpak-run.c (check_usb_portal, add_monitor_path_args,

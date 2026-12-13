@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Checks with the real Home Manager (the flake's checks-only `home-manager`
 # input), merged into `checks.<system>` by tests/default.nix:

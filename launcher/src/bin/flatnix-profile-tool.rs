@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // flatnix-profile-tool: `parse-finish-args` through the launcher's port of
 // flatpak-context.c (a cross-check of the Python builder's parser) and a

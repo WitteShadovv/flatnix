@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix-mkprofile (Python, stdlib only): the builder of every flatnix
 # wrapper derivation (docs/interfaces.md section 3). It is used directly as
@@ -23,7 +23,7 @@ runCommand "flatnix-mkprofile-0.1.0"
     };
     meta = {
       description = "Build-time wrapper and profile generator for flatnix";
-      license = lib.licenses.lgpl21Plus;
+      license = lib.licenses.gpl3Plus;
       mainProgram = "flatnix-mkprofile";
       platforms = lib.platforms.linux;
     };

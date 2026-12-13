@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # App-ID resolution (architecture.md 5.2) against the Flathub permission DB
 # (db/README.md, schemaVersion 2) and the curated alias table.

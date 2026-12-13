@@ -96,3 +96,11 @@ The first release (v1). Everything below is new.
 - `flatpak-shim`, a `flatpak run <app-id>` dispatcher for flatnix apps
   (`docs/roadmap-v2.md` section 0). It is built with the launcher but not
   installed as `flatpak`.
+
+### Licence
+
+- Relicensed to GPL-3.0-or-later (previously LGPL-2.1-or-later). The code
+  derived from Flatpak (LGPL-2.1-or-later) is distributed under
+  GPL-3.0-or-later as section 3 of the LGPL-2.1 permits, and keeps
+  Flatpak's copyright notices. The verbatim
+  `seccomp/src/flatpak-syscalls-private.h` stays LGPL-2.1-or-later.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Fake GUI applications for the VM tests. Each one is a normal (unwrapped)
 # package with a qualifying desktop entry, so the flatnix module wraps it like
@@ -102,7 +102,7 @@ stdenvNoCC.mkDerivation {
 
   meta = {
     description = "flatnix VM test application (${pname})";
-    license = lib.licenses.lgpl21Plus;
+    license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "${pname}-check";
   };
