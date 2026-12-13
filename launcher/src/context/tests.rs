@@ -339,3 +339,53 @@ fn restrict_to_only_narrows() {
     f2.merge(&o3);
     assert!(g.restrict_to(&f2).is_empty());
 }
+
+/// docs/wayland-only.md 2.4: the launch-time policy (after runtime
+/// overrides) gives the same socket table as mkprofile's layer, and its
+/// result never conflicts with the policy.
+#[test]
+fn x11_policy_at_launch() {
+    let run = |strv: &[&str], mode: &str| -> (bool, Vec<String>) {
+        let mut c = Context::new();
+        c.sockets.from_strv(strv).unwrap();
+        let changed = c.apply_x11_policy(mode);
+        (changed, c.sockets.to_strv(true))
+    };
+    let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(run(&["wayland", "x11"], "flatpak"), (false, v(&["wayland", "x11"])));
+    assert_eq!(
+        run(&["wayland", "x11"], "wayland-preferred"),
+        (true, v(&["fallback-x11", "wayland"]))
+    );
+    assert_eq!(
+        run(&["fallback-x11", "wayland", "x11"], "wayland-preferred"),
+        (false, v(&["fallback-x11", "wayland", "x11"]))
+    );
+    assert_eq!(
+        run(&["wayland", "if:x11:has-wayland"], "wayland-preferred"),
+        (true, v(&["fallback-x11", "wayland"]))
+    );
+    assert_eq!(run(&["x11"], "wayland-preferred"), (false, v(&["x11"])));
+    assert_eq!(run(&["wayland", "x11"], "deny"), (true, v(&["wayland"])));
+    assert_eq!(run(&["fallback-x11", "wayland"], "deny"), (true, v(&["wayland"])));
+    assert_eq!(run(&["wayland"], "deny"), (false, v(&["wayland"])));
+    for strv in [
+        &["wayland", "x11"][..],
+        &["x11"],
+        &["fallback-x11", "x11"],
+        &["wayland", "if:x11:has-wayland"],
+    ] {
+        for mode in X11_POLICIES {
+            let (_c, out) = run(strv, mode);
+            // profile serialization: no bare name for conditional grants
+            let profile: Vec<String> = out.into_iter().filter(|s| !s.starts_with('!')).collect();
+            assert_eq!(x11_policy_conflict(&profile, mode), None, "{:?} {}", strv, mode);
+        }
+    }
+    // the fallback rewrite is evaluated at launch: X11 only without Wayland
+    let mut c = Context::new();
+    c.sockets.from_strv(&["wayland", "x11"]).unwrap();
+    c.apply_x11_policy("wayland-preferred");
+    assert_eq!(c.compute_allowed(&mut |_| true).sockets & SOCKET_X11, 0);
+    assert_ne!(c.compute_allowed(&mut |_| false).sockets & SOCKET_X11, 0);
+}

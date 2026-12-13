@@ -651,6 +651,25 @@ fn is_dbus_name(s: &str) -> bool {
     true
 }
 
+/// The X11 policies of `options.x11` (docs/wayland-only.md 2.1).
+pub const X11_POLICIES: &[&str] = &["flatpak", "wayland-preferred", "deny"];
+
+/// Why a profile's `context.sockets` contradicts X11 policy `mode`, or
+/// None (mkprofile's `x11_policy_conflict`). The launcher refuses such a
+/// profile instead of repairing it, so the profile and `/.flatpak-info`
+/// never diverge.
+pub fn x11_policy_conflict(sockets: &[String], mode: &str) -> Option<String> {
+    let has = |n: &str| sockets.iter().any(|s| s == n);
+    let cond = sockets.iter().any(|s| s.starts_with("if:x11:"));
+    match mode {
+        "deny" if has("x11") || cond || has("fallback-x11") => Some("x11 = deny, but the profile grants X11".into()),
+        "wayland-preferred" if has("wayland") && (cond || (has("x11") && !has("fallback-x11"))) => {
+            Some("x11 = wayland-preferred, but the profile grants x11 next to wayland".into())
+        }
+        _ => None,
+    }
+}
+
 /// `xdp_is_valid_app_id` (xdg-desktop-portal shared/xdp-utils.c).
 pub fn is_valid_app_id(s: &str) -> bool {
     if s.is_empty() || s.len() > 255 {
@@ -939,6 +958,36 @@ impl Context {
             }
         }
         false
+    }
+
+    /// The launch-time form of mkprofile's X11 policy layer
+    /// (docs/wayland-only.md 2.4), applied after runtime and Flatpak
+    /// overrides so that they cannot bring X11 back. `wayland-preferred`:
+    /// an app with `wayland` gets `fallback-x11` instead of any `x11`
+    /// grant; `deny`: neither. Returns whether the context changed.
+    pub fn apply_x11_policy(&mut self, mode: &str) -> bool {
+        let s = &mut self.sockets;
+        let x11 = s.0.get("x11").map(|p| (p.allowed, !p.conditionals.is_empty()));
+        let fallback = s.allows_unconditionally("fallback-x11");
+        match mode {
+            "deny" => {
+                let had =
+                    s.0.remove("x11")
+                        .is_some_and(|p| p.allowed || !p.conditionals.is_empty());
+                s.0.remove("fallback-x11").is_some_and(|p| p.allowed) || had
+            }
+            "wayland-preferred" if s.allows_unconditionally("wayland") => match x11 {
+                // fallback-x11 already wins over an unconditional x11
+                Some((true, _)) if fallback => false,
+                Some((true, _)) | Some((false, true)) => {
+                    s.0.remove("x11");
+                    s.set_allowed("fallback-x11");
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// `flatpak_context_compute_allowed_*`, including the `fallback-x11`

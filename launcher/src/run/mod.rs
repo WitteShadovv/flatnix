@@ -481,6 +481,16 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         ));
     }
 
+    // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
+    // against it when it was loaded; runtime overrides (which can grant)
+    // must not bring X11 back either.
+    if ctx.apply_x11_policy(&profile.options.x11) {
+        crate::debug(&format!(
+            "x11 policy {}: rewrote the X11 grant of the permission overrides",
+            profile.options.x11
+        ));
+    }
+
     #[cfg(feature = "probe-hook")]
     let probe = {
         match (std::env::var("FLATNIX_PROBE"), std::env::var("FLATNIX_PROBE_DIR")) {
@@ -525,6 +535,12 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     crate::debug(&format!(
         "allowed shares={:#x} sockets={:#x} devices={:#x} features={:#x}",
         shares, sockets, devices, features
+    ));
+    crate::debug(&format!(
+        "x11: policy={} has-wayland={} allowed={}",
+        profile.options.x11,
+        wayland::has_wayland(&h.real_rt),
+        sockets & SOCKET_X11 != 0
     ));
 
     let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_filter_name(features));
