@@ -46,7 +46,8 @@ storage therefore work as they do for Flatpak apps.
    wrapper, and the builder turns it into plain symlinks.
 2. **At build time** the wrapper builder (`flatnix-mkprofile`) looks inside
    the package:
-   - It classifies it (GUI app, terminal tool, system component or bundle).
+   - It classifies it (GUI app, terminal tool, system or desktop component,
+     launcher or bundle).
    - It resolves the Flathub app ID from metainfo, desktop file IDs and a
      curated alias table.
    - It merges the Flathub permissions with your overrides.
@@ -101,6 +102,34 @@ metainfo IDs. So flatnix:
 
 `filesystems=home`/`host` with write access stays as powerful as under
 Flatpak: such an app can edit your shell start-up files.
+
+**Some decisions rest on what a package declares.** A package that is part
+of the desktop session cannot work sandboxed: a system component (it ships a
+session file, a portal backend, a system service) or a **desktop component**
+(a bar, shell, launcher, notification daemon, lock screen, display tool).
+flatnix leaves those unsandboxed. It recognises desktop components by
+capabilities, never by program names: their programs carry the client code
+of privileged Wayland protocols of at least two kinds (layer shell, session
+lock, window management, screen capture, output control, input injection),
+or they ship a user unit bound to `graphical-session.target`, or a D-Bus
+service for a session-infrastructure name such as
+`org.freedesktop.Notifications`. A malicious package could declare these to
+escape the sandbox, as it could ship a session file. So:
+
+- every signal must start the package's own programs, and each one is
+  listed with its evidence in the report's `Unsandboxed: desktop
+  components` section;
+- `desktopComponents = "report-only"` sandboxes them anyway, and
+  `extraPackagesToWrap` does so for one package.
+
+Desktop entries that hold nothing but a launcher (`makeDesktopItem`, Home
+Manager's `xdg.desktopEntries`) are classified by the program they start:
+an app gets its own identity and permissions (an entry for
+`gnome-calculator` runs as `org.gnome.Calculator` from Flathub), and a
+script or small helper that your configuration built (the launcher is a
+local-only trivial-builder output, the target has no desktop entries) is
+trusted like the configuration itself and stays unsandboxed. The report
+lists those entries under `Unsandboxed: launcher entries`.
 
 ### Identical to Flatpak
 
@@ -189,6 +218,12 @@ the FileChooser and Documents portals.
   bubblewrap (Steam, Lutris, …) and admin tools are left alone by default
   (`lib/data/excludes.json`). flatnix warns about installed editors,
   launchers and admin tools that this list excludes.
+- **Desktop components run unsandboxed**, detected from signals the package
+  declares (see the threat model above and `docs/architecture.md` §5.1.1).
+  A component that uses only one privileged Wayland protocol (a launcher or
+  OSD with only the layer shell) and ships no session unit or session
+  D-Bus service is not detected: it is sandboxed and does not work until
+  you exclude it.
 - **Launching by raw store path bypasses the wrapper.** This includes a
   systemd service with `ExecStart=${pkgs.foo}/bin/foo` and an autostart
   entry that points into the unwrapped package. flatnix warns about the
@@ -273,19 +308,24 @@ nix build .#nixosConfigurations.myhost.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
-Lines marked `CHECK` need a look: a possible Flathub match that was not
-adopted, Flathub grants that were not applied, D-Bus services a wrapper
-removed, a system component whose launcher entries stay unsandboxed, or a
-Chromium/Electron app (with "Chromium's own sandbox is DISABLED" when
-flatnix turned it off, see Known gaps). Lines marked `NOTE` (and the
+Lines marked `CHECK` need a look: an unknown app on the strict profile (no
+network, no bus names, no host files: grant what it needs with
+`apps.<name>.permissions` or exclude it), a possible Flathub match that was
+not adopted, Flathub grants that were not applied, D-Bus services a wrapper
+removed, a system component whose launcher entries stay unsandboxed, a
+launcher script that starts an app by store path, or a Chromium/Electron
+app (with "Chromium's own sandbox is DISABLED" when flatnix turned it off,
+see Known gaps). The sections `Unsandboxed: desktop components` and
+`Unsandboxed: launcher entries` at the end list what stays unsandboxed
+because of what a package declares, with the evidence. Lines marked `NOTE` (and the
 `broadGrants` list at the end) are apps that keep a
 `filesystems=home`/`host`/`host-os`/`host-root` grant of their Flathub
 entry; flatnix applies these as Flatpak does, and
 `apps.<name>.permissions = [ "--nofilesystem=host" ]` narrows one.
 `warnBroadGrants = true` also lists them (for app IDs known at evaluation
-time) in one evaluation warning. The NixOS report shows Home Manager packages only as
-the aggregate `home-manager-path`; their own report is
-`…config.home-manager.users.<user>.home.flatnixReport` (standalone:
+time) in one evaluation warning. The NixOS report ends with one section per
+Home Manager user (each user's own report,
+`…config.home-manager.users.<user>.home.flatnixReport`; standalone:
 `.#homeConfigurations.<user>.config.home.flatnixReport`).
 
 **Home Manager.** Inside NixOS nothing else is needed. When Home Manager's
@@ -315,6 +355,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 |---|---|---|
 | `enable` | `false` | wrap GUI apps |
 | `defaultPolicy` | `"strict"` | unmatched apps: `strict` profile, or `unsandboxed` |
+| `desktopComponents` | `"unsandboxed"` | detected desktop components: `unsandboxed`, or `report-only` (sandbox them anyway) |
 | `apps.<name>` | `{ }` | per-app overrides, see below |
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |

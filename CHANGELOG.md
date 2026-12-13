@@ -45,6 +45,18 @@ The first release (v1). Everything below is new.
   cannot work inside flatnix; the report marks them.
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not.
+- Desktop components (bars, shells, launchers, notification daemons, lock
+  screens, display tools) are recognised from generic signals, not program
+  names: client code of privileged Wayland protocols of two or more kinds
+  in their programs (followed through wrappers and shared libraries), a
+  user unit bound to `graphical-session.target`, or a D-Bus service for a
+  session-infrastructure name. They stay unsandboxed and the report lists
+  them with the evidence; `desktopComponents = "report-only"` sandboxes
+  them anyway.
+- Launcher-only packages (`makeDesktopItem`, Home Manager's
+  `xdg.desktopEntries`) follow the program they start: an app keeps its own
+  identity and permissions, and glue built by the configuration (a script
+  or small helper) stays unsandboxed and is listed in the report.
 - The launcher supervises the sandbox: exit status, signals (`timeout`,
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
@@ -57,9 +69,9 @@ The first release (v1). Everything below is new.
   `envPassthrough` and `enable`. Invalid permissions and unsafe binds are
   rejected at evaluation or build time; unknown package-name keys get a
   "did you mean" warning.
-- `defaultPolicy`, `exclude`, `useBuiltinExcludes`, `extraPackagesToWrap`,
-  `hardening.readOnlyRoot`, `wayland.securityContext`, `systemdScope`,
-  `documentPortal`, `a11yBus`, `hostClosureFallback`, and on NixOS
+- `defaultPolicy`, `desktopComponents`, `exclude`, `useBuiltinExcludes`,
+  `extraPackagesToWrap`, `hardening.readOnlyRoot`, `wayland.securityContext`,
+  `systemdScope`, `documentPortal`, `a11yBus`, `hostClosureFallback`, and on NixOS
   `wrapServicePackages`, `wrapSystemdPackages`, `homeManager.enable` and
   `extraHostClosureRoots`.
 - `warnBroadGrants`: one evaluation warning listing apps that keep a Flathub
@@ -72,7 +84,8 @@ The first release (v1). Everything below is new.
   the modules.
 - `system.build.flatnixReport` and `home.flatnixReport`: what happened to
   each package, its app ID, how it was matched and where its permissions
-  came from.
+  came from. Unknown apps on the strict profile are marked `CHECK`; the
+  NixOS report includes each Home Manager user's report.
 - Warnings for missing xdg-desktop-portal, for excluded editors, launchers
   and admin tools, and for units that start a package by its raw store path.
 

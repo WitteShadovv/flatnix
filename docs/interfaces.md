@@ -184,7 +184,8 @@ of the wrapper's primary output):
   "schemaVersion": 1,
   "package": "gnome-text-editor-51.0",
   "decision": "wrapped",              // wrapped | passthrough
-  "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
+  "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | desktop-component | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
+                                      //   | user-launcher | launcher:<reason of the target> (launcher-only packages, architecture.md 5.1.2)
   "groups": [ {
       "appId": "org.gnome.TextEditor", "method": "metainfo", "source": "flathub",
       "owner": "/nix/store/…-gnome-text-editor-51.0",
@@ -199,14 +200,23 @@ of the wrapper's primary output):
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
       "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
                                        // after the overrides (informational, architecture.md 5.3)
-      "innerSandboxDisabled": []       // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+      "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+      "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
+      "launcher": false,               // entries of a launcher-only package (architecture.md 5.1.2)
+      "evidence": []                   // launcher entries: what their Exec starts and why
+      // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],
   "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
   "ignoredMarkers": [],               // system-component marker files that start nothing of the package
-  "unsandboxedGui": [],               // passthrough system component: its qualifying desktop entries
-  "chromiumSandbox": []               // where a Chromium/Electron sandbox helper was found
+  "unsandboxedGui": [],               // passthrough system or desktop component: its qualifying desktop entries
+  "chromiumSandbox": [],              // where a Chromium/Electron sandbox helper was found
+  "desktopComponents": {              // architecture.md 5.1.1
+    "mode": "unsandboxed",            // or "report-only"
+    "detected": []                    // [{ owner, evidence: [..], sandboxed }]
+  },
+  "launcherOnly": false               // architecture.md 5.1.2
 }
 ```
 
@@ -244,19 +254,23 @@ of the wrapper's primary output):
   # Applies all eval-time identity rules (non-drv, flatnixSkip, flatnixWrapped, home-manager-path,
   # excludes, apps.<pname>.enable = false) and selects the relevant `overrides` (architecture.md 5.9).
   mkWrapFn =
-    { overrides ? { }, policy ? "strict", exclude ? [ ], useBuiltinExcludes ? true
-    , extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { … }, tools ? { } }:
+    { overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", exclude ? [ ]
+    , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { … }
+    , tools ? { } }:
     pkg: <pkg or wrapper>;
 
   wrapPackages = cfg: map (mkWrapFn cfg);
   # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
   mkProfile = args: <derivation>;
-  resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict" }: <classification JSON derivation>;
+  resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed" }: <classification JSON derivation>;
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # build fails on invalid strings
   strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
   builtinExcludes = [ /* pnames from lib/data/excludes.json */ ];
   # Report derivation (builder: `flatnix-mkprofile report`): report.json + report.txt.
   report = cfg: packages: <derivation>;
+  # The same, with other reports appended as sections (the NixOS report
+  # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
+  reportWithSections = cfg: packages: sections: <derivation>;
   mkprofile = <the builder package>;
 }
 ```
@@ -279,11 +293,15 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
   flatnix = {
     specVersion = 1;
     package = { name; pname; version; mainProgram; homepage; outputs = { out = "/nix/store/…"; … };
-                outputsToInstall = [ "out" ]; };
+                outputsToInstall = [ "out" ];
+                # preferLocalBuild && !allowSubstitutes: a trivial-builder output, built
+                # from the configuration (architecture.md 5.1.2)
+                localOnly = false; };
     db = { permissions = "${database}/share/flatnix/flathub-permissions.json";
            runtimes = "…/flathub-runtimes.json"; desktopIndex = "…/desktop-id-index.json"; meta = "…/flathub-permissions.meta.json"; };
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
+    desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; }; };
     launcher = "${flatnix-run}/bin/flatnix-run";
     shell = "${pkgs.runtimeShell}";       # shebang of bin/* scripts
@@ -353,6 +371,7 @@ names under `security.flatnix`.
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
 | `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 BPF filters |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
+| `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
 | `apps` | attrsOf (submodule, below) | `{ }` | per-app overrides; key = pname (eval-time match) or app ID (build-time match) |
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; package compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
@@ -389,7 +408,17 @@ listing every candidate package, its decision, reason, app ID, method and
 source. `report.json` also has a top-level `broadGrants` list
 (`[{ package, pname, appId, filesystems }]`): the groups of wrapped packages
 whose manifest `broadGrants` is not empty; `report.txt` marks those groups
-`NOTE` and repeats the list at the end.
+`NOTE` and repeats the list at the end. `unsandboxedComponents`
+(`[{ package, owner, evidence }]`) and `unsandboxedLaunchers`
+(`[{ package, desktopFiles, reason, evidence }]`) list what stays
+unsandboxed because of a package-level signal (architecture.md §5.1.1,
+§5.1.2); `report.txt` repeats them in sections `Unsandboxed: desktop
+components` and `Unsandboxed: launcher entries`. Groups on the strict
+profile with an `own-id` or `synthesized` app ID and no `apps.*` layer are
+marked `CHECK: unknown app sandboxed with the strict profile …`. The NixOS
+report ends with one section per Home Manager user that loads the flatnix
+module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
+in `report.json`).
 
 NixOS module behaviour:
 * Re-declare `environment.systemPackages`, `users.users.<n>.packages`
