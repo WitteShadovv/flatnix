@@ -96,6 +96,13 @@ in
       virtualisation.cores = lib.mkForce 4;
       security.flatnix = {
         enable = true;
+        # v1 behaviour (docs/spawn.md 6.4 "disabled"): wrapped, Chromium's
+        # own sandbox off. Browsers are not wrapped by default, and zypak
+        # mode has its own test (vm-zypak).
+        chromiumSandbox = {
+          browsers = "disabled";
+          electron = "disabled";
+        };
         apps = lib.mkIf innerSandbox (
           lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
             lib.filterAttrs (_: a: a.kind == "electron") apps

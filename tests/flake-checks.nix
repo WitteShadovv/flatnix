@@ -354,6 +354,58 @@ in
     )) "eval-home-manager-stub: spawn.enable does not wire flatpak-portal to flatnix-spawn";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
+  # docs/spawn.md 6.4: the chromiumSandbox defaults and the zypak assertion
+  # (evaluation only; Chromium is never built). `spec` is the wrapper's
+  # flatnix spec for nixpkgs' chromium and element-desktop.
+  eval-chromium-sandbox =
+    let
+      specOf = sys: p: (sys.config.security.flatnix.wrapPackage p).flatnixSpec;
+      failed = sys: map (a: a.message) (lib.filter (a: !a.assertion) sys.config.assertions);
+      dflt = specOf enabled pkgs.chromium;
+      noSpawn = mkSystem {
+        security.flatnix = {
+          enable = true;
+          spawn.enable = false;
+        };
+      };
+      zypakNoSpawn = mkSystem {
+        security.flatnix = {
+          enable = true;
+          spawn.enable = false;
+          apps.element-desktop.chromiumSandbox = "zypak";
+        };
+      };
+      zypakGlobal = mkSystem {
+        security.flatnix = {
+          enable = true;
+          chromiumSandbox.browsers = "zypak";
+        };
+      };
+      zspec = specOf zypakGlobal pkgs.chromium;
+      expected = {
+        browsers = "unsandboxed-app";
+        electron = "disabled";
+      };
+    in
+    assert lib.assertMsg (
+      dflt.chromiumSandbox == expected
+    ) "eval-chromium-sandbox: default ${builtins.toJSON dflt.chromiumSandbox}";
+    assert lib.assertMsg (dflt.zypak == null) "eval-chromium-sandbox: zypak in the default spec";
+    assert lib.assertMsg (
+      (specOf noSpawn pkgs.element-desktop).chromiumSandbox == expected
+    ) "eval-chromium-sandbox: spawn.enable = false changes the defaults";
+    assert lib.assertMsg (failed enabled == [ ]) "eval-chromium-sandbox: default assertions fail";
+    assert lib.assertMsg (lib.any (lib.hasInfix "apps.element-desktop.chromiumSandbox") (
+      failed zypakNoSpawn
+    )) "eval-chromium-sandbox: zypak without spawn.enable is not an error";
+    assert lib.assertMsg (
+      zspec.chromiumSandbox.browsers == "zypak" && zspec.zypak != null
+    ) "eval-chromium-sandbox: chromiumSandbox.browsers = zypak not in the spec";
+    assert lib.assertMsg (lib.hasSuffix "/bin/flatnix-zypak-launch" zspec.zypak.launch)
+      "eval-chromium-sandbox: zypak launch ${zspec.zypak.launch}";
+    assert lib.assertMsg (failed zypakGlobal == [ ]) "eval-chromium-sandbox: zypak + spawn fails";
+    evalCheck "eval-chromium-sandbox" (builtins.toJSON dflt.chromiumSandbox);
+
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.
   consumer = enabled.config.system.build.toplevel;

@@ -88,6 +88,10 @@ in
   # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
   # pass-through (docs/spawn.md 10.2).
   vm-spawn = mk ./spawn.nix { };
+  # Chromium/Electron keep their own sandbox through zypak (docs/spawn.md
+  # 10.3), and the negative control with chromiumSandbox = "disabled".
+  vm-zypak = mk ./zypak.nix { mode = "zypak"; };
+  vm-zypak-off = mk ./zypak.nix { mode = "disabled"; };
 }
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.
