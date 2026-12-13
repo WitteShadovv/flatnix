@@ -1049,7 +1049,7 @@ need `shared=network` and are only warned about.
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4) and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3) |
+| Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | |
 
@@ -1091,8 +1091,9 @@ need `shared=network` and are only warned about.
    `command.extraArgs = ["--no-sandbox"]`, which the launcher inserts after
    the group's own programs only (profile-schema.md 2). `vm-electron` runs
    nixpkgs' chromium as well; `vm-electron-inner-sandbox` starts its
-   unwrapped binary (not a group program, so no `--no-sandbox`) through
-   `flatnix-run`, which then crashes in Chromium's setuid sandbox host. A bundled
+   wrapper script through `flatnix-run` as an argument of its interpreter
+   (not a group program, so no `--no-sandbox`), which then crashes in
+   Chromium's setuid sandbox host. A bundled
    `chrome-sandbox` alone counts as Electron, so an unmatched browser
    without a chromium-unwrapped package only gets the harmless variable; the
    report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a

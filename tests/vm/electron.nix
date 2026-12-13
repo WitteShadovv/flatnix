@@ -20,11 +20,12 @@
 #   * a grim screenshot of each window is copied to the test output.
 #
 # With innerSandbox = true (vm-electron-inner-sandbox, the negative control)
-# the user layer unsets the variable again, and chromium's unwrapped binary
-# (not one of the group's programs, so the launcher adds no --no-sandbox) is
-# started through flatnix-run with the same profile: all must then die at
-# start with Chromium's sandbox error, which shows the rules are what make
-# them work.
+# the user layer unsets the variable again, and chromium's own wrapper
+# script is started through flatnix-run with the same profile but as an
+# argument of its interpreter (bash is not one of the group's programs, so
+# the launcher adds no --no-sandbox; everything else is identical): all must
+# then die at start in Chromium's sandbox setup, which shows the rules are
+# what make them work.
 {
   pkgs,
   flatnixModule,
@@ -56,8 +57,6 @@ let
       layer = "nix-chromium:base";
       kind = "chromium";
       args = "--disable-gpu --ozone-platform=wayland --no-first-run about:blank";
-      # the negative control runs this directly (no extraArgs: not a group program)
-      unwrapped = "${pkgs.chromium.browser}/libexec/chromium/chromium";
     };
   };
   # Distinct colours and non-black pixel share of a binary PPM (grim -t ppm):
@@ -158,7 +157,10 @@ in
                       check(extra == ["--no-sandbox"], f"extraArgs {extra}")
                       check("ELECTRON_DISABLE_SANDBOX" not in env, f"environment {env}")
                       check(orig in prof["command"]["binaries"].values(), f"{orig} not a group program")
-                      check(store_root(a["unwrapped"]) in sh(f"cat {prof['storeClosure']}").split(), "unwrapped binary outside the closure")
+                      # the negative control runs `orig` through its interpreter
+                      interp = sh(f"head -n1 {orig}")[2:].split()[0]
+                      check(interp not in prof["command"]["binaries"].values(), f"{interp} is a group program")
+                      check(store_root(interp) in sh(f"cat {prof['storeClosure']}").split(), f"{interp} outside the closure")
                   elif INNER_SANDBOX:
                       check(extra == [], f"extraArgs {extra}")
                       check(env.get("ELECTRON_DISABLE_SANDBOX", "absent") is None, f"environment {env}")
@@ -172,16 +174,23 @@ in
                   # straight to software compositing (arguments pass through
                   # the wrapper and flatnix-run unchanged).
                   if INNER_SANDBOX and a["kind"] == "chromium":
-                      # in the foreground with its output in a file: the
-                      # transient unit's journal loses Chromium's last words
-                      cmd = f"{run} --profile {prof_path} -- {a['unwrapped']}"
+                      # the same wrapper script, but the resolved command is its
+                      # interpreter, so the launcher inserts no --no-sandbox; in
+                      # the foreground with its output in a file: the transient
+                      # unit's journal loses Chromium's last words
+                      cmd = f"{run} --profile {prof_path} -- {interp} {orig}"
+                      since = machine.succeed("date +%s").strip()
                       rc = machine.execute(as_alice(f"timeout 40 {cmd} {a['args']} >/tmp/{unit}.log 2>&1"))[0]
                       active = "active" if rc == 124 else f"exited {rc}"
                       jlog = machine.execute(f"tail -n 60 /tmp/{unit}.log")[1]
-                      # official builds CHECK-fail in the setuid sandbox host without
-                      # a message (SIGILL): systemd-coredump's stack trace names it
+                      # the wrapper's CHROME_DEVEL_SANDBOX (not setuid) makes it FATAL
+                      # with "SUID sandbox helper"; run bare, official builds die in
+                      # the setuid sandbox host without a message, so systemd-coredump's
+                      # stack trace naming it is accepted as well
+                      # (only dumps since this run: not the Electron apps' before)
+                      trace = ""
                       for _ in range(30):
-                          trace = machine.execute("journalctl --no-pager -o cat -t systemd-coredump | grep -m1 -o 'SetuidSandboxHost[0-9A-Za-z_]*'")[1]
+                          trace = machine.execute(f"journalctl --no-pager -o cat -t systemd-coredump --since=@{since} | grep -m1 -o 'SetuidSandboxHost[0-9A-Za-z_]*'")[1]
                           if trace:
                               break
                           machine.sleep(1)
