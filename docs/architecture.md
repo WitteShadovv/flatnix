@@ -723,6 +723,7 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
        --ro-bind <realpath /etc/fonts> /etc/fonts                (if exists)
        --ro-bind <realpath f> f  for f in /etc/ssl/certs/ca-certificates.crt, /etc/ssl/certs/ca-bundle.crt, /etc/pki/tls/certs/ca-bundle.crt (each if exists)
        --ro-bind <realpath> /etc/asound.conf (if exists); /etc/alsa: each file (depth ≤ 3) from its realpath at its own name
+           (both only with sound access: sockets=pulseaudio, devices=all, a host/xdg-run/run filesystem or any extraBinds; §6.4)
        --symlink ../run/host/os-release /etc/os-release
    --bind-fd ~/.var/app/<id>/cache /var/cache ; data /var/data ; config /var/config ; cache/tmp /var/tmp   [=]
    tzdata: --ro-bind <realpath /etc/zoneinfo> /usr/share/zoneinfo
@@ -851,7 +852,13 @@ store directly stays refused ("reserved by flatnix"); a link through
 walked file by file (depth ≤ 3): each file is bound from its realpath at its
 own name, and the closures of the store roots behind those files are bound
 through the index or the fallback. With PipeWire's ALSA plugin configured,
-this brings PipeWire's closure into every sandbox, read-only.
+this brings PipeWire's closure (about 200 store paths) into the sandbox,
+read-only. ALSA configuration and its closures are only bound for apps with
+sound access (`sockets=pulseaudio`, `devices=all`, a granted filesystem that
+may contain a sound server socket: `host`, `xdg-run[/...]` such as
+`xdg-run/pipewire-0`, or a path below `/run`; or any `extraBinds`); for
+every other app they are useless, and each store mount adds about 50 µs to
+bwrap's set-up (§8.5).
 
 Files that only need their own content are bound by following symlinks,
 with no closure: CA bundles, zoneinfo, `LOCALE_ARCHIVE` (its store root is
@@ -1036,7 +1043,7 @@ need `shared=network` and are only warned about.
 | ld.so.conf / ld.so.cache, extensions, `[Extension …]` | **omitted** | not needed with Nix |
 | GL extension | **adapted** | host `/run/opengl-driver` (+32) and its closure, always mounted |
 | fonts, icons | **adapted** | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
-| ALSA configuration | **adapted** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only |
+| ALSA configuration | **different** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | app ID matching | **flatnix-only** | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons and metainfo only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4) |
 | Flatpak override files | **restrictions only** | grants in them are ignored (§6.11) |
