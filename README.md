@@ -199,9 +199,13 @@ the FileChooser and Documents portals.
   per-app runtime directories. This is intended: they have the same
   identity. An app ID that only the package claims (no corroborated Flathub
   match, no `appId` override) is refused while such a Flatpak is installed.
-- **Not yet exercised in tests:** pcsc, cups, gpg-agent forwarding,
-  `per-app-dev-shm`, real X11 sessions and setuid bwrap. Setuid bwrap is
-  refused by the module.
+- **Not yet exercised in tests:** the Home Manager module beyond
+  evaluation (standalone or inside NixOS), PulseAudio/PipeWire audio, the
+  accessibility bus, GPU host closures (`/run/opengl-driver`), pcsc, cups,
+  gpg-agent forwarding, `per-app-dev-shm`, real X11 sessions, systemd scope
+  naming, setuid bwrap, and aarch64 hardware. Setuid bwrap is refused by the
+  module. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests
+  cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
 
