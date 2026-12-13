@@ -396,6 +396,7 @@
         "documentPortal": { "type": "boolean" },
         "a11yBus": { "type": "boolean", "description": "false = Flatpak's no-a11y-bus (also written as [Instance] no-a11y-bus=true)." },
         "runtimeOverrides": { "type": "boolean", "description": "Merge /etc/flatnix/overrides and $XDG_DATA_HOME/flatnix/overrides at launch (roadmap-v2.md section 5). Absent = false." },
+        "hostTheming": { "type": "boolean", "description": "Expose the host's GTK themes, icon/cursor themes in the home directory and toolkit configuration (GTK settings.ini/gtk.css, qt5ct/qt6ct, Kvantum, kdeglobals) read-only (architecture.md 6.13). Absent = true." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }

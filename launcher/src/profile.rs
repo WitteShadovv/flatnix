@@ -213,6 +213,15 @@ pub struct Options {
     /// says so; absent in older profiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_overrides: bool,
+    /// [+] Expose the host's GTK themes, icon/cursor themes in the home
+    /// directory and toolkit configuration read-only (architecture.md
+    /// 6.13). On unless the profile says otherwise.
+    #[serde(default = "default_true")]
+    pub host_theming: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// `/etc/flatnix/host.json`.
@@ -443,6 +452,15 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn host_theming_default_on() {
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"].as_object_mut().unwrap().remove("hostTheming");
+        assert!(Profile::from_json(&v.to_string()).unwrap().options.host_theming);
+        v["options"]["hostTheming"] = serde_json::json!(false);
+        assert!(!Profile::from_json(&v.to_string()).unwrap().options.host_theming);
     }
 
     #[test]
