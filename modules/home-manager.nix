@@ -140,6 +140,15 @@ in
             assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
             message = "unreachable";
           }
+          {
+            # docs/spawn.md 6.4: zypak needs the Spawn wiring; never a silent downgrade
+            assertion = glue.zypakRequests == [ ] || cfg.spawn.enable;
+            message = ''
+              security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
+              `security.flatnix.spawn.enable = true` (zypak starts Chromium's child processes
+              through the org.freedesktop.portal.Flatpak Spawn portal).
+            '';
+          }
         ]
         # tools.* are inherited from NixOS but can be set per user: same
         # setuid guard as the NixOS module.

@@ -255,6 +255,15 @@ in
           message = "unreachable";
         }
         {
+          # docs/spawn.md 6.4: zypak needs the Spawn wiring; never a silent downgrade
+          assertion = glue.zypakRequests == [ ] || cfg.spawn.enable;
+          message = ''
+            security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
+            `security.flatnix.spawn.enable = true` (zypak starts Chromium's child processes
+            through the org.freedesktop.portal.Flatpak Spawn portal).
+          '';
+        }
+        {
           assertion = config.security.allowUserNamespaces;
           message = ''
             security.flatnix: bubblewrap needs unprivileged user namespaces, but
