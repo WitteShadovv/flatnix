@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Option-only stand-in for modules/nixos.nix. It accepts every
 # `security.flatnix.*` setting the VM tests use and does nothing, so the

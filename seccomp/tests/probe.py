@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Syscall probe for the flatnix seccomp filter tests.
 
 Prints one line per probe: "<name> <result>", where result is "ok" or the

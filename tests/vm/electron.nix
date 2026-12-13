@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-electron: Electron apps from nixpkgs (element-desktop, signal-desktop)
 # and a Chromium-family browser (chromium) run wrapped in the headless sway

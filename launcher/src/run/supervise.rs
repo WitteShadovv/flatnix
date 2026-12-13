@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Start bwrap as a child in its own process group and supervise it
 // (architecture.md 6.12).

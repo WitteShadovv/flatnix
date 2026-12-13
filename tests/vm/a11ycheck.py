@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """AT-SPI (a11y) bus helper for the vm-sockets test.
 
 a11ycheck.py inside [UNIQUE]   in the sandbox: JSON report of what the

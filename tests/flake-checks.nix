@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Integration checks wired into `checks.<system>` by flake.nix (besides the
 # NixOS VM tests from ./default.nix). Everything here is cheap except

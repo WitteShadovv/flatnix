@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix Home Manager module (docs/architecture.md 4.5, docs/interfaces.md 5).
 #

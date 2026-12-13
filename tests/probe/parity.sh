@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Parity experiment: the same app under real Flatpak (Flathub build, its own
 # metadata) and under flatnix (nixpkgs build, wrapped, profile generated from

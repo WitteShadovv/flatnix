@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-dbus-precedence-<impl>: verification item architecture.md 8.1.
 # With wrapServicePackages = false the session bus sees the same service

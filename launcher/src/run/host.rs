@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Host-dependent store paths (architecture.md 6.4): closures of host store
 // roots such as /run/opengl-driver and /etc/fonts, looked up in the module's

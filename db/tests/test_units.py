@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for scrape.py's GKeyFile handling and gvariant.py's decoder.
 
   python3 -I -B db/tests/test_units.py            # stdlib only

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-sockets: the sound, X11 and accessibility sockets with real servers in
 # the VM (architecture.md 6.3, 6.9, 6.10; Flatpak's flatpak-run-pulseaudio.c,

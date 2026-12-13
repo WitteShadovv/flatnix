@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-strict: an unmatched app (no Flathub entry, no reverse-DNS ID,
 # installed through users.users.alice.packages) gets the strict default

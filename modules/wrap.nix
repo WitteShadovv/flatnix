@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Glue between the module options and the Nix library (lib/default.nix,
 # docs/interfaces.md section 4). Used by both modules.

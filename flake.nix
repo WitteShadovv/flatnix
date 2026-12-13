@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix: run every GUI app installed through NixOS / Home Manager in a
 # Flatpak-equivalent bubblewrap sandbox. See README.md, docs/architecture.md,

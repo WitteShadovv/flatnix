@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-wayland: the Wayland security context (wp_security_context_v1) is
 # created by flatnix-run and applied by the compositor (headless sway, which

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-sandbox: a real user session (lingering user, headless sway with
 # wp_security_context_v1, xdg-desktop-portal + gtk backend, document portal).

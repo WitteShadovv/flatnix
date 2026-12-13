@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The flatnix profile (launcher/profile.schema.json, docs/profile-schema.md)
 // and the host closure index (host.json).
