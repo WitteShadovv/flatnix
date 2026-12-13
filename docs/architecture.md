@@ -262,7 +262,8 @@ options and has no host index: the launcher then falls back to
   `vm-home-manager-{nixos,standalone}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps (under a headless
   compositor where the test needs a display), run the probe, and assert the
-  invariants in §1. There is no golden-argv suite; the VM tests check the argv of real launches instead.
+  invariants in §1. There is no golden-argv suite; the VM tests check the
+  argv of real launches instead.
 * Differential test (not a flake check; it needs a real Flatpak):
   `tests/probe/compare.py flatpak-<id>.json flatnix-<id>.json --fail-on-more-permissive`
   must report **no MORE PERMISSIVE** differences for the reference apps

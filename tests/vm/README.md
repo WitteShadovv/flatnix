@@ -178,9 +178,8 @@ See the final report of the last run; summary:
 * Not covered: i386 `int 0x80` without `multiarch` (needs a 32-bit test
   binary), the setuid-bwrap path, X11 on a real Xorg server and remote/TCP
   X11 displays, PulseAudio itself (only pipewire-pulse), eavesdropping
-  match rules (dbus-broker
-  has none; the proxy filters every inbound message, and `BecomeMonitor` is
-  tested), real GPU hardware and a hardware Mesa driver (`vm-gpu` renders
+  match rules (dbus-broker has none; the proxy filters every inbound
+  message, and `BecomeMonitor` is tested), real GPU hardware and a hardware Mesa driver (`vm-gpu` renders
   with llvmpipe/lavapipe on a 2D virtio-gpu), a booted 32-bit driver closure
   (`eval-graphics-32bit` only evaluates it), NVIDIA, Mali and `/dev/kfd`
   nodes, systemd scope naming (`runuser` creates no logind session).
