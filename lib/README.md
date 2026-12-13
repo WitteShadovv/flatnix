@@ -135,6 +135,12 @@ small DB in the same shape, used for edge cases.
   `electron-<ver>` / `electron-unwrapped-<ver>` package, or the group's own
   outputs contain `chrome-sandbox`. Chromium's inner sandbox cannot start
   without user namespaces; user `environment` entries can unset it again.
+* Chromium-family browsers (architecture.md 8.3): a layer
+  `nix-chromium:<reason>` writes `command.extraArgs = ["--no-sandbox"]` when
+  the Flathub `base` is `org.chromium.Chromium.BaseApp` or the group closure
+  contains a `[ungoogled-]chromium-unwrapped-<ver>` package. The manifest's
+  group field `innerSandboxDisabled` and a report `CHECK` list both rules'
+  effect.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized

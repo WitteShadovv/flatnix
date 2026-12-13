@@ -206,6 +206,7 @@ def cmd_report(argv):
                                 "heuristicCandidates",
                                 "passthrough",
                                 "escapeGrantsDropped",
+                                "innerSandboxDisabled",
                             )
                         }
                         | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
@@ -235,9 +236,13 @@ def cmd_report(argv):
                     " extraPackagesToWrap forces wrapping)\n".format(",".join(r["unsandboxedGui"]))
                 )
             if r.get("chromiumSandbox"):
+                disabled = any(g.get("innerSandboxDisabled") for g in r["groups"])
                 f.write(
                     "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
-                    " flatnix, it may need --no-sandbox)\n".format(",".join(r["chromiumSandbox"]))
+                    " flatnix, {})\n".format(
+                        ",".join(r["chromiumSandbox"]),
+                        "so it is disabled" if disabled else "it may need --no-sandbox",
+                    )
                 )
             for g in r["groups"]:
                 flags = []
@@ -253,6 +258,14 @@ def cmd_report(argv):
                         "CHECK: host-escape grants not applied: {}; grant them with"
                         " apps.<name>.permissions if intended".format(
                             " ".join(g["escapeGrantsDropped"])
+                        )
+                    )
+                if g.get("innerSandboxDisabled"):
+                    # architecture.md 8.3: no userns/setuid helper/zypak inside
+                    flags.append(
+                        "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
+                        " isolated only by the flatnix sandbox".format(
+                            " ".join(g["innerSandboxDisabled"])
                         )
                     )
                 if g.get("removedServices"):

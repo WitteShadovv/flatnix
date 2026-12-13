@@ -172,6 +172,15 @@ ELECTRON_BASE_PREFIX = "app/org.electronjs.Electron2.BaseApp/"
 ELECTRON_NAME_RE = re.compile(r"^electron(?:-unwrapped)?(?:-bin)?-[0-9]")
 ELECTRON_HELPER = "chrome-sandbox"
 ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
+# Chromium-family browsers (Chromium, Brave, Chrome, Edge, Vivaldi,
+# ungoogled-chromium, ...) have no environment switch for that: they need
+# --no-sandbox on the command line, which goes to the profile's
+# command.extraArgs (the launcher inserts it after the group's own programs
+# only). Detected from the Flathub base app or a chromium-unwrapped package
+# in the group closure (nixpkgs' chromium and ungoogled-chromium).
+CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
+CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
+CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
 
 
 class BuildError(Exception):
@@ -325,6 +334,7 @@ class Group:
         self.profile = None
         self.profile_rel = None
         self.closure_rel = None
+        self.extra_args = []
 
 
 class Plan:
@@ -1150,10 +1160,14 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
-        why = self.electron_reason(g)
-        if why:
+        g.extra_args = []
+        kind, why = self.inner_sandbox_reason(g)
+        if kind == "electron":
             ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
             layers.append("nix-electron:" + why)
+        elif kind == "chromium":
+            g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
+            layers.append("nix-chromium:" + why)
         extra_binds = []
         passthrough_env = []
         for key, ent in entries:
@@ -1193,21 +1207,29 @@ class Plan:
                 dropped.append({"kind": "filesystem", "value": fs, "reason": "refused: " + r})
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
-    def electron_reason(self, g):
-        """Why the group is an Electron app whose inner sandbox must be
-        disabled (ELECTRON_NO_SANDBOX_ARGS), or None."""
+    def inner_sandbox_reason(self, g):
+        """(kind, reason) when the group is an Electron app (kind
+        "electron": ELECTRON_NO_SANDBOX_ARGS) or a Chromium-family browser
+        (kind "chromium": CHROMIUM_NO_SANDBOX_ARGS) whose own sandbox must be
+        disabled, else (None, None). A bundled chrome-sandbox helper alone is
+        taken for Electron: an unmatched browser that bundles one only gets
+        the (harmless) variable and the report's CHECK."""
         if g.res["matched"]:
             base = entry_for_arch(self.db.entry(g.app_id), self.db.arch).get("base") or ""
             if base.startswith(ELECTRON_BASE_PREFIX):
-                return "base"
-        for p in getattr(g, "store_closure", None) or ():
-            if ELECTRON_NAME_RE.match(store_name(p)):
-                return "closure"
+                return "electron", "base"
+            if base.startswith(CHROMIUM_BASE_PREFIX):
+                return "chromium", "base"
+        names = [store_name(p) for p in getattr(g, "store_closure", None) or ()]
+        if any(ELECTRON_NAME_RE.match(n) for n in names):
+            return "electron", "closure"
+        if any(CHROMIUM_NAME_RE.match(n) for n in names):
+            return "chromium", "closure"
         for root in self.owner_paths(g):
             for _d, _sub, files in os.walk(root):
                 if ELECTRON_HELPER in files:
-                    return "helper"
-        return None
+                    return "electron", "helper"
+        return None, None
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
     # compared after canonicalization (canonical_bind_path)
@@ -1466,6 +1488,7 @@ class Plan:
                     "xdgDataDirs": data_dirs,
                     "xdgConfigDirs": conf_dirs,
                     "binaries": binaries,
+                    **({"extraArgs": g.extra_args} if g.extra_args else {}),
                 },
                 "permissions": perms,
                 "storeClosure": closure_path,
@@ -2123,6 +2146,18 @@ class Plan:
 
     # -- manifest ----------------------------------------------------------
 
+    @staticmethod
+    def inner_sandbox_disabled(g):
+        """How the final profile switches Chromium's own sandbox off (after
+        all layers, so a user's `environment` unset is honoured)."""
+        prof = g.profile or {}
+        out = []
+        env = (prof.get("permissions") or {}).get("environment") or {}
+        if env.get("ELECTRON_DISABLE_SANDBOX") not in (None, "", "0"):
+            out.append("ELECTRON_DISABLE_SANDBOX=" + env["ELECTRON_DISABLE_SANDBOX"])
+        out += [a for a in (prof.get("command") or {}).get("extraArgs", []) if a == "--no-sandbox"]
+        return out
+
     def manifest(self):
         groups = []
         for g in self.groups:
@@ -2145,6 +2180,7 @@ class Plan:
                     for d in g.dropped
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
+                "innerSandboxDisabled": self.inner_sandbox_disabled(g),
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

@@ -121,6 +121,24 @@ let
       chmod +x $out/bin/elapp
     ''
   );
+  # Chromium-family browser (architecture.md 8.3): a chromium-unwrapped
+  # package in its closure, as nixpkgs' chromium and ungoogled-chromium.
+  fakeChromiumUnwrapped = pkgs.runCommand "chromium-unwrapped-99.0.0" { } ''
+    mkdir -p $out/libexec/chromium
+    printf '#!/bin/sh\n' > $out/libexec/chromium/chromium
+    chmod +x $out/libexec/chromium/chromium
+  '';
+  fakeChromium = pkgs.runCommand "fake-browser-1.0" { } (
+    desktop {
+      id = "io.example.Browser";
+      exec = "fakebrowser %U";
+    }
+    + ''
+      mkdir -p $out/bin
+      printf '#!/bin/sh\nexec ${fakeChromiumUnwrapped}/libexec/chromium/chromium "$@"\n' > $out/bin/fakebrowser
+      chmod +x $out/bin/fakebrowser
+    ''
+  );
   # GUI app that propagates another GUI app and a CLI tool.
   fakePropagating = pkgs.stdenvNoCC.mkDerivation {
     pname = "fake-propagating";
@@ -630,6 +648,8 @@ let
             ];
             context = strictCtx;
             permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+            extraArgs = [ ];
+            innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
           };
         };
     electron-in-closure = check "electron-in-closure" (w fakeElectronApp) fakeElectronApp {
@@ -642,6 +662,39 @@ let
         permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
       };
     };
+    # Chromium-family browsers get --no-sandbox as command.extraArgs (no
+    # environment switch exists), from the closure or the Flathub base app.
+    chromium-in-closure = check "chromium-in-closure" (w fakeChromium) fakeChromium {
+      decision = "wrapped";
+      groups."io.example.Browser" = {
+        layers = [
+          "strict"
+          "nix-chromium:closure"
+        ];
+        permissions.environment = { };
+        extraArgs = [ "--no-sandbox" ];
+        innerSandboxDisabled = [ "--no-sandbox" ];
+      };
+    };
+    chromium-base =
+      check "chromium-base"
+        (fl.wrapPackage {
+          package = fakeOwnId;
+          appId = "com.brave.Browser";
+        })
+        fakeOwnId
+        {
+          decision = "wrapped";
+          groups."com.brave.Browser" = {
+            method = "override";
+            source = "flathub";
+            layers = [
+              "flathub:com.brave.Browser"
+              "nix-chromium:base"
+            ];
+            extraArgs = [ "--no-sandbox" ];
+          };
+        };
     # Users can still take it out again (module/user layer after the rule).
     electron-user-unset =
       check "electron-user-unset"
@@ -652,7 +705,10 @@ let
         fakeElectronApp
         {
           decision = "wrapped";
-          groups."io.example.ElApp".permissions.environment.ELECTRON_DISABLE_SANDBOX = null;
+          groups."io.example.ElApp" = {
+            permissions.environment.ELECTRON_DISABLE_SANDBOX = null;
+            innerSandboxDisabled = [ ];
+          };
         };
 
     multi-desktop-remmina = check "multi-desktop-remmina" (w pkgs.remmina) pkgs.remmina {
@@ -1193,7 +1249,8 @@ let
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
         grep -q "CHECK: possible Flathub match com.visualstudio.code" ${r}/report.txt
-        grep -q "CHECK: Chromium/Electron app" ${r}/report.txt
+        grep -q "CHECK: Chromium/Electron app (lib/hostcode/chrome-sandbox); its own sandbox cannot start in flatnix, so it is disabled" ${r}/report.txt
+        grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${r}/report.txt
         grep -q "CHECK: host-escape grants not applied: org.freedesktop.Flatpak=talk" ${r}/report.txt
         grep -q "CHECK: system component; desktop entries io.example.WmSettings.desktop" ${r}/report.txt
         jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough"]' ${r}/report.json

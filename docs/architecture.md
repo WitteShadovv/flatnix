@@ -561,7 +561,9 @@ symlink is replaced by the file).
   script that runs a store path carrying one) cannot start their own
   sandbox inside flatnix (no user namespaces, no setuid helper, no zypak).
   The build log warns, the manifest lists them in `chromiumSandbox` and the
-  report marks the package `CHECK`.
+  report marks the package `CHECK`. Electron apps and Chromium-family
+  browsers get Chromium's sandbox switched off (§8.3); the report's group
+  line says so.
 
 ### 5.5 Propagated user-env packages
 
@@ -1080,9 +1082,23 @@ need `shared=network` and are only warned about.
    Chromium's per-process isolation (namespaces and its seccomp-bpf layer);
    the outer bwrap sandbox is unchanged. `vm-electron` checks
    element-desktop and signal-desktop; `vm-electron-inner-sandbox` shows that
-   without the variable they die at start. Chromium-family browsers need
-   `--no-sandbox` as an argument (no env equivalent); that needs a profile
-   `command` argument extension and is still open.
+   without the variable they die at start. Chromium-family browsers
+   (Chromium, ungoogled-chromium, Brave, Chrome, Edge, Vivaldi) have no
+   environment switch and need `--no-sandbox` as an argument: the layer
+   `nix-chromium:<base|closure>` (Flathub `base`
+   `org.chromium.Chromium.BaseApp`, or a `[ungoogled-]chromium-unwrapped-<ver>`
+   package in the group closure) writes the profile field
+   `command.extraArgs = ["--no-sandbox"]`, which the launcher inserts after
+   the group's own programs only (profile-schema.md 2). `vm-electron` runs
+   nixpkgs' chromium as well and starts its unwrapped binary (not a group
+   program, so no `--no-sandbox`) as the negative control. A bundled
+   `chrome-sandbox` alone counts as Electron, so an unmatched browser
+   without a chromium-unwrapped package only gets the harmless variable; the
+   report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a
+   `CHECK` on the report's group line say which apps run without
+   Chromium's sandbox. **v2:** an `org.freedesktop.portal.Flatpak` Spawn
+   implementation (sub-sandboxes with `--sandbox` semantics) would let
+   zypak-style launchers keep per-process isolation and drop both rules.
 4. Heuristic ID matches (step 5) are not adopted (§5.2). Apps that only a
    heuristic would match get the strict profile under their own or a
    synthesized ID; `system.build.flatnixReport` marks them `CHECK`, so users
