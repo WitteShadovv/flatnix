@@ -180,6 +180,11 @@ class T(unittest.TestCase):
                         {"mountpoint": "/", "source": "/dev/nvme0n1p2", "fstype": "ext4"},
                         {"mountpoint": "/dev/nvidia0", "root": "/nvidia0", "fstype": "devtmpfs"},
                         {"mountpoint": "/dev/dri", "root": "/dri", "fstype": "devtmpfs"},
+                        {
+                            "mountpoint": "/run/host/root/dev/input",
+                            "source": "/dev/mapper/luks-0123abcd-0000-4000-8000-000000000000",
+                            "fstype": "devtmpfs",
+                        },
                     ],
                 },
             }
@@ -192,7 +197,7 @@ class T(unittest.TestCase):
         sc.prepare(reps)
         a, b = (sc.report(r) for r in reps)
         out = json.dumps([a, b])
-        for word in ("nvidia", "card1", "renderD128", "event12", "nvme0", "001", "003"):
+        for word in ("nvidia", "card1", "renderD128", "event12", "nvme0", "001", "003", "luks"):
             self.assertNotIn(word, out, word)
         p = b["filesystem"]["paths"]
         # natural order over the run: nvidia0 < nvidia-uvm < nvidiactl
@@ -209,6 +214,7 @@ class T(unittest.TestCase):
         self.assertEqual(mounts[0]["source"], "/dev/<disk-2>")
         self.assertEqual((mounts[1]["mountpoint"], mounts[1]["root"]), ("/dev/<gpu-1>", "/<gpu-1>"))
         self.assertEqual(mounts[2]["root"], "/dri")
+        self.assertEqual(mounts[3]["source"], "/dev/mapper/<mapper-1>")
         # the sandbox seeing a GPU node the baseline does not is still MORE
         a2 = dev_report("bwrap", [])
         a2, b2 = compare.harmonise_scrubbing(a2, dev_report("flatpak:org.test.App", ["nvidia0"]))

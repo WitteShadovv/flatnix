@@ -269,11 +269,12 @@ interfaces other than `lo`, and the cgroup path (unless it is the app's own
 `app-flatpak|flatnix-<id>-N.scope`) are reduced to flags. Store paths become
 `<store-N>` (hash and name). Hardware-specific device nodes (vendor GPU
 nodes such as `/dev/nvidia*`, DRM `card`/`renderD` numbers, input `event`
-numbers, disks, sound cards, video, hidraw, USB bus numbers, ...) become
-`<gpu-N>`, `<dri-card-N>`, `<input-event-N>`, `<disk-N>`, ... in listings,
-path keys, mountpoints, mount roots and sources; the numbering is natural
-order over all reports scrubbed together, so one node has the same
-placeholder in every file of a run (a fresh report compared with a
-reference is numbered on its own and may differ there). Environment variables on an allowlist keep their
-value, secret-looking names (`*TOKEN*`, `*KEY*`, ...) are kept with value
+numbers, disks, device-mapper names, sound cards, video, hidraw, USB bus
+numbers, ...) become `<gpu-N>`, `<dri-card-N>`, `<input-event-N>`,
+`<disk-N>`, ... in listings, path keys, mountpoints, mount roots and
+sources; the numbering is natural order over all reports scrubbed together,
+so one node has the same placeholder in every file of a run (a fresh
+report compared with a reference is numbered on its own, so its numbers
+may differ). Environment variables on an allowlist keep their value,
+secret-looking names (`*TOKEN*`, `*KEY*`, ...) are kept with value
 `<redacted>`, all other names are dropped (`env_ambient: true`).
