@@ -1081,11 +1081,11 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
-    proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"));
-    proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"));
+    proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"))?;
+    proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus {
         let addr = portal::a11y_address(&mut session);
-        proxy::add_a11y_dbus_args(&mut bw, &mut px, &ctx, &app_id, addr, log_bus("a11y"));
+        proxy::add_a11y_dbus_args(&mut bw, &mut px, &ctx, &app_id, addr, log_bus("a11y"))?;
     }
 
     // systemd scope (before the proxy so it lands in the same cgroup)

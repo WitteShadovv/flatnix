@@ -49,26 +49,39 @@ impl ProxyArgs {
         self.args.is_empty()
     }
 
-    /// `create_proxy_socket`.
-    fn create_socket(&mut self, template: &str, token: &str) -> Option<String> {
-        if self.dry {
-            return Some(token.to_string());
-        }
+    /// `create_proxy_socket`. Same naming as Flatpak
+    /// (`$XDG_RUNTIME_DIR/.dbus-proxy/<bus>-bus-proxy-XXXXXX`). A path that
+    /// cannot fit in `sun_path` is an error (also in dry runs), since
+    /// xdg-dbus-proxy would silently truncate it; other failures drop the
+    /// bus, as in Flatpak.
+    fn create_socket(&mut self, template: &str, token: &str) -> Result<Option<String>> {
         let dir = format!("{}/.dbus-proxy", self.real_runtime_dir);
-        util::mkdir_p(&dir, 0o755).ok()?;
-        let mut t = format!("{}/{}", dir, template).into_bytes();
+        let path = format!("{}/{}", dir, template);
+        if let Err(e) = util::check_unix_socket_path("D-Bus proxy socket", &path) {
+            for c in self.created.drain(..) {
+                let _ = std::fs::remove_file(c);
+            }
+            return Err(e);
+        }
+        if self.dry {
+            return Ok(Some(token.to_string()));
+        }
+        if util::mkdir_p(&dir, 0o755).is_err() {
+            return Ok(None);
+        }
+        let mut t = path.into_bytes();
         t.push(0);
         // SAFETY: NUL-terminated mutable template.
         let fd = unsafe { libc::mkostemp(t.as_mut_ptr() as *mut libc::c_char, libc::O_CLOEXEC) };
         if fd < 0 {
-            return None;
+            return Ok(None);
         }
         // SAFETY: closing our placeholder file fd.
         unsafe { libc::close(fd) };
         t.pop();
-        let p = String::from_utf8(t).ok()?;
+        let Ok(p) = String::from_utf8(t) else { return Ok(None) };
         self.created.push(p.clone());
-        Some(p)
+        Ok(Some(p))
     }
 
     /// `flatpak_context_add_bus_filters`.
@@ -101,7 +114,7 @@ pub fn add_session_dbus_args(
     ctx: &Context,
     app_id: &str,
     log: bool,
-) -> bool {
+) -> Result<bool> {
     let unrestricted = sockets & SOCKET_SESSION_BUS != 0;
     let dbus_address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
     let session_socket = match &dbus_address {
@@ -111,7 +124,7 @@ pub fn add_session_dbus_args(
             match util::stat(&p) {
                 // SAFETY: getuid has no preconditions.
                 Some(st) if util::is_type(&st, libc::S_IFSOCK) && st.st_uid == unsafe { libc::getuid() } => Some(p),
-                _ => return false,
+                _ => return Ok(false),
             }
         }
     };
@@ -122,11 +135,11 @@ pub fn add_session_dbus_args(
         bw.add(&["--ro-bind", sock, "/run/flatpak/bus"]);
         bw.set_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/flatpak/bus");
         bw.add_runtime_dir_member("bus");
-        return true;
+        return Ok(true);
     }
     if let Some(addr) = dbus_address {
-        let Some(sock) = px.create_socket("session-bus-proxy-XXXXXX", "{proxy:session}") else {
-            return false;
+        let Some(sock) = px.create_socket("session-bus-proxy-XXXXXX", "{proxy:session}")? else {
+            return Ok(false);
         };
         px.args.push(addr);
         px.args.push(sock.clone());
@@ -142,13 +155,19 @@ pub fn add_session_dbus_args(
         bw.add(&["--ro-bind", &sock, "/run/flatpak/bus"]);
         bw.set_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/flatpak/bus");
         bw.add_runtime_dir_member("bus");
-        return true;
+        return Ok(true);
     }
-    false
+    Ok(false)
 }
 
 /// `flatpak_run_add_system_dbus_args`.
-pub fn add_system_dbus_args(bw: &mut Bwrap, px: &mut ProxyArgs, sockets: u32, ctx: &Context, log: bool) -> bool {
+pub fn add_system_dbus_args(
+    bw: &mut Bwrap,
+    px: &mut ProxyArgs,
+    sockets: u32,
+    ctx: &Context,
+    log: bool,
+) -> Result<bool> {
     let unrestricted = sockets & SOCKET_SYSTEM_BUS != 0;
     let dbus_address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").ok();
     let system_socket = match &dbus_address {
@@ -159,11 +178,11 @@ pub fn add_system_dbus_args(bw: &mut Bwrap, px: &mut ProxyArgs, sockets: u32, ct
     if let (Some(sock), true) = (&system_socket, unrestricted) {
         bw.add(&["--ro-bind", sock, "/run/dbus/system_bus_socket"]);
         bw.set_env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/dbus/system_bus_socket");
-        return true;
+        return Ok(true);
     }
     if ctx.needs_system_bus_proxy() {
-        let Some(sock) = px.create_socket("system-bus-proxy-XXXXXX", "{proxy:system}") else {
-            return false;
+        let Some(sock) = px.create_socket("system-bus-proxy-XXXXXX", "{proxy:system}")? else {
+            return Ok(false);
         };
         let real = match &dbus_address {
             Some(a) => a.clone(),
@@ -179,9 +198,9 @@ pub fn add_system_dbus_args(bw: &mut Bwrap, px: &mut ProxyArgs, sockets: u32, ct
         }
         bw.add(&["--ro-bind", &sock, "/run/dbus/system_bus_socket"]);
         bw.set_env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/dbus/system_bus_socket");
-        return true;
+        return Ok(true);
     }
-    false
+    Ok(false)
 }
 
 /// `flatpak_run_add_a11y_dbus_args` (the address is resolved by the caller).
@@ -192,10 +211,10 @@ pub fn add_a11y_dbus_args(
     app_id: &str,
     a11y_address: Option<String>,
     log: bool,
-) -> bool {
-    let Some(addr) = a11y_address else { return false };
-    let Some(sock) = px.create_socket("a11y-bus-proxy-XXXXXX", "{proxy:a11y}") else {
-        return false;
+) -> Result<bool> {
+    let Some(addr) = a11y_address else { return Ok(false) };
+    let Some(sock) = px.create_socket("a11y-bus-proxy-XXXXXX", "{proxy:a11y}")? else {
+        return Ok(false);
     };
     px.args.push(addr);
     px.args.push(sock.clone());
@@ -224,7 +243,7 @@ pub fn add_a11y_dbus_args(
     }
     bw.add(&["--ro-bind", &sock, "/run/flatpak/at-spi-bus"]);
     bw.set_env("AT_SPI_BUS_ADDRESS", "unix:path=/run/flatpak/at-spi-bus");
-    true
+    Ok(true)
 }
 
 /// `add_bwrap_wrapper`: the proxy's bwrap. Mirrors the host root (ro,
@@ -374,5 +393,86 @@ pub fn start(
             continue;
         }
         return Err(Error::setup("Failed to sync with dbus proxy"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A runtime dir whose `.dbus-proxy/<template>` path is exactly `len` bytes.
+    fn rt_for_len(template: &str, len: usize) -> String {
+        let fixed = "/.dbus-proxy/".len() + template.len();
+        format!("/{}", "r".repeat(len - fixed - 1))
+    }
+
+    #[test]
+    fn proxy_socket_path_limit_dry() {
+        let t = "session-bus-proxy-XXXXXX";
+        let mut px = ProxyArgs::new(true, &rt_for_len(t, util::UNIX_PATH_MAX));
+        assert_eq!(
+            px.create_socket(t, "{proxy:session}").unwrap().as_deref(),
+            Some("{proxy:session}")
+        );
+
+        let rt = rt_for_len(t, util::UNIX_PATH_MAX + 1);
+        let mut px = ProxyArgs::new(true, &rt);
+        let e = px.create_socket(t, "{proxy:session}").unwrap_err();
+        assert_eq!(e.code, util::EXIT_SETUP);
+        assert!(e.msg.contains(&format!("{}/.dbus-proxy/{}", rt, t)), "{}", e.msg);
+        assert!(e.msg.contains("XDG_RUNTIME_DIR"), "{}", e.msg);
+    }
+
+    #[test]
+    fn a11y_bus_too_long_is_an_error() {
+        let rt = rt_for_len("a11y-bus-proxy-XXXXXX", util::UNIX_PATH_MAX + 1);
+        let mut bw = Bwrap::new(true);
+        let mut px = ProxyArgs::new(true, &rt);
+        let ctx = Context::new();
+        let r = add_a11y_dbus_args(
+            &mut bw,
+            &mut px,
+            &ctx,
+            "org.example.App",
+            Some("unix:path=/a11y".into()),
+            false,
+        );
+        assert_eq!(r.unwrap_err().code, util::EXIT_SETUP);
+        assert!(px.is_empty());
+
+        let rt = rt_for_len("a11y-bus-proxy-XXXXXX", util::UNIX_PATH_MAX);
+        let mut px = ProxyArgs::new(true, &rt);
+        let r = add_a11y_dbus_args(
+            &mut bw,
+            &mut px,
+            &ctx,
+            "org.example.App",
+            Some("unix:path=/a11y".into()),
+            false,
+        );
+        assert!(r.unwrap());
+        assert_eq!(px.args[1], "{proxy:a11y}");
+    }
+
+    #[test]
+    fn too_long_removes_created_sockets() {
+        let base = std::env::temp_dir().join(format!("fnx-px-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let rt = base.canonicalize().unwrap().to_str().unwrap().to_string();
+        let short = "s-XXXXXX";
+        if rt.len() + "/.dbus-proxy/".len() + short.len() > util::UNIX_PATH_MAX {
+            // TMPDIR itself is too long for this test.
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let long = format!("{}-XXXXXX", "l".repeat(util::UNIX_PATH_MAX));
+        let mut px = ProxyArgs::new(false, &rt);
+        let first = px.create_socket(short, "").unwrap().unwrap();
+        assert!(std::path::Path::new(&first).exists());
+        assert!(px.create_socket(&long, "").is_err());
+        assert!(!std::path::Path::new(&first).exists());
+        assert!(px.created.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
