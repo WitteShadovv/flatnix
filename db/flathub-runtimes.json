@@ -1,0 +1,1021 @@
+{
+ "org.freedesktop.Platform/x86_64/1.6": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/18.08": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "LIBVA_DRIVER_NAME": "",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/19.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/20.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/21.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/22.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/23.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/24.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/25.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Platform/x86_64/26.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/19.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/20.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/21.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/22.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/23.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/24.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/25.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.freedesktop.Sdk/x86_64/26.08": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.26": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.28": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.30": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.32": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.34": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.36": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/3.38": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/40": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share"
+  }
+ },
+ "org.gnome.Platform/x86_64/41": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/42": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/43": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/44": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/45": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/46": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/47": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/48": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/49": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/50": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Platform/x86_64/51": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Sdk/x86_64/3.28": {
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  }
+ },
+ "org.gnome.Sdk/x86_64/42": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Sdk/x86_64/44": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Sdk/x86_64/47": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Sdk/x86_64/48": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Sdk/x86_64/50": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "DEBUGINFOD_URLS": "https://debuginfod.gnome.org/",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.gnome.Sdk/x86_64/51": {
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "DEBUGINFOD_URLS": "https://debuginfod.gnome.org/",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "PYTHONUSERBASE": "/var/data/python",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  }
+ },
+ "org.kde.Platform/x86_64/5.11": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro",
+    "xdg-run/dconf",
+    "~/.config/dconf:ro"
+   ]
+  },
+  "environment": {
+   "DCONF_USER_CONFIG_DIR": ".config/dconf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "com.canonical.AppMenu.Registrar.*": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.12": {
+  "context": {
+   "filesystems": [
+    "xdg-run/dconf",
+    "~/.config/dconf:ro",
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "DCONF_USER_CONFIG_DIR": ".config/dconf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/app/lib/@SDK_ARCH@-linux-gnu/extensions/gstreamer-1.0:/usr/lib/@SDK_ARCH@-linux-gnu/extensions/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.13": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/app/lib/x86_64-linux-gnu/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/extensions/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.14": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.15": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.15-21.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.15-22.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.15-23.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.15-24.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.15-25.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/5.9": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro",
+    "xdg-run/dconf",
+    "~/.config/dconf:ro"
+   ]
+  },
+  "environment": {
+   "DCONF_USER_CONFIG_DIR": ".config/dconf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/share"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "com.canonical.AppMenu.Registrar.*": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.10": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.11": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.2": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.3": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.4": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.5": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.6": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.7": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.8": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk",
+   "org.kde.kdeconnect": "talk"
+  }
+ },
+ "org.kde.Platform/x86_64/6.9": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk",
+   "org.kde.kdeconnect": "talk"
+  }
+ },
+ "org.kde.Sdk/x86_64/5.15-21.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Sdk/x86_64/5.15-25.08": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Sdk/x86_64/6.10": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Sdk/x86_64/6.11": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "ALSA_CONFIG_DIR": "/usr/share/alsa",
+   "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_SYSTEM_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "PYTHONUSERBASE": "/var/data/python",
+   "QML2_IMPORT_PATH": "/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk",
+   "org.kde.KGlobalSettings": "talk",
+   "org.kde.kconfig.notify": "talk"
+  }
+ },
+ "org.kde.Sdk/x86_64/6.4": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ },
+ "org.kde.Sdk/x86_64/6.5": {
+  "context": {
+   "filesystems": [
+    "xdg-config/kdeglobals:ro"
+   ]
+  },
+  "environment": {
+   "GI_TYPELIB_PATH": "/app/lib/girepository-1.0",
+   "GST_PLUGIN_PATH": "/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+   "KDE_FORK_SLAVES": "1",
+   "QML2_IMPORT_PATH": "/app/lib64/qml:/app/lib/qml",
+   "QT_PLUGIN_PATH": "/app/lib64/plugins:/app/lib/plugins:/usr/share/runtime/lib/plugins",
+   "XDG_DATA_DIRS": "/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share",
+   "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS": "/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d"
+  },
+  "sessionBus": {
+   "com.canonical.AppMenu.Registrar": "talk"
+  }
+ }
+}

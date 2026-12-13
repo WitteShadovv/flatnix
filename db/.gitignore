@@ -1,0 +1,3 @@
+.staging.*/
+*.tmp
+__pycache__/
