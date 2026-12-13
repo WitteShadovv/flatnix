@@ -487,9 +487,48 @@ pub fn random_u32() -> u32 {
     u32::from_ne_bytes(buf)
 }
 
+/// Longest filesystem path usable as an `AF_UNIX` address: `sun_path`
+/// (108 bytes on Linux) minus the terminating NUL.
+pub const UNIX_PATH_MAX: usize = {
+    // SAFETY: an all-zero sockaddr_un is valid; only its size is used.
+    let sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    sa.sun_path.len() - 1
+};
+
+/// Fail with a setup error (exit 126) if `path` does not fit in
+/// `sun_path`. Without this check xdg-dbus-proxy silently truncates the
+/// address and bwrap later fails with "Can't find source path".
+/// `what` names the socket in the message.
+pub fn check_unix_socket_path(what: &str, path: &str) -> Result<()> {
+    if path.len() <= UNIX_PATH_MAX {
+        return Ok(());
+    }
+    Err(Error::setup(format!(
+        "{} path {} is {} bytes, longer than the {}-byte limit for unix socket \
+         addresses (sun_path); use a shorter XDG_RUNTIME_DIR",
+        what,
+        path,
+        path.len(),
+        UNIX_PATH_MAX
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unix_socket_path_limit() {
+        assert_eq!(UNIX_PATH_MAX, 107);
+        let ok = format!("/{}", "a".repeat(UNIX_PATH_MAX - 1));
+        assert!(check_unix_socket_path("x", &ok).is_ok());
+        let long = format!("{}b", ok);
+        let e = check_unix_socket_path("D-Bus proxy socket", &long).unwrap_err();
+        assert_eq!(e.code, EXIT_SETUP);
+        assert!(e.msg.contains(&long), "{}", e.msg);
+        assert!(e.msg.contains("108 bytes") && e.msg.contains("107-byte"), "{}", e.msg);
+        assert!(e.msg.starts_with("D-Bus proxy socket path "), "{}", e.msg);
+    }
 
     #[test]
     fn path_prefix() {

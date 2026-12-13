@@ -73,6 +73,16 @@ flatnix-run --version | --help
 `DBUS_SESSION_BUS_ADDRESS`, `DBUS_SYSTEM_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`),
 `XDG_{DATA,CONFIG,CACHE,STATE}_HOME`, `TZ`, plus the flatnix switches below.
 
+The launcher creates unix sockets under the resolved `XDG_RUNTIME_DIR`
+with Flatpak's names: `.dbus-proxy/{session,system,a11y}-bus-proxy-XXXXXX`
+and `.flatpak/wl/wayland-XXXXXX` (Wayland security context). Each path must
+fit in `sun_path` (at most 107 bytes). If one would not, the launcher exits
+with `126` and names the path before starting any proxy or listener, also
+under `--print-bwrap-args`, instead of letting xdg-dbus-proxy truncate the
+address. For Wayland this applies whenever a security context would be used
+(`waylandSecurityContext` `auto` or `require` and the compositor offers the
+manager), so `auto` does not silently drop Wayland.
+
 | variable | effect |
 |---|---|
 | `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr |
