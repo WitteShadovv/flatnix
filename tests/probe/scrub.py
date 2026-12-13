@@ -38,6 +38,9 @@ Also replaced everywhere (strings, keys, nested values):
   * --scratch DIR                            -> REPLACEMENT (default /tmp/<scratch>)
   * /nix/store/<hash>-<name>                 -> /nix/store/<store-N> (except the probe's own)
   * UUIDs, 32-hex ids                        -> <uuid-N>, <hex-N>
+  * hardware device nodes (/dev/nvidia*, dri card/renderD, input event,
+    disks, sound cards, USB buses, ...)      -> <gpu-N>, <dri-card-N>, ...
+    (numbered in natural order over all reports of the run)
   * env: allowlisted variables kept, secret-looking names kept with value
     <redacted>, all other names dropped (env_ambient: true); harness variables dropped
 
@@ -565,6 +568,54 @@ ENV_DIR_RE = re.compile(
     r"/(?:var/)?tmp/[^\s\"';:,]*?/probe-env\.[A-Za-z0-9]+|/(?:var/)?tmp/probe-env\.[A-Za-z0-9]+"
 )
 FP_DIR_RE = re.compile(r"/(?:var/)?tmp/(?:[^\s\"';:,]*?/)?flatnix-parity\.[A-Za-z0-9]+")
+# Hardware-specific device nodes: which GPU vendor's nodes exist, how many
+# DRM cards, input devices, disks, sound cards, ... the capture machine has.
+# The node itself (does the sandbox see a GPU / input / disk node?) is the
+# fact; its vendor and number are machine data. Each name becomes
+# <KIND-N>, numbered in natural order over all reports of one run
+# (Scrubber.prepare), so the same node has the same placeholder in every
+# file of that run.
+DEV_CLASSES = (
+    ("gpu", re.compile(r"nvidia[\w-]*|kfd|dxg|mali\d+|kgsl[\w-]*")),
+    ("dri-card", re.compile(r"card\d+")),
+    ("dri-render", re.compile(r"renderD\d+")),
+    ("input-event", re.compile(r"event\d+")),
+    ("input-mouse", re.compile(r"mouse\d+")),
+    ("input-js", re.compile(r"js\d+")),
+    ("video", re.compile(r"video\d+")),
+    ("media", re.compile(r"media\d+")),
+    ("hidraw", re.compile(r"hidraw\d+")),
+    (
+        "disk",
+        re.compile(r"nvme\d+(n\d+(p\d+)?)?|sd[a-z]+\d*|vd[a-z]+\d*|sr\d+|dm-\d+|mmcblk\d+(p\d+)?"),
+    ),
+    ("loop", re.compile(r"loop\d+")),
+    ("zram", re.compile(r"zram\d+")),
+    ("snd", re.compile(r"controlC\d+|pcmC\d+D\d+[pc]|hwC\d+D\d+|midiC\d+D\d+")),
+    ("usb-bus", re.compile(r"\d{3}")),  # /dev/bus/usb/NNN
+    ("gpiochip", re.compile(r"gpiochip\d+")),
+    ("i2c", re.compile(r"i2c-\d+")),
+    ("rtc", re.compile(r"rtc\d+")),
+    ("tpm", re.compile(r"tpm\d+|tpmrm\d+")),
+    ("ptp", re.compile(r"ptp\d+|pps\d+")),
+    ("watchdog", re.compile(r"watchdog\d+")),
+)
+# /dev paths inside any string (mountpoints, mount sources, path keys,
+# /run/host/root/dev/...); components are mapped one by one
+DEV_PATH_RE = re.compile(r"(?<![\w.-])/dev((?:/[A-Za-z0-9_.:+-]+)+)")
+
+
+def dev_kind(name):
+    for kind, rx in DEV_CLASSES:
+        if rx.fullmatch(name):
+            return kind
+    return None
+
+
+def natural(s):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
 CGROUP_RE = re.compile(r"app-(flatpak|flatnix)-(.+)-\d+\.scope$")
 TEST_SOCK_RE = re.compile(r"flatnix-test-\d+")
 PROBE_DIR_RE = re.compile(r"/flatnix-probe\.[A-Za-z0-9]+")
@@ -577,12 +628,68 @@ class Scrubber:
         self.scratch = sorted(scratch, key=lambda t: len(t[0]), reverse=True)
         self.subjects = set(subjects)
         self.maps = {"name": {}, "store": {}, "uuid": {}, "hex": {}, "ambient": {}}
+        self.devs = {}  # kind -> {name: placeholder}
 
     def ph(self, kind, key, fmt):
         m = self.maps[kind]
         if key not in m:
             m[key] = fmt.format(len(m) + 1)
         return m[key]
+
+    # ---------------------------------------------------------- device nodes
+    def prepare(self, reports):
+        """Number the device nodes of all reports of one run in natural
+        order (card0 < card1 < card10), independent of the order in which
+        the reports or their fields are scrubbed."""
+        seen = {}
+
+        def visit(v):
+            if isinstance(v, dict):
+                for k, x in v.items():
+                    visit(k)
+                    visit(x)
+            elif isinstance(v, list):
+                for x in v:
+                    visit(x)
+            elif isinstance(v, str):
+                for comp in v.split("/"):
+                    kind = dev_kind(comp)
+                    if kind and kind != "usb-bus":
+                        seen.setdefault(kind, set()).add(comp)
+                for m in DEV_PATH_RE.finditer(v):
+                    comps = m.group(1).split("/")[1:]
+                    if comps[:2] == ["bus", "usb"] and len(comps) > 2 and comps[2].isdigit():
+                        seen.setdefault("usb-bus", set()).add(comps[2])
+
+        for r in reports:
+            visit(r)
+            paths = ((r.get("filesystem") or {}).get("paths") or {}).get("/dev/bus/usb") or {}
+            for e in paths.get("entries") or []:
+                if e.isdigit():
+                    seen.setdefault("usb-bus", set()).add(e)
+        for kind, names in seen.items():
+            m = self.devs.setdefault(kind, {})
+            for name in sorted(names - set(m), key=natural):
+                m[name] = f"<{kind}-{len(m) + 1}>"
+
+    def devname(self, name, usb=False):
+        """Placeholder for one device-node name, or the name itself."""
+        kind = dev_kind(name)
+        if kind is None or (kind == "usb-bus") != usb:
+            return name
+        m = self.devs.setdefault(kind, {})
+        if name not in m:
+            m[name] = f"<{kind}-{len(m) + 1}>"
+        return m[name]
+
+    def devpath(self, rest):
+        """Map the components of a path below /dev (rest starts with '/')."""
+        comps = rest.split("/")
+        out = []
+        for i, c in enumerate(comps):
+            usb = i == 3 and comps[1:3] == ["bus", "usb"]
+            out.append(self.devname(c, usb) if c else c)
+        return "/".join(out)
 
     # ---------------------------------------------------------- strings
     def s(self, v):
@@ -608,6 +715,7 @@ class Scrubber:
         v = re.sub(r"/nix/store/((?!<)[0-9a-z]{32}-(?!flatnix-probe)[^/\s;:,\"']+)", store, v)
         v = UUID_RE.sub(lambda m: self.ph("uuid", m.group(0).lower(), "<uuid-{}>"), v)
         v = HEX32_RE.sub(lambda m: self.ph("hex", m.group(0), "<hex-{}>"), v)
+        v = DEV_PATH_RE.sub(lambda m: "/dev" + self.devpath(m.group(1)), v)
         return v
 
     def walk(self, v):
@@ -733,6 +841,9 @@ class Scrubber:
             if ok is None:
                 ok = in_kept_tree(n)
             if ok:
+                if re.search(r"(^|/)dev(/|$)", n):
+                    usb = bool(re.search(r"(^|/)dev/bus/usb$", n))
+                    e = self.devname(e, usb)
                 kept.append(self.s(TEST_SOCK_RE.sub("flatnix-test-N", e)))
             else:
                 amb += 1
@@ -772,6 +883,8 @@ class Scrubber:
         for m in fs.get("mounts") or []:
             mp = m.get("mountpoint") or ""
             if self.path_ok(mp):
+                if m.get("fstype") == "devtmpfs" and isinstance(m.get("root"), str):
+                    m["root"] = self.devpath(m["root"])  # /nvidia0, /dri, /input/event3
                 mounts.append(m)
             else:
                 mounts.append(
@@ -919,6 +1032,7 @@ def main():
         with open(path, encoding="utf-8", errors="replace") as fh:
             reports.append(json.load(fh))
     sc = default_scrubber(parse_scratch(a.scratch), set(a.subject) | subjects_of(reports))
+    sc.prepare(reports)
     os.makedirs(a.outdir, exist_ok=True)
     for path, r in zip(a.inputs, reports, strict=True):
         out = os.path.join(a.outdir, os.path.basename(path))
