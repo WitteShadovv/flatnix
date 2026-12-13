@@ -232,10 +232,11 @@ of the wrapper's primary output):
     , extraBinds ? [ ]            # [ { src; dest ? src; mode ? "ro"; optional ? false; create ? false; } ]
     , environment ? { }           # attrsOf (nullOr str); null = unset
     , envPassthrough ? [ ]        # extra host env names
+    , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
-    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; }
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
     }: <derivation>;
@@ -284,7 +285,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
            runtimes = "…/flathub-runtimes.json"; desktopIndex = "…/desktop-id-index.json"; meta = "…/flathub-permissions.meta.json"; };
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
-    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; }; };
     launcher = "${flatnix-run}/bin/flatnix-run";
     shell = "${pkgs.runtimeShell}";       # shebang of bin/* scripts
     fhs = { binSh = "${bash}/bin/sh"; usrBinEnv = "${coreutils}/bin/env"; };
@@ -364,6 +365,7 @@ names under `security.flatnix`.
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch (roadmap-v2.md section 5) |
+| `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `tools.{bwrap,xdgDbusProxy,nixStore,gpgconf}` | nullOr str | `null` | internal: host tool paths written into profiles; `bwrap` must be a plain store path (never setuid) |
 | `homeManager.enable` | bool | `true` | NixOS only: inject the HM module into `home-manager.sharedModules` when HM's NixOS module is present |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
@@ -382,6 +384,7 @@ names under `security.flatnix`.
 | `extraBinds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw dev); optional ? false; create ? false; }`) | `[ ]` | profile `permissions.extraBinds` |
 | `environment` | attrsOf (nullOr str) | `{ }` | like `--env=K=V` (null = `--unset-env=K`); not filtered |
 | `envPassthrough` | listOf str | `[ ]` | profile `options.extraEnvPassthrough` |
+| `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 
 Read-only results: `system.build.flatnixReport` (NixOS) and
 `home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`

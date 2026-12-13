@@ -67,6 +67,13 @@ The first release (v1). Everything below is new.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
   `$XDG_DATA_HOME/flatnix/overrides` at launch.
+- `hostTheming` (on by default; per app `apps.<name>.hostTheming`): sandboxed
+  apps follow the host's theme. The host's GTK themes, `~/.themes`,
+  `~/.icons`, `~/.config/gtk-3.0` and `gtk-4.0` (`settings.ini`, `gtk.css`),
+  `kdeglobals` and the selected qt5ct/qt6ct/Kvantum configuration are
+  mounted read-only, symlinks followed only into the store and the theme
+  directories; `XCURSOR_PATH` covers the mounted icon directories. More
+  permissive than Flatpak; `false` gives Flatpak's behaviour.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
   the modules.

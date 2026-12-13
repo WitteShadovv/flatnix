@@ -31,6 +31,7 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Theming](#theming)
 - [Debugging](#debugging)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
 - [Using the library directly](#using-the-library-directly)
@@ -102,6 +103,16 @@ metainfo IDs. So flatnix:
 `filesystems=home`/`host` with write access stays as powerful as under
 Flatpak: such an app can edit your shell start-up files.
 
+**Host theming is read-only exposure Flatpak does not do.** With
+`hostTheming` (the default) every app can read your GTK themes, the icon and
+cursor themes in your home directory and your toolkit configuration
+(`~/.config/gtk-3.0`, `gtk-4.0`, `kdeglobals`, and qt5ct/qt6ct/Kvantum when
+selected), but not GTK's `bookmarks`. A symlink in those directories is
+followed only into the store or into your theme directories, never to
+another host path. An app that can *write* any of them (a `home` or
+`xdg-config` grant) can already change what your unsandboxed GTK apps load.
+`hostTheming = false` gives Flatpak's behaviour (see [Theming](#theming)).
+
 ### Identical to Flatpak
 
 - The namespace setup: user namespace with `--disable-userns`, pid, ipc,
@@ -130,6 +141,7 @@ Flatpak: such an app can edit your shell start-up files.
 | host environment | an **allowlist** of variables | everything except an unset list |
 | root filesystem | remounted read-only, with `$HOME` as a tmpfs (`hardening.readOnlyRoot`) | writable tmpfs |
 | GPU, fonts, icons | host `/run/opengl-driver` and NixOS fontconfig; the icon themes from your profiles | GL extensions, runtime fonts |
+| themes | the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration, read-only (`hostTheming`) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-dir guard | extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | — |
 | app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
 | Flathub grants that run code on the host | not applied unless you grant them per app | applied |
@@ -170,11 +182,13 @@ the FileChooser and Documents portals.
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
-- **No theme extensions.** Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
-  extensions have no equivalent. Icon themes from your Nix profiles are
-  mounted; GTK themes in `~/.themes` need a `--filesystem=~/.themes:ro`
-  grant; `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed through, but
-  the plugins they name work only if the app's closure has them.
+- **No theme extensions; Qt theme plugins only from the app's closure.**
+  Flatpak's `org.gtk.Gtk3theme.*` and Kvantum extensions have no
+  equivalent; host theming mounts the host's themes instead
+  ([Theming](#theming)). `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are
+  passed through, but qt5ct, qt6ct, Kvantum and KDE's platform theme work
+  only if the app's closure has the plugin (the `gtk3` and
+  `xdgdesktopportal` platform themes are part of qtbase).
 - **Document portal checks the installed Flatpak.** For FileChooser
   exports the portal asks the *installed Flatpak* with the same app ID for
   its file access, not flatnix. With a broader Flathub copy installed it may
@@ -326,6 +340,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
+| `hostTheming` | `true` | show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration to apps, read-only ([Theming](#theming)); per app: `apps.<name>.hostTheming` |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
 | `wrapSystemdPackages` (NixOS) | `true` | also wrap `systemd.packages` |
@@ -376,6 +391,9 @@ security.flatnix.apps = {
     envPassthrough = [ "MY_TOKENLESS_SETTING" ];
   };
 
+  # Flatpak's behaviour: none of the host's themes or toolkit configuration
+  someotherapp.hostTheming = false;
+
   # don't wrap this one at all
   gimp.enable = false;
 };
@@ -419,6 +437,68 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Theming
+
+A Flatpak app sees the host's dark-mode preference, accent colour and
+font settings through the Settings portal, but none of the host's theme
+files or toolkit configuration. With `security.flatnix.hostTheming` (on by
+default) flatnix also shows the sandbox, read-only, at every launch:
+
+| host | in the sandbox | read by |
+|---|---|---|
+| GTK themes of the system profile, `/etc/profiles/per-user/$USER` and `~/.nix-profile` (`share/themes/<name>`) | `/run/host/share/themes/<name>`, `/run/host/profile-share/<n>/themes/<name>` | `gtk-theme-name`, `GTK_THEME` |
+| `$XDG_DATA_HOME/themes/<name>` | `/run/host/user-share/themes/<name>` | GTK |
+| `~/.themes/<name>`, `~/.icons/<name>` | `/run/host/user-home-share/{themes,icons}/<name>` | GTK, cursor themes (`~/.icons/default`) |
+| `$XDG_CONFIG_HOME/gtk-3.0`, `gtk-4.0` (without `bookmarks` and `servers`) | the app's `$XDG_CONFIG_HOME/gtk-3.0`, `gtk-4.0` | `settings.ini`, `gtk.css` (libadwaita colours) |
+| `$XDG_CONFIG_HOME/kdeglobals` | `/run/host/user-config/kdeglobals`, first in `XDG_CONFIG_DIRS` | KDE Frameworks (colour scheme) |
+| `$XDG_CONFIG_HOME/qt5ct`, `qt6ct` / `Kvantum` | the app's `$XDG_CONFIG_HOME/…` | only with `QT_QPA_PLATFORMTHEME=qt5ct`/`qt6ct` / `QT_STYLE_OVERRIDE=kvantum` |
+
+`XDG_DATA_DIRS` lists the new directories, and `XCURSOR_PATH` lists every
+`icons` directory of `XDG_DATA_DIRS`, for clients that load cursor themes
+themselves (GTK 3.24.50+ and GTK 4 ask the compositor through
+`cursor-shape-v1` where it is supported).
+
+What this means in practice:
+
+- **GTK 3 themes** follow the host. On Wayland GTK 3 takes the theme name
+  from the Settings portal, i.e. from dconf
+  (`org.gnome.desktop.interface gtk-theme`; Home Manager's `gtk.theme` sets
+  it as well as `settings.ini`); the theme itself must be installed in one of
+  the places above, e.g. `home.packages = [ pkgs.adw-gtk3 ];`.
+- **libadwaita / GTK 4** apps ignore GTK themes. Custom colours come from
+  `~/.config/gtk-4.0/gtk.css`; libadwaita 1.6 and later read CSS variables:
+  ```css
+  :root { --headerbar-bg-color: #303030; --window-bg-color: #242424; }
+  ```
+  (the older `@define-color headerbar_bg_color …` names work with libadwaita
+  before 1.6). Dark mode and the accent colour come from the Settings portal
+  either way.
+- **Qt**: `QT_QPA_PLATFORMTHEME=gtk3` (follow the GTK theme) and
+  `xdgdesktopportal` (dark mode) work in every sandbox, their plugins are
+  part of qtbase. qt5ct, qt6ct, Kvantum and KDE's platform theme need their
+  plugin in the app's closure: a Nix-built Qt plugin only loads into the
+  exact Qt build it was compiled against, so flatnix never mounts the
+  host's plugins. Their configuration is mounted, so an app that ships the
+  plugin picks it up.
+- **Links are resolved on the host.** Home Manager's links (also two hops
+  through `home-manager-files`) are bound from their final store target; a
+  link to a theme in `~/.themes`, `$XDG_DATA_HOME/themes` or `~/.icons` is
+  followed too. A link anywhere else (for example a dotfile manager's link
+  to `~/dotfiles/gtk-4.0`) is refused with a warning: grant that directory
+  with `--filesystem=xdg-config/gtk-4.0:ro` instead.
+- **The app's own `~/.var/app/<id>/config/gtk-3.0` and `gtk-4.0`** are
+  hidden while host theming is on (read-only host files win; GTK's file
+  chooser cannot save bookmarks there) and come back when it is off. They
+  are never modified: the only write on the host is an empty mount-point
+  directory when the app's directory has none (as Flatpak's
+  `--filesystem=xdg-config/gtk-4.0:ro` grant creates). A directory that the
+  app's permissions already grant (`xdg-config/gtk-3.0`) is left to the
+  grant.
+
+`hostTheming = false` (globally, or `apps.<name>.hostTheming` per app) gives
+Flatpak's behaviour. `flatnixReport` lists the apps with host theming on and
+off at the end of `report.txt`.
 
 ## Debugging
 
@@ -536,6 +616,7 @@ Checks:
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
+| `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
 Flakes only see files that git tracks. Before evaluating a checkout that
