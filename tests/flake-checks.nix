@@ -310,7 +310,43 @@ in
         };
       };
       specOf = sys: (byName sys "swayimg").flatnixSpec;
+      # security.flatnix.userLaunchers: trusted by store path, only that one
+      ul = mkSystem (
+        { pkgs, ... }:
+        let
+          mine = pkgs.makeDesktopItem {
+            name = "flatnix-eval-mine";
+            desktopName = "mine";
+            exec = "true";
+          };
+          other = pkgs.makeDesktopItem {
+            name = "flatnix-eval-other";
+            desktopName = "other";
+            exec = "true";
+          };
+        in
+        {
+          security.flatnix = {
+            enable = true;
+            userLaunchers = [ mine ];
+          };
+          environment.systemPackages = [
+            mine
+            other
+          ];
+        }
+      );
+      launcherSpec = n: (byName ul n).flatnixSpec.package.userLauncher;
     in
+    assert lib.assertMsg (
+      launcherSpec "flatnix-eval-mine.desktop" == {
+        desktopIds = null;
+        via = "security.flatnix.userLaunchers";
+      }
+      && launcherSpec "flatnix-eval-other.desktop" == null
+      # local-only: the other packages' apps.<pname> entries reach it
+      && (byName ul "flatnix-eval-other.desktop").flatnixSpec ? launcherOverrides
+    ) "eval-desktop-components: userLaunchers is not applied by store path";
     assert lib.assertMsg (
       enabled.config.security.flatnix.desktopComponents == "unsandboxed"
       && (specOf enabled).desktopComponents == "unsandboxed"

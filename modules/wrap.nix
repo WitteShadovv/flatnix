@@ -16,6 +16,11 @@
   extraPackagesToWrap ? cfg.extraPackagesToWrap,
   hostClosures,
   tools ? { },
+  # Launchers the configuration wrote (lib/wrapPackage.nix userLauncherOf):
+  # the store paths of `userLaunchers`, and (Home Manager) the derivation
+  # names of `xdg.desktopEntries` ("<key>.desktop").
+  userLaunchers ? cfg.userLaunchers,
+  desktopEntryNames ? [ ],
 }:
 let
   common = import ./common-options.nix { inherit lib pkgs; };
@@ -69,6 +74,10 @@ let
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
     inherit (cfg) desktopComponents;
+    userLaunchers = {
+      paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
+      inherit desktopEntryNames;
+    };
     exclude = lib.unique (map (e: if lib.isString e then e else lib.getName e) exclude);
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;

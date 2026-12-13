@@ -662,23 +662,58 @@ in
           the session itself (bar, shell, launcher, notification daemon,
           lock screen, display tool, ...) and cannot work in a
           Flatpak-equivalent sandbox. It is detected from generic signals,
-          never from program names: its programs carry the client code of
-          privileged Wayland protocols of at least two kinds (layer shell,
-          session lock, window management, screen capture, output control,
-          input injection), it ships a systemd user unit bound to
-          `graphical-session.target`, or a D-Bus service for
-          `org.freedesktop.Notifications`, `org.kde.StatusNotifierWatcher`,
-          `org.freedesktop.ScreenSaver`, `org.a11y.Bus` or
-          `org.freedesktop.impl.portal.*`. `unsandboxed` leaves it
-          unwrapped; `report-only` sandboxes it anyway. Either way the
-          report lists it with the evidence. The signals are declared by the
-          package: a malicious package could use them to stay unsandboxed
-          (as it could ship a session file to be taken for a system
-          component), so check the report's list.
+          never from program names (docs/architecture.md 5.1.1): its
+          programs (and the wrapper chains and libraries of its own) carry
+          the client code of privileged Wayland protocols of at least two
+          kinds (layer shell, session lock, window management, screen
+          capture, output control, input injection; a library of another
+          package counts for one kind at most, so apps that link a toolkit
+          library such as gtk-layer-shell are not taken for components), it
+          ships a systemd user unit bound to `graphical-session.target`
+          (other than the activation unit of one of its own D-Bus names), or
+          a D-Bus service for `org.freedesktop.Notifications`,
+          `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
+          `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. `unsandboxed`
+          leaves it unwrapped; `report-only` sandboxes it anyway. Either way
+          the report lists it with the evidence. The signals are declared by
+          the package: a malicious package could use them to stay
+          unsandboxed (as it could ship a session file to be taken for a
+          system component), so check the report's list.
         '';
       }
       // dflt [ "desktopComponents" ] "unsandboxed" null
     );
+
+    userLaunchers = mkOption {
+      type = types.listOf types.package;
+      default = [ ];
+      example = literalExpression ''
+        [
+          (pkgs.makeDesktopItem {
+            name = "notes";
+            desktopName = "Notes";
+            exec = "''${pkgs.writeShellScript "notes" "..."}";
+          })
+        ]
+      '';
+      description = ''
+        Launcher packages (nothing but desktop entries) that this
+        configuration wrote, compared by store path. Their entries are
+        trusted like the configuration itself (docs/architecture.md 5.1.2):
+        one that starts an app's program takes that app's identity and
+        permissions whatever its arguments and actions, one that starts a
+        script or small helper without an app identity, or a program from
+        `PATH`, stays unsandboxed. Without this, a launcher entry gets an
+        app's identity only if every command it runs is one of that app's
+        own entries' commands, and is otherwise sandboxed as an unknown app.
+        ${
+          if isNixOS then
+            "Home Manager's `xdg.desktopEntries` are recognised without this (in the Home Manager module)."
+          else
+            "`xdg.desktopEntries` are recognised without this."
+        } They must also be installed.
+      '';
+    };
 
     apps = mkOption {
       type = types.attrsOf appType;

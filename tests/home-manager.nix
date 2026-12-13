@@ -48,10 +48,11 @@ let
       packages = homePackages;
     };
     # A launcher-only package (makeDesktopItem) that starts an app by store
-    # path: wrapped, and marked as built from the configuration.
+    # path with arguments of its own: the configuration wrote it, so it is
+    # wrapped as that app.
     xdg.desktopEntries.calc-launcher = {
       name = "Calculator launcher";
-      exec = "${pkgs.gnome-calculator}/bin/gnome-calculator";
+      exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
     };
   };
 
@@ -163,8 +164,12 @@ in
     assert lib.assertMsg (
       launcherOf hm.home.packages != null
       && isWrapped (launcherOf hm.home.packages)
-      && (launcherOf hm.home.packages).flatnixSpec.package.localOnly
-    ) "eval-home-manager-nixos: the xdg.desktopEntries launcher is not wrapped as local";
+      &&
+        (launcherOf hm.home.packages).flatnixSpec.package.userLauncher == {
+          desktopIds = [ "calc-launcher.desktop" ];
+          via = "xdg.desktopEntries.calc-launcher";
+        }
+    ) "eval-home-manager-nixos: the xdg.desktopEntries launcher is not trusted as the user's";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;
 
   eval-home-manager-standalone =
@@ -192,7 +197,7 @@ in
       cat ${r}/report.txt
       grep -q "^=== Home Manager user alice (home-manager.users.alice.home.flatnixReport) ===$" ${r}/report.txt
       sed -n '/^=== Home Manager user alice/,$p' ${r}/report.txt > hm.txt
-      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator" hm.txt
+      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
       grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
       touch $out
     '';
