@@ -13,6 +13,7 @@ pub mod instance;
 pub mod portal;
 pub mod proxy;
 pub mod sockets;
+pub mod supervise;
 pub mod wayland;
 pub mod x11;
 
@@ -1806,57 +1807,6 @@ fn export_context(
         ));
     }
     (xdg_conf, home_access)
-}
-
-/// Exec bwrap: write the pid file, `personality(PER_LINUX)`, new process
-/// group (flatpak_bwrap_child_setup), clear CLOEXEC on passed fds, and
-/// `execve` with an empty environment.
-pub fn exec(l: Launch) -> Error {
-    if let Some(pf) = &l.pid_file {
-        // SAFETY: getpid has no preconditions.
-        let pid = unsafe { libc::getpid() };
-        if let Err(e) = std::fs::write(pf, pid.to_string()) {
-            crate::warn(&format!("Failed to write pid file: {}", e));
-        }
-    }
-    let cargv: Vec<CString> = match l
-        .argv
-        .iter()
-        .map(|a| {
-            CString::new(a.as_slice())
-                .map_err(|_| Error::usage(format!("argument contains NUL: {:?}", String::from_utf8_lossy(a))))
-        })
-        .collect::<Result<Vec<_>>>()
-    {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let mut ptrs: Vec<*const libc::c_char> = cargv.iter().map(|c| c.as_ptr()).collect();
-    ptrs.push(std::ptr::null());
-    let envp: [*const libc::c_char; 1] = [std::ptr::null()];
-    // SAFETY: plain syscalls; pointers stay valid until execve.
-    unsafe {
-        libc::personality(0 /* PER_LINUX */);
-        libc::setpgid(0, 0);
-        // The Rust runtime sets SIGPIPE to SIG_IGN, which would survive
-        // execve into bwrap and the app; flatpak run leaves it at default.
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-        for fd in &l.inherit {
-            libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_SET);
-            let _ = util::set_cloexec(fd.as_raw_fd(), false);
-        }
-        libc::execve(ptrs[0], ptrs.as_ptr(), envp.as_ptr());
-    }
-    let e = std::io::Error::last_os_error();
-    drop(l.noinherit);
-    Error::setup(format!(
-        "Unable to start app: execve {}: {}",
-        String::from_utf8_lossy(&l.argv[0]),
-        e
-    ))
 }
 
 #[cfg(test)]

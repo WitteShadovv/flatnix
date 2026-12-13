@@ -147,7 +147,7 @@ fn main() {
             std::process::exit(0);
         }
         Ok(Outcome::Exec(l)) => {
-            let e = run::exec(l);
+            let e = run::supervise::run(l);
             eprintln!("flatnix-run: {}", e);
             std::process::exit(e.code);
         }
