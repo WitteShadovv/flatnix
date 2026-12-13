@@ -71,13 +71,15 @@ Flatpak ties an app ID to the remote that signed the app; flatnix cannot, so
   app can edit the user's shell start-up files); the report shows it.
 
 Host theming (§6.13, on by default) is a deliberate deviation in the other
-direction: every sandbox can *read* the host's GTK themes, the icon and
-cursor themes in the home directory and the toolkit configuration
-(`gtk-3.0`, `gtk-4.0`, `kdeglobals`, the selected Qt configuration), which
-Flatpak shows only with a `--filesystem` grant. It is read-only, follows
-symlinks only into the store and the user's theme directories, and leaves
-out GTK's private state (`bookmarks`, `servers`). `hostTheming = false` is
-Flatpak's behaviour.
+direction: every sandbox can *read* the host's GTK and Kvantum themes, KDE
+colour schemes, the icon and cursor themes in the home directory and the
+toolkit configuration (`gtk-3.0`, `gtk-4.0`, `kdeglobals`, the selected Qt
+configuration), which Flatpak shows only with a `--filesystem` grant, and a
+Qt app loads the platform-theme/style plugins the host selects from the
+store paths of the host's Nix profiles. It is read-only, follows symlinks
+only into the store and the user's theme directories, takes code only from
+the store, and leaves out GTK's private state (`bookmarks`, `servers`).
+`hostTheming = false` is Flatpak's behaviour.
 
 What remains author-controlled is the system-component decision (§5.1 rule
 3): a package that ships a session file, a portal backend, a system D-Bus
@@ -270,8 +272,8 @@ options and has no host index: the launcher then falls back to
   `consumer` (a minimal NixOS system using the module builds), and the VM
   tests `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`,
   `vm-process`, `vm-wayland`, `vm-gpu`, `vm-sockets` (PipeWire/pulse, X11
-  under Xwayland, the a11y bus), `vm-theming` (host theming, §6.13, with
-  screenshots), `vm-dbus-precedence-{broker,dbus-daemon}`,
+  under Xwayland, the a11y bus), `vm-theming` and `vm-theming-qt` (host
+  theming, §6.13, with screenshots), `vm-dbus-precedence-{broker,dbus-daemon}`,
   `vm-electron`, `vm-electron-inner-sandbox` and
   `vm-home-manager-{nixos,standalone}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps (under a headless
@@ -740,6 +742,7 @@ A  --clearenv                                                    [=] (1.18.6 def
    --ro-bind P P   for every P in sorted(storeClosure ∪ host closures ∪ icon dirs)    [≈ replaces --ro-bind-fd /usr, /app, extensions]
                    (icon dirs: <target>/share/icons of each link target of the *system* profile's icon farm, never the farm root; §6.4)
    --ro-bind <store closure of a granted symlink's store target>   [+] (e.g. ~/.config/x -> /nix/store/…; §6.4)
+   --ro-bind <store closure of each Qt plugin / qt5ct-named store file>   [+] (host theming, §6.13)
    --symlink <bash>/bin/sh /bin/sh ; --symlink <coreutils>/bin/env /usr/bin/env            [+ FHS shims; no /usr merge links]
 B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)           [=]
    --proc /proc --unshare-pid --dir /tmp --dir /var/tmp --dir /run/host                    [=]
@@ -774,7 +777,8 @@ H  flatpak_run_add_environment_args port, same internal order:                  
      ipc/net unshare; devices; exports incl. /tmp → --bind <base>/<appId>/tmp /tmp;
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
      host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, --ro-bind of each
-       resolved entry, --remount-ro (or one --ro-bind of a store directory);
+       resolved entry, --remount-ro (or one --ro-bind of a store directory); --ro-bind-data of a
+       qt5ct/qt6ct.conf with rewritten paths;
      sockets: wayland (+ --sync-fd), x11 (+ Xauthority data), pulseaudio, ssh-auth, pcsc, cups, gpg-agent;
      session/system/a11y bus binds (proxy sockets or real ones for session-bus/system-bus)
      Export guard [+]: after realpath, refuse any export under $XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}
@@ -788,11 +792,13 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
    icons: <system profile>/share/icons → /run/host/share/icons ; $XDG_DATA_HOME/icons → /run/host/user-share/icons ;
           icon *themes* of the user's profiles (share/icons/<theme> with index.theme, not hicolor/locolor,
           one package each) → /run/host/profile-share/<n>/icons/<theme>                     [≈]
-   themes (options.hostTheming, §6.13): share/themes/<name> of the system and user profiles (one package
-          each) → /run/host/share/themes/<name>, /run/host/profile-share/<n>/themes/<name>;
-          $XDG_DATA_HOME/themes/<name> → /run/host/user-share/themes/<name>;
+   themes (options.hostTheming, §6.13): share/{themes,Kvantum,color-schemes}/<name> of the system and user
+          profiles (one package each) → /run/host/share/<dir>/<name>, /run/host/profile-share/<n>/<dir>/<name>;
+          $XDG_DATA_HOME/{themes,Kvantum,color-schemes}/<name> → /run/host/user-share/<dir>/<name>;
           ~/.themes/<name>, ~/.icons/<name> → /run/host/user-home-share/{themes,icons}/<name>;
           $XDG_CONFIG_HOME/kdeglobals → /run/host/user-config/kdeglobals   (all --ro-bind <realpath>)   [+]
+          Qt plugins: --dir /run/host/qt-plugins/<major>/<platformthemes|styles>, --symlink <plugin realpath>
+          <that dir>/<file> (the plugin's store closure is bound in step A)                  [+]
    GPU (always, like Flatpak's GL extension): --symlink <realpath> /run/opengl-driver (and -32)  [≈]
 L  --symlink /app/lib/debug/source /run/build ; --symlink /usr/lib/debug/source /run/build-runtime   [=] (dangling, kept for parity)
 M  extraBinds (profile, validated)                                                         [+]
@@ -954,7 +960,9 @@ precedence order:
    With `options.hostTheming` (§6.13): `/run/host/user-home-share` after
    `/run/host/user-share` in `XDG_DATA_DIRS` (when `~/.themes` or `~/.icons`
    has entries), `/run/host/user-config` first in `XDG_CONFIG_DIRS` (when
-   `kdeglobals` is mounted), and `XCURSOR_PATH=<each XDG_DATA_DIRS entry>/icons`.
+   `kdeglobals` is mounted), and `XCURSOR_PATH=<each XDG_DATA_DIRS entry>/icons`;
+   when Qt plugins are exposed, `/run/host/qt-plugins/<major>` is appended to
+   `QT_PLUGIN_PATH` (after step 3, so after a value the context sets).
 3. Context `[Environment]` (set or unset).
 4. `FLATPAK_ID=<appId>`, `PS1` (Flatpak's value), `FLATPAK_SANDBOX_DIR`,
    `XDG_{DATA,CONFIG,CACHE,STATE}_HOME=~/.var/app/<id>/…`,
@@ -1149,14 +1157,16 @@ host's own theming read-only. This is more permissive than Flatpak; with
 everything is read at each launch.
 
 **Themes** (step K, `--ro-bind <realpath> <dest>` each):
-* `share/themes/<name>` of `/run/current-system/sw` and of the user's
-  profiles (the same two as for icon themes, §6.4): like profile icon
-  themes, only entries whose realpath is a directory of one package (not a
-  directory the profile merged) are mounted, one by one; the profile is
-  never walked further, so its package list is not exposed;
-* `$XDG_DATA_HOME/themes`, `~/.themes` and `~/.icons` (the classic place of
-  cursor themes and `default/index.theme`): entry by entry, each resolved
-  on the host.
+* `share/themes/<name>` (GTK), `share/Kvantum/<name>` (Kvantum themes;
+  nixpkgs' Kvantum searches `$XDG_DATA_DIRS/Kvantum`) and
+  `share/color-schemes/<name>.colors` (KDE) of `/run/current-system/sw` and
+  of the user's profiles (the same two as for icon themes, §6.4): like
+  profile icon themes, only entries whose realpath is a directory (file) of
+  one package (not one the profile merged) are mounted, one by one; the
+  profile is never walked further, so its package list is not exposed;
+* the same three of `$XDG_DATA_HOME`, `~/.themes` and `~/.icons` (the
+  classic place of cursor themes and `default/index.theme`): entry by
+  entry, each resolved on the host.
 
 GTK 3 and 4 search `$XDG_DATA_HOME/themes`, `~/.themes` and then
 `$XDG_DATA_DIRS/themes`; inside, the first two are the app's own, so the
@@ -1169,8 +1179,8 @@ host's order. libXcursor and libwayland-cursor do not search
 `~/.var/app/<id>` is in place): `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
 (GTK reads `gtk.css` only from `$XDG_CONFIG_HOME`, and `settings.ini` from
 there first), plus `qt5ct`/`qt6ct` when the sandbox's `QT_QPA_PLATFORMTHEME`
-names one of them and `Kvantum` when `QT_STYLE_OVERRIDE` is `kvantum`, are
-shown at the app's `$XDG_CONFIG_HOME/<name>`:
+names one of them and `Kvantum` when the selected style (below) is a
+`kvantum` one, are shown at the app's `$XDG_CONFIG_HOME/<name>`:
 * resolving into the store (Home Manager linking the whole directory): one
   `--ro-bind` of that store directory;
 * a real directory: `--tmpfs <dest>`, one `--ro-bind` per entry from its
@@ -1189,7 +1199,45 @@ the only write on the host, the same one Flatpak's
 `xdg-config/<name>[/…]` grant already brings in is left to the grant.
 `kdeglobals`, which KDE Frameworks also read from `XDG_CONFIG_DIRS`, is
 mounted at `/run/host/user-config/kdeglobals` instead (no mount point in the
-app's directory).
+app's directory). qt5ct and qt6ct name files by absolute path
+(`[Appearance] color_scheme_path`, `stylesheets`): a path below the host's
+`$XDG_CONFIG_HOME/qt5ct` is rewritten to the same file below the app's
+`$XDG_CONFIG_HOME/qt5ct`, a path that resolves into the store to its
+realpath (whose store path is bound with its closure); the rewritten file
+is placed with `--ro-bind-data` over the bound one. Other paths are left
+as they are (and do not resolve inside).
+
+**Qt plugins.** Qt chooses its platform theme by `QT_QPA_PLATFORMTHEME`
+and its style by `QT_STYLE_OVERRIDE` (both passed through, §6.6) or by the
+platform theme (qt5ct/qt6ct: `[Appearance] style=`; `kde`: `kdeglobals`
+`[KDE] widgetStyle=`). The launcher collects these keys (lower case, as Qt
+compares them) and looks for plugins in `lib/qt-*/plugins/{platformthemes,styles}`
+of the system profile, `/etc/profiles/per-user/<user>` and `~/.nix-profile`
+(each must resolve into the store) and in the entries of the launcher's own
+`QT_PLUGIN_PATH` that resolve into the store. A plugin counts only if its
+realpath is a regular file in a store path other than a profile's own (the
+profile is never bound). Its keys, kind and Qt major/minor version are read
+from its metadata (Qt 6: the `qt-project!` ELF note; Qt 5.15: the
+`QTMETADATA !` block; both a 4-byte header and a CBOR map, IID at key 2,
+`Keys` in the map at key 4), the qtbase versions it was linked against from
+the store paths in its strings (RUNPATH). For each key and Qt major the
+first plugin found is used if
+* the app's closure has a `qtbase-<version>` of that major (Qt 5 vs Qt 6 by
+  the app, not by the host), and
+* the plugin's metadata names the same minor version and every qtbase it
+  was linked against has a version the app's closure has;
+otherwise it is skipped with a debug line and Qt falls back to its default
+(as it does for a missing plugin). Theme plugins use Qt's private API, which
+has no compatibility promise across versions, hence the exact match. The
+other plugins of the same package and major (qt5ct's style next to its
+platform theme) come along. Each used plugin's store path and its closure
+(§6.4 host closures: index or `nix-store -qR`; a plugin whose closure is
+unknown is not used) are bound read-only in step A, and the plugin file is
+linked at `/run/host/qt-plugins/<major>/<kind>/<file>`; that directory is
+appended to `QT_PLUGIN_PATH`, so the app's own plugins (its Qt wrapper
+prepends them) come first. Without a platform theme a Qt 6 app in the
+sandbox picks `xdgdesktopportal` itself (it detects `/.flatpak-info`) and,
+since Qt 6.5, follows the Settings portal's `color-scheme`.
 
 **Link policy.** A symlink (or the directory itself) is followed only to a
 path in the store or below the realpath of `$XDG_DATA_HOME/themes`,
@@ -1207,13 +1255,14 @@ by paths that exist inside the sandbox. The paths are resolved by the
 launcher and handed to bwrap by name, as for the icon directories (§6.4): an
 app that can swap them in between needs write access to the user's theme or
 configuration directories, which already lets it change what unsandboxed
-GTK applications load. Qt plugins (qt5ct, qt6ct, Kvantum, KDE's
-`plasma-integration`) are not mounted from the host: a Nix-built Qt plugin
-only works with the exact Qt build it was linked against, and mounting
-host code into every Qt sandbox is not generic. Their configuration is
-mounted for apps that carry the plugin; `QT_QPA_PLATFORMTHEME=gtk3` and
-`xdgdesktopportal` work everywhere (both plugins are part of qtbase).
-Covered by `vm-theming` (tests/vm/theming.nix).
+GTK applications load. Qt plugins are code that runs inside the app's
+sandbox: only plugins that the user's own configuration put into a Nix
+profile (or the host's `QT_PLUGIN_PATH`) are used, only from the store
+(never from a writable directory), only for the keys the host selects,
+and their store paths become visible under `/nix/store` in the sandbox
+(this reveals which theme plugins the user installed, not the profile's
+package list). Covered by `vm-theming` (tests/vm/theming.nix) and
+`vm-theming-qt` (tests/vm/theming-qt.nix).
 
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
@@ -1249,8 +1298,8 @@ Covered by `vm-theming` (tests/vm/theming.nix).
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
-| theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
-| host themes and toolkit configuration | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only (§6.13); off = Flatpak, where they need a `--filesystem` grant |
+| theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
+| host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK/Kvantum themes, KDE colour schemes, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | v2 plans: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------

@@ -72,8 +72,14 @@ The first release (v1). Everything below is new.
   `~/.icons`, `~/.config/gtk-3.0` and `gtk-4.0` (`settings.ini`, `gtk.css`),
   `kdeglobals` and the selected qt5ct/qt6ct/Kvantum configuration are
   mounted read-only, symlinks followed only into the store and the theme
-  directories; `XCURSOR_PATH` covers the mounted icon directories. More
-  permissive than Flatpak; `false` gives Flatpak's behaviour.
+  directories; `XCURSOR_PATH` covers the mounted icon directories. Kvantum
+  themes and KDE colour schemes of the profiles are mounted like GTK
+  themes. Qt apps get the platform-theme and style plugins the host selects
+  (`QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`, qt5ct/qt6ct `style=`, KDE
+  `widgetStyle`) from the store paths behind the host's Nix profiles, with
+  their closures, for the app's Qt major version and only when built
+  against its exact Qt version; qt5ct/qt6ct paths are rewritten to resolve
+  inside. More permissive than Flatpak; `false` gives Flatpak's behaviour.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
   the modules.

@@ -814,16 +814,20 @@ in
         description = ''
           Make sandboxed apps follow the host's theme (a flatnix extension;
           Flatpak shows none of this). At every launch, read-only:
-          the GTK themes of the system profile and the user's Nix profiles
-          (one theme directory each, never the profile),
-          `$XDG_DATA_HOME/themes`, `~/.themes` and `~/.icons` (each entry
-          resolved on the host, symlinks followed only into the store or
-          those theme directories); the host's `$XDG_CONFIG_HOME/gtk-3.0`
-          and `gtk-4.0` (`settings.ini`, `gtk.css`; not `bookmarks` and
-          `servers`) over the app's own `~/.var/app/<id>/config/gtk-{3,4}.0`
-          inside the sandbox; `$XDG_CONFIG_HOME/kdeglobals`; and the
-          qt5ct/qt6ct or Kvantum configuration directory when
-          `QT_QPA_PLATFORMTHEME` / `QT_STYLE_OVERRIDE` selects it.
+          the GTK and Kvantum themes and KDE colour schemes of the system
+          profile and the user's Nix profiles (one theme directory or file
+          each, never the profile), the same of `$XDG_DATA_HOME`,
+          `~/.themes` and `~/.icons` (each entry resolved on the host,
+          symlinks followed only into the store or those theme
+          directories); the host's `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
+          (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`) over
+          the app's own `~/.var/app/<id>/config/gtk-{3,4}.0` inside the
+          sandbox; `$XDG_CONFIG_HOME/kdeglobals`; the qt5ct/qt6ct or Kvantum
+          configuration directory when selected; and, for Qt apps, the Qt
+          platform-theme and style plugins that `QT_QPA_PLATFORMTHEME`,
+          `QT_STYLE_OVERRIDE` and that configuration select, taken from the
+          store paths behind the host's Nix profiles (with their closures)
+          and only when built against the app's exact Qt version.
           `XCURSOR_PATH` covers the mounted icon directories. The only
           write on the host is an empty mount point
           `~/.var/app/<id>/config/<dir>`. `false` gives Flatpak's

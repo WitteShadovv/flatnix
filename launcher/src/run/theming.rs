@@ -19,12 +19,6 @@ pub const STORE_DIR: &str = "/nix/store";
 /// only from there (`gtk.css`) or from there first (`settings.ini`).
 pub const GTK_CONFIG_DIRS: &[&str] = &["gtk-3.0", "gtk-4.0"];
 
-/// Qt configuration directories and the host variable value (lower case)
-/// that selects them: `QT_QPA_PLATFORMTHEME=qt5ct|qt6ct`,
-/// `QT_STYLE_OVERRIDE=kvantum`. Without the matching plugin in the app's
-/// closure the files have no effect, so they are only mounted when asked for.
-pub const QT_CONFIG_DIRS: &[(&str, &str)] = &[("qt5ct", "qt5ct"), ("qt6ct", "qt6ct"), ("Kvantum", "kvantum")];
-
 /// Single configuration files that KDE Frameworks also read from
 /// `$XDG_CONFIG_DIRS`, so they need no mount point in the app's directory.
 pub const CONFIG_FILES: &[&str] = &["kdeglobals"];
@@ -32,6 +26,34 @@ pub const CONFIG_FILES: &[&str] = &["kdeglobals"];
 /// Entries of a toolkit configuration directory that are private state,
 /// not theming (GTK's file chooser bookmarks and server list). Never mounted.
 pub const PRIVATE_CONFIG_ENTRIES: &[&str] = &["bookmarks", "servers"];
+
+/// Theme data directories of a share directory (system and user profiles,
+/// `$XDG_DATA_HOME`) that host theming mounts entry by entry, and what an
+/// entry is: GTK themes, Kvantum themes (Kvantum searches
+/// `$XDG_DATA_DIRS/Kvantum` in nixpkgs), KDE colour schemes.
+pub const THEME_DATA_DIRS: &[(&str, Entry)] = &[
+    ("themes", Entry::Dir),
+    ("Kvantum", Entry::Dir),
+    ("color-schemes", Entry::ColorScheme),
+];
+
+/// What a theme directory's entries are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Dir,
+    /// `<name>.colors`, a regular file.
+    ColorScheme,
+}
+
+impl Entry {
+    /// `real` is the entry's realpath.
+    pub fn matches(self, name: &str, real: &str) -> bool {
+        match self {
+            Entry::Dir => util::is_dir(real),
+            Entry::ColorScheme => name.ends_with(".colors") && util::is_regular(real),
+        }
+    }
+}
 
 /// Mounts one configuration directory may add (a directory of HM links
 /// becomes one mount per file).
@@ -122,9 +144,9 @@ fn is_symlink(p: &str) -> bool {
 }
 
 /// Entries `<share>/<sub>/<name>` of a Nix profile (`share`, a real path in
-/// the store) whose realpath is a directory of one package (not one the
-/// profile merged from several, which lies in the profile's own store path)
-/// and passes `want`: `(name, realpath)`. Used for icon themes and GTK
+/// the store) whose realpath is a directory or file of one package (not one
+/// the profile merged from several, which lies in the profile's own store
+/// path) and passes `want`: `(name, realpath)`. Used for icon themes and GTK
 /// themes alike; the profile itself is never mounted.
 pub fn profile_entries(
     share: &str,
@@ -143,7 +165,7 @@ pub fn profile_entries(
             continue;
         };
         let root = policy.store_root(&real);
-        if root.is_none() || root == profile_root || !util::is_dir(&real) {
+        if root.is_none() || root == profile_root || !(util::is_dir(&real) || util::is_regular(&real)) {
             continue;
         }
         if want(&name, &real) {
@@ -155,9 +177,9 @@ pub fn profile_entries(
 
 /// Entries of a theme directory in the user's home (`~/.themes`,
 /// `$XDG_DATA_HOME/themes`, `~/.icons`): `(name, realpath)` of every
-/// directory, a symlink being followed only into the store or below one of
+/// directory (or `.colors` file, for `Entry::ColorScheme`), a symlink being followed only into the store or below one of
 /// the policy's roots (the caller adds the user's theme directories).
-pub fn home_entries(dir: &str, policy: &LinkPolicy) -> Vec<(String, String)> {
+pub fn home_entries(dir: &str, policy: &LinkPolicy, kind: Entry) -> Vec<(String, String)> {
     let mut v = Vec::new();
     let Some(dir_real) = util::realpath(dir).filter(|r| util::is_dir(r)) else {
         return v;
@@ -174,7 +196,7 @@ pub fn home_entries(dir: &str, policy: &LinkPolicy) -> Vec<(String, String)> {
         let Some(real) = util::realpath(&p) else {
             continue;
         };
-        if !util::is_dir(&real) {
+        if !kind.matches(&name, &real) {
             continue;
         }
         if !policy.allows(&real) {
@@ -314,26 +336,17 @@ pub fn config_file(host: &str, policy: &LinkPolicy) -> Option<String> {
     Some(real)
 }
 
-/// The Qt configuration directories that the sandbox's
-/// `QT_QPA_PLATFORMTHEME` / `QT_STYLE_OVERRIDE` select.
-pub fn wanted_qt_dirs(platform_theme: Option<&str>, style: Option<&str>) -> Vec<&'static str> {
-    let vals: Vec<String> = [platform_theme, style]
-        .into_iter()
-        .flatten()
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    let qtct = vals.iter().any(|v| v.contains("qt5ct") || v.contains("qt6ct"));
-    QT_CONFIG_DIRS
-        .iter()
-        .filter(|(dir, key)| {
-            if dir.ends_with("ct") {
-                qtct
-            } else {
-                vals.iter().any(|v| v.contains(key))
-            }
-        })
-        .map(|(dir, _)| *dir)
-        .collect()
+/// Where the file `path` (below a mount of `ops`) comes from on the host:
+/// the source of the bind at `path` or of a bind of a directory above it.
+pub fn source_of(ops: &[Op], path: &str) -> Option<String> {
+    ops.iter().rev().find_map(|op| match op {
+        Op::Bind(s, d) if d == path => Some(s.clone()),
+        Op::Bind(s, d) => path
+            .strip_prefix(d.as_str())
+            .filter(|r| r.starts_with('/'))
+            .map(|r| format!("{}{}", s, r)),
+        _ => None,
+    })
 }
 
 /// True if a filesystem grant already brings the host's
@@ -451,13 +464,22 @@ mod tests {
         .unwrap();
         write(&format!("{}/file", themes), "x");
         let pol = policy(&store, &[&themes, &format!("{}/home/.local/share/themes", t.0)]);
-        let v = home_entries(&themes, &pol);
+        let v = home_entries(&themes, &pol, Entry::Dir);
         let names: Vec<&str> = v.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["FromStore", "Local", "Other"]);
         assert_eq!(v[0].1, format!("{}/pkg/share/themes/FromStore", store));
         // the directory itself linked somewhere else
         symlink(format!("{}/home/.ssh", t.0), format!("{}/home/.icons", t.0)).unwrap();
-        assert!(home_entries(&format!("{}/home/.icons", t.0), &pol).is_empty());
+        assert!(home_entries(&format!("{}/home/.icons", t.0), &pol, Entry::Dir).is_empty());
+        // colour schemes are files; other files and directories are not
+        let cs = format!("{}/home/.local/share/color-schemes", t.0);
+        mkdir(&format!("{}/Dir.colors", cs));
+        write(&format!("{}/Mine.colors", cs), "[Colors:Window]\n");
+        write(&format!("{}/notes.txt", cs), "x");
+        symlink(format!("{}/home/.ssh", t.0), format!("{}/Ssh.colors", cs)).unwrap();
+        let pol = pol.with_root(&cs);
+        let v = home_entries(&cs, &pol, Entry::ColorScheme);
+        assert_eq!(v, vec![("Mine.colors".to_string(), format!("{}/Mine.colors", cs))]);
     }
 
     #[test]
@@ -546,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn config_files_and_qt_selection() {
+    fn config_files_and_sources() {
         let t = tmp("file");
         let store = format!("{}/store", t.0);
         let cfgdir = format!("{}/.config", t.0);
@@ -564,10 +586,18 @@ mod tests {
         assert_eq!(config_file(&format!("{}/kdeglobals2", cfgdir), &pol), None);
         assert_eq!(config_file(&format!("{}/missing", cfgdir), &pol), None);
 
-        assert_eq!(wanted_qt_dirs(Some("qt5ct"), None), vec!["qt5ct", "qt6ct"]);
-        assert_eq!(wanted_qt_dirs(Some("gtk3"), Some("Kvantum")), vec!["Kvantum"]);
-        assert!(wanted_qt_dirs(Some("kde"), None).is_empty());
-        assert!(wanted_qt_dirs(None, None).is_empty());
+        let ops = vec![
+            Op::Tmpfs("/d".into()),
+            Op::Bind("/h/qt5ct.conf".into(), "/d/qt5ct.conf".into()),
+            Op::Bind("/nix/store/x-colors".into(), "/d/colors".into()),
+        ];
+        assert_eq!(source_of(&ops, "/d/qt5ct.conf").as_deref(), Some("/h/qt5ct.conf"));
+        assert_eq!(
+            source_of(&ops, "/d/colors/a.conf").as_deref(),
+            Some("/nix/store/x-colors/a.conf")
+        );
+        assert_eq!(source_of(&ops, "/d/colorsX"), None);
+        assert_eq!(source_of(&ops, "/d/missing.conf"), None);
 
         let fs = |v: &[(&str, bool)]| v.iter().map(|(a, b)| (a.to_string(), *b)).collect::<Vec<_>>();
         assert!(granted_config_dir(&fs(&[("xdg-config/gtk-3.0", true)]), "gtk-3.0"));

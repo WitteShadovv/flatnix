@@ -16,6 +16,7 @@ pub mod host;
 pub mod instance;
 pub mod portal;
 pub mod proxy;
+pub mod qttheme;
 pub mod sockets;
 pub mod supervise;
 pub mod theming;
@@ -621,6 +622,16 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         Some(fd)
     };
 
+    // [+] Host theming (architecture.md 6.13): the toolkit configuration
+    // and the Qt plugins the host selects; mounted below.
+    let mut theming_plan = HostThemingPlan::default();
+    if opts_p.host_theming {
+        theming_plan.qt = host_qt(&h, &bw.env, &closure);
+        let (config, roots) = plan_host_config(&h, &ctx, &app_id_dir, &theming_plan.qt.sel);
+        theming_plan.config = config;
+        theming_plan.store_roots = roots;
+    }
+
     // ---- A: store closure, host closures, FHS shims ----
     bw.add(&["--clearenv"]);
     let hc = HostClosures::new(
@@ -681,6 +692,21 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // /nix/store (and in mountinfo). Only their icon themes are mounted, at
     // /run/host/profile-share/<n>/icons/<theme> (step K).
     let user_icons = format!("{}/icons", h.data_home);
+    // [+] Host theming: Qt plugins with their closures (a plugin whose
+    // closure is unknown is not used: it would fail to load), and the store
+    // files the toolkit configuration names.
+    theming_plan.qt.plugins.retain(|p| {
+        let c = hc.closure_of(&p.root);
+        if !dry && c.len() < 2 {
+            crate::debug(&format!("host theming: Qt plugin {} skipped: closure unknown", p.real));
+            return false;
+        }
+        binds.extend(c);
+        true
+    });
+    for root in &theming_plan.store_roots {
+        binds.extend(hc.closure_of(root));
+    }
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
@@ -1125,9 +1151,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     // [+] Host theming: the host's toolkit configuration directories over
     // the app's own, read-only (architecture.md 6.13).
-    if opts_p.host_theming {
-        add_host_config_args(&mut bw, &h, &ctx, &app_id_dir, app_dir_fd.as_ref());
-    }
+    add_host_config_args(&mut bw, &theming_plan.config, &app_id_dir, app_dir_fd.as_ref());
 
     // sockets
     wayland::add_wayland_args(
@@ -1225,6 +1249,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     for (real, dest) in &themes.binds {
         bw.add(&["--ro-bind", real, dest]);
     }
+    add_host_qt_args(&mut bw, &theming_plan.qt.plugins);
     for (host_path, real) in &gpu {
         bw.add(&["--symlink", real, host_path]);
     }
@@ -1501,7 +1526,11 @@ fn user_profile_share_dirs(h: &Host, themes: bool) -> Vec<String> {
             crate::debug(&format!("{} does not resolve into the store; ignored", p));
             continue;
         }
-        let used = util::is_dir(&format!("{}/icons", r)) || (themes && util::is_dir(&format!("{}/themes", r)));
+        let used = util::is_dir(&format!("{}/icons", r))
+            || (themes
+                && theming::THEME_DATA_DIRS
+                    .iter()
+                    .any(|(sub, _)| util::is_dir(&format!("{}/{}", r, sub))));
         if used && !v.contains(&r) {
             v.push(r);
         }
@@ -1530,43 +1559,52 @@ struct HostThemes {
 /// configuration directories may lead there (or into the store), nowhere
 /// else.
 fn theme_roots(h: &Host) -> Vec<String> {
-    [
-        format!("{}/themes", h.data_home),
-        format!("{}/.themes", h.home),
-        format!("{}/icons", h.data_home),
-        format!("{}/.icons", h.home),
-    ]
-    .iter()
-    .filter_map(|p| util::realpath(p))
-    .filter(|r| util::is_dir(r))
-    .collect()
+    theming::THEME_DATA_DIRS
+        .iter()
+        .map(|(sub, _)| format!("{}/{}", h.data_home, sub))
+        .chain([
+            format!("{}/.themes", h.home),
+            format!("{}/icons", h.data_home),
+            format!("{}/.icons", h.home),
+        ])
+        .collect::<Vec<_>>()
+        .iter()
+        .filter_map(|p| util::realpath(p))
+        .filter(|r| util::is_dir(r))
+        .collect()
 }
 
-/// [+] GTK themes of the system profile and the user's profiles (one package
-/// directory each, never the profile), `$XDG_DATA_HOME/themes`, `~/.themes`
+/// [+] Theme data (`theming::THEME_DATA_DIRS`: GTK and Kvantum themes, KDE
+/// colour schemes) of the system profile and the user's profiles (one package
+/// directory or file each, never the profile) and of `$XDG_DATA_HOME`, `~/.themes`
 /// and `~/.icons` entry by entry (links resolved and checked), and the
 /// single configuration files of `theming::CONFIG_FILES`.
 fn host_themes(h: &Host, user_profiles: &[String]) -> HostThemes {
     use theming::LinkPolicy;
     let mut t = HostThemes::default();
     let store_only = LinkPolicy::new(Vec::new());
-    if let Some(share) = util::realpath("/run/current-system/sw/share") {
-        for (name, real) in theming::profile_entries(&share, "themes", &store_only, |_, _| true) {
-            t.binds.push((real, format!("/run/host/share/themes/{}", name)));
+    for (sub, kind) in theming::THEME_DATA_DIRS {
+        let want = |name: &str, real: &str| kind.matches(name, real);
+        if let Some(share) = util::realpath("/run/current-system/sw/share") {
+            for (name, real) in theming::profile_entries(&share, sub, &store_only, want) {
+                t.binds.push((real, format!("/run/host/share/{}/{}", sub, name)));
+            }
         }
-    }
-    for (i, d) in user_profiles.iter().enumerate() {
-        for (name, real) in theming::profile_entries(d, "themes", &store_only, |_, _| true) {
-            t.binds
-                .push((real, format!("/run/host/profile-share/{}/themes/{}", i, name)));
+        for (i, d) in user_profiles.iter().enumerate() {
+            for (name, real) in theming::profile_entries(d, sub, &store_only, want) {
+                t.binds
+                    .push((real, format!("/run/host/profile-share/{}/{}/{}", i, sub, name)));
+            }
         }
     }
     let home_pol = LinkPolicy::new(theme_roots(h));
-    for (name, real) in theming::home_entries(&format!("{}/themes", h.data_home), &home_pol) {
-        t.binds.push((real, format!("/run/host/user-share/themes/{}", name)));
+    for (sub, kind) in theming::THEME_DATA_DIRS {
+        for (name, real) in theming::home_entries(&format!("{}/{}", h.data_home, sub), &home_pol, *kind) {
+            t.binds.push((real, format!("/run/host/user-share/{}/{}", sub, name)));
+        }
     }
     for (src, sub) in [(".themes", "themes"), (".icons", "icons")] {
-        for (name, real) in theming::home_entries(&format!("{}/{}", h.home, src), &home_pol) {
+        for (name, real) in theming::home_entries(&format!("{}/{}", h.home, src), &home_pol, theming::Entry::Dir) {
             t.binds.push((real, format!("{}/{}/{}", USER_HOME_SHARE, sub, name)));
             t.home_share = true;
         }
@@ -1584,48 +1622,165 @@ fn host_themes(h: &Host, user_profiles: &[String]) -> HostThemes {
     t
 }
 
-/// [+] Host theming: the host's `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` (and the
-/// Qt configuration directories the sandbox's `QT_QPA_PLATFORMTHEME` /
-/// `QT_STYLE_OVERRIDE` select) shown read-only at the app's
-/// `$XDG_CONFIG_HOME/<name>`, hiding the app's own copy for as long as host
-/// theming is on. Only inside the sandbox: the one host-side effect is the
-/// empty mount point `~/.var/app/<id>/config/<name>`, created (without
-/// following symlinks) when the host has something to show there. A
-/// directory that an `xdg-config/<name>` grant already brings in is left to
-/// the grant.
-fn add_host_config_args(bw: &mut Bwrap, h: &Host, ctx: &Context, app_id_dir: &str, app_dir_fd: Option<&OwnedFd>) {
-    use theming::{LinkPolicy, Op};
-    let roots = theme_roots(h);
-    let dir_policy = LinkPolicy::new(
-        util::realpath(&h.config_home)
-            .into_iter()
-            .chain(roots.clone())
-            .collect(),
+/// [+] One host configuration directory shown at the app's
+/// `$XDG_CONFIG_HOME/<name>` (host theming).
+struct ConfigMount {
+    name: String,
+    /// Sandbox path (the app's real `config/<name>`).
+    dest: String,
+    ops: Vec<theming::Op>,
+    /// Files replaced in the sandbox (`--ro-bind-data` over the bound file):
+    /// a qt5ct/qt6ct configuration with its paths rewritten.
+    data: Vec<(String, Vec<u8>)>,
+}
+
+/// [+] Host theming for Qt: what the host selects and the plugins exposed
+/// at `qttheme::QT_PLUGINS` (architecture.md 6.13).
+#[derive(Default)]
+struct HostQt {
+    sel: qttheme::Selection,
+    plugins: Vec<qttheme::Plugin>,
+}
+
+/// [+] Everything host theming decides before the mounts: the toolkit
+/// configuration directories and the Qt plugins, with the store roots they
+/// need (bound with their closures in step A).
+#[derive(Default)]
+struct HostThemingPlan {
+    config: Vec<ConfigMount>,
+    qt: HostQt,
+    /// Store roots named by the configuration (a qt5ct colour scheme in
+    /// the store).
+    store_roots: BTreeSet<String>,
+}
+
+/// [+] The host's Nix profiles (real paths in the store): system, per-user,
+/// `~/.nix-profile`. Qt plugins are only taken from these (and from store
+/// entries of the host's `QT_PLUGIN_PATH`).
+fn host_profile_roots(h: &Host) -> Vec<String> {
+    let mut v = Vec::new();
+    for p in [
+        "/run/current-system/sw".to_string(),
+        format!("/etc/profiles/per-user/{}", h.user),
+        format!("{}/.nix-profile", h.home),
+    ] {
+        match util::realpath(&p) {
+            Some(r) if util::store_root(&r).is_some() => {
+                if !v.contains(&r) {
+                    v.push(r);
+                }
+            }
+            Some(_) => crate::debug(&format!("{} does not resolve into the store; ignored", p)),
+            None => {}
+        }
+    }
+    v
+}
+
+/// [+] The Qt platform theme and styles the host selects: the sandbox's
+/// `QT_QPA_PLATFORMTHEME` / `QT_STYLE_OVERRIDE` (passed through from the
+/// host), the style of the qt5ct/qt6ct configuration and KDE's
+/// `widgetStyle`.
+fn host_qt_selection(h: &Host, env: &BTreeMap<String, String>) -> qttheme::Selection {
+    let mut sel = qttheme::Selection::from_env(
+        env.get("QT_QPA_PLATFORMTHEME").map(String::as_str),
+        env.get("QT_STYLE_OVERRIDE").map(String::as_str),
     );
+    let cfg_pol = theming::LinkPolicy::new(util::realpath(&h.config_home).into_iter().collect());
+    let read = |rel: &str| {
+        theming::config_file(&format!("{}/{}", h.config_home, rel), &cfg_pol).and_then(|r| qttheme::read_conf(&r))
+    };
+    if sel.qtct() {
+        for f in ["qt5ct/qt5ct.conf", "qt6ct/qt6ct.conf"] {
+            if let Some(style) = read(f).and_then(|t| qttheme::ini_get(&t, "Appearance", "style")) {
+                sel.add_style(&style);
+            }
+        }
+    }
+    if sel.kde() {
+        if let Some(style) = read("kdeglobals").and_then(|t| qttheme::ini_get(&t, "KDE", "widgetStyle")) {
+            sel.add_style(&style);
+        }
+    }
+    sel
+}
+
+/// [+] The platform-theme and style plugins of the selection that the
+/// host's profiles (and store entries of its `QT_PLUGIN_PATH`) have and
+/// that fit the app's Qt (by its store closure).
+fn host_qt(h: &Host, env: &BTreeMap<String, String>, closure: &BTreeSet<String>) -> HostQt {
+    let sel = host_qt_selection(h, env);
+    let app = qttheme::app_qt_versions(closure);
+    if sel.is_empty() || app.is_empty() {
+        return HostQt {
+            sel,
+            plugins: Vec::new(),
+        };
+    }
+    let profiles = host_profile_roots(h);
+    let farms: Vec<String> = profiles.iter().filter_map(|p| util::store_root(p)).collect();
+    let mut dirs: Vec<String> = Vec::new();
+    if let Ok(qpp) = std::env::var("QT_PLUGIN_PATH") {
+        dirs.extend(qpp.split(':').filter(|d| d.starts_with('/')).map(String::from));
+    }
+    for p in &profiles {
+        dirs.extend(qttheme::profile_plugin_dirs(p));
+    }
+    let policy = theming::LinkPolicy::new(Vec::new());
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for d in dirs {
+        let Some(r) = util::realpath(&d) else { continue };
+        if seen.insert(r.clone()) {
+            found.extend(qttheme::scan_plugin_dir(&r, &farms, &policy));
+        }
+    }
+    let plugins = qttheme::choose(&found, &sel, &app);
+    crate::debug(&format!(
+        "host theming: Qt selection {:?}, app Qt {:?}, {} plugin(s) found, {} used",
+        sel,
+        app.values().flatten().map(|v| v.to_string()).collect::<Vec<_>>(),
+        found.len(),
+        plugins.len()
+    ));
+    HostQt { sel, plugins }
+}
+
+/// [+] Host theming: the host's `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` (and the
+/// Qt configuration directories the selection reads: qt5ct/qt6ct, Kvantum)
+/// shown read-only at the app's `$XDG_CONFIG_HOME/<name>`, hiding the app's
+/// own copy for as long as host theming is on. A directory that an
+/// `xdg-config/<name>` grant already brings in is left to the grant. File
+/// paths in a qt5ct/qt6ct configuration are rewritten to where the same
+/// files are in the sandbox (store targets resolved, nothing else).
+fn plan_host_config(
+    h: &Host,
+    ctx: &Context,
+    app_id_dir: &str,
+    qt: &qttheme::Selection,
+) -> (Vec<ConfigMount>, BTreeSet<String>) {
+    use theming::LinkPolicy;
+    let roots = theme_roots(h);
+    let config_real = util::realpath(&h.config_home);
+    let dir_policy = LinkPolicy::new(config_real.iter().cloned().chain(roots.clone()).collect());
     let entry_policy = LinkPolicy::new(roots);
     let grants: Vec<(String, bool)> = ctx
         .filesystems
         .iter()
         .map(|(f, m)| (f.clone(), *m != FsMode::None))
         .collect();
-    let qt = theming::wanted_qt_dirs(
-        bw.env.get("QT_QPA_PLATFORMTHEME").map(String::as_str),
-        bw.env.get("QT_STYLE_OVERRIDE").map(String::as_str),
-    );
     let config = format!("{}/config", app_id_dir);
     let base = util::realpath(&config).unwrap_or(config);
-    for name in theming::GTK_CONFIG_DIRS.iter().chain(qt.iter()) {
+    let mut mounts = Vec::new();
+    let mut store_roots = BTreeSet::new();
+    for name in theming::GTK_CONFIG_DIRS.iter().chain(qt.config_dirs().iter()) {
         if theming::granted_config_dir(&grants, name) {
             crate::debug(&format!("host theming: config/{} comes from a filesystem grant", name));
             continue;
         }
         let dest = format!("{}/{}", base, name);
-        let ops = match theming::config_dir_ops(
-            &format!("{}/{}", h.config_home, name),
-            &dest,
-            &dir_policy,
-            &entry_policy,
-        ) {
+        let host_dir = format!("{}/{}", h.config_home, name);
+        let ops = match theming::config_dir_ops(&host_dir, &dest, &dir_policy, &entry_policy) {
             Ok(ops) if ops.is_empty() => continue,
             Ok(ops) => ops,
             Err(e) => {
@@ -1633,25 +1788,111 @@ fn add_host_config_args(bw: &mut Bwrap, h: &Host, ctx: &Context, app_id_dir: &st
                 continue;
             }
         };
+        let mut data = Vec::new();
+        if *name == "qt5ct" || *name == "qt6ct" {
+            let file = format!("{}/{}.conf", dest, name);
+            let text = theming::source_of(&ops, &file).and_then(|src| qttheme::read_conf(&src));
+            if let Some(text) = text {
+                let mut resolve = |p: &str| -> Option<String> {
+                    let r = util::realpath(p)?;
+                    match util::store_root(&r) {
+                        Some(root) if util::is_regular(&r) => {
+                            store_roots.insert(root);
+                            Some(r)
+                        }
+                        _ => {
+                            crate::debug(&format!(
+                                "host theming: {}/{}.conf names {}, which is not in the store or {}; left as is",
+                                host_dir, name, p, host_dir
+                            ));
+                            None
+                        }
+                    }
+                };
+                // the configuration may name the directory by either path
+                let mut cur = text.clone();
+                let real_dir = config_real.as_ref().map(|c| format!("{}/{}", c, name));
+                for hd in std::iter::once(&host_dir).chain(real_dir.iter()) {
+                    if let Some(t) = qttheme::rewrite_qtct_conf(&cur, hd, &dest, &mut resolve) {
+                        cur = t;
+                    }
+                }
+                if cur != text {
+                    data.push((file, cur.into_bytes()));
+                }
+            }
+        }
+        mounts.push(ConfigMount {
+            name: name.to_string(),
+            dest,
+            ops,
+            data,
+        });
+    }
+    (mounts, store_roots)
+}
+
+/// [+] Emit the planned configuration mounts. Only inside the sandbox: the
+/// one host-side effect is the empty mount point
+/// `~/.var/app/<id>/config/<name>`, created (without following symlinks)
+/// when the host has something to show there.
+fn add_host_config_args(bw: &mut Bwrap, mounts: &[ConfigMount], app_id_dir: &str, app_dir_fd: Option<&OwnedFd>) {
+    use theming::Op;
+    for m in mounts {
         if let Some(fd) = app_dir_fd {
-            if let Err(e) = mkdir_open_beneath(fd.as_raw_fd(), &format!("config/{}", name), 0o755) {
+            if let Err(e) = mkdir_open_beneath(fd.as_raw_fd(), &format!("config/{}", m.name), 0o755) {
                 crate::warn(&format!(
                     "host theming: not mounting {}: {}/config/{}: {}",
-                    name, app_id_dir, name, e
+                    m.name, app_id_dir, m.name, e
                 ));
                 continue;
             }
         }
-        for op in ops {
+        for op in &m.ops {
             match op {
-                Op::Dir(d) => bw.add(&["--dir", &d]),
-                Op::Tmpfs(d) => bw.add(&["--tmpfs", &d]),
-                Op::Bind(s, d) => bw.add(&["--ro-bind", &s, &d]),
-                Op::RemountRo(d) => bw.add(&["--remount-ro", &d]),
+                Op::Dir(d) => bw.add(&["--dir", d]),
+                Op::Tmpfs(d) => bw.add(&["--tmpfs", d]),
+                Op::Bind(s, d) => bw.add(&["--ro-bind", s, d]),
+                Op::RemountRo(d) => bw.add(&["--remount-ro", d]),
             }
         }
-        crate::debug(&format!("host theming: {}/{} -> {}", h.config_home, name, dest));
+        for (dest, data) in &m.data {
+            bw.add_data(&format!("host-theming:{}", m.name), data, dest);
+        }
+        crate::debug(&format!("host theming: config/{} -> {}", m.name, m.dest));
     }
+}
+
+/// [+] Expose the chosen Qt plugins at `<QT_PLUGINS>/<major>/<kind>/<file>`
+/// (symlinks to the plugin files, whose closures step A binds) and put
+/// those directories on `QT_PLUGIN_PATH`, after anything the profile sets
+/// (the app's Qt wrapper prepends its own).
+fn add_host_qt_args(bw: &mut Bwrap, plugins: &[qttheme::Plugin]) {
+    let mut dirs: BTreeSet<String> = BTreeSet::new();
+    let mut majors: Vec<u32> = Vec::new();
+    for p in plugins {
+        let base = format!("{}/{}", qttheme::QT_PLUGINS, p.meta.major);
+        let dir = format!("{}/{}", base, p.meta.kind.subdir());
+        if dirs.insert(dir.clone()) {
+            bw.add(&["--dir", &dir]);
+        }
+        bw.add(&["--symlink", &p.real, &format!("{}/{}", dir, p.name)]);
+        if !majors.contains(&p.meta.major) {
+            majors.push(p.meta.major);
+        }
+        crate::debug(&format!("host theming: Qt plugin {} -> {}/{}", p.real, dir, p.name));
+    }
+    if majors.is_empty() {
+        return;
+    }
+    majors.sort_unstable_by(|a, b| b.cmp(a));
+    let mut path: Vec<String> = bw
+        .env
+        .get("QT_PLUGIN_PATH")
+        .map(|v| v.split(':').filter(|s| !s.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
+    path.extend(majors.iter().map(|m| format!("{}/{}", qttheme::QT_PLUGINS, m)));
+    bw.set_env("QT_PLUGIN_PATH", &path.join(":"));
 }
 
 /// Flatpak installation directories: the user's (`$FLATPAK_USER_DIR` or

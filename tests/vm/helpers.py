@@ -483,7 +483,13 @@ def check_bwrap_argv(
     check(envs.get("FLATPAK_ID") == app_id, f"FLATPAK_ID={envs.get('FLATPAK_ID')} != {app_id}")
     check(envs.get("container") == "flatpak", f"container={envs.get('container')}")
     for k in LEAK_ENV:
-        if k not in ("DISPLAY", "SSH_AUTH_SOCK", "XAUTHORITY"):
+        if k == "QT_PLUGIN_PATH" and k in envs:
+            # host theming: only the sandbox's own Qt plugin directories
+            check(
+                all(re.fullmatch(r"/run/host/qt-plugins/\d+", d) for d in envs[k].split(":")),
+                f"QT_PLUGIN_PATH={envs[k]} in the sandbox env",
+            )
+        elif k not in ("DISPLAY", "SSH_AUTH_SOCK", "XAUTHORITY"):
             check(k not in envs, f"{k} set in the sandbox env")
     # tmpfs that hide host subtrees (e.g. /run/host/root/nix over a / export)
     tmpfs = [(k, a[0]) for k, (o, a) in enumerate(ops) if o == "--tmpfs"]
@@ -561,7 +567,7 @@ def check_bwrap_argv(
             # host theming (architecture.md 6.13): one theme directory, one
             # configuration file or directory entry resolved into the store
             host_theme = re.fullmatch(
-                r"/run/host/(share|user-share|user-home-share|profile-share/\d+)/(themes|icons)/[^/]+"
+                r"/run/host/(share|user-share|user-home-share|profile-share/\d+)/(themes|icons|Kvantum|color-schemes)/[^/]+"
                 r"|/run/host/user-config/[^/]+",
                 dst,
             ) or re.fullmatch(
@@ -605,6 +611,16 @@ def check_bwrap_argv(
                 not any(under(target, p) for p in FORBIDDEN_DST_PREFIX),
                 f"--symlink into a profile / state tree: {target} {dst}",
             )
+            # host theming: a Qt plugin file of one package in the closure
+            if under(dst, "/run/host/qt-plugins"):
+                check(
+                    re.fullmatch(r"/run/host/qt-plugins/\d+/(platformthemes|styles)/[^/]+\.so", dst)
+                    is not None
+                    and target.startswith("/nix/store/")
+                    and store_root(target) in allowed
+                    and store_root(target) not in farm_roots,
+                    f"Qt plugin link: {target} {dst}",
+                )
         elif o == "--chmod":
             check(
                 a[1] != "/.flatpak-info" and not under(a[1], "/run/flatpak/.flatpak"),

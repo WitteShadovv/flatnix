@@ -137,6 +137,7 @@ jobs:
           - vm-gpu
           - vm-sockets
           - vm-theming
+          - vm-theming-qt
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
