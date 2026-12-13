@@ -208,6 +208,9 @@ def cmd_report(argv):
                                 "escapeGrantsDropped",
                                 "broadGrants",
                                 "innerSandboxDisabled",
+                                "innerSandbox",
+                                "chromiumKind",
+                                "gecko",
                             )
                         }
                         | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
@@ -250,13 +253,23 @@ def cmd_report(argv):
                     "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
                     " extraPackagesToWrap forces wrapping)\n".format(",".join(r["unsandboxedGui"]))
                 )
-            if r.get("chromiumSandbox"):
-                disabled = any(g.get("innerSandboxDisabled") for g in r["groups"])
+            if r["reason"] == "chromium-own-sandbox" or any(
+                g.get("passthrough") == "chromium-own-sandbox" for g in r["groups"]
+            ):
+                # docs/spawn.md 6.4, chromiumSandbox = "unsandboxed-app"
+                f.write(
+                    "    (CHECK: Chromium-family app NOT sandboxed by flatnix"
+                    " (chromium-own-sandbox): it keeps only its own sandbox and has full"
+                    " access to your files and session; security.flatnix.chromiumSandbox"
+                    ' = "zypak" wraps it with its own sandbox kept)\n'
+                )
+            if r.get("chromiumSandbox") and not any(
+                g.get("innerSandbox") or g.get("passthrough") for g in r["groups"]
+            ):
                 f.write(
                     "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
-                    " flatnix, {})\n".format(
-                        ",".join(r["chromiumSandbox"]),
-                        "so it is disabled" if disabled else "it may need --no-sandbox",
+                    " flatnix without zypak, it may need --no-sandbox)\n".format(
+                        ",".join(r["chromiumSandbox"])
                     )
                 )
             for g in r["groups"]:
@@ -281,12 +294,22 @@ def cmd_report(argv):
                         " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
                     )
                 if g.get("innerSandboxDisabled"):
-                    # architecture.md 8.3: no userns/setuid helper/zypak inside
+                    # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
                     flags.append(
                         "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
-                        " isolated only by the flatnix sandbox".format(
-                            " ".join(g["innerSandboxDisabled"])
-                        )
+                        ' isolated only by the flatnix sandbox; chromiumSandbox = "zypak"'
+                        " keeps it".format(" ".join(g["innerSandboxDisabled"]))
+                    )
+                if g.get("innerSandbox") == "zypak":
+                    flags.append(
+                        "NOTE: Chromium's own sandbox kept through zypak (renderers in"
+                        " Spawn sub-sandboxes)"
+                    )
+                if g.get("gecko"):
+                    flags.append(
+                        "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
+                        " active inside flatnix; its chroot and user/network/IPC"
+                        " namespaces are unavailable (as on Flathub)"
                     )
                 if g.get("removedServices"):
                     flags.append(

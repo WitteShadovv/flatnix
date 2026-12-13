@@ -685,25 +685,41 @@ let
         permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
       };
     };
-    # Chromium-family browsers get --no-sandbox as command.extraArgs (no
-    # environment switch exists), from the closure or the Flathub base app.
-    chromium-in-closure = check "chromium-in-closure" (w fakeChromium) fakeChromium {
-      decision = "wrapped";
-      groups."io.example.Browser" = {
-        layers = [
-          "strict"
-          "nix-chromium:closure"
-        ];
-        permissions.environment = { };
-        extraArgs = [ "--no-sandbox" ];
-        innerSandboxDisabled = [ "--no-sandbox" ];
-      };
+    # Chromium-family browsers (docs/spawn.md 6.4). Default for library
+    # users: not wrapped (chromiumSandbox "unsandboxed-app", reason
+    # chromium-own-sandbox), so Chromium keeps its own sandbox on the host.
+    chromium-default-unsandboxed = check "chromium-default-unsandboxed" (w fakeChromium) fakeChromium {
+      decision = "passthrough";
     };
+    # "disabled": --no-sandbox as command.extraArgs (no environment switch
+    # exists), detected from the closure or the Flathub base app.
+    chromium-in-closure =
+      check "chromium-in-closure"
+        (fl.wrapPackage {
+          package = fakeChromium;
+          chromiumSandbox = "disabled";
+        })
+        fakeChromium
+        {
+          decision = "wrapped";
+          groups."io.example.Browser" = {
+            layers = [
+              "strict"
+              "nix-chromium:closure"
+            ];
+            permissions.environment = { };
+            extraArgs = [ "--no-sandbox" ];
+            wrapper = [ ];
+            innerSandbox = "disabled";
+            innerSandboxDisabled = [ "--no-sandbox" ];
+          };
+        };
     chromium-base =
       check "chromium-base"
         (fl.wrapPackage {
           package = fakeOwnId;
           appId = "com.brave.Browser";
+          chromiumSandbox = "disabled";
         })
         fakeOwnId
         {
@@ -718,6 +734,73 @@ let
             extraArgs = [ "--no-sandbox" ];
           };
         };
+    # "zypak": wrapped with flatnix-zypak-launch in front of the group's
+    # programs, no --no-sandbox, Spawn access "sandbox", zypak in the closure.
+    chromium-zypak =
+      check "chromium-zypak"
+        (fl.wrapPackage {
+          package = fakeChromium;
+          chromiumSandbox = "zypak";
+        })
+        fakeChromium
+        {
+          decision = "wrapped";
+          groups."io.example.Browser" = {
+            layers = [
+              "strict"
+              "nix-zypak:closure"
+            ];
+            permissions.environment = { };
+            extraArgs = [ ];
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            options.spawn = "sandbox";
+            innerSandbox = "zypak";
+            innerSandboxDisabled = [ ];
+            closureIncludes = [ "${fl.zypak}" ];
+          };
+        };
+    # the global default for browsers, as the module passes it
+    chromium-zypak-global =
+      check "chromium-zypak-global"
+        (fl.wrapPackage {
+          package = fakeChromium;
+          chromiumSandboxDefaults.browsers = "zypak";
+        })
+        fakeChromium
+        {
+          decision = "wrapped";
+          groups."io.example.Browser" = {
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            innerSandbox = "zypak";
+          };
+        };
+    electron-zypak =
+      check "electron-zypak"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          chromiumSandbox = "zypak";
+          spawn = "all";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "strict"
+              "nix-zypak:closure"
+            ];
+            permissions.environment = { };
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            # an explicit "all" is kept
+            options.spawn = "all";
+            innerSandbox = "zypak";
+            innerSandboxDisabled = [ ];
+          };
+        };
+    electron-unsandboxed-app = check "electron-unsandboxed-app" (fl.wrapPackage {
+      package = fakeElectronApp;
+      chromiumSandbox = "unsandboxed-app";
+    }) fakeElectronApp { decision = "passthrough"; };
     # Users can still take it out again (module/user layer after the rule).
     electron-user-unset =
       check "electron-user-unset"
@@ -1267,16 +1350,20 @@ let
           fakeHostCode
           fakeCode
           fakeSession
+          fakeChromium
         ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
         grep -q "CHECK: possible Flathub match com.visualstudio.code" ${r}/report.txt
-        grep -q "CHECK: Chromium/Electron app (lib/hostcode/chrome-sandbox); its own sandbox cannot start in flatnix, so it is disabled" ${r}/report.txt
         grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${r}/report.txt
+        jq -e '.packages[5].chromiumSandbox == ["lib/hostcode/chrome-sandbox"] and .packages[5].groups[0].innerSandbox == "disabled" and .packages[5].groups[0].chromiumKind == "electron"' ${r}/report.json
+        # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
+        jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
+        grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${r}/report.txt
         grep -q "CHECK: host-escape grants not applied: org.freedesktop.Flatpak=talk" ${r}/report.txt
         grep -q "CHECK: system component; desktop entries io.example.WmSettings.desktop" ${r}/report.txt
-        jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough"]' ${r}/report.json
+        jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough","passthrough"]' ${r}/report.json
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         # informational broad-grant listing (Flathub org.gnome.TextEditor has filesystems=host)

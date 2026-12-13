@@ -187,6 +187,28 @@ ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
+# What happens to Chromium's own sandbox (docs/spawn.md 6.4):
+#   zypak            flatnix sandbox + Chromium's sandbox through zypak and the
+#                    Spawn portal (sub-sandboxes per child process)
+#   disabled         flatnix sandbox, Chromium's sandbox off (the args above)
+#   unsandboxed-app  not wrapped: the group is passed through (reason
+#                    chromium-own-sandbox) and keeps Chromium's sandbox on the host
+CHROMIUM_SANDBOX_MODES = ("zypak", "disabled", "unsandboxed-app")
+# Defaults when the spec does not say (lib users without the module); the
+# module sets spec.chromiumSandbox itself.
+CHROMIUM_SANDBOX_DEFAULTS = {"browsers": "unsandboxed-app", "electron": "disabled"}
+# Sandbox helpers of Chromium-family browsers (docs/spawn.md 6.5); the name
+# found becomes ZYPAK_SANDBOX_FILENAME unless it is zypak's default.
+BROWSER_HELPERS = ("__chromium-suid-sandbox", "msedge-sandbox", "vivaldi-sandbox")
+BROWSER_ELF_NAMES = ("chrome", "chromium", "brave", "google-chrome", "thorium")
+ZYPAK_DEFAULT_HELPER = "chrome-sandbox"
+# Gecko (Firefox, Thunderbird, ...): their own sandbox keeps seccomp-bpf and
+# the file broker inside flatnix (report NOTE only).
+GECKO_NAME_RE = re.compile(
+    r"^(?:firefox|firefox-esr|firefox-bin|thunderbird|thunderbird-bin|librewolf|floorp|"
+    r"zen-browser|waterfox|mullvad-browser|tor-browser)(?:-unwrapped)?-[0-9]"
+)
+GECKO_APP_IDS = ("org.mozilla.firefox", "org.mozilla.Thunderbird", "io.gitlab.librewolf-community")
 
 
 class BuildError(Exception):
@@ -342,6 +364,10 @@ class Group:
         self.profile_rel = None
         self.closure_rel = None
         self.extra_args = []
+        self.wrapper = []
+        # (kind, why, helper, mode) or None; docs/spawn.md 6.4
+        self.inner = None
+        self.gecko = False
 
 
 class Plan:
@@ -1026,6 +1052,9 @@ class Plan:
             raise BuildError(f"options.spawn: invalid value {v!r}")
         return v
 
+    def explicit_spawn(self, g):
+        return any(ent.get("spawn") is not None for _k, ent in self.override_entries(g))
+
     def override_entries(self, g):
         """[(key, entry)] in application order: appId-keyed, then pname-keyed."""
         out = []
@@ -1153,6 +1182,12 @@ class Plan:
                 return
         if not g.res["matched"] and g.res["method"] != "override" and self.policy == "unsandboxed":
             g.passthrough = "unmatched"
+            return
+        g.inner = self.inner_sandbox_policy(g)
+        if g.inner and g.inner[3] == "unsandboxed-app":
+            g.passthrough = "chromium-own-sandbox"
+            return
+        g.gecko = self.is_gecko(g)
 
     # -- permissions -------------------------------------------------------
 
@@ -1186,8 +1221,16 @@ class Plan:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
         g.extra_args = []
-        kind, why = self.inner_sandbox_reason(g)
-        if kind == "electron":
+        g.wrapper = []
+        kind, why, helper, mode = g.inner or (None, None, None, None)
+        if mode == "zypak":
+            # docs/spawn.md 6.2: zypak in front of the group's own programs;
+            # no ELECTRON_DISABLE_SANDBOX / --no-sandbox
+            g.wrapper = [self.zypak()["launch"]]
+            if helper and helper != ZYPAK_DEFAULT_HELPER and helper in BROWSER_HELPERS[1:]:
+                ctx.merge(parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"]))
+            layers.append("nix-zypak:" + why)
+        elif kind == "electron":
             ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
             layers.append("nix-electron:" + why)
         elif kind == "chromium":
@@ -1235,29 +1278,113 @@ class Plan:
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
-    def inner_sandbox_reason(self, g):
-        """(kind, reason) when the group is an Electron app (kind
-        "electron": ELECTRON_NO_SANDBOX_ARGS) or a Chromium-family browser
-        (kind "chromium": CHROMIUM_NO_SANDBOX_ARGS) whose own sandbox must be
-        disabled, else (None, None). A bundled chrome-sandbox helper alone is
-        taken for Electron: an unmatched browser that bundles one only gets
-        the (harmless) variable and the report's CHECK."""
-        if g.res["matched"]:
+    def group_closure(self, g):
+        """The group's store closure (cached; empty without a reference graph,
+        e.g. in classify/report mode). The zypak package is added for groups
+        in zypak mode."""
+        if getattr(g, "store_closure", None) is not None:
+            return g.store_closure
+        roots = self.owner_paths(g) + (self.spec.get("closureRoots") or [])
+        if g.inner and g.inner[3] == "zypak":
+            roots = roots + [self.zypak()["package"]]
+        g.store_closure = (
+            self.closure(roots, self.other_group_owners(g) if SELF in g.owners else ())
+            if self.graph
+            else []
+        )
+        return g.store_closure
+
+    def _bin_ref_names(self, g):
+        """Names of the store paths the group's own (text) programs refer to:
+        nixpkgs' wrapper scripts name the unwrapped Chromium/Electron. Works
+        without a reference graph."""
+        names = set()
+        for it in g.bins:
+            try:
+                if os.path.getsize(it.real) > SWEEP_MAX:
+                    continue
+                with open(it.real, "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            if b"\0" in data:
+                continue
+            for ref in store_refs(data.decode("utf-8", "replace")):
+                names.add(store_name(ref))
+        return names
+
+    def inner_sandbox_kind(self, g):
+        """(kind, reason, helper) when the group is a Chromium-family browser
+        (kind "chromium") or an Electron app (kind "electron"), else
+        (None, None, None). docs/spawn.md 6.5. `helper` is the name of the
+        sandbox helper found next to the binary, if any."""
+        if g.res and g.res["matched"]:
             base = entry_for_arch(self.db.entry(g.app_id), self.db.arch).get("base") or ""
             if base.startswith(ELECTRON_BASE_PREFIX):
-                return "electron", "base"
+                return "electron", "base", None
             if base.startswith(CHROMIUM_BASE_PREFIX):
-                return "chromium", "base"
-        names = [store_name(p) for p in getattr(g, "store_closure", None) or ()]
-        if any(ELECTRON_NAME_RE.match(n) for n in names):
-            return "electron", "closure"
-        if any(CHROMIUM_NAME_RE.match(n) for n in names):
-            return "chromium", "closure"
+                return "chromium", "base", None
+        # the group's own outputs: helpers name the family
         for root in self.owner_paths(g):
-            for _d, _sub, files in os.walk(root):
+            for dirpath, dirnames, files in os.walk(root):
+                rel = os.path.relpath(dirpath, root)
+                if rel.count("/") > 4 or rel.startswith(("share", "include")):
+                    dirnames[:] = []
+                for h in BROWSER_HELPERS:
+                    if h in files:
+                        return "chromium", "helper", h
                 if ELECTRON_HELPER in files:
-                    return "electron", "helper"
-        return None, None
+                    if any(n in files for n in BROWSER_ELF_NAMES):
+                        return "chromium", "helper", ELECTRON_HELPER
+                    return "electron", "helper", ELECTRON_HELPER
+        names = set(store_name(p) for p in self.group_closure(g)) | self._bin_ref_names(g)
+        if any(ELECTRON_NAME_RE.match(n) for n in names):
+            return "electron", "closure", None
+        if any(CHROMIUM_NAME_RE.match(n) for n in names):
+            return "chromium", "closure", None
+        return None, None, None
+
+    def inner_sandbox_policy(self, g):
+        """(kind, reason, helper, mode) for Chromium/Electron groups, else
+        None. mode: the first apps.<key>.chromiumSandbox that is set (appId
+        key, then pname), else spec.chromiumSandbox.{browsers,electron}."""
+        kind, why, helper = self.inner_sandbox_kind(g)
+        if kind is None:
+            return None
+        mode = None
+        for key, ent in self.override_entries(g):
+            v = ent.get("chromiumSandbox")
+            if v is not None:
+                if v not in CHROMIUM_SANDBOX_MODES:
+                    raise BuildError(f"apps.{key}.chromiumSandbox: invalid value {v!r}")
+                mode = v
+                break
+        if mode is None:
+            cs = dict(CHROMIUM_SANDBOX_DEFAULTS)
+            cs.update({k: v for k, v in (self.spec.get("chromiumSandbox") or {}).items() if v})
+            mode = cs["browsers" if kind == "chromium" else "electron"]
+            if mode not in CHROMIUM_SANDBOX_MODES:
+                raise BuildError(f"chromiumSandbox: invalid value {mode!r}")
+        if mode == "zypak" and self.mode != "classify":
+            self.zypak()  # fails the build early without the package
+            g.store_closure = None  # recomputed with the zypak package
+        return kind, why, helper, mode
+
+    def zypak(self):
+        z = self.spec.get("zypak") or {}
+        if not z.get("package") or not z.get("launch"):
+            raise BuildError(
+                'chromiumSandbox = "zypak" but the spec has no zypak package'
+                " (security.flatnix.spawn.enable must be true)"
+            )
+        return z
+
+    def is_gecko(self, g):
+        if g.app_id in GECKO_APP_IDS:
+            return True
+        names = set(store_name(p) for p in self.group_closure(g)) | self._bin_ref_names(g)
+        names |= {store_name(p) for p in self.owner_paths(g)}
+        return any(GECKO_NAME_RE.match(n) for n in names)
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
     # compared after canonicalization (canonical_bind_path)
@@ -1410,19 +1537,12 @@ class Plan:
             or self.out.get(self.primary)
             or ("/nix/store/" + "0" * 32 + "-placeholder")
         )
-        extra_roots = spec.get("closureRoots") or []
         for g in self.groups:
             if g.passthrough:
                 continue
-            # the closure first: build_permissions looks for Electron in it
-            g.store_closure = (
-                self.closure(
-                    self.owner_paths(g) + extra_roots,
-                    self.other_group_owners(g) if SELF in g.owners else (),
-                )
-                if self.graph
-                else []
-            )
+            # the closure first (cached by check_group_policy, which looks for
+            # Chromium/Electron in it; zypak groups include the zypak package)
+            self.group_closure(g)
             source, layers, perms, env_pass, ctx = self.build_permissions(g)
             g.ctx = ctx
             base = "share/flatnix/" if self.mode == "wrap" else ""
@@ -1507,6 +1627,15 @@ class Plan:
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
             spawn = self.spawn_access(g)
+            if g.inner and g.inner[3] == "zypak":
+                # docs/spawn.md 6.2: zypak needs sandbox-mode Spawn
+                if spawn == "none" and self.explicit_spawn(g):
+                    raise BuildError(
+                        f'{g.app_id}: chromiumSandbox = "zypak" needs spawn = "sandbox"'
+                        ' (or "all"), but apps.<name>.spawn is "none"'
+                    )
+                if spawn != "all":
+                    spawn = "sandbox"
             if spawn is not None:
                 opts["spawn"] = spawn
             else:
@@ -1522,6 +1651,7 @@ class Plan:
                     "xdgConfigDirs": conf_dirs,
                     "binaries": binaries,
                     **({"extraArgs": g.extra_args} if g.extra_args else {}),
+                    **({"wrapper": g.wrapper} if g.wrapper else {}),
                 },
                 "permissions": perms,
                 "storeClosure": closure_path,
@@ -2004,12 +2134,17 @@ class Plan:
                         if os.path.exists(os.path.join(ref, sub + "chrome-sandbox")):
                             hits.add(store_name(ref))
         self.chromium = sorted(hits)
-        if self.chromium:
+        modes = sorted({g.inner[3] for g in self.groups if g.inner and not g.passthrough})
+        if self.chromium and modes != ["zypak"]:
             log(
-                "warning: {} is a Chromium/Electron app ({}): its own sandbox cannot start"
-                " inside flatnix (no user namespaces, no setuid helper, no zypak); it may"
-                " need --no-sandbox or fail to start".format(
-                    self.pkg["name"], ", ".join(self.chromium)
+                "warning: {} is a Chromium/Electron app ({}): {}".format(
+                    self.pkg["name"],
+                    ", ".join(self.chromium),
+                    "its own sandbox is DISABLED inside flatnix (chromiumSandbox ="
+                    ' "disabled"; "zypak" keeps it)'
+                    if "disabled" in modes
+                    else "its own sandbox cannot start inside flatnix without zypak;"
+                    " it may need --no-sandbox or fail to start",
                 )
             )
 
@@ -2216,6 +2351,12 @@ class Plan:
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
             }
+            if g.inner and not g.passthrough:
+                d["innerSandbox"] = "zypak" if g.inner[3] == "zypak" else "disabled"
+            if g.inner:
+                d["chromiumKind"] = g.inner[0]
+            if g.gecko and not g.passthrough:
+                d["gecko"] = True
             if g.passthrough:
                 d["passthrough"] = g.passthrough
             groups.append(d)

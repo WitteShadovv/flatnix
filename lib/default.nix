@@ -16,6 +16,7 @@
   seccomp-filters ? pkgs.callPackage ../seccomp/filters.nix { },
   database ? pkgs.callPackage ../db { },
   mkprofile ? pkgs.buildPackages.callPackage ./mkprofile/package.nix { },
+  zypak ? pkgs.callPackage ../zypak/package.nix { },
 }:
 let
   impl = import ./wrapPackage.nix {
@@ -26,6 +27,7 @@ let
       flatnix-run
       seccomp-filters
       database
+      zypak
       ;
   };
 in
@@ -39,8 +41,9 @@ in
     parseFinishArgs
     report
     builtinExcludes
+    defaultChromiumSandbox
     ;
-  inherit mkprofile;
+  inherit mkprofile zypak;
 
   # The strict default context (architecture.md 5.3), for documentation and
   # the module; the builder computes the same context itself.

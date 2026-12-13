@@ -208,6 +208,21 @@ else:
                     app_id, prof["command"].get("extraArgs"), ex["extraArgs"]
                 )
             )
+        if "wrapper" in ex and prof["command"].get("wrapper", []) != ex["wrapper"]:
+            err(
+                "{}: command.wrapper {} != {}".format(
+                    app_id, prof["command"].get("wrapper"), ex["wrapper"]
+                )
+            )
+        if "innerSandbox" in ex and g.get("innerSandbox") != ex["innerSandbox"]:
+            err(
+                "{}: innerSandbox {} != {}".format(
+                    app_id, g.get("innerSandbox"), ex["innerSandbox"]
+                )
+            )
+        for want in ex.get("closureIncludes", []):
+            if want not in closure:
+                err(f"{app_id}: {want} not in storeClosure")
         if (
             "innerSandboxDisabled" in ex
             and g.get("innerSandboxDisabled") != ex["innerSandboxDisabled"]
