@@ -17,6 +17,11 @@
 #   * a sandboxed window carries the context's metadata in sway's IPC tree:
 #     sandbox_engine "org.flatpak", sandbox_app_id = the app ID and
 #     sandbox_instance_id = the live flatnix instance;
+#   * ALSA configuration (§6.4, a deviation from Flatpak, §7) is bound only
+#     with sound access: the strict profile's dry run binds neither
+#     /etc/alsa nor /etc/asound.conf nor the store paths behind them; the
+#     same profile with sockets=pulseaudio, or with xdg-run/pipewire-0,
+#     binds all of them;
 #   * the launch time (time to exec inside the sandbox) is logged.
 {
   pkgs,
@@ -54,6 +59,10 @@ let
     Categories=Utility;
     EOF
   '';
+  # Stand-ins for PipeWire's ALSA configuration: /etc/alsa entries and
+  # /etc/asound.conf that link into the store (each its own store root).
+  alsaConf = pkgs.writeText "flatnix-vmtest-alsa.conf" "# flatnix vmtest\n";
+  asoundConf = pkgs.writeText "flatnix-vmtest-asound.conf" "# flatnix vmtest\n";
 in
 {
   name = "flatnix-wayland";
@@ -69,7 +78,11 @@ in
         enable = true;
         wayland.securityContext = "require";
       };
-      environment.systemPackages = [ wlApp ];
+      environment = {
+        systemPackages = [ wlApp ];
+        etc."alsa/conf.d/50-flatnix-vmtest.conf".source = alsaConf;
+        etc."asound.conf".source = asoundConf;
+      };
     };
 
   testScript =
@@ -184,6 +197,35 @@ in
               machine.log(f"sandboxed view: app_id={v.get('app_id')} sandbox={v['sandbox_engine']}/{v['sandbox_app_id']}/{inst}")
               sh("pkill -f weston-flower")
               machine.wait_until_fails(as_alice(f"{SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=30)  # noqa: F821
+
+          with subtest("ALSA configuration only with sound access (§6.4)"):
+              alsa_roots = {"${alsaConf}", "${asoundConf}"}
+
+              def alsa_binds(profile: str) -> tuple[set[str], set[str]]:
+                  argv = alice(f"{run} --profile {profile} --print-bwrap-args").splitlines()[1:]
+                  ops, _ = parse_bwrap_argv(argv)
+                  dests = {a[-1] for o, a in ops if o in ("--bind", "--ro-bind", "--symlink")}
+                  return {d for d in dests if under(d, "/etc/alsa") or d == "/etc/asound.conf"}, dests & alsa_roots
+
+              def variant(name: str, edit: str) -> str:
+                  out = f"/tmp/wl-{name}.profile.json"
+                  sh(
+                      f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); c=p[\"permissions\"][\"context\"]; "
+                      f"{edit}; json.dump(p,open(sys.argv[2],\"w\"))' {prof_path} {out} && chmod 0644 {out}"
+                  )
+                  return out
+
+              etc, store = alsa_binds(prof_path)
+              check(not etc and not store, f"strict profile (no sound access) binds ALSA: {sorted(etc | store)}")
+              for name, edit in [
+                  ("pulse", 'c[\"sockets\"]=c.get(\"sockets\",[])+[\"pulseaudio\"]'),
+                  ("pwfs", 'c[\"filesystems\"]=c.get(\"filesystems\",[])+[\"xdg-run/pipewire-0\"]'),
+              ]:
+                  etc, store = alsa_binds(variant(name, edit))
+                  check(
+                      etc == {"/etc/alsa/conf.d/50-flatnix-vmtest.conf", "/etc/asound.conf"} and store == alsa_roots,
+                      f"{name}: ALSA binds {sorted(etc)}, store {sorted(store)}",
+                  )
 
           with subtest("launch time (time to exec inside the sandbox)"):
               # first launch after the boot fills the host-closure cache
