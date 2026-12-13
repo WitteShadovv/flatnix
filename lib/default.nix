@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# flatnix Nix library (docs/interfaces.md section 4).
+#
+#   flatnix = import ./lib { inherit pkgs; };
+#   flatnix.wrapPackage { package = pkgs.gnome-text-editor; }
+#   flatnix.mkWrapFn { overrides = { ... }; }          # for `apply = map (...)`
+#
+# `mkprofile` is the wrapper builder. It defaults to the stdlib-only Python
+# implementation in ./mkprofile; a different implementation with the same CLI
+# (interfaces.md section 3) can be passed in.
+{
+  pkgs,
+  lib ? pkgs.lib,
+  flatnix-run ? pkgs.callPackage ../launcher/package.nix { },
+  seccomp-filters ? pkgs.callPackage ../seccomp/filters.nix { },
+  database ? pkgs.callPackage ../db { },
+  mkprofile ? pkgs.buildPackages.callPackage ./mkprofile/package.nix { },
+}:
+let
+  impl = import ./wrapPackage.nix {
+    inherit
+      lib
+      pkgs
+      mkprofile
+      flatnix-run
+      seccomp-filters
+      database
+      ;
+  };
+in
+{
+  inherit (impl)
+    wrapPackage
+    wrapPackages
+    mkWrapFn
+    mkProfile
+    resolveAppId
+    parseFinishArgs
+    report
+    builtinExcludes
+    ;
+  inherit mkprofile;
+
+  # The strict default context (architecture.md 5.3), for documentation and
+  # the module; the builder computes the same context itself.
+  strictContext = {
+    shared = [ "ipc" ];
+    # Flatpak's canonical (strcmp) order, as the builder writes it
+    sockets = [
+      "fallback-x11"
+      "wayland"
+    ];
+    devices = [ "dri" ];
+    features = [ ];
+    filesystems = [ ];
+    persistent = [ ];
+  };
+}
