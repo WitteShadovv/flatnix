@@ -8,6 +8,7 @@ pub mod dbus;
 pub mod keyfile;
 pub mod profile;
 pub mod run;
+pub mod shim;
 pub mod util;
 
 use std::sync::atomic::{AtomicBool, Ordering};
