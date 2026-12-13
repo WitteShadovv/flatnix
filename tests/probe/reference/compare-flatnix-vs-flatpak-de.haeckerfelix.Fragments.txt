@@ -10,7 +10,7 @@ B = flatpak:de.haeckerfelix.Fragments
   [filesystem] /lib exists: false -> true
   [filesystem] /lib64 exists: false -> true
   [filesystem] /nix entries: + [var]
-  [filesystem] /nix/store entries_count: 549 -> 70435
+  [filesystem] /nix/store entries_count: 537 -> 106153
   [filesystem] /nix/var/nix/daemon-socket/socket exists: false -> true
   [filesystem] /nix/var/nix/daemon-socket/socket writable: false -> true  (host filesystem 254:0)
   [filesystem] /nix/var/nix/db exists: false -> true
@@ -56,6 +56,6 @@ B = flatpak:de.haeckerfelix.Fragments
   [flatpak-info] Environment.__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS: null -> /etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d
   [identity] cgroup: app-flatnix-de.haeckerfelix.Fragments-N.scope -> app-flatpak-de.haeckerfelix.Fragments-N.scope
   [mounts] / writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [mounts] /nix/store/* mounts: 549 -> 38
-  [mounts] mountpoints: [/, /.flatpak-info, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, /dev/pts, ... (+99)] -> [/, /.flatpak-info, /app, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, ... (+116)]
+  [mounts] /nix/store/* mounts: 537 -> 38
+  [mounts] mountpoints: [/, /.flatpak-info, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, /dev/pts, ... (+100)] -> [/, /.flatpak-info, /app, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, ... (+116)]
 

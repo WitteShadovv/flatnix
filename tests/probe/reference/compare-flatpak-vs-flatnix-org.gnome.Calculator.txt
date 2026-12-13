@@ -4,7 +4,7 @@ B = flatnix:org.gnome.Calculator
 
 === MORE PERMISSIVE in B (6)
   [filesystem] /etc entries: + [zoneinfo]
-  [filesystem] /nix/store entries_count: 38 -> 590
+  [filesystem] /nix/store entries_count: 38 -> 578
   [filesystem] /run entries: + [flatnix, opengl-driver]
   [filesystem] /run/host entries: + [profile-share]
   [filesystem] /run/opengl-driver exists: false -> true
@@ -49,7 +49,7 @@ B = flatnix:org.gnome.Calculator
   [flatpak-info] Environment.__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS: /etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d -> null
   [flatpak-info] X-DConf.migrate-path: null -> /org/gnome/calculator/
   [identity] cgroup: app-flatpak-org.gnome.Calculator-N.scope -> app-flatnix-org.gnome.Calculator-N.scope
-  [mounts] /nix/store/* mounts: 38 -> 590
-  [mounts] /tmp/<env>/home writable: false -> true  (sandbox-private fs 0:66, not on host)
-  [mounts] mountpoints: [/, /.flatpak-info, /app, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, ... (+72)] -> [/, /.flatpak-info, /dev, /dev/dri, /dev/full, /dev/null, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools, /dev/nvidia0, /dev/nvidiactl, /dev/pts, ... (+54)]
+  [mounts] /nix/store/* mounts: 38 -> 578
+  [mounts] /tmp/<env>/home writable: false -> true  (sandbox-private fs 0:58, not on host)
+  [mounts] mountpoints: [/, /.flatpak-info, /app, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, ... (+72)] -> [/, /.flatpak-info, /dev, /dev/<gpu-2>, /dev/<gpu-3>, /dev/<gpu-4>, /dev/<gpu-5>, /dev/<gpu-7>, /dev/dri, /dev/full, /dev/null, /dev/pts, ... (+55)]
 

@@ -10,7 +10,7 @@ B = flatpak:org.videolan.VLC
   [filesystem] /lib exists: false -> true
   [filesystem] /lib64 exists: false -> true
   [filesystem] /nix entries: + [var]
-  [filesystem] /nix/store entries_count: 614 -> 70435
+  [filesystem] /nix/store entries_count: 602 -> 106156
   [filesystem] /nix/var/nix/daemon-socket/socket exists: false -> true
   [filesystem] /nix/var/nix/daemon-socket/socket writable: false -> true  (host filesystem 254:0)
   [filesystem] /nix/var/nix/db exists: false -> true
@@ -34,17 +34,17 @@ B = flatpak:org.videolan.VLC
 === NEUTRAL (37)
   [env] variables: [DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FONTCONFIG_FILE, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, HOST_XDG_STATE_HOME, LANG, LOGNAME, PATH, ... (+12)] -> [ALSA_CONFIG_DIR, ALSA_CONFIG_PATH, DBUS_SESSION_BUS_ADDRESS, FLATPAK_ID, FLATPAK_SANDBOX_DIR, FLATPAK_USER_DIR, GI_TYPELIB_PATH, GST_PLUGIN_SYSTEM_PATH, HOME, HOST_XDG_CACHE_HOME, HOST_XDG_CONFIG_HOME, HOST_XDG_DATA_HOME, ... (+19)]
   [env] ... 12 more (use --verbose)
-  [filesystem] / writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /var writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:51, not on host)
+  [filesystem] / writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /etc writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/flatpak writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/host writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/systemd writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/user writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /run/user/1000/.flatpak writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /sys writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /var writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [filesystem] /var/run writable: false -> true  (sandbox-private fs 0:80, not on host)
   [filesystem] ... 1 more (use --verbose)
   [flatpak-info] Application.runtime: runtime/org.flatnix.Platform/x86_64/27.05 -> runtime/org.freedesktop.Platform/x86_64/24.08
   [flatpak-info] Environment.ALSA_CONFIG_DIR: null -> /usr/share/alsa
@@ -55,7 +55,7 @@ B = flatpak:org.videolan.VLC
   [flatpak-info] Environment.XDG_DATA_DIRS: null -> /app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share
   [flatpak-info] Environment.__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS: null -> /etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d
   [identity] cgroup: app-flatnix-org.videolan.VLC-N.scope -> app-flatpak-org.videolan.VLC-N.scope
-  [mounts] / writable: false -> true  (sandbox-private fs 0:51, not on host)
-  [mounts] /nix/store/* mounts: 614 -> 38
-  [mounts] mountpoints: [/, /.flatpak-info, /dev, /dev/hugepages, /dev/mqueue, /dev/pts, /dev/shm, /dev/snd, /etc/alsa/conf.d/49-pipewire-modules.conf, /etc/alsa/conf.d/50-pipewire.conf, /etc/alsa/conf.d/99-pipewire-default.conf, /etc/fonts, ... (+91)] -> [/, /.flatpak-info, /app, /dev, /dev/hugepages, /dev/mqueue, /dev/pts, /dev/shm, /dev/snd, /etc/alsa, /etc/debuginfod, /etc/e2scrub.conf, ... (+108)]
+  [mounts] / writable: false -> true  (sandbox-private fs 0:80, not on host)
+  [mounts] /nix/store/* mounts: 602 -> 38
+  [mounts] mountpoints: [/, /.flatpak-info, /dev, /dev/hugepages, /dev/mqueue, /dev/pts, /dev/shm, /dev/snd, /etc/alsa/conf.d/49-pipewire-modules.conf, /etc/alsa/conf.d/50-pipewire.conf, /etc/alsa/conf.d/99-pipewire-default.conf, /etc/fonts, ... (+92)] -> [/, /.flatpak-info, /app, /dev, /dev/hugepages, /dev/mqueue, /dev/pts, /dev/shm, /dev/snd, /etc/alsa, /etc/debuginfod, /etc/e2scrub.conf, ... (+108)]
 
