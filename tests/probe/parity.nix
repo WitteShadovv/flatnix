@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # The flatnix side of the parity experiment (parity.sh): nixpkgs packages that
 # also exist on Flathub, wrapped with this checkout's wrapPackage. The
 # attribute names are the Flathub app IDs the wrapper resolves them to.

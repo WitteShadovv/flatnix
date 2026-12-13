@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Refresh the flatnix Flathub permission database in this directory.
 #
 #   ./update.sh                # scrape (x86_64 + aarch64) and replace the JSON files

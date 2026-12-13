@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # The development shell: every linter, formatter and test runner the
 # justfile, the pre-commit hooks and CI use. flake.nix exposes it as
 # devShells.<system>.default; direnv enters it on cd (.envrc).

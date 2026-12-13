@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Byte-for-byte comparison of flatnix filters with the BPF that the host's
 # real `flatpak run` passes to bubblewrap.
 #

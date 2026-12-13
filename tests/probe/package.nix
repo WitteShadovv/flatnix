@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Build with a static libc so the binary can be bind-mounted alone into any
 # sandbox (Flatpak, bwrap, flatnix) without its runtime closure:
 #
@@ -47,7 +49,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = "Sandbox introspection probe emitting a JSON report (flatnix tests)";
-    license = lib.licenses.mit;
+    license = lib.licenses.lgpl21Plus;
     platforms = lib.platforms.linux;
     mainProgram = "probe";
   };

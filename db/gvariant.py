@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
 """Minimal, read-only GVariant deserializer (python3 stdlib only).
 
 Implements the GVariant serialization format as specified in

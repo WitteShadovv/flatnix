@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Behavioural tests for the flatnix seccomp filters.
 #
 # Usage: tests/run.sh [FILTERS_DIR]

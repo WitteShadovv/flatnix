@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
  * flatnix sandbox probe
  *
  * A self-contained (statically linked) program that describes the sandbox it

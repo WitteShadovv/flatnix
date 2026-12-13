@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # Regenerate reference/: run the probe on the host, under plain bwrap, under
 # real Flatpak and under flatnix, scrub, and store compare.py output.
 #

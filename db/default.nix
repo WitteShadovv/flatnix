@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
 # flatnix Flathub permission database.
 #
 #   db = pkgs.callPackage ./db { };
