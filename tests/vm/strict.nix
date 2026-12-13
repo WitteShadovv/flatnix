@@ -14,7 +14,11 @@
 #   * Documents.Add from inside is granted to exactly the synthesized app ID;
 #   * restrictions in Flatpak override files apply, their grants do not;
 #   * an app ID the package picked itself is refused once a real Flatpak
-#     with that ID is installed (escape review D5).
+#     with that ID is installed (escape review D5);
+#   * runtime overrides (roadmap-v2.md section 5, enabled here): user
+#     override files are applied, a bad one aborts the launch, and an app
+#     with home access (and an explicit grant of the directory) can neither
+#     see nor change $XDG_DATA_HOME/flatnix/overrides.
 {
   flatnixModule,
   common,
@@ -27,6 +31,12 @@ let
   ownIdApp = common.mkTestApp {
     pname = "flatnix-vmtest-ownid";
     desktopId = "io.github.flatnixvmtest.OwnId";
+  };
+  # strict base layer plus home access and a grant of the override dir
+  # itself (which the launcher must refuse)
+  homeApp = common.mkTestApp {
+    pname = "flatnix-vmtest-homeovr";
+    desktopId = "flatnix-vmtest-homeovr";
   };
 in
 {
@@ -44,10 +54,16 @@ in
         defaultPolicy = "strict";
         # Only adds env passthrough for the probe; the base layer stays strict.
         apps.flatnix-vmtest-strict.envPassthrough = common.probeEnv;
+        apps.flatnix-vmtest-homeovr.permissions = [
+          "--filesystem=home"
+          "--filesystem=xdg-data/flatnix/overrides:create"
+        ];
+        runtimeOverrides = true;
       };
       users.users.${common.user}.packages = [
         common.strictApp
         ownIdApp
+        homeApp
       ];
     };
 
@@ -125,6 +141,53 @@ in
               check(("--unshare-net", []) in ops, "network granted by an override file")
               check(f"Flatpak overrides for {APP} restrict" in err, f"no notice: {err}")
               alice(f"rm -rf {HOME}/.local/share/flatpak")
+
+          with subtest("runtime overrides: user files apply, bad ones abort"):
+              check(prof["options"].get("runtimeOverrides") is True, f"options {prof['options']}")
+              OVR = f"{HOME}/.local/share/flatnix/overrides"
+              alice(f"mkdir -p {OVR} && printf '[Context]\\nshared=network;\\n' > {OVR}/{APP}")
+              alice(f"printf '[Context]\\nshared=!ipc;\\n' > {OVR}/global")
+              st, out = machine.execute(as_alice(f"{run} --profile {prof_path} --print-bwrap-args 2>/tmp/rov.err"))
+              check(st == 0, f"dry run failed: {sh('cat /tmp/rov.err')}")
+              ops, _ = parse_bwrap_argv(out.splitlines()[1:])
+              check(("--unshare-net", []) not in ops, "network from the user app override not applied")
+              check(("--unshare-ipc", []) in ops, "!ipc from the user global override not applied")
+              alice(f"chmod g+w {OVR}/global")
+              st, _ = machine.execute(as_alice(f"{run} --profile {prof_path} --print-bwrap-args >/dev/null 2>/tmp/rov.err"))
+              err = sh("cat /tmp/rov.err")
+              check(st != 0 and "writable by group or others" in err, f"group-writable override accepted: exit {st}: {err}")
+              alice(f"rm -f {OVR}/global {OVR}/{APP}")
+
+          with subtest("runtime overrides: a home app cannot see or write the directory"):
+              HBIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-homeovr-check"
+              _, hprof_path, _ = wrapper_script(HBIN)
+              hprof = read_json(hprof_path)
+              HAPP = hprof["appId"]
+              hfs = hprof["permissions"]["context"].get("filesystems", [])
+              check("home" in hfs, f"home app filesystems {hfs}")
+              check(any(f.startswith("xdg-data/flatnix/overrides") for f in hfs), f"home app filesystems {hfs}")
+              OVR = f"{HOME}/.local/share/flatnix/overrides"
+              OTHER = f"{OVR}/org.flatnix.vmtest.Other"
+              alice(f"mkdir -p {OVR} && printf '[Context]\\nshared=network;\\n' > {OTHER}")
+              hres = run_checker(
+                  HBIN,
+                  f"--path {OVR} --path {OTHER} --write {OVR}/global --write {OVR}/{HAPP} "
+                  f"--write {OTHER} --rename {OVR}",
+              )
+              herr = sh("cat /tmp/vmtest-checker.err")
+              # premise: the real home is there
+              check(hres["paths"][f"{HOME}/secret.txt"]["exists"], "home app does not see ~/secret.txt")
+              o = hres["paths"][OVR]
+              check(o["exists"] and o.get("entries") == [], f"override dir content visible: {o}")
+              check(not hres["paths"][OTHER]["exists"], f"override file visible: {hres['paths'][OTHER]}")
+              check(hres["renames"][OVR] != "OK", "override dir renamed from inside")
+              check("is never exported" in herr, f"grant of the override dir not refused:\n{herr}")
+              # whatever the app wrote stayed in its tmpfs
+              sh(f"test ! -e {OVR}/global && test ! -e {OVR}/{HAPP}")
+              check(sh(f"cat {OTHER}") == "[Context]\nshared=network;\n", "override file changed from inside")
+              sh(f"test -d {OVR} && test ! -e {OVR}.vmtest-moved")
+              check(sh(f"stat -c %a {OVR}").strip() == "700", "override dir is not 0700")
+              alice(f"rm -f {OTHER}")
 
           with subtest("an app ID of an installed Flatpak is refused (escape D5)"):
               orun, oprof_path, _ = wrapper_script(f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-ownid-check")
