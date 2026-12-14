@@ -166,6 +166,12 @@ The first release (v1). Everything below is new.
   `steam-run` stays excluded (sandboxed on request).
 - Test: `vm-steam-fhs` (offline: Steam's bootstrap and runtime setup start
   inside the sandbox; pressure-vessel-shaped relaunches).
+- A relaunch with a caller-supplied `/usr` of an FHS app gives every glibc
+  of the FHS root (`fhs.glibcEtc`) the same read-only `<glibc>/etc` links to
+  `/etc/ld.so.cache` and `/etc/ld.so.conf` as FHS mode, so a Nix glibc that
+  pressure-vessel takes over from `/run/parent` reads the runtime's cache
+  (it found none before, and Steam's `steamrt64` client could not load
+  `libXtst.so.6` from the runtime). Test: `vm-fhs-libs`.
 
 ### Sandboxing
 
@@ -209,9 +215,37 @@ The first release (v1). Everything below is new.
   the cookie), and
   `flatpak` keeps the declared permissions. The report marks X11 apps and
   every rewritten app `CHECK`. This changes what Flathub-matched apps with
-  `wayland` and `x11` get on a Wayland session (234 Flathub apps); those
-  that need X11 anyway (Java AWT/Swing, SDL's x11 driver, Wine's X11
-  driver) have no window there until `apps.<name>.x11 = "flatpak"` is set.
+  `wayland` and `x11` get on a Wayland session (234 Flathub apps): those
+  that need X11 anyway have no window there until
+  `apps.<name>.x11 = "flatpak"` is set, except X11-only clients, which keep
+  their X11. The build keeps it only on positive evidence and removes it
+  in every unclear case (fail-closed): no Wayland window code (xdg-shell,
+  `xdg_wm_base`) in the programs the app runs (exec targets of its wrappers
+  only; of a binary wrapper, the first argument of its embedded
+  `makeCWrapper` command), the libraries they link or `dlopen()` through
+  their `RUNPATH`, the ELF files of the app's own packages, the shared
+  objects under `lib/` of the packages of those libraries and the shared
+  objects in the library directories its wrappers name (`QT_PLUGIN_PATH`,
+  `LD_LIBRARY_PATH`, whatever the variable); that search complete (no
+  bound cut it short; a depth bound only when it hides a file to read);
+  and a program the app runs, an ELF file of its package or a
+  library directly in its `DT_NEEDED` list imports an X11 connection call
+  (`XOpenDisplay`, `xcb_connect`, the X Toolkit's `XtOpenApplication` and
+  kin) as an undefined dynamic symbol, which linking libX11 alone does not
+  do (docs/wayland-only.md 2.6, with measurements: xterm, xeyes, st, feh,
+  mupdf-x11, emacs' Lucid build and Octave keep X11; GTK, Qt 5 and 6, SDL,
+  Electron/Chromium, Firefox, Wine, Python, Eclipse and Nyxt apps lose it,
+  and so do apps that need X11 but that the detection cannot tell apart:
+  Java apps, whose JDK links GTK 3 or puts it on `LD_LIBRARY_PATH`,
+  tigervnc's viewer, the Steam client).
+  The report says `CHECK: X11 kept: <program> uses X11 (imports <symbol>)
+  and has no Wayland client code` or `CHECK: X11 removed
+  (wayland-preferred): no Wayland window code found, but no X11-only
+  evidence either`; the manifest's `x11.detection` has the evidence. An
+  explicit `apps.<name>.x11` overrides the detection, and it never adds
+  X11. Apps that have a Wayland backend but force X11 themselves
+  (`GDK_BACKEND=x11`, SDL's x11 driver) need `apps.<name>.x11 = "flatpak"`
+  as well.
 - Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
   6.12+): the sandbox cannot connect to abstract unix sockets created
   outside it (with `--share=network`: the X server's, other sandboxes',

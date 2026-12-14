@@ -642,8 +642,13 @@ would do, plus the request's modifiers:
   `/run/parent/run/opengl-driver{,-32} → /run/opengl-driver{,-32}`, because
   on NixOS the parent's libraries resolve to store paths
   **[unverified: pressure-vessel's driver path translation must be checked
-  with a real Steam Linux Runtime]**. No ld.so cache is provided (Flatpak
-  does not either with a custom `/usr`);
+  with a real Steam Linux Runtime]**. No ld.so cache of flatnix's own is
+  provided (Flatpak does not either with a custom `/usr`): `/etc/ld.so.cache`
+  and `/etc/ld.so.conf` are the tree's. For an FHS caller every glibc of
+  its root (`fhs.glibcEtc`, 64- and 32-bit) gets the same read-only
+  `<glibc>/etc` with links to `/etc/ld.so.cache` and `/etc/ld.so.conf` as
+  in FHS mode, so a Nix glibc that pressure-vessel takes over from
+  `/run/parent` reads the runtime's cache (§5.3 notes);
 * `app-fd`: mounted read-only at `/app` (same check); `EMPTY_APP`: an empty
   `/app`; `/run/parent/app` is an empty directory (flatnix apps have no
   `/app`);
@@ -940,9 +945,11 @@ A wrapper script execs a store path that it has in command position: at
 the start of a line or of a command, after `exec` and its options, quoted
 or not. A path it only names (`export PUPPETEER_EXECUTABLE_PATH=/nix/store/…`,
 `--browser /nix/store/…`) is not a program the group runs. A binary
-wrapper execs a store path that is a C string of its own (makeBinaryWrapper's
-`execv` target), not the value in a `NAME=value` string; the values it
-passes to `setenv()` look the same and count as well. The setuid helper is
+wrapper execs the first argument of the `makeCWrapper` command that
+makeBinaryWrapper embeds in it. Without that command, every store path
+that is a C string of its own counts (the `execv` target), not the value in
+a `NAME=value` string; the values it passes to `setenv()` look the same
+and count as well. The setuid helper is
 the exception: any program the chain names counts, because nixpkgs'
 wrappers name it in `CHROME_DEVEL_SANDBOX` and a wrong file name only makes
 Chromium stop. The signals can be forged; architecture.md §1 says what that
@@ -1639,7 +1646,22 @@ How the relaunch is built, and where it differs from §5.3:
   linked into `/etc`, except the names flatnix synthesizes (FHS mode's
   `RESERVED_ETC`) — but `ld.so.cache` and `ld.so.conf` **do** come from the
   tree: Flatpak has no ld.so cache of its own with a custom `/usr`, and
-  pressure-vessel ships one in its runtime copy. The time zone goes to
+  pressure-vessel ships one in its runtime copy. For an FHS caller each
+  `fhs.glibcEtc` directory gets a read-only tmpfs with `ld.so.cache` →
+  `/etc/ld.so.cache`, `ld.so.conf` → `/etc/ld.so.conf` and its own `rpc`
+  (FHS mode's mounts, architecture.md §6.14), never a copy of the caller's
+  cache. Nix's glibc has its cache path compiled in as
+  `<glibc>/etc/ld.so.cache`; pressure-vessel runs the container's programs
+  with the glibc of the graphics provider (`/run/parent`, the FHS root) when
+  it is newer than the runtime's, and without these links that glibc
+  finds no cache at all and only its own `lib` directory (Steam's
+  `steamrt64` client then fails to load `libXtst.so.6` from the runtime's
+  `/usr/lib/x86_64-linux-gnu`). The links resolve in the relaunch, so
+  pressure-vessel's Flatpak-mode chain works too: the runtime copy's
+  `etc/ld.so.cache` → `$XDG_RUNTIME_DIR/pressure-vessel/ldso/ld.so.cache`
+  (the per-app runtime directory, shared with the caller) → the cache its
+  adverb regenerates in the relaunch, or `runtime-ld.so.cache` →
+  `/etc/runtime-ld.so.cache`. The time zone goes to
   `/etc/zoneinfo` as in FHS mode (the custom `/usr` is read-only). The FHS
   root (or the two shims of a non-FHS app) is not mounted.
 * **`/run/parent`.** For an FHS caller: the root's `usr` and `etc`

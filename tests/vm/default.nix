@@ -127,6 +127,10 @@ in
   # pressure-vessel-shaped relaunches through Spawn (docs/spawn.md 10.4).
   # Needs Steam (unfree, from a second nixpkgs instance) and ~3 GiB guest RAM.
   vm-steam-fhs = mk ./steam.nix { };
+  # 64-bit libraries of FHS roots (libXtst, as Steam's 64-bit client loads
+  # through dlmopen) through the root's ld.so.cache: plain buildFHSEnv and
+  # flatnix FHS mode, synthetic roots and Steam's.
+  vm-fhs-libs = mk ./fhs-libs.nix { };
 }
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.

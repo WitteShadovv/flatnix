@@ -122,7 +122,8 @@ pub fn apply_caller_env(bw: &mut Bwrap, env: &[(String, String)], unset: &[Strin
 
 /// Section A with a custom /usr: the verified tree at /usr, the usr-merge
 /// links, `<usr>/etc` entries at /etc (through a read-only bind at
-/// /run/flatnix/usr-etc), and the caller's own root at /run/parent.
+/// /run/flatnix/usr-etc), the caller's own root at /run/parent and, for an
+/// FHS caller, the `<glibc>/etc` links to this /etc (fhs::add_glibc_etc_args).
 pub fn add_usr_args(
     bw: &mut Bwrap,
     usr: Exposed,
@@ -178,7 +179,15 @@ pub fn add_usr_args(
             ]);
         }
     }
-    add_parent_args(bw, parent_fhs, closure, gpu)
+    add_parent_args(bw, parent_fhs, closure, gpu)?;
+    // The FHS root's glibc (pressure-vessel takes it over from the graphics
+    // provider, /run/parent) reads <glibc>/etc/ld.so.cache: the same links
+    // to /etc as in FHS mode, so it finds the runtime's libraries through
+    // the runtime's cache, never through a copy of the caller's.
+    if let Some(f) = parent_fhs {
+        fhs::add_glibc_etc_args(bw, f, closure)?;
+    }
+    Ok(())
 }
 
 /// `/run/parent` (flatpak-run.c "Put the real Flatpak runtime in
@@ -366,6 +375,104 @@ mod tests {
             "{}",
             a
         );
+        // a non-FHS caller has no glibc of its own to redirect
+        assert!(!a.contains("--tmpfs"), "{}", a);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `<glibc>/etc` of the glibc this test program runs with, if it is a
+    /// Nix one (`/proc/self/maps`); `None` elsewhere.
+    fn own_glibc_etc() -> Option<String> {
+        let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+        maps.lines()
+            .filter_map(|l| l.split_whitespace().nth(5))
+            .filter(|p| p.ends_with("/lib/libc.so.6"))
+            .filter_map(util::store_root)
+            .map(|r| format!("{}/etc", r))
+            .find(|g| std::path::Path::new(g).is_dir())
+    }
+
+    #[test]
+    fn usr_tree_args_fhs_caller_links_glibc_etc() {
+        // pressure-vessel in a relaunch of an FHS app runs the FHS root's
+        // glibc: its <glibc>/etc/ld.so.{cache,conf} must lead to this /etc
+        // (the runtime's), never to a copy of the caller's cache
+        let base = std::env::temp_dir().join(format!("flatnix-relaunch-fhs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let usr = base.join("usr");
+        std::fs::create_dir_all(usr.join("lib/x86_64-linux-gnu")).unwrap();
+        std::fs::create_dir_all(usr.join("etc")).unwrap();
+        std::fs::write(usr.join("etc/ld.so.cache"), b"x").unwrap();
+        std::os::unix::fs::symlink(
+            "/run/user/1000/pressure-vessel/ldso/ld.so.conf",
+            usr.join("etc/ld.so.conf"),
+        )
+        .unwrap();
+        let root = base.join("0000000000000000000000000000000a-x-fhsenv-rootfs");
+        std::fs::create_dir_all(root.join("usr/lib64")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let open = || Exposed {
+            fd: util::open_fd(
+                usr.to_str().unwrap(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                0,
+            )
+            .unwrap(),
+            dest: usr.to_str().unwrap().into(),
+            writable: false,
+        };
+        let mut fhs = Fhs {
+            bin_sh: String::new(),
+            usr_bin_env: String::new(),
+            rootfs: Some(r.clone()),
+            init: Some(r.clone()),
+            ld_so_conf: vec!["/usr/lib64".into()],
+            glibc_etc: vec![],
+            multi_arch: true,
+            dropped: vec![],
+        };
+        let mut closure = BTreeSet::new();
+        closure.insert(r.clone());
+        // a glibcEtc outside the closure is refused, as in FHS mode
+        fhs.glibc_etc = vec!["/nix/store/0000000000000000000000000000000b-glibc-x/etc".into()];
+        let mut bw = Bwrap::new(true);
+        assert!(add_usr_args(&mut bw, open(), Some(&fhs), &closure, &[]).is_err());
+        let Some(g) = own_glibc_etc() else {
+            eprintln!("no Nix glibc in this process; <glibc>/etc mounts not checked");
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        };
+        // 64- and 32-bit glibc (a missing directory is skipped)
+        let g32 = "/nix/store/0000000000000000000000000000000c-glibc-multi-x/etc".to_string();
+        closure.insert(util::store_root(&g).unwrap());
+        closure.insert(util::store_root(&g32).unwrap());
+        fhs.glibc_etc = vec![g.clone(), g32.clone()];
+        let mut bw = Bwrap::new(true);
+        add_usr_args(&mut bw, open(), Some(&fhs), &closure, &[]).unwrap();
+        let a = bw.render_dry().join(" ");
+        assert!(a.contains("--ro-bind-fd {fd:usr} /usr"), "{}", a);
+        assert!(
+            a.contains("--symlink /run/flatnix/usr-etc/ld.so.cache /etc/ld.so.cache"),
+            "{}",
+            a
+        );
+        assert!(
+            a.contains("--symlink /run/flatnix/usr-etc/ld.so.conf /etc/ld.so.conf"),
+            "{}",
+            a
+        );
+        assert!(
+            a.contains(&format!(
+                "--tmpfs {g} --symlink /etc/ld.so.conf {g}/ld.so.conf --symlink /etc/ld.so.cache {g}/ld.so.cache"
+            )),
+            "{}",
+            a
+        );
+        assert!(a.contains(&format!("--remount-ro {}", g)), "{}", a);
+        assert!(!a.contains(&g32), "{}", a);
+        // no copy of the caller's cache, no FHS-mode cache directory
+        assert!(!a.contains("/run/flatnix/fhs"), "{}", a);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

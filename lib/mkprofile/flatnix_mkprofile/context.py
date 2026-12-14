@@ -1110,6 +1110,15 @@ def x11_grants(ctx):
     )
 
 
+def x11_fallback_applies(ctx):
+    """True if `wayland-preferred` rewrites the context's X11 grant to
+    `fallback-x11` (apply_x11_policy action `fallback`): the app has
+    `wayland` and an `x11` grant that `fallback-x11` does not already
+    override."""
+    wayland, x11, fallback = x11_grants(ctx)
+    return wayland and x11 is not None and not (fallback and x11 == "always")
+
+
 def apply_x11_policy(ctx, mode):
     """Rewrite the socket table of the final context for X11 policy `mode`
     and return the action (manifest `x11.action`):
@@ -1145,7 +1154,7 @@ def apply_x11_policy(ctx, mode):
         if x11 is not None and not fallback:
             return "kept-x11-only"
         return "no-display" if fallback else "none"
-    if x11 is None or fallback and x11 == "always":
+    if not x11_fallback_applies(ctx):
         # nothing granted, or fallback-x11 already overrides x11
         # (Flatpak's compute_allowed)
         return "none"
