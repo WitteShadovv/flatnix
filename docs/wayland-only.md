@@ -535,8 +535,15 @@ updated for the abstract-socket rows.
   socket (`@/tmp/.X11-unix/X0`; wlroots' Xwayland accepts local clients
   without a cookie). Under `x11 = "deny"` and `shared=network`,
   `landlock = "auto"` now acts as `require` (the launch fails with exit
-  126 without Landlock). Under any policy but `flatpak`, a launch that
-  withholds X11 from a network app while `DISPLAY` names a local display
+  126 without Landlock). Reconsidered for older kernels (< 6.12, or
+  Landlock not in `lsm=`): kept, because `deny` is an explicit opt-in that
+  promises no X11 at all, and without the abstract scope a network app
+  can still reach the X server; failing open would break that promise
+  silently. The default `wayland-preferred` is unaffected (it warns), and
+  the error names the explicit escape hatch `apps.<name>.landlock = "off"`.
+  The rule applies whether or not the host runs an X server: the launcher
+  cannot tell reliably (Xwayland may start on demand). Under any policy
+  but `flatpak`, a launch that withholds X11 from a network app while `DISPLAY` names a local display
   and no abstract-socket scope applies prints a warning, and the report
   has a `CHECK` for `landlock = "off"`.
 * **[verify] items:** bwrap's set-up under the domain (mounts,

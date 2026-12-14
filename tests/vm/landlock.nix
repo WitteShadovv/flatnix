@@ -389,7 +389,7 @@ in
 
               with subtest("x11 = deny with the network fails closed; others warn"):
                   st, out, err = inside("denynet", "true", X11ENV)
-                  check(st == 126 and "x11 = deny" in err, f"denynet: {st}\n{err[-2000:]}")
+                  check(st == 126 and "x11 = deny" in err and 'landlock = "off"' in err, f"denynet: {st}\n{err[-2000:]}")
                   st, out, err = inside("denyoff", "true", X11ENV)
                   check(st == 0 and WITHHELD in err, f"denyoff: {st}\n{err[-2000:]}")
                   st, out, err = inside("net", "true", X11ENV)

@@ -183,7 +183,13 @@ pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
         None
     };
     let without = |why: String| match required {
-        Some(r) => Err(format!("{}, but {}", r, why)),
+        Some(r) if f.mode == "require" => Err(format!("{}, but {}", r, why)),
+        // an older kernel: say how to accept the risk explicitly
+        Some(r) => Err(format!(
+            "{}, but {}; apps.<name>.landlock = \"off\" runs it without (the X server's \
+             abstract socket then stays reachable), x11 = \"wayland-preferred\" only warns",
+            r, why
+        )),
         None => Ok((None, why)),
     };
     if f.bwrap_setuid {
@@ -320,6 +326,7 @@ mod tests {
             f.network = true;
             let e = decide(&f).unwrap_err();
             assert!(e.contains("x11 = deny"), "{}", e);
+            assert!(e.contains("landlock = \"off\""), "{}", e);
             f.network = false;
             assert!(decide(&f).unwrap().0.is_none());
             f.network = true;

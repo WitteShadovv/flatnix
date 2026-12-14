@@ -119,8 +119,11 @@ Two defaults are stricter than Flatpak
   names a local display, and the report has a `CHECK` for
   `landlock = "off"`. Under `x11 = "deny"` an app with the network fails
   closed instead: `landlock = "auto"` then acts like `"require"` and refuses
-  to start (exit 126) without Landlock. `landlock = "require"` does this for
-  every app.
+  to start (exit 126) without Landlock; on a kernel older than 6.12 that is
+  every network app under `x11 = "deny"`. `apps.<name>.landlock = "off"`
+  accepts the risk for one app (the error says so); the default
+  `wayland-preferred` never refuses, it warns. `landlock = "require"`
+  refuses for every app.
 
 **What a sandboxed package ships is untrusted too.** Flatpak ties an app ID
 to the remote that signed the app; a Nix package names its own desktop and
