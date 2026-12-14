@@ -138,10 +138,18 @@ fn main() {
                         .iter()
                         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
                         .collect();
+                    let landlock = match &d.landlock {
+                        Some(p) => serde_json::json!({
+                            "abi": p.abi,
+                            "scoped": run::landlock::scope_names(p.scoped),
+                        }),
+                        None => serde_json::Value::Null,
+                    };
                     let j = serde_json::json!({
                         "bwrap": json_str(&d.bwrap),
                         "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
                         "env": env,
+                        "landlock": landlock,
                     });
                     println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
                 }

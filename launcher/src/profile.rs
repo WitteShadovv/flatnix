@@ -218,6 +218,22 @@ pub struct Options {
     /// 6.13). On unless the profile says otherwise.
     #[serde(default = "default_true")]
     pub host_theming: bool,
+    /// X11 policy (docs/wayland-only.md 2): flatpak | wayland-preferred |
+    /// deny. Profiles without it were built before the policy existed and
+    /// mean `flatpak`.
+    #[serde(default = "default_x11")]
+    pub x11: String,
+    /// Landlock IPC scoping (docs/wayland-only.md 3): auto | require | off.
+    #[serde(default = "default_landlock")]
+    pub landlock: String,
+}
+
+fn default_x11() -> String {
+    "flatpak".into()
+}
+
+fn default_landlock() -> String {
+    "auto".into()
 }
 
 fn default_true() -> bool {
@@ -371,6 +387,18 @@ impl Profile {
                 o.wayland_security_context
             ));
         }
+        if !context::X11_POLICIES.contains(&o.x11.as_str()) {
+            return Err(format!("invalid options.x11 {:?}", o.x11));
+        }
+        if !matches!(o.landlock.as_str(), "auto" | "require" | "off") {
+            return Err(format!("invalid options.landlock {:?}", o.landlock));
+        }
+        if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
+            return Err(format!(
+                "{} (permissions.context.sockets {:?})",
+                why, self.permissions.context.sockets
+            ));
+        }
         for n in &o.extra_env_passthrough {
             if !is_valid_env_name(n) {
                 return Err(format!("invalid options.extraEnvPassthrough entry {:?}", n));
@@ -461,6 +489,71 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).unwrap().options.host_theming);
         v["options"]["hostTheming"] = serde_json::json!(false);
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.host_theming);
+    }
+
+    #[test]
+    fn x11_and_landlock_options() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(
+            (p.options.x11.as_str(), p.options.landlock.as_str()),
+            ("wayland-preferred", "auto")
+        );
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        // older profiles: no policy
+        v["options"].as_object_mut().unwrap().remove("x11");
+        v["options"].as_object_mut().unwrap().remove("landlock");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            (p.options.x11.as_str(), p.options.landlock.as_str()),
+            ("flatpak", "auto")
+        );
+        v["options"]["x11"] = serde_json::json!("wayland-only");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        v["options"]["x11"] = serde_json::json!("flatpak");
+        v["options"]["landlock"] = serde_json::json!(true);
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        v["options"]["landlock"] = serde_json::json!("require");
+        assert!(Profile::from_json(&v.to_string()).is_ok());
+        // contexts that contradict the policy are refused (exit 125)
+        for (mode, sockets, ok) in [
+            ("flatpak", vec!["wayland", "x11"], true),
+            ("wayland-preferred", vec!["wayland", "x11"], false),
+            ("wayland-preferred", vec!["fallback-x11", "wayland", "x11"], true),
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:x11:has-wayland", "wayland"],
+                false,
+            ),
+            ("wayland-preferred", vec!["fallback-x11", "wayland"], true),
+            ("wayland-preferred", vec!["x11"], true),
+            // conditional wayland counts as wayland
+            ("wayland-preferred", vec!["if:wayland:has-wayland", "x11"], false),
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:wayland:has-wayland"],
+                true,
+            ),
+            ("deny", vec!["x11"], false),
+            ("deny", vec!["fallback-x11", "wayland"], false),
+            ("deny", vec!["wayland"], true),
+            // a bare name followed by `if:<name>:...` is only a conditional
+            // grant (flatpak_permissions_from_strv): it does not override x11
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:fallback-x11:!has-wayland", "wayland", "x11"],
+                false,
+            ),
+            (
+                "wayland-preferred",
+                vec!["if:fallback-x11:!has-wayland", "wayland", "x11"],
+                false,
+            ),
+            ("deny", vec!["if:fallback-x11:!has-wayland", "wayland"], false),
+        ] {
+            v["options"]["x11"] = serde_json::json!(mode);
+            v["permissions"]["context"]["sockets"] = serde_json::json!(sockets);
+            assert_eq!(Profile::from_json(&v.to_string()).is_ok(), ok, "{} {:?}", mode, sockets);
+        }
     }
 
     #[test]

@@ -120,7 +120,13 @@ in
         apps = {
           flatnix-vmtest-pulse.permissions = [ "--socket=pulseaudio" ];
           flatnix-vmtest-pw.permissions = [ "--filesystem=xdg-run/pipewire-0" ];
-          flatnix-vmtest-x11.permissions = [ "--socket=x11" ];
+          # raw X11 next to Wayland needs the per-app policy key: under the
+          # default x11 = "wayland-preferred" the grant becomes fallback-x11
+          # (vm-x11-policy)
+          flatnix-vmtest-x11 = {
+            permissions = [ "--socket=x11" ];
+            x11 = "flatpak";
+          };
           flatnix-vmtest-a11y.permissions = [
             "--talk-name=org.flatnix.A11ySecret"
             "--own-name=org.flatnix.A11yOwn"

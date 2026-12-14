@@ -55,6 +55,8 @@ let
       environment
       envPassthrough
       hostTheming
+      x11
+      landlock
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -91,6 +93,8 @@ let
         a11yBus
         runtimeOverrides
         hostTheming
+        x11
+        landlock
         ;
     };
     tools = checkedTools;

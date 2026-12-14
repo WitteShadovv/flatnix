@@ -19,6 +19,23 @@
 #     security context (sandbox_engine org.flatpak, sandbox_app_id = app ID);
 #   * a grim screenshot of each window is copied to the test output.
 #
+#
+# X11 policy (docs/wayland-only.md 2.3), with the default wayland-preferred
+# and Xwayland available on the host (sway's :0, DISPLAY passed to the
+# apps): no app gets X11, and each must still render natively through
+# Wayland (an xdg_shell view, not Xwayland):
+#   * element-desktop and chromium declare wayland + x11 on Flathub: x11
+#     becomes fallback-x11 (layer policy:x11=wayland-preferred);
+#   * signal-desktop declares wayland + fallback-x11; the test grants it
+#     raw X11 in `apps.signal-desktop.permissions` (`--socket=x11`, which
+#     resets fallback-x11 as in Flatpak's merge): a user grant is rewritten
+#     the same way;
+#   * the policy adds no Ozone variables or arguments (no per-tool
+#     settings, docs/wayland-only.md 0): no app is started with an
+#     --ozone-platform flag, so each picks Wayland on its own (Electron 38
+#     and Chromium 140 and later default to --ozone-platform=auto);
+#   * the window owner has no DISPLAY and an empty /tmp/.X11-unix.
+#
 # With innerSandbox = true (vm-electron-inner-sandbox, the negative control)
 # the user layer unsets the variable again, and chromium's own wrapper
 # script is started through flatnix-run with the same profile but as an
@@ -56,7 +73,8 @@ let
       bin = "chromium";
       layer = "nix-chromium:base";
       kind = "chromium";
-      args = "--disable-gpu --ozone-platform=wayland --no-first-run about:blank";
+      # no --ozone-platform: Chromium picks Wayland on its own
+      args = "--disable-gpu --no-first-run about:blank";
     };
   };
   # Distinct colours and non-black pixel share of a binary PPM (grim -t ppm):
@@ -96,11 +114,16 @@ in
       virtualisation.cores = lib.mkForce 4;
       security.flatnix = {
         enable = true;
-        apps = lib.mkIf innerSandbox (
-          lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
-            lib.filterAttrs (_: a: a.kind == "electron") apps
-          )
-        );
+        apps = lib.mkMerge [
+          # raw X11 granted by the user next to Wayland (test fixture,
+          # docs/wayland-only.md 2.1): still rewritten to fallback-x11
+          { signal-desktop.permissions = [ "--socket=x11" ]; }
+          (lib.mkIf innerSandbox (
+            lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
+              lib.filterAttrs (_: a: a.kind == "electron") apps
+            )
+          ))
+        ];
       };
       environment.systemPackages = [
         pkgs.element-desktop
@@ -142,6 +165,10 @@ in
 
       with subtest("session preconditions (sway, portal, host services)"):
           start_session()
+          # Xwayland is available on the host (sway's lazy :0) and every app
+          # is started with DISPLAY=:0: the policy, not its absence, keeps
+          # X11 away
+          machine.wait_until_succeeds("test -S /tmp/.X11-unix/X0", timeout=30)
 
       if not CFG["preconditionsOnly"]:
           for name, a in APPS.items():
@@ -158,6 +185,15 @@ in
                   extra = prof["command"].get("extraArgs", [])
                   machine.log(f"{name}: layers {layers}, environment {env}, extraArgs {extra}")
                   check(a["layer"] in layers, f"{a['layer']} not in {layers}")
+                  # X11 policy: no unconditional x11, the policy layer, and no
+                  # per-tool Ozone settings
+                  socks = prof["permissions"]["context"]["sockets"]
+                  check("wayland" in socks and "x11" not in socks and "fallback-x11" in socks, f"sockets {socks}")
+                  check("policy:x11=wayland-preferred" in layers, f"no policy layer: {layers}")
+                  check(not any(ln.startswith("nix-ozone") for ln in layers), f"nix-ozone layer: {layers}")
+                  check(not any("OZONE" in k for k in env), f"Ozone variables: {env}")
+                  check(not any("ozone" in x for x in extra), f"Ozone arguments: {extra}")
+                  check(prof["options"]["x11"] == "wayland-preferred", f"options {prof['options']}")
                   if a["kind"] == "chromium":
                       check(extra == ["--no-sandbox"], f"extraArgs {extra}")
                       check("ELECTRON_DISABLE_SANDBOX" not in env, f"environment {env}")
@@ -198,7 +234,7 @@ in
                       # LimitCORE=0 in the negative control: as above, a dying
                       # app must not stay "active" while its core is written
                       limit = " --property=LimitCORE=0" if INNER_SANDBOX else ""
-                      alice(f"systemd-run --user --unit={unit} --property=Type=exec{limit} {bin_path} {a['args']}")
+                      alice(f"systemd-run --user --unit={unit} --property=Type=exec{limit} --setenv=DISPLAY=:0 {bin_path} {a['args']}")
                       # 20 s as the task demands; Electron with software GL is slow
                       machine.sleep(20)
                       active = machine.execute(as_alice(f"systemctl --user is-active {unit}"))[1].strip()
@@ -239,8 +275,12 @@ in
                   check(bool(mine), f"no window of {app_id} in sway's tree: {allv}")
                   v = mine[0]
                   check(v.get("sandbox_engine") == "org.flatpak", f"sandbox_engine {v.get('sandbox_engine')}")
+                  # native Wayland, not an Xwayland view
                   check(v.get("shell") == "xdg_shell", f"shell {v.get('shell')}")
                   pid = v["pid"]
+                  environ = sh(f"tr '\\0' '\\n' < /proc/{pid}/environ").splitlines()
+                  check(not any(e.startswith("DISPLAY=") for e in environ), f"DISPLAY inside: {[e for e in environ if 'DISPLAY' in e]}")
+                  check(sh(f"ls -A /proc/{pid}/root/tmp/.X11-unix").strip() == "", "/tmp/.X11-unix not empty inside")
                   info = sh(f"cat /proc/{pid}/root/.flatpak-info")
                   check(f"name={app_id}" in info, f"pid {pid} /.flatpak-info:\n{info}")
                   check(status_field(pid, "Seccomp") == "2", "window owner has no seccomp filter")

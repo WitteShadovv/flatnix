@@ -207,7 +207,16 @@ of the wrapper's primary output):
       "launcherTrusted": null,         // launcher entries left alone: true if the configuration wrote them
       "launcherTargets": [],           // launcher entries left alone: store names of the packages they start
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
-      "pname": "gnome-text-editor"     // the `apps.<pname>` key that applies to the group
+      "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
+      "x11": {                         // the X11 policy of this group (docs/wayland-only.md 2.5)
+        "mode": "wayland-preferred",   // effective options.x11
+        "action": "fallback",          // none | fallback | kept-x11-only | denied | no-display
+        "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
+        "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
+        "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
+        "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
+      },
+      "landlock": "auto"               // effective options.landlock
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -247,12 +256,14 @@ of the wrapper's primary output):
     , environment ? { }           # attrsOf (nullOr str); null = unset
     , envPassthrough ? [ ]        # extra host env names
     , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
+    , x11 ? null                  # X11 policy of this app (null: options.x11)
+    , landlock ? null             # Landlock scoping of this app (null: options.landlock)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
-    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; }
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
     }: <derivation>;
@@ -313,7 +324,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
-    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { … }; };
@@ -403,6 +414,8 @@ names under `security.flatnix`.
 | `homeManager.enable` | bool | `true` | NixOS only: inject the HM module into `home-manager.sharedModules` when HM's NixOS module is present |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
 | `wayland.securityContext` | enum `"auto"` `"require"` `"off"` | `"auto"` | profile option |
+| `x11` | enum `"flatpak"` `"wayland-preferred"` `"deny"` | `"wayland-preferred"` | profile `options.x11`: the X11 policy layer (architecture.md §5.3 item 5, docs/wayland-only.md) |
+| `landlock` | enum `"auto"` `"require"` `"off"` | `"auto"` | profile `options.landlock`: Landlock IPC scoping (architecture.md §6.9) |
 | `systemdScope` | bool | `true` | profile option |
 | `hostClosureFallback` | enum `"nix-store"` `"none"` | `"nix-store"` | profile `hostClosures.fallback` |
 
@@ -418,6 +431,8 @@ names under `security.flatnix`.
 | `environment` | attrsOf (nullOr str) | `{ }` | like `--env=K=V` (null = `--unset-env=K`); not filtered |
 | `envPassthrough` | listOf str | `[ ]` | profile `options.extraEnvPassthrough` |
 | `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
+| `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
+| `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
 
 Read-only results: `system.build.flatnixReport` (NixOS) and
 `home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`

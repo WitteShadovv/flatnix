@@ -83,6 +83,8 @@
     "a11yBus": true,
     "runtimeOverrides": false,
     "hostTheming": true,
+    "x11": "wayland-preferred",
+    "landlock": "auto",
     "extraEnvPassthrough": []
   }
 }

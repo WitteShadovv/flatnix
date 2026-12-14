@@ -1082,14 +1082,13 @@ def check_common_sandbox(
                 )
         socks = probe["sockets"]
         sockets_ctx = set(klist(info["Context"].get("sockets")))
-        shared = set(klist(info["Context"].get("shared")))
         for s in FORBIDDEN_SOCKETS:
             if s.startswith("x11") and "x11" in sockets_ctx:
                 continue
-            if s == "x11_abstract" and "network" in shared:
-                # abstract sockets live in the network namespace: with
-                # shared=network Flatpak exposes them too
-                continue
+            # abstract sockets live in the network namespace: with
+            # shared=network Flatpak exposes them too, but the Landlock
+            # abstract-socket scope (default `auto`, the test kernel has
+            # ABI >= 6) refuses them (docs/wayland-only.md 3)
             v = socks.get(s)
             check(v is None or v.get("reachable") is not True, f"host socket {s} reachable: {v}")
         # wayland socket allowed by every profile used here

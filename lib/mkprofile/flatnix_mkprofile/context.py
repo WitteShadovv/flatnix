@@ -1054,6 +1054,107 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
     ]
 
 
+# ---------------------------------------------------------------------------
+# X11 policy (docs/wayland-only.md 2): `security.flatnix.x11`.
+
+X11_MODES = ("flatpak", "wayland-preferred", "deny")
+LANDLOCK_MODES = ("auto", "require", "off")
+
+
+def x11_grants(ctx):
+    """(wayland, x11, fallback) of a context's socket table: wayland granted
+    in any form (unconditionally or `--socket-if`: an app that gets Wayland
+    at launch must not keep raw X11 next to it), fallback-x11 as an
+    unconditional grant, x11 as "always", "conditional" or None."""
+    t = ctx.sockets.table
+    x = t.get("x11")
+    x11 = "always" if x is not None and x.allowed else None
+    if x11 is None and x is not None and x.conditionals:
+        x11 = "conditional"
+    w = t.get("wayland")
+    return (
+        w is not None and (w.allowed or bool(w.conditionals)),
+        x11,
+        ctx.sockets.allows_unconditionally("fallback-x11"),
+    )
+
+
+def apply_x11_policy(ctx, mode):
+    """Rewrite the socket table of the final context for X11 policy `mode`
+    and return the action (manifest `x11.action`):
+
+    * `none`: nothing to do (also every `flatpak` case);
+    * `fallback`: wayland-preferred, the app has `wayland` (also a
+      conditional grant), its `x11` grant becomes `fallback-x11` (X11 only
+      when the session has no Wayland: Flatpak's own semantics, evaluated
+      by the launcher);
+    * `kept-x11-only`: wayland-preferred, X11 without `wayland`: unchanged;
+    * `denied`: deny, X11 removed, the app keeps `wayland`;
+    * `no-display`: no display on a Wayland session (deny without
+      `wayland`, or `fallback-x11` without `wayland` in any mode but flatpak).
+
+    Only the app's own (and the user's) grants count: nothing here adds
+    `wayland` to an app that did not ask for it (docs/wayland-only.md 0).
+    """
+    if mode not in X11_MODES:
+        raise ContextError(f"invalid x11 policy {mode!r}")
+    if mode == "flatpak":
+        return "none"
+    wayland, x11, fallback = x11_grants(ctx)
+    t = ctx.sockets.table
+    if mode == "deny":
+        had = x11 is not None or fallback
+        t.pop("x11", None)
+        t.pop("fallback-x11", None)
+        if not had:
+            return "none"
+        return "denied" if wayland else "no-display"
+    # wayland-preferred
+    if not wayland:
+        if x11 is not None and not fallback:
+            return "kept-x11-only"
+        return "no-display" if fallback else "none"
+    if x11 is None or fallback and x11 == "always":
+        # nothing granted, or fallback-x11 already overrides x11
+        # (Flatpak's compute_allowed)
+        return "none"
+    t.pop("x11", None)
+    ctx.sockets.ensure("fallback-x11").set_allowed()
+    return "fallback"
+
+
+def x11_policy_conflict(sockets, mode):
+    """Why a profile's `sockets` list (profile serialization) contradicts
+    X11 policy `mode`, or None. The launcher repeats this check.
+
+    The list is parsed with Flatpak's rules (flatpak_permissions_from_strv)
+    rather than matched as strings: a bare name followed by `if:<name>:...`
+    is only a conditional grant there (the backwards-compatible spelling),
+    so a bare `fallback-x11` next to `if:fallback-x11:<cond>` does not make
+    an unconditional `x11` harmless."""
+    t = Permissions(SOCKETS)
+    t.from_strv(list(sockets))
+
+    def grant(name):
+        p = t.table.get(name)
+        if p is None:
+            return None
+        if p.allowed:
+            return "always"
+        return "conditional" if p.conditionals else None
+
+    wayland, x11, fallback = grant("wayland"), grant("x11"), grant("fallback-x11")
+    if mode == "deny" and (x11 or fallback):
+        return "x11 = deny, but the profile grants X11"
+    if (
+        mode == "wayland-preferred"
+        and wayland
+        and (x11 == "conditional" or (x11 == "always" and fallback != "always"))
+    ):
+        return "x11 = wayland-preferred, but the profile grants x11 next to wayland"
+    return None
+
+
 def entry_for_arch(entry, arch):
     """Apply archOverrides.<arch> (null = absent on that arch)."""
     ov = (entry.get("archOverrides") or {}).get(arch)

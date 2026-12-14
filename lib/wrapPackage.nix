@@ -63,6 +63,8 @@ let
     a11yBus = true;
     runtimeOverrides = false;
     hostTheming = true;
+    x11 = "wayland-preferred";
+    landlock = "auto";
     extraEnvPassthrough = [ ];
   };
 
@@ -81,6 +83,8 @@ let
     envPassthrough = [ ];
     # null: the global options.hostTheming
     hostTheming = null;
+    x11 = null;
+    landlock = null;
   };
 
   # Normalize one apps.<name> entry (module submodule or plain attrset).
@@ -111,6 +115,8 @@ let
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
+    x11 = if b.x11 != null then b.x11 else a.x11;
+    landlock = if b.landlock != null then b.landlock else a.landlock;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -444,6 +450,8 @@ let
       environment ? { },
       envPassthrough ? [ ],
       hostTheming ? null,
+      x11 ? null,
+      landlock ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -477,6 +485,8 @@ let
           environment
           envPassthrough
           hostTheming
+          x11
+          landlock
           ;
         enable = true;
       };
@@ -504,6 +514,8 @@ let
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
         hostTheming = args.hostTheming or null;
+        x11 = args.x11 or null;
+        landlock = args.landlock or null;
         enable = true;
       };
     in
