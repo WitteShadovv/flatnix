@@ -352,7 +352,37 @@ fn resolve_command(p: &Profile, argv: &[OsString], closure: &BTreeSet<String>) -
     if !util::exists(&resolved) {
         return Err(Error::notfound(format!("{}: no such file", resolved)));
     }
-    Ok((resolved.clone(), with_extra_args(p, &resolved, args)))
+    let args = with_extra_args(p, &resolved, args);
+    with_wrapper(p, resolved, args, closure)
+}
+
+/// `command.wrapper` (docs/spawn.md 6.2): when the command is one of the
+/// group's own programs, the wrapper programs go in front of it
+/// (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`). Every entry must
+/// be in the store closure, like the command itself.
+fn with_wrapper(
+    p: &Profile,
+    resolved: String,
+    args: Vec<OsString>,
+    closure: &BTreeSet<String>,
+) -> Result<(String, Vec<OsString>)> {
+    let c = &p.command;
+    if c.wrapper.is_empty() || !c.binaries.values().any(|b| *b == resolved) {
+        return Ok((resolved, args));
+    }
+    for w in &c.wrapper {
+        let in_closure = util::store_root(w).is_some_and(|r| closure.contains(&r));
+        if !in_closure {
+            return Err(Error::usage(format!(
+                "refusing command.wrapper {} (not in storeClosure)",
+                w
+            )));
+        }
+    }
+    let mut out: Vec<OsString> = c.wrapper[1..].iter().map(OsString::from).collect();
+    out.push(OsString::from(resolved));
+    out.extend(args);
+    Ok((c.wrapper[0].clone(), out))
 }
 
 /// `command.extraArgs` go right after the command, before the caller's
@@ -367,7 +397,7 @@ fn with_extra_args(p: &Profile, resolved: &str, args: Vec<OsString>) -> Vec<OsSt
     c.extra_args.iter().map(OsString::from).chain(args).collect()
 }
 
-fn read_store_closure(p: &Profile) -> Result<BTreeSet<String>> {
+pub(crate) fn read_store_closure(p: &Profile) -> Result<BTreeSet<String>> {
     let data = std::fs::read_to_string(&p.store_closure)
         .map_err(|e| Error::usage(format!("cannot read storeClosure {}: {}", p.store_closure, e)))?;
     let mut set = BTreeSet::new();
@@ -3228,6 +3258,32 @@ mod tests {
         );
         // another program of the closure (a shell, a helper) is left alone
         assert_eq!(with_extra_args(&p, &p.fhs.bin_sh.clone(), args()), args());
+    }
+
+    #[test]
+    fn wrapper_only_for_own_programs() {
+        let mut p =
+            Profile::from_json(include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json")).unwrap();
+        let own = p.command.binaries.values().next().unwrap().clone();
+        let wrap = "/nix/store/00000000000000000000000000000000-zypak/bin/flatnix-zypak-launch".to_string();
+        let args = || vec![OsString::from("--new-window")];
+        let mut closure: BTreeSet<String> = BTreeSet::new();
+        // no wrapper: unchanged
+        assert_eq!(
+            with_wrapper(&p, own.clone(), args(), &closure).unwrap(),
+            (own.clone(), args())
+        );
+        p.command.wrapper = vec![wrap.clone()];
+        // a wrapper outside the closure is refused
+        assert!(with_wrapper(&p, own.clone(), args(), &closure).is_err());
+        closure.insert(util::store_root(&wrap).unwrap());
+        assert_eq!(
+            with_wrapper(&p, own.clone(), args(), &closure).unwrap(),
+            (wrap.clone(), vec![OsString::from(&own), OsString::from("--new-window")])
+        );
+        // another program of the closure is left alone
+        let sh = p.fhs.bin_sh.clone();
+        assert_eq!(with_wrapper(&p, sh.clone(), args(), &closure).unwrap(), (sh, args()));
     }
 
     #[test]

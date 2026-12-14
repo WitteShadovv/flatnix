@@ -1,0 +1,166 @@
+diff --git a/src/preload/child/spawn_strategy/chroot_fake.cc b/src/preload/child/spawn_strategy/chroot_fake.cc
+index 4f0dae6..9d2133a 100644
+--- a/src/preload/child/spawn_strategy/chroot_fake.cc
++++ b/src/preload/child/spawn_strategy/chroot_fake.cc
+@@ -20,6 +20,21 @@ constexpr std::string_view kSandboxTestPath = "/proc/self/exe";
+
+ }  // namespace
+
++namespace {
++
++int FakeOpen(const char* path, int flags, int mode) {
++  if (path != nullptr && path == kSandboxTestPath) {
++    errno = ENOENT;
++    return -1;
++  }
++
++  // On x64 systems, off64_t and off_t are the same at the ABI level, so O_LARGEFILE
++  // isn't needed.
++  return syscall(__NR_openat, AT_FDCWD, path, flags, mode);
++}
++
++}  // namespace
++
+ // The syscall *must* be used directly, as TCMalloc calls open very early on and therefore many
+ // memory allocations will cause it to crash.
+ DECLARE_OVERRIDE_THROW(int, open64, const char* path, int flags, ...) {
+@@ -33,12 +48,28 @@ DECLARE_OVERRIDE_THROW(int, open64, const char* path, int flags, ...) {
+     va_end(va);
+   }
+
+-  if (path == kSandboxTestPath) {
+-    errno = ENOENT;
+-    return -1;
++  return FakeOpen(path, flags, mode);
++}
++
++// open is an alias of open64 on 64-bit glibc, but binaries may import either
++// name, and _FORTIFY_SOURCE builds call the __open*_2 variants.
++DECLARE_OVERRIDE_THROW(int, open, const char* path, int flags, ...) {
++  int mode = 0;
++
++  if (__OPEN_NEEDS_MODE(flags)) {
++    va_list va;
++    va_start(va, flags);
++    mode = va_arg(va, int);
++    va_end(va);
+   }
+
+-  // On x64 systems, off64_t and off_t are the same at the ABI level, so O_LARGEFILE
+-  // isn't needed.
+-  return syscall(__NR_openat, AT_FDCWD, path, flags, mode);
++  return FakeOpen(path, flags, mode);
++}
++
++DECLARE_OVERRIDE_THROW(int, __open64_2, const char* path, int flags) {
++  return FakeOpen(path, flags, 0);
++}
++
++DECLARE_OVERRIDE_THROW(int, __open_2, const char* path, int flags) {
++  return FakeOpen(path, flags, 0);
+ }
+diff --git a/src/preload/host/sandbox_suid.cc b/src/preload/host/sandbox_suid.cc
+index 41c876e..118694b 100644
+--- a/src/preload/host/sandbox_suid.cc
++++ b/src/preload/host/sandbox_suid.cc
+@@ -3,6 +3,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+
++#include <fcntl.h>
++#include <string.h>
+ #include <sys/stat.h>
+
+ #include "base/base.h"
+@@ -13,6 +15,19 @@
+
+ using namespace zypak;
+
++namespace {
++
++template <typename T>
++void FakeSandboxStat(T* buf) {
++  memset(buf, 0, sizeof(*buf));
++  buf->st_uid = 0;
++  buf->st_gid = 0;
++  buf->st_nlink = 1;
++  buf->st_mode = S_IFREG | S_ISUID | 0755;
++}
++
++}  // namespace
++
+ DECLARE_OVERRIDE(int, access, const char* path, int mode) {
+   auto original = LoadOriginal();
+
+@@ -24,16 +39,68 @@ DECLARE_OVERRIDE(int, access, const char* path, int mode) {
+   return original(path, mode);
+ }
+
++// glibc < 2.33 (and binaries built against it, e.g. upstream Electron).
+ DECLARE_OVERRIDE(int, __xstat64, int ver, const char* path, struct stat64* buf) {
+   auto original = LoadOriginal();
+
+   if (SandboxPath::instance()->LooksLikeSandboxPath(path)) {
+-    buf->st_uid = 0;
+-    buf->st_mode = S_ISUID | S_IXOTH;
+-
++    FakeSandboxStat(buf);
+     SandboxPath::instance()->set_sandbox_path(path);
+     return 0;
+   }
+
+   return original(ver, path, buf);
+ }
++
++// glibc >= 2.33 exports stat/stat64/fstatat/fstatat64 directly; binaries
++// built against it (e.g. distribution-built Chromium and Electron) call
++// these instead of __xstat64.
++DECLARE_OVERRIDE(int, stat, const char* path, struct stat* buf) {
++  auto original = LoadOriginal();
++
++  if (path != nullptr && SandboxPath::instance()->LooksLikeSandboxPath(path)) {
++    FakeSandboxStat(buf);
++    SandboxPath::instance()->set_sandbox_path(path);
++    return 0;
++  }
++
++  return original(path, buf);
++}
++
++DECLARE_OVERRIDE(int, stat64, const char* path, struct stat64* buf) {
++  auto original = LoadOriginal();
++
++  if (path != nullptr && SandboxPath::instance()->LooksLikeSandboxPath(path)) {
++    FakeSandboxStat(buf);
++    SandboxPath::instance()->set_sandbox_path(path);
++    return 0;
++  }
++
++  return original(path, buf);
++}
++
++DECLARE_OVERRIDE(int, fstatat, int dirfd, const char* path, struct stat* buf, int flags) {
++  auto original = LoadOriginal();
++
++  if (path != nullptr && path[0] == '/' &&
++      SandboxPath::instance()->LooksLikeSandboxPath(path)) {
++    FakeSandboxStat(buf);
++    SandboxPath::instance()->set_sandbox_path(path);
++    return 0;
++  }
++
++  return original(dirfd, path, buf, flags);
++}
++
++DECLARE_OVERRIDE(int, fstatat64, int dirfd, const char* path, struct stat64* buf, int flags) {
++  auto original = LoadOriginal();
++
++  if (path != nullptr && path[0] == '/' &&
++      SandboxPath::instance()->LooksLikeSandboxPath(path)) {
++    FakeSandboxStat(buf);
++    SandboxPath::instance()->set_sandbox_path(path);
++    return 0;
++  }
++
++  return original(dirfd, path, buf, flags);
++}

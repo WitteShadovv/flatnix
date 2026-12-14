@@ -51,6 +51,38 @@ The first release (v1). Everything below is new.
   (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
   `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
 
+### Chromium's own sandbox: zypak (v2, phases P0 and P2)
+
+- `security.flatnix.chromiumSandbox.{browsers,electron}` and
+  `apps.<name>.chromiumSandbox`: `zypak`, `disabled` or `unsandboxed-app`
+  (docs/spawn.md §6). Default when Spawn is available (`spawn.available`;
+  not with `services.flatpak.enable` unless `interceptFlatpakPortal`):
+  `zypak` for both,
+  so Chromium-family browsers and Electron apps keep Chromium's own sandbox:
+  its sandboxed zygote and every renderer run in Spawn sub-sandboxes with
+  Chromium's seccomp-bpf filter on top of flatnix's (chrome://sandbox:
+  "adequately sandboxed"). Without Spawn: browsers are not wrapped
+  (`chromium-own-sandbox`), Electron apps keep `ELECTRON_DISABLE_SANDBOX=1`;
+  the report and the Spawn-off warning say so.
+- The CLI sandboxes (`security.flatnix.cli`) detect Electron and Chromium
+  runtimes by the same engine signatures instead of store names.
+- `packages.<system>.zypak`: zypak with two patches (glibc ≥ 2.33 symbols,
+  every sandbox-helper path) and flatnix's entry into it
+  (`flatnix-zypak-launch`, an exec hook for nixpkgs' wrapper scripts).
+- Profile field `command.wrapper`; Spawn accepts read-only exposes of store
+  paths in the caller's closure.
+- Report: `CHECK` for browsers left unwrapped, `NOTE` for zypak apps and for
+  Gecko apps (their seccomp-bpf sandbox and broker stay active).
+- Chromium, Electron and Gecko are recognised by names their engine code
+  reads (`CHROME_DEVEL_SANDBOX`/`SBX_CHROME_API_PRV`,
+  `ELECTRON_DISABLE_SANDBOX`, `XRE_GetBootstrap`) in the programs an app
+  runs, never by package, program, helper or app names; the setuid
+  helper's file name is found the same way. Qt WebEngine apps are not
+  Chromium apps (manifest field `engine`; layer reason `program` replaces
+  `closure`/`helper`).
+- Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
+  `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
+
 ### Sandboxing
 
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app

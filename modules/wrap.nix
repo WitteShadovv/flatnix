@@ -55,6 +55,7 @@ let
       environment
       envPassthrough
       spawn
+      chromiumSandbox
       hostTheming
       x11
       landlock
@@ -70,7 +71,32 @@ let
     }) a.extraBinds;
   };
 
+  # docs/spawn.md 6.4: the automatic chromiumSandbox values (owner
+  # decision). `zypakByDefault` was flipped to true once vm-zypak passed:
+  # with Spawn, browsers and Electron apps keep Chromium's sandbox through
+  # zypak; without Spawn, browsers are not wrapped and Electron apps run
+  # with their sandbox off.
+  zypakByDefault = true;
+  autoChromiumSandbox = {
+    browsers = if zypakByDefault && cfg.spawn.available then "zypak" else "unsandboxed-app";
+    electron = if zypakByDefault && cfg.spawn.available then "zypak" else "disabled";
+  };
+  chromiumSandbox = lib.mapAttrs (
+    k: auto: if cfg.chromiumSandbox.${k} != null then cfg.chromiumSandbox.${k} else auto
+  ) autoChromiumSandbox;
+  # Settings that ask for zypak (global or per app), for the assertion that
+  # Spawn is wired (never a silent downgrade).
+  zypakRequests =
+    lib.mapAttrsToList (k: _: "chromiumSandbox.${k}") (
+      lib.filterAttrs (_: v: v == "zypak") chromiumSandbox
+    )
+    ++ lib.mapAttrsToList (n: _: "apps.${n}.chromiumSandbox") (
+      lib.filterAttrs (_: a: (a.chromiumSandbox or null) == "zypak") apps
+    );
+
   wrapCfg = {
+    inherit chromiumSandbox;
+    zypak = cfg.zypakPackage;
     overrides =
       if bindErrors == [ ] then
         lib.mapAttrs toOverride apps
@@ -305,6 +331,9 @@ in
     wrap
     bindErrors
     toolErrors
+    chromiumSandbox
+    zypakRequests
+    zypakByDefault
     ;
 
   # The function used by every `apply` hook. Identity when disabled, and for

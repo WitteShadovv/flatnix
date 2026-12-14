@@ -250,16 +250,6 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
         }
     }
 
-    // exposes
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    let mut exposes = Vec::new();
-    for (fds, writable) in [(&req.bind_fds, true), (&req.ro_bind_fds, false)] {
-        for fd in fds {
-            exposes.push(expose::check(*fd, writable, &caller.root, rec, &caller.mounts, uid)?);
-        }
-    }
-
     // the profile the caller was started from
     if util::store_root(&rec.profile).is_none() {
         return Err(Error::usage("the caller's profile is not a store path"));
@@ -267,6 +257,24 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
     let profile = Profile::load(&rec.profile).map_err(Error::usage)?;
     if profile.app_id != rec.app_id {
         return Err(Error::usage("the caller's profile is for another app"));
+    }
+
+    // exposes
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let closure = crate::run::read_store_closure(&profile)?;
+    let mut exposes = Vec::new();
+    for (fds, writable) in [(&req.bind_fds, true), (&req.ro_bind_fds, false)] {
+        for fd in fds {
+            // Read-only exposes of store paths in the caller's closure (zypak
+            // exposes its ZYPAK_LD_PRELOAD libraries) are already mounted in
+            // the sub-sandbox: checked, then skipped (docs/spawn.md 5.7).
+            if !writable && expose::store_path_of(*fd).is_some() {
+                expose::check_store(*fd, &caller.root, &closure)?;
+                continue;
+            }
+            exposes.push(expose::check(*fd, writable, &caller.root, rec, &caller.mounts, uid)?);
+        }
     }
 
     // command and cwd (after `--`; argv[0] never starts with '-')

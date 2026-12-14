@@ -310,6 +310,17 @@ in
           message = "unreachable";
         }
         {
+          # docs/spawn.md 6.4: zypak needs Spawn; never a silent downgrade
+          assertion = glue.zypakRequests == [ ] || cfg.spawn.available;
+          message = ''
+            security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
+            Spawn for flatnix apps, which is ${cfg.spawn.status} (zypak starts
+            Chromium's child processes through the org.freedesktop.portal.Flatpak
+            Spawn portal). With `services.flatpak.enable` Spawn needs
+            `security.flatnix.spawn.interceptFlatpakPortal = true` (docs/spawn.md 2.4).
+          '';
+        }
+        {
           assertion = config.security.allowUserNamespaces;
           message = ''
             security.flatnix: bubblewrap needs unprivileged user namespaces, but
@@ -451,7 +462,9 @@ in
       warnings = [
         (spawnWiring.offWarning {
           why = "services.flatpak.enable is on.";
-          affects = spawnWiring.offAffectsEvaluated;
+          affects =
+            spawnWiring.offAffectsEvaluated
+            ++ spawnWiring.offAffectsChromiumEvaluated (lib.mapAttrs (_: v: v == null) cfg.chromiumSandbox);
           enable = ''
               security.flatnix.spawn.interceptFlatpakPortal = true;
             The system's flatpak-portal then starts flatnix-spawn, which serves

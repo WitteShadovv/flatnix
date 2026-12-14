@@ -1,0 +1,43 @@
+diff --git a/src/preload/host/exec_zypak_sandbox.cc b/src/preload/host/exec_zypak_sandbox.cc
+index 9f2ed13..d42461a 100644
+--- a/src/preload/host/exec_zypak_sandbox.cc
++++ b/src/preload/host/exec_zypak_sandbox.cc
+@@ -55,7 +55,8 @@ DECLARE_OVERRIDE(int, execvp, const char* file, char* const* argv) {
+     return -1;
+   }
+
+-  if (file == SandboxPath::instance()->sandbox_path()) {
++  if (file == SandboxPath::instance()->sandbox_path() ||
++      SandboxPath::instance()->LooksLikeSandboxPath(file)) {
+     file = "zypak-sandbox";
+   } else if (auto type = GetTypeArg(argv);
+              (!type || type == kElectronRelauncherType) && IsCurrentExe(file)) {
+diff --git a/src/preload/host/sandbox_path.cc b/src/preload/host/sandbox_path.cc
+index aef4970..422ad17 100644
+--- a/src/preload/host/sandbox_path.cc
++++ b/src/preload/host/sandbox_path.cc
+@@ -22,14 +22,18 @@ cstring_view SandboxPath::sandbox_path() const { return sandbox_path_; }
+ void SandboxPath::set_sandbox_path(cstring_view path) { sandbox_path_ = path; }
+
+ bool SandboxPath::LooksLikeSandboxPath(cstring_view path) {
+-  if (sandbox_path_.empty()) {
+-    cstring_view sandbox =
+-        Env::Get(Env::kZypakSettingSandboxFilename).value_or(kDefaultSandboxFilename);
+-    std::string suffix = "/"s + sandbox.ToOwned();
+-    return path.ends_with(suffix);
++  // Any path with the sandbox file name matches, not only the first one
++  // seen: Chromium may probe <exe dir>/chrome-sandbox before it settles on
++  // CHROME_DEVEL_SANDBOX (nixpkgs' Electron sets it to another copy of the
++  // helper), and locking onto the first path made the second check fail.
++  if (!sandbox_path_.empty() && sandbox_path_ == path) {
++    return true;
+   }
+
+-  return sandbox_path_ == path;
++  cstring_view sandbox =
++      Env::Get(Env::kZypakSettingSandboxFilename).value_or(kDefaultSandboxFilename);
++  std::string suffix = "/"s + sandbox.ToOwned();
++  return path.ends_with(suffix);
+ }
+
+ // static

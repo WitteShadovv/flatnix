@@ -81,9 +81,16 @@ grant that lets the app run commands on the host, whose reason starts with
   when the resolved command is exactly one of the `binaries` values. A shell
   or helper started in the same sandbox gets the caller's arguments
   unchanged. The builder writes `["--no-sandbox"]` for Chromium-family
-  browsers (layer `nix-chromium:*`, architecture.md 8.3); there is no
-  module option for it. They do not change the sandbox: the command runs
+  browsers with `chromiumSandbox = "disabled"` (layer `nix-chromium:*`,
+  architecture.md 8.3). They do not change the sandbox: the command runs
   inside it either way.
+* `wrapper` (optional, at most 4): store paths in `storeClosure` that the
+  launcher puts in front of the command under the same rule as `extraArgs`
+  (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`); an entry
+  outside the closure is refused at launch. The builder writes
+  `["<zypak>/bin/flatnix-zypak-launch"]` for Chromium/Electron apps with
+  `chromiumSandbox = "zypak"` (layer `nix-zypak:*`, docs/spawn.md §6.2,
+  §13). Sub-instances started through Spawn never get it.
 
 **Command acceptance rule (launcher):** the command after `--` must be an
 absolute path whose store root (`/nix/store/<hash>-<name>`) is in

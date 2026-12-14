@@ -231,10 +231,17 @@ pub struct Command {
     /// browsers, whose own sandbox cannot start inside flatnix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// Programs put in front of the command when it is one of `binaries`
+    /// (docs/spawn.md 6.2): `["<zypak>/bin/flatnix-zypak-launch"]` for
+    /// Chromium/Electron apps in zypak mode. Store paths in `storeClosure`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapper: Vec<String>,
 }
 
 /// Most `command.extraArgs` entries a profile may carry.
 pub const EXTRA_ARGS_MAX: usize = 16;
+/// Most `command.wrapper` entries a profile may carry.
+pub const WRAPPER_MAX: usize = 4;
 
 /// A `command.extraArgs` entry: a long option `--name` or `--name=value`
 /// (name `[A-Za-z0-9][A-Za-z0-9_-]*`, value without NUL or newline). Never a
@@ -508,6 +515,14 @@ impl Profile {
         for a in &c.extra_args {
             if !is_valid_extra_arg(a) {
                 return Err(format!("command.extraArgs: {:?} is not a --option", a));
+            }
+        }
+        if c.wrapper.len() > WRAPPER_MAX {
+            return Err(format!("command.wrapper: more than {} entries", WRAPPER_MAX));
+        }
+        for w in &c.wrapper {
+            if !is_store_path(w) || w.contains("/../") || w.ends_with("/..") || w.contains("/./") {
+                return Err(format!("command.wrapper: not a normalised store path: {}", w));
             }
         }
         if !is_abs(&self.store_closure) {

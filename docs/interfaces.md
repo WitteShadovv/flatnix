@@ -562,9 +562,12 @@ layer.
 **Status:** §6.1, §6.2 (records, `FLATNIX_INSTANCE_ID`), `options.spawn` of
 §6.3, the `spawn.*` and `apps.<name>.spawn` options of §6.5 and the checks
 `spawn-units` and `vm-spawn` of §6.6 are **implemented** (P1, sandbox mode;
-docs/spawn.md §12). The rest (relaunch, `command.wrapper`, `fhs`, zypak,
-`chromiumSandbox`, `fhs.enable`, `vm-zypak`, `vm-steam-fhs`) is binding
-design, not yet implemented. When a part lands, merge it into the section it
+docs/spawn.md §12). `command.wrapper`, the zypak package, the
+`chromiumSandbox` options, the manifest fields `innerSandbox`/`chromiumKind`/
+`gecko`, the reason `chromium-own-sandbox` and the checks
+`eval-chromium-sandbox`, `vm-zypak`, `vm-zypak-off` are **implemented** (P0,
+P2; docs/spawn.md §13). The rest (relaunch, `fhs`, `fhs.enable`,
+`vm-steam-fhs`) is binding design, not yet implemented. When a part lands, merge it into the section it
 extends.
 
 ### 6.1 `flatnix-spawn` (new binary in the launcher crate)
@@ -619,7 +622,7 @@ caller's fds already in place.
 | field | type | meaning |
 |---|---|---|
 | `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1) |
-| `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/zypak-wrapper"]`) |
+| `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/flatnix-zypak-launch"]`); the launcher refuses an entry outside `storeClosure` |
 | `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
 
 Validation: `command.wrapper` entries and `fhs.rootfs`/`fhs.init` must be in
@@ -630,10 +633,14 @@ implementation.
 ### 6.4 Manifest additions
 
 * per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
+  `chromiumKind`: `"chromium"` \| `"electron"` \| absent; `gecko`: `true` \|
+  absent (report `NOTE`); `engine`: the evidence of the engine detection
+  (spawn.md §6.5) or absent;
   `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
 * new passthrough reason `chromium-own-sandbox` (policy
   `unsandboxed-app`);
-* layer names in `match.layers`: `nix-zypak:<base|closure|helper>`,
+* layer names in `match.layers`: `nix-zypak:<base|program>` (and
+  `nix-electron:`/`nix-chromium:` with the same reasons),
   `nix-fhs:multiarch`.
 
 ### 6.5 Module options (NixOS and Home Manager, `security.flatnix.…`)
@@ -648,17 +655,24 @@ implementation.
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |
 | `spawn.flatpakPortalPackage` | package | `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A (mode B on NixOS uses `services.flatpak.package`) |
 | `spawn.realFlatpak` | nullOr str | `null` (NixOS mode B: `${services.flatpak.package}/bin/flatpak`) | pass-through target for non-flatnix callers; only with `interceptFlatpakPortal` (ignored with a warning otherwise) |
-| `chromiumSandbox.browsers` | enum `zypak` `disabled` `unsandboxed-app` | before the zypak VM test passes `unsandboxed-app`; afterwards `zypak` if `spawn.enable` else `unsandboxed-app` | Chromium-family browsers |
-| `chromiumSandbox.electron` | same enum | before `disabled`; afterwards `zypak` if `spawn.enable` else `disabled` | Electron apps |
+| `chromiumSandbox.browsers` | nullOr enum `zypak` `disabled` `unsandboxed-app` | `null` = automatic: `zypak` if `spawn.available` else `unsandboxed-app` (before `vm-zypak` passed: always `unsandboxed-app`; `zypakByDefault` in `modules/wrap.nix`) | Chromium-family browsers |
+| `chromiumSandbox.electron` | same | `null` = automatic: `zypak` if `spawn.available` else `disabled` | Electron apps |
+| `zypakPackage` | package | `flatnix.packages.<system>.zypak` | zypak and `flatnix-zypak-launch` |
 | `fhs.enable` | bool | `true` | wrap `buildFHSEnv` packages in FHS mode (`false`: they are passed through with reason `fhs-disabled`) |
 | `apps.<name>.spawn` | nullOr (enum `none` `sandbox` `all`) | `null` | per-app `options.spawn` |
 | `apps.<name>.chromiumSandbox` | nullOr (same enum as above) | `null` | per-app policy |
 
-`chromiumSandbox.* = "zypak"` with `spawn.enable = false` is an evaluation
-error. A wrapped multiarch FHS package without
+`chromiumSandbox.* = "zypak"` (global or per app) while Spawn is not
+available (`spawn.available = false`: `spawn.enable = false`, or
+`services.flatpak.enable` without `interceptFlatpakPortal`) is an
+evaluation error. A wrapped multiarch FHS package without
 `hardware.graphics.enable32Bit` gives a warning (NixOS).
 
 ### 6.6 Flake additions
 
 `packages.<system>.zypak`; checks `spawn-units` (cargo tests of the
-`spawn` module), `vm-spawn`, `vm-zypak`, `vm-steam-fhs` (spawn.md §10).
+`spawn` module), `vm-spawn`, `eval-chromium-sandbox`, `vm-zypak`,
+`vm-zypak-off`, `vm-steam-fhs` (spawn.md §10). `flatnix.lib.<system>.zypak`
+is the same package; `wrapPackage` takes `chromiumSandbox` (per app) and
+`chromiumSandboxDefaults` (`{ browsers; electron; }`, default
+`unsandboxed-app`/`disabled`).
