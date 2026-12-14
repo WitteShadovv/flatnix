@@ -149,7 +149,9 @@ contains a port and must not reinterpret them:
   (`--dev-bind`, only for `/dev/*`). `optional` selects the `-try` variants;
   `create` runs `mkdir -p` on `src` first. Forbidden destinations and
   sources are listed in architecture.md §6.11. Emitted at step M of
-  architecture.md §6.3.
+  architecture.md §6.3. A read-only bind whose symlinks lead into the store
+  (a NixOS `environment.etc` directory) gets those store paths with their
+  closures (architecture.md §6.11).
 
 ### Mapping to `/.flatpak-info`
 

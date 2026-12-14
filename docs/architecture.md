@@ -1381,7 +1381,14 @@ pair and the fixed a11y list. Sync uses one `pipe2(O_CLOEXEC)`: the read end
 goes to the app bwrap's `--sync-fd`, and the write end goes to the proxy as
 `--fd=<w>` (and the same write end to the Wayland security context). The
 launcher blocks until the proxy writes `x` (it is listening), then continues.
-Proxy failure means abort (I1). `FLATNIX_LOG_DBUS=session,system,a11y` adds
+Proxy failure means abort (I1). [+] The proxy (with its bwrap) ignores
+SIGHUP, SIGINT and SIGTERM, so it lives exactly as long as the sandbox
+that holds the sync fd: stopping the app's systemd service or scope (also
+at logout) sends SIGTERM to every process in it at once, and a proxy that
+died first closed the buses (and the Wayland security context) under an
+app that was still shutting down; Chromium-based apps abort on a lost
+D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
+`vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
 ### 6.8 Wayland
@@ -1500,6 +1507,31 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
   `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+* Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
+  store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
+  directory is a real directory of links to `/etc/static/...`; in the
+  sandbox neither `/etc/static` nor the store paths behind it exist, so a
+  plain bind would show dangling links. When such a directory holds a link
+  that resolves into the store, it is re-created on a read-only tmpfs at
+  `dest` instead: that link becomes a link to its realpath, whose store
+  path is bound read-only with its closure (§6.4's host closure lookup);
+  other entries are bound, and other links recreated, as on the host
+  (subdirectories with such links to depth 3; above 256 mounts or 4096
+  entries the plain bind is kept, with a warning). A bound path that
+  resolves into the store itself keeps its plain bind and gets that store
+  path's closure, so the store paths a file names resolve too. Links are
+  followed only through the store and, outside it, through directories
+  owned by root that group and others cannot write and symlinks owned by
+  root: a directory a user process can change (anything in the home) is
+  never walked, so no app chooses the store paths bound into another
+  sandbox. Store paths of the host's Nix profiles, of the system and of its
+  /etc tree (`/etc/static`) are never bound, and neither is a store path
+  whose closure holds one (a NixOS unit or D-Bus configuration names the
+  system's package set): a link to it stays as on the host, a bound path
+  that resolves into it keeps its plain bind without a closure, and either
+  is reported with a warning. An entry that cannot be listed is bound as
+  it is, and entries are bound with `--ro-bind-try`. `rw` and `dev` binds
+  are unchanged.
 
 ### 6.12 Processes, signals, exit status and the terminal
 
@@ -1571,7 +1603,8 @@ flatnix-run therefore keeps the caller's process group and supervises bwrap
    the sandbox holds) exits with the sandbox, not with the launcher.
 
 The systemd scope (§6.10) is created before the fork and contains the
-launcher, the proxy and the sandbox. Under `timeout`, SIGTERM reaches the
+launcher, the proxy and the sandbox; the proxy ignores the termination
+signals of a scope stop and exits with the sandbox (§6.7). Under `timeout`, SIGTERM reaches the
 app and `timeout` returns 124; run `timeout --foreground` (or a shell with
 job control) for TUI apps, as for any program. Covered by `vm-process`
 (tests/vm/process.nix).
@@ -1778,7 +1811,7 @@ root that each run their own `runScript`).
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | **exact** | |
 | seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces` (no Flatpak equivalent) |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
-| D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | |
+| D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | [+] ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7) |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
 | X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland` (X11-only clients without Wayland window code keep X11: exact); `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
 | abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |

@@ -552,6 +552,9 @@ create ? false; readOnly ? [ ]; }`. In `src`, `~` is your real home; in `dest`, 
 sandbox's home (the private home); `dest` defaults to `src` (with `~` the
 private home). Validation is that of `extraBinds` (architecture.md §6.11)
 plus: no `src` at or above `$HOME`, under `~/.var` or under `/nix/var`.
+A read-only bind whose symlinks lead into the store (a NixOS
+`environment.etc` directory) gets those store paths with their closures,
+as for `extraBinds`.
 Examples: `{ src = "~/.ssh/known_hosts"; }` for `git push` over SSH;
 `{ src = "~/.gitconfig"; optional = true; }` for your git identity. A
 bound configuration file is readable by the tool, including any token in

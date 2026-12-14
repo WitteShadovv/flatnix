@@ -22,6 +22,7 @@ pub mod proxy;
 pub mod qttheme;
 pub mod relaunch;
 pub mod sockets;
+pub mod storelinks;
 pub mod sub;
 pub mod supervise;
 pub mod theming;
@@ -1487,7 +1488,7 @@ fn prepare_full(
     for root in &ex.store_roots {
         extra_store.extend(hc.closure_of(root).into_iter().filter(|p| !binds.contains(p)));
     }
-    let all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
+    let mut all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
     for p in extra_store.iter().filter(|_| !whole_store) {
         add_store_bind(&mut bw, p, &all_store);
     }
@@ -1762,6 +1763,40 @@ fn prepare_full(
     ]);
 
     // ---- M: extraBinds (+ probe) ----
+    // [+] Read-only binds whose links lead into the store (storelinks.rs);
+    // the deny list is read once, and only when a bind needs it. A store
+    // root is refused when its closure holds a denied path, not only when
+    // it is one (an /etc entry can name the system's package set).
+    let deny_roots: std::cell::OnceCell<BTreeSet<String>> = std::cell::OnceCell::new();
+    let deny = |root: &str| {
+        deny_roots.get_or_init(|| nix_profile_store_roots(&h)).contains(root) || is_profile_store_path(root)
+    };
+    let closure_of = |root: &str| hc.closure_of(root);
+    let store = storelinks::Store {
+        closure: &closure_of,
+        deny: &deny,
+    };
+    let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, dest: &str| {
+        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
+        let new: Vec<String> = plan
+            .store_paths
+            .into_iter()
+            .filter(|p| !whole_store && !all_store.contains(p))
+            .collect();
+        all_store.extend(new.iter().cloned());
+        for p in &new {
+            add_store_bind(bw, p, &all_store);
+        }
+        match plan.ops {
+            Some(ops) => {
+                crate::debug(&format!("bind {}: re-created with its links into the store", src));
+                for op in &ops {
+                    bw.add(&op.args());
+                }
+            }
+            None => bw.add(&[opt, src, dest]),
+        }
+    };
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, &h, false);
         let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
@@ -1777,7 +1812,11 @@ fn prepare_full(
             ("dev", false) => "--dev-bind",
             _ => "--dev-bind-try",
         };
-        bw.add(&[opt, &src, &dest]);
+        if b.mode == "ro" {
+            ro_bind(&mut bw, opt, &src, &dest);
+        } else {
+            bw.add(&[opt, &src, &dest]);
+        }
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -1856,9 +1895,17 @@ fn prepare_full(
             ));
         }
         for (i, (b, (opt, src, dest))) in resolved.iter().enumerate() {
-            check_extra_bind(src, dest, if opt.contains("ro") { "ro" } else { "rw" }, &h, &closure)?;
+            let ro = opt.starts_with("--ro-bind");
+            check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
             if b.read_only.is_empty() {
-                bw.add(&[opt, src, dest]);
+                // a read-only bind's links into the store are re-created
+                // (storelinks.rs); readOnly needs mode "rw", so a bind with
+                // readOnly paths is never one
+                if ro {
+                    ro_bind(&mut bw, opt, src, dest);
+                } else {
+                    bw.add(&[opt, src, dest]);
+                }
                 continue;
             }
             // readOnly (docs/cli-sandbox.md 5.5): the walk of
