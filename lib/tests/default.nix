@@ -1729,7 +1729,13 @@ let
           package = fakeElectronApp;
           allowUserNamespaces = true;
         };
-        shellOnly = fl.wrapCli { name = "sh-only"; };
+        shellOnly = fl.wrapCli {
+          name = "sh-only";
+          protectHostExecuted = [ ".hg/hgrc" ];
+        };
+        # the default of protectHostExecuted (the one documented exception
+        # to the no-per-tool-knowledge rule) reaches the profile as data
+        hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
         sh = fl.mkCliShell {
           entries = {
             inherit all one;
@@ -1764,7 +1770,8 @@ let
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
           jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
-          jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": []}' ${prof one}
+          jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [], "readOnlyIfPresent": ${hostExecutedJSON}}' ${prof one}
+          jq -e '.cli.project.readOnlyIfPresent == [".hg/hgrc"]' ${prof shellOnly}
           jq -e '.cli.nixDaemon and .cli.nixStore == "all" and (.command.path | map(test("-nix-")) | any)' ${prof one}
           jq -e '.permissions.environment.ELECTRON_DISABLE_SANDBOX == "1"' ${prof electron}
           jq -e '.permissions.environment | has("ELECTRON_DISABLE_SANDBOX") | not' ${prof electronUserns}

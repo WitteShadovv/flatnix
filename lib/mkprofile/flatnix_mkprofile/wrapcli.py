@@ -182,13 +182,15 @@ def plan(spec, graph):
         if not isinstance(m, str) or m in ("", ".", "..") or any(ch in m for ch in "/\0\n"):
             raise BuildError(f"cli.{name}.projectRootMarkers: {m!r} is not a file name")
     read_only = list(c.get("projectReadOnly") or [])
-    for r in read_only:
-        if (
-            not isinstance(r, str)
-            or not REL_RE.match(r.replace("/", "x"))
-            or any(x in ("", ".", "..") for x in r.split("/"))
-        ):
-            raise BuildError(f"cli.{name}.projectReadOnly: {r!r} is not a project-relative path")
+    host_executed = list(c.get("protectHostExecuted") or [])
+    for opt, paths in (("projectReadOnly", read_only), ("protectHostExecuted", host_executed)):
+        for r in paths:
+            if (
+                not isinstance(r, str)
+                or not REL_RE.match(r.replace("/", "x"))
+                or any(x in ("", ".", "..") for x in r.split("/"))
+            ):
+                raise BuildError(f"cli.{name}.{opt}: {r!r} is not a project-relative path")
     binds = []
     for b in c.get("binds") or []:
         src = b.get("src")
@@ -271,6 +273,7 @@ def plan(spec, graph):
                 **project,
                 "rootMarkers": markers,
                 "readOnly": read_only,
+                "readOnlyIfPresent": host_executed,
             },
             "sessionBus": portals,
             "nixStore": nix_store,

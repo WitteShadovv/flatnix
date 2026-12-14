@@ -59,6 +59,7 @@ let
       projectDir ? "cwd",
       projectRootMarkers ? [ ],
       projectReadOnly ? [ ],
+      protectHostExecuted ? import ./cli-host-executed.nix,
       homePerProject ? false,
       network ? false,
       portals ? false,
@@ -112,6 +113,7 @@ let
             projectDir
             projectRootMarkers
             projectReadOnly
+            protectHostExecuted
             homePerProject
             inheritPath
             nixStore

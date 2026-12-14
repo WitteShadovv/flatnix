@@ -94,6 +94,16 @@ let
 
   envNameType = types.strMatching "[A-Za-z_][A-Za-z0-9_]*";
 
+  # A project-relative path (the builder rejects `.`, `..` and empty
+  # components).
+  relPathType = types.strMatching "[^/].*" // {
+    description = "project-relative path";
+  };
+
+  # The default of cli.<name>.protectHostExecuted: the documented exception
+  # to the no-per-tool-knowledge rule (lib/cli-host-executed.nix).
+  hostExecutedDefault = import ../lib/cli-host-executed.nix;
+
   # ---------------------------------------------------------------------
   # extraBinds validation (architecture.md 6.11). Purely lexical: it cannot
   # see symlinks or an absolute spelling of $HOME / $XDG_RUNTIME_DIR, so the
@@ -520,23 +530,46 @@ let
           '';
         };
         projectReadOnly = mkOption {
-          type = types.nullOr (types.listOf (types.strMatching "[^/].*"));
-          default = null;
-          example = [ ".envrc" ];
+          type = types.listOf relPathType;
+          default = [ ];
+          example = [
+            "conf/run.sh"
+            ".envrc"
+          ];
           description = ''
-            Project-relative paths made read-only: name the files in your
-            projects that something on your host runs or reads as
-            configuration (hook directories, a repository's configuration,
-            files a shell extension loads on `cd`). Without this the tool
-            can write such files and the host runs them later, outside the
-            sandbox. A missing path (or its first missing parent) is masked
-            by an empty read-only directory, the directories above it cannot
-            be renamed, and a symbolic link on the way refuses the launch.
-            Files the tool creates elsewhere in the project are not covered.
-
-            `null` (the default) protects nothing and makes the module warn;
-            `[ ]` protects nothing without the warning (you checked that
-            nothing on your host runs files from your projects implicitly).
+            Further project-relative paths made read-only, in addition to
+            `protectHostExecuted`: files in your projects that something on
+            your host runs or reads as configuration. A missing path (or
+            its first missing parent) is masked by an empty read-only
+            directory, so the tool cannot create it; bubblewrap leaves that
+            directory in the project on the host as a mount point. The
+            directories above a path cannot be renamed, and a symbolic link
+            on the way refuses the launch. Files the tool creates elsewhere
+            in the project are not covered.
+          '';
+        };
+        protectHostExecuted = mkOption {
+          type = types.listOf relPathType;
+          default = hostExecutedDefault;
+          defaultText = literalExpression (
+            "[ " + lib.concatMapStringsSep " " (p: ''"${p}"'') hostExecutedDefault + " ]"
+          );
+          example = [
+            ".git/config"
+            ".git/hooks"
+          ];
+          description = ''
+            Project-relative paths that programs on your host run or obey by
+            themselves (a repository's configuration and hooks, direnv's
+            `.envrc`), made read-only when they exist at launch, so the tool
+            cannot get code run outside its sandbox through them. This
+            built-in list is the one deliberate exception to flatnix's rule
+            of no per-tool knowledge (docs/cli-sandbox.md §2, §5.4). A
+            missing path is left alone: the tool can create it (list it in
+            `projectReadOnly` to mask it). A symbolic link on the way
+            refuses the launch. Set a shorter list to drop entries, or `[ ]`
+            to turn the protection off (the report then flags the entry).
+            Not a boundary: §4.3 lists what no list of paths covers.
           '';
         };
         homePerProject = mkOption {

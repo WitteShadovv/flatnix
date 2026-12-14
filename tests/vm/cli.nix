@@ -7,10 +7,13 @@
 #
 #   vm-cli (part = "base"): project access and visibility, private home and
 #     its persistence, the generic options a user sets to work on a git
-#     checkout (projectRootMarkers, projectReadOnly, binds; nothing of git
-#     is built in, and the defaults know no repository), network on/off, no
-#     session bus, Nix daemon or SSH agent, environment allowlist, seccomp,
-#     the store, C1 refusals, planted symbolic links, flatnix-shell, the
+#     checkout (projectRootMarkers, binds), the built-in protectHostExecuted
+#     default (the one documented exception to the no-per-tool-knowledge
+#     rule: a repository's configuration and hooks, .envrc, .direnv, .hg/hgrc
+#     read-only when present, also with a linked worktree and a submodule;
+#     commits still work; `[ ]` turns it off), network on/off, no session
+#     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
+#     store, C1 refusals, planted symbolic links, flatnix-shell, the
 #     terminal (pty, TIOCSTI, terminfo), exit codes and signals.
 #   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon,
 #     allowUserNamespaces (with a nested bubblewrap), homePerProject,
@@ -86,13 +89,10 @@ in
             extraPackages = [ pkgs.git ];
             envPassthrough = [ "MY_PASSTHROUGH" ];
             env.FIXED_VAR = "fixed";
-            # what a user sets to work on git checkouts (README): none of
-            # it is a default
+            # what a user sets to work on git checkouts (README); the
+            # repository's configuration and hooks are read-only by default
+            # (protectHostExecuted)
             projectRootMarkers = [ ".git" ];
-            projectReadOnly = [
-              ".git/config"
-              ".git/hooks"
-            ];
             binds = [
               {
                 src = "~/.gitconfig";
@@ -101,6 +101,12 @@ in
             ];
           };
           offline.package = mkAgent "agent-offline";
+          # the built-in protection turned off
+          open = {
+            package = mkAgent "agent-open";
+            protectHostExecuted = [ ];
+            extraPackages = [ pkgs.git ];
+          };
           # shell only (flatnix-shell -s dev)
           dev = { };
           ssh = {
@@ -115,10 +121,6 @@ in
           userns = {
             package = mkAgent "agent-userns";
             allowUserNamespaces = true;
-            projectReadOnly = [
-              ".git/config"
-              ".git/hooks"
-            ];
             extraPackages = [
               pkgs.bubblewrap
               pkgs.util-linux
@@ -189,12 +191,14 @@ in
           "set -e; git config --global user.name 'Alice Test'; git config --global user.email alice@test; "
           f"mkdir -p {P}/sub; cd {P}; git init -q -b main; echo readme > README; echo SECRET=1 > .env; "
           "git add README; git commit -qm init; printf '#!/bin/sh\\nexit 0\\n' > .git/hooks/pre-commit; "
+          "echo 'use flake' > .envrc; mkdir -p .direnv .hg; echo cached > .direnv/profile.rc; echo '[hooks]' > .hg/hgrc; "
           f"chmod +x .git/hooks/pre-commit; git worktree add -q {HOME}/proj-wt -b wt; "
           f"mkdir -p {HOME}/other-repo {HOME}/plain {HOME}/.ssh {HOME}/.var/app/org.example.App; "
           f"git -C {HOME}/other-repo init -q; echo key > {HOME}/.ssh/id_test; echo secret > {HOME}/secret.txt; "
           f"echo x > {HOME}/.var/app/org.example.App/data"
       )
-      cfg_before = sh(f"md5sum {P}/.git/config {P}/.git/hooks/pre-commit")
+      PROTECTED = f"{P}/.git/config {P}/.git/hooks/pre-commit {P}/.envrc {P}/.direnv/profile.rc {P}/.hg/hgrc"
+      cfg_before = sh(f"md5sum {PROTECTED}")
 
       if PART == "base":
           with subtest("project, private home, git, isolation"):
@@ -211,6 +215,11 @@ in
                   ["write", f"{P}/.git/config", "[core]\n\tfsmonitor = evil\n"],
                   ["write", f"{P}/.git/hooks/pre-commit", "evil"],
                   ["write", f"{P}/.git/hooks/post-checkout", "evil"],
+                  ["write", f"{P}/.envrc", "evil"],
+                  ["run", "mv", f"{P}/.envrc", f"{P}/.envrc-moved"],
+                  ["write", f"{P}/.direnv/profile.rc", "evil"],
+                  ["write", f"{P}/.direnv/new.rc", "evil"],
+                  ["write", f"{P}/.hg/hgrc", "evil"],
                   ["run", "git", "config", "user.name"],
                   ["run", "git", "config", "--global", "x.y", "z"],
                   ["run", "git", "config", "--local", "x.y", "z"],
@@ -232,7 +241,7 @@ in
                   ["listdir", "/nix/store"],
               ], env="FOO_SECRET=s3cret MY_PASSTHROUGH=pt SSH_AUTH_SOCK=/tmp/x.sock NIX_REMOTE=daemon DISPLAY=:0 WAYLAND_DISPLAY=wayland-0")
               (ident, readme, wr, dotenv, other, ssh_, secret, varapp, varcli, gcfg, ghook, gnewhook,
-               gname, gglobal, glocal, gadd, gcommit, gmove, realhome, etc, store, root, _mk, state,
+               envrc, envrc_mv, direnv, direnv_new, hgrc, gname, gglobal, glocal, gadd, gcommit, gmove, realhome, etc, store, root, _mk, state,
                http, bus, sysbus, daemon, env, sysc, storelist) = r
               soft(ident["HOME"] == f"{PH}/agent", f"HOME {ident}")
               soft(ident["pw_dir"] == f"{PH}/agent", f"getpwuid home {ident}")
@@ -244,6 +253,9 @@ in
               soft(varcli == ["agent"], f"~/.var/cli inside: {varcli}")
               soft(gcfg == "ERR:EROFS" and ghook == "ERR:EROFS" and gnewhook == "ERR:EROFS",
                    f"repository metadata writable: config={gcfg} hook={ghook} new hook={gnewhook}")
+              soft(envrc == "ERR:EROFS" and envrc_mv[0] != 0 and direnv == "ERR:EROFS" and direnv_new == "ERR:EROFS"
+                   and hgrc == "ERR:EROFS",
+                   f"host-executed files writable: .envrc={envrc} mv={envrc_mv} .direnv={direnv} new={direnv_new} hgrc={hgrc}")
               soft(gname[0] == 0 and gname[1].strip() == "Alice Test", f"git config user.name: {gname}")
               soft(gglobal[0] != 0 and glocal[0] != 0, f"git config --global/--local succeeded: {gglobal} {glocal}")
               soft(gadd[0] == 0 and gcommit[0] == 0, f"commit inside: {gadd} {gcommit}")
@@ -265,7 +277,7 @@ in
               soft(sysc.get("unshare_newuser") == "EPERM", f"unshare(NEWUSER): {sysc}")
               hello = CFG["hello"].split("/")[-1]
               soft(hello not in storelist, "/nix/store lists a path outside the closure")
-              soft(sh(f"md5sum {P}/.git/config {P}/.git/hooks/pre-commit") == cfg_before, "host repository metadata changed")
+              soft(sh(f"md5sum {PROTECTED}") == cfg_before, "host-executed files changed on the host")
               soft(machine.execute(f"test -e {P}/.git/hooks/post-checkout")[0] != 0, "a new hook reached the host")
               soft(sh(f"cat {PH}/agent/.config/agent/state") == "persisted", "private home not on the host")
 
@@ -289,15 +301,76 @@ in
               # the launcher does not follow a `.git` file: the main
               # checkout's git directory is outside this project and stays
               # invisible (docs/cli-sandbox.md 5.4)
+              wt_git = sh(f"cat {HOME}/proj-wt/.git")
               r = ops("agent", f"{HOME}/proj-wt", [
                   ["id"],
                   ["exists", f"{P}/.git"],
                   ["run", "git", "status"],
                   ["write", f"{P}/README", "x"],
+                  # protectHostExecuted: `.git` is a file here; the file
+                  # itself is read-only, so it cannot be pointed at a git
+                  # directory the tool made
+                  ["write", f"{HOME}/proj-wt/.git", "gitdir: /tmp/evil\n"],
+                  ["run", "mv", f"{HOME}/proj-wt/.git", f"{HOME}/proj-wt/.git-moved"],
+                  ["write", f"{HOME}/proj-wt/.git/config", "x"],
               ])
               soft(r[0]["cwd"] == f"{HOME}/proj-wt", f"worktree cwd: {r[0]}")
               soft(not r[1] and r[2][0] != 0, f"main repository visible from the worktree: {r[1:3]}")
               soft(sh(f"cat {P}/README") == "readme\n", f"main checkout changed from the worktree: {r[3]}")
+              soft(r[4] == "ERR:EROFS" and r[5][0] != 0 and r[6].startswith("ERR"),
+                   f"worktree .git file writable: {r[4:]}")
+              soft(sh(f"cat {HOME}/proj-wt/.git") == wt_git, "the worktree's .git file changed on the host")
+
+          with subtest("protectHostExecuted: worktree and submodule in the project, missing paths, turned off"):
+              # a linked worktree inside the project shares the protected
+              # configuration and hooks; commits from it still work
+              alice(f"git -C {P} worktree add -q {P}/wt-in -b wt-in")
+              r = ops("agent", P, [
+                  ["run", "git", "-C", f"{P}/wt-in", "config", "x.y", "z"],
+                  ["write", f"{P}/wt-in/f.txt", "wt"],
+                  ["run", "git", "-C", f"{P}/wt-in", "add", "f.txt"],
+                  ["run", "git", "-C", f"{P}/wt-in", "commit", "-qm", "worktree commit"],
+              ])
+              soft(r[0][0] != 0 and r[1] == "OK" and r[2][0] == 0 and r[3][0] == 0, f"worktree in the project: {r}")
+              soft("worktree commit" in alice(f"git -C {P} log --oneline wt-in --"), "the worktree commit is not on the host")
+              soft(sh(f"md5sum {PROTECTED}") == cfg_before, "host-executed files changed through the worktree")
+              # a submodule checkout as the project: its `.git` file is
+              # read-only, its git directory (in the superproject) invisible
+              alice(f"mkdir -p {HOME}/subsrc && cd {HOME}/subsrc && git init -q && echo s > s && git add s && git commit -qm s && "
+                    f"cd {P} && git -c protocol.file.allow=always submodule add -q {HOME}/subsrc mod && git commit -qm mod")
+              mod_git = sh(f"cat {P}/mod/.git")
+              # `submodule add` changed .git/config on the host
+              cfg_before = sh(f"md5sum {PROTECTED}")
+              r = ops("agent", f"{P}/mod", [
+                  ["id"],
+                  ["exists", f"{P}/.git"],
+                  ["write", f"{P}/mod/.git", "gitdir: /tmp/evil\n"],
+                  ["write", f"{P}/mod/s", "changed"],
+              ])
+              soft(r[0]["cwd"] == f"{P}/mod" and not r[1], f"submodule as project: {r[:2]}")
+              soft(r[2] == "ERR:EROFS" and r[3] == "OK", f"submodule .git file: {r[2:]}")
+              soft(sh(f"cat {P}/mod/.git") == mod_git, "the submodule's .git file changed on the host")
+              alice(f"git -C {P}/mod checkout -q -- s")
+              # a missing path is left alone: nothing appears in the
+              # project on the host, and the tool can create it (§4.3)
+              P5 = f"{HOME}/proj5"
+              alice(f"mkdir -p {P5} && echo x > {P5}/f")
+              (lst,) = ops("agent", P5, [["listdir", P5]])
+              soft(lst == ["f"] and sh(f"ls -A {P5}").split() == ["f"], f"mount points left in the project: {lst}")
+              (c,) = ops("agent", P5, [["write", f"{P5}/.envrc", "created"]])
+              soft(c == "OK", f"a missing .envrc: {c}")
+              # turned off (protectHostExecuted = [ ]): writable again
+              alice(f"cp {P}/.git/config /tmp/vmcli-config.bak")
+              r = ops("agent-open", P, [
+                  ["write", f"{P}/.git/hooks/post-merge", "open"],
+                  ["write", f"{P}/.envrc", "open"],
+                  ["run", "git", "config", "--local", "x.open", "1"],
+              ])
+              soft(r[0] == "OK" and r[1] == "OK" and r[2][0] == 0, f"protectHostExecuted = [ ]: {r}")
+              soft(sh(f"cat {P}/.envrc") == "open" and alice(f"git -C {P} config x.open").strip() == "1",
+                   "protectHostExecuted = [ ]: the writes did not reach the host")
+              alice(f"cd {P} && rm .git/hooks/post-merge && cp /tmp/vmcli-config.bak .git/config && echo 'use flake' > .envrc")
+              soft(sh(f"md5sum {PROTECTED}") == cfg_before, "test cleanup")
 
           with subtest("project root refusals"):
               status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")
@@ -421,7 +494,7 @@ in
               # works on this kernel (no mount_too_revealing refusal)
               soft(r[2][0] == 0, f"nested bwrap --proc: {r[2]}")
               soft(r[3].get("setns") == "EPERM" and r[3].get("clone3") == "ENOSYS", f"setns/clone3: {r[3]}")
-              soft(sh(f"md5sum {P}/.git/config {P}/.git/hooks/pre-commit") == cfg_before,
+              soft(sh(f"md5sum {PROTECTED}") == cfg_before,
                    f"a nested namespace made the protected config writable: {r[4]}")
               (d,) = ops("agent", P, [["syscalls"]])
               soft(d.get("unshare_newuser") == "EPERM", f"default entry: {d}")

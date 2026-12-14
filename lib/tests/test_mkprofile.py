@@ -641,10 +641,19 @@ class CliWrapper(unittest.TestCase):
 
     def test_project_options_are_generic(self):
         # the owner's rule: no tool's configuration files or layout in the
-        # defaults (no git configuration, no repository layout)
+        # builder (no git configuration, no repository layout). The one
+        # exception, the default of protectHostExecuted, is a Nix default
+        # (lib/cli-host-executed.nix) that reaches the builder as data.
         cli = WC.plan(*self.full_spec())["profile"]["cli"]
         self.assertEqual(
-            cli["project"], {"mode": "cwd", "path": None, "rootMarkers": [], "readOnly": []}
+            cli["project"],
+            {
+                "mode": "cwd",
+                "path": None,
+                "rootMarkers": [],
+                "readOnly": [],
+                "readOnlyIfPresent": [],
+            },
         )
         self.assertNotIn("git", json.dumps(cli).lower())
         self.assertEqual(cli["binds"], [])
@@ -653,6 +662,12 @@ class CliWrapper(unittest.TestCase):
         )["profile"]["cli"]
         self.assertEqual(cli["project"]["rootMarkers"], ["flake.nix", ".hg"])
         self.assertEqual(cli["project"]["readOnly"], [".envrc"])
+        cli = WC.plan(*self.full_spec(protectHostExecuted=[".hg/hgrc", "a/b"]))["profile"]["cli"]
+        self.assertEqual(cli["project"]["readOnlyIfPresent"], [".hg/hgrc", "a/b"])
+        for bad in ("/abs", "a/../b", "a//b", "."):
+            for opt in ("projectReadOnly", "protectHostExecuted"):
+                with self.assertRaises(W.BuildError):
+                    WC.plan(*self.full_spec(**{opt: [bad]}))
         cli = WC.plan(*self.full_spec(projectDir="/srv/p"))["profile"]["cli"]
         self.assertEqual((cli["project"]["mode"], cli["project"]["path"]), ("path", "/srv/p"))
         for bad in ("", ".", "..", "a/b"):
