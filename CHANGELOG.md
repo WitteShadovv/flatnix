@@ -78,6 +78,27 @@ The first release (v1). Everything below is new.
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping
   directories.
+- X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
+  `wayland-preferred`: an app that declares Wayland (also conditionally)
+  gets X11 only on a session without Wayland (its `x11` grant becomes
+  `fallback-x11`). The policy only takes grants away; it adds no
+  `wayland` and no toolkit-specific settings. `deny` removes the X11
+  socket and `DISPLAY` everywhere (an X server that listens on TCP stays
+  reachable for network apps; the report flags those that can also read
+  the cookie), and
+  `flatpak` keeps the declared permissions. The report marks X11 apps and
+  every rewritten app `CHECK`. This changes what Flathub-matched apps with
+  `wayland` and `x11` get on a Wayland session (234 Flathub apps); those
+  that need X11 anyway (Java AWT/Swing, SDL's x11 driver, Wine's X11
+  driver) have no window there until `apps.<name>.x11 = "flatpak"` is set.
+- Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
+  6.12+): the sandbox cannot connect to abstract unix sockets created
+  outside it (with `--share=network`: the X server's, other sandboxes',
+  host services') nor signal processes outside it. Apps granted X11 and the
+  network get the signal scope only. Stricter than Flatpak. Without
+  Landlock, an app with the network refuses to start under `x11 = "deny"`
+  (`apps.<name>.landlock = "off"` accepts the risk), and under `wayland-preferred` the launcher warns that the X server's
+  abstract socket stays reachable.
 - Launch points are rewritten: `bin/*`, desktop files, D-Bus services,
   systemd user units and autostart entries all go through the launcher.
   Shell start-up and completion scripts and plugin directories of sandboxed
@@ -112,6 +133,33 @@ The first release (v1). Everything below is new.
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
 
+- Opt-in sandboxes for command-line tools and coding agents:
+  `security.flatnix.cli.<name>` (NixOS and Home Manager, independent of
+  `enable`) wraps a tool's programs so they run with the project directory
+  read-write, a private home `~/.var/cli/<name>` as `$HOME` (the tool keeps
+  its configuration and login there; nothing is configured per tool or
+  per project format), files that host programs run by themselves
+  read-only when present (`protectHostExecuted`, by default a
+  repository's `.git/config`, `.git/config.worktree` and `.git/hooks`,
+  `.envrc` and `.direnv` at the project root: the one built-in list, a
+  documented exception to the no-per-tool-knowledge rule; the launcher
+  says when the root is a directory of repositories it does not cover,
+  and refuses to start when a link was planted at one of the paths), the paths you
+  list in `projectReadOnly` read-only, and no session bus, display, network, SSH agent or Nix daemon unless
+  granted. The project directory is never a system directory, the home
+  directory or one of its ancestors, or a directory every user can write
+  (such as `/tmp`), and it is bound from the directory the launcher
+  checked. `projectRootMarkers` makes the project the nearest directory
+  with one of the names you list. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
+  command in the same sandbox. Grants: `network`, `portals`,
+  `allowSshAgent`, `allowNixDaemon`, `allowUserNamespaces` (with
+  flatnix-only `userns` seccomp variants), `binds`, `envPassthrough`,
+  `inheritPath`, `homePerProject`. Landlock IPC scoping follows
+  `security.flatnix.landlock` as for apps (host abstract sockets and
+  signals out of reach, also with `network`); host theming is off (the
+  launcher ignores `hostTheming` for cli profiles). See
+  `docs/cli-sandbox.md`.
+
 ### Configuration
 
 - Per-app overrides in `security.flatnix.apps.<name>`, keyed by package name
@@ -130,6 +178,24 @@ The first release (v1). Everything below is new.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
   `$XDG_DATA_HOME/flatnix/overrides` at launch.
+- `hostTheming` (on by default; per app `apps.<name>.hostTheming`): sandboxed
+  apps follow the host's theme. The host's GTK themes, `~/.themes`,
+  `~/.icons`, `~/.config/gtk-3.0` and `gtk-4.0` (`settings.ini`, `gtk.css`),
+  `kdeglobals` and the `~/.config/<key>` directories of the selected Qt
+  plugins are mounted read-only, symlinks followed only into the store and
+  the theme directories; `XCURSOR_PATH` covers the mounted icon
+  directories. KDE colour schemes and the `share/<key>` theme directories
+  of the selected Qt plugins are mounted like GTK themes. Qt apps get the
+  platform-theme and style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
+  `QT_STYLE_OVERRIDE`, a style key in the platform theme's configuration)
+  from the store paths behind the host's Nix profiles, with their closures,
+  for the app's Qt major version and only when linked against the qtbase
+  build in the app's closure; absolute paths in the plugins' configuration
+  are rewritten to resolve inside (store files only, never of a profile,
+  the system or `/etc`). No plugin is known by name: everything follows
+  from the chosen plugins' metadata keys, and an app's own environment can
+  only narrow the host's selection. Entries outside the store are bound by
+  fd, opened without following links, so a swapped symlink mounts nothing. More permissive than Flatpak; `false` gives Flatpak's behaviour.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
   the modules. The lib functions take `desktopComponents` and

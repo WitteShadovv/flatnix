@@ -75,6 +75,12 @@ in
   vm-gpu = mk ./gpu.nix { };
   # pulseaudio/pipewire, X11 (Xwayland) and a11y sockets with real servers.
   vm-sockets = mk ./sockets.nix { };
+  # Host theming: GTK themes, gtk-3.0/gtk-4.0 config, cursors (pixels from
+  # grim screenshots of sandboxed GTK 3 / libadwaita apps); see README.md.
+  vm-theming = mk ./theming.nix { };
+  # Host theming for Qt: qt5ct/qt6ct and Kvantum plugins from the host
+  # profiles, version check, portal dark mode (PyQt 5/6 pixels).
+  vm-theming-qt = mk ./theming-qt.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };
@@ -85,6 +91,17 @@ in
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
+  # Sandboxes for command-line tools (docs/cli-sandbox.md 8): defaults, and
+  # the grants (SSH agent, Nix daemon, user namespaces, ...).
+  vm-cli = mk ./cli.nix { part = "base"; };
+  vm-cli-grants = mk ./cli.nix { part = "grants"; };
+
+  # X11 policy (docs/wayland-only.md 2) and Landlock IPC scoping (section 3),
+  # the latter also on a kernel without Landlock enabled.
+  vm-x11-policy = mk ./x11policy.nix { };
+  vm-landlock = mk ./landlock.nix { };
+  vm-landlock-unavailable = mk ./landlock.nix { withLandlock = false; };
+
   # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
   # pass-through (docs/spawn.md 10.2). Default: flatnix's own portal (mode
   # A); -intercept: the system Flatpak's portal with

@@ -49,7 +49,7 @@ tests/probe/                      sandbox probe and the differential harness
 ## 2. `flatnix-run` CLI
 
 ```
-flatnix-run --profile <profile.json> [--file-forwarding] [--] [<cmd> [<arg>...]]
+flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
 flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
 flatnix-run --check-profile <profile.json>...
 flatnix-run --version | --help
@@ -63,6 +63,10 @@ flatnix-run --version | --help
   is forwarded) are exported through the document portal unless they are
   already visible in the sandbox. The markers are removed. Without the flag,
   `@@` arguments are passed through literally (as Flatpak does).
+* `--project <dir>` is accepted only for cli profiles (a profile with a
+  `cli` object, cli-sandbox.md §6.3); otherwise exit 125. It overrides the
+  profile's project rule for this launch (relative to the cwd); the C1
+  refusals still apply. `flatnix-shell DIR` passes it.
 * Exit status: when the launch succeeds, the status is the sandboxed
   command's (bwrap passes it through; 128+N if it died of signal N). The
   launcher stays running as bwrap's parent, forwards SIGTERM, SIGINT,
@@ -165,6 +169,7 @@ the token mode with `{probe}`, `{probedir}`, `{hostns}`).
 
 ```
 flatnix-mkprofile wrap            # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+flatnix-mkprofile wrap-cli        # builder of a cli sandbox wrapper (cli-sandbox.md 6.4), $NIX_ATTRS_JSON_FILE
 flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classification JSON (no outputs written)
 flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
 flatnix-mkprofile check-profile [--schema S] <profile.json>...   # semantic (+ JSON Schema if available) validation
@@ -217,6 +222,15 @@ of the wrapper's primary output):
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
       "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
       "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
+      "x11": {                         // the X11 policy of this group (docs/wayland-only.md 2.5)
+        "mode": "wayland-preferred",   // effective options.x11
+        "action": "fallback",          // none | fallback | kept-x11-only | denied | no-display
+        "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
+        "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
+        "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
+        "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
+      },
+      "landlock": "auto"               // effective options.landlock
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -255,12 +269,15 @@ of the wrapper's primary output):
     , extraBinds ? [ ]            # [ { src; dest ? src; mode ? "ro"; optional ? false; create ? false; } ]
     , environment ? { }           # attrsOf (nullOr str); null = unset
     , envPassthrough ? [ ]        # extra host env names
+    , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
+    , x11 ? null                  # X11 policy of this app (null: options.x11)
+    , landlock ? null             # Landlock scoping of this app (null: options.landlock)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
-    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; }
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
     }: <derivation>;
@@ -289,6 +306,14 @@ of the wrapper's primary output):
   # The same, with other reports appended as sections (the NixOS report
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
+  # A cli sandbox (cli-sandbox.md 6.1): arguments as the module entry
+  # security.flatnix.cli.<name>, plus nixPackage (put on PATH with
+  # allowNixDaemon), hostClosures, tools and options.systemdScope. Returns the
+  # wrapper (hiPrio; passthru flatnixWrapped and
+  # flatnixCli = { name; appId; profile; shellPath; }).
+  wrapCli = { name, package ? null, programs ? null, ... }: <derivation>;
+  # flatnix-shell for an attrset name -> wrapCli result.
+  mkCliShell = { entries, default ? null }: <derivation>;
   mkprofile = <the builder package>;
 }
 ```
@@ -321,7 +346,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
-    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { … }; };
@@ -391,7 +416,7 @@ names under `security.flatnix`.
 | `enable` | bool | `false` | turn on wrapping |
 | `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` and `bin/flatnix-spawn` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
-| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 BPF filters |
+| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
 | `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
 | `userLaunchers` | list of packages | `[ ]` | launcher packages the configuration wrote (architecture.md §5.1.2), compared by store path; Home Manager adds its `xdg.desktopEntries` (in the Home Manager module the NixOS list comes first) |
@@ -406,12 +431,18 @@ names under `security.flatnix`.
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch (roadmap-v2.md section 5) |
+| `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `tools.{bwrap,xdgDbusProxy,nixStore,gpgconf}` | nullOr str | `null` | internal: host tool paths written into profiles; `bwrap` must be a plain store path (never setuid) |
 | `homeManager.enable` | bool | `true` | NixOS only: inject the HM module into `home-manager.sharedModules` when HM's NixOS module is present |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
 | `wayland.securityContext` | enum `"auto"` `"require"` `"off"` | `"auto"` | profile option |
+| `x11` | enum `"flatpak"` `"wayland-preferred"` `"deny"` | `"wayland-preferred"` | profile `options.x11`: the X11 policy layer (architecture.md §5.3 item 5, docs/wayland-only.md) |
+| `landlock` | enum `"auto"` `"require"` `"off"` | `"auto"` | profile `options.landlock`: Landlock IPC scoping (architecture.md §6.9) |
 | `systemdScope` | bool | `true` | profile option |
 | `hostClosureFallback` | enum `"nix-store"` `"none"` | `"nix-store"` | profile `hostClosures.fallback` |
+
+| `cli` | attrsOf (submodule) | `{ }` | sandboxes for command-line tools; the submodule's options are listed in cli-sandbox.md §6.1. Independent of `enable` |
+| `cliShell.default` | nullOr str | `null` | the `cli` entry `flatnix-shell` uses without `-s` |
 
 `apps.<name>` submodule:
 
@@ -424,6 +455,13 @@ names under `security.flatnix`.
 | `extraBinds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw dev); optional ? false; create ? false; }`) | `[ ]` | profile `permissions.extraBinds` |
 | `environment` | attrsOf (nullOr str) | `{ }` | like `--env=K=V` (null = `--unset-env=K`); not filtered |
 | `envPassthrough` | listOf str | `[ ]` | profile `options.extraEnvPassthrough` |
+| `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
+| `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
+| `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
+
+`system.build.flatnixCliReport` (NixOS) is a text file listing every
+enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user
+namespaces and the whole store).
 
 Read-only results: `system.build.flatnixReport` (NixOS) and
 `home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`

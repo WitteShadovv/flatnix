@@ -70,6 +70,17 @@ Flatpak ties an app ID to the remote that signed the app; flatnix cannot, so
 * `filesystems=home`/`host` read-write remains as powerful as in Flatpak (the
   app can edit the user's shell start-up files); the report shows it.
 
+Host theming (§6.13, on by default) is a deliberate deviation in the other
+direction: every sandbox can *read* the host's GTK themes, KDE colour
+schemes, the theme data of the selected Qt plugins, the icon and cursor themes in the home directory and the
+toolkit configuration (`gtk-3.0`, `gtk-4.0`, `kdeglobals`, the selected Qt
+configuration), which Flatpak shows only with a `--filesystem` grant, and a
+Qt app loads the platform-theme/style plugins the host selects from the
+store paths of the host's Nix profiles. It is read-only, follows symlinks
+only into the store and the user's theme directories, takes code only from
+the store, and leaves out GTK's private state (`bookmarks`, `servers`).
+`hostTheming = false` is Flatpak's behaviour.
+
 What remains author-controlled is the system-component decision (§5.1 rule
 3): a package that ships a session file, a portal backend, a system D-Bus
 service, a pkexec action or a system unit *that starts its own programs* is
@@ -109,11 +120,19 @@ Security invariants. Every component must keep these. Tests check them.
 | I1 | No sandbox gets a D-Bus socket (session, system or a11y) unless its `/.flatpak-info` and `bwrapinfo.json` are in place. This is fail-closed: on error, abort the launch. Never drop to an unproxied or unidentified bus. |
 | I2 | xdg-dbus-proxy always runs inside its own bwrap that carries `/.flatpak-info` (FR §4.2). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
-| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
-| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`. `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. |
+| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid, unless the profile is a cli profile with `cli.userNamespaces = true`; then `--disable-userns` is omitted and the seccomp file is the flatnix-only `userns` variant (docs/cli-sandbox.md 5.10). A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
+| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`, unless the profile is a cli profile with `cli.nixStore = "all"`; then `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. |
 | I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs bwrap, and bwrap holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
 | I8 | When the wrapper builder cannot classify something, the result is "sandboxed with the strict profile" or "passthrough with a recorded reason". A wrapper must never run an app unsandboxed while claiming that it sandboxes it. |
+
+Sandboxes for command-line tools (`security.flatnix.cli.*`, a profile with
+a `cli` object) follow the same launcher and invariants, with the two scoped
+exceptions above and the invariants C1-C5 of
+[`cli-sandbox.md`](cli-sandbox.md) §4.5 (project-root refusals, no session
+access unless granted, private homes hidden from other sandboxes,
+read-only project paths, environment allowlist). That document is binding for
+cli mode.
 
 ---------------------------------------------------------------------------
 ## 2. Components and ownership
@@ -287,7 +306,8 @@ options and has no host index: the launcher then falls back to
   `consumer` (a minimal NixOS system using the module builds), and the VM
   tests `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`,
   `vm-process`, `vm-wayland`, `vm-gpu`, `vm-sockets` (PipeWire/pulse, X11
-  under Xwayland, the a11y bus), `vm-dbus-precedence-{broker,dbus-daemon}`,
+  under Xwayland, the a11y bus), `vm-theming` and `vm-theming-qt` (host
+  theming, §6.13, with screenshots), `vm-dbus-precedence-{broker,dbus-daemon}`,
   `vm-electron`, `vm-electron-inner-sandbox` and
   `vm-home-manager-{nixos,standalone}` (`nixos-basic` is an alias of
   `vm-sandbox`): enable the module, start wrapped apps (under a headless
@@ -655,6 +675,22 @@ name).
    `flatpak override` syntax, interfaces.md §5.3), then
    `apps.<name>.environment` (as `--env`/`--unset-env`), applied in list
    order.
+5. **X11 policy** (`policy:x11=<mode>`, docs/wayland-only.md §2), only when
+   it changes the context. `options.x11` (per app `apps.<name>.x11`, else
+   the global `x11`): `flatpak` leaves the sockets as declared;
+   `wayland-preferred` (default) turns any `x11` grant of an app that has
+   `wayland` (unconditionally or through `--socket-if`) into
+   `fallback-x11` (X11 only `if:!has-wayland`, evaluated at launch) and
+   keeps X11 for apps without `wayland`; `deny` removes `x11`
+   and `fallback-x11`. The layer only takes grants away: it never adds
+   `wayland` and sets no toolkit-specific variables or arguments (an
+   x11-only app gets Wayland only from `apps.<name>.permissions`). It runs
+   after the user layer, so an explicit `--socket=x11` is rewritten too;
+   only the per-app key keeps raw X11.
+
+The profile, the report and `/.flatpak-info` all come from this final
+context; the launcher refuses a profile whose context contradicts its
+`options.x11` and applies the policy once more after runtime overrides.
 
 Post-merge filters. Each removed item is recorded in `match.dropped` with a
 reason.
@@ -950,6 +986,7 @@ A  --clearenv                                                    [=] (1.18.6 def
    --ro-bind P P   for every P in sorted(storeClosure ∪ host closures ∪ icon dirs)    [≈ replaces --ro-bind-fd /usr, /app, extensions]
                    (icon dirs: <target>/share/icons of each link target of the *system* profile's icon farm, never the farm root; §6.4)
    --ro-bind <store closure of a granted symlink's store target>   [+] (e.g. ~/.config/x -> /nix/store/…; §6.4)
+   --ro-bind <store closure of each Qt plugin / store file a plugin's configuration names>   [+] (host theming, §6.13)
    --symlink <bash>/bin/sh /bin/sh ; --symlink <coreutils>/bin/env /usr/bin/env            [+ FHS shims; no /usr merge links]
 B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)           [=]
    --proc /proc --unshare-pid --dir /tmp --dir /var/tmp --dir /run/host                    [=]
@@ -983,6 +1020,9 @@ G  --bind <doc mount>/by-app/<appId> /run/flatpak/doc   (if Documents.GetMountPo
 H  flatpak_run_add_environment_args port, same internal order:                             [=]
      ipc/net unshare; devices; exports incl. /tmp → --bind <base>/<appId>/tmp /tmp;
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
+     host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, one bind of each
+       resolved entry (--ro-bind of a store path, --ro-bind-fd of anything else), --remount-ro (or one
+       --ro-bind of a store directory); --ro-bind-data of plugin configuration files with rewritten paths;
      sockets: wayland (+ --sync-fd), x11 (+ Xauthority data), pulseaudio, ssh-auth, pcsc, cups, gpg-agent;
      session/system/a11y bus binds (proxy sockets or real ones for session-bus/system-bus)
      Export guard [+]: after realpath, refuse any export under $XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}
@@ -996,6 +1036,14 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
    icons: <system profile>/share/icons → /run/host/share/icons ; $XDG_DATA_HOME/icons → /run/host/user-share/icons ;
           icon *themes* of the user's profiles (share/icons/<theme> with index.theme, not hicolor/locolor,
           one package each) → /run/host/profile-share/<n>/icons/<theme>                     [≈]
+   themes (options.hostTheming, §6.13): share/{themes,color-schemes,<Qt plugin key>}/<name> of the system and user
+          profiles (one package each) → /run/host/share/<dir>/<name>, /run/host/profile-share/<n>/<dir>/<name>;
+          $XDG_DATA_HOME/{themes,color-schemes,<Qt plugin key>}/<name> → /run/host/user-share/<dir>/<name>;
+          ~/.themes/<name>, ~/.icons/<name> → /run/host/user-home-share/{themes,icons}/<name>;
+          $XDG_CONFIG_HOME/kdeglobals → /run/host/user-config/kdeglobals
+          (--ro-bind <realpath> from the store, --ro-bind-fd <fd opened without following links> otherwise)   [+]
+          Qt plugins: --dir /run/host/qt-plugins/<major>/<platformthemes|styles>, --symlink <plugin realpath>
+          <that dir>/<file> (the plugin's store closure is bound in step A)                  [+]
    GPU (always, like Flatpak's GL extension): --symlink <realpath> /run/opengl-driver (and -32)  [≈]
 L  --symlink /app/lib/debug/source /run/build ; --symlink /usr/lib/debug/source /run/build-runtime   [=] (dangling, kept for parity)
 M  extraBinds (profile, validated)                                                         [+]
@@ -1154,6 +1202,12 @@ precedence order:
    `/app/bin:/usr/bin`); `XDG_CONFIG_DIRS=<each group output>/etc/xdg:/etc/xdg`;
    `XDG_DATA_DIRS=<each group output>/share:/run/host/user-share:/run/host/profile-share/<n>…:/run/host/share`;
    `SHELL=/bin/sh`. Everything in Flatpak's unset list stays absent.
+   With `options.hostTheming` (§6.13): `/run/host/user-home-share` after
+   `/run/host/user-share` in `XDG_DATA_DIRS` (when `~/.themes` or `~/.icons`
+   has entries), `/run/host/user-config` first in `XDG_CONFIG_DIRS` (when
+   `kdeglobals` is mounted), and `XCURSOR_PATH=<each XDG_DATA_DIRS entry>/icons`;
+   when Qt plugins are exposed, `/run/host/qt-plugins/<major>` is appended to
+   `QT_PLUGIN_PATH` (after step 3, so after a value the context sets).
 3. Context `[Environment]` (set or unset).
 4. `FLATPAK_ID=<appId>`, `PS1` (Flatpak's value), `FLATPAK_SANDBOX_DIR`,
    `XDG_{DATA,CONFIG,CACHE,STATE}_HOME=~/.var/app/<id>/…`,
@@ -1210,6 +1264,39 @@ family Local or Wild that match the hostname and display number. The result
 is written to a memfd and bound with `--ro-bind-data` at
 `/run/flatpak/Xauthority`, and `XAUTHORITY` is set to that path. TCP displays
 need `shared=network` and are only warned about.
+
+[+] Before that, the X11 policy (§5.3 item 5) is applied to the launch
+context once more, after runtime and Flatpak overrides, so that no override
+grants X11 against it. Under `wayland-preferred` an app with `wayland` (also
+a conditional grant) only has `fallback-x11`, so it gets X11 exactly when `$WAYLAND_DISPLAY` names no
+socket (Flatpak's `has-wayland`). `FLATNIX_DEBUG=1` logs
+`x11: policy=<mode> has-wayland=<b> allowed=<b>`.
+
+[+] **Landlock IPC scoping** (docs/wayland-only.md §3). The supervising
+launcher creates a Landlock ruleset without filesystem or network access
+rights and with the ABI 6 scopes `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` and
+`LANDLOCK_SCOPE_SIGNAL`; its child sets `no_new_privs` and calls
+`landlock_restrict_self` right before it execs bwrap (§6.12). bwrap's mounts,
+`pivot_root` and user namespaces are not affected by a ruleset that handles
+no access rights. The domain holds bwrap, the app and its children; the
+launcher and the D-Bus proxy are outside. Inside, `connect` (and unconnected
+`sendto`) to an abstract unix socket that was not created in the same
+domain, and any signal to a process outside it, fail with `EPERM`; the host
+can still connect in and signal in. An app with `shared=network` therefore
+loses the host's abstract sockets, including the X server's
+`@/tmp/.X11-unix/X<n>`. Exception: when X11 is allowed at launch, `DISPLAY`
+is a local display and the network is shared, only the signal scope is
+used, because libxcb falls back from the abstract to the path socket only on
+`ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
+enabled or a setuid bwrap: without it; the reason is a debug log line, a
+warning for a setuid bwrap), `require` (exit 126 instead), `off`. Under
+`options.x11 = "deny"` with `shared=network`, `auto` acts as `require`: the
+abstract-socket scope is all that keeps such an app off the X server. When
+an X11 policy other than `flatpak` withholds X11 from an app with
+`shared=network`, `DISPLAY` is a local display and no abstract-socket scope
+applies (Landlock off or unavailable), the launcher warns on stderr that the
+X server's abstract socket stays reachable. Dry runs print the decision as
+`"landlock": {"abi", "scoped"}`.
 
 ### 6.10 Document portal, a11y, session helper, systemd scope
 
@@ -1324,7 +1411,14 @@ flatnix-run therefore keeps the caller's process group and supervises bwrap
    reparented sandbox pid 1, which is what bwrap would have reported; if
    that is unavailable, the launcher dies of the same signal (no core
    dump), so the caller sees the same wait status as with an exec.
-6. **Descriptors.** After bwrap has exec'd (reported over a CLOEXEC pipe;
+6. **Landlock** (§6.9). The child's last steps before `execve(bwrap)` are
+   `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` with the ruleset the
+   launcher created; a failure is reported over the same pipe and the
+   launch fails (exit 126). The launcher itself stays outside the domain,
+   so forwarding signals into the sandbox (outside in) keeps working, and
+   kernel-generated signals (SIGCHLD to the launcher, terminal signals) are
+   not scoped. Inside, `kill(0, sig)` still reaches the sandbox's own group.
+7. **Descriptors.** After bwrap has exec'd (reported over a CLOEXEC pipe;
    an `execve` failure is still exit 126) the launcher closes every fd it
    passed to bwrap and the per-app lock, so the D-Bus proxy (whose sync fd
    the sandbox holds) exits with the sandbox, not with the launcher.
@@ -1335,16 +1429,177 @@ app and `timeout` returns 124; run `timeout --foreground` (or a shell with
 job control) for TUI apps, as for any program. Covered by `vm-process`
 (tests/vm/process.nix).
 
+### 6.13 Host theming (`options.hostTheming`) [+]
+
+Flatpak apps get the host's dark-mode preference, accent colour and fonts
+through the Settings portal, but no theme files: GTK themes come from
+`org.gtk.Gtk3theme.*` extensions, and the user's `~/.config/gtk-4.0/gtk.css`
+or `~/.themes` only with a `--filesystem` grant. flatnix has no extensions,
+so with `options.hostTheming` (module option `security.flatnix.hostTheming`,
+default `true`, per app `apps.<name>.hostTheming`) the launcher shows the
+host's own theming read-only. This is more permissive than Flatpak; with
+`false` the sandbox is exactly as without the feature. Nothing is cached:
+everything is read at each launch.
+
+**Themes** (step K, one read-only bind each; see *Mounting* below):
+* `share/themes/<name>` (GTK), `share/color-schemes/<name>.colors` (KDE
+  Frameworks) and `share/<key>/<name>` for each directory named like a key
+  of the selected Qt plugins (below; case ignored: a style that searches
+  `$XDG_DATA_DIRS/<key>` for its themes) of `/run/current-system/sw` and
+  of the user's profiles (the same two as for icon themes, §6.4): like
+  profile icon themes, only entries whose realpath is a directory (file) of
+  one package (not one the profile merged) are mounted, one by one; the
+  profile is never walked further, so its package list is not exposed;
+* the same of `$XDG_DATA_HOME`, `~/.themes` and `~/.icons` (the
+  classic place of cursor themes and `default/index.theme`): entry by
+  entry, each resolved on the host.
+
+GTK 3 and 4 search `$XDG_DATA_HOME/themes`, `~/.themes` and then
+`$XDG_DATA_DIRS/themes`; inside, the first two are the app's own, so the
+host's directories are reached through `XDG_DATA_DIRS` (§6.6), in the
+host's order. libXcursor and libwayland-cursor do not search
+`XDG_DATA_DIRS`, hence `XCURSOR_PATH` (GTK ≥ 3.24.50 and GTK 4 use
+`cursor-shape-v1` where the compositor offers it).
+
+**Toolkit configuration** (after the exports and `user-dirs.dirs`, so that
+`~/.var/app/<id>` is in place): `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
+(GTK reads `gtk.css` only from `$XDG_CONFIG_HOME`, and `settings.ini` from
+there first), plus every `$XDG_CONFIG_HOME/<name>` whose name is, case
+ignored, a key in the metadata of a Qt plugin chosen for the app (below),
+are shown at the app's `$XDG_CONFIG_HOME/<name>`. Only the chosen plugins'
+keys name directories, never a variable's value alone: an app without Qt,
+or a key no chosen plugin has, brings in no directory. The launcher knows
+no plugin by name: a plugin that keeps its settings in a directory named
+after itself is covered, whatever it is.
+* resolving into the store (Home Manager linking the whole directory): one
+  `--ro-bind` of that store directory;
+* a real directory: `--tmpfs <dest>`, one `--ro-bind` per entry from its
+  realpath (Home Manager's per-file links, two hops through
+  `home-manager-files`, become a bind of the final store file; the
+  intermediate tree is never mounted), real subdirectories that contain
+  links re-created the same way (depth ≤ 3, at most 256 mounts), then
+  `--remount-ro <dest>`. `bookmarks` and `servers` (GTK's file chooser
+  state) and anything but regular files and directories are left out.
+The app's own directory of that name is hidden while host theming is on
+(the host's read-only files win) and is never modified; the launcher
+creates it (empty, without following symlinks, like `flatpak_ensure_data_dir`)
+when it is missing, since bwrap needs a mount point. That empty directory is
+the only write on the host, the same one Flatpak's
+`--filesystem=xdg-config/gtk-4.0:ro` grant causes. A directory that an
+`xdg-config/<name>[/…]` grant already brings in is left to the grant.
+`kdeglobals`, which KDE Frameworks also read from `XDG_CONFIG_DIRS`, is
+mounted at `/run/host/user-config/kdeglobals` instead (no mount point in the
+app's directory). A plugin's configuration may name files by absolute
+path (e.g. a colour scheme): in the top-level files of a plugin's
+directory (at most 64, each at most 1 MiB, INI syntax; every value, a
+comma-separated list item by item, comments untouched) a path below the
+host's `$XDG_CONFIG_HOME/<name>` is rewritten to the same file below the
+app's `$XDG_CONFIG_HOME/<name>`, a path that resolves to a regular file in
+the store to its realpath (whose store path is bound with its closure);
+the rewritten file is placed with `--ro-bind-data` over the bound one.
+Other paths are left as they are (and do not resolve inside): directories,
+and files of the host's Nix profiles (every generation link in
+`/nix/var/nix/profiles`, `…/per-user/<user>` and
+`$XDG_STATE_HOME/nix/profiles`, `/etc/profiles/per-user/<user>`,
+`~/.nix-profile`, any store path with a profile manifest), of the running
+and booted system (`/run/current-system`, its `sw`, `/run/booted-system`)
+and of `/etc/static`: their closures would list the host's packages and
+its configuration, which can hold secrets.
+
+**Qt plugins.** Qt chooses its platform theme by `QT_QPA_PLATFORMTHEME`
+and its style by `QT_STYLE_OVERRIDE` (both passed through, §6.6) or by the
+platform theme, which reads the style from its configuration. The launcher
+collects the keys of the host's values of the two variables (lower case,
+as Qt compares them). The app's own `[Environment]` (layer 1 from its
+metadata, or the user's options) only narrows them: a variable it sets
+keeps the host's keys it names too, one it unsets keeps none; a key only
+the app names selects nothing. It looks for plugins in `lib/qt-*/plugins/{platformthemes,styles}`
+of the system profile, `/etc/profiles/per-user/<user>` and `~/.nix-profile`
+(each must resolve into the store) and in the entries of the launcher's own
+`QT_PLUGIN_PATH` that resolve into the store. A plugin counts only if its
+realpath is a regular file in a store path other than a profile's own (the
+profile is never bound). Its keys, kind and Qt major/minor version are read
+from its metadata (Qt 6: the `qt-project!` ELF note; Qt 5.15: the
+`QTMETADATA !` block; both a 4-byte header and a CBOR map, IID at key 2,
+`Keys` in the map at key 4), the qtbase store paths it was linked against
+from its strings (RUNPATH). For each key and Qt major the first plugin
+found is used if
+* the app's closure has a `qtbase-<version>` of that major (Qt 5 vs Qt 6 by
+  the app, not by the host), of one version and one build per output (so
+  the qtbase the app runs is known), and
+* the plugin's metadata names that minor version, every qtbase it was
+  linked against has that version, and one of them is the very store path
+  in the app's closure (a rebuild of the same version with other patches
+  is another store path);
+otherwise it is skipped with a debug line and Qt falls back to its default
+(as it does for a missing plugin). Theme plugins use Qt's private API, which
+has no compatibility promise across versions, hence the exact match. The
+other plugins of the same package and major (a platform theme's own style
+plugin) come along. When a platform-theme plugin is used, every value of
+its configuration (the top-level files of its `$XDG_CONFIG_HOME/<key>`
+directories and `kdeglobals`) that is the key of a style plugin found on
+the host selects that style as well, and the choice is made again: the
+style a platform theme applies is found without knowing its configuration
+format. Each used plugin's store path and its closure
+(§6.4 host closures: index or `nix-store -qR`; a plugin whose closure is
+unknown is not used) are bound read-only in step A, and the plugin file is
+linked at `/run/host/qt-plugins/<major>/<kind>/<file>`; that directory is
+appended to `QT_PLUGIN_PATH`, so the app's own plugins (its Qt wrapper
+prepends them) come first. Without a platform theme a Qt 6 app in the
+sandbox picks `xdgdesktopportal` itself (it detects `/.flatpak-info`) and,
+since Qt 6.5, follows the Settings portal's `color-scheme`.
+
+**Link policy.** A symlink (or the directory itself) is followed only to a
+path in the store or below the realpath of `$XDG_DATA_HOME/themes`,
+`~/.themes`, `$XDG_DATA_HOME/icons` or `~/.icons` (for a configuration
+directory: also below `$XDG_CONFIG_HOME` for the directory itself, and
+within the directory for its entries). Anything else, e.g. `~/.themes/x ->
+~/.ssh` or a dotfile manager's `~/.config/gtk-4.0 -> ~/dotfiles/gtk-4.0`,
+is refused with a warning. Hidden entries are skipped. Theme directories in
+the home are bound whole once resolved, so links inside them may dangle.
+
+**Mounting.** A source in the store is bound by path (`--ro-bind`; the
+store is immutable). Every other source lies in a directory of the user's
+that an app may be allowed to write (`~/.themes:create` is a Flathub
+permission), and bwrap resolves a path again when it mounts, later: an app
+could swap a checked entry for a symlink to any host path (the runtime
+directory with the session bus socket) in between. So such a source is
+opened when it is checked, component by component without following any
+symlink, must be a directory or a regular file (`fstat`), and is bound with
+`--ro-bind-fd`: bwrap mounts that very file and verifies it did. A source
+in, below or above `$XDG_RUNTIME_DIR` (as given and its realpath) is never
+mounted, and at most 512 such fds are used per launch. Configuration files
+are read the same way (no symlink followed, `O_NONBLOCK`, regular files of
+at most 1 MiB only), so a file swapped for a FIFO cannot block the launcher.
+
+**Security.** All of it is read-only and never writable store content.
+What becomes readable is theme data and toolkit settings; a GTK 3 theme's
+or the user's `settings.ini` can name GTK modules (`gtk-modules`), but only
+by paths that exist inside the sandbox. The paths are resolved by the
+launcher and handed to bwrap by name, as for the icon directories (§6.4): an
+app that can swap them in between needs write access to the user's theme or
+configuration directories, which already lets it change what unsandboxed
+GTK applications load. Qt plugins are code that runs inside the app's
+sandbox: only plugins that the user's own configuration put into a Nix
+profile (or the host's `QT_PLUGIN_PATH`) are used, only from the store
+(never from a writable directory), only for the keys the host selects,
+and their store paths become visible under `/nix/store` in the sandbox
+(this reveals which theme plugins the user installed, not the profile's
+package list). Covered by `vm-theming` (tests/vm/theming.nix) and
+`vm-theming-qt` (tests/vm/theming-qt.nix).
+
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
 
 | area | status | detail |
 |---|---|---|
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | **exact** | |
-| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated |
+| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces` (no Flatpak equivalent) |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
+| X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland`; x11-only Electron/Chromium apps get `wayland`; `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
+| abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |
 | devices: dri (incl. nvidia nodes), input, usb, kvm, shm, all; /dev/ntsync | **exact** | |
 | filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | **exact** | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths |
 | `filesystems=host` / `host-root` | **stricter** | the guarded runtime dirs above are masked with a tmpfs under `/run/host/root`. As in Flatpak, the raw `bus` and `wayland-*` sockets in the runtime dir stay reachable through `host-root`: an app granted `host` or `host-root` is not meaningfully sandboxed |
@@ -1370,7 +1625,8 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when `spawn.enable` (on by default on NixOS and Home Manager) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
 | Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
-| theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
+| theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
+| host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------

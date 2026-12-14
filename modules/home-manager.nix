@@ -154,6 +154,19 @@ let
       );
   rawRefs = glue.rawReferences config.home.packages (unitSources // autostartSources);
 
+  # security.flatnix.cli.* (docs/cli-sandbox.md): this configuration's own
+  # entries (NixOS installs its entries system-wide).
+  cliGlue = import ./cli.nix {
+    inherit
+      lib
+      pkgs
+      glue
+      nixPackage
+      ;
+    inherit (cfg) cli;
+    defaultShell = cfg.cliShell.default;
+  };
+
   portalEnabled =
     (config.xdg.portal.enable or false) || (insideNixOS && (osConfig.xdg.portal.enable or false));
 in
@@ -170,6 +183,10 @@ in
   };
 
   config = lib.mkMerge [
+    {
+      home.packages = cliGlue.packages;
+      inherit (cliGlue) assertions warnings;
+    }
     # Spawn availability (read-only options). Inside NixOS the NixOS module
     # wires Spawn; standalone it is the configuration, and activation may
     # still turn it off (hostPortalCheck below).

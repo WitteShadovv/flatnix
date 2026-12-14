@@ -55,6 +55,9 @@ let
       environment
       envPassthrough
       spawn
+      hostTheming
+      x11
+      landlock
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -90,6 +93,9 @@ let
         documentPortal
         a11yBus
         runtimeOverrides
+        hostTheming
+        x11
+        landlock
         ;
       spawn = cfg.spawn.defaultAccess;
     };
@@ -114,6 +120,10 @@ let
   # The original of a wrapper; anything else (including nixpkgs wrappers that
   # carry their own `passthru.unwrapped`, e.g. mpv-with-scripts) is itself.
   original = p: if p.flatnixWrapped or false then p.unwrapped else p;
+  # GUI wrappers; cli sandbox wrappers (`flatnixCli`, modules/cli.nix) are
+  # neither candidates nor wrapped GUI apps for the diagnostics.
+  isCliWrapper = p: p ? flatnixCli;
+  isGuiWrapper = p: lib.isDerivation p && (p.flatnixWrapped or false) && !(isCliWrapper p);
 
   # ---------------------------------------------------------------------
   # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
@@ -301,7 +311,8 @@ in
   apply = ps: if cfg.enable then map (p: if lib.isDerivation p then wrap p else p) ps else ps;
 
   # Candidate list for the report: the unwrapped originals.
-  unwrapped = ps: lib.unique (map original (lib.filter lib.isDerivation ps));
+  unwrapped =
+    ps: lib.unique (map original (lib.filter (p: lib.isDerivation p && !(isCliWrapper p)) ps));
 
   report = ps: flatnixLib.report reportCfg ps;
   # The same with other reports appended (`[ { label; report; } ]`).
@@ -359,11 +370,7 @@ in
   broadGrants =
     packages:
     lib.unique (
-      lib.filter (x: x != null) (
-        map (p: broadGrantsOf p.unwrapped) (
-          lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages
-        )
-      )
+      lib.filter (x: x != null) (map (p: broadGrantsOf p.unwrapped) (lib.filter isGuiWrapper packages))
     );
 
   # Raw (unsandboxed) uses of wrapped GUI packages: `sources` is an attrset
@@ -373,18 +380,12 @@ in
     packages: sources:
     let
       originals = lib.listToAttrs (
-        map
-          (
-            p:
-            lib.nameValuePair (builtins.unsafeDiscardStringContext p.unwrapped.drvPath) (
-              lib.getName p.unwrapped
-            )
+        map (
+          p:
+          lib.nameValuePair (builtins.unsafeDiscardStringContext p.unwrapped.drvPath) (
+            lib.getName p.unwrapped
           )
-          (
-            lib.filter (
-              p: lib.isDerivation p && (p.flatnixWrapped or false) && likelyGui (lib.getName p.unwrapped)
-            ) packages
-          )
+        ) (lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages)
       );
     in
     lib.optionals (originals != { }) (

@@ -41,6 +41,12 @@
  *                     the one the target machine would generate itself.
  *   unknown --arch    values are rejected (upstream silently falls back to a
  *                     native-only filter).
+ *   --userns          leaves out exactly the blocklist rules for unshare,
+ *                     mount, umount, umount2, pivot_root, chroot and
+ *                     clone(CLONE_NEWUSER), so that a nested bubblewrap can
+ *                     start (flatnix cli sandboxes with allowUserNamespaces).
+ *                     setns, clone3, the new mount API, TIOCSTI/TIOCLINUX
+ *                     and the socket families stay blocked.
  */
 
 #define _GNU_SOURCE
@@ -77,6 +83,10 @@ enum
   RUN_FLAG_MULTIARCH = 1 << 1,
   RUN_FLAG_BLUETOOTH = 1 << 2,
   RUN_FLAG_CANBUS = 1 << 3,
+  /* flatnix-only (not a Flatpak flag): leave out the rules that block
+   * creating user and mount namespaces, for cli sandboxes with
+   * allowUserNamespaces (docs/cli-sandbox.md 5.10). */
+  FLATNIX_FLAG_USERNS = 1 << 16,
 };
 
 /* Default --arch: Flatpak passes the app's arch, which for normal apps is
@@ -215,6 +225,7 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
 {
   int multiarch = (run_flags & RUN_FLAG_MULTIARCH) != 0;
   int devel = (run_flags & RUN_FLAG_DEVEL) != 0;
+  int userns = (run_flags & FLATNIX_FLAG_USERNS) != 0;
 
   __attribute__ ((cleanup (cleanup_seccomp))) scmp_filter_ctx seccomp = NULL;
 
@@ -397,6 +408,13 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
       if (!(errnum == EPERM || errnum == ENOSYS))
         return fail ("internal error: bad errno %d", errnum);
 
+      /* flatnix --userns: namespace creation for a nested sandbox */
+      if (userns
+          && (scall == SCMP_SYS (unshare) || scall == SCMP_SYS (mount) || scall == SCMP_SYS (umount)
+              || scall == SCMP_SYS (umount2) || scall == SCMP_SYS (pivot_root)
+              || scall == SCMP_SYS (chroot) || scall == SCMP_SYS (clone)))
+        continue;
+
       if (syscall_blocklist[i].arg)
         r = seccomp_rule_add (seccomp, SCMP_ACT_ERRNO (errnum), scall, 1,
                               *syscall_blocklist[i].arg);
@@ -512,6 +530,8 @@ usage (FILE *f)
          "  --multiarch            Allow 32-bit compat arch and modify_ldt (--allow=multiarch)\n"
          "  --bluetooth            Allow AF_BLUETOOTH sockets (--allow=bluetooth)\n"
          "  --canbus               Allow AF_CAN sockets (--allow=canbus)\n"
+         "  --userns               flatnix only: allow unshare, mount, umount(2), pivot_root,\n"
+         "                         chroot and clone(CLONE_NEWUSER) (nested sandboxes)\n"
          "  --arch ARCH            App arch: x86_64, i386, aarch64, arm, or 'none' (default: "
          "compiled-for arch)\n"
          "  --personality-linux32  Allowed personality is PER_LINUX32 instead of PER_LINUX\n"
@@ -536,13 +556,15 @@ main (int argc, char **argv)
     OPT_ARCH,
     OPT_LINUX32,
     OPT_PFC,
-    OPT_NO_NATIVE
+    OPT_NO_NATIVE,
+    OPT_USERNS
   };
   static const struct option longopts[] = {
     { "devel", no_argument, NULL, OPT_DEVEL },
     { "multiarch", no_argument, NULL, OPT_MULTIARCH },
     { "bluetooth", no_argument, NULL, OPT_BLUETOOTH },
     { "canbus", no_argument, NULL, OPT_CANBUS },
+    { "userns", no_argument, NULL, OPT_USERNS },
     { "arch", required_argument, NULL, OPT_ARCH },
     { "personality-linux32", no_argument, NULL, OPT_LINUX32 },
     { "no-native-arch", no_argument, NULL, OPT_NO_NATIVE },
@@ -576,6 +598,9 @@ main (int argc, char **argv)
           break;
         case OPT_CANBUS:
           flags |= RUN_FLAG_CANBUS;
+          break;
+        case OPT_USERNS:
+          flags |= FLATNIX_FLAG_USERNS;
           break;
         case OPT_ARCH:
           if (strcmp (optarg, "none") == 0)
