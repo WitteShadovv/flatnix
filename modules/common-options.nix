@@ -581,10 +581,12 @@ in
         keep a home/host filesystem grant of their Flathub entry. Build it with
         `nix build .#homeConfigurations.<user>.config.home.flatnixReport`
         (standalone) or `nix build .#nixosConfigurations.<host>.config.home-manager.users.<user>.home.flatnixReport`
-        (inside NixOS, where `system.build.flatnixReport` shows Home Manager's
-        packages only as the aggregate `home-manager-path`). Lines marked
-        `CHECK` need a look, among them Electron apps and Chromium-family
-        browsers that run with Chromium's own sandbox disabled.
+        (inside NixOS, where `system.build.flatnixReport` appends it as a
+        section of its own). Lines marked `CHECK` need a look, among them
+        unknown apps on the strict profile, and Electron apps and
+        Chromium-family browsers that run with Chromium's own sandbox
+        disabled. Desktop components and launcher entries that stay
+        unsandboxed are listed in sections of their own, with the evidence.
       '';
     };
 
@@ -658,10 +660,76 @@ in
           override: `strict` sandboxes it with the strict default profile
           (`shared=ipc`, `sockets=wayland;fallback-x11`, `devices=dri`, file
           access only through portals); `unsandboxed` leaves it unwrapped.
+          The report marks every app on the strict profile this way with a
+          `CHECK` line, until an `apps.<name>` entry grants what it needs.
         '';
       }
       // dflt [ "defaultPolicy" ] "strict" null
     );
+
+    desktopComponents = mkOption (
+      {
+        type = types.enum [
+          "unsandboxed"
+          "report-only"
+        ];
+        description = ''
+          What to do with a desktop component: a package that is part of
+          the session itself (bar, shell, launcher, notification daemon,
+          lock screen, display tool, ...) and cannot work in a
+          Flatpak-equivalent sandbox. It is detected from generic signals,
+          never from program names (docs/architecture.md 5.1.1): its
+          programs (and the wrapper chains and libraries of its own) carry
+          the client code of privileged Wayland protocols of at least two
+          kinds (layer shell, session lock, window management, screen
+          capture, output control, input injection; a library of another
+          package counts for one kind at most, so apps that link a toolkit
+          library such as gtk-layer-shell are not taken for components), it
+          ships a systemd user unit bound to `graphical-session.target`
+          (other than the activation unit of one of its own D-Bus names), or
+          a D-Bus service for `org.freedesktop.Notifications`,
+          `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
+          `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. `unsandboxed`
+          leaves it unwrapped; `report-only` sandboxes it anyway. Either way
+          the report lists it with the evidence. The signals are declared by
+          the package: a malicious package could use them to stay
+          unsandboxed (as it could ship a session file to be taken for a
+          system component), so check the report's list.
+        '';
+      }
+      // dflt [ "desktopComponents" ] "unsandboxed" null
+    );
+
+    userLaunchers = mkOption {
+      type = types.listOf types.package;
+      default = [ ];
+      example = literalExpression ''
+        [
+          (pkgs.makeDesktopItem {
+            name = "notes";
+            desktopName = "Notes";
+            exec = "''${pkgs.writeShellScript "notes" "..."}";
+          })
+        ]
+      '';
+      description = ''
+        Launcher packages (nothing but desktop entries) that this
+        configuration wrote, compared by store path. Their entries are
+        trusted like the configuration itself (docs/architecture.md 5.1.2):
+        one that starts an app's program takes that app's identity and
+        permissions whatever its arguments and actions, one that starts a
+        script or small helper without an app identity, or a program from
+        `PATH`, stays unsandboxed. Without this, a launcher entry gets an
+        app's identity only if every command it runs is one of that app's
+        own entries' commands, and is otherwise sandboxed as an unknown app.
+        ${
+          if isNixOS then
+            "Home Manager's `xdg.desktopEntries` are recognised without this (in the Home Manager module), by name and by the entry saying what is configured (its commands, name, icon)."
+          else
+            "`xdg.desktopEntries` are recognised without this, by name and by the entry saying what is configured (its commands, name, icon)."
+        } They must also be installed.
+      '';
+    };
 
     apps = mkOption {
       type = types.attrsOf appType;
