@@ -120,11 +120,19 @@ Security invariants. Every component must keep these. Tests check them.
 | I1 | No sandbox gets a D-Bus socket (session, system or a11y) unless its `/.flatpak-info` and `bwrapinfo.json` are in place. This is fail-closed: on error, abort the launch. Never drop to an unproxied or unidentified bus. |
 | I2 | xdg-dbus-proxy always runs inside its own bwrap that carries `/.flatpak-info` (FR §4.2). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
-| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
-| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`. `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. |
+| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid, unless the profile is a cli profile with `cli.userNamespaces = true`; then `--disable-userns` is omitted and the seccomp file is the flatnix-only `userns` variant (docs/cli-sandbox.md 5.10). A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
+| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`, unless the profile is a cli profile with `cli.nixStore = "all"`; then `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. |
 | I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs bwrap, and bwrap holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
 | I8 | When the wrapper builder cannot classify something, the result is "sandboxed with the strict profile" or "passthrough with a recorded reason". A wrapper must never run an app unsandboxed while claiming that it sandboxes it. |
+
+Sandboxes for command-line tools (`security.flatnix.cli.*`, a profile with
+a `cli` object) follow the same launcher and invariants, with the two scoped
+exceptions above and the invariants C1-C5 of
+[`cli-sandbox.md`](cli-sandbox.md) §4.5 (project-root refusals, no session
+access unless granted, private homes hidden from other sandboxes,
+read-only project paths, environment allowlist). That document is binding for
+cli mode.
 
 ---------------------------------------------------------------------------
 ## 2. Components and ownership
@@ -1586,7 +1594,7 @@ package list). Covered by `vm-theming` (tests/vm/theming.nix) and
 | area | status | detail |
 |---|---|---|
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | **exact** | |
-| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated |
+| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces` (no Flatpak equivalent) |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |

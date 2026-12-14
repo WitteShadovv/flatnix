@@ -28,8 +28,20 @@ let
       database
       ;
   };
+  cli = import ./wrapCli.nix {
+    inherit
+      lib
+      pkgs
+      mkprofile
+      flatnix-run
+      seccomp-filters
+      ;
+    shared = impl.cliShared;
+  };
 in
 {
+  # Sandboxes for command-line tools (docs/cli-sandbox.md).
+  inherit (cli) wrapCli mkCliShell;
   inherit (impl)
     wrapPackage
     wrapPackages

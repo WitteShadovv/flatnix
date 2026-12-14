@@ -1793,6 +1793,108 @@ let
         touch $out
       '';
 
+    # cli sandboxes (docs/cli-sandbox.md 6.4): profile valid, programs
+    # selection, only bin/ exported, no lib/data or DB in the spec, the
+    # generic Electron runtime detection, and the shell-only entry.
+    cli =
+      let
+        tool = pkgs.runCommand "fake-tool-1.0" { } (
+          script "tool"
+          + script "tool-helper"
+          + ''
+            mkdir -p $out/share/man/man1 $out/share/bash-completion/completions $out/share/applications
+            echo man > $out/share/man/man1/tool.1
+            echo complete > $out/share/bash-completion/completions/tool
+            printf '[Desktop Entry]\nType=Application\nName=t\nExec=tool\n' > $out/share/applications/tool.desktop
+          ''
+        );
+        all = fl.wrapCli {
+          name = "tool";
+          package = tool;
+          network = true;
+          allowSshAgent = true;
+          env.FOO = "bar";
+          envPassthrough = [ "MY_KEY" ];
+          projectReadOnly = [ ".envrc" ];
+          projectRootMarkers = [ "flake.nix" ];
+          binds = [
+            {
+              src = "~/.ssh/known_hosts";
+              dest = "~/.ssh/known_hosts";
+              optional = true;
+            }
+          ];
+        };
+        one = fl.wrapCli {
+          name = "one";
+          package = tool;
+          programs = [ "tool" ];
+          allowNixDaemon = true;
+          nixPackage = pkgs.nix;
+        };
+        electron = fl.wrapCli {
+          name = "el";
+          package = fakeElectronApp;
+        };
+        electronUserns = fl.wrapCli {
+          name = "el2";
+          package = fakeElectronApp;
+          allowUserNamespaces = true;
+        };
+        shellOnly = fl.wrapCli {
+          name = "sh-only";
+          protectHostExecuted = [ ".hg/hgrc" ];
+        };
+        # the default of protectHostExecuted (the one documented exception
+        # to the no-per-tool-knowledge rule) reaches the profile as data
+        hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
+        sh = fl.mkCliShell {
+          entries = {
+            inherit all one;
+          };
+        };
+        prof = w: "${w}/share/flatnix/${w.flatnixCli.appId}.profile.json";
+      in
+      assert lib.assertMsg (all.flatnixWrapped && all.meta.priority < 5) "cli: not a hiPrio wrapper";
+      assert lib.assertMsg (
+        !(lib.hasInfix "flathub" (builtins.toJSON all.drvAttrs.flatnix or ""))
+      ) "cli: the spec names the Flathub database";
+      pkgs.runCommand "flatnix-lib-cli"
+        {
+          nativeBuildInputs = [
+            py
+            pkgs.jq
+          ];
+        }
+        ''
+          set -x
+          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly}; do
+            PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
+              ${mkprofileLib} check-profile --schema ${schema} "$p"
+          done
+          ls ${all}/bin | sort | tr '\n' ' ' | grep -qx 'tool tool-helper '
+          ls ${one}/bin | tr '\n' ' ' | grep -qx 'tool '
+          test ! -e ${all}/share/man && test ! -e ${all}/share/applications && test ! -e ${all}/share/bash-completion
+          grep -q -- '--profile ${prof all} -- ${tool}/bin/tool "$@"' ${all}/bin/tool
+          jq -e '.appId == "org.flatnix.cli.tool" and .match.source == "cli"' ${prof all}
+          jq -e '.permissions.context.shared == ["network"] and .permissions.context.sockets == ["ssh-auth"]' ${prof all}
+          jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
+          jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
+          jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
+          jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [], "readOnlyIfPresent": ${hostExecutedJSON}}' ${prof one}
+          jq -e '.cli.project.readOnlyIfPresent == [".hg/hgrc"]' ${prof shellOnly}
+          jq -e '.cli.nixDaemon and .cli.nixStore == "all" and (.command.path | map(test("-nix-")) | any)' ${prof one}
+          jq -e '.permissions.environment.ELECTRON_DISABLE_SANDBOX == "1"' ${prof electron}
+          jq -e '.permissions.environment | has("ELECTRON_DISABLE_SANDBOX") | not' ${prof electronUserns}
+          jq -e '.cli.userNamespaces' ${prof electronUserns}
+          jq -e '.command.default == [.cli.shell] and .command.binaries == {}' ${prof shellOnly}
+          test ! -e ${shellOnly}/bin
+          jq -e '.decision == "wrapped-cli"' ${all}/nix-support/flatnix-manifest.json
+          grep -q "profile=${prof one}" ${sh}/bin/flatnix-shell
+          touch $out
+        '';
+
     # --- desktop components (architecture.md 5.1.1) -----------------------
     # Detected: left unsandboxed as a whole (passthrough symlinks).
     component-panel = check "component-panel" (w fakePanel) fakePanel { decision = "passthrough"; };
