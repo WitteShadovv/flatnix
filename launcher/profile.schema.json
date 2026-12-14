@@ -377,7 +377,7 @@
       "properties": {
         "binSh": { "description": "Target of /bin/sh symlink (must be in storeClosure).", "$ref": "#/$defs/storePath" },
         "usrBinEnv": { "description": "Target of /usr/bin/env symlink (must be in storeClosure).", "$ref": "#/$defs/storePath" },
-        "rootfs": { "description": "FHS mode (architecture.md 6.13): the buildFHSEnv root, a store path root in storeClosure. Its usr, bin, sbin, lib, lib32, lib64, libexec and opt entries and its etc/* entries (except the names flatnix synthesizes) are mounted read-only instead of the /bin/sh and /usr/bin/env symlinks.", "$ref": "#/$defs/storeRoot" },
+        "rootfs": { "description": "FHS mode (architecture.md 6.14): the buildFHSEnv root, a store path root in storeClosure. Its usr, bin, sbin, lib, lib32, lib64, libexec and opt entries and its etc/* entries (except the names flatnix synthesizes) are mounted read-only instead of the /bin/sh and /usr/bin/env symlinks.", "$ref": "#/$defs/storeRoot" },
         "init": { "description": "FHS mode: the init script (in storeClosure) that builds /run/flatnix/fhs/ld.so.cache, sources /etc/profile and execs the package's runScript.", "$ref": "#/$defs/storePath" },
         "ldSoConf": { "description": "FHS mode: directories written to /etc/ld.so.conf.", "type": "array", "maxItems": 64, "items": { "type": "string", "pattern": "^/[^\\u0000\\n]*$" } },
         "glibcEtc": { "description": "FHS mode: <glibc>/etc directories (each <closure path>/etc) that get a read-only tmpfs with ld.so.conf/ld.so.cache links and their own rpc file, as in nixpkgs' FHS bwrap.", "type": "array", "maxItems": 8, "items": { "type": "string", "pattern": "^/nix/store/[0-9a-df-np-sv-z]{32}-[^/\\u0000\\n]+/etc$" } },
@@ -407,6 +407,9 @@
         "documentPortal": { "type": "boolean" },
         "a11yBus": { "type": "boolean", "description": "false = Flatpak's no-a11y-bus (also written as [Instance] no-a11y-bus=true)." },
         "runtimeOverrides": { "type": "boolean", "description": "Merge /etc/flatnix/overrides and $XDG_DATA_HOME/flatnix/overrides at launch (roadmap-v2.md section 5). Absent = false." },
+        "hostTheming": { "type": "boolean", "description": "Expose the host's GTK themes, icon/cursor themes in the home directory and toolkit configuration (GTK settings.ini/gtk.css, qt5ct/qt6ct, Kvantum, kdeglobals) read-only (architecture.md 6.13). Absent = true." },
+        "x11": { "enum": ["flatpak", "wayland-preferred", "deny"], "description": "X11 policy (wayland-only.md 2). The launcher refuses a context that contradicts it and applies it again after runtime overrides. Absent = flatpak." },
+        "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }

@@ -62,6 +62,9 @@ let
     documentPortal = true;
     a11yBus = true;
     runtimeOverrides = false;
+    hostTheming = true;
+    x11 = "wayland-preferred";
+    landlock = "auto";
     extraEnvPassthrough = [ ];
   };
 
@@ -78,6 +81,10 @@ let
     extraBinds = [ ];
     environment = { };
     envPassthrough = [ ];
+    # null: the global options.hostTheming
+    hostTheming = null;
+    x11 = null;
+    landlock = null;
   };
 
   # Normalize one apps.<name> entry (module submodule or plain attrset).
@@ -107,6 +114,9 @@ let
     extraBinds = a.extraBinds ++ b.extraBinds;
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+    hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
+    x11 = if b.x11 != null then b.x11 else a.x11;
+    landlock = if b.landlock != null then b.landlock else a.landlock;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -210,7 +220,7 @@ let
     if builtins.isList h then (if h == [ ] then null else builtins.head h) else h;
 
   # ---------------------------------------------------------------------
-  # FHS mode (architecture.md 5.10, 6.13). A buildFHSEnv package
+  # FHS mode (architecture.md 5.10, 6.14). A buildFHSEnv package
   # (nixpkgs build-fhsenv-bubblewrap: passthru `fhsenv` and `args`) is a
   # script that execs its own bubblewrap, which cannot run inside flatnix
   # (no user namespaces). flatnix builds the FHS root in its own single
@@ -226,7 +236,7 @@ let
   mkFhsInit =
     name: runScript:
     pkgs.writeShellScript "${name}-flatnix-fhs-init" ''
-      # flatnix FHS mode (architecture.md 6.13): runs inside the flatnix sandbox
+      # flatnix FHS mode (architecture.md 6.14): runs inside the flatnix sandbox
       # in place of the package's bubblewrap script and container-init.
       # ld.so.cache for the FHS library directories (/etc/ld.so.conf), on the
       # sandbox's writable /run/flatnix/fhs. The FHS root's ldconfig is the
@@ -523,6 +533,9 @@ let
       extraBinds ? [ ],
       environment ? { },
       envPassthrough ? [ ],
+      hostTheming ? null,
+      x11 ? null,
+      landlock ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -557,6 +570,9 @@ let
           extraBinds
           environment
           envPassthrough
+          hostTheming
+          x11
+          landlock
           ;
         enable = true;
       };
@@ -584,6 +600,9 @@ let
         extraBinds = args.extraBinds or [ ];
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
+        hostTheming = args.hostTheming or null;
+        x11 = args.x11 or null;
+        landlock = args.landlock or null;
         enable = true;
       };
     in

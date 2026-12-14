@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// FHS mode (architecture.md 6.13): the root of a buildFHSEnv package, built
+// FHS mode (architecture.md 6.14): the root of a buildFHSEnv package, built
 // inside the one flatnix bwrap instead of the package's own bubblewrap
 // script (which cannot run here: no user namespaces). Mirrors nixpkgs'
 // build-fhsenv-bubblewrap `bwrapCmd` minus everything that exposes the

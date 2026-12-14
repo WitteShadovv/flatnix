@@ -909,6 +909,12 @@ let
     extraPackagesToWrap = [ pkgs.alacritty ];
   };
 
+  # Electron apps: the inner-sandbox switch is the only variable; the X11
+  # policy adds no per-toolkit settings (docs/wayland-only.md 0)
+  electronEnv = {
+    ELECTRON_DISABLE_SANDBOX = "1";
+  };
+
   strictCtx = {
     shared = [ "ipc" ];
     sockets = [
@@ -1246,7 +1252,7 @@ let
               "nix-electron:helper"
             ];
             context = strictCtx;
-            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+            permissions.environment = electronEnv;
             extraArgs = [ ];
             innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
           };
@@ -1258,7 +1264,9 @@ let
           "strict"
           "nix-electron:closure"
         ];
-        permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+        permissions.environment = electronEnv;
+        options.x11 = "wayland-preferred";
+        options.landlock = "auto";
       };
     };
     # Chromium-family browsers get --no-sandbox as command.extraArgs (no
@@ -1287,9 +1295,18 @@ let
           groups."com.brave.Browser" = {
             method = "override";
             source = "flathub";
+            # wayland + x11 on Flathub: x11 becomes fallback-x11
             layers = [
               "flathub:com.brave.Browser"
               "nix-chromium:base"
+              "policy:x11=wayland-preferred"
+            ];
+            context.sockets = [
+              "cups"
+              "fallback-x11"
+              "pcsc"
+              "pulseaudio"
+              "wayland"
             ];
             extraArgs = [ "--no-sandbox" ];
           };
@@ -1305,8 +1322,103 @@ let
         {
           decision = "wrapped";
           groups."io.example.ElApp" = {
-            permissions.environment.ELECTRON_DISABLE_SANDBOX = null;
+            permissions.environment = electronEnv // {
+              ELECTRON_DISABLE_SANDBOX = null;
+            };
             innerSandboxDisabled = [ ];
+          };
+        };
+    # X11 policy (docs/wayland-only.md 2): an x11-only app keeps X11 under
+    # wayland-preferred, also when it is detected as Electron (nothing adds
+    # wayland the app did not ask for, and no Ozone variables are set)
+    electron-x11-only =
+      check "electron-x11-only"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          replacePermissions = true;
+          permissions = [ "--socket=x11" ];
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            source = "empty";
+            layers = [
+              "empty"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+            ];
+            context.sockets = [ "x11" ];
+            permissions.environment = electronEnv;
+          };
+        };
+    # ... and has no display under deny
+    electron-x11-only-deny =
+      check "electron-x11-only-deny"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          replacePermissions = true;
+          permissions = [ "--socket=x11" ];
+          x11 = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "empty"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+              "policy:x11=deny"
+            ];
+            context.sockets = [ ];
+            permissions.environment = electronEnv;
+          };
+        };
+    # apps.<name>.x11 = "flatpak" keeps raw X11 next to Wayland
+    x11-flatpak-per-app =
+      check "x11-flatpak-per-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          permissions = [ "--socket=x11" ];
+          x11 = "flatpak";
+          landlock = "off";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "strict"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+            ];
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+            options.x11 = "flatpak";
+            options.landlock = "off";
+          };
+        };
+    # the global option (library `options`): deny
+    x11-deny =
+      check "x11-deny"
+        (fl.wrapPackage {
+          package = fakeOwnId;
+          options.x11 = "deny";
+        })
+        fakeOwnId
+        {
+          decision = "wrapped";
+          groups."io.example.FakeApp" = {
+            layers = [
+              "strict"
+              "policy:x11=deny"
+            ];
+            context.sockets = [ "wayland" ];
+            options.x11 = "deny";
           };
         };
 
