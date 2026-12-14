@@ -218,6 +218,24 @@ pub fn open_root(root: &str) -> Result<OwnedFd, String> {
     Ok(fd)
 }
 
+/// Open the source of a `binds` entry that has `readOnly` paths (a
+/// realpath) once, as the O_PATH fd that bwrap binds and that the read-only
+/// paths are opened below: the bind and its read-only paths are then the
+/// same directory, even if another sandbox that can write its parent swaps
+/// it for a link meanwhile.
+pub fn open_bind_source(src: &str) -> Result<OwnedFd, String> {
+    let fd = util::open_fd(src, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+        .map_err(|e| format!("binds: cannot open {} (readOnly needs a directory): {}", src, e))?;
+    match util::readlink(&format!("/proc/self/fd/{}", fd.as_raw_fd())) {
+        Some(p) if p == src => Ok(fd),
+        p => Err(format!(
+            "binds: refusing {}: it was replaced while flatnix-run was starting (it now opens {})",
+            src,
+            p.as_deref().unwrap_or("an unknown path")
+        )),
+    }
+}
+
 /// Whether `fd` is (still) the directory at `path`, as the kernel names it.
 pub fn opened_as(fd: &OwnedFd, path: &str) -> Result<(), String> {
     match util::readlink(&format!("/proc/self/fd/{}", fd.as_raw_fd())) {
@@ -291,16 +309,37 @@ pub fn private_home_rel(name: &str, per_project: bool, root: &str) -> String {
     format!(".var/cli/{}/by-project/{}-{}", name, hex, base)
 }
 
-/// A mount below the project root for `projectReadOnly`, in order.
+/// A mount below the project root for `projectReadOnly` (or below the
+/// source of a `binds` entry for its `readOnly`), in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mount {
-    /// `<root>/<rel>` bound at itself from an fd that the launcher opens
-    /// below the root without following a symbolic link: read-only, or
-    /// (a directory above a read-only path) read-write, only to make it a
-    /// mount point that cannot be renamed or replaced.
+    /// `<root>/<rel>` bound at `path` (`<root>/<rel>`, or `<dest>/<rel>` for
+    /// a bind) from an fd that the launcher opens below the root without
+    /// following a symbolic link: read-only, or (a directory above a
+    /// read-only path) read-write, only to make it a mount point that
+    /// cannot be renamed or replaced.
     At { rel: String, path: String, ro: bool },
     /// An empty read-only directory at `path` (`--tmpfs` + `--remount-ro`).
     EmptyRo { path: String },
+}
+
+impl Mount {
+    /// The same mount with its destination below `dest` instead of `root`
+    /// (a bind's source and its destination in the sandbox).
+    fn rebased(self, root: &str, dest: &str) -> Mount {
+        let move_ = |p: &str| match p.strip_prefix(root) {
+            Some(r) => util::build_filename(dest, r.trim_start_matches('/')),
+            None => p.to_string(),
+        };
+        match self {
+            Mount::At { rel, path, ro } => Mount::At {
+                path: move_(&path),
+                rel,
+                ro,
+            },
+            Mount::EmptyRo { path } => Mount::EmptyRo { path: move_(&path) },
+        }
+    }
 }
 
 /// `projectReadOnly` and `protectHostExecuted` (docs/cli-sandbox.md 5.4):
@@ -314,7 +353,15 @@ pub enum Mount {
 /// the tool cannot rename them and put a directory of its own in their
 /// place. A symbolic link on the way is an error: the launch is refused
 /// rather than leaving the path writable.
-pub fn project_read_only(root: &str, entries: &[String], if_present: &[String]) -> Result<Vec<Mount>, String> {
+///
+/// `what` names the option of `entries` in messages (`projectReadOnly`, or
+/// the `readOnly` of a bind).
+pub fn project_read_only(
+    root: &str,
+    entries: &[String],
+    if_present: &[String],
+    what: &str,
+) -> Result<Vec<Mount>, String> {
     // components -> 0 directory above, 1 read-only, 2 masked
     let mut kinds: BTreeMap<Vec<String>, u8> = BTreeMap::new();
     let tagged = entries
@@ -340,7 +387,7 @@ pub fn project_read_only(root: &str, entries: &[String], if_present: &[String]) 
                              planted it: check where it points, and remove it",
                         )
                     } else {
-                        ("projectReadOnly", "remove the link, or the entry")
+                        (what, "remove the link, or the entry")
                     };
                     return Err(format!(
                         "{} {}: {} is a symbolic link; refusing to start (the path could not be \
@@ -503,6 +550,58 @@ pub fn user_bind(
         (_, true) => "--ro-bind-try",
     };
     Ok(Some((opt.to_string(), real, dest)))
+}
+
+/// The `readOnly` paths of a `binds` entry (docs/cli-sandbox.md 5.5): the
+/// walk of `projectReadOnly` below the bind's source `real` (a realpath),
+/// with the mounts at the bind's destination `dest`. Every path is made
+/// read-only, a missing one is masked, the directories above it become
+/// mount points, and a symbolic link on the way refuses the launch.
+pub fn bind_read_only(b: &CliBind, real: &str, dest: &str) -> Result<Vec<Mount>, String> {
+    if b.read_only.is_empty() {
+        return Ok(vec![]);
+    }
+    if b.mode != "rw" {
+        return Err(format!(
+            "binds: {}: readOnly needs mode \"rw\" (a read-only bind is read-only as a whole)",
+            b.src
+        ));
+    }
+    if !util::is_dir(real) {
+        return Err(format!("binds: {}: readOnly needs a directory as the source", b.src));
+    }
+    let what = format!("binds ({}) readOnly", b.src);
+    Ok(project_read_only(real, &b.read_only, &[], &what)?
+        .into_iter()
+        .map(|m| m.rebased(real, dest))
+        .collect())
+}
+
+/// The host's Nix configuration for `nixDaemon` (docs/cli-sandbox.md 5.9):
+/// each entry directly in `dir` (`/etc/nix`) whose target is a regular file
+/// that every user can read, as (target, `dir/<name>`). Binding the
+/// resolved target makes a link into a tree that the sandbox does not have
+/// (NixOS's `/etc/static`) work. A file only some users can read (a
+/// `netrc` with credentials, a key) is left out, as are directories; the
+/// second list names what was left out.
+pub fn nix_config_files(dir: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect(),
+        Err(_) => return (vec![], vec![]),
+    };
+    names.sort();
+    let (mut binds, mut skipped) = (Vec::new(), Vec::new());
+    for n in names {
+        let p = util::build_filename(dir, &n);
+        match util::realpath(&p).and_then(|r| util::stat(&r).map(|st| (r, st))) {
+            Some((r, st)) if util::is_type(&st, libc::S_IFREG) && st.st_mode & libc::S_IROTH != 0 => binds.push((r, p)),
+            _ => skipped.push(p),
+        }
+    }
+    (binds, skipped)
 }
 
 /// The terminal database (docs/cli-sandbox.md 5.6): the `share/terminfo`
@@ -900,6 +999,7 @@ mod tests {
                 "file/below",
             ]),
             &[],
+            "projectReadOnly",
         )
         .unwrap();
         assert_eq!(
@@ -919,7 +1019,13 @@ mod tests {
         );
         // a protected directory covers what is below it; nothing below it
         // is ever bound read-write again
-        let m = project_read_only(&d, &e(&["meta/hooks/x/y", "meta", "meta/config"]), &[]).unwrap();
+        let m = project_read_only(
+            &d,
+            &e(&["meta/hooks/x/y", "meta", "meta/config"]),
+            &[],
+            "projectReadOnly",
+        )
+        .unwrap();
         assert_eq!(m, vec![at("meta", true)]);
         // if present: an existing path as above, a missing one (or one
         // below a missing directory) gets no mount, not even the
@@ -928,6 +1034,7 @@ mod tests {
             &d,
             &e(&["both"]),
             &e(&[".envrc", "meta/hooks", "meta/missing", "new/x", "file/below", "both"]),
+            "projectReadOnly",
         )
         .unwrap();
         assert_eq!(
@@ -941,14 +1048,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            project_read_only(&d, &[], &e(&["meta/missing", "nothing"])).unwrap(),
+            project_read_only(&d, &[], &e(&["meta/missing", "nothing"]), "projectReadOnly").unwrap(),
             vec![]
         );
         // a symbolic link on the way refuses the launch
         std::os::unix::fs::symlink("/etc", format!("{}/link", d)).unwrap();
         std::os::unix::fs::symlink("meta", format!("{}/inner", d)).unwrap();
         for bad in ["link", "link/passwd", "inner/config"] {
-            let r = project_read_only(&d, &e(&[bad]), &[]);
+            let r = project_read_only(&d, &e(&[bad]), &[], "projectReadOnly");
             assert!(
                 r.as_ref().is_err_and(|e| e.contains("symbolic link")),
                 "{} {:?}",
@@ -958,7 +1065,7 @@ mod tests {
             // also when only protected if present: a link exists. The
             // tool may have planted it, so the message never suggests
             // dropping the protection
-            let r = project_read_only(&d, &[], &e(&[bad]));
+            let r = project_read_only(&d, &[], &e(&[bad]), "projectReadOnly");
             assert!(
                 r.as_ref().is_err_and(|e| e.contains("symbolic link")
                     && e.contains("protectHostExecuted")
@@ -1021,6 +1128,7 @@ mod tests {
             mode: mode.into(),
             optional,
             create: false,
+            read_only: vec![],
         };
         let r = user_bind(
             &b("~/.ssh/known_hosts", Some("~/.ssh/known_hosts"), "ro", false),
@@ -1051,6 +1159,123 @@ mod tests {
             );
         }
         assert!(user_bind(&b("~/.ssh", Some("/etc/ssh"), "ro", false), &home, &sh, "/run/user/1").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bind_read_only_paths() {
+        // binds = [ { src = "~/.config/tool"; mode = "rw"; readOnly = [ ... ]; } ]:
+        // the walk of projectReadOnly below the source, at the destination
+        let d = tmp("bro");
+        let src = format!("{}/home/.config/tool", d);
+        std::fs::create_dir_all(format!("{}/hooks", src)).unwrap();
+        std::fs::create_dir_all(format!("{}/sub", src)).unwrap();
+        std::fs::write(format!("{}/settings.json", src), "{}").unwrap();
+        std::fs::write(format!("{}/sub/conf", src), "x").unwrap();
+        let dest = "/home/u/.var/cli/t/.config/tool";
+        let b = |mode: &str, ro: &[&str]| CliBind {
+            src: "~/.config/tool".into(),
+            dest: None,
+            mode: mode.into(),
+            optional: false,
+            create: false,
+            read_only: ro.iter().map(|s| s.to_string()).collect(),
+        };
+        let m = bind_read_only(
+            &b("rw", &["hooks", "settings.json", "plugins", "sub/conf", "sub/new/x"]),
+            &src,
+            dest,
+        )
+        .unwrap();
+        let at = |rel: &str, ro: bool| Mount::At {
+            rel: rel.into(),
+            path: format!("{}/{}", dest, rel),
+            ro,
+        };
+        assert_eq!(
+            m,
+            vec![
+                at("hooks", true),
+                // missing: masked, so it cannot be created
+                Mount::EmptyRo {
+                    path: format!("{}/plugins", dest)
+                },
+                at("settings.json", true),
+                // the directory above: a mount point that cannot be renamed
+                at("sub", false),
+                at("sub/conf", true),
+                Mount::EmptyRo {
+                    path: format!("{}/sub/new", dest)
+                },
+            ]
+        );
+        // nothing listed: nothing to do, whatever the mode
+        assert_eq!(bind_read_only(&b("ro", &[]), &src, dest).unwrap(), vec![]);
+        // a read-only bind, a file as the source: refused
+        assert!(bind_read_only(&b("ro", &["hooks"]), &src, dest)
+            .unwrap_err()
+            .contains("rw"));
+        let f = format!("{}/settings.json", src);
+        assert!(bind_read_only(&b("rw", &["x"]), &f, dest)
+            .unwrap_err()
+            .contains("directory"));
+        // a symbolic link on the way refuses the launch, naming the bind
+        std::os::unix::fs::symlink("/etc", format!("{}/plugins", src)).unwrap();
+        let e = bind_read_only(&b("rw", &["plugins/x"]), &src, dest).unwrap_err();
+        assert!(
+            e.contains("symbolic link") && e.contains("~/.config/tool") && e.contains("readOnly"),
+            "{}",
+            e
+        );
+        // the source is opened once; a replaced source is refused
+        open_bind_source(&src).unwrap();
+        assert!(open_bind_source(&f).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nix_config_resolved_files() {
+        // NixOS: /etc/nix/* are links into /etc/static, which the sandbox
+        // does not have; the resolved targets are bound file by file
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("nixconf");
+        let set = |p: &str, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        std::fs::create_dir_all(format!("{}/static/nix", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/etc-nix/subdir", d)).unwrap();
+        for f in ["nix.conf", "registry.json"] {
+            let t = format!("{}/static/nix/{}", d, f);
+            std::fs::write(&t, "x").unwrap();
+            set(&t, 0o444);
+            std::os::unix::fs::symlink(&t, format!("{}/etc-nix/{}", d, f)).unwrap();
+        }
+        // a plain file every user can read (non-NixOS)
+        let machines = format!("{}/etc-nix/machines", d);
+        std::fs::write(&machines, "").unwrap();
+        set(&machines, 0o644);
+        // credentials only some users can read: left out
+        for (f, m) in [("netrc", 0o600), ("key", 0o640)] {
+            let p = format!("{}/etc-nix/{}", d, f);
+            std::fs::write(&p, "secret").unwrap();
+            set(&p, m);
+        }
+        std::os::unix::fs::symlink("/nonexistent", format!("{}/etc-nix/dangling", d)).unwrap();
+        let dir = format!("{}/etc-nix", d);
+        let (files, skipped) = nix_config_files(&dir);
+        assert_eq!(
+            files,
+            vec![
+                (machines.clone(), machines.clone()),
+                (format!("{}/static/nix/nix.conf", d), format!("{}/nix.conf", dir)),
+                (
+                    format!("{}/static/nix/registry.json", d),
+                    format!("{}/registry.json", dir)
+                ),
+            ]
+        );
+        for f in ["dangling", "key", "netrc", "subdir"] {
+            assert!(skipped.contains(&format!("{}/{}", dir, f)), "{} {:?}", f, skipped);
+        }
+        assert_eq!(nix_config_files(&format!("{}/missing", d)), (vec![], vec![]));
         let _ = std::fs::remove_dir_all(&d);
     }
 

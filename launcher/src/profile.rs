@@ -96,6 +96,11 @@ pub struct CliBind {
     pub optional: bool,
     #[serde(default)]
     pub create: bool,
+    /// Paths relative to `src` (a directory, mode `rw`) made read-only as
+    /// `projectReadOnly` makes project paths read-only: a missing one is
+    /// masked (docs/cli-sandbox.md 5.5).
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only: Vec<String>,
 }
 
 /// `cli.name`: `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`.
@@ -166,6 +171,12 @@ impl Cli {
             }
             if !matches!(b.mode.as_str(), "ro" | "rw") {
                 return Err(format!("invalid cli.binds mode {:?}", b.mode));
+            }
+            if let Some(r) = b.read_only.iter().find(|r| !is_valid_relative_path(r)) {
+                return Err(format!("invalid cli.binds readOnly entry {:?} of {:?}", r, b.src));
+            }
+            if !b.read_only.is_empty() && b.mode != "rw" {
+                return Err(format!("cli.binds {:?}: readOnly needs mode \"rw\"", b.src));
             }
         }
         Ok(())
@@ -853,6 +864,16 @@ mod tests {
             &|v| v["cli"]["binds"] = serde_json::json!([{"src": "/x", "mode": "dev"}])
         ));
         assert!(bad(&|v| v["cli"]["bogus"] = serde_json::json!(1)));
+        // a bind's readOnly: relative paths, and only for a read-write bind
+        for (mode, ro) in [("rw", "/abs"), ("rw", "a/../b"), ("rw", ""), ("ro", "hooks")] {
+            assert!(
+                bad(&|v| v["cli"]["binds"] =
+                    serde_json::json!([{"src": "~/.config/tool", "mode": mode, "readOnly": [ro]}])),
+                "{} {:?}",
+                mode,
+                ro
+            );
+        }
         // a GUI profile cannot claim the cli source
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["match"]["method"] = serde_json::json!("cli");
@@ -863,8 +884,10 @@ mod tests {
             serde_json::json!({"mode": "path", "path": "/srv/p", "rootMarkers": [], "readOnly": [".envrc", "a/b"]});
         v["cli"]["nixStore"] = serde_json::json!("all");
         v["cli"]["nixDaemon"] = serde_json::json!(true);
-        v["cli"]["binds"] = serde_json::json!([{"src": "~/.ssh/known_hosts", "dest": "~/.ssh/known_hosts", "mode": "ro", "optional": true}]);
-        Profile::from_json(&v.to_string()).unwrap();
+        v["cli"]["binds"] = serde_json::json!([{"src": "~/.ssh/known_hosts", "dest": "~/.ssh/known_hosts", "mode": "ro", "optional": true},
+                                                {"src": "~/.config/tool", "mode": "rw", "readOnly": ["hooks", "a/settings.json"]}]);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(p.cli.unwrap().binds[1].read_only, vec!["hooks", "a/settings.json"]);
         let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
         v["cli"]["project"]["rootMarkers"] = serde_json::json!([".git", "flake.nix"]);
         Profile::from_json(&v.to_string()).unwrap();
