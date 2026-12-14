@@ -2,7 +2,8 @@
 #
 # vm-zypak: Chromium and Electron keep their own sandbox inside flatnix
 # through zypak and Spawn sub-sandboxes (docs/spawn.md 6, 10.3). chromium,
-# element-desktop and signal-desktop from the binary cache, in the headless
+# element-desktop, signal-desktop and (zypak mode only) mqttx, an Electron
+# AppImage in FHS mode, from the binary cache, in the headless
 # sway session with software rendering, Spawn in its default mode A
 # (flatnix's own flatnix-flatpak-portal.service, no services.flatpak;
 # docs/spawn.md 2.2), `chromiumSandbox = { browsers = "zypak";
@@ -73,6 +74,30 @@ let
       # Chromium's sandbox, on the host as well.
       sandboxedRenderer = false;
     };
+  }
+  // pkgs.lib.optionalAttrs zypak {
+    # An Electron app packaged from its AppImage (appimageTools.wrapType2):
+    # FHS mode, the binary runs unpatched from the `-extracted` store path
+    # with the FHS root's loader and libraries, also as the zygote in the
+    # Spawn sub-sandbox. The package's desktop file does not name its
+    # Flathub ID, so the test sets it (`appId`); the Electron kind then
+    # comes from the Flathub base. Only in zypak mode (the negative control
+    # is about Chromium's own sandbox code, the same in every Electron app).
+    mqttx = {
+      appId = "com.emqx.MQTTX";
+      setAppId = true;
+      bin = "mqttx";
+      exe = "-extracted/";
+      kind = "electron";
+      # Electron < 38 starts on X11 unless told otherwise; the session has
+      # no DISPLAY for it (x11 policy wayland-preferred)
+      args = "--ozone-platform=wayland --disable-gpu";
+      fhs = true;
+      # its main window has webPreferences.sandbox = false, as Signal's:
+      # the zygote is in a sub-sandbox, that renderer is not (seen in the
+      # test: --no-sandbox on the renderer only)
+      sandboxedRenderer = false;
+    };
   };
 in
 {
@@ -93,17 +118,17 @@ in
           browsers = mode;
           electron = mode;
         };
-        apps = lib.mkIf (!zypak) (
-          lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
-            lib.filterAttrs (_: a: a.kind == "electron") apps
-          )
+        apps = lib.filterAttrs (_: v: v != { }) (
+          lib.mapAttrs (
+            _: a:
+            lib.optionalAttrs (a.setAppId or false) { inherit (a) appId; }
+            // lib.optionalAttrs (!zypak && a.kind == "electron") {
+              environment.ELECTRON_DISABLE_SANDBOX = null;
+            }
+          ) apps
         );
       };
-      environment.systemPackages = [
-        pkgs.chromium
-        pkgs.element-desktop
-        pkgs.signal-desktop
-      ];
+      environment.systemPackages = map (n: pkgs.${n}) (builtins.attrNames apps);
     };
 
   testScript =
@@ -192,10 +217,17 @@ in
                   machine.log(f"{name}: engine {engine}")
                   electron = a["kind"] == "electron"
                   check(grp.get("chromiumKind") == ("electron" if electron else "chromium"), f"chromiumKind {grp.get('chromiumKind')}")
-                  check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
-                  check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
-                  helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""
-                  check("/" + (a.get("helper") or "chrome-sandbox") + " " in helper + " ", f"engine {engine}")
+                  if a.get("fhs"):
+                      # FHS mode: the programs are found at run time (the
+                      # launcher execs the extracted tree), the kind comes
+                      # from the Flathub base
+                      check(bool(prof.get("fhs", {}).get("rootfs")), f"no FHS root: {prof.get('fhs')}")
+                      check(not ZYPAK or "nix-zypak:base" in layers, f"layers {layers}")
+                  else:
+                      check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
+                      check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
+                      helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""
+                      check("/" + (a.get("helper") or "chrome-sandbox") + " " in helper + " ", f"engine {engine}")
                   if ZYPAK:
                       check(env.get("ZYPAK_SANDBOX_FILENAME") == a.get("helper"), f"environment {env}")
                       check(any(x.startswith("nix-zypak:") for x in layers), f"layers {layers}")
