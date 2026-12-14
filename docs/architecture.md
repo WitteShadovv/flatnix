@@ -1507,6 +1507,31 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
   `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+* Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
+  store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
+  directory is a real directory of links to `/etc/static/...`; in the
+  sandbox neither `/etc/static` nor the store paths behind it exist, so a
+  plain bind would show dangling links. When such a directory holds a link
+  that resolves into the store, it is re-created on a read-only tmpfs at
+  `dest` instead: that link becomes a link to its realpath, whose store
+  path is bound read-only with its closure (§6.4's host closure lookup);
+  other entries are bound, and other links recreated, as on the host
+  (subdirectories with such links to depth 3; above 256 mounts or 4096
+  entries the plain bind is kept, with a warning). A bound path that
+  resolves into the store itself keeps its plain bind and gets that store
+  path's closure, so the store paths a file names resolve too. Links are
+  followed only through the store and, outside it, through directories
+  owned by root that group and others cannot write and symlinks owned by
+  root: a directory a user process can change (anything in the home) is
+  never walked, so no app chooses the store paths bound into another
+  sandbox. Store paths of the host's Nix profiles, of the system and of its
+  /etc tree (`/etc/static`) are never bound, and neither is a store path
+  whose closure holds one (a NixOS unit or D-Bus configuration names the
+  system's package set): a link to it stays as on the host, a bound path
+  that resolves into it keeps its plain bind without a closure, and either
+  is reported with a warning. An entry that cannot be listed is bound as
+  it is, and entries are bound with `--ro-bind-try`. `rw` and `dev` binds
+  are unchanged.
 
 ### 6.12 Processes, signals, exit status and the terminal
 
@@ -1757,7 +1782,7 @@ binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
 | every other host top-level directory `--bind` (`/home`, `/mnt`, …) | **none**: the profile's filesystems decide |
 | `--dev-bind /dev /dev`, `--proc /proc` | flatnix's `/dev` per `devices`, its `/proc` |
 | `--tmpfs /etc` + `container-init` writing `/etc/ld.so.conf`, running `ldconfig` | `--ro-bind-data /etc/ld.so.conf` (`fhs.ldSoConf`), `--size 16777216 --tmpfs /run/flatnix/fhs` (writable, a separate mount, so it stays writable after `--remount-ro /`), `--symlink /run/flatnix/fhs/ld.so.cache /etc/ld.so.cache`; the init script runs `ldconfig` |
-| `--tmpfs <glibc>/etc`, `ld.so.conf`/`ld.so.cache` links, `--ro-bind <glibc>/etc/rpc`, `--remount-ro <glibc>/etc` (64- and 32-bit glibc) | the same for each `fhs.glibcEtc` entry (must be `<closure path>/etc`). The only mounts onto store subpaths: read-only, nothing from the host; the VM invariant checker allows exactly these |
+| `--tmpfs <glibc>/etc`, `ld.so.conf`/`ld.so.cache` links, `--ro-bind <glibc>/etc/rpc`, `--remount-ro <glibc>/etc` (64- and 32-bit glibc) | the same for each `fhs.glibcEtc` entry (must be `<closure path>/etc`), also in a Spawn relaunch with a caller-supplied `/usr` (docs/spawn.md §5.3), where the links lead to that container's `/etc`. Links, never copies: the glibc reads whatever `/etc/ld.so.cache` the running container has. The only mounts onto store subpaths: read-only, nothing from the host; the VM invariant checker allows exactly these |
 | the package's `extraBwrapArgs` (any, e.g. a zone database bind onto `/usr/share/zoneinfo`) | **never applied** (§5.10). Step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; `/etc` is read-only, and nothing is mounted onto the root's `/usr`, so a program that reads the host database from `/usr/share/zoneinfo` needs `apps.<name>.extraBinds` |
 | `--tmpfs /tmp` (privateTmp), `--chdir`, `--die-with-parent`, `--unshare-*` | flatnix's per-app `/tmp`, namespaces and cwd rules |
 | X11 socket guessing | flatnix's X11 handling (§6.9) |
@@ -1767,6 +1792,13 @@ store closure, or the launch is refused. `PATH`, `XDG_DATA_DIRS` and the
 other search paths are extended by the root's `/etc/profile` (sourced by
 the launcher's `/init`) on top of flatnix's values (§6.6). Read-only root, `$HOME`
 handling, the instance, proxy, Wayland, X11 and seccomp are unchanged.
+Steam's root sources nixpkgs' own `/etc/profile` addition `ln -sf
+/usr/share/zoneinfo/$tz /etc/localtime` (for pressure-vessel outside
+Flatpak); with the read-only `/etc` it prints `ln: failed to create symbolic
+link '/etc/localtime': Read-only file system`. That message comes from the
+package's profile, not from flatnix's init, and is harmless: `/etc/localtime`
+already names the host zone, and pressure-vessel in Flatpak mode leaves the
+time zone to the (relaunch) sandbox.
 Covered by `vm-fhs-env` (a 32-bit program without RPATH found through the
 cache, SIGSYS without multiarch, nixpkgs' `steam-run`, two launchers of one
 root that each run their own `runScript`).
