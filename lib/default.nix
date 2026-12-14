@@ -50,6 +50,7 @@ in
     resolveAppId
     parseFinishArgs
     report
+    reportWithSections
     builtinExcludes
     ;
   inherit mkprofile;

@@ -41,6 +41,29 @@ let
   exclude = (if insideNixOS then osCfg.exclude else [ ]) ++ cfg.exclude;
   extraPackagesToWrap =
     (if insideNixOS then osCfg.extraPackagesToWrap else [ ]) ++ cfg.extraPackagesToWrap;
+  userLaunchers = (if insideNixOS then osCfg.userLaunchers else [ ]) ++ cfg.userLaunchers;
+  # Home Manager builds each entry with makeDesktopItem { name = <key>; }:
+  # a local-only derivation named "<key>.desktop" (architecture.md 5.1.2).
+  # A package can take that name, so the entry must also say what the
+  # configuration wrote: its commands (`settings` override the options, as
+  # in makeDesktopItem's extraConfig), Name, Icon and Path.
+  desktopEntries =
+    let
+      str = v: if v == null then null else builtins.unsafeDiscardStringContext "${v}";
+    in
+    lib.mapAttrs' (
+      key: e:
+      let
+        s = e.settings or { };
+      in
+      lib.nameValuePair "${key}.desktop" {
+        exec = str (s.Exec or e.exec or null);
+        name = str (s.Name or e.name or null);
+        icon = str (s.Icon or e.icon or null);
+        path = str (s.Path or null);
+        actions = lib.mapAttrs (_: a: str (a.exec or null)) (e.actions or { });
+      }
+    ) (config.xdg.desktopEntries or { });
 
   nixPackage = if (config.nix.package or null) != null then config.nix.package else pkgs.nix;
 
@@ -52,6 +75,8 @@ let
       apps
       exclude
       extraPackagesToWrap
+      userLaunchers
+      desktopEntries
       ;
     hostClosures =
       if insideNixOS then

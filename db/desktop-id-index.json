@@ -610,7 +610,7 @@
    "license": "GPL-3.0-or-later",
    "metainfoId": "app.rewamp.Rewamp",
    "name": "Rewamp",
-   "summary": "Chiptune, tracker and console music player",
+   "summary": "Chiptune & vgm music player",
    "type": "desktop-application"
   },
   "app.risuko.Risuko": {
@@ -1993,21 +1993,6 @@
    "summary": "Easily compare items when shopping",
    "type": "desktop-application"
   },
-  "codes.nora.gDiceRoller": {
-   "binaries": [
-    "codes.nora.gDiceRoller"
-   ],
-   "desktopIds": [
-    "codes.nora.gDiceRoller.desktop"
-   ],
-   "homepage": "https://gitlab.gnome.org/NoraCodes/gDiceRoller/",
-   "inFlathubPermissions": true,
-   "license": "GPL-3.0",
-   "metainfoId": "codes.nora.gDiceRoller",
-   "name": "Dice Roller",
-   "summary": "Roll dice of many different shapes and sizes in all possible combinations.",
-   "type": "desktop-application"
-  },
   "com.VK.Messenger": {
    "desktopIds": [
     "com.VK.Messenger.desktop"
@@ -2329,7 +2314,7 @@
    ],
    "homepage": "https://www.aloxbook.com",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary",
+   "license": "LicenseRef-proprietary=https://www.aloxbook.com/en/license-v2.html",
    "metainfoId": "com.aloxbook.AloxBook",
    "name": "AloxBook",
    "summary": "Easy, private personal finance",
@@ -4465,18 +4450,6 @@
    "metainfoId": "com.github.alainm23.byte",
    "name": "Byte",
    "summary": "Rediscover your music",
-   "type": "desktop-application"
-  },
-  "com.github.appadeia.Taigo": {
-   "desktopIds": [
-    "com.github.appadeia.Taigo.desktop"
-   ],
-   "homepage": "https://github.com/pontaoski/taigo",
-   "inFlathubPermissions": true,
-   "license": "GPL-3.0-or-later",
-   "metainfoId": "com.github.appadeia.Taigo.desktop",
-   "name": "Taigo",
-   "summary": "Taigo is a virtual pet for your desktop",
    "type": "desktop-application"
   },
   "com.github.arminstraub.krop": {
@@ -7355,10 +7328,10 @@
    ],
    "homepage": "https://ktechpit.com/USS/public/product.php?slug=torrhunt",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary",
+   "license": "LicenseRef-proprietary=https://raw.githubusercontent.com/keshavbhatt/torrhunt-packaging/main/LICENSE",
    "metainfoId": "com.ktechpit.torrhunt",
    "name": "TorrHunt",
-   "summary": "Browse and search torrents from one desktop app",
+   "summary": "Search torrents and open them in your torrent client",
    "type": "desktop-application"
   },
   "com.ktechpit.typingtutor": {
@@ -14599,18 +14572,6 @@
    "summary": "Modern IRC client written in GTK",
    "type": "desktop-application"
   },
-  "in.bharatkalluri.shortcircuit": {
-   "desktopIds": [
-    "in.bharatkalluri.shortcircuit.desktop"
-   ],
-   "homepage": "https://gitlab.gnome.org/Bharatkalluri/short-circuit",
-   "inFlathubPermissions": true,
-   "license": "GPL-3.0+",
-   "metainfoId": "in.bharatkalluri.shortcircuit",
-   "name": "Short Circuit",
-   "summary": "Developer scratchpad",
-   "type": "desktop-application"
-  },
   "in.bharatkalluri.splash": {
    "desktopIds": [
     "in.bharatkalluri.splash.desktop"
@@ -18940,7 +18901,7 @@
    "providesIds": [
     "org.ready2rip.Ready2Rip"
    ],
-   "summary": "Simple yet versatile CD ripper",
+   "summary": "Secure CD ripper",
    "type": "desktop-application"
   },
   "io.github.go_musicfox.go-musicfox": {
@@ -22689,6 +22650,18 @@
    "metainfoId": "io.github.rsvzz.iconvwadw",
    "name": "icon-browser-adw",
    "summary": "Icon Browser for Adwaita",
+   "type": "desktop-application"
+  },
+  "io.github.ryonakano.louper": {
+   "desktopIds": [
+    "io.github.ryonakano.louper.desktop"
+   ],
+   "homepage": "https://github.com/ryonakano/louper",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0-or-later",
+   "metainfoId": "io.github.ryonakano.louper",
+   "name": "Louper",
+   "summary": "Magnify the selected text",
    "type": "desktop-application"
   },
   "io.github.saeugetier.photobooth": {
@@ -26939,11 +26912,14 @@
    "desktopIds": [
     "me.kozec.syncthingtk.desktop"
    ],
-   "homepage": "https://github.com/syncthing/syncthing-gtk/",
+   "homepage": "https://github.com/syncthing-gtk/syncthing-gtk",
    "inFlathubPermissions": true,
    "license": "GPL-2.0",
    "metainfoId": "me.kozec.syncthingtk",
    "name": "Syncthing GTK",
+   "providesIds": [
+    "org.syncthing-gtk.syncthing-gtk"
+   ],
    "summary": "GUI and notification area icon for Syncthing",
    "type": "desktop-application"
   },
@@ -27824,18 +27800,6 @@
    "metainfoId": "net.cubers.assault.AssaultCube",
    "name": "AssaultCube",
    "summary": "Fast arcade first person shooter",
-   "type": "desktop-application"
-  },
-  "net.daase.journable": {
-   "desktopIds": [
-    "net.daase.journable.desktop"
-   ],
-   "homepage": "https://gitlab.gnome.org/BjoernDaase/journable",
-   "inFlathubPermissions": true,
-   "license": "GPL-3.0-or-later",
-   "metainfoId": "net.daase.journable",
-   "name": "Journable",
-   "summary": "A simple bullet journal",
    "type": "desktop-application"
   },
   "net.danigm.loop": {
@@ -45963,9 +45927,6 @@
   "codes.loers.Karlender": [
    "codes.loers.Karlender"
   ],
-  "codes.nora.gDiceRoller": [
-   "codes.nora.gDiceRoller"
-  ],
   "collision": [
    "dev.geopjr.Collision"
   ],
@@ -48815,7 +48776,6 @@
   "codes.merritt.Nyrna.desktop": "codes.merritt.Nyrna",
   "codes.merritt.adventurelist.desktop": "codes.merritt.adventurelist",
   "codes.merritt.bargain.desktop": "codes.merritt.bargain",
-  "codes.nora.gDiceRoller.desktop": "codes.nora.gDiceRoller",
   "com.VK.Messenger.desktop": "com.VK.Messenger",
   "com.a_chacon.chaski.desktop": "com.a_chacon.chaski",
   "com.abagames.noiz2sa.desktop": "com.abagames.noiz2sa",
@@ -49010,7 +48970,6 @@
   "com.github.aharotias2.parapara.desktop": "com.github.aharotias2.parapara",
   "com.github.ahrm.sioyek.desktop": "com.github.ahrm.sioyek",
   "com.github.alainm23.byte.desktop": "com.github.alainm23.byte",
-  "com.github.appadeia.Taigo.desktop": "com.github.appadeia.Taigo",
   "com.github.arminstraub.krop.desktop": "com.github.arminstraub.krop",
   "com.github.artemanufrij.playmymusic.desktop": "com.github.artemanufrij.playmymusic",
   "com.github.artemanufrij.playmyvideos.desktop": "com.github.artemanufrij.playmyvideos",
@@ -49843,7 +49802,6 @@
   "im.pidgin.Pidgin.desktop": "im.pidgin.Pidgin",
   "im.riot.Riot.desktop": "im.riot.Riot",
   "im.srain.Srain.desktop": "im.srain.Srain",
-  "in.bharatkalluri.shortcircuit.desktop": "in.bharatkalluri.shortcircuit",
   "in.bharatkalluri.splash.desktop": "in.bharatkalluri.splash",
   "in.cinny.Cinny.desktop": "in.cinny.Cinny",
   "in.co.nandakumar.amsam.desktop": "in.co.nandakumar.amsam",
@@ -50470,6 +50428,7 @@
   "io.github.rsevero.mapiah.desktop": "io.github.rsevero.mapiah",
   "io.github.rsvzz.csven.desktop": "io.github.rsvzz.csven",
   "io.github.rsvzz.iconvwadw.desktop": "io.github.rsvzz.iconvwadw",
+  "io.github.ryonakano.louper.desktop": "io.github.ryonakano.louper",
   "io.github.saeugetier.photobooth.desktop": "io.github.saeugetier.photobooth",
   "io.github.sameboy.SameBoy.desktop": "io.github.sameboy.SameBoy",
   "io.github.santiagocezar.maniatic-launcher.desktop": "io.github.santiagocezar.maniatic-launcher",
@@ -50885,7 +50844,6 @@
   "net.corluma.Corluma.desktop": "net.corluma.Corluma",
   "net.cozic.joplin_desktop.desktop": "net.cozic.joplin_desktop",
   "net.cubers.assault.AssaultCube.desktop": "net.cubers.assault.AssaultCube",
-  "net.daase.journable.desktop": "net.daase.journable",
   "net.danigm.loop.desktop": "net.danigm.loop",
   "net.danigm.timetrack.desktop": "net.danigm.timetrack",
   "net.darkradiant.DarkRadiant.desktop": "net.darkradiant.DarkRadiant",
@@ -52480,7 +52438,6 @@
   "codes.merritt.Nyrna": "codes.merritt.Nyrna",
   "codes.merritt.adventurelist": "codes.merritt.adventurelist",
   "codes.merritt.bargain": "codes.merritt.bargain",
-  "codes.nora.gDiceRoller": "codes.nora.gDiceRoller",
   "com.VK.Messenger": "com.VK.Messenger",
   "com.a_chacon.chaski": "com.a_chacon.chaski",
   "com.abagames.noiz2sa": "com.abagames.noiz2sa",
@@ -52680,7 +52637,6 @@
   "com.github.aharotias2.parapara": "com.github.aharotias2.parapara",
   "com.github.ahrm.sioyek": "com.github.ahrm.sioyek",
   "com.github.alainm23.byte": "com.github.alainm23.byte",
-  "com.github.appadeia.Taigo.desktop": "com.github.appadeia.Taigo",
   "com.github.arminstraub.krop": "com.github.arminstraub.krop",
   "com.github.artemanufrij.playmymusic": "com.github.artemanufrij.playmymusic",
   "com.github.artemanufrij.playmyvideos": "com.github.artemanufrij.playmyvideos",
@@ -53558,7 +53514,6 @@
   "im.pidgin.Pidgin": "im.pidgin.Pidgin",
   "im.riot.Riot": "im.riot.Riot",
   "im.srain.Srain": "im.srain.Srain",
-  "in.bharatkalluri.shortcircuit": "in.bharatkalluri.shortcircuit",
   "in.bharatkalluri.splash": "in.bharatkalluri.splash",
   "in.cinny.Cinny": "in.cinny.Cinny",
   "in.co.nandakumar.amsam": "in.co.nandakumar.amsam",
@@ -54218,6 +54173,7 @@
   "io.github.rsevero.mapiah": "io.github.rsevero.mapiah",
   "io.github.rsvzz.csven": "io.github.rsvzz.csven",
   "io.github.rsvzz.iconvwadw": "io.github.rsvzz.iconvwadw",
+  "io.github.ryonakano.louper": "io.github.ryonakano.louper",
   "io.github.saeugetier.photobooth": "io.github.saeugetier.photobooth",
   "io.github.sameboy.SameBoy": "io.github.sameboy.SameBoy",
   "io.github.santiagocezar.maniatic-launcher": "io.github.santiagocezar.maniatic-launcher",
@@ -54655,7 +54611,6 @@
   "net.corluma.Corluma": "net.corluma.Corluma",
   "net.cozic.joplin_desktop": "net.cozic.joplin_desktop",
   "net.cubers.assault.AssaultCube": "net.cubers.assault.AssaultCube",
-  "net.daase.journable": "net.daase.journable",
   "net.danigm.loop.desktop": "net.danigm.loop",
   "net.danigm.timetrack": "net.danigm.timetrack",
   "net.darkradiant.DarkRadiant": "net.darkradiant.DarkRadiant",
@@ -55798,6 +55753,7 @@
   "org.surge_synth_team.surge-xt": "org.surge_synth_team.surge-xt",
   "org.svxlink.Qtel": "org.svxlink.Qtel",
   "org.swi_prolog.swipl": "org.swi_prolog.swipl",
+  "org.syncthing-gtk.syncthing-gtk": "me.kozec.syncthingtk",
   "org.synfig.SynfigStudio": "org.synfig.SynfigStudio",
   "org.syntalos.syntalos": "org.syntalos.syntalos",
   "org.tabos.bloodpressure": "org.tabos.bloodpressure",
