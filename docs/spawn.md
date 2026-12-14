@@ -608,6 +608,7 @@ the request asks for it **and** the caller's record has it":
 | runtime dir | a fresh `/run/user/<uid>` (0700) with only the granted sockets; no per-app `xdg-run`, no document portal, no `doc` member |
 | D-Bus | none (no session, system or a11y proxy). `ALLOW_DBUS`, `ALLOW_A11Y` and `sandbox-a11y-own-names` are refused in phase 1 (no known client needs them); phase 2 may add a proxy with the implicit portal rules only |
 | store | the caller's `storeClosure` (never more); host closures only as needed by the grants: GPU (and 32-bit GPU) iff `dri` granted, ALSA iff sound granted; fonts always (read-only data, as Flatpak's runtime fonts) |
+| FHS root | for a caller in FHS mode (§7), the same root as the caller's, from its closure: the root's top-level entries and `/etc` entries, `/etc/ld.so.conf`, the `<glibc>/etc` links and the time zone at `/etc/zoneinfo` (architecture.md §6.14), in place of the `/bin/sh` and `/usr/bin/env` shims; the caller's ld.so cache as read-only data (as an FHS relaunch, §5.3), because the command runs without the init script that builds one. Without the root the caller's unpatched programs (an AppImage's Electron binary started as the zygote) cannot be executed: their loader `/lib64/ld-linux-*.so.2` is missing (ENOENT) |
 | `/etc` | flatnix's synthesized set (architecture.md §6.3 B) |
 | Wayland | iff granted: a **new** security context (engine `org.flatpak`, the app ID, the new instance ID) |
 | X11 | iff granted: the filtered Xauthority as in a normal launch |
@@ -1580,6 +1581,19 @@ Where P0/P2 differ from, or narrow, §6:
   `chromiumSandboxDefaults`. `spawn` for a zypak group is `sandbox` unless
   the app sets `all`; an explicit `apps.<name>.spawn = "none"` with zypak
   is a build error.
+* **FHS callers.** An Electron app packaged from its AppImage
+  (nixpkgs' `appimageTools.wrapType2`) runs in FHS mode: its binary stays
+  unpatched in the `-extracted` store path and needs the FHS root's
+  loader and libraries. The store path itself is in the caller's closure
+  and mounted in the sub-sandbox; before the sub-sandbox got the root
+  (§5.2 "FHS root"), zypak-helper's exec of the zygote failed with
+  "exec failed for …-extracted/<bin> --type=zygote: No such file or
+  directory", the missing ELF interpreter. `vm-zypak` covers it with
+  mqttx (its Flathub ID set with `apps.mqttx.appId`, the Electron kind
+  from the Flathub base), started with Electron's `--enable-sandbox` so
+  that its renderer is forked from the zygote in the FHS sub-sandbox
+  (`Seccomp_filters: 2`); the zygote's ld.so cache is checked to be the
+  caller's.
 * **What `vm-zypak` showed** (chromium 159, Electron 44/45, kernel in the
   VM, software rendering): the browser process has flatnix's filter only;
   Chromium's sandboxed zygote runs in a Spawn sub-sandbox (own pid, network

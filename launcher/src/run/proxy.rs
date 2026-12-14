@@ -419,6 +419,9 @@ fn fds_to_close(open: &[RawFd], inherit: &[RawFd]) -> Vec<RawFd> {
         .collect()
 }
 
+/// Termination signals the proxy ignores (see `start`).
+const PROXY_IGNORED: &[libc::c_int] = &[libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+
 /// Spawn `bwrap --args N -- xdg-dbus-proxy --args=M` detached (double
 /// fork like g_spawn_async without DO_NOT_REAP_CHILD), then wait until the
 /// proxy writes one byte to the sync pipe.
@@ -480,6 +483,18 @@ pub fn start(
             // The Rust runtime ignores SIGPIPE; an ignored disposition
             // survives execve, so restore the default (and an empty mask).
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            // [+] The proxy lives exactly as long as its app: it exits when
+            // the app's bwrap closes the sync fd. A stop of the whole
+            // service or scope (systemd sends SIGTERM to every process in
+            // it at once, also at logout) must not close the app's buses
+            // under it while it shuts down: Chromium's D-Bus client aborts
+            // on a lost connection (seen with Electron 33: bus.cc "D-Bus
+            // connection was disconnected", SIGTRAP, a core dump). bwrap
+            // and the proxy keep the ignored dispositions across exec;
+            // SIGKILL (systemd's stop timeout) still ends it.
+            for sig in PROXY_IGNORED {
+                libc::signal(*sig, libc::SIG_IGN);
+            }
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
