@@ -2018,6 +2018,26 @@ class Plan:
         app gets it by default, whatever its programs are."""
         return any(ent.get("allowUserNamespaces") is True for _k, ent in self.override_entries(g))
 
+    @staticmethod
+    def userns_identity_grants(profile):
+        """Grants of a profile through which the app connects directly to a
+        host service that may identify its clients by
+        `/proc/<pid>/root/.flatpak-info` (README "Firefox-based browsers"):
+        the `pulseaudio` and `wayland` sockets, and granted filesystems that
+        may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
+        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`). With
+        user namespaces a process can chroot to a root without that file, or
+        with a forged one. Generic: from the profile, not from the app."""
+        ctx = (profile or {}).get("permissions", {}).get("context", {})
+        out = [s for s in ctx.get("sockets") or [] if s in ("pulseaudio", "wayland")]
+        for fs in ctx.get("filesystems") or []:
+            if fs.startswith("!"):
+                continue
+            path = re.sub(r":(ro|rw|create)$", "", fs)
+            if path in ("host", "xdg-run", "/run") or path.startswith(("xdg-run/", "/run/")):
+                out.append(fs)
+        return out
+
     # -- permissions -------------------------------------------------------
 
     def build_permissions(self, g):
@@ -3461,6 +3481,8 @@ class Plan:
                 d["gecko"] = True
             if g.userns and not g.passthrough:
                 d["userNamespaces"] = True
+                # the README's identity caveat, for the report's CHECK
+                d["userNamespacesIdentity"] = self.userns_identity_grants(g.profile)
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
                 # builds no fhs profile section

@@ -3481,6 +3481,18 @@ let
           fakeGecko
         ];
         rUserns = fl.report { overrides.fake-gecko.allowUserNamespaces = true; } [ fakeGecko ];
+        # the identity caveat names the grants that reach a service that
+        # identifies clients by /.flatpak-info (generic: from the profile)
+        rUsernsIdent = fl.report {
+          overrides.fake-gecko = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--nosocket=wayland"
+              "--socket=pulseaudio"
+              "--filesystem=xdg-run/pipewire-0"
+            ];
+          };
+        } [ fakeGecko ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
@@ -3499,6 +3511,12 @@ let
         jq -e '.packages[0].groups[0].gecko == true and .packages[0].groups[0].userNamespaces == true' ${rUserns}/report.json
         grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (README: Firefox-based browsers)" ${rUserns}/report.txt
+        cat ${rUsernsIdent}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
+        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (README" ${rUsernsIdent}/report.txt
+        jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
         grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${r}/report.txt

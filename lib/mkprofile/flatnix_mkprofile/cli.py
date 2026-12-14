@@ -553,10 +553,20 @@ def _row_lines(r, spawn=None):
                 " apps.<name>.allowUserNamespaces is set (README: Firefox-based browsers)"
             )
         if g.get("userNamespaces"):
+            ident = g.get("userNamespacesIdentity") or []
             flags.append(
                 "CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack"
                 " surface; set only for apps that build their own sandbox, e.g. Gecko-based"
-                " browsers"
+                " browsers{}".format(
+                    "; with chroot it can also hide or forge its /.flatpak-info towards"
+                    " services that identify a directly connected client by it (PipeWire"
+                    " and its PulseAudio server, Wayland compositors without the security"
+                    " context), reached through: {} (README: Firefox-based browsers)".format(
+                        " ".join(ident)
+                    )
+                    if ident
+                    else ""
+                )
             )
         off = spawn_off_check(g, spawn)
         if off:

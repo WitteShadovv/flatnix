@@ -705,6 +705,46 @@ class EnvAndPaths(unittest.TestCase):
         gecko_ns = "\n".join(_row_lines(row(gecko=True, userNamespaces=True), None))
         self.assertIn("with allowUserNamespaces also its chroot", gecko_ns)
         self.assertIn(check, gecko_ns)
+        # the identity caveat: named with the grants that reach such a
+        # service, and only then
+        self.assertNotIn(".flatpak-info", text)
+        ident = "\n".join(
+            _row_lines(
+                row(
+                    userNamespaces=True,
+                    userNamespacesIdentity=["pulseaudio", "xdg-run/pipewire-0"],
+                ),
+                None,
+            )
+        )
+        self.assertIn(check, ident)
+        self.assertIn("hide or forge its /.flatpak-info", ident)
+        self.assertIn("reached through: pulseaudio xdg-run/pipewire-0", ident)
+
+    def test_userns_identity_grants(self):
+        # generic: from the profile's sockets and filesystems, not the app
+        from flatnix_mkprofile.wrap import Plan
+
+        def prof(sockets=(), filesystems=()):
+            return {
+                "permissions": {
+                    "context": {"sockets": list(sockets), "filesystems": list(filesystems)}
+                }
+            }
+
+        f = Plan.userns_identity_grants
+        self.assertEqual(f(None), [])
+        self.assertEqual(f(prof(["x11", "fallback-x11", "ssh-auth"], ["home", "xdg-download"])), [])
+        self.assertEqual(
+            f(prof(["wayland", "pulseaudio", "x11"], ["xdg-run/pipewire-0", "xdg-download:ro"])),
+            ["wayland", "pulseaudio", "xdg-run/pipewire-0"],
+        )
+        self.assertEqual(
+            f(prof([], ["host", "xdg-run:ro", "/run/user/1000/pulse:create", "/runx"])),
+            ["host", "xdg-run:ro", "/run/user/1000/pulse:create"],
+        )
+        # --nofilesystem: not a grant
+        self.assertEqual(f(prof([], ["!xdg-run/pipewire-0"])), [])
 
     def test_report_chromium_spawn_off(self):
         # docs/spawn.md 6.4: while Spawn is off, the report says that zypak
