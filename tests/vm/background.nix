@@ -348,8 +348,12 @@ in
               since = sh("date +%s").strip()
               alice(f"systemctl --user start {unit} || true")
               machine.wait_until_fails(as_alice(f"systemctl --user is-active {unit}"), timeout=60)
+              status = alice(f"systemctl --user show -P ExecMainStatus {unit}").strip()
+              check(status == "125", f"{name}: {unit} exited {status}, not refused (125)")
+              # (matched by uid: a process this short-lived may be logged
+              # before journald can attribute it to its unit)
               machine.wait_until_succeeds(
-                  f"journalctl _SYSTEMD_USER_UNIT={unit} --since=@{since} -o cat --no-pager"
+                  f"journalctl _UID={UID} --since=@{since} -o cat --no-pager"
                   f" | grep -F '{REFUSED}' | grep -F -e {_shlex.quote(expect)}",
                   timeout=30,
               )
