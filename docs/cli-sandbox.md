@@ -294,7 +294,8 @@ later runs or loads files from it (hooks, plugins, a settings file that
 defines commands), the tool can change them. The bind's `readOnly` keeps
 the paths you name read-only, with the rules and the limits of
 `projectReadOnly`: a file the tool adds elsewhere in the directory is not
-covered.
+covered. A `readOnly` path that the sandbox could also write through the
+project root or another writable mount refuses the launch (§5.5).
 
 ### 4.4 Grants that change the model
 
@@ -590,6 +591,17 @@ and a directory as `src` (the builder and the launcher refuse anything
 else). There is no default list: flatnix does not know where any tool
 keeps what.
 
+The protection mounts exist only below the bind's destination. When the
+same host directory is also writable through another mount, the launch is
+refused (exit 125) rather than leaving the path writable there: a
+`readOnly` path (at its host path below the source's realpath) that is
+at, above or below the project root (bound read-write at its real path,
+so a tool started in `src` or in a directory above it), another
+read-write bind's source (a later bind of a parent directory would also
+cover this bind's destination), a read-write `extraBinds` source or a
+read-write filesystem grant. Start the tool elsewhere, or drop the
+overlapping grant.
+
 **`/etc`.** A cli sandbox gets the `/etc` that flatnix synthesizes for
 every sandbox (`passwd`, `group`, `nsswitch.conf`, `machine-id`, the
 time zone, the CA bundle, the resolver files; architecture.md §6.3 B)
@@ -676,14 +688,21 @@ Off by default. When on:
   reserved destination for `binds`); binding the links' directory left
   them dangling, so `nix` inside ran without the host's settings (no
   `experimental-features`, no substituters). Now `nix` inside reads the
-  same `nix.conf` as on the host. Generated files are in the store, which
-  the sandbox sees as a whole anyway, so they disclose nothing new.
+  same `nix.conf` as on the host. On NixOS the generated files are in the
+  store, which the sandbox sees as a whole anyway, so they disclose
+  nothing new. Anything written directly in a world-readable `nix.conf`
+  (such as `access-tokens`, which a non-NixOS host may keep in a plain
+  0644 `/etc/nix/nix.conf`) is visible inside: keep secrets in a file
+  only some users can read and pull it in with `!include`.
   Left out: files only some users can read, which is how credentials are
   kept (a `netrc` of mode 0600 or 0640, a signing key, a secret managed
   outside the store), directories, and files outside `/etc/nix` that
   `nix.conf` includes. On the host the client only reads such a file when
   your user may; the daemon (root) reads its own `netrc-file` for
-  substitution either way. To give the tool a credentials file, bind it
+  substitution either way. A file left out is absent inside, so pull it in
+  with `!include` (skipped when missing), not `include`: a plain
+  `include` of a missing file makes `nix` fail inside the sandbox (the
+  launcher reports what it left out with `FLATNIX_DEBUG`). To give the tool a credentials file, bind it
   to a path of the private home and name it there: `binds = [ { src =
   "/run/secrets/nix-netrc"; dest = "~/.config/nix/netrc"; } ];` with
   `env.NIX_CONFIG = "netrc-file = <private home>/.config/nix/netrc";`
@@ -991,7 +1010,7 @@ terminfo (a test package installs it there) loads that entry through the rewritt
 | `homePerProject` | two projects get two homes; state written in one is not visible in the other |
 | `inheritPath` | from a `nix shell`-style `PATH` with a VM store path, that program runs inside; a `/run/current-system/sw/bin` entry is dropped |
 | `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | writing them fails, a missing one cannot be created, `conf` and `.envrc` cannot be renamed, `conf/other` is writable; a `.envrc` that is a symbolic link refuses the launch (125) |
-| `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | a new file in the bind reaches the host; `settings.json`, an existing and a new hook are `EROFS`, the missing `plugins` cannot be created (an empty directory on the host), `hooks` and `settings.json` cannot be renamed, the host files are unchanged; `hooks` as a symbolic link refuses the launch (125) |
+| `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | a new file in the bind reaches the host; `settings.json`, an existing and a new hook are `EROFS`, the missing `plugins` cannot be created (an empty directory on the host), `hooks` and `settings.json` cannot be renamed, the host files are unchanged; `hooks` as a symbolic link refuses the launch (125); the tool started in `src` or in its parent (the project root, read-write, would hold the `readOnly` paths) refuses the launch (125) |
 
 ### 8.4 Build and evaluation checks
 

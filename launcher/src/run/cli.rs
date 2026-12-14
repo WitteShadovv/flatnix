@@ -577,6 +577,29 @@ pub fn bind_read_only(b: &CliBind, real: &str, dest: &str) -> Result<Vec<Mount>,
         .collect())
 }
 
+/// `readOnly` of a `binds` entry (docs/cli-sandbox.md 5.5) protects its
+/// paths below the bind's destination only. A host directory that the
+/// sandbox can also write through another mount (the project root, another
+/// read-write bind, a filesystem grant) would stay writable there, so the
+/// launch is refused when a protected path `protected` (host paths, below
+/// the bind's realpath) is at, above or below a writable source in
+/// `writable` (realpath, what it is).
+pub fn bind_read_only_overlap(bind: &str, protected: &[String], writable: &[(String, String)]) -> Result<(), String> {
+    for p in protected {
+        if let Some((w, what)) = writable
+            .iter()
+            .find(|(w, _)| util::has_path_prefix(p, w) || util::has_path_prefix(w, p))
+        {
+            return Err(format!(
+                "binds {}: read-only path {} is also writable in the sandbox through {} ({}); \
+                 refusing to start (the path could not be protected)",
+                bind, p, w, what
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The host's Nix configuration for `nixDaemon` (docs/cli-sandbox.md 5.9):
 /// each entry directly in `dir` (`/etc/nix`) whose target is a regular file
 /// that every user can read, as (target, `dir/<name>`). Binding the
@@ -1231,6 +1254,44 @@ mod tests {
         open_bind_source(&src).unwrap();
         assert!(open_bind_source(&f).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bind_read_only_writable_elsewhere() {
+        // readOnly = [ "hooks" ] protects the paths below the bind's
+        // destination only: a writable mount of the same host directory
+        // elsewhere in the sandbox refuses the launch (review finding)
+        let p = vec!["/h/.config/tool/hooks".to_string()];
+        let w = |v: &[&str]| -> Vec<(String, String)> { v.iter().map(|s| (s.to_string(), "x".into())).collect() };
+        // the project is the source, or above it (bound read-write at its
+        // real path), or the protected path itself, or below it
+        for bad in [
+            "/h/.config/tool",
+            "/h/.config",
+            "/h/.config/tool/hooks",
+            "/h/.config/tool/hooks/sub",
+        ] {
+            let e = bind_read_only_overlap("~/.config/tool", &p, &w(&[bad])).unwrap_err();
+            assert!(
+                e.contains(bad) && e.contains("hooks") && e.contains("refusing"),
+                "{}",
+                e
+            );
+        }
+        // writable elsewhere: beside it, a sibling with the same prefix, a
+        // directory of the source that is not protected
+        assert!(bind_read_only_overlap(
+            "~/.config/tool",
+            &p,
+            &w(&[
+                "/h/code/proj",
+                "/h/.config/tool/hooks2",
+                "/h/.config/tool/cache",
+                "/h/.config/other"
+            ])
+        )
+        .is_ok());
+        assert!(bind_read_only_overlap("~/.config/tool", &[], &w(&["/"])).is_ok());
     }
 
     #[test]

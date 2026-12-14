@@ -1823,14 +1823,42 @@ fn prepare_full(
                 cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
             }
         }
-        for (i, b) in cfg.binds.iter().enumerate() {
-            let Some((opt, src, dest)) = cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? else {
-                crate::debug(&format!("optional bind {} does not exist", b.src));
-                continue;
-            };
-            check_extra_bind(&src, &dest, if opt.contains("ro") { "ro" } else { "rw" }, &h, &closure)?;
+        let mut resolved = Vec::new();
+        for b in &cfg.binds {
+            match cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? {
+                Some(r) => resolved.push((b, r)),
+                None => crate::debug(&format!("optional bind {} does not exist", b.src)),
+            }
+        }
+        // Every host directory the sandbox can write, other than through a
+        // bind itself: readOnly is refused below one (5.5).
+        let real = |p: &str| util::realpath(p).unwrap_or_else(|| p.to_string());
+        let mut writable: Vec<(String, String)> = Vec::new();
+        for (p, m) in ex.entries() {
+            if m >= FsMode::ReadWrite as i32 {
+                let what = if p == c.project.root {
+                    "the project root"
+                } else {
+                    "a read-write filesystem grant"
+                };
+                writable.push((real(&p), what.into()));
+            }
+        }
+        for (p, m) in &expose_entries {
+            if *m >= FsMode::ReadWrite as i32 {
+                writable.push((real(p), "a read-write expose".into()));
+            }
+        }
+        for b in profile.permissions.extra_binds.iter().filter(|b| b.mode != "ro") {
+            writable.push((
+                real(&expand_bind_path(&b.src, &h, false)),
+                "a read-write extra bind".into(),
+            ));
+        }
+        for (i, (b, (opt, src, dest))) in resolved.iter().enumerate() {
+            check_extra_bind(src, dest, if opt.contains("ro") { "ro" } else { "rw" }, &h, &closure)?;
             if b.read_only.is_empty() {
-                bw.add(&[&opt, &src, &dest]);
+                bw.add(&[opt, src, dest]);
                 continue;
             }
             // readOnly (docs/cli-sandbox.md 5.5): the walk of
@@ -1838,11 +1866,22 @@ fn prepare_full(
             // once and bound by fd, and the read-only paths are opened
             // below that fd without following a link, so the bind and its
             // protection are the same directory.
-            let mounts = cli::bind_read_only(b, &src, &dest).map_err(Error::usage)?;
+            let mounts = cli::bind_read_only(b, src, dest).map_err(Error::usage)?;
+            // ... and below this destination only: refused when the same
+            // host directory is writable through another mount
+            let others: Vec<(String, String)> = resolved
+                .iter()
+                .enumerate()
+                .filter(|(j, (o, _))| *j != i && o.mode == "rw")
+                .map(|(_, (o, (_, s, _)))| (s.clone(), format!("the read-write bind {}", o.src)))
+                .chain(writable.iter().cloned())
+                .collect();
+            let protected: Vec<String> = b.read_only.iter().map(|r| util::build_filename(src, r)).collect();
+            cli::bind_read_only_overlap(&b.src, &protected, &others).map_err(Error::usage)?;
             let src_fd = if dry {
                 None
             } else {
-                Some(cli::open_bind_source(&src).map_err(Error::usage)?)
+                Some(cli::open_bind_source(src).map_err(Error::usage)?)
             };
             // one fd per mount (none is needed for a mask), opened before
             // the source fd moves into the argv
@@ -1861,7 +1900,7 @@ fn prepare_full(
                 })
                 .collect::<Result<Vec<_>>>()?;
             let fd = src_fd.map(FdSource::Owned).unwrap_or(FdSource::Dry);
-            bw.add_fd_arg("--bind-fd", &format!("bind-{}", i), fd, Some(&dest));
+            bw.add_fd_arg("--bind-fd", &format!("bind-{}", i), fd, Some(dest));
             for (j, (m, fd)) in mounts.iter().zip(fds).enumerate() {
                 match m {
                     cli::Mount::At { path, ro, .. } => {

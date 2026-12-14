@@ -740,6 +740,15 @@ in
               status, out = rc_of(f"cd {P3} && agent-ro ops '[[\"id\"]]'")
               soft(status == 125 and "symbolic link" in out and "readOnly" in out, f"readOnly link: {status} {out!r}")
               alice(f"rm {T}/hooks && mv {T}/hooks.real {T}/hooks")
+              # the protection is below the bind's destination only: started
+              # in the source or above it, the project root (read-write at
+              # its real path) would hold the readOnly paths, so the launch
+              # is refused rather than leaving them writable there
+              for cwd in [T, f"{HOME}/.config"]:
+                  status, out = rc_of(f"cd {cwd} && agent-ro ops '[[\"write\", \"{T}/hooks/pre.sh\", \"evil\"]]'")
+                  soft(status == 125 and "also writable" in out and "project root" in out,
+                       f"readOnly path writable through the project {cwd}: {status} {out!r}")
+              soft(sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json") == before, "readOnly files changed through the project")
 
       check(failures == [], "cli sandbox:\n  " + "\n  ".join(failures))
     '';
