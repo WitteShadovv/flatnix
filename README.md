@@ -284,7 +284,7 @@ entries`, with all their `Exec` lines.
 | themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-dir guard | extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | — |
 | app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
-| Flathub grants that run code on the host | not applied unless you grant them per app | applied |
+| Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from (see "Sharing data with unsandboxed programs") | applied |
 | `flatpak override` / Flatseal files | their restrictions apply, their grants do not | both apply |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
 | X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
@@ -469,13 +469,17 @@ the FileChooser and Documents portals.
   capability is on a wrapper in `/run/wrappers`, which the sandbox
   neither contains nor could use (no new privileges), so gamescope runs
   without raising its own priority.
-  flatnix does not grant compositor IPC sockets (`$NIRI_SOCKET`,
-  `$SWAYSOCK`, Hyprland's sockets below `$XDG_RUNTIME_DIR/hypr`) and has
-  no option for them: their commands include starting programs
-  (`niri msg action spawn`, `swaymsg exec`, `hyprctl dispatch exec`), which
-  the compositor runs outside any sandbox with your full rights, so an app
-  that can reach such a socket can leave the sandbox. Gamescope does not
-  need them when it is nested.
+  Gamescope does not need your compositor's IPC socket when it is nested,
+  and flatnix adds none for it: do not grant one (`$NIRI_SOCKET`,
+  `$SWAYSOCK`, Hyprland's sockets below `$XDG_RUNTIME_DIR/hypr`). Their
+  commands include starting programs (`niri msg action spawn`,
+  `swaymsg exec`, `hyprctl dispatch exec`), which the compositor runs
+  outside any sandbox with your full rights, so an app that can reach such
+  a socket can leave the sandbox, also through a read-only grant
+  (`connect()` works on a read-only bind). flatnix does not refuse such a
+  grant: an `xdg-run/<x>` grant from Flathub is applied as it is, and one
+  you add (`apps.<name>.permissions`, `extraBinds`) is applied and marked
+  in the report (see "Sharing data with unsandboxed programs").
   A gamescope login session (`programs.steam.gamescopeSession.enable`) is
   something else: the display manager starts nixpkgs' `steam-gamescope`
   script by its store path, unsandboxed, and its gamescope is the session's
@@ -898,18 +902,31 @@ flatnix-migrate --yes example ~/.config/example ~/.local/share/example
 - **Existing files are kept.** The app may have written its own defaults
   on its first start: a file that exists in the app's directory is
   replaced only with `--force`, and without it nothing at all is copied.
-  Directories are merged.
+  Directories are merged. The check happens before copying: if the copy
+  fails part way (a full disk, or the app writing at the same time), what
+  was copied until then stays, and nothing is rolled back.
 - **Symbolic links are copied as links**, with the same target, and never
   followed. A link that points outside what is copied (an absolute path,
   `../..`, a dotfile manager's link into another directory) usually points
   to something the sandbox does not contain; the plan lists each one. To
   copy what such a link points to, name the target and choose the
   destination with `--to`. The app's directory is writable by the app, so
-  nothing there is opened through a symbolic link: a link where a
-  directory of the destination belongs is refused, and with `--force` a
-  link where a file belongs is replaced, never written through.
+  nothing there is opened through a symbolic link: a link at
+  `~/.var/app/<appId>` or at one of its `config`, `data`, `cache` or
+  `.local/state` directories is refused; without `--force` a link anywhere
+  in the destination is refused, and with `--force` a link inside the
+  copied tree is replaced (by a directory or a file), never written
+  through.
 - **Close the app first**: copying under a running app can mix old and new
   files.
+- **Copy from host locations**: the source's directories are resolved when
+  the plan is made and opened without following links when copying, so one
+  that became a symbolic link in between stops the copy. Still, a source
+  that a sandboxed app can write (another app's directory, named with
+  `--to`) holds what that app put there.
+- **The permissions are those of the installed profile**: grants added
+  only at launch (the experimental `runtimeOverrides`) are not seen, so
+  such a path may be copied although the app reads the host's own.
 
 `flatnix-migrate` knows nothing about particular apps: which paths an app
 uses is up to you (its documentation, or what it wrote before).
@@ -924,10 +941,16 @@ extension, theme or configuration that an unsandboxed program loads
 (`~/.local/share/<x>`, `~/.config/<x>`), or a document it opens later. That
 is a way out of the sandbox, under Flatpak as under flatnix.
 
-flatnix leaves out of the Flathub permissions the grants of locations the
-host runs code from by itself (autostart, systemd user units, shell
-start-up files: "Flathub grants that run code on the host" above), but it
-applies every grant you add yourself. Which unsandboxed program uses which
+flatnix leaves out of the Flathub permissions the grants of well-known
+locations the host runs code from by itself (autostart, systemd user
+units, shell start-up files: "Flathub grants of well-known host-run
+locations" above). Flathub's other grants are applied, including narrow
+ones that a particular host program may load code or commands from (a
+desktop shell's extension directory, a compositor's configuration or IPC
+socket); the report lists only the broad ones (`home`, `host`, ...) as
+`NOTE`. Check the Flathub permissions of an app before you trust it, and
+narrow them with `apps.<name>.permissions` (`--nofilesystem=...`). flatnix
+also applies every grant you add yourself. Which unsandboxed program uses which
 path is not known when the configuration is built, so the report marks
 every writable grant into your home directory (`home`, `host`,
 `host-root`, `~/...`, `xdg-*` except `xdg-run`) that
@@ -936,7 +959,18 @@ every writable grant into your home directory (`home`, `host`,
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`). Read-only grants, grants revoked by a later entry and
 grants outside the home directory are not marked; an absolute path into
-the home directory (`--filesystem=/home/...`) is not recognised as one.
+the home directory (`--filesystem=/home/...`, an `extraBinds` source
+`/home/...`) is not recognised as one, so spell home paths with `~/`.
+
+Every grant into the runtime directory (`xdg-run/<x>`,
+`/run/user/<uid>/<x>`, an `extraBinds` source in `$XDG_RUNTIME_DIR`) that
+`apps.<name>.permissions` or `apps.<name>.extraBinds` add is marked as
+well, read-only ones included, with `CHECK: runtime-directory grant added
+by apps.<name>...` and listed under "Runtime-directory grants added by this
+configuration" (`runtimeDirGrants` in `report.json`): the sockets there
+belong to host services, a read-only bind does not keep the app from
+connecting to them, and a service that starts programs on request (a
+compositor's IPC socket) is a way out of the sandbox.
 For each marked grant:
 
 - prefer a read-only grant (`:ro`) or the file chooser portal (no grant);
