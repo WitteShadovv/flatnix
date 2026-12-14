@@ -136,10 +136,15 @@ in
     { nodes, ... }:
     common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
     + ''
+      import time
+
       APPS = json.loads(r"""${builtins.toJSON apps}""")
       INNER_SANDBOX = ${if innerSandbox then "True" else "False"}
       SWAYMSG = "${pkgs.sway}/bin/swaymsg"
       GRIM = "${pkgs.grim}/bin/grim"
+      # the negative control's chromium dies within seconds; this only bounds
+      # a chromium that keeps running (which fails the test)
+      DEATH_TIMEOUT = 60
 
 
       def views(node, acc):
@@ -215,24 +220,21 @@ in
                       # the foreground with its output in a file: the transient
                       # unit's journal loses Chromium's last words
                       cmd = f"{run} --profile {prof_path} -- {interp} {orig}"
-                      since = machine.succeed("date +%s").strip()
-                      rc = machine.execute(as_alice(f"timeout 40 {cmd} {a['args']} >/tmp/{unit}.log 2>&1"))[0]
-                      active = "active" if rc == 124 else f"exited {rc}"
+                      # no core dump (ulimit -c sets the hard limit too, so
+                      # nothing below can raise it): systemd-coredump keeps an
+                      # aborting process alive until its core is written, which
+                      # takes over 20 s on slow runners, so `timeout` would kill
+                      # an already dying chromium and count it as running
+                      t0 = time.monotonic()
+                      rc = machine.execute(as_alice(f"ulimit -c 0; timeout {DEATH_TIMEOUT} {cmd} {a['args']} >/tmp/{unit}.log 2>&1"))[0]
+                      took = time.monotonic() - t0
+                      active = "active" if rc == 124 else f"exited {rc} after {took:.0f} s"
                       jlog = machine.execute(f"tail -n 60 /tmp/{unit}.log")[1]
-                      # the wrapper's CHROME_DEVEL_SANDBOX (not setuid) makes it FATAL
-                      # with "SUID sandbox helper"; run bare, official builds die in
-                      # the setuid sandbox host without a message, so systemd-coredump's
-                      # stack trace naming it is accepted as well
-                      # (only dumps since this run: not the Electron apps' before)
-                      trace = ""
-                      for _ in range(30):
-                          trace = machine.execute(f"journalctl --no-pager -o cat -t systemd-coredump --since=@{since} | grep -m1 -o 'SetuidSandboxHost[0-9A-Za-z_]*'")[1]
-                          if trace:
-                              break
-                          machine.sleep(1)
-                      jlog += trace
                   else:
-                      alice(f"systemd-run --user --unit={unit} --property=Type=exec --setenv=DISPLAY=:0 {bin_path} {a['args']}")
+                      # LimitCORE=0 in the negative control: as above, a dying
+                      # app must not stay "active" while its core is written
+                      limit = " --property=LimitCORE=0" if INNER_SANDBOX else ""
+                      alice(f"systemd-run --user --unit={unit} --property=Type=exec{limit} --setenv=DISPLAY=:0 {bin_path} {a['args']}")
                       # 20 s as the task demands; Electron with software GL is slow
                       machine.sleep(20)
                       active = machine.execute(as_alice(f"systemctl --user is-active {unit}"))[1].strip()
@@ -244,7 +246,7 @@ in
                   with subtest(f"{name}: dies without the rule"):
                       check(active != "active", f"{name} survived with Chromium's sandbox enabled")
                       check(
-                          any(m in jlog.lower() for m in ("suid sandbox helper", "no usable sandbox", "setuidsandboxhost")),
+                          any(m in jlog.lower() for m in ("suid sandbox helper", "no usable sandbox")),
                           f"{name} did not fail on the sandbox:\n{jlog}",
                       )
                   continue

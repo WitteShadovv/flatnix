@@ -155,6 +155,42 @@ let
       lib.filterAttrs (k: _: k == pname || lib.hasInfix "." k) (cfg.overrides or { })
     );
 
+  # A trivial-builder output (makeDesktopItem, writeTextFile,
+  # runCommandLocal, ...): built locally, never substituted. Package-declared,
+  # so never a reason to trust anything (see userLauncherOf).
+  isLocalOnly = p: (p.preferLocalBuild or false) && (p.allowSubstitutes or true) == false;
+
+  # cfg.userLaunchers = {
+  #   paths = [ outPath ];
+  #   desktopEntries."<key>.desktop" = { exec; name; icon; path; actions.<a> = exec; };
+  #   via;
+  # }
+  # A Home Manager entry is recognised by its derivation name (a package
+  # can take it too), and trusted only if the entry says what the
+  # configuration wrote (`expect`, checked by wrap.py entry_differs).
+  userLauncherOf =
+    cfg: p:
+    let
+      ul = cfg.userLaunchers or { };
+      out = builtins.unsafeDiscardStringContext (toString p);
+      entries = ul.desktopEntries or { };
+      name = p.name or "";
+    in
+    if builtins.elem out (ul.paths or [ ]) then
+      {
+        desktopIds = null;
+        via = ul.via or "security.flatnix.userLaunchers";
+        expect = null;
+      }
+    else if isLocalOnly p && entries ? ${name} then
+      {
+        desktopIds = [ name ];
+        via = "xdg.desktopEntries.${lib.removeSuffix ".desktop" name}";
+        expect = entries.${name};
+      }
+    else
+      null;
+
   outputsOf = p: p.outputs or [ "out" ];
   outputsToInstallOf =
     p:
@@ -214,7 +250,26 @@ let
           o: builtins.unsafeDiscardStringContext "${package.${o}}"
         );
         outputsToInstall = outputsToInstallOf package;
+        # A launcher package that the configuration itself wrote, or null
+        # (architecture.md 5.1.2). Anchored in the configuration: listed in
+        # `userLaunchers` (by store path), or (Home Manager) named like the
+        # makeDesktopItem of an `xdg.desktopEntries.<key>` (`<key>.desktop`)
+        # AND saying what that entry configures (`expect`: commands, Name,
+        # Icon, Path); the name and the local-only attributes alone are the
+        # package's own and vouch for nothing.
+        userLauncher = userLauncherOf cfg package;
       };
+      # `apps.<pname>` entries of other packages: a launcher-only package
+      # takes the identity of the app its entries start, and that app's
+      # entry applies. Only for local-only packages (trivial builders such
+      # as makeDesktopItem, what launchers are made with) and user
+      # launchers, so that other wrappers do not depend on every `apps`
+      # entry.
+      launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
+        lib.mapAttrs (_: normEntry) (
+          lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
+        )
+      );
       db = {
         permissions = "${database}/share/flatnix/flathub-permissions.json";
         runtimes = "${database}/share/flatnix/flathub-runtimes.json";
@@ -227,6 +282,8 @@ let
         nixOverrides = "${data.nixOverrides}";
       };
       policy = cfg.policy or "strict";
+      # architecture.md 5.1.1: "unsandboxed" or "report-only"
+      desktopComponents = cfg.desktopComponents or "unsandboxed";
       force = force || (cfg.force or false);
       useBuiltinExcludes = cfg.useBuiltinExcludes or true;
       appIdOverride = pnameEntry.appId;
@@ -367,6 +424,17 @@ let
     in
     wrap;
 
+  # `userLauncher = true` in the lib functions: the package is a launcher the
+  # caller vouches for (as security.flatnix.userLaunchers does).
+  userLauncherCfg =
+    args:
+    lib.optionalAttrs (args.userLauncher or false) {
+      userLaunchers = {
+        paths = [ (builtins.unsafeDiscardStringContext (toString args.package)) ];
+        via = "userLauncher = true";
+      };
+    };
+
   # wrapPackage { package; appId; permissions; ... } (interfaces.md 4)
   wrapPackage =
     {
@@ -380,7 +448,9 @@ let
       x11 ? null,
       landlock ? null,
       policy ? "strict",
+      desktopComponents ? "unsandboxed",
       force ? false,
+      userLauncher ? false,
       overrides ? { },
       options ? { },
       hostClosures ? defaultHostClosures,
@@ -391,11 +461,13 @@ let
         inherit
           overrides
           policy
+          desktopComponents
           options
           hostClosures
           tools
           ;
-      };
+      }
+      // userLauncherCfg { inherit package userLauncher; };
     in
     mkWrapper cfg (mkWrapFn cfg) {
       inherit package force;
@@ -424,7 +496,9 @@ let
         options = args.options or { };
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
-      };
+        desktopComponents = args.desktopComponents or "unsandboxed";
+      }
+      // userLauncherCfg args;
       oti = outputsToInstallOf package;
       direct = {
         appId = args.appId or null;
@@ -462,7 +536,9 @@ let
       cfg = {
         overrides = args.overrides or { };
         policy = args.policy or "strict";
-      };
+        desktopComponents = args.desktopComponents or "unsandboxed";
+      }
+      // userLauncherCfg args;
     in
     pkgs.runCommand "flatnix-classify-${package.name}.json"
       {
@@ -490,8 +566,11 @@ let
     '';
 
   # Report over a package list (module's system.build.flatnixReport).
-  report =
-    cfg: packages:
+  # `sections`: [ { label; report = <another report derivation>; } ], whose
+  # report.txt and report.json are appended (the Home Manager users' reports
+  # in the NixOS report).
+  reportWithSections =
+    cfg: packages: sections:
     let
       entry =
         p:
@@ -522,7 +601,12 @@ let
       preferLocalBuild = true;
       allowSubstitutes = false;
       flatnix.report = map entry packages;
+      flatnix.sections = map (s: {
+        inherit (s) label;
+        path = "${s.report}";
+      }) sections;
     };
+  report = cfg: packages: reportWithSections cfg packages [ ];
 in
 {
   inherit
@@ -532,6 +616,7 @@ in
     resolveAppId
     parseFinishArgs
     report
+    reportWithSections
     builtinExcludes
     evalSkipReason
     mkSpec
