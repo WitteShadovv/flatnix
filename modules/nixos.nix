@@ -165,6 +165,12 @@ let
   # HM users with flatnix enabled (possibly while the NixOS side is off):
   # their wrappers point at /etc/flatnix/host.json, so it must exist.
   hmEnabled = lib.any (u: u.security.flatnix.enable or false) (lib.attrValues hmUsers);
+  # Their reports, appended to system.build.flatnixReport (one section per
+  # user that loads the flatnix Home Manager module).
+  hmReports = lib.mapAttrsToList (n: u: {
+    label = "Home Manager user ${n} (home-manager.users.${n}.home.flatnixReport)";
+    report = u.home.flatnixReport;
+  }) (lib.filterAttrs (_: u: u ? home && u.home ? flatnixReport) hmUsers);
 
   # ---------------------------------------------------------------------
   # diagnostics (warnings only; see wrap.nix)
@@ -236,8 +242,9 @@ in
   config = mkMerge [
     {
       # Always available (also with enable = false, as a preview): every
-      # candidate package, its decision, reason, app ID, method and source.
-      system.build.flatnixReport = glue.report candidates;
+      # candidate package, its decision, reason, app ID, method and source,
+      # followed by each Home Manager user's report.
+      system.build.flatnixReport = glue.reportWith candidates hmReports;
     }
 
     (mkIf (cfg.enable || hmEnabled) {

@@ -40,6 +40,7 @@ in
     resolveAppId
     parseFinishArgs
     report
+    reportWithSections
     builtinExcludes
     defaultChromiumSandbox
     ;

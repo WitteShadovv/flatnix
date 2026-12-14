@@ -278,6 +278,7 @@ def resolve(
     pname,
     allow_heuristic=True,
     program_names=None,
+    adopt=True,
 ):
     """architecture.md 5.2. Returns dict(appId, method, matched(bool),
     eolRebasedFrom, heuristicCandidates).
@@ -285,7 +286,12 @@ def resolve(
     program_names: the group's executable names (desktop Exec programs,
     bins, mainProgram) and pname. Steps 2-3 adopt a Flathub ID only when
     these corroborate it (Database.corroborated); None disables the check
-    (unit tests of the plain ID rules)."""
+    (unit tests of the plain ID rules).
+
+    adopt=False skips steps 2-4 (no Flathub identity from the package's own
+    files): the entries of a launcher-only package that do not repeat an
+    app's own commands (wrap.py launcher_groups). Their names would only
+    corroborate another package's program."""
     res = {"eolRebasedFrom": None, "heuristicCandidates": []}
     uncorroborated = set()
 
@@ -305,7 +311,7 @@ def resolve(
         res.update(appId=override_id, method="override", matched=found is not None)
         return res
     # step 2
-    for kind, cand in metainfo_cands:
+    for kind, cand in metainfo_cands if adopt else ():
         found, eol = db.lookup(
             cand, "desktop" if kind == "provides" and cand.endswith(".desktop") else "metainfo"
         )
@@ -318,14 +324,14 @@ def resolve(
             )
             return res
     # step 3
-    for d in desktop_ids:
+    for d in desktop_ids if adopt else ():
         found, eol = db.lookup(d, "desktop")
         if found and ok(found, eol):
             res.update(appId=found, method="desktop-id", matched=True, eolRebasedFrom=eol)
             return res
     # step 4: curated aliases
     al = db.aliases or {}
-    for table, key in alias_keys:
+    for table, key in alias_keys if adopt else ():
         target = (al.get(table) or {}).get(key)
         if target and db.has(target):
             found, eol = db._follow_eol(target)
