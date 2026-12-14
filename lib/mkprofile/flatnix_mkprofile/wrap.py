@@ -484,6 +484,7 @@ class Plan:
         self.fhs_env = fe if fe and not fe.get("disabled") else None
         self.fhs_disabled = bool(fe and fe.get("disabled"))
         self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
+        self.fhs_inits = {}  # real path of a bwrap script -> the init script it becomes
         # desktop components (architecture.md 5.1.1)
         self.component_mode = spec.get("desktopComponents") or "unsandboxed"
         if self.component_mode not in ("unsandboxed", "report-only"):
@@ -542,41 +543,35 @@ class Plan:
         return False
 
     def find_fhs_launchers(self):
-        """FHS mode: the package's bin/ entries that are its bubblewrap
-        script (a small text file naming the FHS root). They are the
-        package's own programs (owner SELF), are replaced by the init
-        script, and stay out of the closure (architecture.md 5.10)."""
+        """FHS mode: the package's launchers (bin/ entries that are its
+        bubblewrap scripts) and the init script each one runs instead,
+        from fhsEnv.launchers (fhs.py, built by its own derivation). The
+        bubblewrap scripts are the package's own programs (owner SELF) and
+        stay out of the closure (architecture.md 5.10). A launcher whose
+        program cannot be told apart fails the build."""
         if not self.fhs_env:
             return
-        rootfs = self.fhs_env["rootfs"]
-        for o in self.oti:
-            for bd in ("bin", "sbin"):
-                d = os.path.join(self.orig[o], bd)
-                for fn in self._listdir(d):
-                    real = os.path.realpath(os.path.join(d, fn))
-                    root = store_root(real)
-                    if root is None or root in self.self_roots:
-                        continue
-                    try:
-                        if os.path.getsize(real) > SWEEP_MAX:
-                            continue
-                        with open(real, "rb") as f:
-                            data = f.read()
-                    except OSError:
-                        continue
-                    if b"\0" not in data and rootfs.encode() in data and b"bwrap" in data:
-                        self.fhs_launchers.add(root)
-        if len(self.fhs_launchers) > 1:
-            # every launcher is replaced by the one init script, which runs
-            # the package's one runScript: with two distinct bubblewrap
-            # scripts one of them would silently start the wrong program
+        with open(os.path.join(self.fhs_env["launchers"], "launchers.json"), encoding="utf-8") as f:
+            res = json.load(f)
+        if res["errors"]:
+            pname = self.pkg.get("pname") or self.pkg["name"]
             raise BuildError(
-                "FHS mode: {} distinct bubblewrap scripts for the root {} ({}); flatnix"
-                " runs one runScript per package; wrap each launcher as its own"
-                " package, or set fhs.enable = false or exclude the package".format(
-                    len(self.fhs_launchers), rootfs, ", ".join(sorted(self.fhs_launchers))
+                "FHS mode: {}: cannot tell which program these launchers of the FHS root"
+                " {} run: {}. flatnix runs each launcher's own /init (its runScript);"
+                " sandbox the package as separate packages, or leave it unsandboxed"
+                " (apps.{}.enable = false, or fhs.enable = false for every FHS"
+                " package), or drop it (exclude)".format(
+                    self.pkg["name"],
+                    self.fhs_env["rootfs"],
+                    "; ".join(
+                        "{} ({}): {}".format(" ".join(e["entries"]), e["path"], e["reason"])
+                        for e in res["errors"]
+                    ),
+                    pname,
                 )
             )
+        self.fhs_inits = {ln["path"]: ln["init"] for ln in res["launchers"]}
+        self.fhs_launchers = {store_root(p) for p in self.fhs_inits}
         self.self_roots |= self.fhs_launchers
 
     def scan(self):
@@ -2318,10 +2313,10 @@ class Plan:
         paths += sorted(o for o in g.owners if o != SELF)
         return paths
 
-    def closure(self, roots, skip_first_hop=()):
+    def closure(self, roots, skip_first_hop=(), exclude=()):
         """Closure of `roots`. Direct references of `roots` listed in
         `skip_first_hop` are not followed (they are still included when
-        reachable some other way)."""
+        reachable some other way); paths in `exclude` are never followed."""
         seen = set()
         stack = []
         for r in roots:
@@ -2331,7 +2326,7 @@ class Plan:
             stack.extend(x for x in self.graph[r] if x not in skip_first_hop or x in roots)
         while stack:
             p = stack.pop()
-            if p in seen:
+            if p in seen or (p in exclude and p not in roots):
                 continue
             if p not in self.graph:
                 raise BuildError(f"store path {p} is not in the exported reference graph")
@@ -2378,15 +2373,17 @@ class Plan:
                 continue
             # the closure first: build_permissions looks for Electron in it
             fhs_roots = (
-                [self.fhs_env["rootfs"], self.fhs_env["init"]] if self.is_fhs_group(g) else []
+                [self.fhs_env["rootfs"], self.fhs_env["init"], self.fhs_env["launchers"]]
+                if self.is_fhs_group(g)
+                else []
             )
             skip = set(self.other_group_owners(g)) if SELF in g.owners else set()
-            if self.is_fhs_group(g):
-                # the package's own bubblewrap script (and through it
-                # bubblewrap and container-init) never runs in FHS mode
-                skip |= self.fhs_launchers
+            # the package's bubblewrap scripts (and through them bubblewrap
+            # and container-init) never run in FHS mode, wherever they are
+            # referenced from (another package's bin/ link, launchers.json)
+            exclude = self.fhs_launchers if self.is_fhs_group(g) else set()
             g.store_closure = (
-                self.closure(self.owner_paths(g) + extra_roots + fhs_roots, skip)
+                self.closure(self.owner_paths(g) + extra_roots + fhs_roots, skip, exclude)
                 if self.graph
                 else []
             )
@@ -2420,12 +2417,12 @@ class Plan:
                 conf_dirs.append(os.path.join(p, "etc/xdg"))
             path += spec.get("extraPath") or []
 
-            # bins: original path inside the group closure; in FHS mode the
-            # package's bubblewrap script is replaced by the init script
+            # bins: original path inside the group closure; in FHS mode each
+            # of the package's bubblewrap scripts is replaced by its own init
             binaries = {}
             for it in g.bins:
-                if fhs_group and store_root(it.real) in self.fhs_launchers:
-                    binaries[it.name] = self.fhs_env["init"]
+                if fhs_group and it.real in self.fhs_inits:
+                    binaries[it.name] = self.fhs_inits[it.real]
                 else:
                     binaries[it.name] = self.orig_bin_path(it, closure_set)
             g.binaries = binaries

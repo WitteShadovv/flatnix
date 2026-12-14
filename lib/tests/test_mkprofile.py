@@ -596,10 +596,13 @@ class FhsMode(unittest.TestCase):
         self.assertFalse(f(prof(["flathub"], ["multiarch"])))
         self.assertFalse(f({}))
 
-    def test_one_launcher_per_package(self):
-        # F4: two distinct bubblewrap scripts would share one runScript
+    def test_per_launcher_init(self):
+        # F4: each launcher (bubblewrap script) runs its own /init, i.e. its
+        # own runScript; a launcher whose /init cannot be found fails the
+        # build with the package, the launchers and what to do
         import tempfile
 
+        from flatnix_mkprofile import fhs as F
         from flatnix_mkprofile import wrap as W
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -610,26 +613,91 @@ class FhsMode(unittest.TestCase):
                 rootfs = store + "/r-root"
                 pkg = store + "/p-pkg"
                 os.makedirs(pkg + "/bin")
+                # the package's own (non-launcher) program
+                with open(pkg + "/bin/own", "w") as fh:
+                    fh.write(f"#!/bin/sh\nexec bwrap {rootfs}\n")
                 for n in ("l1", "l2"):
+                    with open(f"{store}/{n}-init", "w") as fh:
+                        fh.write(f'source /etc/profile\nexec /run-{n} "$@"\n')
                     with open(f"{store}/{n}-launch", "w") as fh:
-                        fh.write(f"#!/bin/sh\nexec bwrap --bind {rootfs}/usr /usr -- /{n}\n")
+                        fh.write(
+                            f"#!/bin/sh\ncmd=(\n  bwrap --ro-bind {rootfs}/usr /usr \\\n"
+                            f'  --symlink {store}/{n}-init /init \\\n  {store}/c-init "$@"\n)\n'
+                        )
                 os.symlink(store + "/l1-launch", pkg + "/bin/a")
                 os.symlink(store + "/l1-launch", pkg + "/bin/a-alias")
+                os.symlink(store + "/l2-launch", pkg + "/bin/b")
+                init = store + "/f-flatnix-fhs-init"
 
-                def run():
-                    p = self.plan({"rootfs": rootfs})
-                    p.oti = ["out"]
-                    p.orig = {"out": pkg}
+                def plan(out):
+                    res = F.write_launchers(out, [pkg], rootfs, init, "/bin/sh")
+                    p = self.plan({"rootfs": rootfs, "launchers": out})
+                    p.pkg = {"name": "p-1.0", "pname": "p"}
                     p.self_roots = {pkg}
                     p.fhs_launchers = set()
                     p.find_fhs_launchers()
-                    return p
+                    return res, p
 
+                res, p = plan(tmp + "/o1")
+                self.assertEqual(res["errors"], [])
                 # the same script under two names is one launcher
-                self.assertEqual(run().fhs_launchers, {store + "/l1-launch"})
-                os.symlink(store + "/l2-launch", pkg + "/bin/b")
-                with self.assertRaisesRegex(W.BuildError, "2 distinct bubblewrap scripts"):
-                    run()
+                self.assertEqual(
+                    [(x["path"], x["entries"]) for x in res["launchers"]],
+                    [
+                        (store + "/l1-launch", ["bin/a", "bin/a-alias"]),
+                        (store + "/l2-launch", ["bin/b"]),
+                    ],
+                )
+                self.assertEqual(p.fhs_launchers, {store + "/l1-launch", store + "/l2-launch"})
+                for n in ("l1", "l2"):
+                    with open(p.fhs_inits[f"{store}/{n}-launch"]) as fh:
+                        # flatnix's init, then the launcher's own /init
+                        # without the host's setuid wrapper directory
+                        self.assertTrue(
+                            fh.read().endswith(
+                                f"\n# /init: {store}/{n}-init\nsource {init}\n"
+                                "source /etc/profile\nPATH=${PATH#/run/wrappers/bin:}\n"
+                                f'exec /run-{n} "$@"\n'
+                            )
+                        )
+                self.assertEqual(
+                    p.fhs_inits,
+                    {
+                        store + "/l1-launch": tmp + "/o1/bin/a",
+                        store + "/l2-launch": tmp + "/o1/bin/b",
+                    },
+                )
+
+                # passthru.flatnixFhs: one runScript for two scripts is ambiguous
+                given = F.plan_launchers([pkg], rootfs, given_init=store + "/g-run")
+                self.assertEqual(len(given["errors"]), 2)
+                self.assertIn("one runScript for 2", given["errors"][0]["reason"])
+
+                # no /init, and two /init: cannot be told apart
+                with open(store + "/l3-launch", "w") as fh:
+                    fh.write(f"#!/bin/sh\nexec bwrap --ro-bind {rootfs}/usr /usr -- /x\n")
+                os.symlink(store + "/l3-launch", pkg + "/bin/c")
+                with open(store + "/l4-launch", "w") as fh:
+                    fh.write(
+                        f"bwrap {rootfs} --symlink {store}/l1-init /init"
+                        f" --symlink '{store}/l2-init' '/init'\n"
+                    )
+                os.symlink(store + "/l4-launch", pkg + "/bin/d")
+                res = F.plan_launchers([pkg], rootfs)
+                self.assertEqual([e["entries"] for e in res["errors"]], [["bin/c"], ["bin/d"]])
+                self.assertIn("mounts no `--symlink", res["errors"][0]["reason"])
+                self.assertIn("mounts several /init", res["errors"][1]["reason"])
+                with self.assertRaises(W.BuildError) as cm:
+                    plan(tmp + "/o2")
+                msg = str(cm.exception)
+                for want in (
+                    "p-1.0",
+                    "bin/c (" + store + "/l3-launch)",
+                    "bin/d (",
+                    "apps.p.enable = false",
+                ):
+                    self.assertIn(want, msg)
+                self.assertNotIn("bin/a", msg)
             finally:
                 W.STORE = old
 

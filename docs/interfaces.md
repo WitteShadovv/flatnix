@@ -161,6 +161,8 @@ flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classificat
 flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
 flatnix-mkprofile check-profile [--schema S] <profile.json>...   # semantic (+ JSON Schema if available) validation
 flatnix-mkprofile report          # builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+flatnix-mkprofile fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
+                                  # FHS mode: $out/bin/<name> per launcher and launchers.json (architecture.md 5.10)
 ```
 
 The launcher package also ships `flatnix-profile-tool` with
@@ -341,6 +343,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     fhs = { binSh = "${bash}/bin/sh"; usrBinEnv = "${coreutils}/bin/env"; };
     # null, or for a buildFHSEnv package (architecture.md 5.10):
     fhsEnv = { disabled = false; rootfs = "${package.fhsenv}"; init = "<eval-time init script>";
+               launchers = "<fhs-launchers derivation: bin/<name> per launcher, launchers.json>";
                multiArch; extraBwrapArgs = [ … ]; extraPreBwrapCmds = "…"; privateTmp;
                triplet = "x86_64-linux-gnu"; };   # or { disabled = true; }
     extraPath = [ "${flatpak-xdg-utils}/bin" "${coreutils}/bin" "${bash}/bin" ];

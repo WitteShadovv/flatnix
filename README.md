@@ -330,8 +330,9 @@ the FileChooser and Documents portals.
   package's own bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`)
   are **not applied**: a package does not pick its own sandbox grants;
   the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or
-  `permissions` grant what is needed. A package with two different
-  bubblewrap scripts is refused (one init, one `runScript`). Steam and the other game launchers stay in the built-in excludes
+  `permissions` grant what is needed. Each launcher of a package runs its
+  own `runScript`; one whose program cannot be told apart fails the build.
+  Steam and the other game launchers stay in the built-in excludes
   until each has its own VM test (Steam also needs the Spawn portal for its
   Steam Linux Runtime, `docs/spawn.md`); `extraPackagesToWrap` sandboxes
   one anyway. `fhs.enable = false` passes every FHS package through

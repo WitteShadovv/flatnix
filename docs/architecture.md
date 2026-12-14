@@ -912,33 +912,52 @@ never runs the package's script.
 * **Detection (evaluation, no IFD).** `passthru.fhsenv` (a derivation) and
   `passthru.args` (set by `build-fhsenv-bubblewrap`), or
   `passthru.flatnixFhs = { rootfs; runScript; multiArch; extraBwrapArgs; }`
-  for other builders. The spec gets `fhsEnv = { rootfs, init, multiArch,
-  extraBwrapArgs, extraPreBwrapCmds, privateTmp, triplet }` (`triplet`: the
-  host platform's `<cpu>-<kernel>-<abi>`); `rootfs` and `init` are
-  added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
+  for other builders. The spec gets `fhsEnv = { rootfs, init, launchers,
+  multiArch, extraBwrapArgs, extraPreBwrapCmds, privateTmp, triplet }`
+  (`triplet`: the host platform's `<cpu>-<kernel>-<abi>`); `rootfs`, `init`
+  and `launchers` are added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
   `disabled` and the builder passes the package through (reason
   `fhs-disabled`, also with `force`: a normal wrapper would only start a
   nested bwrap that fails).
-* **Init script** (an eval-time `writeShellScript`, so it is in the
-  closure): `/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache`
+* **Init script** (`init`, an eval-time `writeShellScript`, so it is in
+  the closure): `/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache`
   (the root's ldconfig, the 32-bit one for multi-arch roots, as in nixpkgs),
   else the 64-bit glibc's (when the 32-bit one cannot run without the
-  multiarch filter); `source /etc/profile`; drop `/run/wrappers/bin` from
-  `PATH`; `exec <runScript> "$@"`. It replaces nixpkgs' static
-  `container-init` and `/init`: the environment is allowlisted (§6.6), so no
+  multiarch filter). Each launcher script sources it first. It replaces nixpkgs' static
+  `container-init`: the environment is allowlisted (§6.6), so no
   `LD_PRELOAD` can break the first dynamic exec.
-* **Builder.** The package's `bin/` entries that are its bubblewrap script
-  (a small text file naming the root and `bwrap`) count as the package's
-  own files (owner SELF); their `command.binaries` entry, and so the bin
-  script, desktop `Exec` and `command.default`, is the init script. The
-  init runs the package's one `runScript`, so a package with two distinct
-  bubblewrap scripts (one script under several names is fine) is refused
-  with a build error (in the report: decision `error`) instead of starting
-  the wrong program for one of them; wrap each launcher as its own
-  package, or use `fhs.enable = false` or `exclude`. The
-  group closure is that of the package's outputs, the root and the init,
-  without following the package's references to its bubblewrap script
-  (bubblewrap and `container-init` stay out). `command.path` starts with
+* **Launchers** (`launchers`, a small derivation of its own:
+  `flatnix-mkprofile fhs-launchers`, `lib/mkprofile/flatnix_mkprofile/fhs.py`).
+  A launcher is a `bin/` or `sbin/` entry of the package that is a
+  bubblewrap script (a small text file naming the root and `bwrap`).
+  Several launchers can share one root and run different programs: their
+  `runScript`s differ (nixpkgs: `executableName`, or one buildFHSEnv's bin
+  linked into another's). Nothing is matched by name: nixpkgs' bubblewrap
+  command mounts each launcher's own init script at `/init`
+  (`--symlink <store path> /init`, the one fixed point of
+  `build-fhsenv-bubblewrap`), which sources the root's `/etc/profile` and
+  execs that launcher's `runScript`. For each launcher the derivation
+  writes `<launchers>/bin/<name>`: `source <init>`, then the commands of
+  its `/init`, with `PATH=${PATH#/run/wrappers/bin:}` after each
+  `source /etc/profile` (the root's profile puts the host's setuid wrapper
+  directory first; it never exists in the sandbox, I5), and
+  `launchers.json` (launcher → script). A launcher with no `/init` entry, or several, cannot
+  be told apart from the others: it is listed in `launchers.json`'s
+  `errors` and the wrapper build fails, naming the package, the launchers
+  and what to do (`apps.<name>.enable = false`, `fhs.enable = false` or
+  `exclude`; in the report: decision `error`), instead of starting the
+  wrong program. `passthru.flatnixFhs` declares one `runScript` (flatnix
+  builds its `/init`: `source /etc/profile; exec <runScript> "$@"`), which
+  applies while the package has one bubblewrap script; with several the
+  build fails the same way.
+* **Builder.** The package's launchers count as the package's own files
+  (owner SELF); each one's `command.binaries` entry, and so its bin
+  script, desktop `Exec` and `command.default`, is its script under
+  `launchers` (one script under several names is one launcher). The
+  group closure is that of the package's outputs, the root, the init and
+  `launchers` (each launcher's `/init` and `runScript`), never following
+  a reference into a bubblewrap script (bubblewrap and `container-init`
+  stay out). `command.path` starts with
   the root's `usr/bin` and `usr/sbin`. A multi-arch root adds the layer
   `nix-fhs:multiarch` (`--allow=multiarch`) after nix-overrides, so user
   overrides can take it away again. This is the one grant FHS mode takes
@@ -1688,10 +1707,11 @@ binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
 `fhs.rootfs`, `fhs.init` and every `fhs.glibcEtc` root must be in the
 store closure, or the launch is refused. `PATH`, `XDG_DATA_DIRS` and the
 other search paths are extended by the root's `/etc/profile` (sourced by
-the init script) on top of flatnix's values (§6.6). Read-only root, `$HOME`
+the launcher's `/init`) on top of flatnix's values (§6.6). Read-only root, `$HOME`
 handling, the instance, proxy, Wayland, X11 and seccomp are unchanged.
 Covered by `vm-fhs-env` (a 32-bit program without RPATH found through the
-cache, SIGSYS without multiarch, nixpkgs' `steam-run`).
+cache, SIGSYS without multiarch, nixpkgs' `steam-run`, two launchers of one
+root that each run their own `runScript`).
 
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different

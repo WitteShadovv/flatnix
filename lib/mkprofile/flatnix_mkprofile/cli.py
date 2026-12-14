@@ -6,12 +6,15 @@
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+#   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
+#                                      FHS mode: one init script per launcher (fhs.py)
 
 import json
 import os
 import re
 import sys
 
+from . import fhs as fhs_mod
 from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
@@ -613,12 +616,33 @@ def cmd_report(argv):
     return 0
 
 
+def cmd_fhs_launchers(argv):
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="flatnix-mkprofile fhs-launchers")
+    for a in ("--rootfs", "--init", "--shell", "--out"):
+        ap.add_argument(a, required=True)
+    ap.add_argument("--given-init")
+    ap.add_argument("outputs", nargs="+")
+    a = ap.parse_args(argv)
+    res = fhs_mod.write_launchers(a.out, a.outputs, a.rootfs, a.init, a.shell, a.given_init)
+    for e in res["errors"]:
+        # wrap.py fails the wrapper build with these
+        sys.stderr.write(
+            "flatnix-mkprofile: FHS launcher {} ({}): {}\n".format(
+                " ".join(e["entries"]), e["path"], e["reason"]
+            )
+        )
+    return 0
+
+
 COMMANDS = {
     "wrap": cmd_wrap,
     "classify": cmd_classify,
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,
     "report": cmd_report,
+    "fhs-launchers": cmd_fhs_launchers,
 }
 
 

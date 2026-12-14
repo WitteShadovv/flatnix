@@ -450,18 +450,52 @@ let
         > $out/share/applications/io.example.FakeFhsPlain.desktop
     '';
   };
-  # Two distinct bubblewrap scripts for one root: flatnix's one init script
-  # runs the package's one runScript, so wrapping must refuse.
-  fakeFhsTwo = pkgs.symlinkJoin {
+  # Two launchers (bubblewrap scripts) that share one FHS root but run
+  # different programs (runScripts): each must run its own (review F4).
+  fakeFhsTwoB = pkgs.buildFHSEnv {
     name = "fake-fhs-two";
+    executableName = "fake-fhs-two-b";
+    runScript = pkgs.writeShellScript "fake-fhs-two-run-b" "echo two-b";
+  };
+  fakeFhsTwo = pkgs.buildFHSEnv {
+    name = "fake-fhs-two";
+    executableName = "fake-fhs-two-a";
+    runScript = pkgs.writeShellScript "fake-fhs-two-run-a" "echo two-a";
+    extraInstallCommands = ''
+      ln -s ${fakeFhsTwoB}/bin/fake-fhs-two-b $out/bin/fake-fhs-two-b
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=two\nExec=fake-fhs-two-a %%U\n' \
+        > $out/share/applications/io.example.FakeFhsTwo.desktop
+    '';
+  };
+  fakeFhsTwoSpec = (w fakeFhsTwo).flatnixSpec.fhsEnv;
+  # A second launcher of the root whose program cannot be found (its
+  # bubblewrap command mounts no /init): wrapping must fail the build.
+  fakeFhsAmbiguous = pkgs.symlinkJoin {
+    name = "fake-fhs-ambiguous";
     paths = [
       fakeFhsPlain
-      (pkgs.writeShellScriptBin "fake-fhs-two-other" ''
+      (pkgs.writeShellScriptBin "fake-fhs-ambiguous-other" ''
         exec bwrap --ro-bind ${fakeFhsPlain.fhsenv}/usr /usr -- /other-run "$@"
       '')
     ];
     passthru = { inherit (fakeFhsPlain) fhsenv args; };
   };
+  # testers.testBuildFailure for a wrapper (a plain `derivation`, no
+  # overrideAttrs): its builder is flatnix-mkprofile
+  expectBuildFailure =
+    wrapped:
+    let
+      a = wrapped.drvAttrs;
+    in
+    pkgs.testers.testBuildFailure {
+      overrideAttrs =
+        f:
+        let
+          r = f (a // { realBuilder = a.builder; });
+        in
+        derivation (a // r // { builder = lib.getExe r.builder; });
+    };
   fhsMulti = pkgs.stdenv.hostPlatform.isx86_64;
   # --- desktop components (architecture.md 5.1.1) -------------------------
   # Minimal Wayland clients (never run) with the client code of the given
@@ -1109,7 +1143,7 @@ let
           "fake-fhs"
           "fake-fhs-other"
         ];
-        defaultCommand = [ fakeFhsSpec.init ];
+        defaultCommand = [ "${fakeFhsSpec.launchers}/bin/fake-fhs" ];
         fhs = {
           inherit (fakeFhsSpec) rootfs init;
           multiArch = fhsMulti;
@@ -1125,7 +1159,7 @@ let
         fhsMultiarchFilter = fhsMulti;
         closureExcludes = [ "${pkgs.bubblewrap}" ];
       };
-      fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.init} \"$@\"";
+      fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.launchers}/bin/fake-fhs \"$@\"";
       fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
     };
 
@@ -1149,13 +1183,14 @@ let
 
     # FHS report: the dropped-options CHECK (F1), the multiarch CHECK only
     # while the root's grant is in effect (F2; a user --disallow=multiarch
-    # removes it), and a refusal for two distinct launchers (F4).
+    # removes it), and a refusal for a launcher whose program cannot be
+    # told apart (F4).
     fhs-report =
       let
         r = fl.report { } [
           fakeFhs
           fakeFhsPlain
-          fakeFhsTwo
+          fakeFhsAmbiguous
         ];
         rOff = fl.report { overrides.fake-fhs.permissions = [ "--disallow=multiarch" ]; } [ fakeFhs ];
         multi = "CHECK: FHS multi-arch root; the multiarch seccomp filter is on";
@@ -1163,7 +1198,7 @@ let
       pkgs.runCommand "flatnix-lib-fhs-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rOff}/report.txt
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped","error"]' ${r}/report.json
-        jq -e '.packages[2].reason | contains("2 distinct bubblewrap scripts")' ${r}/report.json
+        jq -e '.packages[2].reason | contains("cannot tell which program these launchers")' ${r}/report.json
         jq -e '.packages[1].groups[0].fhs.check == true and .packages[1].groups[0].fhs.multiarchFilter == false' ${r}/report.json
         grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -q "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
         if grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -qF "${multi}"; then
@@ -1178,6 +1213,68 @@ let
         if grep -qF "${multi}" ${rOff}/report.txt; then
           echo "multiarch CHECK although the user removed the filter" >&2; exit 1
         fi
+        touch $out
+      '';
+
+    # F4: two launchers of one root, each with its own runScript: each
+    # entry runs a script that sources the init and runs its own /init (its program).
+    fhs-two-launchers = check "fhs-two-launchers" (w fakeFhsTwo) fakeFhsTwo {
+      decision = "wrapped";
+      groups."io.example.FakeFhsTwo" = {
+        method = "own-id";
+        bins = [
+          "fake-fhs-two-a"
+          "fake-fhs-two-b"
+        ];
+        defaultCommand = [ "${fakeFhsTwoSpec.launchers}/bin/fake-fhs-two-a" ];
+        closureExcludes = [ "${pkgs.bubblewrap}" ];
+      };
+      fileContains."bin/fake-fhs-two-a" = "-- ${fakeFhsTwoSpec.launchers}/bin/fake-fhs-two-a \"$@\"";
+      fileContains."bin/fake-fhs-two-b" = "-- ${fakeFhsTwoSpec.launchers}/bin/fake-fhs-two-b \"$@\"";
+    };
+    fhs-two-launchers-run =
+      let
+        wr = w fakeFhsTwo;
+        l = fakeFhsTwoSpec.launchers;
+      in
+      pkgs.runCommand "flatnix-lib-fhs-two-launchers-run" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        prof=${wr}/share/flatnix/io.example.FakeFhsTwo.profile.json
+        closure=${wr}/share/flatnix/io.example.FakeFhsTwo.closure
+        for x in a b; do
+          bin=$(jq -r --arg n fake-fhs-two-$x '.command.binaries[$n]' "$prof")
+          [ "$bin" = "${l}/bin/fake-fhs-two-$x" ] || { echo "fake-fhs-two-$x runs $bin" >&2; exit 1; }
+          # source <init>, then the launcher's /init; that /init is in the closure and
+          # runs the launcher's own runScript
+          pinit=$(sed -n 's|^# /init: \(/nix/store/[^ ]*\)$|\1|p' "$bin")
+          [ -n "$pinit" ] || { cat "$bin" >&2; exit 1; }
+          grep -qx "source ${fakeFhsTwoSpec.init}" "$bin"
+          grep -qx 'PATH=''${PATH#/run/wrappers/bin:}' "$bin"
+          grep -q "^exec .*fake-fhs-two-run-$x" "$bin"
+          grep -qx "$pinit" "$closure"
+          grep -q "fake-fhs-two-run-$x" "$pinit"
+          # outside a sandbox: no /etc/ld.so.conf or root profile, the
+          # runScript still prints its own name
+          got=$("$bin" 2>/dev/null)
+          [ "$got" = "two-$x" ] || { echo "fake-fhs-two-$x printed '$got'" >&2; exit 1; }
+        done
+        jq -e '.launchers | length == 2' ${l}/launchers.json
+        jq -e '.errors == []' ${l}/launchers.json
+        touch $out
+      '';
+
+    # F4: a launcher whose program cannot be found fails the build, naming
+    # the package, the launcher and what to do
+    fhs-ambiguous =
+      let
+        f = expectBuildFailure (w fakeFhsAmbiguous);
+      in
+      pkgs.runCommand "flatnix-lib-fhs-ambiguous" { } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF "FHS mode: fake-fhs-ambiguous: cannot tell which program these launchers" "$log"
+        grep -qF "bin/fake-fhs-ambiguous-other (/nix/store/" "$log"
+        grep -qF "mounts no \`--symlink <store path> /init\`" "$log"
+        grep -qF "apps.fake-fhs-ambiguous.enable = false" "$log"
         touch $out
       '';
 

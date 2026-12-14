@@ -69,7 +69,9 @@ The first release (v1). Everything below is new.
   the package's bubblewrap script, without the host `/etc` or host
   directories; multi-arch roots get the `multiarch` seccomp filter, so
   32-bit programs run. The package's own bubblewrap options are not
-  applied. Steam and the other game launchers stay excluded for now;
+  applied. Each launcher of a package runs its own `runScript` (found from
+  its bubblewrap script's `/init`); a launcher whose program cannot be
+  told apart fails the build. Steam and the other game launchers stay excluded for now;
   `steam-run` is sandboxed on request (`extraPackagesToWrap`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not.
