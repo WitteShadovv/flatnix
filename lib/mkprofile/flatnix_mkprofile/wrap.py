@@ -32,6 +32,7 @@ from .context import (
     load_db_entry,
     parse_finish_args,
     refused_filesystem_reason,
+    runtime_dir_grants,
     strict_context,
     strip_escape_grants,
     unparse_filesystem_flags,
@@ -431,6 +432,7 @@ class Group:
         self.dropped = []
         self.broad_grants = []
         self.user_home_grants = []
+        self.runtime_dir_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -2059,6 +2061,10 @@ class Plan:
         # the option that added it first; rw extraBinds of home paths
         user_home = {}
         user_home_binds = []
+        # runtime-directory grants (sockets of host services) the entries
+        # add, read-only ones included
+        runtime_dir = {}
+        runtime_dir_binds = []
         for key, ent in entries:
             perms = ent.get("permissions") or []
             env = ent.get("environment") or {}
@@ -2084,10 +2090,14 @@ class Plan:
                 layers.append("module:apps." + key)
                 for fs in writable_home_grants(layer):
                     user_home.setdefault(fs, f"apps.{key}.permissions")
+                for fs in runtime_dir_grants(layer):
+                    runtime_dir.setdefault(fs, f"apps.{key}.permissions")
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
                 if extra_binds[-1]["mode"] == "rw" and extra_binds[-1]["src"].startswith("~/"):
                     user_home_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
+                if extra_binds[-1]["src"].startswith("$XDG_RUNTIME_DIR"):
+                    runtime_dir_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
             for n in ent.get("envPassthrough") or []:
                 if not ENV_NAME_RE.match(n):
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
@@ -2114,6 +2124,12 @@ class Plan:
             for fs, opt in user_home.items()
             if fs in still
         ] + [{"grant": src, "option": opt} for src, opt in user_home_binds]
+        still = runtime_dir_grants(ctx)
+        g.runtime_dir_grants = [
+            {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
+            for fs, opt in runtime_dir.items()
+            if fs in still
+        ] + [{"grant": src, "option": opt} for src, opt in runtime_dir_binds]
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
     def app_option(self, entries, key, allowed, default):
@@ -3428,6 +3444,7 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "userHomeGrants": list(g.user_home_grants),
+                "runtimeDirGrants": list(g.runtime_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),

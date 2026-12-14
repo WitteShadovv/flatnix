@@ -1085,6 +1085,24 @@ def writable_home_grants(ctx):
     }
 
 
+def runtime_dir_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling) is, or lies in,
+    the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...` or an absolute
+    /run/user/<uid>/... path."""
+    if fs == "xdg-run" or fs.startswith("xdg-run/"):
+        return True
+    return fs.startswith("/") and bool(_RUN_USER_SUB_RE.match(canonical_host_path(fs)))
+
+
+def runtime_dir_grants(ctx):
+    """{filesystem: mode} of the runtime-directory grants of `ctx`, read-only
+    ones included: connect() on a socket works through a read-only bind
+    mount, so `:ro` does not keep an app from a host service's socket."""
+    return {
+        k: m for k, m in ctx.filesystems.items() if m != MODE_NONE and runtime_dir_filesystem(k)
+    }
+
+
 # ---------------------------------------------------------------------------
 # X11 policy (docs/wayland-only.md 2): `security.flatnix.x11`.
 

@@ -1116,7 +1116,9 @@ in
 
   # A writable home grant from apps.<name>.permissions is a report CHECK
   # (README.md, "Sharing data with unsandboxed programs"); a read-only one,
-  # one outside the home directory and Flathub's own grants are not.
+  # one outside the home directory and Flathub's own grants are not. A
+  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
+  # too: connect() works through a read-only bind.
   report-user-home-grants =
     let
       sys = mkSystem {
@@ -1126,6 +1128,7 @@ in
             "--filesystem=~/.local/share/example:create"
             "--filesystem=xdg-pictures:ro"
             "--filesystem=/srv/example"
+            "--filesystem=xdg-run/example:ro"
           ];
         };
       };
@@ -1136,6 +1139,9 @@ in
       [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
       grep 'CHECK: writable home grant added by apps.swayimg.permissions (~/.local/share/example:create)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
       python3 -I - ${r}/report.json <<'PY'
       import json, sys
       rep = json.load(open(sys.argv[1]))
@@ -1144,6 +1150,11 @@ in
       assert u[0]["grants"] == [
           {"grant": "~/.local/share/example:create", "option": "apps.swayimg.permissions"}
       ], u
+      d = rep["runtimeDirGrants"]
+      assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
+      assert d[0]["grants"] == [
+          {"grant": "xdg-run/example:ro", "option": "apps.swayimg.permissions"}
+      ], d
       PY
       touch $out
     '';
