@@ -375,6 +375,29 @@ class Copy(Env):
         self.assertEqual(rc, 1)
         self.assertIn("overlap", err)
 
+    def test_source_parent_swapped_for_a_link_is_refused(self):
+        # the source's directories are resolved when the plan is made; one
+        # swapped for a link afterwards (by whoever can write there) is not
+        # followed when the copy opens them
+        self.mk("victim/editor/secret", "host data")
+        job = M.Job(M.source_path(self.h(".config/editor")), "config/editor")
+        os.rename(self.h(".config"), self.h("config-moved"))
+        os.symlink(self.h("victim"), self.h(".config"))
+        with self.assertRaises(M.MigrateError) as cm:
+            job.run(self.home, "org.example.Editor", False, False)
+        self.assertIn("changed while copying", str(cm.exception))
+        self.assertFalse(os.path.lexists(self.app_dir() + "/config/editor/secret"))
+
+    def test_open_resolved_dir(self):
+        fd = M.open_resolved_dir(self.home)
+        try:
+            self.assertEqual(os.fstat(fd).st_ino, os.stat(self.home).st_ino)
+        finally:
+            os.close(fd)
+        os.symlink(self.home, self.home + "/link")
+        with self.assertRaises(M.MigrateError):
+            M.open_resolved_dir(self.home + "/link")
+
     def test_source_containing_the_app_dir(self):
         rc, _, err = self.run_main("-n", "--to", "config/x", "editor", self.home)
         self.assertEqual(rc, 1)

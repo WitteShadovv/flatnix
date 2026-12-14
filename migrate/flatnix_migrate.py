@@ -312,6 +312,30 @@ def tilde(path, home):
 # copying
 
 
+def open_resolved_dir(path):
+    """fd of the directory `path`, already resolved by source_path, opened
+    one component at a time with O_NOFOLLOW: a component that is a symbolic
+    link now was swapped in after the check (a writable source location),
+    and is refused instead of followed."""
+    fd = os.open("/", O_DIR)
+    try:
+        for name in path.split("/"):
+            if not name:
+                continue
+            try:
+                nfd = os.open(name, O_DIR, dir_fd=fd)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise MigrateError(f"{path} changed while copying; stopped") from e
+                raise
+            os.close(fd)
+            fd = nfd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def lstat_at(dir_fd, name):
     if dir_fd is None:
         return None
@@ -514,7 +538,7 @@ class Job:
         c = Copier(force, dry)
         parts = check_rel(self.dest_rel, "the destination")
         disp_app = f"~/.var/app/{app_id}"
-        src_parent = os.open(os.path.dirname(self.src), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        src_parent = open_resolved_dir(os.path.dirname(self.src))
         fds = []
         try:
             if lstat_at(src_parent, os.path.basename(self.src)) is None:
