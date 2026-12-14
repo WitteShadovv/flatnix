@@ -744,10 +744,10 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     };
     let base = instance::instances_dir(&h.real_rt);
     let opts_p = &profile.options;
-    crate::debug(&format!(
-        "host theming: {}",
-        if opts_p.host_theming { "on" } else { "off" }
-    ));
+    // [+] A cli sandbox never sees the host's toolkit configuration or
+    // theme directories (docs/cli-sandbox.md), whatever the profile says.
+    let host_theming = opts_p.host_theming && !is_cli;
+    crate::debug(&format!("host theming: {}", if host_theming { "on" } else { "off" }));
 
     // ---- environment (architecture.md 6.6) ----
     let mut bw = Bwrap::new(dry);
@@ -778,7 +778,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     // mounts follow in step K and after the exports.
     // The Qt plugins first: their keys name more theme data directories.
     let mut theming_plan = HostThemingPlan::default();
-    if opts_p.host_theming {
+    if host_theming {
         // The host's values (bw.env is the filtered host environment), only
         // narrowed by the app's own (security review F2).
         let var = |k: &str| bw.env.get(k).map(String::as_str);
@@ -791,9 +791,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         );
         theming_plan.qt = host_qt(&h, sel, &closure);
     }
-    let user_profiles = user_profile_share_dirs(&h, opts_p.host_theming, &theming_plan.qt.keys);
+    let user_profiles = user_profile_share_dirs(&h, host_theming, &theming_plan.qt.keys);
     let data_dirs = theme_data_dirs(&h, &user_profiles, &theming_plan.qt.keys);
-    let themes = if opts_p.host_theming {
+    let themes = if host_theming {
         host_themes(&h, &user_profiles, &data_dirs)
     } else {
         HostThemes::default()
@@ -815,7 +815,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     xdd.push("/run/host/share".into());
     bw.set_env("XDG_DATA_DIRS", &xdd.join(":"));
-    if opts_p.host_theming {
+    if host_theming {
         // libXcursor / libwayland-cursor do not search $XDG_DATA_DIRS (clients
         // without cursor-shape-v1 load the cursor theme themselves).
         let xcp: Vec<String> = xdd.iter().map(|d| format!("{}/icons", d)).collect();
@@ -890,7 +890,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // [+] Host theming (architecture.md 6.13): the toolkit configuration
     // and the Qt plugins the host selects; mounted below.
-    if opts_p.host_theming {
+    if host_theming {
         let (config, roots) = plan_host_config(&h, &ctx, &app_id_dir, &theming_plan.qt.keys, &data_dirs);
         theming_plan.config = config;
         theming_plan.store_roots = roots;

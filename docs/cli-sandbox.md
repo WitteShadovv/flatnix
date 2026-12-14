@@ -708,7 +708,8 @@ are not implemented. Nothing else in this design needs Landlock.
 Host theming (`security.flatnix.hostTheming`) is off in every cli
 profile: it shows parts of the host's home (GTK and Qt configuration,
 theme directories), and a cli sandbox shows nothing of the home beyond
-what the entry grants.
+what the entry grants. The launcher also ignores `hostTheming` for a cli
+profile, so a hand-written profile cannot turn it on.
 
 ### 5.13 Processes and the terminal
 

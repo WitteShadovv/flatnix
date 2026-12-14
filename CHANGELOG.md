@@ -114,7 +114,8 @@ The first release (v1). Everything below is new.
   flatnix-only `userns` seccomp variants), `binds`, `envPassthrough`,
   `inheritPath`, `homePerProject`. Landlock IPC scoping follows
   `security.flatnix.landlock` as for apps (host abstract sockets and
-  signals out of reach, also with `network`); host theming is off. See
+  signals out of reach, also with `network`); host theming is off (the
+  launcher ignores `hostTheming` for cli profiles). See
   `docs/cli-sandbox.md`.
 
 ### Configuration

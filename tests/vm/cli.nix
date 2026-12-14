@@ -13,7 +13,7 @@
 #     read-only when present, also with a linked worktree and a submodule;
 #     commits still work; `[ ]` turns it off; a notice for repositories
 #     below a root that has none; a planted link refuses the launch), network on/off,
-#     Landlock IPC scoping (a host abstract socket is EPERM), no session
+#     Landlock IPC scoping (a host abstract socket is EPERM), no host theming, no session
 #     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
 #     terminal (pty, TIOCSTI, terminfo), exit codes and signals.
@@ -327,6 +327,25 @@ in
               absr, http = ops("agent", P, [["unix", ABS], ["http", HP]])
               soft(absr == "ERR:EPERM", f"host abstract socket from the agent: {absr}")
               soft(http.startswith("OK:"), f"loopback TCP with Landlock: {http}")
+
+          with subtest("no host theming (security.flatnix.hostTheming)"):
+              # the host's toolkit configuration and themes stay outside a
+              # cli sandbox: no host theming mounts or variables
+              alice(
+                  f"set -e; mkdir -p {HOME}/.config/gtk-3.0 {HOME}/.local/share/themes/HostTheme {HOME}/.icons/HostCursor; "
+                  f"echo '[Settings]' > {HOME}/.config/gtk-3.0/settings.ini; "
+                  f"echo x > {HOME}/.local/share/themes/HostTheme/index.theme; "
+                  f"echo x > {HOME}/.icons/HostCursor/index.theme"
+              )
+              ucfg, ushare, qtp, tenv = ops("agent", P, [
+                  ["exists", "/run/host/user-config"],
+                  ["exists", "/run/host/user-home-share"],
+                  ["exists", "/run/host/qt-plugins"],
+                  ["env"],
+              ])
+              soft(not (ucfg or ushare or qtp), f"host theming mounts: user-config={ucfg} user-home-share={ushare} qt-plugins={qtp}")
+              soft("XCURSOR_PATH" not in tenv, f"XCURSOR_PATH {tenv.get('XCURSOR_PATH')!r}")
+              soft("/run/host/user-config" not in tenv.get("XDG_CONFIG_DIRS", ""), f"XDG_CONFIG_DIRS {tenv.get('XDG_CONFIG_DIRS')!r}")
 
           with subtest("linked worktree: only the project is visible"):
               # the launcher does not follow a `.git` file: the main
