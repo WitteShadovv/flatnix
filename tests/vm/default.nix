@@ -91,6 +91,11 @@ in
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
+  # Sandboxes for command-line tools (docs/cli-sandbox.md 8): defaults, and
+  # the grants (SSH agent, Nix daemon, user namespaces, ...).
+  vm-cli = mk ./cli.nix { part = "base"; };
+  vm-cli-grants = mk ./cli.nix { part = "grants"; };
+
   # X11 policy (docs/wayland-only.md 2) and Landlock IPC scoping (section 3),
   # the latter also on a kernel without Landlock enabled.
   vm-x11-policy = mk ./x11policy.nix { };

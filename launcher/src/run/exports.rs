@@ -14,10 +14,14 @@
 //  * export guard: anything resolving to, under, or above
 //    `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}` is refused
 //    (architecture.md 5.3 / 6.3 H).
+//  * an export may be bound from an fd the caller opened and checked
+//    (`add_path_expose_fd`), so that the path cannot be swapped for a
+//    symbolic link between the check and bwrap's mount.
 
 use std::collections::HashMap;
+use std::os::fd::OwnedFd;
 
-use super::bwrap::Bwrap;
+use super::bwrap::{Bwrap, FdSource};
 use crate::context::FsMode;
 use crate::util;
 
@@ -67,6 +71,9 @@ pub struct Exports {
     /// [+] store roots reached through a granted symlink (`~/.config/foo ->
     /// /nix/store/...`): the caller binds their closures read-only.
     pub store_roots: Vec<String>,
+    /// [+] exports bound from an fd instead of their path: path -> (fd role,
+    /// fd; `None` in a dry run).
+    bind_fds: HashMap<String, (String, Option<OwnedFd>)>,
 }
 
 fn path_is_dir_nofollow(path: &str) -> bool {
@@ -190,7 +197,8 @@ impl Exports {
     /// `flatpak_exports_append_bwrap_args`. `home_tmpfs`: [+] path whose
     /// FAKE_MODE_DIR entry is skipped because the caller already mounted a
     /// tmpfs there (readOnlyRoot).
-    pub fn append_bwrap_args(&self, bw: &mut Bwrap, home_tmpfs: Option<&str>) {
+    pub fn append_bwrap_args(&mut self, bw: &mut Bwrap, home_tmpfs: Option<&str>) {
+        let mut bind_fds = std::mem::take(&mut self.bind_fds);
         let keys = self.sorted_keys();
         for path in &keys {
             let mode = self.hash[*path];
@@ -219,12 +227,14 @@ impl Exports {
                     bw.add(&["--dir", path]);
                 }
             } else {
-                let opt = if mode == FsMode::ReadOnly as i32 {
-                    "--ro-bind"
-                } else {
-                    "--bind"
-                };
-                bw.add(&[opt, path, path]);
+                let ro = mode == FsMode::ReadOnly as i32;
+                // [+] bound from the fd the caller checked
+                if let Some((role, fd)) = bind_fds.remove(path) {
+                    let src = fd.map(FdSource::Owned).unwrap_or(FdSource::Dry);
+                    bw.add_fd_arg(if ro { "--ro-bind-fd" } else { "--bind-fd" }, &role, src, Some(path));
+                    continue;
+                }
+                bw.add(&[if ro { "--ro-bind" } else { "--bind" }, path, path]);
             }
         }
 
@@ -499,6 +509,29 @@ impl Exports {
         self.expose(mode as i32, path, 0)
     }
 
+    /// [+] `add_path_expose` for a path the caller has opened (`fd`, an
+    /// O_PATH fd of exactly `path`; `None` in a dry run): the mount's source
+    /// is the fd, not the path. Refused unless `path` is exported as itself
+    /// with `mode` (not through a symbolic link that appeared meanwhile).
+    pub fn add_path_expose_fd(
+        &mut self,
+        mode: FsMode,
+        path: &str,
+        role: &str,
+        fd: Option<OwnedFd>,
+    ) -> Result<(), ExportError> {
+        self.expose(mode as i32, path, 0)?;
+        let canonical = util::canonicalize_filename(path);
+        if self.hash.get(&canonical) != Some(&(mode as i32)) {
+            return Err(ExportError::Other(format!(
+                "{} changed while it was being exported",
+                path
+            )));
+        }
+        self.bind_fds.insert(canonical, (role.to_string(), fd));
+        Ok(())
+    }
+
     pub fn add_path_tmpfs(&mut self, path: &str) -> Result<(), ExportError> {
         self.expose(FAKE_MODE_TMPFS, path, 0)
     }
@@ -649,6 +682,37 @@ mod tests {
         let mut e2 = Exports::new(vec![]);
         let _ = e2.add_path_tmpfs(&format!("{}/hm", d));
         assert!(e2.store_roots.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn expose_from_fd() {
+        let d = tmpdir("fd");
+        std::fs::create_dir_all(format!("{}/p/sub", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/other", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/other", d), format!("{}/swapped", d)).unwrap();
+        let p = format!("{}/p", d);
+        let fd = util::open_fd(&p, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose_fd(FsMode::ReadWrite, &p, "project-root", Some(fd))
+            .unwrap();
+        e.add_path_expose(FsMode::ReadOnly, &format!("{}/sub", p)).unwrap();
+        let mut bw = Bwrap::new(true);
+        e.append_bwrap_args(&mut bw, None);
+        let s = bw.render_dry().join(" ");
+        // the source is the fd, in the export's place (before what is below it)
+        let at = s.find(&format!("--bind-fd {{fd:project-root}} {}", p)).expect(&s);
+        assert!(
+            at < s.find(&format!("--ro-bind {0}/sub {0}/sub", p)).expect(&s),
+            "{}",
+            s
+        );
+        assert!(!s.contains(&format!("--bind {0} {0}", p)), "{}", s);
+        // a path that is a symbolic link by now is refused
+        let mut e = Exports::new(vec![]);
+        assert!(e
+            .add_path_expose_fd(FsMode::ReadWrite, &format!("{}/swapped", d), "project-root", None)
+            .is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

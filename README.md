@@ -41,6 +41,7 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Theming](#theming)
 - [Debugging](#debugging)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
@@ -229,7 +230,8 @@ entries`, with all their `Exec` lines.
 
 - The namespace setup: user namespace with `--disable-userns`, pid, ipc,
   net. The mount order is the same and the root is a tmpfs.
-- The seccomp filters: the 16 variants, byte-identical. This was checked
+- The seccomp filters: the 16 variants, byte-identical (the flatnix-only
+  `userns` variants exist only for cli sandboxes with `allowUserNamespaces`). This was checked
   against the BPF that `flatpak run` passes to bwrap on x86_64.
 - `/.flatpak-info`, the instance directories, the `.ref` locks,
   `bwrapinfo.json`, the per-app `tmp`/`xdg-run` directories and Flatpak's
@@ -546,6 +548,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `extraHostClosureRoots` (NixOS) | `[ ]` | extra roots for `/etc/flatnix/host.json` |
 | `package`, `database`, `seccompFilters` | from this repo | launcher, Flathub DB, BPF filters |
 | `wrapPackage` (read-only) | | the configured wrap function, for packages set elsewhere |
+| `cli.<name>` | `{ }` | opt-in sandboxes for command-line tools, see [below](#sandboxing-cli-tools-and-coding-agents) |
+| `cliShell.default` | `null` | the `cli` entry `flatnix-shell` uses without `-s` |
 
 Escape hatches:
 
@@ -644,6 +648,208 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Sandboxing CLI tools and coding agents
+
+Terminal programs are not sandboxed by `enable`: a compiler or `grep` must
+see your files. For tools that act on their own, such as coding agents
+that read a project, run commands and talk to a remote service, you can
+opt in per tool (independent of `enable`):
+
+```nix
+security.flatnix.cli.my-agent = {
+  package = pkgs.some-agent;      # any package with programs in bin/
+  network = true;
+  extraPackages = [ pkgs.git pkgs.ripgrep ];   # what it may run
+};
+```
+
+> **Warning: the tool can plant code that your host runs by itself.** The
+> project is writable, and some programs on your host run or obey files
+> in it without asking: a version-control tool's hooks and repository
+> configuration, a `.envrc` that direnv loads on `cd`, a shell prompt
+> that calls such tools on every `cd`. Whatever the tool writes there
+> runs **outside the sandbox**. By default flatnix makes the well-known
+> ones read-only at the project root (`protectHostExecuted`, below), but
+> no list covers files the tool **adds**, nor repositories below the
+> project root (see "What the tool still has").
+
+The programs in the package's `bin/` are then wrappers. Each starts in a
+sandbox with:
+
+- **the project**, read-write at its real path: the working directory
+  (`projectDir`: `"cwd"` or a fixed path; `projectRootMarkers` makes it
+  the nearest directory at or above that has one of the names you list).
+  Your home directory, its ancestors, `/`, `~/.var`, system directories
+  and directories every user can write (`/tmp`: other programs' sockets
+  are there) are refused, and so is a working directory reached through
+  a symbolic link that leads out of its directory (a sandboxed tool could
+  have planted it);
+- **a private home** `~/.var/cli/my-agent` as `$HOME` and XDG directories.
+  The tool keeps its configuration, state and login there, wherever it
+  puts them: log in once inside the sandbox. flatnix knows nothing about
+  any tool, nor about any project format; `homePerProject = true` gives
+  each project its own home;
+- nothing else of your home, no session bus, display, sound or GPU, no
+  SSH agent, no Nix daemon, and only loopback networking unless granted;
+- an allowlisted environment (`envPassthrough` adds names, e.g. an API
+  key variable; `env` sets values);
+- Landlock IPC scoping as for apps (`security.flatnix.landlock`, Linux
+  6.12+): the host's abstract Unix sockets and processes outside the
+  sandbox are out of reach, also with `network`;
+- Flatpak's seccomp filter, and a terminal that works as usual (TUIs,
+  ^C, ^Z, window size, exit status).
+
+`flatnix-shell [-s NAME] [DIR] [-- CMD...]` starts a shell (the entry's
+`shell`) or CMD in the same sandbox, limited to DIR: a lightweight dev
+container. An entry without `package` is a shell-only sandbox:
+
+```nix
+security.flatnix.cli.dev = { network = true; allowNixDaemon = true; };
+# flatnix-shell -s dev ~/src/project -- nix develop
+```
+
+Generic grants, all off by default: `network`, `allowSshAgent` (your
+agent's keys can be used, not read), `portals` (a session bus filtered to
+the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
+"~/.ssh/known_hosts"; }`: `~` is your home in `src`, the private home in
+`dest`), `inheritPath` (run what a `nix shell` put on `PATH`),
+`allowNixDaemon`, `allowUserNamespaces` and Flatpak finish-args in
+`permissions`.
+
+### Files your host runs by itself (`protectHostExecuted`)
+
+One list of project files is built in, as a deliberate exception to
+flatnix's rule of no per-tool knowledge: files that widespread host
+programs run or obey **by themselves**, so that a tool which writes them
+gets code run outside its sandbox the next time you `cd` into the
+project or run git there. They are conventions of security-critical host
+tools, not configuration of the sandboxed tool. The default:
+
+| path | why |
+|---|---|
+| `.git/config`, `.git/config.worktree` | every git command obeys it, including the one your prompt runs: `core.fsmonitor`, `core.pager`, `core.hooksPath`, aliases, filter and diff drivers run commands (`config.worktree` with `extensions.worktreeConfig`) |
+| `.git/hooks` | run by commit, merge, checkout, push |
+| `.envrc` | direnv runs it on `cd` (once allowed, or at once under a trusted prefix) |
+| `.direnv` | direnv's directory: environments that extensions such as nix-direnv load from cache without a new `direnv allow`, and `bin` directories that `layout` puts on `PATH` |
+
+Each path that **exists** when the sandbox starts is read-only inside
+(the directories above it cannot be renamed, and a symbolic link in the
+way refuses the launch). When `.git` is a file (a linked worktree or a
+submodule checkout), that file is read-only, so the tool cannot point it
+at a git directory of its own. Commits still work: objects, refs and the
+index stay writable; commands that change the repository's
+configuration (`git config`, `git remote add`, setting an upstream
+branch) fail inside. Setting an upstream fails quietly: `git switch
+<remote-branch>`, `git checkout -b x origin/main` and `git push -u` print
+"could not write config file" but exit 0, and `git switch` still says
+"set up to track", although no upstream was recorded. A path that does **not** exist is left alone, and
+the tool can create it: blocking it would need a mount point in your
+project on the host (an empty `.git` or `.envrc` directory there), which
+changes how git and direnv see the project. direnv still asks before it
+runs a new `.envrc`, unless you trust the directory by prefix.
+
+The paths are relative to the **project root** only. Repositories below
+it are not protected: if you start the tool in a directory of checkouts
+(`cd ~/src`), a workspace with vendored clones, or a repository that
+holds another one (not a submodule), the tool can change
+`repo/.git/config` and `repo/.git/hooks` of each of them. The launcher
+prints a notice when the root has none of the paths but a directory
+right below it does; start the tool inside the repository you work on.
+
+If a symbolic link sits at one of the paths, the launch is refused: the
+path cannot be protected, and a sandboxed tool may have planted the
+link. Check where it points and remove it.
+
+Mercurial is not on the list: hg reads several files that the tool can
+add next to `.hg/hgrc` (`hgrc-not-shared`, a `sharedpath` with `shared`
+in `requires`), and `hg init` creates no hgrc at all, so a read-only
+hgrc would protect almost nothing. For a Mercurial project list
+`.hg/hgrc`, `.hg/hgrc-not-shared` and `.hg/requires` in
+`projectReadOnly` (docs/cli-sandbox.md §11).
+
+```nix
+security.flatnix.cli.my-agent.protectHostExecuted = [ ".git/config" ".git/hooks" ]; # fewer
+security.flatnix.cli.my-agent.protectHostExecuted = [ ];  # off (the report flags it)
+```
+
+### Describing your projects
+
+Everything else about your projects is generic options. For git
+checkouts, for example:
+
+```nix
+security.flatnix.cli.my-agent = {
+  # …
+  projectRootMarkers = [ ".git" ];                  # the checkout, not the subdirectory
+  projectReadOnly = [ ".envrc" "scripts/hooks" ];   # more paths, also when missing
+  binds = [ { src = "~/.gitconfig"; optional = true; } ];  # your identity, read-only
+};
+```
+
+`projectReadOnly` adds paths of your own (add every file that something
+on your host runs or loads from your projects, for example a `mise.toml`
+your shell trusts, or the directory `core.hooksPath` names). It works like
+`protectHostExecuted`, except that a missing path, or its first missing
+parent, is masked by an empty read-only directory, so the tool cannot
+create it; bubblewrap leaves that directory in the project on the host.
+Both protect only what they name: a file the tool **adds** elsewhere is
+not covered, and for git several new files redirect it (see below). A
+bound configuration file is readable by the tool, with any token in it.
+The project is only what the root is: a linked worktree's or submodule's
+git directory outside it is not visible unless you bind it, and then
+nothing protects its configuration.
+
+**What the tool still has, by design:**
+
+- **The project and its auth token.** It can read every file in the
+  project (including untracked secrets such as `.env`), rewrite or delete
+  it, including git history: keep a remote or a backup. With `network` it
+  **can send the project and its token anywhere**; the sandbox does not
+  filter destinations. With the host network namespace it also reaches
+  services on your loopback, and abstract Unix sockets of the host where
+  Landlock is not used (`security.flatnix.landlock`, below).
+- **Code you run later, and code that runs by itself.** Whatever the
+  tool writes, you may run on the host: build files, scripts, `.envrc`,
+  a flake's `shellHook`, the code itself. Some host tools also run files
+  from the project **without you asking**, as soon as you or your shell
+  prompt use them there. Git is the common case: its repository
+  configuration and hooks run commands (`core.fsmonitor`, hooks, filters,
+  pagers); `protectHostExecuted` keeps the tool from changing them, but
+  it can still add new files that git obeys, and change some it already
+  has: a `commondir` or `config.worktree` file in the git directory (and
+  the existing `.git/worktrees/<name>/commondir` of each linked worktree,
+  so that **your other worktrees**, outside the project and invisible to
+  the tool, run a configuration it planted on their next `git status`), a nested
+  repository that it records as a submodule (git then runs that
+  repository's configuration from a plain `git status` in **your**
+  checkout), a repository in a subdirectory (it runs as soon as a
+  git-aware prompt shows that directory), or a half-finished rebase whose
+  todo list runs on `git rebase --continue`. A repository that has
+  submodules keeps their git directories (`.git/modules`) writable, and
+  each submodule's `.git` file inside the project is not protected
+  either. `protectHostExecuted` and `projectReadOnly` are defence in
+  depth, not a boundary: after a session, run git on the
+  project inside `flatnix-shell`, or inspect `.git` and new nested
+  repositories before you run git on the host. Review the diff before
+  you run anything the tool wrote.
+- **Your terminal.** It can write escape sequences (titles, hyperlinks,
+  clipboard writes on terminals that allow OSC 52); injecting input
+  (`TIOCSTI`) is blocked.
+- **`allowNixDaemon`** lets it build and realise arbitrary derivations,
+  see the whole `/nix/store` and download through the daemon even without
+  `network`. If your user is in `nix.settings.trusted-users`, it is
+  equivalent to root. The module warns.
+- **Tools with their own bubblewrap sandbox** (for the commands they
+  run) fail inside flatnix by default ("No permissions to create a new
+  namespace"): turn the tool's own sandbox off in its configuration,
+  since flatnix already sandboxes it, or set `allowUserNamespaces`.
+  That grant exposes the kernel's user-namespace attack surface and uses
+  a flatnix-only seccomp variant. Tools whose own sandbox uses Landlock
+  and seccomp nest without it.
+
+`system.build.flatnixCliReport` lists the entries and their grants. Design,
+threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).
 
 ## Theming
 
