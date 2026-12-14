@@ -660,12 +660,11 @@ For a group whose policy is `zypak` (§6.4) the builder:
   the hook turns that into `zypak-helper host - <binary> <args>` (with
   `ZYPAK_BIN`/`ZYPAK_LIB`), which sets `LD_PRELOAD` to zypak's host
   libraries and execs the binary;
-* `ZYPAK_SANDBOX_FILENAME` names the package's sandbox helper: the hook
-  takes it from `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set
-  (`__chromium-suid-sandbox` for chromium, `chrome-sandbox` for Electron);
-  the builder writes it into the profile for `msedge-sandbox` and
-  `vivaldi-sandbox`; otherwise zypak's default `chrome-sandbox` applies
-  (google-chrome; brave **[unverified]**). zypak's preload then reports
+* `ZYPAK_SANDBOX_FILENAME` names the package's setuid helper: the builder
+  writes the file name of the helper it found (§6.5; recognised by its
+  signature, whatever its name) into the profile unless it is zypak's
+  default `chrome-sandbox`; without one the hook takes it from
+  `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set. zypak's preload then reports
   that helper as setuid root and redirects its exec to `zypak-sandbox`,
   which turns each child launch into a `Spawn`;
 * does **not** add `ELECTRON_DISABLE_SANDBOX` or `--no-sandbox` (layers
@@ -719,22 +718,60 @@ Defaults, per owner decision:
 | until `vm-zypak` passes | `unsandboxed-app` | `disabled` |
 | afterwards | `if spawn.enable then "zypak" else "unsandboxed-app"` | `if spawn.enable then "zypak" else "disabled"` |
 
-Firefox and other Gecko apps are not affected: they stay wrapped (Firefox
-keeps its seccomp-bpf layer and file broker inside flatnix; it loses its
-chroot and namespaces, as on Flathub). The report gets a `NOTE` for Gecko
-groups saying so.
+Firefox and other Gecko apps (§6.5) are not affected: they stay wrapped
+(Firefox keeps its seccomp-bpf layer and file broker inside flatnix; it
+loses its chroot and namespaces, as on Flathub). The report gets a `NOTE`
+for Gecko groups saying so.
 
 ### 6.5 Detection (build time, per group)
 
-| kind | evidence |
-|---|---|
-| browser | Flathub `base` `org.chromium.Chromium.BaseApp`; or a `[ungoogled-]chromium-unwrapped-<ver>` package in the group closure; or a sandbox helper named `__chromium-suid-sandbox`, `msedge-sandbox` or `vivaldi-sandbox`, or `chrome-sandbox` next to an ELF named `chrome`, `brave` or `chromium` in the group's own outputs |
-| electron | Flathub `base` `org.electronjs.Electron2.BaseApp`; or an `electron[-unwrapped][-bin]-<ver>` package in the group closure; or a `chrome-sandbox` helper not matched as a browser |
+No package, program, helper or app names: the engine is recognised by
+names its own code reads (`lib/mkprofile/flatnix_mkprofile/engine.py`),
+found in the `.rodata` of the programs the group runs by the scanner that
+also finds desktop components (architecture.md 5.1.1): the group's
+executables and the `Exec` targets of its entries, the programs their
+wrapper scripts and binary wrappers exec (bounded chain), and, when no
+Chromium host is found that way, the programs of at least 16 MiB in the
+group's own outputs (vendor builds start their binary from a script by a
+relative path: `"$HERE/brave"`, `"$VSCODE_PATH/codium"`). Shared libraries
+never count.
 
-The helper name found selects `ZYPAK_SANDBOX_FILENAME`. The manifest field
-`chromiumSandbox` lists the evidence; the new manifest field
-`innerSandbox` per group is `"zypak"`, `"disabled"` or absent. CEF apps
-(`ZYPAK_CEF_LIBRARY_PATH`) are out of scope until one is needed.
+| signature | meaning |
+|---|---|
+| `CHROME_DEVEL_SANDBOX` and `SBX_CHROME_API_PRV` in a program | Chromium's setuid-sandbox host: the code zypak stands in for. Kind `electron` if the program also reads `ELECTRON_DISABLE_SANDBOX`, else `chromium` (the `browsers` setting) |
+| `SBX_CHROME_API_PRV` without `CHROME_DEVEL_SANDBOX` | the setuid helper itself: the first one the exec chain reaches (nixpkgs' wrappers name it in `CHROME_DEVEL_SANDBOX`), else one next to the host; its file name selects `ZYPAK_SANDBOX_FILENAME` |
+| `XRE_GetBootstrap` in a program | Gecko (the entry point every Gecko program resolves in `libxul`, which it loads with `dlopen`): report `NOTE` only |
+
+A Flathub `base` of `org.chromium.Chromium.BaseApp` or
+`org.electronjs.Electron2.BaseApp` still decides the kind of a matched app
+(layer reason `base`; otherwise `program`).
+
+Checked against the pinned nixpkgs (programs as installed; vendor builds
+from their `.deb`/tarball, which nixpkgs only repackages):
+
+| package | detected | host program / helper |
+|---|---|---|
+| chromium 159, ungoogled-chromium 158 | chromium | `chromium-unwrapped/libexec/chromium/chromium` (exec chain) / `__chromium-suid-sandbox` |
+| brave 1.100 | chromium | `opt/brave.com/brave/brave` (own outputs) / `chrome-sandbox` |
+| google-chrome 159, microsoft-edge 158, vivaldi 8.3 (`.deb`) | chromium | `chrome`, `msedge`, `vivaldi-bin` / `chrome-sandbox`, `msedge-sandbox`, `vivaldi-sandbox` |
+| electron 45, element-desktop, signal-desktop, obsidian, bitwarden-desktop | electron | `electron-unwrapped/libexec/electron/electron` (exec chain) / `chrome-sandbox` |
+| vscodium 1.143; vscode 1.150, slack 4.53 (vendor archives) | electron | `lib/vscode/codium` (own outputs), `code`, `slack` / `chrome-sandbox` |
+| firefox 162, firefox-esr 153, librewolf, thunderbird, tor-browser, mullvad-browser | gecko | the Gecko program (`lib/firefox/firefox`, ...) |
+| Qt WebEngine (qtwebengine 6, angelfish, qutebrowser, calibre, anki, nextcloud-client) | no | host code in `libQt6WebEngineCore` only, no setuid helper |
+| epiphany, webkitgtk, telegram-desktop, gnome-text-editor, gedit, nautilus, evince, gimp, inkscape, krita, blender, audacity, libreoffice, vlc, mpv, kate, dolphin, konsole, okular, keepassxc, alacritty, zed-editor, steam | no | |
+
+Qt WebEngine apps are deliberately not Chromium apps here: their host code
+is in a library (it never counts) and Qt WebEngine ships no setuid helper,
+so zypak, which stands in for that helper, has nothing to replace. They
+keep whatever Qt WebEngine does without user namespaces. The crashpad
+handlers carry no signature. CEF apps (`libcef`, `ZYPAK_CEF_LIBRARY_PATH`)
+are out of scope until one is needed.
+
+The manifest's group field `engine` gives the evidence (signature, exec
+chain, helper); `innerSandbox` per group is `"zypak"`, `"disabled"` or
+absent; `chromiumKind` `"chromium"`, `"electron"` or absent; `gecko` `true`
+or absent. The package-level field `chromiumSandbox` still lists the
+`chrome-sandbox` files found (report `CHECK` when no group handles them).
 
 ---------------------------------------------------------------------------
 ## 7. FHS mode and Steam
@@ -1212,8 +1249,8 @@ Where P0/P2 differ from, or narrow, §6:
   wrapper scripts. If the detection misses a binary nothing gets weaker:
   without zypak and without `--no-sandbox` Chromium aborts with "SUID
   sandbox helper … not configured correctly" (fails closed).
-  `ZYPAK_SANDBOX_FILENAME` is set in the profile only for `msedge-sandbox`
-  and `vivaldi-sandbox` helpers found in the package.
+  `ZYPAK_SANDBOX_FILENAME` is set in the profile when the setuid helper
+  found at build time (§6.5) has another name than `chrome-sandbox`.
 * **zypak patches** (`zypak/patches`, offered upstream):
   `0001` adds `stat`, `stat64`, `fstatat`, `fstatat64` overrides to the
   host preload (zypak only had `__xstat64`; nixpkgs' Chromium and Electron

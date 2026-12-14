@@ -129,18 +129,21 @@ small DB in the same shape, used for edge cases.
   the group's bins are pointed at the wrapper script, others are removed.
   Everything removed is listed in the manifest's `swept` and the profile's
   `match.dropped`.
-* Electron apps (architecture.md 8.3): a layer `nix-electron:<reason>` adds
-  `ELECTRON_DISABLE_SANDBOX=1` after nix-overrides when the Flathub `base` is
-  `org.electronjs.Electron2.BaseApp`, the group closure contains an
-  `electron-<ver>` / `electron-unwrapped-<ver>` package, or the group's own
-  outputs contain `chrome-sandbox`. Chromium's inner sandbox cannot start
+* Electron apps (architecture.md 8.3), with `chromiumSandbox = "disabled"`:
+  a layer `nix-electron:<reason>` adds `ELECTRON_DISABLE_SANDBOX=1` after
+  nix-overrides when the Flathub `base` is
+  `org.electronjs.Electron2.BaseApp` (reason `base`) or a program the group
+  runs is a Chromium setuid-sandbox host that reads
+  `ELECTRON_DISABLE_SANDBOX` (reason `program`; engine.py, docs/spawn.md
+  6.5: signatures, never names). Chromium's inner sandbox cannot start
   without user namespaces; user `environment` entries can unset it again.
-* Chromium-family browsers (architecture.md 8.3): a layer
+* Chromium-family browsers (architecture.md 8.3), likewise: a layer
   `nix-chromium:<reason>` writes `command.extraArgs = ["--no-sandbox"]` when
-  the Flathub `base` is `org.chromium.Chromium.BaseApp` or the group closure
-  contains a `[ungoogled-]chromium-unwrapped-<ver>` package. The manifest's
-  group field `innerSandboxDisabled` and a report `CHECK` list both rules'
-  effect.
+  the Flathub `base` is `org.chromium.Chromium.BaseApp` or a program the
+  group runs is any other Chromium setuid-sandbox host. With `zypak` the
+  layer is `nix-zypak:<reason>` instead. The manifest's group fields
+  `engine` (the evidence) and `innerSandboxDisabled` and a report `CHECK`
+  list the rules' effect.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized

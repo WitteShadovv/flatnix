@@ -246,12 +246,13 @@ the FileChooser and Documents portals.
     Chromium's sandbox works as on any desktop but the browser has your
     whole home directory and session; the report marks it `CHECK`.
 
-  `zypak` needs `spawn.enable` (evaluation error otherwise). Detection:
-  Flathub base `org.chromium.Chromium.BaseApp` /
-  `org.electronjs.Electron2.BaseApp`, a `[ungoogled-]chromium-unwrapped` or
-  `electron[-unwrapped][-bin]` package in the closure or named by the
-  app's own wrapper script, or a bundled sandbox helper (`chrome-sandbox`,
-  `msedge-sandbox`, `vivaldi-sandbox`). Firefox and other Gecko apps are
+  `zypak` needs `spawn.enable` (evaluation error otherwise). Detection
+  uses no package or program names: Flathub base
+  `org.chromium.Chromium.BaseApp` / `org.electronjs.Electron2.BaseApp`, or
+  Chromium's setuid-sandbox host code in a program the app runs (Electron
+  if it also reads `ELECTRON_DISABLE_SANDBOX`), found by the names that
+  code reads (docs/spawn.md §6.5). Qt WebEngine apps are not affected
+  (no setuid helper to stand in for). Firefox and other Gecko apps are
   not affected: they stay wrapped, and their own seccomp-bpf sandbox and
   file broker keep working inside flatnix (the report adds a `NOTE`).
 - **dconf defaults and locks** (`[X-DConf]`) are written to

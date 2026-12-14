@@ -44,6 +44,13 @@ The first release (v1). Everything below is new.
   paths in the caller's closure.
 - Report: `CHECK` for browsers left unwrapped, `NOTE` for zypak apps and for
   Gecko apps (their seccomp-bpf sandbox and broker stay active).
+- Chromium, Electron and Gecko are recognised by names their engine code
+  reads (`CHROME_DEVEL_SANDBOX`/`SBX_CHROME_API_PRV`,
+  `ELECTRON_DISABLE_SANDBOX`, `XRE_GetBootstrap`) in the programs an app
+  runs, never by package, program, helper or app names; the setuid
+  helper's file name is found the same way. Qt WebEngine apps are not
+  Chromium apps (manifest field `engine`; layer reason `program` replaces
+  `closure`/`helper`).
 - Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
   `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
 

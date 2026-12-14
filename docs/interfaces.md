@@ -572,11 +572,13 @@ implementation.
 
 * per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
   `chromiumKind`: `"chromium"` \| `"electron"` \| absent; `gecko`: `true` \|
-  absent (report `NOTE`);
+  absent (report `NOTE`); `engine`: the evidence of the engine detection
+  (spawn.md §6.5) or absent;
   `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
 * new passthrough reason `chromium-own-sandbox` (policy
   `unsandboxed-app`);
-* layer names in `match.layers`: `nix-zypak:<base|closure|helper>`,
+* layer names in `match.layers`: `nix-zypak:<base|program>` (and
+  `nix-electron:`/`nix-chromium:` with the same reasons),
   `nix-fhs:multiarch`.
 
 ### 6.5 Module options (NixOS and Home Manager, `security.flatnix.…`)

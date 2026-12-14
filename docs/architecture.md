@@ -794,12 +794,13 @@ symlink is replaced by the file).
   are removed. Removals are listed in the manifest's `swept` and the
   profile's `match.dropped`.
 * `Icon=` is kept. Icons are read on the host side.
-* **Chromium/Electron apps** (a `chrome-sandbox` in the package, or a `bin/`
-  script that runs a store path carrying one) cannot start their own
-  sandbox inside flatnix by themselves (no user namespaces, no setuid
-  helper). `chromiumSandbox` decides (§9.2): zypak, switched off (§8.3), or
-  not wrapped. The manifest lists the evidence in `chromiumSandbox` and the
-  mode per group in `innerSandbox`; the report says which.
+* **Chromium/Electron apps** (a program the group runs carries Chromium's
+  setuid-sandbox host, recognised by the names its code reads, spawn.md
+  §6.5) cannot start their own sandbox inside flatnix by themselves (no
+  user namespaces, no setuid helper). `chromiumSandbox` decides (§9.2):
+  zypak, switched off (§8.3), or not wrapped. The manifest lists the
+  evidence per group in `engine` and the mode in `innerSandbox`; the report
+  says which.
 
 ### 5.5 Propagated user-env packages
 
