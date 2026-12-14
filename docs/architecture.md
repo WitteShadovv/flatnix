@@ -942,11 +942,13 @@ never runs the package's script.
   `source /etc/profile` (the root's profile puts the host's setuid wrapper
   directory first; it never exists in the sandbox, I5), and
   `launchers.json` (launcher → script). A launcher with no `/init` entry, or several, cannot
-  be told apart from the others: it is listed in `launchers.json`'s
-  `errors` and the wrapper build fails, naming the package, the launchers
-  and what to do (`apps.<name>.enable = false`, `fhs.enable = false` or
-  `exclude`; in the report: decision `error`), instead of starting the
-  wrong program. `passthru.flatnixFhs` declares one `runScript` (flatnix
+  be told apart from the others, and an `/init` that is not a bash or sh
+  script (`#!` line) or has not exactly one line naming `/etc/profile`, a
+  plain `source /etc/profile`, cannot be copied: such a launcher is listed
+  in `launchers.json`'s `errors` and the wrapper build fails, naming the
+  package, the launchers and how to leave it unsandboxed
+  (`apps.<name>.enable = false`, `exclude` or `fhs.enable = false`; in the
+  report: decision `error`), instead of starting the wrong program. `passthru.flatnixFhs` declares one `runScript` (flatnix
   builds its `/init`: `source /etc/profile; exec <runScript> "$@"`), which
   applies while the package has one bubblewrap script; with several the
   build fails the same way.

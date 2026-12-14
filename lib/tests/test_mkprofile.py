@@ -618,7 +618,7 @@ class FhsMode(unittest.TestCase):
                     fh.write(f"#!/bin/sh\nexec bwrap {rootfs}\n")
                 for n in ("l1", "l2"):
                     with open(f"{store}/{n}-init", "w") as fh:
-                        fh.write(f'source /etc/profile\nexec /run-{n} "$@"\n')
+                        fh.write(f'#!/bin/bash\nsource /etc/profile\nexec /run-{n} "$@"\n')
                     with open(f"{store}/{n}-launch", "w") as fh:
                         fh.write(
                             f"#!/bin/sh\ncmd=(\n  bwrap --ro-bind {rootfs}/usr /usr \\\n"
@@ -698,6 +698,90 @@ class FhsMode(unittest.TestCase):
                 ):
                     self.assertIn(want, msg)
                 self.assertNotIn("bin/a", msg)
+                # every hint is a way to leave it unsandboxed, under the
+                # package's lib.getName key
+                for want in ('exclude = [ "p" ]', "fhs.enable = false"):
+                    self.assertIn(want, msg)
+                self.assertNotIn("separate packages", msg)
+                p = self.plan({"rootfs": rootfs, "launchers": tmp + "/o2"})
+                p.pkg = {"name": "p-1.0"}
+                p.self_roots = {pkg}
+                with self.assertRaises(W.BuildError) as cm:
+                    p.find_fhs_launchers()
+                self.assertIn("apps.p.enable = false", str(cm.exception))
+                self.assertNotIn("apps.p-1.0", str(cm.exception))
+            finally:
+                W.STORE = old
+
+    def test_fhs_init_not_understood(self):
+        # an /init flatnix cannot copy into a bash script fails the build
+        # instead of a traceback or a broken launcher
+        import tempfile
+
+        from flatnix_mkprofile import fhs as F
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                rootfs = store + "/r-root"
+                cases = {
+                    "ok": b'#!/nix/store/x-bash/bin/bash\nsource /etc/profile\nexec /run "$@"\n',
+                    "env": b'#!/usr/bin/env sh\n. /etc/profile\nexec /run "$@"\n',
+                    "elf": b"\x7fELF\x02\x01\x01\0\xff\xfe" + b"\0" * 32,
+                    "nul": b"#!/bin/bash\nsource /etc/profile\0\n",
+                    "python": b"#!/usr/bin/python3\nimport os\n",
+                    "noshebang": b'source /etc/profile\nexec /run "$@"\n',
+                    "quoted": b'#!/bin/bash\nsource "/etc/profile"\nexec /run\n',
+                    "comment": b"#!/bin/bash\nsource /etc/profile # env\nexec /run\n",
+                    "none": b"#!/bin/bash\nexec /run\n",
+                    "twice": b"#!/bin/bash\nsource /etc/profile\n. /etc/profile\nexec /run\n",
+                }
+                why = {}
+                for n, data in cases.items():
+                    with open(f"{store}/{n}-init", "wb") as fh:
+                        fh.write(data)
+                    launch = f"{store}/{n}-launch"
+                    with open(launch, "w") as fh:
+                        fh.write(f"bwrap {rootfs} --symlink {store}/{n}-init /init\n")
+                    why[n] = F.package_init(launch)
+                self.assertEqual(why["ok"], (store + "/ok-init", None))
+                self.assertEqual(why["env"], (store + "/env-init", None))
+                for n in ("elf", "nul"):
+                    self.assertIn("is not a text file", why[n][1])
+                for n in ("python", "noshebang"):
+                    self.assertIn("is not a bash or sh script", why[n][1])
+                for n in ("quoted", "comment", "none", "twice"):
+                    self.assertIn("source /etc/profile exactly once", why[n][1])
+                for n in cases:
+                    if n not in ("ok", "env"):
+                        self.assertIsNone(why[n][0], n)
+
+                # passthru.flatnixFhs: the /init flatnix builds is checked too
+                pkg = store + "/p-pkg"
+                os.makedirs(pkg + "/bin")
+                os.symlink(store + "/ok-launch", pkg + "/bin/a")
+                res = F.plan_launchers([pkg], rootfs, given_init=store + "/python-init")
+                self.assertEqual(res["launchers"], [])
+                self.assertIn("is not a bash or sh script", res["errors"][0]["reason"])
+                res = F.plan_launchers([pkg], rootfs, given_init=store + "/ok-init")
+                self.assertEqual(res["errors"], [])
+
+                # a launcher name with a newline stays in the comment line
+                with open(store + "/ok-init", "w") as fh:
+                    fh.write("#!/bin/bash\nsource /etc/profile\nexec /run\n")
+                script = F.launcher_script(
+                    "/bin/sh", store + "/f-init", store + "/ok-init", ["bin/x\nrm -rf ~"]
+                )
+                self.assertNotIn("\nrm -rf", script)
+                self.assertTrue(
+                    script.endswith(
+                        f"source {store}/f-init\nsource /etc/profile\n"
+                        "PATH=${PATH#/run/wrappers/bin:}\nexec /run\n"
+                    )
+                )
             finally:
                 W.STORE = old
 

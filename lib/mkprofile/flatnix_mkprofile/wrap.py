@@ -554,19 +554,20 @@ class Plan:
         with open(os.path.join(self.fhs_env["launchers"], "launchers.json"), encoding="utf-8") as f:
             res = json.load(f)
         if res["errors"]:
-            pname = self.pkg.get("pname") or self.pkg["name"]
+            # the `apps.<name>` / `exclude` key (lib.getName), as group_pname
+            pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
                 "FHS mode: {}: cannot tell which program these launchers of the FHS root"
                 " {} run: {}. flatnix runs each launcher's own /init (its runScript);"
-                " sandbox the package as separate packages, or leave it unsandboxed"
-                " (apps.{}.enable = false, or fhs.enable = false for every FHS"
-                " package), or drop it (exclude)".format(
+                " leave the package unsandboxed: apps.{}.enable = false, exclude ="
+                ' [ "{}" ], or fhs.enable = false (every FHS package)'.format(
                     self.pkg["name"],
                     self.fhs_env["rootfs"],
                     "; ".join(
                         "{} ({}): {}".format(" ".join(e["entries"]), e["path"], e["reason"])
                         for e in res["errors"]
                     ),
+                    pname,
                     pname,
                 )
             )

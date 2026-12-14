@@ -16,7 +16,9 @@
 # wrapper directory, which the root's /etc/profile puts first in PATH and
 # which never exists in the sandbox (I5), right after /etc/profile. A
 # launcher whose script has no such entry, or several, cannot be told apart
-# from the others: it is listed in `errors` and the wrapper build fails
+# from the others, and an /init flatnix cannot run that way (not a bash or
+# sh script, or not exactly one plain `source /etc/profile` line) is not
+# understood: it is listed in `errors` and the wrapper build fails
 # (wrap.py find_fhs_launchers).
 
 import json
@@ -31,6 +33,8 @@ from .wrap import SWEEP_MAX, store_root
 INIT_RE = re.compile(r"""--symlink\s+['"]?(/[^\s'"]+)['"]?\s+['"]?/init['"]?(?=[\s\\]|$)""")
 # a line of the launcher's /init that sources the root's profile
 PROFILE_RE = re.compile(r"^\s*(source|\.)\s+/etc/profile\s*$")
+# interpreters of an /init whose lines can run in the generated bash script
+SHELLS = ("bash", "sh")
 NO_WRAPPERS = "PATH=${PATH#/run/wrappers/bin:}"
 
 
@@ -79,7 +83,41 @@ def package_init(real):
     init = inits[0]
     if store_root(init) is None or not os.path.isfile(init):
         return None, f"its /init {init} is not a file in the store"
-    return init, None
+    why = read_init(init)[1]
+    return (None, why) if why else (init, None)
+
+
+def read_init(path):
+    """(lines without the #! line, None) or (None, reason): an /init whose
+    commands launcher_script can copy: a bash or sh script, with exactly
+    one line naming /etc/profile, a plain `source /etc/profile`."""
+    try:
+        if os.path.getsize(path) > SWEEP_MAX:
+            return None, f"its /init {path} is too large for a launcher script"
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return None, f"its /init {path} cannot be read: {e.strerror}"
+    try:
+        lines = data.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        lines = None
+    if lines is None or b"\0" in data:
+        return None, f"its /init {path} is not a text file"
+    words = lines[0][2:].split() if lines and lines[0].startswith("#!") else []
+    if words[:1] and os.path.basename(words[0]) == "env":
+        words = words[1:]
+    if not words or os.path.basename(words[0]) not in SHELLS:
+        return None, f"its /init {path} is not a bash or sh script (#! line)"
+    lines = lines[1:]
+    profile = [ln for ln in lines if "/etc/profile" in ln]
+    if len(profile) != 1 or not PROFILE_RE.match(profile[0]):
+        return (
+            None,
+            f"its /init {path} does not source /etc/profile exactly once"
+            " with a plain `source /etc/profile` line",
+        )
+    return lines, None
 
 
 def plan_launchers(outputs, rootfs, given_init=None):
@@ -101,7 +139,8 @@ def plan_launchers(outputs, rootfs, given_init=None):
                     ),
                 )
             else:
-                init, why = given_init, None
+                why = read_init(given_init)[1]
+                init = None if why else given_init
         else:
             init, why = package_init(real)
         if init is None:
@@ -115,10 +154,10 @@ def launcher_script(shell, init, package_init, entries):
     """`<shell>`; source flatnix's init; the commands of the launcher's own
     /init, with the setuid wrapper directory dropped from PATH after each
     `source /etc/profile`."""
-    with open(package_init, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    if lines[:1] and lines[0].startswith("#!"):
-        lines = lines[1:]
+    lines, why = read_init(package_init)
+    if why:
+        # plan_launchers checked it
+        raise ValueError(why)
     body = []
     for ln in lines:
         body.append(ln)
@@ -126,7 +165,8 @@ def launcher_script(shell, init, package_init, entries):
             body.append(NO_WRAPPERS)
     return (
         f"#!{shell}\n"
-        f"# flatnix FHS mode (architecture.md 6.14): {' '.join(entries)}\n"
+        # entry names are file names: JSON-escaped, one comment line
+        f"# flatnix FHS mode (architecture.md 6.14): {json.dumps(entries)}\n"
         f"# /init: {package_init}\n"
         f"source {shlex.quote(init)}\n" + "\n".join(body) + "\n"
     )
