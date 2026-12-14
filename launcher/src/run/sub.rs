@@ -13,7 +13,8 @@
 //   * permissions: the grants computed by spawn::policy (a subset of the
 //     caller's record), never a filesystem, persist, bus or D-Bus proxy;
 //   * store: the caller's storeClosure; GPU closures only with dri, ALSA
-//     only with sound, fonts always;
+//     only with sound, fonts always; for an FHS-mode caller its FHS root
+//     and its ld.so cache (docs/spawn.md 5.2);
 //   * $HOME is an empty tmpfs, /tmp and /var/tmp are private tmpfs, the
 //     runtime dir is a fresh tmpfs with only the granted sockets;
 //   * no ~/.var/app, no app data, no document portal, no per-app dirs;
@@ -266,8 +267,23 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
-    bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
-    bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
+    let fhs_mode = profile.fhs.rootfs.is_some();
+    if fhs_mode {
+        // [+] FHS mode (architecture.md 6.14): the caller's programs are
+        // unpatched binaries that need the root's loader and libraries
+        // (/lib64/ld-linux-*.so.2, /usr/lib); without them the exec fails
+        // with ENOENT. The same root as the caller's, which has it mounted
+        // from its closure, and the caller's ld.so cache, since the
+        // command does not run the init script that builds one.
+        fhs::add_root_args(&mut bw, &profile.fhs, &closure)?;
+        match relaunch::caller_ld_cache(s.caller_proc_root) {
+            Some(data) => bw.add_data("fhs-ld-cache", &data, fhs::CACHE_FILE),
+            None => crate::debug("FHS sub-sandbox: no ld.so cache in the caller"),
+        }
+    } else {
+        bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
+        bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
+    }
 
     // ---- B: base ----
     match s.pid_mode {
@@ -323,7 +339,10 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     }
     bw.add(&["--symlink", "../run/host/os-release", "/etc/os-release"]);
     let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir() {
+    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode) {
+        // the root's /usr is read-only
+        fhs::add_tz_args(&mut bw, &tzdir, &tz);
+    } else if let Some(tzdir) = host_tzdir() {
         bw.add(&["--ro-bind", &tzdir, "/usr/share/zoneinfo"]);
         bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
         bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
