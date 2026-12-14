@@ -456,6 +456,21 @@ in
           c = one({"argv": [PROBE, "m-watch", "hold"], "flags": SANDBOX | NO_NETWORK | WATCH_BUS, "timeout": 4})
           machine.wait_until_succeeds("! pgrep -f 'm-watc[h]'", timeout=30)
 
+      with subtest("a sub-sandbox record has spawn = none"):
+          # the caller has sandbox; its sub-sandbox must not inherit it
+          spec = {"argv": [PROBE, "m-rec", "hold"], "flags": SANDBOX | NO_NETWORK, "kill_after": 15, "timeout": 40}
+          machine.succeed(f"cat > /tmp/recspec.json <<'EOF'\n{json.dumps(spec)}\nEOF\nchmod 644 /tmp/recspec.json")
+          alice("rm -f /tmp/rec.out; setsid -f sh -c "
+                f"'{CLIENT} \"$(cat /tmp/recspec.json)\" >/tmp/rec.out 2>&1' </dev/null >/dev/null 2>&1")
+          machine.wait_until_succeeds(f"grep -l '\"sub-sandbox\"' /run/user/{UID}/.flatnix/instances/*.json", timeout=60)
+          subs = [r for r in (read_json(p) for p in
+                              sh(f"grep -l '\"sub-sandbox\"' /run/user/{UID}/.flatnix/instances/*.json").split())
+                  if r["kind"] == "sub-sandbox"]
+          check(subs != [], "no sub-sandbox record found")
+          for r in subs:
+              check(r["spawn"] == "none", f"sub-sandbox record has spawn {r['spawn']}: {r}")
+          machine.wait_until_succeeds("! pgrep -f 'm-re[c]'", timeout=60)
+
       with subtest("limits: maxInstances = 3"):
           rep = spawn({"argv": [PROBE, "m-limit", "hold"], "flags": SANDBOX | NO_NETWORK, "count": 4,
                        "gap": 2, "kill_after": 12, "timeout": 40})

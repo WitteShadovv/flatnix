@@ -445,9 +445,9 @@ Profile option `options.spawn` (module: `apps.<name>.spawn`, global default
 
 The builder takes the value from `apps.<name>.spawn` (app ID key, then
 pname) or else `spawn.defaultAccess`; it has no per-app-ID values. A
-sub-instance inherits its parent's value, capped at `sandbox` for
-`kind = sub-sandbox` (and in phase 1 it has no bus to call the portal
-anyway). A profile without `options.spawn` (older builds, `wrapPackage`
+relaunch keeps the caller's own value (it runs the caller's profile); a
+`kind = sub-sandbox` instance always gets `none` (in phase 1 it has no
+bus to call the portal anyway). A profile without `options.spawn` (older builds, `wrapPackage`
 without the module) means `none`.
 
 What Flatpak does (flatpak-portal 1.18.6, `handle_spawn`): every app may
