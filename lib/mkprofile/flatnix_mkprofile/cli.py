@@ -327,6 +327,7 @@ GROUP_KEYS = (
     "innerSandbox",
     "chromiumKind",
     "gecko",
+    "userNamespaces",
     "engine",
     "fhs",
     "hostTheming",
@@ -538,11 +539,24 @@ def _row_lines(r, spawn=None):
             flags.append(
                 "NOTE: Chromium's own sandbox kept through zypak (renderers in Spawn sub-sandboxes)"
             )
-        if g.get("gecko"):
+        if g.get("gecko") and g.get("userNamespaces"):
+            flags.append(
+                "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
+                " active inside flatnix, and with allowUserNamespaces also its chroot"
+                " and user/network/IPC namespaces"
+            )
+        elif g.get("gecko"):
             flags.append(
                 "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
                 " active inside flatnix; its chroot and user/network/IPC"
-                " namespaces are unavailable (as on Flathub)"
+                " namespaces are unavailable (as on Flathub) unless"
+                " apps.<name>.allowUserNamespaces is set (README: Firefox-based browsers)"
+            )
+        if g.get("userNamespaces"):
+            flags.append(
+                "CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack"
+                " surface; set only for apps that build their own sandbox, e.g. Gecko-based"
+                " browsers"
             )
         off = spawn_off_check(g, spawn)
         if off:
