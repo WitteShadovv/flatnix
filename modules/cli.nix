@@ -50,6 +50,7 @@ let
           mode
           optional
           create
+          readOnly
           ;
       }) e.binds;
       inherit (glue.wrapCfg) hostClosures tools;
@@ -88,24 +89,63 @@ let
     ++ lib.optional e.inheritPath "inherit PATH"
     ++ lib.optional e.homePerProject "home per project"
     ++ lib.optional (e.permissions != [ ]) "permissions ${lib.concatStringsSep " " e.permissions}"
+    ++ map bindLine e.binds
     ++ [ "home ~/.var/cli/${n}" ];
+
+  # A bind as the report shows it: the host path, where it is inside when
+  # elsewhere, the mode, and the paths kept read-only inside it.
+  bindLine =
+    b:
+    "bind ${b.src}${lib.optionalString (b.dest != null && b.dest != b.src) " -> ${b.dest}"} ${b.mode}"
+    + lib.optionalString (
+      b.readOnly != [ ]
+    ) " (read-only inside: ${lib.concatStringsSep " " b.readOnly})";
+
+  packageOf = e: if e.package == null then "(shell only)" else e.package.name or "?";
+
+  reportTxt = pkgs.writeText "flatnix-cli-report.txt" (
+    lib.concatMapStrings (
+      n:
+      let
+        e = entries.${n};
+      in
+      "org.flatnix.cli.${n}  ${packageOf e}  ${lib.concatStringsSep ", " (grantsOf n e)}\n"
+    ) (builtins.attrNames entries)
+  );
+  reportJson = pkgs.writeText "flatnix-cli-report.json" (
+    builtins.toJSON {
+      schemaVersion = 1;
+      cli = lib.mapAttrsToList (n: e: {
+        name = n;
+        appId = "org.flatnix.cli.${n}";
+        package = packageOf e;
+        grants = grantsOf n e;
+      }) entries;
+    }
+  );
 in
 {
   packages = lib.optionals (wrapped != { }) (lib.attrValues wrapped ++ [ shell ]);
 
   inherit wrapped shell;
 
-  report = pkgs.writeText "flatnix-cli-report.txt" (
-    lib.concatMapStrings (
-      n:
-      let
-        e = entries.${n};
-      in
-      "org.flatnix.cli.${n}  ${
-        if e.package == null then "(shell only)" else e.package.name or "?"
-      }  ${lib.concatStringsSep ", " (grantsOf n e)}\n"
-    ) (builtins.attrNames entries)
-  );
+  # The entries and their grants, one line each (CHECK lines need a look).
+  report = reportTxt;
+  # The same as a section of the main report (report.txt, report.json;
+  # docs/cli-sandbox.md 6.1): [ ] without entries.
+  reportSections = lib.optional (entries != { }) {
+    label = "cli sandboxes (security.flatnix.cli)";
+    report = pkgs.linkFarm "flatnix-cli-report" [
+      {
+        name = "report.txt";
+        path = reportTxt;
+      }
+      {
+        name = "report.json";
+        path = reportJson;
+      }
+    ];
+  };
 
   assertions =
     map (n: {

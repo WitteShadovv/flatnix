@@ -149,7 +149,9 @@ contains a port and must not reinterpret them:
   (`--dev-bind`, only for `/dev/*`). `optional` selects the `-try` variants;
   `create` runs `mkdir -p` on `src` first. Forbidden destinations and
   sources are listed in architecture.md §6.11. Emitted at step M of
-  architecture.md §6.3.
+  architecture.md §6.3. A read-only bind whose symlinks lead into the store
+  (a NixOS `environment.etc` directory) gets those store paths with their
+  closures (architecture.md §6.11).
 
 ### Mapping to `/.flatpak-info`
 
@@ -264,11 +266,11 @@ the object refuses the profile (unknown key), which fails closed. Example:
 | `project.readOnlyIfPresent` | list of project-relative paths, optional (default empty) | the same for paths that exist at launch; a missing one gets no mount (the module's `protectHostExecuted`, cli-sandbox.md §5.4) |
 | `sessionBus` | bool | start the session-bus proxy (portals); false = no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (I5 exception) |
-| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and `/etc/nix`, set `NIX_REMOTE=daemon`; needs `nixStore = "all"` |
+| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), set `NIX_REMOTE=daemon`; needs `nixStore = "all"` (cli-sandbox.md §5.9) |
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (I4 exception) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside |
-| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create? }` | `~/` in `src` is the real home, in `dest` the private home |
+| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create?, readOnly? }` | `~/` in `src` is the real home, in `dest` the private home; `readOnly` (mode `rw`, a directory): paths relative to `src` kept read-only like `project.readOnly` (cli-sandbox.md §5.5) |
 
 ## 11. `fhs`
 
@@ -282,7 +284,7 @@ launcher mounts the FHS root instead of the two symlinks:
 | `rootfs` | store path root | the package's FHS root; requires `init` |
 | `init` | store path | the init script (ldconfig into `/run/flatnix/fhs/ld.so.cache`), sourced first by the script each of the package's bubblewrap-script bins runs, which then runs that launcher's own `/init` (`/etc/profile`, `exec <runScript>`; architecture.md §5.10); requires `rootfs` |
 | `ldSoConf` | array of absolute paths (≤ 64) | content of `/etc/ld.so.conf` |
-| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links and their own `rpc` |
+| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links (to the running container's `/etc`, also in a relaunch with a caller-supplied `/usr`) and their own `rpc` |
 | `multiArch` | bool | the root has 32-bit libraries (informational; the seccomp variant follows `permissions`) |
 | `dropped` | array of strings | the package's own bubblewrap options, never applied, with the reason (informational) |
 

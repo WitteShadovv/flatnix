@@ -487,7 +487,12 @@ names under `security.flatnix`.
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
 enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user
-namespaces and the whole store).
+namespaces and the whole store; each bind with its mode and the paths
+kept read-only inside it). The same list is a section of
+`system.build.flatnixReport` and of `home.flatnixReport` (label `cli
+sandboxes (security.flatnix.cli)`, with the entries of that NixOS or Home
+Manager configuration; `report.json` of the section:
+`{ schemaVersion, cli: [ { name, appId, package, grants } ] }`).
 
 Read-only results: `system.build.flatnixReport` (NixOS) and
 `home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`

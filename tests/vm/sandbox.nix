@@ -41,8 +41,15 @@
 #     ~/.var/app/<appId>/config, where the app reads it through
 #     $XDG_CONFIG_HOME; the copy is not replaced without --force, and the
 #     host copy stays;
-#   * startup cost with the closure size (8.5) is logged.
+#   * startup cost with the closure size (8.5) is logged;
+#   * extraBinds of a NixOS environment.etc directory (links through
+#     /etc/static into the store) into a GUI app: the files are readable,
+#     and so is a store path a file names (its closure), while /etc/static
+#     and the /etc tree's store path stay out (architecture.md 6.11); an
+#     /etc entry whose closure holds the system's package set, and a bind
+#     into that package set, bring none of it in.
 {
+  pkgs,
   flatnixModule,
   common,
   dbusImplementation ? "broker",
@@ -50,11 +57,27 @@
   ...
 }:
 
+let
+  # A GUI app that binds a directory of environment.etc links read-only (a
+  # browser's managed policies, say). The policy names another store path,
+  # which is only in the policy file's closure.
+  etcBindApp = common.mkTestApp {
+    pname = "flatnix-vmtest-etcbind";
+    desktopId = "flatnix-vmtest-etcbind";
+  };
+  etcBindExt = pkgs.writeText "flatnix-vmtest-etcbind-ext" "extension-payload\n";
+  etcBindPolicy = pkgs.writeText "flatnix-vmtest-policies.json" (
+    builtins.toJSON {
+      marker = "policy-marker";
+      extension = "${etcBindExt}";
+    }
+  );
+in
 {
   name = "flatnix-sandbox-${dbusImplementation}";
 
   nodes.machine =
-    { ... }:
+    { config, ... }:
     {
       imports = [
         flatnixModule
@@ -70,12 +93,41 @@
           };
           flatnix-vmtest-hostfs.permissions = common.hostfsPermissions;
           flatnix-vmtest-persist.permissions = common.persistPermissions;
+          flatnix-vmtest-etcbind.extraBinds = [
+            {
+              src = "/etc/flatnix-vmtest-policies";
+              mode = "ro";
+            }
+            # its entry names the system's package set (as a NixOS unit or
+            # D-Bus configuration does): left as on the host
+            {
+              src = "/etc/flatnix-vmtest-sysref";
+              mode = "ro";
+            }
+            # a directory inside the system's package set: not walked
+            {
+              src = "/run/current-system/sw/share/applications";
+              dest = "/run/flatnix-vmtest-sw-applications";
+              mode = "ro";
+            }
+          ];
         };
+      };
+      environment.etc = {
+        "flatnix-vmtest-policies/policies.json".source = etcBindPolicy;
+        "flatnix-vmtest-policies/sub/nested.conf".text = "nested-marker\n";
+        # a copy, not a link
+        "flatnix-vmtest-policies/local.conf" = {
+          text = "local-marker\n";
+          mode = "0444";
+        };
+        "flatnix-vmtest-sysref/ref.conf".text = "sysref-marker ${config.system.path}\n";
       };
       environment.systemPackages = [
         common.matchedApp
         common.hostfsApp
         common.persistApp
+        etcBindApp
       ];
       # The same session service also reaches the bus through
       # services.dbus.packages (wrapServicePackages, default true).
@@ -87,6 +139,8 @@
     common.prelude (
       {
         inherit preconditionsOnly dbusImplementation;
+        etcBindExt = "${etcBindExt}";
+        etcBindPolicy = "${etcBindPolicy}";
       }
       // common.nodeCfg nodes
     )
@@ -349,6 +403,73 @@
               alice(f"{migrate} --yes --force {APP} {src}")
               check(sh(f"cat {dst}/sub/settings.ini") == "CHANGED\n", "--force did not replace")
               sh(f"test -f {src}/sub/settings.ini && test -L {src}/current")
+
+          with subtest("extraBinds of an environment.etc directory (links into the store)"):
+              EBIN = "/run/current-system/sw/bin/flatnix-vmtest-etcbind-check"
+              POL = "/etc/flatnix-vmtest-policies"
+              # control: on the host the entries lead through /etc/static
+              for f in ("policies.json", "sub/nested.conf"):
+                  t = sh(f"readlink {POL}/{f}").strip()
+                  check(t.startswith("/etc/static/"), f"host {POL}/{f} -> {t}, not through /etc/static")
+              sh(f"test -f {POL}/local.conf && test ! -L {POL}/local.conf")
+              _, eprof_path, _ = wrapper_script(EBIN)
+              eres = run_checker(
+                  EBIN,
+                  f"--path {POL} --path {POL}/sub --path /etc/static --write {POL}/new "
+                  f"{POL}/policies.json {POL}/sub/nested.conf {POL}/local.conf {CFG['etcBindExt']}",
+              )
+              ep = eres["paths"]
+              check(ep[POL].get("entries") == ["local.conf", "policies.json", "sub"], f"{POL}: {ep[POL]}")
+              check(ep[f"{POL}/sub"].get("entries") == ["nested.conf"], f"{POL}/sub: {ep[f'{POL}/sub']}")
+              files = {f["arg"]: f for f in eres["files"]}
+              machine.log(f"files read in the sandbox: {json.dumps(files, sort_keys=True)}")
+              pol = files[f"{POL}/policies.json"]
+              check("policy-marker" in pol.get("content", ""), f"{POL}/policies.json unreadable: {pol}")
+              check(pol["realpath"] == CFG["etcBindPolicy"], f"{POL}/policies.json resolves to {pol['realpath']}")
+              nested = files[f"{POL}/sub/nested.conf"]
+              check(nested.get("content") == "nested-marker\n", f"{POL}/sub/nested.conf unreadable: {nested}")
+              local = files[f"{POL}/local.conf"]
+              check(local.get("content") == "local-marker\n", f"{POL}/local.conf unreadable: {local}")
+              # the store path the policy names comes with its closure
+              ext = files[CFG["etcBindExt"]]
+              check(ext.get("content") == "extension-payload\n", f"store path named by the policy: {ext}")
+              check(eres["writes"][f"{POL}/new"] != "OK", f"{POL} is writable: {eres['writes']}")
+              # neither /etc/static nor the /etc tree's store path is bound,
+              # only the closures of the link targets
+              check(not ep["/etc/static"]["exists"], f"/etc/static visible: {ep['/etc/static']}")
+              estore = eres["nix_store"]
+              check(isinstance(estore, list), f"/nix/store unreadable: {estore}")
+              etc_root = realpath_root("/etc/static")
+              check(etc_root is not None and etc_root.split("/")[3] not in estore, "the /etc tree's store path is bound")
+              eallowed = {q.split("/")[3] for q in allowed_store_paths(read_json(eprof_path))}
+              for f in ("policies.json", "sub/nested.conf"):
+                  root = realpath_root(f"{POL}/{f}")
+                  assert root is not None
+                  eallowed |= {q.split("/")[3] for q in sh(f"nix-store -qR {root}").split()}
+              eextra = sorted(set(estore) - eallowed)
+              check(not eextra, f"/nix/store entries outside the closures: {eextra[:20]}")
+
+          with subtest("extraBinds whose store closure holds the system's package set"):
+              SREF = "/etc/flatnix-vmtest-sysref"
+              SWAPPS = "/run/flatnix-vmtest-sw-applications"
+              sys_root = realpath_root("/run/current-system/sw")
+              assert sys_root is not None
+              ref_root = realpath_root(f"{SREF}/ref.conf")
+              assert ref_root is not None
+              # control: the entry's closure does hold the system's package set
+              check(sys_root in sh(f"nix-store -qR {ref_root}").split(), f"{ref_root}: closure without {sys_root}")
+              sres = run_checker(EBIN, f"--path {SREF} --path {SWAPPS} {SREF}/ref.conf")
+              sp = sres["paths"]
+              check(sp[SREF].get("entries") == ["ref.conf"], f"{SREF}: {sp[SREF]}")
+              ref = {f["arg"]: f for f in sres["files"]}[f"{SREF}/ref.conf"]
+              check("sysref-marker" not in ref.get("content", ""), f"{SREF}/ref.conf readable: {ref}")
+              check(sp[SWAPPS]["exists"], f"{SWAPPS}: {sp[SWAPPS]}")
+              sstore = sres["nix_store"]
+              check(isinstance(sstore, list), f"/nix/store unreadable: {sstore}")
+              for r in (sys_root, ref_root):
+                  check(r.split("/")[3] not in sstore, f"{r} is bound")
+              sextra = sorted(set(sstore) - eallowed)
+              check(not sextra, f"/nix/store entries outside the closures: {sextra[:20]}")
 
           with subtest("startup cost (architecture 8.5)"):
               n = len(sh(f"cat {prof['storeClosure']}").split())
