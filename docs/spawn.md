@@ -549,7 +549,7 @@ non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.
      the sub-instance gets the **host's** subtree, not the caller's. `D`
      is refused when (a) the caller's record has a `hidden` entry strictly
      below it, or, for read-write, any entry below it that is not `rw`;
-     and (b) any mount point of the caller's mount namespace
+     or (b) any mount point of the caller's mount namespace
      (`/proc/<child-pid>/mountinfo`, read during identification before the
      final pidfd check) lies strictly below it. (b) also catches what the
      record cannot: Flatpak-style hides of paths a grant reaches, read-only
