@@ -876,9 +876,10 @@ let
             any sandbox. (2) With `chroot` a compromised app can hide or
             forge its `/.flatpak-info` towards services that identify a
             directly connected client by `/proc/<pid>/root/.flatpak-info`:
-            PipeWire (`xdg-run/pipewire-0`: a hidden identity gets a host
-            app's unrestricted access to cameras, microphones and
-            screen-cast streams), PipeWire's PulseAudio server, and Wayland
+            PipeWire (`xdg-run/pipewire-0`, `host`, `host-root`: a hidden
+            identity gets a host app's unrestricted access to cameras,
+            microphones and screen-cast streams), PipeWire's PulseAudio
+            server, and Wayland
             compositors without the security context. Portals, D-Bus,
             Spawn and compositors with the security context are not
             affected. Flatpak forbids user namespaces for this class of
@@ -888,7 +889,9 @@ let
 
             Never set automatically. Recommended with
             `permissions = [ "--nofilesystem=xdg-run/pipewire-0" ]`:
-            camera and screen sharing still work through the portals. The
+            camera and screen sharing go through the portals, which hand
+            the app a PipeWire connection of their own (not tested end to
+            end), and sound goes through the PulseAudio socket. The
             report marks the app with a `CHECK`. See the README section
             "Firefox-based browsers" for the evidence, a decision table and
             how to read the `CHECK`.

@@ -911,7 +911,7 @@ How to read it:
 
 ### What the option changes
 
-Two things change, nothing else:
+In the sandbox, two things change, nothing else:
 
 1. bwrap still gets `--unshare-user` but not `--disable-userns`.
 2. The seccomp filter is the flatnix-only `nsnomount` variant of the app's
@@ -980,10 +980,10 @@ is not part of this surface.
 
 This is the same surface the browser has on a desktop without any sandbox
 (if your distribution allows unprivileged user namespaces), minus the
-mount calls. flatnix's default, like Flatpak's, closes it. The surface
-belongs to the whole app, including the browser process, not only to the
-content processes. A compromised content process first has to get past
-Gecko's own filter.
+mount calls and the other calls Flatpak's filter blocks. flatnix's
+default, like Flatpak's, closes it. The surface belongs to the whole app,
+including the browser process, not only to the content processes. A
+compromised content process first has to get past Gecko's own filter.
 
 #### 2. App identity towards services that read `/.flatpak-info`
 
@@ -1000,10 +1000,13 @@ choosing:
 
 No mount is needed for this. The sandbox's own `$XDG_RUNTIME_DIR` is
 writable and also holds sockets, such as `pipewire-0` when it is granted,
-so `unshare` and `chroot` into it are enough. Flatpak closed this class of
-problem for its own sandbox by not allowing user namespaces and `chroot`
-there at all. flatnix's default does the same. The option reopens it for
-the apps you set it on.
+so `unshare` and `chroot` into it are enough. A socket outside the new
+root stays reachable as well: `chroot` does not change the working
+directory or open directory file descriptors, so a process can still
+connect to a socket by a path relative to one of them. Flatpak closed
+this class of problem for its own sandbox by not allowing user namespaces
+and `chroot` there at all. flatnix's default does the same. The option
+reopens it for the apps you set it on.
 
 Who can use this: the browser process, if it is compromised. Gecko's
 content processes are not meant to connect to these sockets, so a
@@ -1014,7 +1017,7 @@ Which services are affected:
 
 | Service and socket | How it identifies a sandboxed client | Affected |
 |---|---|---|
-| PipeWire, `$XDG_RUNTIME_DIR/pipewire-0` (needs a grant such as `xdg-run/pipewire-0`, `xdg-run` or `host`): cameras, microphones, screen-cast streams, all audio and video nodes | `/proc/<pid>/root/.flatpak-info` of the connecting process | **yes** (measured, below) |
+| PipeWire, `$XDG_RUNTIME_DIR/pipewire-0` (needs a grant that reaches it: `xdg-run/pipewire-0`, or `host` or `host-root`, which carry the host's `/run` along under `/run/host/root`): cameras, microphones, screen-cast streams, all audio and video nodes | `/proc/<pid>/root/.flatpak-info` of the connecting process | **yes** (measured, below) |
 | PipeWire's PulseAudio server (`pipewire-pulse`), `sockets=pulseaudio`: sound playback and recording | the same check, in the same code | **yes**, the same mechanism (not measured, below) |
 | A Wayland compositor that is not given the security context, `sockets=wayland` | some compositors read the same file | **yes**, if the compositor does |
 | A Wayland compositor with `wp_security_context_v1` (flatnix uses it when the compositor offers it, `wayland.securityContext`) | the launcher sets the app ID on the connection | no |
@@ -1035,12 +1038,15 @@ classified the connections like this:
 | a root without `.flatpak-info` | `unrestricted`: all permissions on every PipeWire object, as for a host app | none |
 | a root with a forged `.flatpak-info` | `flatpak` | the forged one (`org.flatnix.Forged`) |
 
-These roots were set up with mounts, under an earlier and wider filter.
-Under `nsnomount` the same roots come from `unshare` plus `chroot` into
-the sandbox's `$XDG_RUNTIME_DIR`. That was also measured: the chrooted
-process connected to `pipewire-0`, and on the host
+PipeWire's verdicts in this table were read for roots set up with mounts,
+under an earlier and wider filter (the cli `userns` variant). The same
+run also built both roots without any mount, with only `unshare -Ur` and
+`chroot` into the sandbox's `$XDG_RUNTIME_DIR`: the chrooted process
+connected to `pipewire-0`, and on the host
 `/proc/<pid>/root/.flatpak-info` (the file PipeWire reads) was missing or
-was the forged file.
+was the forged file. PipeWire's verdict for those connections was not
+recorded. `nsnomount` allows exactly these two calls (`vm-userns`), so the
+same roots can be built under it.
 
 What this means:
 
@@ -1057,10 +1063,11 @@ What this means:
 
 **What was not measured (PulseAudio, microphone).** `pipewire-pulse` runs
 the same `/.flatpak-info` check on each client of the PulseAudio socket.
-flatnix has not measured whether a chrooted process can reach that socket.
-It is bound at `/run/flatpak/pulse/native`, outside the writable runtime
-directory. flatnix has also not measured what a hidden or forged identity
-changes there for recording from the microphone. From `pipewire-pulse`'s
+The socket is bound at `/run/flatpak/pulse/native`, outside the writable
+runtime directory, but as described above that does not keep a chrooted
+process away from it. flatnix has not measured `pipewire-pulse`'s verdict
+for such a client, nor what a hidden or forged identity changes there for
+recording from the microphone. From `pipewire-pulse`'s
 source: a client it recognises as Flatpak with `devices=all` already gets
 full sound access. Flathub's Firefox and Thunderbird have `devices=all`,
 so for them there is little left to gain on this socket. For an app
@@ -1070,7 +1077,7 @@ unrestricted access.
 
 **What it means for Flathub's Gecko profiles.** Flathub's Firefox,
 LibreWolf and Thunderbird profiles grant neither `xdg-run/pipewire-0` nor
-`xdg-run` nor `host`. So the PipeWire case does not apply unless you add
+`host` nor `host-root`. So the PipeWire case does not apply unless you add
 such a grant. They do have `pulseaudio` (see above) and `wayland`. The
 Wayland part does not apply when your compositor supports the security
 context.
@@ -1098,7 +1105,7 @@ is your call, not something flatnix guesses from what a package contains.
 | A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser, ...) or Thunderbird on a single-user desktop that allows unprivileged user namespaces anyway, with a Wayland compositor that supports the security context | **Turn it on**, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix; the kernel surface is the one the browser has without flatnix. |
 | You want the smallest kernel attack surface (a hardened kernel, a shared or multi-user machine) | **Leave it off.** Gecko's filter and broker still work, as on Flathub. |
 | Your compositor does not support the security context, and you rely on its per-app restrictions | **Leave it off**, or accept that a compromised browser can claim another identity there. |
-| The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `xdg-run`, `host`) that you need | **Leave it off**, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
+| The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `host`, `host-root`) that you need | **Leave it off**, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
 | A Chromium-family browser or an Electron app | **No.** zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
 | An app that relaunches itself through Spawn (Steam) | **No.** Its `SHARE_PIDS` requests would be refused. |
 | Any app that does not build its own sandbox from user namespaces | **No.** It would get only the cost. |
@@ -1120,8 +1127,10 @@ The same works for `librewolf`, `thunderbird` and other Gecko-based apps.
 sandbox, whatever a profile layer grants. Flathub's Firefox and LibreWolf
 do not grant it today. The line keeps it that way if a later Flathub
 profile, or one of your own layers, adds it. It does not cut the socket
-out of a broader grant (`xdg-run`, `host`, `/run`). If the app has one of
-those, remove it too. The report's `CHECK` lists them.
+out of `host` or `host-root`, which carry the host's `/run` along under
+`/run/host/root`. If the app has one of those, remove it too. The report's
+`CHECK` lists them. (flatnix refuses grants of `/run`, `/run/user` or the
+runtime directory itself, because they contain its instance state.)
 
 Camera and screen sharing do not need that socket:
 
@@ -1141,11 +1150,13 @@ This follows from xdg-desktop-portal's design and source (1.22). flatnix
 has not tested screen sharing or the camera end to end.
 
 **The PulseAudio socket.** Keep it (`sockets=pulseaudio`, from the Flathub
-profile): the browser plays sound through it. The caveat above applies.
-`pipewire-pulse` identifies its clients the same way. flatnix has not
-measured whether a chrooted process can reach the socket, or what a hidden
-or forged identity changes for recording. For an app with `devices=all`
-(Firefox, Thunderbird) there is little left to gain there. If you need
+profile): the browser plays sound through it, not through `pipewire-0`, so
+`--nofilesystem=xdg-run/pipewire-0` does not affect sound. The caveat
+above applies. `pipewire-pulse` identifies its clients the same way, and a
+chrooted process can still reach the socket. flatnix has not measured
+`pipewire-pulse`'s verdict for such a client, or what a hidden or forged
+identity changes for recording. For an app with `devices=all` (Firefox,
+Thunderbird) there is little left to gain there. If you need
 neither sound nor the microphone, add `"--nosocket=pulseaudio"`.
 
 **Wayland.** Leave `security.flatnix.wayland.securityContext` at `"auto"`,
@@ -1180,13 +1191,13 @@ How to read the `CHECK`:
   2](#2-app-identity-towards-services-that-read-flatpak-info)). The list
   after `reached through:` names those grants, taken from the profile.
   `pulseaudio` and `wayland` are the sockets of the table above. Every
-  filesystem grant at `host`, `xdg-run[/...]` or `/run[/...]` is listed
-  too, because flatnix cannot tell which socket such a path holds.
+  filesystem grant at `host`, `host-root`, `xdg-run/...` or `/run/...` is
+  listed too, because flatnix cannot tell which socket such a path holds.
   Firefox's three entries (the Kerberos KCM socket, the udev database,
   speech-dispatcher) are listed for that reason, not because those
   services are known to identify clients this way.
-- If the list contains `xdg-run/pipewire-0`, `xdg-run`, `/run` or `host`,
-  the PipeWire case applies. That is what the
+- If the list contains `xdg-run/pipewire-0`, `host` or `host-root`, the
+  PipeWire case applies. That is what the
   [recommended configuration](#recommended-configuration) avoids. If it
   contains `wayland`, check that your compositor supports the security
   context.
