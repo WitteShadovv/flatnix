@@ -703,8 +703,8 @@ pub fn app_record(
             .unwrap_or(Access::None),
         allowed: Allowed::from_masks(shares, sockets, devices, features),
         exports,
-        // [+] with the flatnix-only `userns` flag of the app's filter
-        seccomp: seccomp_filter_name_userns(features, profile.user_namespaces()),
+        // [+] with the flatnix-only flag of the app's filter (`userns`, `nsnomount`)
+        seccomp: seccomp_filter_name_userns(features, profile.userns_seccomp_flag()),
         home: home.into(),
     }
 }
@@ -751,7 +751,7 @@ mod tests {
         v["options"]["userNamespaces"] = serde_json::json!(true);
         let p = Profile::from_json(&v.to_string()).unwrap();
         let r = app_record("1", "org.gnome.TextEditor", "/p", &p, (0, 0, 0, 0), &[], "/h");
-        assert_eq!(r.seccomp, "userns");
+        assert_eq!(r.seccomp, "nsnomount");
         let r = app_record(
             "1",
             "org.gnome.TextEditor",
@@ -761,7 +761,7 @@ mod tests {
             &[],
             "/h",
         );
-        assert_eq!(r.seccomp, "devel-userns");
+        assert_eq!(r.seccomp, "devel-nsnomount");
         // a sub-sandbox filter (never userns) is still a subset of it
         assert!(crate::spawn::policy::seccomp_subset("base", &r.seccomp));
         assert!(crate::spawn::policy::seccomp_subset("devel", &r.seccomp));

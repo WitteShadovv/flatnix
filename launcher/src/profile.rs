@@ -407,8 +407,8 @@ pub struct Options {
     pub landlock: String,
     /// [+] Allow user namespaces for a GUI app (`apps.<name>.allowUserNamespaces`,
     /// README "Firefox-based browsers"): no `--disable-userns`, the
-    /// flatnix-only `userns` seccomp variant, as `cli.userNamespaces` for
-    /// cli profiles. Absent = false.
+    /// flatnix-only `nsnomount` seccomp variant (namespaces and chroot, but
+    /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_namespaces: bool,
 }
@@ -480,10 +480,25 @@ impl Profile {
 
     /// Whether the sandbox allows user namespaces: `cli.userNamespaces`
     /// (cli profiles) or `options.userNamespaces` (GUI apps). Then the
-    /// bwrap argv has no `--disable-userns` and the seccomp file is the
-    /// flatnix-only `userns` variant (invariant I4 exception).
+    /// bwrap argv has no `--disable-userns` and the seccomp file is a
+    /// flatnix-only variant (invariant I4 exception, `userns_seccomp_flag`).
     pub fn user_namespaces(&self) -> bool {
-        self.options.user_namespaces || self.cli.as_ref().is_some_and(|c| c.user_namespaces)
+        self.userns_seccomp_flag().is_some()
+    }
+
+    /// The flatnix-only seccomp flag of the sandbox (seccomp/README.md):
+    /// `userns` for `cli.userNamespaces` (a nested bubblewrap needs the
+    /// mount syscalls too), `nsnomount` for `options.userNamespaces`
+    /// (namespaces and chroot, as a browser's own sandbox uses them; mount,
+    /// umount, umount2 and pivot_root stay blocked), else none.
+    pub fn userns_seccomp_flag(&self) -> Option<&'static str> {
+        if self.cli.as_ref().is_some_and(|c| c.user_namespaces) {
+            Some("userns")
+        } else if self.options.user_namespaces {
+            Some("nsnomount")
+        } else {
+            None
+        }
     }
 
     /// Schema-level and semantic checks that do not touch the filesystem.
@@ -735,17 +750,34 @@ mod tests {
         v["options"]["userNamespaces"] = serde_json::json!(true);
         let p = Profile::from_json(&v.to_string()).unwrap();
         assert!(p.options.user_namespaces && p.user_namespaces());
+        // a GUI app: namespaces and chroot, no mount syscalls
+        assert_eq!(p.userns_seccomp_flag(), Some("nsnomount"));
         assert_eq!(Profile::from_json(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         v["options"]["userNamespaces"] = serde_json::json!("yes");
         assert!(Profile::from_json(&v.to_string()).is_err());
         // cli profiles: cli.userNamespaces, or the GUI option
         let mut c: serde_json::Value = serde_json::from_str(CLI).unwrap();
         assert!(!Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        assert_eq!(Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(), None);
         c["cli"]["userNamespaces"] = serde_json::json!(true);
         assert!(Profile::from_json(&c.to_string()).unwrap().user_namespaces());
-        c["cli"]["userNamespaces"] = serde_json::json!(false);
+        // the cli sandbox's nested bubblewrap: the full `userns` variant,
+        // also when the GUI option is set as well
+        assert_eq!(
+            Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(),
+            Some("userns")
+        );
         c["options"]["userNamespaces"] = serde_json::json!(true);
+        assert_eq!(
+            Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(),
+            Some("userns")
+        );
+        c["cli"]["userNamespaces"] = serde_json::json!(false);
         assert!(Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        assert_eq!(
+            Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(),
+            Some("nsnomount")
+        );
     }
 
     #[test]

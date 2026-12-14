@@ -816,12 +816,13 @@ fn prepare_full(
     let gui = !is_cli
         || sockets & (SOCKET_WAYLAND | SOCKET_X11 | SOCKET_FALLBACK_X11) != 0
         || devices & (DEVICE_DRI | DEVICE_ALL) != 0;
-    // [+] cli `allowUserNamespaces` or a GUI app's `options.userNamespaces`
+    // [+] cli `allowUserNamespaces` (`userns` filter) or a GUI app's
+    // `options.userNamespaces` (`nsnomount` filter: no mount syscalls)
     let userns = profile.user_namespaces();
     let seccomp_path = format!(
         "{}/{}.bpf",
         profile.seccomp.filters_dir,
-        seccomp_filter_name_userns(features, userns)
+        seccomp_filter_name_userns(features, profile.userns_seccomp_flag())
     );
     crate::debug(&format!("seccomp filter {}", seccomp_path));
     let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)

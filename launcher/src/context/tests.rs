@@ -282,17 +282,28 @@ fn seccomp_names_userns() {
     // the flatnix-only flag, last in the order (seccomp/filters.nix); off:
     // exactly Flatpak's name
     for f in [0, FEATURE_DEVEL, FEATURE_MULTIARCH | FEATURE_CANBUS] {
-        assert_eq!(seccomp_filter_name_userns(f, false), seccomp_filter_name(f));
+        assert_eq!(seccomp_filter_name_userns(f, None), seccomp_filter_name(f));
     }
-    assert_eq!(seccomp_filter_name_userns(0, true), "userns");
-    assert_eq!(seccomp_filter_name_userns(FEATURE_PER_APP_DEV_SHM, true), "userns");
-    assert_eq!(seccomp_filter_name_userns(FEATURE_DEVEL, true), "devel-userns");
+    assert_eq!(seccomp_filter_name_userns(0, Some("userns")), "userns");
+    assert_eq!(
+        seccomp_filter_name_userns(FEATURE_PER_APP_DEV_SHM, Some("userns")),
+        "userns"
+    );
+    assert_eq!(
+        seccomp_filter_name_userns(FEATURE_DEVEL, Some("userns")),
+        "devel-userns"
+    );
     assert_eq!(
         seccomp_filter_name_userns(
             FEATURE_DEVEL | FEATURE_MULTIARCH | FEATURE_BLUETOOTH | FEATURE_CANBUS,
-            true
+            Some("userns")
         ),
         "devel-multiarch-bluetooth-canbus-userns"
+    );
+    assert_eq!(seccomp_filter_name_userns(0, Some("nsnomount")), "nsnomount");
+    assert_eq!(
+        seccomp_filter_name_userns(FEATURE_DEVEL, Some("nsnomount")),
+        "devel-nsnomount"
     );
 }
 
