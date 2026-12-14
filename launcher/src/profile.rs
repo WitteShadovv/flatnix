@@ -28,6 +28,148 @@ pub struct Profile {
     pub fhs: Fhs,
     pub flatpak_info: FlatpakInfo,
     pub options: Options,
+    /// A sandbox for a command-line tool (docs/cli-sandbox.md): its presence
+    /// switches the launcher into cli mode. Absent for GUI apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<Cli>,
+}
+
+/// `cli` (docs/cli-sandbox.md 6.2).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Cli {
+    /// The entry name: the private home is `~/.var/cli/<name>`.
+    pub name: String,
+    pub home: CliHome,
+    pub project: CliProject,
+    /// Start the session-bus proxy (Flatpak's default rules plus the
+    /// profile's policy). Off: no session bus at all.
+    pub session_bus: bool,
+    /// `closure` (the profile's store closure only) or `all` (/nix/store read-only).
+    pub nix_store: String,
+    /// Bind the Nix daemon socket (requires `nixStore = "all"`).
+    pub nix_daemon: bool,
+    /// Allow user namespaces (no `--disable-userns`, `userns` seccomp variant).
+    pub user_namespaces: bool,
+    /// Keep the caller's `PATH` entries that are store directories.
+    pub inherit_path: bool,
+    /// `$SHELL` inside (a store path in the closure).
+    pub shell: String,
+    pub binds: Vec<CliBind>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CliHome {
+    pub per_project: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CliProject {
+    /// `cwd` or `path`.
+    pub mode: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    /// With `cwd`: entry names (set by the user) that mark a project root;
+    /// the nearest ancestor of the working directory that has one is the
+    /// root. Empty: the working directory is the root.
+    pub root_markers: Vec<String>,
+    /// Project-relative paths made read-only; a missing one is masked.
+    pub read_only: Vec<String>,
+    /// Project-relative paths made read-only when they exist; a missing
+    /// one is left alone (nothing is created in the project on the host).
+    #[serde(default)]
+    pub read_only_if_present: Vec<String>,
+}
+
+/// A `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
+/// private home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CliBind {
+    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest: Option<String>,
+    pub mode: String,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub create: bool,
+}
+
+/// `cli.name`: `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`.
+pub fn is_valid_cli_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+}
+
+/// A directory entry name: no `/`, not empty, `.` or `..`.
+pub fn is_valid_entry_name(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\0', '\n'])
+}
+
+/// A project-relative path: no leading `/`, no empty, `.` or `..` component.
+pub fn is_valid_relative_path(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('/')
+        && !s.contains('\0')
+        && !s.contains('\n')
+        && s.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+impl Cli {
+    fn validate(&self, app_id: &str) -> Result<(), String> {
+        if !is_valid_cli_name(&self.name) {
+            return Err(format!("invalid cli.name {:?}", self.name));
+        }
+        if app_id != format!("org.flatnix.cli.{}", self.name) {
+            return Err(format!("appId of a cli profile must be org.flatnix.cli.{}", self.name));
+        }
+        let p = &self.project;
+        match (p.mode.as_str(), &p.path) {
+            ("cwd", None) => {}
+            ("path", Some(path)) if is_abs(path) => {}
+            _ => return Err(format!("invalid cli.project mode {:?} / path {:?}", p.mode, p.path)),
+        }
+        for m in &p.root_markers {
+            if !is_valid_entry_name(m) {
+                return Err(format!("invalid cli.project.rootMarkers entry {:?}", m));
+            }
+        }
+        for r in &p.read_only {
+            if !is_valid_relative_path(r) {
+                return Err(format!("invalid cli.project.readOnly entry {:?}", r));
+            }
+        }
+        for r in &p.read_only_if_present {
+            if !is_valid_relative_path(r) {
+                return Err(format!("invalid cli.project.readOnlyIfPresent entry {:?}", r));
+            }
+        }
+        if !matches!(self.nix_store.as_str(), "closure" | "all") {
+            return Err(format!("invalid cli.nixStore {:?}", self.nix_store));
+        }
+        if self.nix_daemon && self.nix_store != "all" {
+            return Err("cli.nixDaemon needs cli.nixStore = \"all\"".into());
+        }
+        if !is_store_path(&self.shell) {
+            return Err("cli.shell must be a store path".into());
+        }
+        for b in &self.binds {
+            let ok = |s: &str| (s.starts_with('/') || s.starts_with("~/")) && !s.contains('\0') && !s.contains('\n');
+            if !ok(&b.src) || !b.dest.as_deref().map(ok).unwrap_or(true) {
+                return Err(format!("invalid cli.binds entry {:?}", b.src));
+            }
+            if !matches!(b.mode.as_str(), "ro" | "rw") {
+                return Err(format!("invalid cli.binds mode {:?}", b.mode));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -225,6 +367,31 @@ pub struct Options {
     /// (docs/spawn.md 5.1). Absent in older profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn: Option<String>,
+    /// [+] Expose the host's GTK themes, icon/cursor themes in the home
+    /// directory and toolkit configuration read-only (architecture.md
+    /// 6.13). On unless the profile says otherwise.
+    #[serde(default = "default_true")]
+    pub host_theming: bool,
+    /// X11 policy (docs/wayland-only.md 2): flatpak | wayland-preferred |
+    /// deny. Profiles without it were built before the policy existed and
+    /// mean `flatpak`.
+    #[serde(default = "default_x11")]
+    pub x11: String,
+    /// Landlock IPC scoping (docs/wayland-only.md 3): auto | require | off.
+    #[serde(default = "default_landlock")]
+    pub landlock: String,
+}
+
+fn default_x11() -> String {
+    "flatpak".into()
+}
+
+fn default_landlock() -> String {
+    "auto".into()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// `/etc/flatnix/host.json`.
@@ -289,12 +456,12 @@ impl Profile {
             return Err(format!("invalid appId {:?}", self.app_id));
         }
         match self.match_.source.as_str() {
-            "flathub" | "strict" | "empty" => {}
+            "flathub" | "strict" | "empty" | "cli" => {}
             s => return Err(format!("invalid match.source {:?}", s)),
         }
         match self.match_.method.as_str() {
             "override" | "metainfo" | "launchable" | "desktop-id" | "alias" | "heuristic" | "own-id"
-            | "synthesized" => {}
+            | "synthesized" | "cli" => {}
             s => return Err(format!("invalid match.method {:?}", s)),
         }
         for (o, p) in &self.match_.package.outputs {
@@ -387,6 +554,18 @@ impl Profile {
                 return Err(format!("invalid options.spawn {:?}", sp));
             }
         }
+        if !context::X11_POLICIES.contains(&o.x11.as_str()) {
+            return Err(format!("invalid options.x11 {:?}", o.x11));
+        }
+        if !matches!(o.landlock.as_str(), "auto" | "require" | "off") {
+            return Err(format!("invalid options.landlock {:?}", o.landlock));
+        }
+        if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
+            return Err(format!(
+                "{} (permissions.context.sockets {:?})",
+                why, self.permissions.context.sockets
+            ));
+        }
         for n in &o.extra_env_passthrough {
             if !is_valid_env_name(n) {
                 return Err(format!("invalid options.extraEnvPassthrough entry {:?}", n));
@@ -415,6 +594,11 @@ impl Profile {
                 // subsystem names never contain dots in Flatpak metadata
                 return Err(format!("invalid policy subsystem {:?}", k));
             }
+        }
+        match (&self.cli, self.match_.source.as_str()) {
+            (Some(c), "cli") if self.match_.method == "cli" => c.validate(&self.app_id)?,
+            (None, s) if s != "cli" && self.match_.method != "cli" => {}
+            _ => return Err("match.source/method \"cli\" go with a `cli` object, and only with it".into()),
         }
         Context::from_profile(&self.permissions)?;
         Ok(())
@@ -471,6 +655,80 @@ mod tests {
     }
 
     #[test]
+    fn host_theming_default_on() {
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"].as_object_mut().unwrap().remove("hostTheming");
+        assert!(Profile::from_json(&v.to_string()).unwrap().options.host_theming);
+        v["options"]["hostTheming"] = serde_json::json!(false);
+        assert!(!Profile::from_json(&v.to_string()).unwrap().options.host_theming);
+    }
+
+    #[test]
+    fn x11_and_landlock_options() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(
+            (p.options.x11.as_str(), p.options.landlock.as_str()),
+            ("wayland-preferred", "auto")
+        );
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        // older profiles: no policy
+        v["options"].as_object_mut().unwrap().remove("x11");
+        v["options"].as_object_mut().unwrap().remove("landlock");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            (p.options.x11.as_str(), p.options.landlock.as_str()),
+            ("flatpak", "auto")
+        );
+        v["options"]["x11"] = serde_json::json!("wayland-only");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        v["options"]["x11"] = serde_json::json!("flatpak");
+        v["options"]["landlock"] = serde_json::json!(true);
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        v["options"]["landlock"] = serde_json::json!("require");
+        assert!(Profile::from_json(&v.to_string()).is_ok());
+        // contexts that contradict the policy are refused (exit 125)
+        for (mode, sockets, ok) in [
+            ("flatpak", vec!["wayland", "x11"], true),
+            ("wayland-preferred", vec!["wayland", "x11"], false),
+            ("wayland-preferred", vec!["fallback-x11", "wayland", "x11"], true),
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:x11:has-wayland", "wayland"],
+                false,
+            ),
+            ("wayland-preferred", vec!["fallback-x11", "wayland"], true),
+            ("wayland-preferred", vec!["x11"], true),
+            // conditional wayland counts as wayland
+            ("wayland-preferred", vec!["if:wayland:has-wayland", "x11"], false),
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:wayland:has-wayland"],
+                true,
+            ),
+            ("deny", vec!["x11"], false),
+            ("deny", vec!["fallback-x11", "wayland"], false),
+            ("deny", vec!["wayland"], true),
+            // a bare name followed by `if:<name>:...` is only a conditional
+            // grant (flatpak_permissions_from_strv): it does not override x11
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:fallback-x11:!has-wayland", "wayland", "x11"],
+                false,
+            ),
+            (
+                "wayland-preferred",
+                vec!["if:fallback-x11:!has-wayland", "wayland", "x11"],
+                false,
+            ),
+            ("deny", vec!["if:fallback-x11:!has-wayland", "wayland"], false),
+        ] {
+            v["options"]["x11"] = serde_json::json!(mode);
+            v["permissions"]["context"]["sockets"] = serde_json::json!(sockets);
+            assert_eq!(Profile::from_json(&v.to_string()).is_ok(), ok, "{} {:?}", mode, sockets);
+        }
+    }
+
+    #[test]
     fn unknown_keys_rejected() {
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["options"]["bogus"] = serde_json::json!(true);
@@ -486,6 +744,84 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["permissions"]["context"]["filesystems"] = serde_json::json!(["xdg-run/.flatpak/123"]);
         assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
+    const EX_CLI: &str = include_str!("../../docs/examples/org.flatnix.cli.my-agent.profile.json");
+
+    #[test]
+    fn cli_profiles() {
+        let p = Profile::from_json(EX_CLI).unwrap();
+        let c = p.cli.as_ref().unwrap();
+        assert_eq!(c.name, "my-agent");
+        assert_eq!(c.project.mode, "cwd");
+        assert!(c.project.root_markers.is_empty());
+        let s = serde_json::to_string(&p).unwrap();
+        assert_eq!(Profile::from_json(&s).unwrap(), p);
+        let bad = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
+            f(&mut v);
+            Profile::from_json(&v.to_string()).is_err()
+        };
+        // appId must follow the name; source/method and the object go together
+        assert!(bad(&|v| v["appId"] = serde_json::json!("org.flatnix.cli.other")));
+        assert!(bad(&|v| v["match"]["source"] = serde_json::json!("strict")));
+        assert!(bad(&|v| {
+            v.as_object_mut().unwrap().remove("cli");
+        }));
+        assert!(bad(&|v| v["cli"]["name"] = serde_json::json!("bad name")));
+        assert!(bad(&|v| v["cli"]["project"]["mode"] = serde_json::json!("path")));
+        assert!(bad(&|v| v["cli"]["project"]["readOnly"] = serde_json::json!(["../x"])));
+        assert!(bad(&|v| v["cli"]["project"]["readOnly"] = serde_json::json!(["/abs"])));
+        assert!(bad(
+            &|v| v["cli"]["project"]["readOnlyIfPresent"] = serde_json::json!(["a/../b"])
+        ));
+        assert!(bad(&|v| v["cli"]["project"]["mode"] = serde_json::json!("cwd-git-root")));
+        for m in ["", ".", "..", "a/b"] {
+            assert!(
+                bad(&|v| v["cli"]["project"]["rootMarkers"] = serde_json::json!([m])),
+                "{:?}",
+                m
+            );
+        }
+        // removed options (no tool-specific configuration) are unknown keys
+        assert!(bad(&|v| v["cli"]["gitConfig"] = serde_json::json!(true)));
+        assert!(bad(
+            &|v| v["cli"]["project"]["repositoryMetadata"] = serde_json::json!("protect")
+        ));
+        assert!(bad(&|v| v["cli"]["nixDaemon"] = serde_json::json!(true)));
+        assert!(bad(&|v| v["cli"]["shell"] = serde_json::json!("/bin/sh")));
+        assert!(bad(
+            &|v| v["cli"]["binds"] = serde_json::json!([{"src": "rel", "mode": "ro"}])
+        ));
+        assert!(bad(
+            &|v| v["cli"]["binds"] = serde_json::json!([{"src": "/x", "mode": "dev"}])
+        ));
+        assert!(bad(&|v| v["cli"]["bogus"] = serde_json::json!(1)));
+        // a GUI profile cannot claim the cli source
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["match"]["method"] = serde_json::json!("cli");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        // valid variants
+        let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
+        v["cli"]["project"] =
+            serde_json::json!({"mode": "path", "path": "/srv/p", "rootMarkers": [], "readOnly": [".envrc", "a/b"]});
+        v["cli"]["nixStore"] = serde_json::json!("all");
+        v["cli"]["nixDaemon"] = serde_json::json!(true);
+        v["cli"]["binds"] = serde_json::json!([{"src": "~/.ssh/known_hosts", "dest": "~/.ssh/known_hosts", "mode": "ro", "optional": true}]);
+        Profile::from_json(&v.to_string()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
+        v["cli"]["project"]["rootMarkers"] = serde_json::json!([".git", "flake.nix"]);
+        Profile::from_json(&v.to_string()).unwrap();
+        // readOnlyIfPresent is optional (profiles built before it existed)
+        let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
+        v["cli"]["project"].as_object_mut().unwrap().remove("readOnlyIfPresent");
+        assert!(Profile::from_json(&v.to_string())
+            .unwrap()
+            .cli
+            .unwrap()
+            .project
+            .read_only_if_present
+            .is_empty());
     }
 
     #[test]

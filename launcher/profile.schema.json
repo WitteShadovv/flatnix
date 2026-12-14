@@ -35,7 +35,8 @@
     "tools": { "$ref": "#/$defs/tools" },
     "fhs": { "$ref": "#/$defs/fhs" },
     "flatpakInfo": { "$ref": "#/$defs/flatpakInfo" },
-    "options": { "$ref": "#/$defs/options" }
+    "options": { "$ref": "#/$defs/options" },
+    "cli": { "$ref": "#/$defs/cli" }
   },
   "$defs": {
     "absPath": {
@@ -74,8 +75,8 @@
       "required": ["source", "method", "package", "layers", "dropped"],
       "properties": {
         "source": {
-          "description": "Base layer: flathub = DB entry; strict = flatnix strict default context; empty = replacePermissions=true.",
-          "enum": ["flathub", "strict", "empty"]
+          "description": "Base layer: flathub = DB entry; strict = flatnix strict default context; empty = replacePermissions=true; cli = a cli sandbox (docs/cli-sandbox.md, empty base context; only with a `cli` object).",
+          "enum": ["flathub", "strict", "empty", "cli"]
         },
         "method": {
           "description": "Which resolution step produced appId (architecture.md 5.2).",
@@ -87,7 +88,8 @@
             "alias",
             "heuristic",
             "own-id",
-            "synthesized"
+            "synthesized",
+            "cli"
           ]
         },
         "dbRef": { "type": "string", "pattern": "^app/[^/]+/[^/]+/[^/]+$" },
@@ -403,10 +405,71 @@
         "a11yBus": { "type": "boolean", "description": "false = Flatpak's no-a11y-bus (also written as [Instance] no-a11y-bus=true)." },
         "runtimeOverrides": { "type": "boolean", "description": "Merge /etc/flatnix/overrides and $XDG_DATA_HOME/flatnix/overrides at launch (roadmap-v2.md section 5). Absent = false." },
         "spawn": { "enum": ["none", "sandbox", "all"], "description": "Which Spawn (org.freedesktop.portal.Flatpak) requests this app's instances may make (docs/spawn.md 5.1). Absent = none." },
+        "hostTheming": { "type": "boolean", "description": "Expose the host's GTK themes, icon/cursor themes in the home directory and toolkit configuration (GTK settings.ini/gtk.css, qt5ct/qt6ct, Kvantum, kdeglobals) read-only (architecture.md 6.13). Absent = true." },
+        "x11": { "enum": ["flatpak", "wayland-preferred", "deny"], "description": "X11 policy (wayland-only.md 2). The launcher refuses a context that contradicts it and applies it again after runtime overrides. Absent = flatpak." },
+        "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
         }
+      }
+    },
+    "cliBind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["src", "mode"],
+      "properties": {
+        "src": { "description": "Host path; ~/ is the real home.", "type": "string", "pattern": "^(/|~/)[^\\u0000\\n]*$" },
+        "dest": { "description": "Sandbox path; ~/ is the private home. Default: src.", "type": "string", "pattern": "^(/|~/)[^\\u0000\\n]*$" },
+        "mode": { "enum": ["ro", "rw"] },
+        "optional": { "type": "boolean" },
+        "create": { "type": "boolean" }
+      }
+    },
+    "cli": {
+      "description": "A sandbox for a command-line tool (docs/cli-sandbox.md 6.2). Its presence switches flatnix-run into cli mode; appId must be org.flatnix.cli.<name> and match.source/method \"cli\".",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "home", "project", "sessionBus", "nixStore", "nixDaemon", "userNamespaces", "inheritPath", "shell", "binds"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$" },
+        "home": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["perProject"],
+          "properties": { "perProject": { "type": "boolean" } }
+        },
+        "project": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "rootMarkers", "readOnly"],
+          "properties": {
+            "mode": { "enum": ["cwd", "path"] },
+            "path": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] },
+            "rootMarkers": {
+              "description": "With mode cwd: entry names (chosen by the user) that mark a project root; the nearest ancestor of the working directory that has one is the root.",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[^/\\u0000\\n]+$", "not": { "enum": [".", ".."] } }
+            },
+            "readOnly": {
+              "description": "Project-relative paths made read-only; a missing one is masked by an empty read-only directory.",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
+            },
+            "readOnlyIfPresent": {
+              "description": "Project-relative paths made read-only when they exist; a missing one is left alone (the default list of host-executed files, cli-sandbox.md 5.4).",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
+            }
+          }
+        },
+        "sessionBus": { "type": "boolean" },
+        "nixStore": { "enum": ["closure", "all"] },
+        "nixDaemon": { "type": "boolean" },
+        "userNamespaces": { "type": "boolean" },
+        "inheritPath": { "type": "boolean" },
+        "shell": { "$ref": "#/$defs/storePath" },
+        "binds": { "type": "array", "items": { "$ref": "#/$defs/cliBind" } }
       }
     }
   }

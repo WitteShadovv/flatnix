@@ -63,6 +63,9 @@ let
     documentPortal = true;
     a11yBus = true;
     runtimeOverrides = false;
+    hostTheming = true;
+    x11 = "wayland-preferred";
+    landlock = "auto";
     extraEnvPassthrough = [ ];
   };
 
@@ -81,6 +84,10 @@ let
     envPassthrough = [ ];
     spawn = null;
     chromiumSandbox = null;
+    # null: the global options.hostTheming
+    hostTheming = null;
+    x11 = null;
+    landlock = null;
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -119,6 +126,9 @@ let
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
     spawn = if b.spawn != null then b.spawn else a.spawn;
     chromiumSandbox = if b.chromiumSandbox != null then b.chromiumSandbox else a.chromiumSandbox;
+    hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
+    x11 = if b.x11 != null then b.x11 else a.x11;
+    landlock = if b.landlock != null then b.landlock else a.landlock;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -471,6 +481,9 @@ let
       envPassthrough ? [ ],
       spawn ? null,
       chromiumSandbox ? null,
+      hostTheming ? null,
+      x11 ? null,
+      landlock ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -507,6 +520,9 @@ let
           envPassthrough
           spawn
           chromiumSandbox
+          hostTheming
+          x11
+          landlock
           ;
         enable = true;
       };
@@ -536,6 +552,9 @@ let
         envPassthrough = args.envPassthrough or [ ];
         spawn = args.spawn or null;
         chromiumSandbox = args.chromiumSandbox or null;
+        hostTheming = args.hostTheming or null;
+        x11 = args.x11 or null;
+        landlock = args.landlock or null;
         enable = true;
       };
       spec = mkSpec cfg {
@@ -631,11 +650,15 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
-      flatnix.report = map entry packages;
-      flatnix.sections = map (s: {
-        inherit (s) label;
-        path = "${s.report}";
-      }) sections;
+      flatnix = {
+        report = map entry packages;
+        # { available; status; } of the module (docs/spawn.md 2.4), or null
+        spawn = cfg.spawn or null;
+        sections = map (s: {
+          inherit (s) label;
+          path = "${s.report}";
+        }) sections;
+      };
     };
   report = cfg: packages: reportWithSections cfg packages [ ];
 in
@@ -654,4 +677,17 @@ in
     defaultChromiumSandbox
     ;
   wrapPackages = cfg: map (mkWrapFn cfg);
+  # Shared with ./wrapCli.nix (cli sandboxes).
+  cliShared = {
+    inherit
+      defaultTools
+      defaultHostClosures
+      defaultOptions
+      closureRoots
+      flatpakArch
+      bash
+      coreutils
+      xdgUtils
+      ;
+  };
 }

@@ -94,6 +94,16 @@ let
 
   envNameType = types.strMatching "[A-Za-z_][A-Za-z0-9_]*";
 
+  # A project-relative path (the builder rejects `.`, `..` and empty
+  # components).
+  relPathType = types.strMatching "[^/].*" // {
+    description = "project-relative path";
+  };
+
+  # The default of cli.<name>.protectHostExecuted: the documented exception
+  # to the no-per-tool-knowledge rule (lib/cli-host-executed.nix).
+  hostExecutedDefault = import ../lib/cli-host-executed.nix;
+
   # ---------------------------------------------------------------------
   # extraBinds validation (architecture.md 6.11). Purely lexical: it cannot
   # see symlinks or an absolute spelling of $HOME / $XDG_RUNTIME_DIR, so the
@@ -406,6 +416,292 @@ let
     };
   };
 
+  # cli sandbox binds (docs/cli-sandbox.md 5.5): `~/` in src is the real
+  # home, in dest the sandbox's private home.
+  cliPathType =
+    types.addCheck types.str (
+      s:
+      let
+        p = parseBindPath s;
+      in
+      p != null && p.base != "run"
+    )
+    // {
+      name = "flatnixCliPath";
+      description = "absolute or `~/…` path without `.`, `..` or empty components";
+    };
+
+  cliBindType = types.submodule {
+    options = {
+      src = mkOption {
+        type = cliPathType;
+        description = "Host path: absolute or `~/…` (your real home).";
+      };
+      dest = mkOption {
+        type = types.nullOr cliPathType;
+        default = null;
+        description = "Sandbox path: absolute or `~/…` (the sandbox's private home). `null`: the same as `src`.";
+      };
+      mode = mkOption {
+        type = types.enum [
+          "ro"
+          "rw"
+        ];
+        default = "ro";
+        description = "`ro` or `rw`.";
+      };
+      optional = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Skip the bind when `src` does not exist.";
+      };
+      create = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Create `src` (a directory, mode 0700) before binding.";
+      };
+    };
+  };
+
+  cliType = types.submodule (
+    { name, ... }:
+    {
+      options = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Whether to build this cli sandbox.";
+        };
+        package = mkOption {
+          type = types.nullOr types.package;
+          default = null;
+          example = literalExpression "pkgs.some-tool";
+          description = ''
+            The tool. Its programs (`programs`) are installed as wrappers
+            that start them in the sandbox `org.flatnix.cli.${name}`, with
+            priority over an unwrapped copy of the same package. `null`: no
+            programs, a sandbox for `flatnix-shell -s ${name}` only.
+          '';
+        };
+        programs = mkOption {
+          type = types.nullOr (types.listOf (types.strMatching "[^/.][^/]*"));
+          default = null;
+          description = ''
+            Names in the package's `bin/` to wrap; `null` wraps every
+            executable. Programs not listed are not installed (never exposed
+            unsandboxed).
+          '';
+        };
+        extraPackages = mkOption {
+          type = types.listOf types.package;
+          default = [ ];
+          example = literalExpression "[ pkgs.git pkgs.ripgrep ]";
+          description = "Packages on the sandbox's `PATH` (and in its closure): the tools the program may run.";
+        };
+        shell = mkOption {
+          type = types.package;
+          default = pkgs.bashInteractive;
+          defaultText = literalExpression "pkgs.bashInteractive";
+          description = "`$SHELL` inside, and the default command of `flatnix-shell` (`meta.mainProgram`).";
+        };
+        projectDir = mkOption {
+          type = types.either (types.enum [ "cwd" ]) (types.strMatching "/.*");
+          default = "cwd";
+          description = ''
+            The project directory, bound read-write at its real path:
+            `"cwd"`, the working directory (or, with `projectRootMarkers`,
+            the nearest directory at or above it that has a marker); or an
+            absolute path. `/`, your home directory and its ancestors,
+            `~/.var`, the runtime directory and system directories are
+            refused, and so is a working directory reached through a
+            symbolic link that leads out of the directory holding it.
+          '';
+        };
+        projectRootMarkers = mkOption {
+          type = types.listOf (types.strMatching "[^/]+" // { description = "file name"; });
+          default = [ ];
+          example = [ "flake.nix" ];
+          description = ''
+            With `projectDir = "cwd"`: names of files or directories that
+            mark the root of your projects. The project is then the nearest
+            directory at or above the working directory that has one (else
+            the working directory, with a notice). Empty: the working
+            directory itself.
+          '';
+        };
+        projectReadOnly = mkOption {
+          type = types.listOf relPathType;
+          default = [ ];
+          example = [
+            "conf/run.sh"
+            ".envrc"
+          ];
+          description = ''
+            Further project-relative paths made read-only, in addition to
+            `protectHostExecuted`: files in your projects that something on
+            your host runs or reads as configuration. A missing path (or
+            its first missing parent) is masked by an empty read-only
+            directory, so the tool cannot create it; bubblewrap leaves that
+            directory in the project on the host as a mount point. The
+            directories above a path cannot be renamed, and a symbolic link
+            on the way refuses the launch. Files the tool creates elsewhere
+            in the project are not covered.
+          '';
+        };
+        protectHostExecuted = mkOption {
+          type = types.listOf relPathType;
+          default = hostExecutedDefault;
+          defaultText = literalExpression (
+            "[ " + lib.concatMapStringsSep " " (p: ''"${p}"'') hostExecutedDefault + " ]"
+          );
+          example = [
+            ".git/config"
+            ".git/hooks"
+          ];
+          description = ''
+            Project-relative paths that programs on your host run or obey by
+            themselves (a repository's configuration and hooks, direnv's
+            `.envrc`), made read-only when they exist at launch, so the tool
+            cannot get code run outside its sandbox through them. This
+            built-in list is the one deliberate exception to flatnix's rule
+            of no per-tool knowledge (docs/cli-sandbox.md §2, §5.4). A
+            missing path is left alone: the tool can create it (list it in
+            `projectReadOnly` to mask it). Paths are relative to the project
+            root: repositories below it are not protected (the launcher
+            prints a notice when it sees some). A symbolic link on the way
+            refuses the launch. Set a shorter list to drop entries, or `[ ]`
+            to turn the protection off (the report then flags the entry).
+            Not a boundary: §4.3 lists what no list of paths covers.
+          '';
+        };
+        homePerProject = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            One private home per project (`~/.var/cli/${name}/by-project/…`)
+            instead of one per tool (`~/.var/cli/${name}`). State and history
+            of one project are then invisible in another, but you log in
+            once per project.
+          '';
+        };
+        network = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Share the host network namespace (Flatpak's `--share=network`).
+            Without it the sandbox has loopback only.
+          '';
+        };
+        portals = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            A session bus filtered to the desktop portals (opening URLs,
+            notifications, file chooser) and the document portal. Without it
+            the sandbox has no session bus.
+          '';
+        };
+        binds = mkOption {
+          type = types.listOf cliBindType;
+          default = [ ];
+          example = literalExpression ''[ { src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; } ]'';
+          description = ''
+            Further host paths. `~/` in `src` is your real home, in `dest`
+            the private home. Your home directory itself, `~/.var` and
+            `/nix/var` are refused.
+          '';
+        };
+        env = mkOption {
+          type = types.addCheck (types.attrsOf (types.nullOr types.str)) envKeyCheck;
+          default = { };
+          description = "Variables set inside (`null` unsets).";
+        };
+        envPassthrough = mkOption {
+          type = types.listOf envNameType;
+          default = [ ];
+          example = [ "MY_API_KEY" ];
+          description = ''
+            Names of host variables copied in when set, e.g. an API key.
+            The environment is otherwise an allowlist.
+          '';
+        };
+        inheritPath = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Keep the caller's `PATH` entries that are store directories (a
+            `nix shell`/`nix develop` environment; never a profile such as
+            `/run/current-system/sw/bin`) and bind their closures read-only.
+          '';
+        };
+        nixStore = mkOption {
+          type = types.enum [
+            "closure"
+            "all"
+          ];
+          default = "closure";
+          description = ''
+            `"closure"`: only the store paths the sandbox needs.
+            `"all"`: the whole `/nix/store` read-only (forced by
+            `allowNixDaemon`).
+          '';
+        };
+        allowNixDaemon = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Bind the Nix daemon socket, `/etc/nix` and the whole store, and
+            put Nix on `PATH`: `nix build` and `nix develop` work inside.
+            The tool can then build and realise arbitrary derivations, the
+            daemon fetches from the network even when `network` is false,
+            and if you are in `nix.settings.trusted-users` this grant is
+            equivalent to root.
+          '';
+        };
+        allowSshAgent = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Your SSH agent (Flatpak's `--socket=ssh-auth`): the tool can use
+            every key in it, for any host, while it runs.
+          '';
+        };
+        allowUserNamespaces = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let the tool create user and mount namespaces, for tools that
+            start their own bubblewrap sandbox. Drops `--disable-userns` and
+            uses a flatnix-only seccomp filter that allows `unshare`,
+            `mount`, `umount`, `pivot_root`, `chroot` and
+            `clone(CLONE_NEWUSER)`: more kernel attack surface. Prefer
+            turning the tool's own sandbox off.
+          '';
+        };
+        permissions = mkOption {
+          type = types.listOf finishArgType;
+          default = [ ];
+          example = [ "--socket=wayland" ];
+          description = ''
+            Further Flatpak finish-args, applied last (as for
+            `apps.<name>.permissions`).
+          '';
+        };
+      };
+    }
+  );
+
+  x11Type = types.enum [
+    "flatpak"
+    "wayland-preferred"
+    "deny"
+  ];
+  landlockType = types.enum [
+    "auto"
+    "require"
+    "off"
+  ];
+
   appType = types.submodule (
     { name, ... }:
     {
@@ -510,6 +806,32 @@ let
             `zypak`, `disabled` or `unsandboxed-app`; see
             `security.flatnix.chromiumSandbox`. `null` uses that global
             setting for the app's kind.
+          '';
+        };
+        hostTheming = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          example = false;
+          description = "Override `security.flatnix.hostTheming` for this app (`null` = the global setting).";
+        };
+        x11 = mkOption {
+          type = types.nullOr x11Type;
+          default = null;
+          example = "flatpak";
+          description = ''
+            The X11 policy for this entry (see `security.flatnix.x11`);
+            `null` uses the global value. It is the only way to give an app
+            raw X11 next to Wayland under `wayland-preferred`: an
+            `--socket=x11` in `permissions` is rewritten by the policy too.
+          '';
+        };
+        landlock = mkOption {
+          type = types.nullOr landlockType;
+          default = null;
+          example = "off";
+          description = ''
+            Landlock IPC scoping for this entry (see
+            `security.flatnix.landlock`); `null` uses the global value.
           '';
         };
       };
@@ -864,6 +1186,52 @@ in
       // dflt [ "wayland" "securityContext" ] "auto" null
     );
 
+    x11 = mkOption (
+      {
+        type = x11Type;
+        description = ''
+          X11 policy (docs/wayland-only.md). `flatpak`: the permissions as
+          declared. `wayland-preferred`: an app that declares Wayland
+          (`--socket=wayland`, also conditionally) never gets X11 while the
+          session has a Wayland display; its `x11` grant becomes
+          `fallback-x11`, so it still gets X11 on a session without Wayland.
+          An app that declares Wayland but needs X11 anyway (a toolkit
+          without a Wayland backend) then has no window on a Wayland
+          session: the report marks every rewritten app `CHECK`, and
+          `apps.<name>.x11 = "flatpak"` keeps its X11. Apps without Wayland
+          keep X11 (the report flags them); the policy never adds Wayland
+          (grant it with `apps.<name>.permissions`). `deny`: no app gets the
+          X11 socket or `DISPLAY`; X11-only apps do not start, and apps that
+          share the network refuse to start without Landlock
+          (`landlock = "auto"` acts as `"require"` for them). Not covered:
+          an X server that listens on TCP (`-listen tcp`, `ssh -X`) stays
+          reachable for apps with the network, and an app that can also
+          read the X authority cookie (home or host access) gets X11 there;
+          the report marks such apps. Per app: `apps.<name>.x11`.
+        '';
+      }
+      // dflt [ "x11" ] "wayland-preferred" null
+    );
+
+    landlock = mkOption (
+      {
+        type = landlockType;
+        description = ''
+          Landlock IPC scoping (Linux 6.12+, Landlock ABI 6): the sandbox
+          cannot connect to abstract unix sockets created outside it (the X
+          server's, other sandboxes', host services') nor signal processes
+          outside it. Stricter than Flatpak. `auto` uses it when the kernel
+          supports it, `require` refuses to start without it, `off` never
+          uses it. An app that is granted X11 and shares the network only
+          gets the signal scope (libxcb cannot fall back from a refused
+          abstract X11 socket). Without Landlock a network app can reach the
+          X server's abstract socket even when the X11 policy withholds X11;
+          the launcher warns then. Per app: `apps.<name>.landlock`.
+        '';
+      }
+      // dflt [ "landlock" ] "auto" null
+    );
+
     systemdScope = mkOption (
       {
         type = types.bool;
@@ -908,15 +1276,77 @@ in
         {
           type = types.bool;
           description = ''
-            Wire flatpak-portal (`org.freedesktop.portal.Flatpak`) to
-            `flatnix-spawn`, so that flatnix apps can start sub-sandboxes
-            (Spawn, `flatpak-spawn --sandbox`, zypak; docs/spawn.md 2.2).
-            Non-flatnix callers (real Flatpak apps) are passed to
-            `spawn.realFlatpak` unchanged. Which apps may call Spawn is
+            Spawn support for flatnix apps (`org.freedesktop.portal.Flatpak`:
+            sub-sandboxes, `flatpak-spawn --sandbox`, zypak; docs/spawn.md
+            2.2). flatnix runs its own copy of flatpak-portal
+            (`flatnix-flatpak-portal.service`, owning
+            `org.freedesktop.portal.Flatpak`) with `FLATPAK` set to
+            `flatnix-spawn`; Spawn calls from anything that is not a flatnix
+            instance are refused. Which apps may call Spawn is
             `spawn.defaultAccess` / `apps.<name>.spawn`.
+
+            There is only one owner of that bus name per session, and every
+            Spawn client hard-codes it. ${
+              if isNixOS then
+                ''
+                  With `services.flatpak.enable` the system's flatpak-portal
+                  owns it. Unless you choose, flatnix gives way: its own
+                  service is not installed, Flatpak is untouched, Spawn for
+                  flatnix apps is off (`spawn.available = false`) and a
+                  warning says what that affects (docs/spawn.md 2.4). Set
+                  `spawn.interceptFlatpakPortal = true` to get Spawn through
+                  the system's portal, or `spawn.enable = false` to silence
+                  the warning. Setting this to `true` explicitly next to
+                  `services.flatpak.enable` without `interceptFlatpakPortal`
+                  is an evaluation error.''
+              else
+                ''
+                  Standalone, activation looks for another
+                  `org.freedesktop.portal.Flatpak.service` (a host Flatpak).
+                  If it finds one, flatnix gives way: its D-Bus service file
+                  is removed again, Flatpak is untouched, Spawn for flatnix
+                  apps is off and activation prints a warning that says what
+                  that affects (docs/spawn.md 2.4). Set
+                  `spawn.interceptFlatpakPortal = true` (plus
+                  `spawn.realFlatpak`) to get Spawn anyway, or
+                  `spawn.enable = false` to silence the warning. Setting this
+                  to `true` explicitly makes a host portal an activation
+                  error instead.''
+            }
           '';
         }
-        // dflt [ "spawn" "enable" ] isNixOS null
+        // dflt [ "spawn" "enable" ] true null
+      );
+      interceptFlatpakPortal = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Opt-in: route the Spawn calls of the real Flatpak's portal through
+            `flatnix-spawn`, so that flatnix apps get Spawn while a Flatpak
+            installation owns `org.freedesktop.portal.Flatpak`.
+            flatnix-spawn starts sub-sandboxes for flatnix callers and
+            `execv`s `spawn.realFlatpak` with argv, environment and fds
+            unchanged for every other caller (real Flatpak apps), so a bug
+            in flatnix-spawn's caller check would affect them.
+            ${
+              if isNixOS then
+                ''
+                  Needs `services.flatpak.enable`; adds a drop-in with
+                  `FLATPAK=<flatnix-spawn>` to the user unit
+                  `flatpak-portal.service`. Run `systemctl --user restart
+                  flatpak-portal` once after switching. Without
+                  `services.flatpak.enable` it is ignored with a warning and
+                  flatnix runs its own portal for flatnix apps.''
+              else
+                ''
+                  Needs `spawn.realFlatpak` (without it, it is ignored with a
+                  warning); flatnix's own portal unit then also serves real
+                  Flatpak apps (its D-Bus service file in `$XDG_DATA_HOME`
+                  shadows the host's).''
+            }
+          '';
+        }
+        // dflt [ "spawn" "interceptFlatpakPortal" ] false null
       );
       defaultAccess = mkOption (
         {
@@ -939,17 +1369,47 @@ in
       flatpakPortalPackage = mkOption (
         {
           type = types.package;
-          description = "Provides `libexec/flatpak-portal` when flatnix runs the portal itself (no `services.flatpak.enable`).";
+          description = "Provides `libexec/flatpak-portal` for flatnix's own portal unit (`flatnix-flatpak-portal.service`; not used with `interceptFlatpakPortal` on NixOS).";
         }
         // dflt [ "spawn" "flatpakPortalPackage" ] pkgs.flatpak "pkgs.flatpak"
       );
+      available = mkOption {
+        type = types.bool;
+        readOnly = true;
+        description = ''
+          Read-only: whether Spawn for flatnix apps is wired (`enable` and
+          `spawn.enable` on, and, on NixOS, not given way to a system
+          Flatpak: docs/spawn.md 2.4). Features that depend on Spawn read
+          this, not `spawn.enable`. ${
+            if isNixOS then
+              ""
+            else
+              ''
+                Standalone Home Manager cannot see a host Flatpak at
+                evaluation time: this is the configured value, and
+                activation turns Spawn off (with a warning) if it finds a
+                host portal.''
+          }
+        '';
+      };
+      status = mkOption {
+        type = types.str;
+        readOnly = true;
+        description = ''
+          Read-only: `available` as one line for the report (`Spawn: <status>`),
+          e.g. `off (Flatpak enabled, see warning)`.
+        '';
+      };
       realFlatpak = mkOption (
         {
           type = types.nullOr types.str;
           description = ''
-            The real `flatpak` for Spawn calls from non-flatnix callers
-            (`null`: such calls are refused). NixOS: set automatically when
-            `services.flatpak.enable` is on.
+            The real `flatpak` for Spawn calls from non-flatnix callers, used
+            only with `spawn.interceptFlatpakPortal` (`null`: such calls are
+            refused). NixOS: `''${services.flatpak.package}/bin/flatpak` when
+            `null`; standalone Home Manager: required with
+            `interceptFlatpakPortal`. Set when it is not used, it is ignored
+            with a warning.
           '';
         }
         // dflt [ "spawn" "realFlatpak" ] null null
@@ -960,8 +1420,8 @@ in
       let
         modeDoc = ''
           `zypak`: wrapped, and Chromium's own sandbox is kept through zypak
-          and Spawn sub-sandboxes (needs `spawn.enable`; evaluation error
-          otherwise). `disabled`: wrapped, Chromium's own sandbox switched
+          and Spawn sub-sandboxes (needs Spawn, `spawn.available`; an
+          evaluation error otherwise). `disabled`: wrapped, Chromium's own sandbox switched
           off (`ELECTRON_DISABLE_SANDBOX=1` / `--no-sandbox`); renderers are
           isolated only by the flatnix sandbox. `unsandboxed-app`: not
           wrapped at all (build-time passthrough, reason
@@ -977,7 +1437,8 @@ in
             description = ''
               Chromium-family browsers (Chromium, Chrome, Brave, Edge,
               Vivaldi, ...). ${modeDoc} Automatic: `zypak` when
-              `spawn.enable`, else `unsandboxed-app`.
+              `spawn.available`, else `unsandboxed-app` (e.g. with
+              `services.flatpak.enable` and no `spawn.interceptFlatpakPortal`).
             '';
           }
           // dflt [ "chromiumSandbox" "browsers" ] null null
@@ -987,7 +1448,7 @@ in
             type = types.nullOr chromiumSandboxType;
             description = ''
               Electron apps. ${modeDoc} Automatic: `zypak` when
-              `spawn.enable`, else `disabled`.
+              `spawn.available`, else `disabled`.
             '';
           }
           // dflt [ "chromiumSandbox" "electron" ] null null
@@ -997,6 +1458,39 @@ in
     zypakPackage =
       pkgOpt "zypakPackage" ../zypak/package.nix "flatnix.packages.\${system}.zypak"
         "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md 6.1).";
+
+    hostTheming = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Make sandboxed apps follow the host's theme (a flatnix extension;
+          Flatpak shows none of this). At every launch, read-only:
+          the GTK themes and KDE colour schemes of the system
+          profile and the user's Nix profiles (one theme directory or file
+          each, never the profile), the same of `$XDG_DATA_HOME`,
+          `~/.themes` and `~/.icons` (each entry resolved on the host,
+          symlinks followed only into the store or those theme
+          directories); the host's `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
+          (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`) over
+          the app's own `~/.var/app/<id>/config/gtk-{3,4}.0` inside the
+          sandbox; `$XDG_CONFIG_HOME/kdeglobals`; and, for Qt apps, the Qt
+          platform-theme and style plugins that the host's
+          `QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE` and the platform
+          theme's configuration select (an app's own environment only
+          narrows that), with the `$XDG_CONFIG_HOME/<key>` and
+          `share/<key>` directories named like the chosen plugins' keys,
+          taken from the store paths behind the host's Nix profiles (with
+          their closures) and only when linked against the qtbase build in
+          the app's closure. Entries outside the store are bound by fd,
+          opened without following symlinks.
+          `XCURSOR_PATH` covers the mounted icon directories. The only
+          write on the host is an empty mount point
+          `~/.var/app/<id>/config/<dir>`. `false` gives Flatpak's
+          behaviour. Per app: `apps.<name>.hostTheming`.
+        '';
+      }
+      // dflt [ "hostTheming" ] true null
+    );
 
     hostClosureFallback = mkOption (
       {
@@ -1044,6 +1538,39 @@ in
           { default = { }; }
       )
     );
+
+    cli = mkOption {
+      type = types.attrsOf cliType;
+      default = { };
+      example = literalExpression ''
+        {
+          my-agent = {
+            package = pkgs.some-agent;
+            network = true;
+            extraPackages = [ pkgs.git ];
+          };
+        }
+      '';
+      description = ''
+        Sandboxes for command-line tools (docs/cli-sandbox.md), independent
+        of `enable`. Each entry installs its programs as wrappers that run
+        them in a sandbox with the project directory (read-write), a private
+        home `~/.var/cli/<name>` as `$HOME` (the tool keeps its
+        configuration, state and login there) and nothing else of your home,
+        no desktop session and no network unless granted. Also installs
+        `flatnix-shell`, which starts a shell or command in an entry's
+        sandbox. The entry name must match `[A-Za-z_][A-Za-z0-9_-]{0,63}`.
+      '';
+    };
+
+    cliShell.default = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = ''
+        The `cli` entry `flatnix-shell` uses without `-s NAME` (when there
+        is more than one).
+      '';
+    };
   }
   // lib.optionalAttrs isNixOS {
     wrapServicePackages = mkOption {

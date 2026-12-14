@@ -34,6 +34,8 @@ from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import wrap as W  # noqa: E402
+from flatnix_mkprofile import wrapcli as WC  # noqa: E402
 
 
 class PermissionsFlatpakVectors(unittest.TestCase):
@@ -574,6 +576,420 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "everything").spawn_access(None)
 
+    def test_report_spawn_off(self):
+        # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
+        # module has not wired it; nothing when it is on or not asked for.
+        from flatnix_mkprofile.cli import spawn_off_check
+
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        g = {"appId": "org.x.A", "spawn": "sandbox"}
+        msg = spawn_off_check(g, off)
+        self.assertTrue(msg.startswith("CHECK: Spawn access sandbox"), msg)
+        self.assertIn("off (Flatpak enabled, see warning)", msg)
+        self.assertIsNotNone(spawn_off_check(g | {"spawn": "all"}, off))
+        self.assertIsNone(spawn_off_check(g, on))
+        self.assertIsNone(spawn_off_check(g, None))
+        self.assertIsNone(spawn_off_check(g | {"spawn": "none"}, off))
+        self.assertIsNone(spawn_off_check(g | {"spawn": None}, off))
+        self.assertIsNone(spawn_off_check(g | {"passthrough": "excluded"}, off))
+
+    def test_report_chromium_spawn_off(self):
+        # docs/spawn.md 6.4: while Spawn is off, the report says that zypak
+        # needs it instead of offering chromiumSandbox = "zypak" as the fix
+        from flatnix_mkprofile.cli import _row_lines
+
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        browser = {
+            "package": "browser-1",
+            "decision": "passthrough",
+            "reason": "chromium-own-sandbox",
+            "groups": [],
+        }
+        electron = {
+            "package": "el-1",
+            "decision": "wrapped",
+            "reason": None,
+            "groups": [
+                {
+                    "appId": "org.x.El",
+                    "method": "flathub",
+                    "source": "flathub",
+                    "innerSandbox": "disabled",
+                    "innerSandboxDisabled": ["ELECTRON_DISABLE_SANDBOX=1"],
+                }
+            ],
+        }
+        for r, what in ((browser, "NOT sandboxed by flatnix"), (electron, "is DISABLED")):
+            text = "\n".join(_row_lines(r, off))
+            self.assertIn(what, text)
+            self.assertIn(
+                'chromiumSandbox = "zypak" would keep it but needs Spawn, which is'
+                " off (Flatpak enabled, see warning)",
+                text,
+            )
+            for spawn in (on, None):
+                text = "\n".join(_row_lines(r, spawn))
+                self.assertIn('chromiumSandbox = "zypak" keeps it', text)
+                self.assertNotIn("needs Spawn", text)
+
+
+class X11Policy(unittest.TestCase):
+    """docs/wayland-only.md 2: the policy transform over the socket classes
+    of the Flathub database (section 1) and the build_permissions layer."""
+
+    @staticmethod
+    def ctx(*sockets, network=False):
+        c = C.Context()
+        # DB-style load: several sockets in one layer (x11 next to
+        # fallback-x11 is possible there, unlike in one finish-args merge)
+        c.sockets.from_strv(list(sockets))
+        if network:
+            c.merge(C.parse_finish_args(["--share=network"]))
+        return c
+
+    def run_policy(self, sockets, mode):
+        c = self.ctx(*sockets)
+        action = C.apply_x11_policy(c, mode)
+        return action, c.sockets.profile_list()
+
+    def test_db_classes(self):
+        P = self.run_policy
+        # wayland + fallback-x11: nothing to do in any mode but deny
+        for mode in ("flatpak", "wayland-preferred"):
+            self.assertEqual(P(["fallback-x11", "wayland"], mode)[0], "none")
+        self.assertEqual(P(["fallback-x11", "wayland"], "deny"), ("denied", ["wayland"]))
+        # wayland + x11 + fallback-x11: fallback-x11 already wins
+        self.assertEqual(
+            P(["fallback-x11", "wayland", "x11"], "wayland-preferred"),
+            ("none", ["fallback-x11", "wayland", "x11"]),
+        )
+        # wayland + x11: the affected class
+        self.assertEqual(
+            P(["wayland", "x11"], "wayland-preferred"),
+            ("fallback", ["fallback-x11", "wayland"]),
+        )
+        self.assertEqual(P(["wayland", "x11"], "flatpak"), ("none", ["wayland", "x11"]))
+        self.assertEqual(P(["wayland", "x11"], "deny"), ("denied", ["wayland"]))
+        # x11 only: kept (CHECK), or no display under deny
+        self.assertEqual(P(["x11"], "wayland-preferred"), ("kept-x11-only", ["x11"]))
+        self.assertEqual(P(["x11"], "deny"), ("no-display", []))
+        # fallback-x11 (+x11) without wayland
+        self.assertEqual(P(["fallback-x11", "x11"], "wayland-preferred")[0], "no-display")
+        self.assertEqual(P(["fallback-x11", "x11"], "flatpak")[0], "none")
+        # wayland only, nothing
+        for mode in C.X11_MODES:
+            self.assertEqual(P(["wayland"], mode), ("none", ["wayland"]))
+            self.assertEqual(P([], mode), ("none", []))
+
+    def test_conditional_x11(self):
+        c = C.parse_finish_args(["--socket=wayland", "--socket-if=x11:has-wayland"])
+        self.assertEqual(C.apply_x11_policy(c, "wayland-preferred"), "fallback")
+        self.assertEqual(c.sockets.profile_list(), ["fallback-x11", "wayland"])
+        # conditional x11 next to fallback-x11 would still grant on its condition
+        c = self.ctx("wayland", "fallback-x11")
+        c.sockets.ensure("x11").set_allowed_if("has-wayland")
+        self.assertEqual(C.apply_x11_policy(c, "wayland-preferred"), "fallback")
+        self.assertEqual(c.sockets.profile_list(), ["fallback-x11", "wayland"])
+
+    def test_conditional_wayland(self):
+        """A conditional wayland grant is Wayland: the app gets it at launch
+        when the condition holds, so raw X11 next to it is rewritten (it was
+        kept as an x11-only app) and deny leaves it a display."""
+        P = self.run_policy
+        self.assertEqual(
+            P(["if:wayland:has-wayland", "x11"], "wayland-preferred"),
+            ("fallback", ["fallback-x11", "if:wayland:has-wayland"]),
+        )
+        self.assertEqual(
+            P(["if:wayland:has-wayland", "x11"], "deny"),
+            ("denied", ["if:wayland:has-wayland"]),
+        )
+        c = C.parse_finish_args(["--socket-if=wayland:has-wayland", "--socket=x11"])
+        self.assertEqual(C.x11_grants(c), (True, "always", False))
+        f = C.x11_policy_conflict
+        self.assertIsNotNone(f(["if:wayland:has-wayland", "x11"], "wayland-preferred"))
+        self.assertIsNone(f(["fallback-x11", "if:wayland:has-wayland"], "wayland-preferred"))
+
+    def test_never_adds_wayland(self):
+        """The policy only narrows the app's own grants: an x11-only app is
+        never given wayland (no per-runtime upgrade, wayland-only.md 0)."""
+        with self.assertRaises(TypeError):
+            C.apply_x11_policy(self.ctx("x11"), "wayland-preferred", True)
+        for mode in C.X11_MODES:
+            _a, out = self.run_policy(["x11"], mode)
+            self.assertNotIn("wayland", out, mode)
+
+    def test_invalid_mode(self):
+        with self.assertRaises(C.ContextError):
+            C.apply_x11_policy(C.Context(), "wayland-only")
+
+    def test_conflicts(self):
+        f = C.x11_policy_conflict
+        self.assertIsNone(f(["wayland", "x11"], "flatpak"))
+        self.assertIsNotNone(f(["wayland", "x11"], "wayland-preferred"))
+        self.assertIsNone(f(["fallback-x11", "wayland", "x11"], "wayland-preferred"))
+        self.assertIsNotNone(
+            f(["fallback-x11", "if:x11:has-wayland", "wayland"], "wayland-preferred")
+        )
+        self.assertIsNone(f(["x11"], "wayland-preferred"))
+        self.assertIsNotNone(f(["fallback-x11", "wayland"], "deny"))
+        self.assertIsNotNone(f(["x11"], "deny"))
+        self.assertIsNone(f(["wayland"], "deny"))
+        # every policy result is consistent with its own mode
+        for socks in (
+            ["wayland", "x11"],
+            ["x11"],
+            ["fallback-x11", "x11"],
+            ["wayland"],
+            ["if:wayland:has-wayland", "x11"],
+        ):
+            for mode in C.X11_MODES:
+                _a, out = self.run_policy(socks, mode)
+                self.assertIsNone(f(out, mode), (socks, mode, out))
+
+    def test_conflict_conditional_fallback(self):
+        """A bare name followed by `if:<name>:<cond>` is only a conditional
+        grant (flatpak_permissions_from_strv): such a fallback-x11 does not
+        override an unconditional x11, so the profile contradicts
+        wayland-preferred (the launcher would rewrite it; the check must
+        refuse it, as the Rust check does)."""
+        f = C.x11_policy_conflict
+        for socks in (
+            ["fallback-x11", "if:fallback-x11:!has-wayland", "wayland", "x11"],
+            ["if:fallback-x11:!has-wayland", "wayland", "x11"],
+        ):
+            self.assertIsNotNone(f(socks, "wayland-preferred"), socks)
+            self.assertIsNotNone(f(socks, "deny"), socks)
+        # what the policy writes: an unconditional fallback-x11
+        self.assertIsNone(f(["fallback-x11", "wayland", "x11"], "wayland-preferred"))
+        # x11 bare + conditional is a conditional x11: still a conflict
+        self.assertIsNotNone(
+            f(["fallback-x11", "wayland", "x11", "if:x11:has-wayland"], "wayland-preferred")
+        )
+        # a conditional fallback-x11 alone is still X11 under deny
+        self.assertIsNotNone(f(["if:fallback-x11:!has-wayland", "wayland"], "deny"))
+        with self.assertRaises(C.ContextError):
+            f(["if:x11"], "deny")
+
+
+class DisplayPolicyLayer(unittest.TestCase):
+    """build_permissions: the policy:x11 layer, per-app keys."""
+
+    def plan(self, overrides=None, options=None, kind=None, extra_args=None):
+        from flatnix_mkprofile.wrap import Group, Plan
+
+        class P(Plan):
+            def __init__(self):
+                self.pkg = {"name": "fake-1.0", "pname": "fake"}
+                self.spec = {"profileDefaults": {"options": options or {}}}
+                self.overrides = overrides or {}
+                self.nix_overrides = {}
+
+            def inner_sandbox_reason(self, g):
+                return (kind, "closure") if kind else (None, None)
+
+        p = P()
+        g = Group("SELF")
+        g.owners = {"SELF"}
+        g.app_id = "org.example.Fake"
+        g.res = {"matched": False, "method": "own-id"}
+        p.group_pname = lambda _g: "fake"
+        return p, g
+
+    def build(self, **kw):
+        p, g = self.plan(**kw)
+        source, layers, perms, _env, ctx = p.build_permissions(g)
+        return g, layers, perms
+
+    def test_default_is_wayland_preferred(self):
+        g, layers, perms = self.build(overrides={"fake": {"permissions": ["--socket=x11"]}})
+        self.assertEqual(g.x11["mode"], "wayland-preferred")
+        self.assertEqual(g.x11["action"], "fallback")
+        self.assertTrue(g.x11["userGranted"])
+        self.assertEqual(layers[-1], "policy:x11=wayland-preferred")
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+        self.assertEqual(g.landlock, "auto")
+
+    def test_strict_unchanged(self):
+        g, layers, perms = self.build()
+        self.assertEqual(layers, ["strict"])
+        self.assertEqual(g.x11["action"], "none")
+        self.assertFalse(g.x11["userGranted"])
+
+    def test_per_app_key_by_pname_and_app_id(self):
+        perms_x11 = ["--socket=x11"]
+        g, layers, perms = self.build(
+            overrides={"fake": {"permissions": perms_x11, "x11": "flatpak"}},
+            options={"x11": "deny"},
+        )
+        self.assertEqual((g.x11["mode"], g.x11["action"]), ("flatpak", "none"))
+        self.assertIn("x11", perms["context"]["sockets"])
+        g, _l, perms = self.build(
+            overrides={"org.example.Fake": {"x11": "deny", "landlock": "require"}},
+        )
+        self.assertEqual((g.x11["mode"], g.x11["action"]), ("deny", "denied"))
+        self.assertEqual(perms["context"]["sockets"], ["wayland"])
+        self.assertEqual(g.landlock, "require")
+        # the package-name entry is applied after the app-ID entry and wins
+        g, _l, _p = self.build(
+            overrides={"org.example.Fake": {"x11": "deny"}, "fake": {"x11": "flatpak"}},
+        )
+        self.assertEqual(g.x11["mode"], "flatpak")
+
+    def test_invalid_values(self):
+        from flatnix_mkprofile.wrap import BuildError
+
+        with self.assertRaises(BuildError):
+            self.build(options={"x11": "never"})
+        with self.assertRaises(BuildError):
+            self.build(overrides={"fake": {"landlock": "yes"}})
+
+    def test_x11_with_network(self):
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": ["--socket=x11", "--share=network"],
+                }
+            }
+        )
+        self.assertEqual(g.x11["action"], "kept-x11-only")
+        self.assertTrue(g.x11["withNetwork"])
+        self.assertFalse(g.x11["withheldWithNetwork"])
+
+    def test_x11_withheld_with_network(self):
+        perms = ["--socket=wayland", "--socket=x11", "--share=network"]
+        for mode, withheld in (("deny", True), ("wayland-preferred", True), ("flatpak", False)):
+            g, _l, _p = self.build(
+                overrides={
+                    "fake": {
+                        "replacePermissions": True,
+                        "permissions": perms,
+                        "x11": mode,
+                        "landlock": "off",
+                    }
+                }
+            )
+            self.assertEqual(g.x11["withheldWithNetwork"], withheld, mode)
+            self.assertEqual(g.x11["withNetwork"], not withheld, mode)
+        # no network: nothing reachable
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {"replacePermissions": True, "permissions": perms[:2], "x11": "deny"}
+            }
+        )
+        self.assertFalse(g.x11["withheldWithNetwork"])
+
+    def test_no_toolkit_settings(self):
+        """The policy adds no per-toolkit variables or arguments and no
+        wayland grant for a detected Electron/Chromium runtime (owner rule:
+        no per-tool knowledge, wayland-only.md 0)."""
+        for kind in ("electron", "chromium"):
+            g, layers, perms = self.build(kind=kind)
+            self.assertFalse(any(ln.startswith("nix-ozone") for ln in layers), layers)
+            env = perms["environment"]
+            for k in ("ELECTRON_OZONE_PLATFORM_HINT", "NIXOS_OZONE_WL"):
+                self.assertNotIn(k, env)
+            self.assertFalse(any("ozone" in a for a in g.extra_args), g.extra_args)
+            # x11-only: kept (CHECK), not upgraded to wayland
+            g, layers, perms = self.build(
+                kind=kind,
+                overrides={"fake": {"replacePermissions": True, "permissions": ["--socket=x11"]}},
+            )
+            self.assertEqual(g.x11["action"], "kept-x11-only")
+            self.assertEqual(perms["context"]["sockets"], ["x11"])
+            g, layers, perms = self.build(
+                kind=kind,
+                overrides={
+                    "fake": {
+                        "replacePermissions": True,
+                        "permissions": ["--socket=x11"],
+                        "x11": "deny",
+                    }
+                },
+            )
+            self.assertEqual(g.x11["action"], "no-display")
+            self.assertEqual(perms["context"]["sockets"], [])
+
+    def test_tcp_display_with_home(self):
+        """X11 withheld from a network app: a TCP X server stays reachable;
+        with home (or host) access the app can also read the cookie, so the
+        manifest flags it (wayland-only.md 8, TCP X displays)."""
+        base = ["--socket=wayland", "--socket=x11", "--share=network"]
+        for fs, mode, want in (
+            ("--filesystem=home", "deny", True),
+            ("--filesystem=host", "deny", True),
+            ("--filesystem=home:ro", "wayland-preferred", True),
+            ("--filesystem=xdg-download", "deny", False),
+            ("--filesystem=home", "flatpak", False),
+        ):
+            g, _l, _p = self.build(
+                overrides={
+                    "fake": {"replacePermissions": True, "permissions": base + [fs], "x11": mode}
+                }
+            )
+            self.assertEqual(g.x11["tcpWithHome"], want, (fs, mode))
+        # no network: nothing to reach
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": base[:2] + ["--filesystem=home"],
+                    "x11": "deny",
+                }
+            }
+        )
+        self.assertFalse(g.x11["tcpWithHome"])
+        # X11 kept (x11-only app): it has X11 anyway, no extra flag
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": ["--socket=x11", "--share=network", "--filesystem=home"],
+                }
+            }
+        )
+        self.assertFalse(g.x11["tcpWithHome"])
+
+    def test_report_lines(self):
+        from flatnix_mkprofile.cli import x11_flags
+
+        def flags(action, mode="wayland-preferred", **kw):
+            return x11_flags({"x11": {"mode": mode, "action": action, **kw}, "landlock": "auto"})
+
+        self.assertIn("CHECK: X11 app: can read input of other X11 apps", flags("kept-x11-only")[0])
+        self.assertIn("will not start", flags("no-display", "deny")[0])
+        self.assertIn("apps.<name>.permissions", flags("fallback", userGranted=True)[0])
+        # a rewritten app may lose its only display: CHECK, not NOTE
+        self.assertTrue(flags("fallback")[0].startswith("CHECK: x11 -> fallback-x11"))
+        self.assertIn('apps.<name>.x11 = "flatpak"', flags("fallback")[0])
+        self.assertEqual(flags("none"), [])
+        # X11 withheld from a network app without the abstract-socket scope
+        off = {"landlock": "off"}
+        for mode, action in (("deny", "denied"), ("wayland-preferred", "fallback")):
+            g = {"x11": {"mode": mode, "action": action, "withheldWithNetwork": True}}
+            self.assertIn("landlock = off with the network", x11_flags(g | off)[-1])
+            self.assertFalse(
+                any("landlock = off" in ln for ln in x11_flags(g | {"landlock": "auto"}))
+            )
+        self.assertIn("abstract-socket scoping off", flags("kept-x11-only", withNetwork=True)[1])
+        # TCP X display + cookie readable: CHECK in every landlock mode
+        for ll in ("auto", "require", "off"):
+            g = {"x11": {"mode": "deny", "action": "denied", "tcpWithHome": True}, "landlock": ll}
+            self.assertTrue(any(ln.startswith("CHECK:") and "TCP" in ln for ln in x11_flags(g)), ll)
+        self.assertFalse(any("TCP" in ln for ln in flags("denied", "deny")))
+        self.assertEqual(
+            x11_flags(
+                {
+                    "x11": {"mode": "flatpak", "action": "none", "withNetwork": True},
+                    "landlock": "off",
+                }
+            ),
+            [],
+        )
+
 
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):
@@ -596,6 +1012,134 @@ class KeyFileAndExec(unittest.TestCase):
         self.assertEqual(K.parse_exec(K.join_exec(["a b", 'q"`$\\'])), ["a b", 'q"`$\\'])
         self.assertEqual(K.escape("a\\b"), "a\\\\b")
         self.assertEqual(K.unescape("a\\\\b\\s"), "a\\b ")
+
+
+class CliWrapper(unittest.TestCase):
+    """flatnix-mkprofile wrap-cli (docs/cli-sandbox.md 6.4): the profile is
+    the empty base context plus the entry's options; nothing names a tool."""
+
+    STORE = "/nix/store/" + "0" * 32
+
+    def spec(self, **kw):
+        s = {"name": "t", "cli": {}}
+        s.update(kw)
+        return s
+
+    def test_layers_from_options_only(self):
+        layers, perms, extra = WC.build_permissions(self.spec())
+        self.assertEqual(layers, ["cli"])
+        ctx = perms["context"]
+        self.assertEqual(
+            (ctx["shared"], ctx["sockets"], ctx["devices"], ctx["filesystems"]), ([], [], [], [])
+        )
+        self.assertEqual(extra, [])
+        layers, perms, _ = WC.build_permissions(
+            self.spec(
+                network=True,
+                allowSshAgent=True,
+                permissions=["--socket=wayland"],
+                env={"A": "1", "B": None},
+            ),
+        )
+        self.assertEqual(layers, ["cli", "cli:network", "cli:allowSshAgent", "cli:permissions"])
+        self.assertEqual(perms["context"]["shared"], ["network"])
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["ssh-auth", "wayland"])
+        self.assertEqual(perms["environment"], {"A": "1", "B": None})
+        with self.assertRaises(W.BuildError):
+            WC.build_permissions(self.spec(permissions=["--filesystem=xdg-run/.flatpak"]))
+
+    def test_runtime_detection_is_generic(self):
+        # the kind comes from the engine signatures of what the entry's
+        # programs exec (engine.py), never from package or program names
+        host = frozenset({G.SUID_HOST, G.SUID_API})
+        for sigs, kind in ((host | {G.ELECTRON_SWITCH}, "electron"), (host, "chromium")):
+            hit = D.Hit("/nix/store/x/libexec/x", frozenset(), True, [], None, sigs, True)
+            scanner = EngineSignals.Scanner([hit])
+            self.assertEqual(WC.inner_sandbox_kind(["/nix/store/w/bin/app"], [], scanner), kind)
+        self.assertIsNone(WC.inner_sandbox_kind([], [], EngineSignals.Scanner([])))
+        self.assertIsNone(
+            WC.inner_sandbox_kind(["/nix/store/w/bin/app"], [], EngineSignals.Scanner([]))
+        )
+        layers, perms, _ = WC.build_permissions(self.spec(), "electron")
+        self.assertIn("cli:electron", layers)
+        self.assertEqual(perms["environment"]["ELECTRON_DISABLE_SANDBOX"], "1")
+        layers, perms, _ = WC.build_permissions(self.spec(allowUserNamespaces=True), "electron")
+        self.assertNotIn("cli:electron", layers)
+        _, _, extra = WC.build_permissions(self.spec(), "chromium")
+        self.assertEqual(extra, ["--no-sandbox"])
+
+    def test_names_and_paths(self):
+        for bad in ("", "a b", "-x", "a/b", "x" * 65):
+            with self.assertRaises(W.BuildError):
+                WC.plan(self.spec(name=bad, shell=self.STORE + "-bash/bin/bash"), {})
+        self.assertIsNone(WC.PROGRAM_RE.match(".hidden"))
+        self.assertIsNone(WC.PROGRAM_RE.match("a/b"))
+
+    def full_spec(self, **cli):
+        sh = self.STORE + "-bash"
+        spec = {
+            "name": "t",
+            "shell": sh + "/bin/bash",
+            "cli": cli,
+            "fhs": {"binSh": sh + "/bin/sh", "usrBinEnv": sh + "/bin/env"},
+            "profileDefaults": {
+                "hostClosures": {},
+                "seccomp": {"filtersDir": sh},
+                "tools": {},
+                "flatpakInfo": {},
+            },
+            "launcher": sh + "/bin/flatnix-run",
+            "wrapperShell": sh + "/bin/sh",
+        }
+        return spec, {sh: []}
+
+    def test_landlock_and_host_theming(self):
+        # Landlock IPC scoping follows security.flatnix.landlock (auto when
+        # unset); host theming is never on in a cli sandbox (no host home).
+        opts = WC.plan(*self.full_spec())["profile"]["options"]
+        self.assertEqual((opts["landlock"], opts["hostTheming"]), ("auto", False))
+        spec, closures = self.full_spec()
+        spec["profileDefaults"]["options"] = {"landlock": "off"}
+        opts = WC.plan(spec, closures)["profile"]["options"]
+        self.assertEqual((opts["landlock"], opts["hostTheming"]), ("off", False))
+
+    def test_project_options_are_generic(self):
+        # the owner's rule: no tool's configuration files or layout in the
+        # builder (no git configuration, no repository layout). The one
+        # exception, the default of protectHostExecuted, is a Nix default
+        # (lib/cli-host-executed.nix) that reaches the builder as data.
+        cli = WC.plan(*self.full_spec())["profile"]["cli"]
+        self.assertEqual(
+            cli["project"],
+            {
+                "mode": "cwd",
+                "path": None,
+                "rootMarkers": [],
+                "readOnly": [],
+                "readOnlyIfPresent": [],
+            },
+        )
+        self.assertNotIn("git", json.dumps(cli).lower())
+        self.assertEqual(cli["binds"], [])
+        cli = WC.plan(
+            *self.full_spec(projectRootMarkers=["flake.nix", ".hg"], projectReadOnly=[".envrc"])
+        )["profile"]["cli"]
+        self.assertEqual(cli["project"]["rootMarkers"], ["flake.nix", ".hg"])
+        self.assertEqual(cli["project"]["readOnly"], [".envrc"])
+        cli = WC.plan(*self.full_spec(protectHostExecuted=[".hg/hgrc", "a/b"]))["profile"]["cli"]
+        self.assertEqual(cli["project"]["readOnlyIfPresent"], [".hg/hgrc", "a/b"])
+        for bad in ("/abs", "a/../b", "a//b", "."):
+            for opt in ("projectReadOnly", "protectHostExecuted"):
+                with self.assertRaises(W.BuildError):
+                    WC.plan(*self.full_spec(**{opt: [bad]}))
+        cli = WC.plan(*self.full_spec(projectDir="/srv/p"))["profile"]["cli"]
+        self.assertEqual((cli["project"]["mode"], cli["project"]["path"]), ("path", "/srv/p"))
+        for bad in ("", ".", "..", "a/b"):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(projectRootMarkers=[bad]))
+        for bad in ("cwd-git-root", "rel/path"):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(projectDir=bad))
 
 
 def _elf64(rodata=b"", other=b""):

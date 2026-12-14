@@ -19,9 +19,12 @@ from . import engine as engine_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
+    LANDLOCK_MODES,
     MODE_NONE,
+    X11_MODES,
     Context,
     ContextError,
+    apply_x11_policy,
     broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
@@ -31,6 +34,7 @@ from .context import (
     refused_filesystem_reason,
     strict_context,
     strip_escape_grants,
+    x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
@@ -206,6 +210,12 @@ CHROMIUM_SANDBOX_DEFAULTS = {"browsers": "unsandboxed-app", "electron": "disable
 ZYPAK_DEFAULT_HELPER = "chrome-sandbox"
 # Other file names are left to the exec hook (CHROME_DEVEL_SANDBOX).
 HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$")
+# Filesystem grants that expose the user's X authority file (~/.Xauthority
+# or wherever $XAUTHORITY points below the home directory).
+X11_COOKIE_FILESYSTEMS = ("home", "host")
+# Library defaults of the global options (lib/wrapPackage.nix sets them too).
+DEFAULT_X11 = "wayland-preferred"
+DEFAULT_LANDLOCK = "auto"
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -1985,6 +1995,9 @@ class Plan:
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+        # X11 policy: last layer, over the user's (the profile, the report
+        # and /.flatpak-info all come from this context)
+        self.apply_display_policy(g, ctx, entries, layers)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
         for fs in list(ctx.filesystems):
             r = refused_filesystem_reason(fs)
@@ -1995,6 +2008,62 @@ class Plan:
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def app_option(self, entries, key, allowed, default):
+        """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,
+        then package name), else the global option, else `default`."""
+        val = ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(key) or default
+        for name, ent in entries:
+            if ent.get(key) is not None:
+                val = ent[key]
+                where = f"apps.{name}.{key}"
+                break
+        else:
+            where = key
+        if val not in allowed:
+            raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
+        return val
+
+    def apply_display_policy(self, g, ctx, entries, layers):
+        """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
+        the app's own X11 grants; it never adds `wayland` or per-toolkit
+        settings (docs/wayland-only.md 0)."""
+        mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
+        g.landlock = self.app_option(
+            list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
+        )
+        user_x11 = False
+        for _k, ent in entries:
+            for a in ent.get("permissions") or []:
+                if a in ("--socket=x11", "--socket=fallback-x11") or a.startswith(
+                    "--socket-if=x11:"
+                ):
+                    user_x11 = True
+        action = apply_x11_policy(ctx, mode)
+        if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
+            layers.append(f"policy:x11={mode}")
+        _wayland, x11, fallback = x11_grants(ctx)
+        network = ctx.shares.allows_unconditionally("network")
+        x11_kept = x11 == "always" and not fallback
+        withheld_net = mode != "flatpak" and network and not x11_kept
+        g.x11 = {
+            "mode": mode,
+            "action": action,
+            "userGranted": user_x11 and action in ("fallback", "denied"),
+            # X11 reachable on a Wayland session together with the host
+            # network: the launcher then scopes signals only (wayland-only.md 3.3)
+            "withNetwork": x11_kept and network,
+            # the policy withholds X11 (at least on a Wayland session) from an
+            # app with the host network: only Landlock's abstract-socket scope
+            # keeps it off the X server's @/tmp/.X11-unix/X<n> (3.3)
+            "withheldWithNetwork": withheld_net,
+            # ... and nothing keeps it off an X server that listens on TCP
+            # (`-listen tcp`, `ssh -X` forwarding on localhost:60<n>): with
+            # the home directory it can also read the X authority cookie
+            # (wayland-only.md 8, "TCP X displays")
+            "tcpWithHome": withheld_net
+            and bool(broad_filesystem_grants(ctx, X11_COOKIE_FILESYSTEMS)),
+        }
 
     def group_engine(self, g):
         """The browser engine the group's programs run (engine.py, cached):
@@ -2069,7 +2138,7 @@ class Plan:
         if not z.get("package") or not z.get("launch"):
             raise BuildError(
                 'chromiumSandbox = "zypak" but the spec has no zypak package'
-                " (security.flatnix.spawn.enable must be true)"
+                " (it needs Spawn: security.flatnix.spawn.available)"
             )
         return z
 
@@ -2323,8 +2392,13 @@ class Plan:
                 ("systemdScope", True),
                 ("documentPortal", True),
                 ("a11yBus", True),
+                ("hostTheming", True),
             ):
                 opts.setdefault(k, v)
+            opts["hostTheming"] = self.host_theming(g, opts["hostTheming"])
+            # the group's effective policies (per-app keys over the globals)
+            opts["x11"] = g.x11["mode"]
+            opts["landlock"] = g.landlock
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3016,6 +3090,23 @@ class Plan:
 
     # -- manifest ----------------------------------------------------------
 
+    def host_theming(self, g, default):
+        """`options.hostTheming`: the last `apps.<key>.hostTheming` that is
+        set (appId-keyed, then pname-keyed entry), else `default`."""
+        for _key, ent in self.override_entries(g):
+            if ent.get("hostTheming") is not None:
+                default = bool(ent["hostTheming"])
+        return default
+
+    def group_host_theming(self, g):
+        """For the manifest and the report: the profile's value, or (classify
+        runs, no profile options) the value it would get."""
+        opts = (g.profile or {}).get("options")
+        if opts is not None and "hostTheming" in opts:
+            return opts["hostTheming"]
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        return self.host_theming(g, defaults.get("hostTheming", True))
+
     @staticmethod
     def inner_sandbox_disabled(g):
         """How the final profile switches Chromium's own sandbox off (after
@@ -3052,6 +3143,9 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+                "hostTheming": None if g.passthrough else self.group_host_theming(g),
+                "x11": getattr(g, "x11", None),
+                "landlock": getattr(g, "landlock", None),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "launcherDefault": g.launcher_default,
@@ -3060,6 +3154,8 @@ class Plan:
                 "evidence": list(g.evidence),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
+                # profile options.spawn (docs/spawn.md 5.1); null: none
+                "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
             }
             if g.inner and not g.passthrough:
                 d["innerSandbox"] = "zypak" if g.inner[3] == "zypak" else "disabled"

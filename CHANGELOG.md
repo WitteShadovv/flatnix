@@ -11,32 +11,61 @@ The first release (v1). Everything below is new.
 
 ### Spawn (v2, phase P1)
 
-- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps: sub-sandboxes
-  (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream flatpak-portal
-  stays the D-Bus front end; its `FLATPAK` program is the new
-  `flatnix-spawn`, which passes real Flatpak apps to the real `flatpak`
-  unchanged and builds sub-sandboxes for flatnix apps that are strictly
-  narrower than the caller (docs/spawn.md). Every launch writes an
-  instance record (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
+- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps, on by default:
+  sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream
+  flatpak-portal stays the D-Bus front end; its `FLATPAK` program is the new
+  `flatnix-spawn`, which builds sub-sandboxes for flatnix apps that are
+  strictly narrower than the caller (docs/spawn.md). By default flatnix
+  runs its own portal (`flatnix-flatpak-portal.service`) for flatnix apps
+  and leaves Flatpak alone. Every launch writes an instance record
+  (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
   `FLATNIX_INSTANCE_ID` into `run-environ`.
-- Options `spawn.{enable,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
+- Opt-in `spawn.interceptFlatpakPortal`: the system Flatpak's
+  `flatpak-portal.service` starts `flatnix-spawn`, which passes real Flatpak
+  apps' Spawn calls to the real `flatpak` unchanged.
+- With `services.flatpak.enable` and no choice, flatnix gives way (both
+  portals need the same bus name; docs/spawn.md §2.4): no error, its own
+  Spawn service is not installed, Flatpak is untouched, Spawn for flatnix
+  apps is off, and a warning says what that affects (flatnix apps that
+  use Spawn) and names `spawn.interceptFlatpakPortal = true` and
+  `spawn.enable = false` (silences it). Standalone Home Manager does the
+  same when activation finds a host Flatpak's portal: it prints the
+  warning, succeeds, takes flatnix's D-Bus service file out again and
+  stops flatnix's portal if it is running. An explicit
+  `spawn.enable = true` there is an error. `interceptFlatpakPortal`
+  without `services.flatpak.enable` (standalone Home Manager: without
+  `spawn.realFlatpak`) and `spawn.realFlatpak` where it is not used are
+  ignored with a warning, not an error. Read-only `spawn.available`
+  and `spawn.status` give the effective state; the report starts with
+  `Spawn: <status>` and marks apps that ask for Spawn while it is off.
+  On NixOS a system or user package that brings its own
+  `org.freedesktop.portal.Flatpak` service without
+  `services.flatpak.enable` fails the build (`system.checks`).
+- Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`,
+  read-only `spawn.{available,status}`,
   and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
 - Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
   CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
   to the spawned process.
-- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn` and
-  `eval-spawn-portal-version`.
+- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn`
+  (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
+  `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
 
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 
 - `security.flatnix.chromiumSandbox.{browsers,electron}` and
   `apps.<name>.chromiumSandbox`: `zypak`, `disabled` or `unsandboxed-app`
-  (docs/spawn.md §6). Default with `spawn.enable` (NixOS): `zypak` for both,
+  (docs/spawn.md §6). Default when Spawn is available (`spawn.available`;
+  not with `services.flatpak.enable` unless `interceptFlatpakPortal`):
+  `zypak` for both,
   so Chromium-family browsers and Electron apps keep Chromium's own sandbox:
   its sandboxed zygote and every renderer run in Spawn sub-sandboxes with
   Chromium's seccomp-bpf filter on top of flatnix's (chrome://sandbox:
   "adequately sandboxed"). Without Spawn: browsers are not wrapped
-  (`chromium-own-sandbox`), Electron apps keep `ELECTRON_DISABLE_SANDBOX=1`.
+  (`chromium-own-sandbox`), Electron apps keep `ELECTRON_DISABLE_SANDBOX=1`;
+  the report and the Spawn-off warning say so.
+- The CLI sandboxes (`security.flatnix.cli`) detect Electron and Chromium
+  runtimes by the same engine signatures instead of store names.
 - `packages.<system>.zypak`: zypak with two patches (glibc ≥ 2.33 symbols,
   every sandbox-helper path) and flatnix's entry into it
   (`flatnix-zypak-launch`, an exec hook for nixpkgs' wrapper scripts).
@@ -81,6 +110,27 @@ The first release (v1). Everything below is new.
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping
   directories.
+- X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
+  `wayland-preferred`: an app that declares Wayland (also conditionally)
+  gets X11 only on a session without Wayland (its `x11` grant becomes
+  `fallback-x11`). The policy only takes grants away; it adds no
+  `wayland` and no toolkit-specific settings. `deny` removes the X11
+  socket and `DISPLAY` everywhere (an X server that listens on TCP stays
+  reachable for network apps; the report flags those that can also read
+  the cookie), and
+  `flatpak` keeps the declared permissions. The report marks X11 apps and
+  every rewritten app `CHECK`. This changes what Flathub-matched apps with
+  `wayland` and `x11` get on a Wayland session (234 Flathub apps); those
+  that need X11 anyway (Java AWT/Swing, SDL's x11 driver, Wine's X11
+  driver) have no window there until `apps.<name>.x11 = "flatpak"` is set.
+- Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
+  6.12+): the sandbox cannot connect to abstract unix sockets created
+  outside it (with `--share=network`: the X server's, other sandboxes',
+  host services') nor signal processes outside it. Apps granted X11 and the
+  network get the signal scope only. Stricter than Flatpak. Without
+  Landlock, an app with the network refuses to start under `x11 = "deny"`
+  (`apps.<name>.landlock = "off"` accepts the risk), and under `wayland-preferred` the launcher warns that the X server's
+  abstract socket stays reachable.
 - Launch points are rewritten: `bin/*`, desktop files, D-Bus services,
   systemd user units and autostart entries all go through the launcher.
   Shell start-up and completion scripts and plugin directories of sandboxed
@@ -115,6 +165,33 @@ The first release (v1). Everything below is new.
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
 
+- Opt-in sandboxes for command-line tools and coding agents:
+  `security.flatnix.cli.<name>` (NixOS and Home Manager, independent of
+  `enable`) wraps a tool's programs so they run with the project directory
+  read-write, a private home `~/.var/cli/<name>` as `$HOME` (the tool keeps
+  its configuration and login there; nothing is configured per tool or
+  per project format), files that host programs run by themselves
+  read-only when present (`protectHostExecuted`, by default a
+  repository's `.git/config`, `.git/config.worktree` and `.git/hooks`,
+  `.envrc` and `.direnv` at the project root: the one built-in list, a
+  documented exception to the no-per-tool-knowledge rule; the launcher
+  says when the root is a directory of repositories it does not cover,
+  and refuses to start when a link was planted at one of the paths), the paths you
+  list in `projectReadOnly` read-only, and no session bus, display, network, SSH agent or Nix daemon unless
+  granted. The project directory is never a system directory, the home
+  directory or one of its ancestors, or a directory every user can write
+  (such as `/tmp`), and it is bound from the directory the launcher
+  checked. `projectRootMarkers` makes the project the nearest directory
+  with one of the names you list. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
+  command in the same sandbox. Grants: `network`, `portals`,
+  `allowSshAgent`, `allowNixDaemon`, `allowUserNamespaces` (with
+  flatnix-only `userns` seccomp variants), `binds`, `envPassthrough`,
+  `inheritPath`, `homePerProject`. Landlock IPC scoping follows
+  `security.flatnix.landlock` as for apps (host abstract sockets and
+  signals out of reach, also with `network`); host theming is off (the
+  launcher ignores `hostTheming` for cli profiles). See
+  `docs/cli-sandbox.md`.
+
 ### Configuration
 
 - Per-app overrides in `security.flatnix.apps.<name>`, keyed by package name
@@ -133,6 +210,24 @@ The first release (v1). Everything below is new.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
   `$XDG_DATA_HOME/flatnix/overrides` at launch.
+- `hostTheming` (on by default; per app `apps.<name>.hostTheming`): sandboxed
+  apps follow the host's theme. The host's GTK themes, `~/.themes`,
+  `~/.icons`, `~/.config/gtk-3.0` and `gtk-4.0` (`settings.ini`, `gtk.css`),
+  `kdeglobals` and the `~/.config/<key>` directories of the selected Qt
+  plugins are mounted read-only, symlinks followed only into the store and
+  the theme directories; `XCURSOR_PATH` covers the mounted icon
+  directories. KDE colour schemes and the `share/<key>` theme directories
+  of the selected Qt plugins are mounted like GTK themes. Qt apps get the
+  platform-theme and style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
+  `QT_STYLE_OVERRIDE`, a style key in the platform theme's configuration)
+  from the store paths behind the host's Nix profiles, with their closures,
+  for the app's Qt major version and only when linked against the qtbase
+  build in the app's closure; absolute paths in the plugins' configuration
+  are rewritten to resolve inside (store files only, never of a profile,
+  the system or `/etc`). No plugin is known by name: everything follows
+  from the chosen plugins' metadata keys, and an app's own environment can
+  only narrow the host's selection. Entries outside the store are bound by
+  fd, opened without following links, so a swapped symlink mounts nothing. More permissive than Flatpak; `false` gives Flatpak's behaviour.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
   the modules. The lib functions take `desktopComponents` and

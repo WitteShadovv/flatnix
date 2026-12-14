@@ -3,8 +3,9 @@
 # vm-zypak: Chromium and Electron keep their own sandbox inside flatnix
 # through zypak and Spawn sub-sandboxes (docs/spawn.md 6, 10.3). chromium,
 # element-desktop and signal-desktop from the binary cache, in the headless
-# sway session with software rendering, flatpak-portal wired to
-# flatnix-spawn (mode B), `chromiumSandbox = { browsers = "zypak";
+# sway session with software rendering, Spawn in its default mode A
+# (flatnix's own flatnix-flatpak-portal.service, no services.flatpak;
+# docs/spawn.md 2.2), `chromiumSandbox = { browsers = "zypak";
 # electron = "zypak"; }`:
 #
 #   * profiles: layer nix-zypak:<why>, command.wrapper =
@@ -86,7 +87,6 @@ in
       ];
       virtualisation.memorySize = lib.mkForce 4096;
       virtualisation.cores = lib.mkForce 4;
-      services.flatpak.enable = true;
       security.flatnix = {
         enable = true;
         chromiumSandbox = {
@@ -159,7 +159,7 @@ in
 
       def portal_journal() -> str:
           return machine.execute(
-              "journalctl --no-pager -o cat _SYSTEMD_USER_UNIT=flatpak-portal.service | tail -n 80"
+              "journalctl --no-pager -o cat _SYSTEMD_USER_UNIT=flatnix-flatpak-portal.service | tail -n 80"
           )[1]
 
 
@@ -167,9 +167,9 @@ in
           start_session()
 
       if not CFG["preconditionsOnly"]:
-          with subtest("flatpak-portal runs flatnix-spawn"):
-              env = machine.succeed(as_alice("systemctl --user show -p Environment flatpak-portal.service"))
-              check("flatnix-spawn-program" in env, f"flatpak-portal environment: {env}")
+          with subtest("flatnix's portal runs flatnix-spawn"):
+              env = machine.succeed(as_alice("systemctl --user show -p Environment flatnix-flatpak-portal.service"))
+              check("flatnix-spawn-program" in env, f"flatnix-flatpak-portal environment: {env}")
 
           for name, a in APPS.items():
               app_id = a["appId"]

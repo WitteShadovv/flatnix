@@ -56,6 +56,9 @@ let
       envPassthrough
       spawn
       chromiumSandbox
+      hostTheming
+      x11
+      landlock
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -75,8 +78,8 @@ let
   # with their sandbox off.
   zypakByDefault = true;
   autoChromiumSandbox = {
-    browsers = if zypakByDefault && cfg.spawn.enable then "zypak" else "unsandboxed-app";
-    electron = if zypakByDefault && cfg.spawn.enable then "zypak" else "disabled";
+    browsers = if zypakByDefault && cfg.spawn.available then "zypak" else "unsandboxed-app";
+    electron = if zypakByDefault && cfg.spawn.available then "zypak" else "disabled";
   };
   chromiumSandbox = lib.mapAttrs (
     k: auto: if cfg.chromiumSandbox.${k} != null then cfg.chromiumSandbox.${k} else auto
@@ -116,6 +119,9 @@ let
         documentPortal
         a11yBus
         runtimeOverrides
+        hostTheming
+        x11
+        landlock
         ;
       spawn = cfg.spawn.defaultAccess;
     };
@@ -126,9 +132,24 @@ let
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
 
+  # Spawn availability for the report only (`spawn.available`/`status`,
+  # docs/spawn.md 2.4); not part of wrapCfg's profile inputs, so it never
+  # changes a wrapper.
+  reportCfg =
+    wrapCfg
+    // lib.optionalAttrs (cfg.spawn ? available) {
+      spawn = {
+        inherit (cfg.spawn) available status;
+      };
+    };
+
   # The original of a wrapper; anything else (including nixpkgs wrappers that
   # carry their own `passthru.unwrapped`, e.g. mpv-with-scripts) is itself.
   original = p: if p.flatnixWrapped or false then p.unwrapped else p;
+  # GUI wrappers; cli sandbox wrappers (`flatnixCli`, modules/cli.nix) are
+  # neither candidates nor wrapped GUI apps for the diagnostics.
+  isCliWrapper = p: p ? flatnixCli;
+  isGuiWrapper = p: lib.isDerivation p && (p.flatnixWrapped or false) && !(isCliWrapper p);
 
   # ---------------------------------------------------------------------
   # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
@@ -319,11 +340,12 @@ in
   apply = ps: if cfg.enable then map (p: if lib.isDerivation p then wrap p else p) ps else ps;
 
   # Candidate list for the report: the unwrapped originals.
-  unwrapped = ps: lib.unique (map original (lib.filter lib.isDerivation ps));
+  unwrapped =
+    ps: lib.unique (map original (lib.filter (p: lib.isDerivation p && !(isCliWrapper p)) ps));
 
-  report = ps: flatnixLib.report wrapCfg ps;
+  report = ps: flatnixLib.report reportCfg ps;
   # The same with other reports appended (`[ { label; report; } ]`).
-  reportWith = ps: sections: flatnixLib.reportWithSections wrapCfg ps sections;
+  reportWith = ps: sections: flatnixLib.reportWithSections reportCfg ps sections;
 
   # Non-dotted `apps` keys (package names) among `keys` that match no
   # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]
@@ -377,11 +399,7 @@ in
   broadGrants =
     packages:
     lib.unique (
-      lib.filter (x: x != null) (
-        map (p: broadGrantsOf p.unwrapped) (
-          lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages
-        )
-      )
+      lib.filter (x: x != null) (map (p: broadGrantsOf p.unwrapped) (lib.filter isGuiWrapper packages))
     );
 
   # Raw (unsandboxed) uses of wrapped GUI packages: `sources` is an attrset
@@ -391,18 +409,12 @@ in
     packages: sources:
     let
       originals = lib.listToAttrs (
-        map
-          (
-            p:
-            lib.nameValuePair (builtins.unsafeDiscardStringContext p.unwrapped.drvPath) (
-              lib.getName p.unwrapped
-            )
+        map (
+          p:
+          lib.nameValuePair (builtins.unsafeDiscardStringContext p.unwrapped.drvPath) (
+            lib.getName p.unwrapped
           )
-          (
-            lib.filter (
-              p: lib.isDerivation p && (p.flatnixWrapped or false) && likelyGui (lib.getName p.unwrapped)
-            ) packages
-          )
+        ) (lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages)
       );
     in
     lib.optionals (originals != { }) (

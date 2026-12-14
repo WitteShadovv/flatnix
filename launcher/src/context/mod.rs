@@ -651,6 +651,40 @@ fn is_dbus_name(s: &str) -> bool {
     true
 }
 
+/// The X11 policies of `options.x11` (docs/wayland-only.md 2.1).
+pub const X11_POLICIES: &[&str] = &["flatpak", "wayland-preferred", "deny"];
+
+/// Why a profile's `context.sockets` contradicts X11 policy `mode`, or
+/// None (mkprofile's `x11_policy_conflict`). The launcher refuses such a
+/// profile instead of repairing it, so the profile and `/.flatpak-info`
+/// never diverge.
+pub fn x11_policy_conflict(sockets: &[String], mode: &str) -> Option<String> {
+    // Parsed with Flatpak's rules (flatpak_permissions_from_strv), not
+    // matched as strings: a bare name followed by `if:<name>:...` is only a
+    // conditional grant, so a bare `fallback-x11` next to
+    // `if:fallback-x11:<cond>` does not make an unconditional `x11` harmless.
+    let mut t = Permissions(BTreeMap::new());
+    if let Err(e) = t.from_strv(sockets) {
+        return Some(e);
+    }
+    // Some(true): unconditional, Some(false): conditional only
+    let grant = |n: &str| match t.0.get(n) {
+        Some(p) if p.allowed => Some(true),
+        Some(p) if !p.conditionals.is_empty() => Some(false),
+        _ => None,
+    };
+    let (wayland, x11, fallback) = (grant("wayland"), grant("x11"), grant("fallback-x11"));
+    match mode {
+        "deny" if x11.is_some() || fallback.is_some() => Some("x11 = deny, but the profile grants X11".into()),
+        "wayland-preferred"
+            if wayland.is_some() && (x11 == Some(false) || (x11 == Some(true) && fallback != Some(true))) =>
+        {
+            Some("x11 = wayland-preferred, but the profile grants x11 next to wayland".into())
+        }
+        _ => None,
+    }
+}
+
 /// `xdp_is_valid_app_id` (xdg-desktop-portal shared/xdp-utils.c).
 pub fn is_valid_app_id(s: &str) -> bool {
     if s.is_empty() || s.len() > 255 {
@@ -939,6 +973,40 @@ impl Context {
             }
         }
         false
+    }
+
+    /// The launch-time form of mkprofile's X11 policy layer
+    /// (docs/wayland-only.md 2.4), applied after runtime and Flatpak
+    /// overrides so that they cannot bring X11 back. `wayland-preferred`:
+    /// an app with `wayland` (also a conditional grant: it may get Wayland
+    /// at launch) gets `fallback-x11` instead of any `x11` grant; `deny`:
+    /// neither. Returns whether the context changed.
+    pub fn apply_x11_policy(&mut self, mode: &str) -> bool {
+        let s = &mut self.sockets;
+        let x11 = s.0.get("x11").map(|p| (p.allowed, !p.conditionals.is_empty()));
+        let fallback = s.allows_unconditionally("fallback-x11");
+        let wayland =
+            s.0.get("wayland")
+                .is_some_and(|p| p.allowed || !p.conditionals.is_empty());
+        match mode {
+            "deny" => {
+                let had =
+                    s.0.remove("x11")
+                        .is_some_and(|p| p.allowed || !p.conditionals.is_empty());
+                s.0.remove("fallback-x11").is_some_and(|p| p.allowed) || had
+            }
+            "wayland-preferred" if wayland => match x11 {
+                // fallback-x11 already wins over an unconditional x11
+                Some((true, _)) if fallback => false,
+                Some((true, _)) | Some((false, true)) => {
+                    s.0.remove("x11");
+                    s.set_allowed("fallback-x11");
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// `flatpak_context_compute_allowed_*`, including the `fallback-x11`
@@ -1377,6 +1445,17 @@ impl Context {
 }
 
 /// Seccomp filter file name from evaluated features (architecture.md 6.5).
+/// [+] `seccomp_filter_name` plus the flatnix-only `userns` flag (cli
+/// `allowUserNamespaces`, docs/cli-sandbox.md 5.10), last in the order.
+pub fn seccomp_filter_name_userns(features: u32, userns: bool) -> String {
+    let base = seccomp_filter_name(features);
+    match (userns, base.as_str()) {
+        (false, _) => base,
+        (true, "base") => "userns".to_string(),
+        (true, _) => format!("{}-userns", base),
+    }
+}
+
 pub fn seccomp_filter_name(features: u32) -> String {
     let mut parts = Vec::new();
     if features & FEATURE_DEVEL != 0 {

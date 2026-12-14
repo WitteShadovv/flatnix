@@ -136,11 +136,19 @@ jobs:
           - vm-wayland
           - vm-gpu
           - vm-sockets
+          - vm-theming
+          - vm-theming-qt
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
           - vm-electron-inner-sandbox
+          - vm-x11-policy
+          - vm-landlock
+          - vm-landlock-unavailable
+          - vm-cli
+          - vm-cli-grants
           - vm-spawn
+          - vm-spawn-intercept
           - vm-zypak
           - vm-zypak-off
           - vm-home-manager-nixos
