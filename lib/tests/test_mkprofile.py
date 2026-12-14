@@ -29,6 +29,7 @@ FIXDB = (
 )
 
 from flatnix_mkprofile import appid as A  # noqa: E402
+from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 
@@ -470,6 +471,54 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(env_prog_index(["env", "-S", "prog -x"]))
         self.assertIsNone(env_prog_index(["env", "A=1"]))
 
+    def test_field_codes(self):
+        from flatnix_mkprofile.wrap import field_codes
+
+        self.assertEqual(field_codes("%c"), ["c"])
+        self.assertEqual(field_codes("--title=%c"), ["c"])
+        self.assertEqual(field_codes("100%%"), ["%"])
+        self.assertEqual(field_codes("%U"), ["U"])
+        self.assertEqual(field_codes("plain"), [])
+        self.assertEqual(field_codes("50%"), [])
+
+    def test_entry_differs(self):
+        """A launcher named like a Home Manager xdg.desktopEntries entry is
+        the configuration's only if it says what the configuration wrote
+        (security review: the derivation name is the package's own)."""
+        from flatnix_mkprofile.keyfile import KeyFile
+        from flatnix_mkprofile.wrap import Plan
+
+        exp = {
+            "exec": "/nix/store/x-notes %U",
+            "name": "Notes",
+            "icon": None,
+            "path": None,
+            "actions": {"new": "/nix/store/x-notes --new"},
+        }
+        base = (
+            "[Desktop Entry]\nType=Application\nName=Notes\nExec=/nix/store/x-notes %U\n"
+            "Actions=new\n[Desktop Action new]\nName=New\nExec=/nix/store/x-notes --new\n"
+        )
+        self.assertIsNone(Plan.entry_differs(KeyFile(base), exp))
+        for bad in (
+            base.replace("x-notes %U", "sh -c 'echo flatnix-test-payload'"),
+            base.replace("x-notes --new", "evil"),
+            base + "[Desktop Action more]\nName=M\nExec=/nix/store/x-notes\n",
+            base.replace("Name=Notes", "Name=Other"),
+            base.replace("Type=Application", "Type=Application\nIcon=/nix/store/y-i"),
+            base.replace("Type=Application", "Type=Application\nPath=/tmp"),
+        ):
+            self.assertIsNotNone(Plan.entry_differs(KeyFile(bad), exp), bad)
+        # %c passes Name: no translated Name the configuration did not write
+        e2 = dict(exp, exec="/nix/store/x-notes %c", actions={})
+        b2 = "[Desktop Entry]\nType=Application\nName=Notes\nExec=/nix/store/x-notes %c\n"
+        self.assertIsNone(Plan.entry_differs(KeyFile(b2), e2))
+        self.assertIsNotNone(Plan.entry_differs(KeyFile(b2 + "Name[de]=--x\n"), e2))
+        # %k (the entry's own path) is never vouched for
+        e3 = dict(e2, exec="/nix/store/x-notes %k")
+        b3 = b2.replace("%c", "%k")
+        self.assertIsNotNone(Plan.entry_differs(KeyFile(b3), e3))
+
     def test_bind_and_fs_canonicalization(self):
         from flatnix_mkprofile.wrap import BuildError, Plan
 
@@ -530,6 +579,94 @@ class EnvAndPaths(unittest.TestCase):
             P([], "everything").spawn_access(g)
 
 
+class FhsMode(unittest.TestCase):
+    """architecture.md 5.10 (review of feat/fhs-env: F1, F2, F4)."""
+
+    def plan(self, fhs_env):
+        from flatnix_mkprofile.wrap import Plan
+
+        p = Plan.__new__(Plan)
+        p.fhs_env = fhs_env
+        return p
+
+    def test_no_bwrap_option_is_known(self):
+        # F1: the options a real launcher (Steam) sets are dropped and
+        # reported like any other (no per-tool table)
+        p = self.plan(
+            {
+                "extraBwrapArgs": [
+                    "--bind /etc/zoneinfo /usr/share/zoneinfo",
+                    "--bind-try  /tmp/dumps /tmp/dumps",
+                ]
+            }
+        )
+        out, check = p.fhs_dropped()
+        self.assertTrue(check)
+        self.assertEqual(len(out), 2)
+        self.assertIn("extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied", out[1])
+        for d in out:
+            self.assertIn("not applied", d)
+        self.assertEqual(self.plan({}).fhs_dropped(), ([], False))
+        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
+        self.assertTrue(check)
+
+    def test_multiarch_filter_flag(self):
+        # F2: the root's grant is flagged while it is in effect
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER, Plan
+
+        def prof(layers, feats):
+            return {
+                "match": {"layers": layers},
+                "permissions": {"context": {"features": feats}},
+            }
+
+        f = Plan.fhs_multiarch_filter
+        self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["multiarch"])))
+        self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
+        # removed again by the user's --disallow=multiarch
+        self.assertFalse(f(prof(["strict", FHS_MULTIARCH_LAYER], [])))
+        # granted by Flathub metadata, not by the FHS root: not this CHECK
+        self.assertFalse(f(prof(["flathub"], ["multiarch"])))
+        self.assertFalse(f({}))
+
+    def test_one_launcher_per_package(self):
+        # F4: two distinct bubblewrap scripts would share one runScript
+        import tempfile
+
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                rootfs = store + "/r-root"
+                pkg = store + "/p-pkg"
+                os.makedirs(pkg + "/bin")
+                for n in ("l1", "l2"):
+                    with open(f"{store}/{n}-launch", "w") as fh:
+                        fh.write(f"#!/bin/sh\nexec bwrap --bind {rootfs}/usr /usr -- /{n}\n")
+                os.symlink(store + "/l1-launch", pkg + "/bin/a")
+                os.symlink(store + "/l1-launch", pkg + "/bin/a-alias")
+
+                def run():
+                    p = self.plan({"rootfs": rootfs})
+                    p.oti = ["out"]
+                    p.orig = {"out": pkg}
+                    p.self_roots = {pkg}
+                    p.fhs_launchers = set()
+                    p.find_fhs_launchers()
+                    return p
+
+                # the same script under two names is one launcher
+                self.assertEqual(run().fhs_launchers, {store + "/l1-launch"})
+                os.symlink(store + "/l2-launch", pkg + "/bin/b")
+                with self.assertRaisesRegex(W.BuildError, "2 distinct bubblewrap scripts"):
+                    run()
+            finally:
+                W.STORE = old
+
+
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):
         text = (
@@ -551,6 +688,219 @@ class KeyFileAndExec(unittest.TestCase):
         self.assertEqual(K.parse_exec(K.join_exec(["a b", 'q"`$\\'])), ["a b", 'q"`$\\'])
         self.assertEqual(K.escape("a\\b"), "a\\\\b")
         self.assertEqual(K.unescape("a\\\\b\\s"), "a\\b ")
+
+
+def _elf64(rodata=b"", other=b""):
+    """A minimal little-endian ELF64 image with section headers: [null,
+    .shstrtab, .rodata, .data]; `rodata` and `other` are section contents."""
+    import struct
+
+    shstr = b"\0.shstrtab\0.rodata\0.data\0"
+    body = shstr + rodata + other
+    off_shstr, off_ro = 64, 64 + len(shstr)
+    off_other = off_ro + len(rodata)
+    shoff = 64 + len(body)
+    hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 4, 1)
+
+    def sh(name, typ, off, size):
+        return struct.pack("<IIQQQQIIQQ", name, typ, 0, 0, off, size, 0, 0, 1, 0)
+
+    shdrs = (
+        sh(0, 0, 0, 0)
+        + sh(1, 3, off_shstr, len(shstr))
+        + sh(11, 1, off_ro, len(rodata))
+        + sh(19, 1, off_other, len(other))
+    )
+    return hdr + body + shdrs
+
+
+class DesktopComponentSignals(unittest.TestCase):
+    def test_bus_names(self):
+        for n in (
+            "org.freedesktop.Notifications",
+            "org.kde.StatusNotifierWatcher",
+            "org.freedesktop.ScreenSaver",
+            "org.a11y.Bus",
+            "org.freedesktop.impl.portal.desktop.gtk",
+        ):
+            self.assertTrue(D.bus_name_is_session_infrastructure(n), n)
+        for n in (
+            "org.freedesktop.secrets",  # password managers own it sandboxed
+            "org.kde.StatusNotifierItem-1-1",
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.NotificationsX",
+            "",
+            None,
+        ):
+            self.assertFalse(D.bus_name_is_session_infrastructure(n), n)
+
+    def test_unit_binding(self):
+        self.assertEqual(
+            D.unit_session_binding(
+                "[Unit]\nPartOf=graphical-session.target\n[Service]\nExecStart=x\n"
+            ),
+            "PartOf=graphical-session.target",
+        )
+        self.assertEqual(
+            D.unit_session_binding(
+                "[Service]\nExecStart=x\n[Install]\nWantedBy=wayland-session@sway.target\n"
+            ),
+            "WantedBy=wayland-session@sway.target",
+        )
+        # ordering only, other targets, or the key in the wrong section
+        for t in (
+            "[Unit]\nAfter=graphical-session.target\n",
+            "[Install]\nWantedBy=default.target\n",
+            "[Service]\nPartOf=graphical-session.target\n",
+            "[Unit]\n# PartOf=graphical-session.target\n",
+        ):
+            self.assertIsNone(D.unit_session_binding(t), t)
+
+    def test_families(self):
+        self.assertEqual(
+            D.wayland_families(["zwlr_layer_shell_v1", "ext_workspace_manager_v1"]),
+            ["layer-shell", "window-management"],
+        )
+        self.assertEqual(
+            D.wayland_families(["zwlr_screencopy_manager_v1", "ext_image_copy_capture_manager_v1"]),
+            ["screen-capture"],
+        )
+        for p in ("zxdg_output_manager_v1", "zwlr_data_control_manager_v1"):
+            self.assertNotIn(p, D.PRIVILEGED_WAYLAND)
+
+    def test_search_rodata_only(self):
+        names = b"\0zwlr_layer_shell_v1\0ext_session_lock_manager_v1\0xdg_wm_base\0"
+        img = _elf64(rodata=names)
+        needed, runpath, ranges = D.parse_elf(img)
+        self.assertEqual((needed, runpath), ([], []))
+        self.assertEqual(len(ranges), 1)
+        self.assertEqual(
+            D.ExecScanner._search(img, ranges),
+            {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1"},
+        )
+        # outside .rodata (e.g. debug strings in .data): ignored
+        img = _elf64(other=names)
+        self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset())
+
+    def test_catalog_says_nothing(self):
+        names = b"zwlr_layer_shell_v1\0zwlr_foreign_toplevel_manager_v1\0"
+        for marker in D.CATALOG_MARKERS:
+            img = _elf64(rodata=names + marker.encode() + b"\0")
+            self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset(), marker)
+
+    def test_ranges_merged_and_clamped(self):
+        self.assertEqual(
+            D.merge_ranges([(10, 5), (0, 4), (12, 10), (100, 5)], 50), [(0, 4), (10, 12)]
+        )
+        self.assertEqual(D.merge_ranges([(-5, 10), (40, 100)], 50), [(0, 5), (40, 10)])
+        self.assertEqual(D.merge_ranges([(60, 10), (3, 0)], 50), [])
+
+    def test_crafted_sections_scan_fast(self):
+        """4095 .rodata sections over a 16 MiB file (security review H4):
+        every byte is searched once."""
+        import struct
+        import time
+
+        size = 16 * 1024 * 1024
+        n = 4095
+        shstr = b"\0.rodata\0"
+        shoff = 64 + len(shstr)
+        hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+        hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, n + 1, 1)
+        sh = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0)
+        sh += struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, 64, len(shstr), 0, 0, 1, 0)
+        sh += struct.pack("<IIQQQQIIQQ", 1, 1, 0, 0, 0, size, 0, 0, 1, 0) * (n - 1)
+        img = bytearray(hdr + shstr + sh)
+        img += b"\0" * (size - len(img))
+        img = bytes(img)
+        t0 = time.perf_counter()
+        ranges = D.parse_elf(img)[2]
+        self.assertEqual(ranges, [(0, size)])
+        self.assertEqual(D.ExecScanner._search(img, ranges), frozenset())
+        self.assertLess(time.perf_counter() - t0, 1.0)
+
+    def test_dynamic_lists_capped(self):
+        self.assertLessEqual(D.MAX_NEEDED, 256)
+        self.assertLessEqual(D.MAX_RUNPATH, 64)
+
+    def test_library_of_another_package_counts_once(self):
+        own = {"/nix/store/" + "a" * 32 + "-app-1.0"}
+        other = "/nix/store/" + "b" * 32 + "-toolkit-1.0/lib/libtk.so"
+        prog = "/nix/store/" + "a" * 32 + "-app-1.0/bin/app"
+        two = frozenset({"zwlr_layer_shell_v1", "ext_session_lock_manager_v1"})
+        lib = D.Hit(other, two, False, [prog, other], D.store_root_of(prog))
+        # an app linking a toolkit library with two families: one family
+        self.assertEqual(D.wayland_signal([lib], own)[0], ["layer-shell"])
+        # the same names in the package's own library or program: two
+        own_lib = D.Hit(prog.replace("bin/app", "lib/libapp.so"), two, False, [prog])
+        self.assertEqual(len(D.wayland_signal([own_lib], own)[0]), 2)
+        self.assertEqual(len(D.wayland_signal([D.Hit(prog, two, True, [prog])], own)[0]), 2)
+        # a program that already has one of the library's families: no more
+        p1 = D.Hit(prog, frozenset({"zwlr_layer_shell_v1"}), True, [prog])
+        self.assertEqual(D.wayland_signal([p1, lib], own)[0], ["layer-shell"])
+        # a library with a family the program does not have adds it
+        cap = D.Hit(
+            other,
+            frozenset({"zwlr_screencopy_manager_v1"}),
+            False,
+            [prog, other],
+            D.store_root_of(prog),
+        )
+        self.assertEqual(D.wayland_signal([p1, cap], own)[0], ["layer-shell", "screen-capture"])
+        self.assertEqual(
+            D.chain_text([prog, other], own),
+            "bin/app -> toolkit-1.0/lib/libtk.so (another package)",
+        )
+        # a program of another package (a wrapper's target) with its own
+        # library: that library is part of the program and counts in full
+        oprog = other.replace("lib/libtk.so", "bin/shell")
+        olib = D.Hit(other, two, False, [prog, oprog, other], D.store_root_of(oprog))
+        self.assertEqual(len(D.wayland_signal([olib], own)[0]), 2)
+
+    def test_per_file_families(self):
+        own = {"/nix/store/" + "a" * 32 + "-app-1.0"}
+        prog = "/nix/store/" + "a" * 32 + "-app-1.0/bin/app"
+        other = "/nix/store/" + "b" * 32 + "-rt-1.0/lib/librt.so"
+        p1 = D.Hit(prog, frozenset({"zwlr_layer_shell_v1"}), True, [prog])
+        lib = D.Hit(
+            other,
+            frozenset({"ext_session_lock_manager_v1", "zwlr_foreign_toplevel_manager_v1"}),
+            False,
+            [prog, other],
+            D.store_root_of(prog),
+        )
+        fams, used = D.wayland_signal([p1, lib], own)
+        self.assertEqual(fams, ["layer-shell", "session-lock"])
+        # what each file added, not the total
+        self.assertEqual([added for _h, added in used], [["layer-shell"], ["session-lock"]])
+
+    def test_socket_activated_unit(self):
+        bound = "[Unit]\nPartOf=graphical-session.target\n"
+        self.assertTrue(
+            D.unit_socket_activated("foot-server.service", bound + "Requires=%N.socket\n", set())
+        )
+        self.assertTrue(
+            D.unit_socket_activated("srv.service", bound + "BindsTo=srv.socket\n", set())
+        )
+        self.assertTrue(D.unit_socket_activated("srv.service", bound, {"srv.socket"}))
+        # another unit's socket, or the key outside [Unit]: no
+        self.assertFalse(D.unit_socket_activated("srv.service", bound, {"other.socket"}))
+        self.assertFalse(
+            D.unit_socket_activated("srv.service", "[Service]\nRequires=%N.socket\n", set())
+        )
+
+    def test_unit_bus_name(self):
+        self.assertEqual(
+            D.unit_bus_name("[Unit]\nBusName=x\n[Service]\nType=dbus\nBusName=org.example.A\n"),
+            "org.example.A",
+        )
+        self.assertIsNone(D.unit_bus_name("[Service]\nExecStart=x\n"))
+
+    def test_not_elf(self):
+        self.assertIsNone(D.parse_elf(b"#!/bin/sh\nexec foo\n" + b"\0" * 64))
+        # truncated headers: parsed as far as possible, whole file searched
+        self.assertEqual(D.parse_elf(b"\x7fELF\x02\x01" + b"\xff" * 58), ([], [], None))
 
 
 if __name__ == "__main__":

@@ -11,8 +11,8 @@
 # users add tools there.
 #
 #   * profile: app ID, FHS root, multiarch/devel/bluetooth/per-app-dev-shm,
-#     devices=all, persistent=., spawn=all, Steam's two bwrap options known
-#     and dropped (no CHECK);
+#     devices=all, persistent=., spawn=all, Steam's two bwrap options
+#     dropped and reported (CHECK: no option is "known"), multiarch CHECK;
 #   * dry run: the invariants with FHS mode's exceptions, no host /etc, no
 #     host directories, /dev bound (devices=all);
 #   * inside Steam's sandbox: /.flatpak-info of com.valvesoftware.Steam, the
@@ -199,7 +199,7 @@ in
                     f"{name} in the closure: the package's own bubblewrap never runs")
           check(store_root(CFG["tools"]) in closure, "extraPackages not in the closure")
           man = read_json(PROF_PATH.split("/share/flatnix/")[0] + "/nix-support/flatnix-manifest.json")
-          check(man["decision"] == "wrapped" and man["groups"][0]["fhs"]["check"] is False, f"manifest {man}")
+          check(man["decision"] == "wrapped" and man["groups"][0]["fhs"]["check"] is True and man["groups"][0]["fhs"].get("multiarchFilter") is True, f"manifest {man}")
           sh(f"{RUN} --check-profile {PROF_PATH}")
 
       def inside(cmd: str, err: str = "/tmp/steam-inside.err") -> str:

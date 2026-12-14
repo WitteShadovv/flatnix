@@ -10,6 +10,10 @@ study: flatpak @ the architecture.md pin (`common/`, `portal/`,
 marked **[unverified]** come from memory or inference and need a check before
 anybody builds on them.
 
+The full list of gaps compared with Flatpak, with priorities, is in
+[`TODO.md`](../TODO.md); the comparison behind it is in
+[`flatpak-comparison.md`](flatpak-comparison.md).
+
 ## Summary
 
 | # | feature | v1 | what is missing | effort | recommendation |

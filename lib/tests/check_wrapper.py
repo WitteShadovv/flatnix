@@ -97,9 +97,25 @@ else:
         M = json.load(f)
     if M["decision"] != "wrapped":
         err("manifest decision {}".format(M["decision"]))
-    groups = {g["appId"]: g for g in M["groups"]}
+    groups = {g["appId"]: g for g in M["groups"] if not g.get("passthrough")}
     if set(groups) != set(E.get("groups", {})):
         err("groups {} != expected {}".format(sorted(groups), sorted(E.get("groups", {}))))
+    # groups left unsandboxed inside a wrapped package: {reason: [desktop ids]}
+    pt = {}
+    for g in M["groups"]:
+        if g.get("passthrough"):
+            pt.setdefault(g["passthrough"], []).extend(g["desktopFiles"])
+    if "passthroughGroups" in E:
+        want = {k: sorted(v) for k, v in E["passthroughGroups"].items()}
+        if {k: sorted(v) for k, v in pt.items()} != want:
+            err(f"passthrough groups {pt} != expected {want}")
+        for g in M["groups"]:
+            for d in g["desktopFiles"] if g.get("passthrough") else []:
+                p = os.path.join(out, "share/applications", d)
+                if os.path.realpath(p) != os.path.realpath(
+                    os.path.join(ORIG["out"], "share/applications", d)
+                ):
+                    err(f"unsandboxed launcher entry {d} was rewritten")
     v = jsonschema.Draft202012Validator(SCHEMA)
     group_owner_roots = set()
     group_roots_by_app = {}
@@ -227,6 +243,14 @@ else:
             err(f"{app_id}: fhs.glibcEtc {got}, expected {ex['fhsGlibcEtc']} entries")
         if "fhsCheck" in ex and (g.get("fhs") or {}).get("check") != ex["fhsCheck"]:
             err(f"{app_id}: manifest fhs {g.get('fhs')}, expected check={ex['fhsCheck']}")
+        if (
+            "fhsMultiarchFilter" in ex
+            and (g.get("fhs") or {}).get("multiarchFilter") != ex["fhsMultiarchFilter"]
+        ):
+            err(
+                f"{app_id}: manifest fhs {g.get('fhs')},"
+                f" expected multiarchFilter={ex['fhsMultiarchFilter']}"
+            )
         if "closureInfo" in ex:
             with open(ex["closureInfo"]) as f:
                 want = set(f.read().split())

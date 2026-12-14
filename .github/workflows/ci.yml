@@ -189,3 +189,22 @@ jobs:
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
             ${HM:+--override-input home-manager "$HM"} ".#checks.$SYSTEM.$TEST"
+
+  # The one check that branch rules require: green only if every job above
+  # succeeded (a skipped or cancelled job counts as a failure), so the rules
+  # need not name each matrix entry.
+  ci-result:
+    name: ci-result
+    if: always()
+    needs: [lint, build-x86_64, build-aarch64, vm-tests-x86_64]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require every CI job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a CI job did not succeed ($r)"; exit 1; }
+          done

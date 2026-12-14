@@ -145,11 +145,14 @@ small DB in the same shape, used for edge cases.
   carries `fhsEnv` (root, an eval-time init script, multiArch, the
   package's bwrap options). The package's bubblewrap-script bins run the
   init script instead, the closure is the root's (no bubblewrap, no
-  container-init), a multi-arch root adds the layer `nix-fhs:multiarch`,
-  and the profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`,
-  `glibcEtc`, `multiArch` and `dropped` (the package's bwrap options, never
-  applied; unknown ones make the report say `CHECK`). `fhs.enable = false`
-  gives passthrough reason `fhs-disabled`.
+  container-init), a multi-arch root adds the layer `nix-fhs:multiarch`
+  (the manifest's `fhs.multiarchFilter` and a report `CHECK` while it is in
+  effect: no socket-family filtering), and the profile's `fhs` object gets
+  `rootfs`, `init`, `ldSoConf`, `glibcEtc`, `multiArch` and `dropped` (the
+  package's bwrap options, never applied; any of them makes the report say
+  `CHECK`). Two distinct bubblewrap scripts in one package are refused
+  (`BuildError`). `fhs.enable = false` gives passthrough reason
+  `fhs-disabled`.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized

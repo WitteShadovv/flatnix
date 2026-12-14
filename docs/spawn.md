@@ -1269,7 +1269,7 @@ Steam (§7.5, §7.8):
   `options.spawn = "all"` comes from the builder's built-in per-app value
   (`apps.<name>.spawn` overrides it; `defaultAccess` does not). No
   `nix-overrides.json` entry was needed.
-* Steam's two `extraBwrapArgs` are known and dropped (no `CHECK`).
+* Steam's two `extraBwrapArgs` are dropped and reported (`CHECK`): flatnix keeps no list of known options.
 * Steam's data: Flatpak's layout, so with `persistent=.` the home
   directory inside is `~/.var/app/com.valvesoftware.Steam` and
   `XDG_DATA_HOME` is its `data/`; Steam's bootstrap puts the client in

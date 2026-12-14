@@ -1,5 +1,14 @@
 # flatnix
 
+[![CI](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml?query=branch%3Amain)
+[![Flathub database update](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml/badge.svg)](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg?logo=nixos&logoColor=white)](https://nixos.wiki/wiki/Flakes)
+[![NixOS and Home Manager](https://img.shields.io/badge/NixOS%20%7C%20Home%20Manager-module-5277C3.svg?logo=nixos&logoColor=white)](#quick-start)
+[![Platforms](https://img.shields.io/badge/platforms-x86__64%20%7C%20aarch64-lightgrey.svg)](#development)
+[![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
+[![Built with Nix](https://img.shields.io/badge/built%20with-Nix-5277C3.svg?logo=nixos&logoColor=white)](https://builtwithnix.org)
+
 Flatpak-equivalent sandboxing for the GUI apps you install with Nix.
 
 ```nix
@@ -28,6 +37,7 @@ storage therefore work as they do for Flatpak apps.
 
 - [How it works](#how-it-works)
 - [Threat model and comparison with Flatpak](#threat-model-and-comparison-with-flatpak)
+- [Status and roadmap](#status-and-roadmap)
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
@@ -46,7 +56,8 @@ storage therefore work as they do for Flatpak apps.
    wrapper, and the builder turns it into plain symlinks.
 2. **At build time** the wrapper builder (`flatnix-mkprofile`) looks inside
    the package:
-   - It classifies it (GUI app, terminal tool, system component or bundle).
+   - It classifies it (GUI app, terminal tool, system or desktop component,
+     launcher or bundle).
    - It resolves the Flathub app ID from metainfo, desktop file IDs and a
      curated alias table.
    - It merges the Flathub permissions with your overrides.
@@ -101,6 +112,56 @@ metainfo IDs. So flatnix:
 
 `filesystems=home`/`host` with write access stays as powerful as under
 Flatpak: such an app can edit your shell start-up files.
+
+**Some decisions rest on what a package declares.** A package that is part
+of the desktop session cannot work sandboxed: a system component (it ships a
+session file, a portal backend, a system service) or a **desktop component**
+(a bar, shell, launcher, notification daemon, lock screen, display tool).
+flatnix leaves those unsandboxed. It recognises desktop components by
+capabilities, never by program names: their programs carry the client code
+of privileged Wayland protocols of at least two kinds (layer shell, session
+lock, window management, screen capture, output control, input injection),
+or they ship a user unit bound to `graphical-session.target`, or a D-Bus
+service for a session-infrastructure name such as
+`org.freedesktop.Notifications`. A malicious package could declare these to
+escape the sandbox, as it could ship a session file. So:
+
+- every detected component is listed with its evidence in the report's
+  `Unsandboxed: desktop components` section. The units and D-Bus services
+  must start the package's own programs. The Wayland signal is read from
+  the programs the package runs, which can be another package's program
+  named by one of its scripts (the evidence shows that chain), and two
+  interface names in a binary are easy to forge, so read the list;
+- `desktopComponents = "report-only"` sandboxes them anyway, and
+  `extraPackagesToWrap` does so for one package.
+
+Desktop entries that hold nothing but a launcher (`makeDesktopItem`, Home
+Manager's `xdg.desktopEntries`) are classified by the program they start.
+What a launcher package declares about itself is never trusted:
+
+- An entry whose every command (main `Exec` and every action) is one of an
+  app's own entries' commands gets that app's identity and permissions (an
+  entry that starts `gnome-calculator` as its own entry does runs as
+  `org.gnome.Calculator` from Flathub). The same entry for an excluded
+  program (a terminal, an editor) stays as unsandboxed as that program's
+  own entry.
+- An entry your configuration wrote is trusted like the configuration
+  itself: Home Manager's `xdg.desktopEntries` (only if the installed entry
+  says what you configured: a package of the same name with other commands
+  is not yours), or a package you list in `security.flatnix.userLaunchers`. It gets the identity of the app it
+  starts whatever its arguments, and when it starts a script or small
+  helper of yours (no app identity) or a program from `PATH`, it stays
+  unsandboxed.
+- An entry that starts a desktop component without desktop entries of
+  its own (a shell or bar its runtime starts) stays unsandboxed like the
+  component if your configuration wrote it or it starts the component's
+  program without arguments.
+- Every other entry (its own action, other arguments, field codes such as
+  `%c` or `%i` that pass the entry's own name or icon, an `env` prefix, a
+  shell) is sandboxed as an unknown app with the strict profile.
+
+The report lists the entries left alone under `Unsandboxed: launcher
+entries`, with all their `Exec` lines.
 
 ### Identical to Flatpak
 
@@ -204,11 +265,16 @@ the FileChooser and Documents portals.
   the package's FHS root inside its own sandbox instead of running the
   package's bubblewrap script, which cannot work inside flatnix. Multi-arch
   roots get the `multiarch` seccomp filter, so 32-bit programs run (tested
-  with a 32-bit program in `vm-fhs-env`). The package's own bubblewrap
-  options (`extraBwrapArgs`, `extraPreBwrapCmds`) are **not applied**: a
-  package does not pick its own sandbox grants; the report lists them
-  (`CHECK`) and `apps.<name>.extraBinds` or `permissions` grant what is
-  needed. The other game launchers stay in the built-in excludes until
+  with a 32-bit program in `vm-fhs-env`). As in Flatpak, that filter does
+  **not filter socket families** (`AF_ALG`, `AF_VSOCK`, `AF_PACKET`, ...
+  reach the kernel; `seccomp/README.md`), and here the package's metadata
+  turns it on, so the report says `CHECK`;
+  `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes it. The
+  package's own bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`)
+  are **not applied**: a package does not pick its own sandbox grants;
+  the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or
+  `permissions` grant what is needed. A package with two different
+  bubblewrap scripts is refused (one init, one `runScript`). The other game launchers stay in the built-in excludes until
   each has its own VM test; `extraPackagesToWrap` sandboxes one anyway.
   `fhs.enable = false` passes every FHS package through unsandboxed
   instead.
@@ -227,6 +293,17 @@ the FileChooser and Documents portals.
   (or `flatnix-flatpak-portal`) once. Offline only Steam's bootstrap is
   tested; see the manual checklist in `tests/vm/README.md` before relying
   on it. `exclude = [ "steam" ]` restores the unsandboxed Steam.
+- **Desktop components run unsandboxed**, detected from signals the package
+  declares (see the threat model above and `docs/architecture.md` §5.1.1).
+  A component that uses only one privileged Wayland protocol (a launcher or
+  OSD with only the layer shell) and ships no session unit or session
+  D-Bus service is not detected: it is sandboxed and does not work until
+  you exclude it. The same holds when its second protocol comes only from
+  a toolkit library of another package (gtk-layer-shell carries the layer
+  shell and the session lock, and ordinary GTK apps link it, so such a
+  library counts for one protocol kind), and for components whose
+  protocols are loaded at run time (Python programs through GObject
+  introspection, `dlopen`).
 - **Launching by raw store path bypasses the wrapper.** This includes a
   systemd service with `ExecStart=${pkgs.foo}/bin/foo` and an autostart
   entry that points into the unwrapped package. flatnix warns about the
@@ -252,6 +329,16 @@ the FileChooser and Documents portals.
   [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
+
+## Status and roadmap
+
+- [`docs/flatpak-comparison.md`](docs/flatpak-comparison.md) compares
+  flatnix with Flatpak feature by feature, including the security
+  mechanisms. It lists where flatnix is stricter and where Flatpak is
+  stronger.
+- [`TODO.md`](TODO.md) lists every open gap with priority and effort.
+- [`docs/roadmap-v2.md`](docs/roadmap-v2.md) holds the designs for the
+  `flatpak` shim, the portals, Spawn and runtime overrides.
 
 ## Quick start
 
@@ -306,6 +393,11 @@ nixpkgs, and the cache only helps when that revision is one CI has built; drop
 the `follows` to always get cache hits, at the cost of a second nixpkgs in
 your closure. Wrapped packages themselves are small and always built locally.
 
+The flake itself declares no `nixConfig`: Nix would ask whether to trust it on
+every `nix develop`, which hangs non-interactive callers such as direnv, and it
+ignores flake-provided substituters anyway unless you are in `trusted-users`.
+`nix.settings` above is the way to use the cache.
+
 Rebuild, then start any GUI app as usual. To see what flatnix did with each
 package (sandboxed or not, app ID, how it was matched, permission source):
 
@@ -314,19 +406,24 @@ nix build .#nixosConfigurations.myhost.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
-Lines marked `CHECK` need a look: a possible Flathub match that was not
-adopted, Flathub grants that were not applied, D-Bus services a wrapper
-removed, a system component whose launcher entries stay unsandboxed, or a
-Chromium/Electron app (with "Chromium's own sandbox is DISABLED" when
-flatnix turned it off, see Known gaps). Lines marked `NOTE` (and the
+Lines marked `CHECK` need a look: an unknown app on the strict profile (no
+network, no bus names, no host files: grant what it needs with
+`apps.<name>.permissions` or exclude it), a possible Flathub match that was
+not adopted, Flathub grants that were not applied, D-Bus services a wrapper
+removed, a system component whose launcher entries stay unsandboxed, a
+launcher script that starts an app by store path, or a Chromium/Electron
+app (with "Chromium's own sandbox is DISABLED" when flatnix turned it off,
+see Known gaps). The sections `Unsandboxed: desktop components` and
+`Unsandboxed: launcher entries` at the end list what stays unsandboxed
+because of what a package declares, with the evidence. Lines marked `NOTE` (and the
 `broadGrants` list at the end) are apps that keep a
 `filesystems=home`/`host`/`host-os`/`host-root` grant of their Flathub
 entry; flatnix applies these as Flatpak does, and
 `apps.<name>.permissions = [ "--nofilesystem=host" ]` narrows one.
 `warnBroadGrants = true` also lists them (for app IDs known at evaluation
-time) in one evaluation warning. The NixOS report shows Home Manager packages only as
-the aggregate `home-manager-path`; their own report is
-`…config.home-manager.users.<user>.home.flatnixReport` (standalone:
+time) in one evaluation warning. The NixOS report ends with one section per
+Home Manager user (each user's own report,
+`…config.home-manager.users.<user>.home.flatnixReport`; standalone:
 `.#homeConfigurations.<user>.config.home.flatnixReport`).
 
 **Home Manager.** Inside NixOS nothing else is needed. When Home Manager's
@@ -356,6 +453,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 |---|---|---|
 | `enable` | `false` | wrap GUI apps |
 | `defaultPolicy` | `"strict"` | unmatched apps: `strict` profile, or `unsandboxed` |
+| `desktopComponents` | `"unsandboxed"` | detected desktop components: `unsandboxed`, or `report-only` (sandbox them anyway) |
+| `userLaunchers` | `[ ]` | launcher packages your configuration wrote, trusted like it (Home Manager's `xdg.desktopEntries` are recognised without this) |
 | `apps.<name>` | `{ }` | per-app overrides, see below |
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |
