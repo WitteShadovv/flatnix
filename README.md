@@ -276,19 +276,20 @@ the FileChooser and Documents portals.
   because they generate `flatpak run <appid>` command lines or need a
   Flatpak deployment. If a real Flatpak with the same app ID is installed, a
   Background-portal autostart starts *that* Flatpak, not the flatnix app.
-- **`org.freedesktop.portal.Flatpak` Spawn: relaunches only on request.**
-  With `spawn.enable` (on by default) every app may start sub-sandboxes
-  (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX` flag; the default
-  `spawn.defaultAccess = "sandbox"`): each one is strictly narrower than
-  its caller (no home, no app data, no D-Bus, only the display, sound and
-  devices the caller has and asks for). Relaunches (Spawn without
+- **`org.freedesktop.portal.Flatpak` Spawn: only on request.** With
+  `spawn.enable` (on by default) an app whose `apps.<name>.spawn` (or
+  `spawn.defaultAccess`) is `sandbox` or `all` can start sub-sandboxes
+  (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX` flag): each one is
+  strictly narrower than its caller (no home, no app data, no D-Bus, only
+  the display, sound and devices the caller has and asks for). Apps in
+  zypak mode get `sandbox` automatically. Relaunches (Spawn without
   `SANDBOX`: the same app with the same permissions, optionally with its
   own `/usr`, what Steam's pressure-vessel uses) need
-  `apps.<name>.spawn = "all"`. Flatpak allows both to every app; flatnix
-  does not turn relaunches on by default because Flatpak has no permission
-  for them, so nothing in an app's metadata tells whether it needs them. A
-  refused relaunch exits 125 and its error names the option.
-  `apps.<name>.spawn = "none"` turns Spawn off for one app. flatnix runs its own
+  `apps.<name>.spawn = "all"`. The default is `none`. Flatpak allows both
+  to every app; flatnix does not, because Flatpak has no permission for
+  Spawn, so nothing in an app's metadata tells whether it needs it. A
+  refused request exits 125; a refused relaunch's error names
+  `spawn = "all"`. flatnix runs its own
   copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
   does not touch a Flatpak installation. **With `services.flatpak.enable`
   Spawn for flatnix apps is off, with a warning**, because both portals
@@ -313,25 +314,46 @@ the FileChooser and Documents portals.
   Home Manager always uses `flatnix-flatpak-portal`), or wait until the
   portal exits by itself. See
   [`docs/spawn.md`](docs/spawn.md) §2.2.
-- **Chromium- and Electron-based apps run without Chromium's own
-  sandbox.** Inside flatnix they cannot create user namespaces and there is
-  no setuid helper or zypak/`org.freedesktop.portal.Flatpak` Spawn, so
-  Chromium's sandbox cannot start. flatnix switches it off so that they
-  start at all: Electron apps (Element, Signal, …: Flathub base
-  `org.electronjs.Electron2.BaseApp`, an `electron` package in the closure,
-  or a bundled `chrome-sandbox`) get `ELECTRON_DISABLE_SANDBOX=1`;
-  Chromium-family browsers (Chromium, ungoogled-chromium, Brave, Chrome,
-  Edge, Vivaldi: Flathub base `org.chromium.Chromium.BaseApp` or a
-  `chromium-unwrapped` package) get `--no-sandbox` on their command line.
-  The flatnix sandbox around the whole app is unchanged, but its renderer
-  processes are no longer isolated from each other or from the browser
-  process: a compromised renderer has everything the app has.
-  `flatnixReport` marks these apps `CHECK: Chromium's own sandbox is
-  DISABLED`. `apps.<name>.environment.ELECTRON_DISABLE_SANDBOX = null` takes
-  the variable out again (the app then fails to start); `--no-sandbox` has
-  no switch. Browsers that match neither rule only get the report's
-  `CHECK` and may fail to start. Spawn sub-sandboxes exist now; using
-  them for Chromium's sandbox (zypak) is the next step (docs/spawn.md §6).
+- **Chromium- and Electron-based apps: Chromium's own sandbox.** Inside
+  flatnix they cannot create user namespaces and there is no setuid helper,
+  so Chromium's sandbox cannot start by itself.
+  `security.flatnix.chromiumSandbox.{browsers,electron}` (and
+  `apps.<name>.chromiumSandbox`) choose what happens
+  ([`docs/spawn.md`](docs/spawn.md) §6):
+  - `zypak` (default for both when Spawn is available, `spawn.available`:
+    on by default, but off with `services.flatpak.enable` unless
+    `spawn.interceptFlatpakPortal` is set): the app is wrapped and keeps
+    Chromium's sandbox. flatnix starts it through
+    zypak, which runs every sandboxed child process (renderers, sandboxed
+    utilities) in an `org.freedesktop.portal.Flatpak` Spawn sub-sandbox:
+    its own pid and network namespace, no home directory, no app data, no
+    D-Bus, and Chromium's seccomp-bpf filter on top of flatnix's.
+    chrome://sandbox says "You are adequately sandboxed". Electron windows
+    that the app itself creates with `webPreferences.sandbox = false` (for
+    example Signal's main window) stay unsandboxed by Chromium, as they are
+    on the host; they are still inside the flatnix sandbox.
+  - `disabled` (default for Electron without Spawn): wrapped, Chromium's
+    sandbox switched off (`ELECTRON_DISABLE_SANDBOX=1` for Electron apps,
+    `--no-sandbox` for browsers). Renderers are then isolated only by the flatnix sandbox
+    around the whole app; the report marks them `CHECK: Chromium's own
+    sandbox is DISABLED`.
+  - `unsandboxed-app` (default for browsers without Spawn): the package is
+    not wrapped at all (reason `chromium-own-sandbox`), so
+    Chromium's sandbox works as on any desktop but the browser has your
+    whole home directory and session; the report marks it `CHECK`.
+
+  `zypak` needs Spawn (evaluation error otherwise); without it the report
+  and the Spawn-off warning say which apps this affects. Standalone Home
+  Manager builds in zypak mode and, if activation finds a host Flatpak's
+  portal, warns that those apps cannot start their sandboxed child
+  processes. Detection uses no package or program names: Flathub base
+  `org.chromium.Chromium.BaseApp` / `org.electronjs.Electron2.BaseApp`, or
+  Chromium's setuid-sandbox host code in a program the app runs (Electron
+  if it also reads `ELECTRON_DISABLE_SANDBOX`), found by the names that
+  code reads (docs/spawn.md §6.5). Qt WebEngine apps are not affected
+  (no setuid helper to stand in for). Firefox and other Gecko apps are
+  not affected: they stay wrapped, and their own seccomp-bpf sandbox and
+  file broker keep working inside flatnix (the report adds a `NOTE`).
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
@@ -570,7 +592,7 @@ not adopted, Flathub grants that were not applied, D-Bus services a wrapper
 removed, a system component whose launcher entries stay unsandboxed, a
 launcher script that starts an app by store path, or a Chromium/Electron
 app (with "Chromium's own sandbox is DISABLED" when flatnix turned it off,
-see Known gaps), an X11 app (`CHECK: X11 app`: it can read the input of
+or "NOT sandboxed by flatnix" for a browser left unwrapped, see Known gaps), an X11 app (`CHECK: X11 app`: it can read the input of
 other X11 apps), an app that `x11 = "deny"` leaves without a display, an app
 with X11 and the network that keeps the host's abstract sockets
 (`CHECK: X11 + network`), an app whose X11 grant the policy rewrote
@@ -638,9 +660,12 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes, relaunches) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
 | `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report. `apps.<name>.spawn` (e.g. Steam's `"all"`) only works when this is `true` |
 | `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
-| `spawn.defaultAccess` | `"sandbox"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` (sub-sandboxes, strictly narrower) or `all` (also relaunches; Steam needs it) |
+| `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` (sub-sandboxes, strictly narrower; zypak apps get it anyway) or `all` (also relaunches; Steam needs it, set it per app) |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |
 | `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |
+| `chromiumSandbox.browsers` | `null` = `zypak` with Spawn (`spawn.available`), else `unsandboxed-app` | Chromium-family browsers: `zypak`, `disabled` or `unsandboxed-app` (Known gaps) |
+| `chromiumSandbox.electron` | `null` = `zypak` with Spawn (`spawn.available`), else `disabled` | Electron apps: same values |
+| `zypakPackage` | `flatnix.packages.<system>.zypak` | zypak for apps in zypak mode |
 | `hostTheming` | `true` | show the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and selected Qt theme plugins to apps, read-only ([Theming](#theming)); per app: `apps.<name>.hostTheming` |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
@@ -694,10 +719,13 @@ security.flatnix.apps = {
     envPassthrough = [ "MY_TOKENLESS_SETTING" ];
   };
 
+  # may start sub-sandboxes (flatpak-spawn --sandbox, Spawn with SANDBOX)
+  someotherapp.spawn = "sandbox";
   # may also relaunch itself through Spawn (Steam: pressure-vessel)
   steam.spawn = "all";
-  # no Spawn at all (the default, spawn.defaultAccess, is "sandbox")
-  someotherapp.spawn = "none";
+
+  # Chromium's own sandbox: zypak, disabled or unsandboxed-app
+  brave.chromiumSandbox = "disabled";
 
   # Flatpak's behaviour: none of the host's themes or toolkit configuration
   someotherapp.hostTheming = false;
@@ -1156,7 +1184,7 @@ Checks:
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
 | `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
 | `vm-theming-qt` | host theming for Qt: sandboxed Qt 5 and Qt 6 (PyQt) apps take the host's qt5ct/qt6ct colour schemes and a Kvantum theme from the host profiles' plugins (pixels), skip a plugin built for another Qt, use the default palette with `hostTheming = false` and follow the portal's dark mode without a platform theme |

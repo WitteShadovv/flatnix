@@ -151,6 +151,8 @@ jobs:
           - vm-cli-grants
           - vm-spawn
           - vm-spawn-intercept
+          - vm-zypak
+          - vm-zypak-off
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]

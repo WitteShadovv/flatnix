@@ -6,7 +6,7 @@
 # allowUnfreePredicate; the VM's own pkgs stay free); the module wraps
 # `steam` as com.valvesoftware.Steam (Flathub permissions) in FHS mode;
 # `apps.steam.spawn = "all"` is the documented user setting for Steam
-# (relaunches for pressure-vessel; the default is sandbox), and so is
+# (relaunches for pressure-vessel; the default is none), and so is
 # `apps.steam.x11 = "flatpak"` (the client needs X11; Flathub also grants
 # wayland, so the default X11 policy would withhold it); flatpak-portal
 # is the real one, run by flatnix's own flatnix-flatpak-portal.service

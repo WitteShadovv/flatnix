@@ -772,13 +772,12 @@ let
           description = ''
             Environment variables set in the sandbox, like `--env=K=V`.
             `null` unsets the variable (`--unset-env=K`). These values are
-            not filtered. Electron apps get `ELECTRON_DISABLE_SANDBOX = "1"`
-            from flatnix, because Chromium's own sandbox cannot start inside
-            flatnix (no user namespaces, no setuid helper, no Spawn portal);
-            their renderers are then isolated only by the flatnix sandbox.
-            Setting it to `null` here removes it again, and the app then
-            fails to start. Chromium-family browsers get `--no-sandbox` on
-            their command line instead, which has no option.
+            not filtered. With `chromiumSandbox = "disabled"`, Electron
+            apps get `ELECTRON_DISABLE_SANDBOX = "1"` from flatnix (Chromium's
+            own sandbox cannot start inside flatnix without zypak); setting
+            it to `null` here removes it again, and the app then fails to
+            start. Chromium-family browsers get `--no-sandbox` on their
+            command line instead. See `chromiumSandbox`.
           '';
         };
         envPassthrough = mkOption {
@@ -800,15 +799,26 @@ let
             their games in a container runtime through Spawn need `all`, e.g.
             Steam (`apps.steam.spawn = "all"`: the Steam Linux Runtime,
             pressure-vessel, needed by Proton). `null` uses
-            `security.flatnix.spawn.defaultAccess`. Any value other than
-            `none` needs Spawn to be available
-            (`security.flatnix.spawn.available`): on by default, but next to
-            `services.flatpak.enable` only with
+            `security.flatnix.spawn.defaultAccess`. Apps in zypak mode get
+            at least `sandbox`. Any value other than `none` needs Spawn to be
+            available (`security.flatnix.spawn.available`): on by default,
+            but next to `services.flatpak.enable` only with
             `security.flatnix.spawn.interceptFlatpakPortal = true`. Without
             Spawn the app is still sandboxed, but its Spawn calls fail (for
             Steam: pressure-vessel cannot start games on the Steam Linux
             Runtime, and Steam's own start-up check fails); the report marks
             it with a `CHECK`.
+          '';
+        };
+        chromiumSandbox = mkOption {
+          type = types.nullOr chromiumSandboxType;
+          default = null;
+          description = ''
+            What happens to Chromium's own sandbox for this app, if it is a
+            Chromium-family browser or an Electron app (docs/spawn.md 6.4):
+            `zypak`, `disabled` or `unsandboxed-app`; see
+            `security.flatnix.chromiumSandbox`. `null` uses that global
+            setting for the app's kind.
           '';
         };
         hostTheming = mkOption {
@@ -840,6 +850,12 @@ let
       };
     }
   );
+
+  chromiumSandboxType = types.enum [
+    "zypak"
+    "disabled"
+    "unsandboxed-app"
+  ];
 
   spawnAccessType = types.enum [
     "none"
@@ -1373,14 +1389,15 @@ in
           type = spawnAccessType;
           description = ''
             Profile `options.spawn` for apps without `apps.<name>.spawn`:
-            `none` (Spawn requests exit 125), `sandbox` (default:
-            sub-sandboxes, each strictly narrower than its caller) or `all`
-            (also relaunches; Flatpak parity). Relaunches are not on by
-            default: Flatpak has no permission for them, so nothing tells
-            which app needs them; grant `all` per app (docs/spawn.md 5.1).
+            `none` (default: Spawn requests exit 125), `sandbox`
+            (sub-sandboxes, each strictly narrower than its caller) or `all`
+            (also relaunches; Flatpak parity). Grant Spawn per app instead:
+            Flatpak has no permission for it, so nothing tells which app
+            needs it, and relaunches (`all`, e.g. Steam's pressure-vessel)
+            in particular (docs/spawn.md 5.1).
           '';
         }
-        // dflt [ "spawn" "defaultAccess" ] "sandbox" null
+        // dflt [ "spawn" "defaultAccess" ] "none" null
       );
       maxInstances = mkOption (
         {
@@ -1438,6 +1455,49 @@ in
         // dflt [ "spawn" "realFlatpak" ] null null
       );
     };
+
+    chromiumSandbox =
+      let
+        modeDoc = ''
+          `zypak`: wrapped, and Chromium's own sandbox is kept through zypak
+          and Spawn sub-sandboxes (needs Spawn, `spawn.available`; an
+          evaluation error otherwise). `disabled`: wrapped, Chromium's own sandbox switched
+          off (`ELECTRON_DISABLE_SANDBOX=1` / `--no-sandbox`); renderers are
+          isolated only by the flatnix sandbox. `unsandboxed-app`: not
+          wrapped at all (build-time passthrough, reason
+          `chromium-own-sandbox`), so Chromium's own sandbox works on the
+          host; the report marks it `CHECK`. `null` (default): automatic,
+          see docs/spawn.md 6.4.
+        '';
+      in
+      {
+        browsers = mkOption (
+          {
+            type = types.nullOr chromiumSandboxType;
+            description = ''
+              Chromium-family browsers (Chromium, Chrome, Brave, Edge,
+              Vivaldi, ...). ${modeDoc} Automatic: `zypak` when
+              `spawn.available`, else `unsandboxed-app` (e.g. with
+              `services.flatpak.enable` and no `spawn.interceptFlatpakPortal`).
+            '';
+          }
+          // dflt [ "chromiumSandbox" "browsers" ] null null
+        );
+        electron = mkOption (
+          {
+            type = types.nullOr chromiumSandboxType;
+            description = ''
+              Electron apps. ${modeDoc} Automatic: `zypak` when
+              `spawn.available`, else `disabled`.
+            '';
+          }
+          // dflt [ "chromiumSandbox" "electron" ] null null
+        );
+      };
+
+    zypakPackage =
+      pkgOpt "zypakPackage" ../zypak/package.nix "flatnix.packages.\${system}.zypak"
+        "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md 6.1).";
 
     hostTheming = mkOption (
       {

@@ -292,6 +292,10 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "broadGrants",
     "innerSandboxDisabled",
+    "innerSandbox",
+    "chromiumKind",
+    "gecko",
+    "engine",
     "fhs",
     "hostTheming",
     "x11",
@@ -350,8 +354,8 @@ def spawn_off_check(g, spawn):
     """The CHECK of a group whose apps.<name>.spawn asks for Spawn
     ("sandbox" or "all") while the module has not wired it (docs/spawn.md
     2.4), or None. Access from spawn.defaultAccess alone is not marked:
-    every app has it, and the report's `Spawn:` line and the module's
-    warning already say that Spawn is off."""
+    it applies to every app without its own setting, and the report's
+    `Spawn:` line and the module's warning already say that Spawn is off."""
     if not spawn or spawn.get("available", True):
         return None
     if g.get("passthrough") or not g.get("spawnPerApp") or g.get("spawn") not in ("sandbox", "all"):
@@ -359,6 +363,17 @@ def spawn_off_check(g, spawn):
     return "CHECK: Spawn access {} but Spawn is {}; its Spawn calls fail".format(
         g["spawn"], spawn.get("status") or "off"
     )
+
+
+def zypak_hint(spawn):
+    """How the report says that zypak would keep Chromium's own sandbox:
+    `chromiumSandbox = "zypak"`, or, while Spawn is not wired (docs/spawn.md
+    2.4, 6.4), that zypak needs it."""
+    if spawn and not spawn.get("available", True):
+        return 'chromiumSandbox = "zypak" would keep it but needs Spawn, which is {}'.format(
+            spawn.get("status") or "off"
+        )
+    return 'chromiumSandbox = "zypak" keeps it'
 
 
 def _row_lines(r, spawn=None):
@@ -403,13 +418,22 @@ def _row_lines(r, spawn=None):
                     c["owner"], "; ".join(c["evidence"])
                 )
             )
-    if r.get("chromiumSandbox"):
-        disabled = any(g.get("innerSandboxDisabled") for g in r["groups"])
+    if r["reason"] == "chromium-own-sandbox" or any(
+        g.get("passthrough") == "chromium-own-sandbox" for g in r["groups"]
+    ):
+        # docs/spawn.md 6.4, chromiumSandbox = "unsandboxed-app"
+        out.append(
+            "    (CHECK: Chromium-family app NOT sandboxed by flatnix"
+            " (chromium-own-sandbox): it keeps only its own sandbox and has full"
+            f" access to your files and session; {zypak_hint(spawn)}, wrapped)"
+        )
+    if r.get("chromiumSandbox") and not any(
+        g.get("innerSandbox") or g.get("passthrough") for g in r["groups"]
+    ):
         out.append(
             "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
-            " flatnix, {})".format(
-                ",".join(r["chromiumSandbox"]),
-                "so it is disabled" if disabled else "it may need --no-sandbox",
+            " flatnix without zypak, it may need --no-sandbox)".format(
+                ",".join(r["chromiumSandbox"])
             )
         )
     for g in r["groups"]:
@@ -471,10 +495,22 @@ def _row_lines(r, spawn=None):
                 " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
             )
         if g.get("innerSandboxDisabled"):
-            # architecture.md 8.3: no userns/setuid helper/zypak inside
+            # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
                 "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
-                " isolated only by the flatnix sandbox".format(" ".join(g["innerSandboxDisabled"]))
+                " isolated only by the flatnix sandbox; {}".format(
+                    " ".join(g["innerSandboxDisabled"]), zypak_hint(spawn)
+                )
+            )
+        if g.get("innerSandbox") == "zypak":
+            flags.append(
+                "NOTE: Chromium's own sandbox kept through zypak (renderers in Spawn sub-sandboxes)"
+            )
+        if g.get("gecko"):
+            flags.append(
+                "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
+                " active inside flatnix; its chroot and user/network/IPC"
+                " namespaces are unavailable (as on Flathub)"
             )
         off = spawn_off_check(g, spawn)
         if off:

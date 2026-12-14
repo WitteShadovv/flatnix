@@ -593,10 +593,24 @@ in
         "security.flatnix.spawn.enable = false;"
       ]
     ) "eval-home-manager-stub: the default host-portal check does not warn";
-    # the bullets say what Spawn off costs on this branch only
+    # apps built in zypak mode (the default with Spawn) fail without it
+    assert lib.assertMsg
+      (lib.hasInfix "in zypak mode" (hmActivation hmStub).flatnixSpawnHostPortal.data)
+      "eval-home-manager-stub: the host-portal warning does not name the apps in zypak mode";
     assert lib.assertMsg (
-      !(lib.hasInfix "Chromium-family" (hmActivation hmStub).flatnixSpawnHostPortal.data)
-    ) "eval-home-manager-stub: the host-portal warning names wrapping that does not depend on Spawn";
+      !(lib.hasInfix "in zypak mode"
+        (hmStub.extendModules {
+          modules = [
+            {
+              security.flatnix.chromiumSandbox = {
+                browsers = "unsandboxed-app";
+                electron = "disabled";
+              };
+            }
+          ];
+        }).config.home.activation.flatnixSpawnHostPortal.data
+      )
+    ) "eval-home-manager-stub: the host-portal warning names zypak mode without any";
     # an `&` in the path found is not expanded by bash 5.2's patsub_replacement
     assert lib.assertMsg
       (lib.hasInfix ''//@FOUND@/"$flatnixForeignPortal"}'' (hmActivation hmStub)
@@ -661,6 +675,113 @@ in
       )
       "eval-home-manager-stub: realFlatpak without interceptFlatpakPortal is not ignored with a warning";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
+
+  # docs/spawn.md 6.4: the chromiumSandbox defaults and the zypak assertion
+  # (evaluation only; Chromium is never built). `spec` is the wrapper's
+  # flatnix spec for nixpkgs' chromium and element-desktop. The defaults
+  # follow `spawn.available`, not `spawn.enable`: with services.flatpak.enable
+  # and no interceptFlatpakPortal Spawn is off (2.4), so browsers are left
+  # unwrapped and Electron apps run with their own sandbox off, without an
+  # error; an explicit zypak there is one.
+  eval-chromium-sandbox =
+    let
+      specOf = sys: p: (sys.config.security.flatnix.wrapPackage p).flatnixSpec;
+      failed = sys: map (a: a.message) (lib.filter (a: !a.assertion) sys.config.assertions);
+      # Spawn is on by default on NixOS: zypak for both kinds
+      dflt = specOf enabled pkgs.chromium;
+      withFlatpak = extra: mkSystem (lib.recursiveUpdate { services.flatpak.enable = true; } extra);
+      fp = withFlatpak { security.flatnix.enable = true; };
+      fpspec = specOf fp pkgs.chromium;
+      fpIntercept = withFlatpak {
+        security.flatnix = {
+          enable = true;
+          spawn.interceptFlatpakPortal = true;
+        };
+      };
+      fpZypak = withFlatpak {
+        security.flatnix = {
+          enable = true;
+          chromiumSandbox.browsers = "zypak";
+        };
+      };
+      noSpawn = mkSystem {
+        security.flatnix = {
+          enable = true;
+          spawn.enable = false;
+        };
+      };
+      nspec = specOf noSpawn pkgs.element-desktop;
+      zypakNoSpawn = mkSystem {
+        security.flatnix = {
+          enable = true;
+          spawn.enable = false;
+          apps.element-desktop.chromiumSandbox = "zypak";
+        };
+      };
+      explicit = mkSystem {
+        security.flatnix = {
+          enable = true;
+          chromiumSandbox.browsers = "disabled";
+        };
+      };
+      espec = specOf explicit pkgs.chromium;
+    in
+    assert lib.assertMsg (
+      dflt.chromiumSandbox == {
+        browsers = "zypak";
+        electron = "zypak";
+      }
+    ) "eval-chromium-sandbox: default ${builtins.toJSON dflt.chromiumSandbox}";
+    assert lib.assertMsg (
+      dflt.zypak != null && lib.hasSuffix "/bin/flatnix-zypak-launch" dflt.zypak.launch
+    ) "eval-chromium-sandbox: no zypak in the default spec";
+    assert lib.assertMsg (failed enabled == [ ]) "eval-chromium-sandbox: default assertions fail";
+    # Flatpak enabled without the opt-in: Spawn unavailable, no zypak
+    assert lib.assertMsg
+      (
+        !fp.config.security.flatnix.spawn.available
+        &&
+          fpspec.chromiumSandbox == {
+            browsers = "unsandboxed-app";
+            electron = "disabled";
+          }
+        && fpspec.zypak == null
+      )
+      "eval-chromium-sandbox: Flatpak without interceptFlatpakPortal ${builtins.toJSON fpspec.chromiumSandbox}";
+    assert lib.assertMsg (
+      failed fp == [ ]
+    ) "eval-chromium-sandbox: Flatpak without the opt-in fails: ${toString (failed fp)}";
+    assert lib.assertMsg (lib.any (lib.hasInfix "Spawn for flatnix apps is OFF") fp.config.warnings)
+      "eval-chromium-sandbox: Flatpak without the opt-in does not warn";
+    assert lib.assertMsg (lib.any
+      (m: lib.hasInfix "chromiumSandbox.browsers" m && lib.hasInfix "interceptFlatpakPortal = true" m)
+      (failed fpZypak)
+    ) "eval-chromium-sandbox: zypak with Flatpak and without the opt-in is not an error";
+    assert lib.assertMsg (
+      (specOf fpIntercept pkgs.chromium).chromiumSandbox == {
+        browsers = "zypak";
+        electron = "zypak";
+      }
+      && failed fpIntercept == [ ]
+    ) "eval-chromium-sandbox: Flatpak with interceptFlatpakPortal is not zypak";
+    assert lib.assertMsg (
+      nspec.chromiumSandbox == {
+        browsers = "unsandboxed-app";
+        electron = "disabled";
+      }
+      && nspec.zypak == null
+    ) "eval-chromium-sandbox: spawn.enable = false ${builtins.toJSON nspec.chromiumSandbox}";
+    assert lib.assertMsg (failed noSpawn == [ ]) "eval-chromium-sandbox: spawn.enable = false fails";
+    assert lib.assertMsg (lib.any (lib.hasInfix "apps.element-desktop.chromiumSandbox") (
+      failed zypakNoSpawn
+    )) "eval-chromium-sandbox: zypak with spawn.enable = false is not an error";
+    assert lib.assertMsg (
+      espec.chromiumSandbox == {
+        browsers = "disabled";
+        electron = "zypak";
+      }
+    ) "eval-chromium-sandbox: explicit browsers = disabled ${builtins.toJSON espec.chromiumSandbox}";
+    evalCheck "eval-chromium-sandbox" (builtins.toJSON dflt.chromiumSandbox);
 
   # The standalone Home Manager host-portal check, run: a foreign
   # org.freedesktop.portal.Flatpak.service in $XDG_DATA_DIRS is found, the
@@ -792,12 +913,31 @@ in
       "passes the Spawn calls of real Flatpak apps on to"
       "security.flatnix.spawn.enable = false;"
     ]) "eval-spawn-modes: the Spawn warning lacks a part:\n${fpWarning}";
-    # only what Spawn off costs on this branch (wrapping does not depend on it)
-    assert lib.assertMsg (lib.all (t: !(lib.hasInfix t fpWarning)) [
-      "Chromium-family"
-      "Electron apps"
-      "will not start"
-    ]) "eval-spawn-modes: the Spawn warning names effects Spawn off does not have:\n${fpWarning}";
+    # zypak (docs/spawn.md 6.4): with chromiumSandbox automatic, browsers
+    # are left unwrapped and Electron apps lose Chromium's sandbox; one
+    # bullet each, and none for a kind the configuration sets
+    assert lib.assertMsg (lib.all (t: lib.hasInfix t fpWarning) [
+      "Chromium-family browsers are not wrapped"
+      "Electron apps run with Chromium's own sandbox off"
+      "zypak needs Spawn"
+    ]) "eval-spawn-modes: the Spawn warning lacks the Chromium/Electron bullets:\n${fpWarning}";
+    assert lib.assertMsg (
+      let
+        w = lib.concatStrings (
+          spawnWarnings (withFlatpak {
+            security.flatnix = {
+              enable = true;
+              chromiumSandbox.browsers = "disabled";
+            };
+          })
+        );
+      in
+      !(lib.hasInfix "Chromium-family browsers are not wrapped" w)
+      && lib.hasInfix "Electron apps run with Chromium's own sandbox off" w
+    ) "eval-spawn-modes: the browser bullet appears for an explicit chromiumSandbox.browsers";
+    assert lib.assertMsg (
+      !(lib.hasInfix "will not start" fpWarning)
+    ) "eval-spawn-modes: the Spawn warning names effects Spawn off does not have:\n${fpWarning}";
     assert lib.assertMsg
       (
         spawnOf fpDefault == {

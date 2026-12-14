@@ -14,10 +14,10 @@
 #     there; mode A's program refuses non-flatnix callers (no realFlatpak);
 #     run-environ names the instance;
 #   * a host process (no sandbox, no proxy) cannot use Spawn;
-#   * the default spawn access is sandbox (the caller below has no
-#     apps.<name>.spawn); spawn = none (set explicitly): every request
-#     exits 125; sandbox cannot relaunch, and says that relaunches need
-#     spawn = "all";
+#   * the default spawn access is none (the second app has no
+#     apps.<name>.spawn): every request exits 125; the caller has
+#     apps.<name>.spawn = "sandbox", which cannot relaunch, and its error
+#     says that relaunches need spawn = "all";
 #   * sandbox mode: /.flatpak-info sandbox=true and an own instance, no
 #     network (NO_NETWORK), empty $HOME, no ~/.var/app, no granted
 #     filesystem, no D-Bus, no sockets unless asked, seccomp applied and
@@ -101,9 +101,10 @@ in
         # the override directory must stay out of reach of sub-sandboxes too
         runtimeOverrides = true;
         spawn.maxInstances = 3;
-        # spawn.defaultAccess (sandbox) applies: no apps.<name>.spawn here
-        apps.flatnix-vmtest-nospawn.spawn = "none";
+        # flatnix-vmtest-nospawn has no apps.<name>.spawn:
+        # spawn.defaultAccess (none) applies
         apps.flatnix-vmtest-spawn = {
+          spawn = "sandbox";
           permissions = [
             "--share=network"
             "--socket=pulseaudio"
@@ -199,9 +200,9 @@ in
           _r, prof_path, _o = wrapper_script(CLIENT)
           prof = read_json(prof_path)
           APP = prof["appId"]
-          check(prof["options"].get("spawn") == "sandbox", f"default options.spawn is not sandbox: {prof['options']}")
+          check(prof["options"].get("spawn") == "sandbox", f"apps.<name>.spawn = sandbox not applied: {prof['options']}")
           _r2, nprof_path, _o2 = wrapper_script(NCLIENT)
-          check(read_json(nprof_path)["options"].get("spawn") == "none", "apps.<name>.spawn = none not applied")
+          check(read_json(nprof_path)["options"].get("spawn") == "none", "default spawn access is not none")
           APPDIR = f"{HOME}/.var/app/{APP}"
           alice(f"mkdir -p {HOME}/spawnrw {HOME}/spawnshared && echo SHARED > {HOME}/spawnrw/shared.txt "
                 f"&& echo RW > {HOME}/spawnrw/rw.txt && echo RO > {HOME}/spawnshared/file")

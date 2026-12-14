@@ -43,16 +43,47 @@ The first release (v1). Everything below is new.
   `services.flatpak.enable` fails the build (`system.checks`).
 - Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`,
   read-only `spawn.{available,status}`,
-  and `apps.<name>.spawn`; profile `options.spawn`. `spawn.defaultAccess`
-  is `sandbox`: every app may start sub-sandboxes, each strictly narrower
-  than itself (Flatpak allows Spawn to every app). Relaunches need
-  `apps.<name>.spawn = "all"`; nothing derives them from the app.
+  and `apps.<name>.spawn`; profile `options.spawn` (default `none`;
+  apps in zypak mode get at least `sandbox`). Nothing derives Spawn access
+  from the app: relaunches need `apps.<name>.spawn = "all"`.
 - Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
   CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
   to the spawned process.
 - Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn`
   (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
   `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
+
+### Chromium's own sandbox: zypak (v2, phases P0 and P2)
+
+- `security.flatnix.chromiumSandbox.{browsers,electron}` and
+  `apps.<name>.chromiumSandbox`: `zypak`, `disabled` or `unsandboxed-app`
+  (docs/spawn.md §6). Default when Spawn is available (`spawn.available`;
+  not with `services.flatpak.enable` unless `interceptFlatpakPortal`):
+  `zypak` for both,
+  so Chromium-family browsers and Electron apps keep Chromium's own sandbox:
+  its sandboxed zygote and every renderer run in Spawn sub-sandboxes with
+  Chromium's seccomp-bpf filter on top of flatnix's (chrome://sandbox:
+  "adequately sandboxed"). Without Spawn: browsers are not wrapped
+  (`chromium-own-sandbox`), Electron apps keep `ELECTRON_DISABLE_SANDBOX=1`;
+  the report and the Spawn-off warning say so.
+- The CLI sandboxes (`security.flatnix.cli`) detect Electron and Chromium
+  runtimes by the same engine signatures instead of store names.
+- `packages.<system>.zypak`: zypak with two patches (glibc ≥ 2.33 symbols,
+  every sandbox-helper path) and flatnix's entry into it
+  (`flatnix-zypak-launch`, an exec hook for nixpkgs' wrapper scripts).
+- Profile field `command.wrapper`; Spawn accepts read-only exposes of store
+  paths in the caller's closure.
+- Report: `CHECK` for browsers left unwrapped, `NOTE` for zypak apps and for
+  Gecko apps (their seccomp-bpf sandbox and broker stay active).
+- Chromium, Electron and Gecko are recognised by names their engine code
+  reads (`CHROME_DEVEL_SANDBOX`/`SBX_CHROME_API_PRV`,
+  `ELECTRON_DISABLE_SANDBOX`, `XRE_GetBootstrap`) in the programs an app
+  runs, never by package, program, helper or app names; the setuid
+  helper's file name is found the same way. Qt WebEngine apps are not
+  Chromium apps (manifest field `engine`; layer reason `program` replaces
+  `closure`/`helper`).
+- Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
+  `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
 
 ### Steam (v2, phase P3)
 

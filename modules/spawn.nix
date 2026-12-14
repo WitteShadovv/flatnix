@@ -129,6 +129,33 @@ in
       Flatpak, so `spawn.available` and home.flatnixReport still say "on".''
   ];
 
+  # Chromium's own sandbox (docs/spawn.md 6.4): the automatic
+  # chromiumSandbox values follow `spawn.available`. `auto`: which kinds
+  # (`browsers`, `electron`) the configuration leaves automatic.
+  offAffectsChromiumEvaluated =
+    auto:
+    lib.optional auto.browsers ''
+      Chromium-family browsers are not wrapped (chromiumSandbox "unsandboxed-app"):
+      they keep only Chromium's own sandbox and have your whole home and
+      session. zypak, which keeps that sandbox inside flatnix, needs Spawn.
+      The flatnix report marks each such browser.''
+    ++ lib.optional auto.electron ''
+      Electron apps run with Chromium's own sandbox off
+      (chromiumSandbox "disabled", ELECTRON_DISABLE_SANDBOX=1): only the
+      flatnix sandbox isolates their renderers. zypak needs Spawn. The
+      flatnix report marks each such app.'';
+
+  # The same, decided only at activation: apps in zypak mode were built for
+  # Spawn. `requests`: the settings that resolve to zypak.
+  offAffectsChromiumActivation =
+    requests:
+    lib.optional (requests != [ ]) ''
+      Chromium-family browsers and Electron apps in zypak mode cannot start
+      their sandboxed child processes (renderers) through zypak: they fail.
+      Set to "zypak" here: ${lib.concatStringsSep ", " requests}. To run
+      them without Spawn, set security.flatnix.chromiumSandbox.browsers =
+      "unsandboxed-app" and .electron = "disabled".'';
+
   # The same situation with `spawn.enable = true` set explicitly: the user
   # asked for flatnix's own service, which cannot coexist, so it is an error.
   conflictMessage = ''

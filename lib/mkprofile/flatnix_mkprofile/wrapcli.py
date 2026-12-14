@@ -5,8 +5,8 @@
 # no app ID and reads neither the Flathub database nor lib/data: the
 # profile is the empty base context plus the entry's options, and the app
 # ID is org.flatnix.cli.<name>. Nothing here knows any tool: every decision
-# comes from the entry's options or from the closure (the generic
-# Electron/Chromium runtime detection of wrap.py).
+# comes from the entry's options or from its programs (the generic
+# Electron/Chromium engine detection of engine.py, docs/spawn.md 6.5).
 #
 # Output ($out):
 #   bin/<program>                                  exec flatnix-run --profile P -- <original> "$@"
@@ -18,16 +18,15 @@ import json
 import os
 import re
 
+from . import component as comp_mod
+from . import engine as engine_mod
 from .context import Context, ContextError, parse_finish_args
 from .wrap import (
-    CHROMIUM_NAME_RE,
     CHROMIUM_NO_SANDBOX_ARGS,
-    ELECTRON_NAME_RE,
     ELECTRON_NO_SANDBOX_ARGS,
     MANIFEST_REL,
     BuildError,
     _sq,
-    store_name,
     store_root,
 )
 
@@ -81,16 +80,18 @@ def select_programs(pkg_outputs, programs):
     return sel
 
 
-def inner_sandbox_kind(closure):
-    names = [store_name(p) for p in closure]
-    if any(ELECTRON_NAME_RE.match(n) for n in names):
-        return "electron"
-    if any(CHROMIUM_NAME_RE.match(n) for n in names):
-        return "chromium"
-    return None
+def inner_sandbox_kind(programs, own_roots, scanner=None):
+    """ "electron" or "chromium" when the entry's programs run a Chromium
+    host, recognised by the engine signatures in what they exec (engine.py,
+    docs/spawn.md 6.5; never by package or program names), else None."""
+    programs = list(programs)
+    if not programs:
+        return None
+    e = engine_mod.detect(programs, list(own_roots), scanner or comp_mod.ExecScanner())
+    return e.kind if e is not None and e.kind in ("electron", "chromium") else None
 
 
-def build_permissions(spec, closure):
+def build_permissions(spec, kind=None):
     """(layers, profile permissions, extraArgs) of a cli entry: the empty
     base context, then the options as finish-args, then `permissions`."""
     ctx = Context()
@@ -108,7 +109,6 @@ def build_permissions(spec, closure):
         layer("network", ["--share=network"])
     if spec.get("allowSshAgent"):
         layer("allowSshAgent", ["--socket=ssh-auth"])
-    kind = inner_sandbox_kind(closure)
     if kind and not spec.get("allowUserNamespaces"):
         # the existing generic runtime detection (architecture.md 8.3); with
         # user namespaces the runtime's own sandbox can start
@@ -161,7 +161,8 @@ def plan(spec, graph):
         if d not in path:
             path.append(d)
 
-    layers, perms, extra_args = build_permissions(spec, closure)
+    kind = inner_sandbox_kind(programs.values(), pkg_outputs)
+    layers, perms, extra_args = build_permissions(spec, kind)
     passthrough = []
     for n in spec.get("envPassthrough") or []:
         if not ENV_NAME_RE.match(n):
