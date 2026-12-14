@@ -152,7 +152,9 @@ metainfo IDs. So flatnix:
   `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
   `org.freedesktop.systemd1` on the session bus, the unfiltered
   `session-bus`/`system-bus` sockets, docker/podman/libvirt sockets, and
-  write access to autostart, systemd or shell start-up locations. The report
+  write access to autostart, systemd, D-Bus service, `~/.local/bin` or shell
+  and session start-up locations, or to a directory that contains them
+  (`xdg-config`, `xdg-data`, `~/.local`). The report
   lists them as `CHECK`; grant one with `apps.<name>.permissions` if you
   want Flatpak's behaviour for that app;
 - routes every command of a sandboxed package's user units through the
@@ -1046,7 +1048,19 @@ What the shim honours for a flatnix app:
   `..`), and it must be in the app's own closure, as for any flatnix launch.
   The arguments after the app ID are only the sandboxed command's
   arguments: they cannot choose another app, another profile or a host
-  program. `--file-forwarding` with `@@`/`@@u` works as with Flatpak.
+  program.
+- `--file-forwarding` is refused (exit status 125): the portals do not
+  quote what an app gives them, so an app could put it into its own
+  autostart or launcher line to get host files of its choice. flatnix's own
+  desktop entries open files without it.
+- When the shim was started from a desktop entry it can identify (GLib's
+  launch, including the portal's `Launch` and `gio launch`, or a
+  systemd-xdg-autostart-generator unit) and that entry names an app
+  (`X-Flatpak`, `X-XDP-Autostart`, which the portals write), the app ID
+  must be that app: an app cannot use its autostart entry or its launchers
+  to start another flatnix app. Launchers that give neither signal (other
+  autostart implementations) are not checked; see
+  [architecture.md §6.15](docs/architecture.md).
 - `--arch` (and `<id>/<arch>/<branch>`) must be the app's arch. `--branch`,
   `--user`, `--system` and `--installation` are accepted and ignored: a
   flatnix app has one build, from the configuration that installed it.

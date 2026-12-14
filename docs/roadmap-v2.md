@@ -60,7 +60,8 @@ existing hook for pointing it at a different binary (section 3b).
 A binary named `flatpak` placed **before** the real one in `PATH`:
 
 1. `flatpak run [opts] APP[/arch/branch] args...` where `APP` has a flatnix
-   profile: `exec flatnix-run --profile <P> [--file-forwarding] -- [<command>] args...`.
+   profile: `exec flatnix-run --profile <P> -- [<command>] args...`
+   (`--file-forwarding` is refused: see Security).
 2. `run` for a non-flatnix id, and every other subcommand
    (`install`, `list`, `override`, ...): `exec` the real flatpak
    (`FLATNIX_REAL_FLATPAK`, baked in by the module; else the next `flatpak`
@@ -141,6 +142,14 @@ autostart and launchers". Decisions that differ from the design above:
   flatnix-run option.
 * Fail closed: a bad id, a missing profile for an id the user asked to prefer,
   or an unsupported option never falls through to an unsandboxed start.
+* Portal-written lines are not quoted reliably (Background joins
+  `commandline` with spaces; DynamicLauncher's `%c` expands to an
+  app-chosen translated Name), so an app can put words in front of its own
+  app id: another app's id, or `--file-forwarding` with host paths. The
+  shim refuses `--file-forwarding` and requires the app id to match the
+  `X-Flatpak`/`X-XDP-Autostart` of the entry it was started from (GLib's
+  `GIO_LAUNCHED_DESKTOP_FILE` with a matching pid, an `@autostart.service`
+  unit); architecture.md §6.15.
 
 ---------------------------------------------------------------------------
 ## 1. Background portal / autostart

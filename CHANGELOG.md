@@ -68,7 +68,14 @@ The first release (v1). Everything below is new.
   refused, as is an app id two packages provide. The Exec line's arguments
   are only the sandboxed command's arguments; `--command` must be in the
   app's closure; options flatnix cannot honour (`--sandbox`,
-  `--filesystem=`, ...) exit 125 instead of being ignored.
+  `--filesystem=`, ...) and `--file-forwarding` exit 125 instead of being
+  ignored.
+- The portals do not quote an app's command line reliably, so an app can
+  put words in front of its own app id in its autostart entry or its
+  launchers. The shim refuses `--file-forwarding` (host files) and, when it
+  was started from a desktop entry it can identify (GLib's launch, a
+  systemd-xdg-autostart-generator unit), requires the app id to be the
+  entry's `X-Flatpak`/`X-XDP-Autostart` (no other flatnix app).
 - On by default without a system Flatpak; with `services.flatpak.enable`
   it is opt-in (`flatpakShim.enable = true` puts it in front of the
   system's `flatpak`), with a warning naming what does not work without it.
@@ -82,7 +89,8 @@ The first release (v1). Everything below is new.
   `vm-background` and `vm-background-flatpak` (RequestBackground,
   systemd-xdg-autostart-generator, the background monitor and its kill,
   `flatpak ps`/`kill`, DynamicLauncher Install/Launch, planted autostart
-  entries).
+  entries, app-id and `--file-forwarding` injection through both
+  portals).
 
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 
@@ -157,8 +165,10 @@ The first release (v1). Everything below is new.
   bus names).
 - Grants that let an app run code on the host (`org.freedesktop.Flatpak`,
   `org.freedesktop.systemd1`, raw bus sockets, container sockets, writes to
-  autostart, systemd or shell start-up locations) are never taken from
-  Flathub; the report lists them as `CHECK`.
+  autostart, systemd, D-Bus service, `~/.local/bin` or shell and session
+  start-up locations, or to a directory containing them such as
+  `xdg-config` or `~/.local`) are never taken from Flathub; the report
+  lists them as `CHECK`.
 - Flatpak parity: `/.flatpak-info`, instance directories shared with real
   Flatpak (`flatpak ps` lists flatnix apps), `xdg-dbus-proxy` in its own
   bwrap with Flatpak's filtering, the accessibility bus, the document portal

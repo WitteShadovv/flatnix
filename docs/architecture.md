@@ -726,9 +726,10 @@ reason.
   also through a wildcard that covers them (`org.freedesktop.*`); the
   `session-bus` and `system-bus` sockets; filesystems naming docker, podman,
   libvirt, containerd, incus or lxd sockets or the user manager's
-  `xdg-run/systemd`; and writable `xdg-config/{autostart,systemd,environment.d}`,
-  `xdg-data/{applications,systemd}` (and their `~/` spellings) and shell
-  start-up files. The reason starts with `host-escape grant`; the manifest
+  `xdg-run/systemd`; and writable `xdg-config/{autostart,systemd,environment.d,fish,plasma-workspace}`,
+  `xdg-data/{applications,systemd,dbus-1}`, the directories that contain
+  them (`xdg-config`, `xdg-data`, `~/.local`) and `~/.local/bin` (and their
+  `~/` spellings), and shell and session start-up files. The reason starts with `host-escape grant`; the manifest
   lists them as `escapeGrantsDropped` and the report marks the group
   `CHECK`. Re-granting one with `apps.<name>.permissions` restores Flatpak's
   behaviour for that app.
@@ -1781,12 +1782,13 @@ Decision per invocation (argv without argv[0]):
    claim the ID), a profile of another app ID or a cli profile: 125. Nothing
    in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
 3. A flatnix app: the options are checked (README, "Background apps,
-   autostart and launchers"; anything not honoured exactly is 125), then
-   `exec flatnix-run --profile <realpath> [--file-forwarding] -- <cmd>
-   <args…>`, where `<cmd>` is `--command` (a program name or an absolute
-   path without `.`/`..`; flatnix-run's acceptance rule then requires it in
-   the closure, §2 of profile-schema.md), else `command.default` when
-   there are arguments; with neither, flatnix-run runs `command.default`.
+   autostart and launchers"; anything not honoured exactly is 125, and so
+   is `--file-forwarding`, see below), then the launching entry (below);
+   then `exec flatnix-run --profile <realpath> -- <cmd> <args…>`, where
+   `<cmd>` is `--command` (a program name or an absolute path without
+   `.`/`..`; flatnix-run's acceptance rule then requires it in the
+   closure, §2 of profile-schema.md), else `command.default` when there
+   are arguments; with neither, flatnix-run runs `command.default`.
 4. Anything else: `exec` the real flatpak with the argv unchanged (the
    configured one, else the first `flatpak` in `PATH`, then
    `/run/current-system/sw/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`,
@@ -1809,12 +1811,45 @@ shim inside the `home.packages` `apply` (no self-reference) and puts
 
 Security: the shim runs with the caller's rights and only chooses between
 flatnix-run with a store profile and the real flatpak. An app that can
-write `~/.config/autostart` can already run any host command there; what a
-portal-written line can do is start the same app with its own profile.
-The app chooses only its command (inside its closure) and its arguments,
-as with Flatpak. Covered by `cargo test` (`shim::tests`,
+write `~/.config/autostart` can already run any host command there.
+
+The portals do not keep a sandboxed app's words in their place
+(xdg-desktop-portal 1.22): the Background portal joins the autostart
+command line with spaces and no quoting (`validate_commandline` only
+rejects a leading space or `-` in `commandline[0]`), and a DynamicLauncher
+`Exec` is shell-quoted but `%` is not escaped, so GLib expands `%c` (the
+entry's translated `Name[...]`, which the app supplies and the portal
+keeps) inside the portal's quotes. Either way the app can put words of its
+choice in front of its own app id: `--file-forwarding` with host paths
+(which flatnix-run would export to it through the document portal), or
+another app's id (that app would run with the caller's command and
+arguments, under its own permissions). The shim therefore:
+
+* refuses `--file-forwarding` for flatnix apps (125). No portal writes it
+  (DynamicLauncher rejects it in the app's `Exec`, Background never adds
+  it); flatnix's own desktop entries call flatnix-run directly.
+* binds the app id to the desktop entry the process was started from, if
+  it can tell: GLib's `GIO_LAUNCHED_DESKTOP_FILE` when
+  `GIO_LAUNCHED_DESKTOP_FILE_PID` is the shim's own pid (the portal's
+  `Launch`, `gio launch`, GLib-based shells), and a
+  systemd-xdg-autostart-generator unit (`app-<id>@autostart.service` in
+  `/proc/self/cgroup`; `<id>.desktop` is read from `$XDG_CONFIG_HOME`,
+  then `$XDG_CONFIG_DIRS`, `autostart/`, the generator's order). If that
+  entry has `X-Flatpak` or `X-XDP-Autostart` (the portals write both), it
+  must name the requested app, else 125; an entry that cannot be read is
+  refused. Entries without either key (the user's own) bind nothing.
+
+Words injected in front of the caller's own id then gain nothing that its
+own `--command` (inside its closure) and arguments do not already give,
+as with Flatpak. Remaining gap: a launcher that sets neither signal (an
+autostart implementation other than the systemd generator, a non-GLib
+launcher that expands `%c` the same way) still lets an app start another
+flatnix app with arguments of its choice. With a real Flatpak the same
+injection reaches `flatpak run` options of apps the shim passes through
+(upstream). Covered by `cargo test` (`shim::tests`,
 `tests/shim_cli.rs`), `eval-flatpak-shim`, `flatpak-shim-index`,
-`vm-background` and `vm-background-flatpak`.
+`vm-background` (also the injections through both portals) and
+`vm-background-flatpak`.
 
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
@@ -1857,7 +1892,8 @@ as with Flatpak. Covered by `cargo test` (`shim::tests`,
 | Chromium/Electron inner sandbox | see §9.2 | Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
 | host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
-| `flatpak run --command`, `--file-forwarding` for a flatnix app | **exact** through the `flatpak` shim (§6.15) | the command must be in the app's closure |
+| `flatpak run --command` for a flatnix app | **exact** through the `flatpak` shim (§6.15) | the command must be in the app's closure |
+| `flatpak run --file-forwarding` for a flatnix app | **refused** by the shim (125) | apps can inject it into portal-written lines (§6.15); flatnix's own desktop entries forward files through flatnix-run |
 | `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | **unsupported** (refused by the shim, 125; `--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------

@@ -200,7 +200,7 @@ probe/VM tests cited, not by long field exposure.
 | D-Bus session services | `<appId>`/`<appId>.*` | HAVE (slightly wider) | Also names the context may own. Exec goes through the launcher. | `wrap.py:1627-1656`; vm-sandbox |
 | systemd user units, package autostart | not exported | NOT APPLICABLE (made safe) | Units and autostart are rewritten through the launcher; `.wants` links are dropped. | arch §5.4; vm-basic |
 | shell, plugin and extension code | not exported | HAVE | Swept and listed. | arch §5.4; vm-basic |
-| `flatpak run <id>`, `--command` | yes | HAVE | Wrapped `bin/*` scripts, and the `flatpak` shim (`--command` in the app's closure, `--file-forwarding`). Next to a system Flatpak only with `flatpakShim.enable = true`. | `shim.rs`; arch §6.15; vm-background |
+| `flatpak run <id>`, `--command` | yes | HAVE | Wrapped `bin/*` scripts, and the `flatpak` shim (`--command` in the app's closure; `--file-forwarding` refused, and the app id must be the launching portal entry's, arch §6.15). Next to a system Flatpak only with `flatpakShim.enable = true`. | `shim.rs`; arch §6.15; vm-background |
 | run options `--cwd`, `--die-with-parent`, `--parent-*`, `--instance-id-fd`, `--app-path`, `--usr-path`, fd binds | yes | MISSING | The env allowlist acts like a permanent `--clear-env`. | `flatnix-run.rs:38-95`; `FP:app/flatpak-builtins-run.c:160-186` |
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`; `FLATNIX_LOG_DBUS`. | `opts:774-788` |
 | `flatpak ps` | instance dirs | HAVE | With a real flatpak (vm-sandbox, vm-background-flatpak) and natively in the shim without one (vm-background). | `shim.rs` `ps`; `tests/vm/helpers.py` |
