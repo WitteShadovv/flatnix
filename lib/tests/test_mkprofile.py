@@ -1145,7 +1145,7 @@ class X11Policy(unittest.TestCase):
 class DisplayPolicyLayer(unittest.TestCase):
     """build_permissions: the policy:x11 layer, per-app keys."""
 
-    def plan(self, overrides=None, options=None, kind=None, extra_args=None):
+    def plan(self, overrides=None, options=None, kind=None, extra_args=None, client="wayland"):
         from flatnix_mkprofile.wrap import Group, Plan
 
         class P(Plan):
@@ -1165,11 +1165,36 @@ class DisplayPolicyLayer(unittest.TestCase):
         g.app_id = "org.example.Fake"
         g.res = {"matched": False, "method": "own-id"}
         p.group_pname = lambda _g: "fake"
+        # Wayland/X11 client detection (wayland-only.md 2.6): its result
+        # ("wayland": Wayland window code found; "x11": none, a complete
+        # search, and X11-only evidence; "none": neither; "incomplete": a
+        # bound cut the search), and the groups it ran for
+        p.detected = []
+
+        def wayland_client(grp):
+            p.detected.append(grp)
+            x11 = None
+            if client == "x11":
+                x11 = {
+                    "evidence": "bin/fake -> jre/lib/libawt_xawt.so",
+                    "program": "jre/lib/libawt_xawt.so",
+                    "symbol": "XOpenDisplay",
+                }
+            return {
+                "found": client == "wayland",
+                "evidence": "bin/fake -> gtk/lib/libgdk.so" if client == "wayland" else None,
+                "programs": ["bin/fake"],
+                "complete": client != "incomplete",
+                "x11": x11,
+            }
+
+        p.wayland_client = wayland_client
         return p, g
 
     def build(self, **kw):
         p, g = self.plan(**kw)
         source, layers, perms, _env, ctx = p.build_permissions(g)
+        self.detected = p.detected
         return g, layers, perms
 
     def test_default_is_wayland_preferred(self):
@@ -1180,6 +1205,97 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertEqual(layers[-1], "policy:x11=wayland-preferred")
         self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
         self.assertEqual(g.landlock, "auto")
+
+    def test_x11_client_keeps_x11(self):
+        """wayland-preferred, an app that declares wayland + x11, no
+        Wayland window code in a complete search and an X11 client among
+        what it runs: its X11 stays as declared (wayland-only.md 2.6), and
+        the profile carries `flatpak` so that the launcher keeps it too."""
+        wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
+        g, layers, perms = self.build(overrides={"fake": wx}, client="x11")
+        self.assertEqual(g.x11["mode"], "wayland-preferred")
+        self.assertEqual(g.x11["effective"], "flatpak")
+        self.assertEqual(g.x11["action"], "kept-x11-client")
+        self.assertEqual(g.x11["detection"]["x11"]["symbol"], "XOpenDisplay")
+        self.assertFalse(g.x11["detection"]["found"])
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["wayland", "x11"])
+        self.assertNotIn("policy:x11=wayland-preferred", layers)
+        self.assertIsNone(C.x11_policy_conflict(perms["context"]["sockets"], "flatpak"))
+
+    def test_unclear_loses_x11(self):
+        """Fail-closed: Wayland window code found, nothing found either
+        way, or a search a bound cut short: rewritten to fallback-x11 as
+        without the detection, with the detection in the manifest."""
+        wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
+        for client in ("wayland", "none", "incomplete"):
+            g, layers, perms = self.build(overrides={"fake": wx}, client=client)
+            self.assertEqual(
+                (g.x11["effective"], g.x11["action"]), ("wayland-preferred", "fallback"), client
+            )
+            self.assertEqual(g.x11["detection"]["found"], client == "wayland")
+            self.assertIsNone(g.x11["detection"]["x11"])
+            self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+            self.assertEqual(layers[-1], "policy:x11=wayland-preferred")
+
+    def test_detection_only_where_it_decides(self):
+        """The detection runs only when wayland-preferred would rewrite x11:
+        not for x11-only apps (never upgraded), not for apps whose
+        fallback-x11 already wins, not under flatpak or deny, and not when
+        apps.<name>.x11 sets the policy (the per-app key wins, also an
+        explicit wayland-preferred)."""
+        for perms in (["--socket=x11"], ["--socket=wayland", "--socket=fallback-x11"]):
+            g, _l, out = self.build(
+                overrides={"fake": {"replacePermissions": True, "permissions": perms}},
+                client="x11",
+            )
+            self.assertEqual(self.detected, [], perms)
+            self.assertNotIn("detection", g.x11)
+            self.assertEqual(g.x11["effective"], "wayland-preferred")
+        wx = ["--socket=wayland", "--socket=x11"]
+        for mode, action, socks in (
+            ("wayland-preferred", "fallback", ["fallback-x11", "wayland"]),
+            ("flatpak", "none", ["wayland", "x11"]),
+            ("deny", "denied", ["wayland"]),
+        ):
+            g, _l, out = self.build(
+                overrides={"fake": {"replacePermissions": True, "permissions": wx, "x11": mode}},
+                client="x11",
+            )
+            self.assertEqual(self.detected, [], mode)
+            self.assertEqual((g.x11["effective"], g.x11["action"]), (mode, action))
+            self.assertEqual(sorted(out["context"]["sockets"]), socks)
+        # the global option is not a per-app key: detection runs
+        g, _l, out = self.build(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}},
+            options={"x11": "wayland-preferred"},
+            client="x11",
+        )
+        self.assertEqual(len(self.detected), 1)
+        self.assertEqual(g.x11["action"], "kept-x11-client")
+        # ... and deny never asks
+        g, _l, out = self.build(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}},
+            options={"x11": "deny"},
+            client="x11",
+        )
+        self.assertEqual(self.detected, [])
+        self.assertEqual(out["context"]["sockets"], ["wayland"])
+
+    def test_kept_x11_with_network(self):
+        """X11 kept by the detection counts as granted X11: Landlock scopes
+        signals only (withNetwork), nothing is withheld."""
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": ["--socket=wayland", "--socket=x11", "--share=network"],
+                }
+            },
+            client="x11",
+        )
+        self.assertTrue(g.x11["withNetwork"])
+        self.assertFalse(g.x11["withheldWithNetwork"])
+        self.assertFalse(g.x11["tcpWithHome"])
 
     def test_strict_unchanged(self):
         g, layers, perms = self.build()
@@ -1329,6 +1445,36 @@ class DisplayPolicyLayer(unittest.TestCase):
             return x11_flags({"x11": {"mode": mode, "action": action, **kw}, "landlock": "auto"})
 
         self.assertIn("CHECK: X11 app: can read input of other X11 apps", flags("kept-x11-only")[0])
+        # wayland-only.md 2.6: kept on X11-only evidence
+        x = {"program": "jre/lib/libawt_xawt.so", "symbol": "XOpenDisplay"}
+        w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": x}
+        line = flags("kept-x11-client", detection=w)[0]
+        self.assertTrue(
+            line.startswith(
+                "CHECK: X11 kept: jre/lib/libawt_xawt.so uses X11 (imports XOpenDisplay)"
+                " and has no Wayland client code"
+            ),
+            line,
+        )
+        self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
+        # the effective policy, not only the mode (review of 5d3d40f, 4)
+        self.assertIn('its profile gets x11 = "flatpak" instead of wayland-preferred', line)
+        # ... and removed without it (fail-closed)
+        w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
+        line = flags("fallback", detection=w)[0]
+        self.assertEqual(
+            line,
+            "CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no"
+            " X11-only evidence either; if the app shows no window, set"
+            ' apps.<name>.x11 = "flatpak"',
+        )
+        w = {"found": False, "programs": ["bin/a"], "complete": False, "x11": None}
+        line = flags("fallback", detection=w)[0]
+        self.assertIn("the search was incomplete, so X11-only evidence does not count", line)
+        w = {"found": True, "evidence": "bin/a -> gtk+3-3.24/lib/libgdk-3.so.0"}
+        line = flags("fallback", detection=w)[0]
+        self.assertIn("(Wayland client support: gtk+3-3.24/lib/libgdk-3.so.0)", line)
+        self.assertTrue(line.startswith("CHECK: x11 -> fallback-x11"), line)
         self.assertIn("will not start", flags("no-display", "deny")[0])
         self.assertIn("apps.<name>.permissions", flags("fallback", userGranted=True)[0])
         # a rewritten app may lose its only display: CHECK, not NOTE
@@ -1511,21 +1657,32 @@ class CliWrapper(unittest.TestCase):
                 WC.plan(*self.full_spec(projectDir=bad))
 
 
-def _elf64(rodata=b"", other=b""):
+def _elf64(rodata=b"", other=b"", dynsym=None):
     """A minimal little-endian ELF64 image with section headers: [null,
-    .shstrtab, .rodata, .data]; `rodata` and `other` are section contents."""
+    .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],
+    bind 1 global, 2 weak), [.dynstr, .dynsym] after them; `rodata` and
+    `other` are section contents."""
     import struct
 
-    shstr = b"\0.shstrtab\0.rodata\0.data\0"
-    body = shstr + rodata + other
+    shstr = b"\0.shstrtab\0.rodata\0.data\0.dynstr\0.dynsym\0"
+    dynstr, syms = b"\0", struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)
+    for name, defined, bind in dynsym or ():
+        syms += struct.pack("<IBBHQQ", len(dynstr), bind << 4 | 2, 0, 3 if defined else 0, 0, 0)
+        dynstr += name.encode() + b"\0"
+    if dynsym is None:
+        dynstr = syms = b""
+    body = shstr + rodata + other + dynstr + syms
     off_shstr, off_ro = 64, 64 + len(shstr)
     off_other = off_ro + len(rodata)
+    off_dynstr = off_other + len(other)
+    off_syms = off_dynstr + len(dynstr)
     shoff = 64 + len(body)
+    shnum = 4 if dynsym is None else 6
     hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
-    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 4, 1)
+    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, shnum, 1)
 
-    def sh(name, typ, off, size):
-        return struct.pack("<IIQQQQIIQQ", name, typ, 0, 0, off, size, 0, 0, 1, 0)
+    def sh(name, typ, off, size, link=0, entsize=0):
+        return struct.pack("<IIQQQQIIQQ", name, typ, 0, 0, off, size, link, 0, 1, entsize)
 
     shdrs = (
         sh(0, 0, 0, 0)
@@ -1533,6 +1690,8 @@ def _elf64(rodata=b"", other=b""):
         + sh(11, 1, off_ro, len(rodata))
         + sh(19, 1, off_other, len(other))
     )
+    if dynsym is not None:
+        shdrs += sh(25, 3, off_dynstr, len(dynstr)) + sh(33, 11, off_syms, len(syms), 4, 24)
     return hdr + body + shdrs
 
 
@@ -1724,6 +1883,300 @@ class DesktopComponentSignals(unittest.TestCase):
         self.assertEqual(D.parse_elf(b"\x7fELF\x02\x01" + b"\xff" * 58), ([], [], None))
 
 
+class WaylandClientDetection(unittest.TestCase):
+    """ExecScanner.wayland_window (wayland-only.md 2.6) over a fake store:
+    the program, then the shared objects of the packages reached."""
+
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self.tmp.name, "store") + "/"
+        os.makedirs(self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put(self, rel, data, mode=0o755):
+        p = os.path.join(self.store, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        os.chmod(p, mode)
+        return p
+
+    def scan(self, *progs):
+        return D.ExecScanner(store=self.store).wayland_window(list(progs))
+
+    def test_marker_in_program(self):
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), ([prog], True))
+        # only in .rodata: a debug string elsewhere says nothing
+        prog = self.put("b-app/bin/app", _elf64(other=b"\0xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+        # privileged or core protocol names are not the marker
+        prog = self.put("c-app/bin/app", _elf64(rodata=b"\0wl_compositor\0wl_shell\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_plugin_of_the_package(self):
+        """A backend the program's package ships (a plugin it loads from
+        its own tree), also as a link into another package (a wrapper's
+        copy of the program next to links to its libraries)."""
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0hello\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+        plug = self.put("a-app/lib/app/plugins/video/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), ([prog, plug], True))
+        real = self.put("u-app/lib/app/libcore.so.1", _elf64(rodata=b"xdg_wm_base\0"))
+        prog = self.put("w-app/lib/app/app", _elf64(rodata=b"\0"))
+        os.symlink(real, os.path.join(self.store, "w-app/lib/app/libcore.so.1"))
+        self.assertEqual(self.scan(prog), ([prog, real], True))
+
+    def test_own_package_any_elf(self):
+        """Review of 03fc0ce, issue 1: a vendor build whose script starts
+        the real program by a relative path ("$HERE/brave") under opt/ or
+        share/, outside lib/: every ELF file of the app's own package."""
+        script = self.put("b-app/bin/app", b'#!/bin/sh\nexec "$HERE/app" "$@"\n')
+        self.put("b-app/share/doc/README", b"xdg_wm_base\n", 0o644)  # not ELF
+        self.put("b-app/opt/vendor/app/data.bin", _elf64(rodata=b"\0"), 0o644)  # no x, no .so
+        prog = self.put("b-app/opt/vendor/app/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        self.assertEqual(self.scan(script), ([script, prog], True))
+        os.remove(prog)
+        self.assertEqual(self.scan(script), (None, True))
+        # too deep in the own package: not searched, and said so
+        self.put("c-app/bin/app", b"#!/bin/sh\n")
+        self.put("c-app/" + "d/" * (D.OWN_DEPTH + 1) + "deep", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(self.store + "c-app/bin/app"), (None, False))
+
+    def test_library_package_lib_only(self):
+        """The package of a library (not the app's own): shared objects
+        under lib/, PLUGIN_DEPTH down, only."""
+        s = D.ExecScanner(store=self.store)
+        root = self.store + "q-lib"
+        ok = self.put("q-lib/lib/a/b/c/d/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("q-lib/lib/libwl.so.txt", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("q-lib/share/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("q-lib/bin/tool", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(s._package_files(root, False), ([ok], False))
+        self.put("q-lib/lib/a/b/c/d/e/libdeep.so", _elf64(rodata=b"xdg_wm_base\0"))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s._package_files(root, False), ([ok], True))
+
+    def test_depth_cut_only_hides_candidates(self):
+        """Review of 5d3d40f: a tree deeper than the depth bound with no
+        file the search would read (Python sources, javadoc) is no cut;
+        one with such a file is."""
+        s = D.ExecScanner(store=self.store)
+        prog = self.put("d-app/bin/app", _elf64(rodata=b"\0"))
+        deep = "d-app/" + "d/" * (D.OWN_DEPTH + 2)
+        self.put(deep + "x.py", b"print()\n", 0o644)
+        self.put("d-lib/lib/" + "d/" * (D.PLUGIN_DEPTH + 2) + "x.txt", b"", 0o644)
+        self.assertEqual(s._package_files(self.store + "d-app", True), ([prog], False))
+        self.assertEqual(s._package_files(self.store + "d-lib", False), ([], False))
+        self.assertEqual(s.wayland_window([prog]), (None, True))
+        self.put(deep + "x", _elf64(rodata=b"\0"))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s._package_files(self.store + "d-app", True), ([prog], True))
+
+    def test_named_library_dirs(self):
+        """Review of 5d3d40f, finding 1: a Qt 5 app's Wayland platform
+        plugin is only on QT_PLUGIN_PATH, in its wrapper. The shared
+        objects under a lib/ directory a wrapper names, and a library it
+        names, are searched; a share/ directory is not, nor the RUNPATH
+        strings of an ELF file that is no binary wrapper."""
+        h = "a" * 16 + "b" * 16  # a store hash
+        plug = self.put(
+            h + "-qtwl/lib/qt/plugins/shell/libxdg-shell.so",
+            _elf64(rodata=b"\0xdg_wm_base\0"),
+            0o644,
+        )
+        plugdir = self.store + h + "-qtwl/lib/qt/plugins"
+        prog = self.put(h[::-1] + "-app/bin/.app-wrapped", _elf64(rodata=b"\0"))
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport QT_PLUGIN_PATH={plugdir}\nexec {prog}\n".encode(),
+        )
+        self.assertEqual(self.scan(script), ([script, plug], True))
+        # a share/ directory is not walked
+        self.put(h + "-data/share/x/libxdg.so", _elf64(rodata=b"xdg_wm_base\0"), 0o644)
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport XDG_DATA_DIRS={self.store}{h}-data/share\n".encode(),
+        )
+        self.assertEqual(self.scan(script), (None, True))
+        # a library a wrapper names (LD_PRELOAD)
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport LD_PRELOAD={plug}\n".encode(),
+        )
+        self.assertEqual(self.scan(script), ([script, plug], True))
+        # a binary wrapper: the makeCWrapper command it embeds
+        cmd = f"makeCWrapper '{prog}' --prefix 'QT_PLUGIN_PATH' ':' '{plugdir}'"
+        bw = self.put(h[::-1] + "-app/bin/bw", _elf64(rodata=cmd.encode() + b"\0"))
+        self.assertEqual(self.scan(bw), ([bw, plug], True))
+        # an ELF file without it: its RUNPATH-like strings name nothing
+        other = self.put(h[::-1] + "-app/bin/other", _elf64(rodata=plugdir.encode() + b"\0"))
+        self.assertEqual(self.scan(other), (None, True))
+        # a bound on the named directories makes the search incomplete
+        dirs = []
+        for i in range(D.MAX_NAMED_DIRS + 1):
+            d = self.store + f"{i:032d}-x/lib"
+            os.makedirs(d, exist_ok=True)
+            dirs.append(d)
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            ("#!/bin/sh\nexport LD_LIBRARY_PATH=" + ":".join(dirs) + "\n").encode(),
+        )
+        self.assertEqual(self.scan(script), (None, False))
+
+    def test_outside_the_store_and_missing(self):
+        outside = os.path.join(self.tmp.name, "app")
+        with open(outside, "wb") as f:
+            f.write(_elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(outside), (None, True))
+        self.assertEqual(self.scan(self.store + "x-gone/bin/app"), (None, True))
+        self.assertEqual(self.scan(), (None, True))
+
+    def test_plugins_bounded(self):
+        """Review of 03fc0ce, issue 3: a bound that cuts the search makes
+        it incomplete."""
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0"))
+        for i in range(D.MAX_PLUGINS + 5):
+            self.put(f"a-app/lib/p/lib{i:05d}.so", b"not elf", 0o644)
+        s = D.ExecScanner(store=self.store)
+        files, cut = s._package_files(self.store + "a-app", True)
+        self.assertEqual((len(files), cut), (D.MAX_PLUGINS, True))
+        self.assertEqual(s.wayland_window([prog]), (None, False))
+        # exactly at the bound: nothing left out
+        prog = self.put("e-app/bin/app", _elf64(rodata=b"\0"))
+        for i in range(D.MAX_PLUGINS - 1):
+            self.put(f"e-app/lib/p/lib{i:05d}.so", b"not elf", 0o644)
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_dlopen_bound_incomplete(self):
+        many = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN + 1)) + b"\0"
+        prog = self.put("a-app/bin/app", _elf64(rodata=many))
+        self.assertEqual(self.scan(prog), (None, False))
+        few = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN)) + b"\0"
+        prog = self.put("b-app/bin/app", _elf64(rodata=few))
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_byte_budget_not_cached(self):
+        """Review of 03fc0ce, issue 2: a file cut short by the scan's byte
+        budget is no final answer for a later app of the same build, and
+        the search that hit the budget is incomplete."""
+        pad = b"\0" * 600
+        b_prog = self.put("b-app/bin/app", _elf64(rodata=pad + b"xdg_wm_base\0"))
+        a_prog = self.put("a-app/bin/app", _elf64(rodata=pad + b"\0"))
+        old = D.MAX_SCAN_BYTES
+        D.MAX_SCAN_BYTES = 1000
+        try:
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.wayland_window([b_prog]), ([b_prog], True))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.wayland_window([a_prog, b_prog]), (None, False))
+            self.assertEqual(s.wayland_window([b_prog]), ([b_prog], True))
+        finally:
+            D.MAX_SCAN_BYTES = old
+
+    def test_per_file_bound_incomplete(self):
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0" * 64 + b"xdg_wm_base\0"))
+        old = D.MAX_FILE_BYTES
+        D.MAX_FILE_BYTES = 32
+        try:
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.wayland_window([prog]), (None, False))
+            self.assertEqual(s.wayland_window([prog]), (None, False))  # cached, still cut
+        finally:
+            D.MAX_FILE_BYTES = old
+
+    def test_dlopen_names(self):
+        data = (
+            b"\0libSDL3.so.0\0SDL3_VERSION\0x.so\0lib.so\0libfoo.so.1.2\0"
+            b"/nix/store/abc-x/lib/libbar.so\0not libbaz.so\0libqux.sox\0libSDL3.so.0\0"
+        )
+        self.assertEqual(
+            D.dlopen_names(data, [(0, len(data))]),
+            (["libSDL3.so.0", "libfoo.so.1.2", "/nix/store/abc-x/lib/libbar.so"], False),
+        )
+        many = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN + 10)) + b"\0"
+        names, more = D.dlopen_names(many, [(0, len(many))])
+        self.assertEqual((len(names), more), (D.MAX_DLOPEN, True))
+
+    def test_elf_imports(self):
+        """X11-only evidence: an undefined, global .dynsym entry of an X11
+        connection call; a definition, a weak reference or the name in
+        .rodata are none."""
+        W = D.X11_CONNECT_SYMBOLS
+        img = _elf64(dynsym=[("XOpenDisplay", False, 1), ("XFlush", False, 1)])
+        self.assertEqual(D.elf_imports(img, W), ["XOpenDisplay"])
+        img = _elf64(dynsym=[("xcb_connect", False, 1), ("XtOpenApplication", False, 1)])
+        self.assertEqual(D.elf_imports(img, W), ["XtOpenApplication", "xcb_connect"])
+        for syms in (
+            [("XOpenDisplay", True, 1)],  # libX11 itself defines it ...
+            [("XOpenDisplay", True, 1), ("xcb_connect", False, 1)],  # ... and calls libxcb
+            [("XtOpenApplication", True, 1), ("XOpenDisplay", False, 1)],  # libXt
+            [("XOpenDisplay", False, 2)],  # weak: optional
+            [("XOpenDisplayX", False, 1), ("_XOpenDisplay2", False, 1)],
+            [],
+        ):
+            self.assertEqual(D.elf_imports(_elf64(dynsym=syms), W), [], syms)
+        self.assertEqual(D.elf_imports(_elf64(rodata=b"\0XOpenDisplay\0"), W), [])
+        self.assertEqual(D.elf_imports(b"#!/bin/sh\n" + b"\0" * 64, W), [])
+        self.assertEqual(D.elf_imports(b"\x7fELF\x02\x01" + b"\xff" * 58, W), [])
+
+    def test_x11_client_program_and_own_package(self):
+        """The program itself, or an ELF file of its own package (a JDK's
+        libawt_xawt.so next to its java launcher)."""
+        x = [("XOpenDisplay", False, 1)]
+        prog = self.put("a-app/bin/app", _elf64(dynsym=x))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s.x11_client([prog]), ([prog], "XOpenDisplay"))
+        java = self.put("j-jre/bin/java", _elf64(dynsym=[("dlopen", False, 1)]))
+        awt = self.put("j-jre/lib/libawt_xawt.so", _elf64(dynsym=x), 0o644)
+        self.assertEqual(s.x11_client([java]), ([java, awt], "XOpenDisplay"))
+        # an Xt program opens the display through Xt (xterm, xeyes)
+        xt = self.put("x-term/bin/xterm", _elf64(dynsym=[("XtOpenApplication", False, 1)]))
+        self.assertEqual(s.x11_client([xt]), ([xt], "XtOpenApplication"))
+        # linking libX11 without calling into it, or a script: nothing
+        plain = self.put("p-app/bin/app", _elf64(dynsym=[("XFlush", False, 1)]))
+        script = self.put("s-app/bin/app", b"#!/bin/sh\nexec python3 -m app\n")
+        self.assertIsNone(s.x11_client([plain, script]))
+        self.assertIsNone(s.x11_client([]))
+
+    def test_x11_client_direct_needed_only(self):
+        """A library in the program's own DT_NEEDED list counts, its own
+        dependencies (Mesa's GL pulling libX11) and the rest of a library
+        package do not."""
+        x = [("XOpenDisplay", False, 1)]
+        prog = self.put("a-app/bin/app", _elf64(dynsym=[("glClear", False, 1)]))
+        gl = self.put("g-gl/lib/libGL.so.1", _elf64(dynsym=[("dlopen", False, 1)]), 0o644)
+        self.put("g-gl/lib/dri/libx11_backend.so", _elf64(dynsym=x), 0o644)
+        glx = self.put("m-mesa/lib/libGLX_mesa.so.0", _elf64(dynsym=x), 0o644)
+        s = D.ExecScanner(store=self.store)
+        # DT_NEEDED as parse_elf would report it (the fake ELF has none)
+        s._elf[prog] = (["libGL.so.1"], [self.store + "g-gl/lib"], None)
+        s._elf[gl] = (["libGLX_mesa.so.0"], [self.store + "m-mesa/lib"], None)
+        self.assertIsNone(s.x11_client([prog]))
+        tk = self.put("t-tk/lib/libtk.so", _elf64(dynsym=x), 0o644)
+        s = D.ExecScanner(store=self.store)
+        s._elf[prog] = (
+            ["libGL.so.1", "libtk.so"],
+            [self.store + "g-gl/lib", self.store + "t-tk/lib"],
+            None,
+        )
+        self.assertEqual(s.x11_client([prog]), ([prog, tk], "XOpenDisplay"))
+        self.assertNotIn(glx, s._imports)
+
+    def test_fallback_applies(self):
+        f = C.x11_fallback_applies
+        P = C.parse_finish_args
+        self.assertTrue(f(P(["--socket=wayland", "--socket=x11"])))
+        self.assertTrue(f(P(["--socket-if=wayland:has-wayland", "--socket=x11"])))
+        self.assertFalse(f(P(["--socket=x11"])))
+        self.assertFalse(f(P(["--socket=wayland", "--socket=fallback-x11"])))
+        self.assertFalse(f(P(["--socket=wayland"])))
+
+
 class EngineSignals(unittest.TestCase):
     """Browser engines by the names their engine code reads (engine.py,
     docs/spawn.md 6.5), never by program or package names."""
@@ -1838,8 +2291,13 @@ class EngineSignals(unittest.TestCase):
             f"exec {Q} --browser={P}\n",
         ):
             self.assertNotIn(P.encode(), T(text.encode(), True), text)
-        # binary wrappers: C strings of their own, not NAME=value
-        img = f"\0{P}\0X={Q}\0--b={Q}\0makeCWrapper '{Q}'".encode()
+        # binary wrappers without the makeCWrapper command: C strings of
+        # their own, not NAME=value (a superset)
+        img = f"\0{P}\0X={Q}\0--b={Q}\0".encode()
+        self.assertEqual(T(img, False), {P.encode()})
+        # with it (review of 5d3d40f, finding 2): its first argument only,
+        # not a --set-default value that setenv() gets as a string of its own
+        img = f"\0{P}\0{Q}\0\nmakeCWrapper '{P}' \\\n    --set-default 'H' '{Q}'\n".encode()
         self.assertEqual(T(img, False), {P.encode()})
 
     def test_large_program_must_be_named(self):

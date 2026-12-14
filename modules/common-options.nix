@@ -836,6 +836,9 @@ let
             `null` uses the global value. It is the only way to give an app
             raw X11 next to Wayland under `wayland-preferred`: an
             `--socket=x11` in `permissions` is rewritten by the policy too.
+            It also overrides the X11 client detection: an explicit
+            `"wayland-preferred"` takes X11 away from an app that the build
+            found to be an X11-only client.
           '';
         };
         landlock = mkOption {
@@ -1231,8 +1234,15 @@ in
           (`--socket=wayland`, also conditionally) never gets X11 while the
           session has a Wayland display; its `x11` grant becomes
           `fallback-x11`, so it still gets X11 on a session without Wayland.
-          An app that declares Wayland but needs X11 anyway (a toolkit
-          without a Wayland backend) then has no window on a Wayland
+          Only an X11-only client keeps its X11 as declared (report
+          `CHECK: X11 kept`): nothing the app runs carries xdg-shell client
+          code, that search was complete, and a program it runs, a file of
+          that program's package or a library it links directly imports an
+          X11 connection call (`XOpenDisplay`, `xcb_connect`, the X
+          Toolkit's). In every unclear case X11 is removed (fail-closed), so
+          an app that declares Wayland and needs X11 anyway (a Python or
+          Java app the build cannot see through, a toolkit whose Wayland
+          backend is present but unused) has no window on a Wayland
           session: the report marks every rewritten app `CHECK`, and
           `apps.<name>.x11 = "flatpak"` keeps its X11. Apps without Wayland
           keep X11 (the report flags them); the policy never adds Wayland

@@ -248,20 +248,52 @@ def x11_flags(g):
         out.append("CHECK: X11 denied and no Wayland socket: the app will not start")
     elif action == "no-display":
         out.append("CHECK: fallback-x11 without wayland: no display on a Wayland session")
+    elif action == "kept-x11-client":
+        # wayland-only.md 2.6: positive X11-only evidence
+        x11 = (x.get("detection") or {}).get("x11") or {}
+        out.append(
+            "CHECK: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
+            " code: the app declared X11 next to Wayland and keeps X11"
+            ' (its profile gets x11 = "flatpak" instead of {}),'
+            " which can read input of other X11 apps; if it has a Wayland"
+            ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
+                x11.get("program") or "a program", x11.get("symbol") or "?", mode
+            )
+        )
     elif action == "fallback":
         # The app declared X11 next to Wayland, which in Flatpak terms means
         # it needs X11 even on Wayland; a toolkit without a Wayland backend
         # then finds no display (or runs headless) on a Wayland session.
-        out.append(
-            "CHECK: x11 -> fallback-x11 ({}): the app declared X11 next to"
-            " Wayland and gets no X11 while Wayland is available; if it shows"
-            ' no window, set apps.<name>.x11 = "flatpak"{}'.format(
-                mode,
-                "; this includes the x11 granted in apps.<name>.permissions"
-                if x.get("userGranted")
-                else "",
-            )
+        # With the detection (2.6), the line says why X11 was not kept.
+        w = x.get("detection")
+        user = (
+            "; this includes the x11 granted in apps.<name>.permissions"
+            if x.get("userGranted")
+            else ""
         )
+        if w and not w.get("found"):
+            out.append(
+                "CHECK: X11 removed ({}): no Wayland window code found, but {};"
+                ' if the app shows no window, set apps.<name>.x11 = "flatpak"{}'.format(
+                    mode,
+                    "no X11-only evidence either"
+                    if w.get("complete", True)
+                    else "the search was incomplete, so X11-only evidence does not count",
+                    user,
+                )
+            )
+        else:
+            out.append(
+                "CHECK: x11 -> fallback-x11 ({}): the app declared X11 next to"
+                " Wayland and gets no X11 while Wayland is available{}; if it"
+                ' shows no window, set apps.<name>.x11 = "flatpak"{}'.format(
+                    mode,
+                    " (Wayland client support: {})".format(w["evidence"].rsplit(" -> ", 1)[-1])
+                    if w and w.get("evidence")
+                    else "",
+                    user,
+                )
+            )
     elif action == "denied":
         out.append("NOTE: X11 denied (x11 = deny)")
     if x.get("withNetwork") and g.get("landlock") != "off":

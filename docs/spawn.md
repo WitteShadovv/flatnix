@@ -940,9 +940,11 @@ A wrapper script execs a store path that it has in command position: at
 the start of a line or of a command, after `exec` and its options, quoted
 or not. A path it only names (`export PUPPETEER_EXECUTABLE_PATH=/nix/store/…`,
 `--browser /nix/store/…`) is not a program the group runs. A binary
-wrapper execs a store path that is a C string of its own (makeBinaryWrapper's
-`execv` target), not the value in a `NAME=value` string; the values it
-passes to `setenv()` look the same and count as well. The setuid helper is
+wrapper execs the first argument of the `makeCWrapper` command that
+makeBinaryWrapper embeds in it. Without that command, every store path
+that is a C string of its own counts (the `execv` target), not the value in
+a `NAME=value` string; the values it passes to `setenv()` look the same
+and count as well. The setuid helper is
 the exception: any program the chain names counts, because nixpkgs'
 wrappers name it in `CHROME_DEVEL_SANDBOX` and a wrong file name only makes
 Chromium stop. The signals can be forged; architecture.md §1 says what that
