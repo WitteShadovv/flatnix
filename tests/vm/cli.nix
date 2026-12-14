@@ -16,10 +16,14 @@
 #     Landlock IPC scoping (a host abstract socket is EPERM), no host theming, no session
 #     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
-#     terminal (pty, TIOCSTI, terminfo), exit codes and signals.
-#   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon,
-#     allowUserNamespaces (with a nested bubblewrap), homePerProject,
-#     inheritPath, projectReadOnly.
+#     terminal (pty, TIOCSTI, terminfo), exit codes and signals, the
+#     synthesized /etc/hostname, every entry with its grants in
+#     system.build.flatnixReport.
+#   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon (with the
+#     host's Nix configuration: nix.conf through /etc/static, a netrc only
+#     root can read left out), allowUserNamespaces (with a nested
+#     bubblewrap), homePerProject, inheritPath, projectReadOnly, and the
+#     readOnly paths of a read-write bind.
 {
   pkgs,
   flatnixModule,
@@ -85,14 +89,33 @@ in
       virtualisation.memorySize = 2048;
       virtualisation.cores = 2;
       documentation.enable = false;
-      environment.systemPackages = [
-        pkgs.git
-        pkgs.openssh
-        terminfo
-      ];
+      environment = {
+        systemPackages = [
+          pkgs.git
+          pkgs.openssh
+          terminfo
+        ];
+        etc = {
+          "flatnix-vmtest-http/hello.txt".text = "hello-from-host";
+          # allowNixDaemon: a credentials file only root can read (copied,
+          # mode 0600) stays out of the sandbox
+          "nix/netrc" = {
+            text = "machine flatnix-vmtest-cache.invalid login vmtest-netrc-user\n";
+            mode = "0600";
+          };
+        };
+      };
       # in the store, in no sandbox's closure
       system.extraDependencies = [ pkgs.hello ];
-      environment.etc."flatnix-vmtest-http/hello.txt".text = "hello-from-host";
+      # allowNixDaemon: the host's settings reach nix inside (nix.conf is a
+      # link into /etc/static, which the sandbox does not have)
+      nix.settings = {
+        experimental-features = [
+          "nix-command"
+          "flakes"
+        ];
+        extra-substituters = [ "http://flatnix-vmtest-cache.invalid" ];
+      };
       systemd.services.vmtest-http = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server ${toString httpPort} --bind 127.0.0.1 --directory /etc/flatnix-vmtest-http";
@@ -163,6 +186,19 @@ in
               "conf/run.sh"
             ];
             extraPackages = [ pkgs.git ];
+            # a tool's state directory, writable, with what the host later
+            # runs or loads kept read-only (neutral names)
+            binds = [
+              {
+                src = "~/.config/vmtool";
+                mode = "rw";
+                readOnly = [
+                  "hooks"
+                  "settings.json"
+                  "plugins"
+                ];
+              }
+            ];
           };
         };
         cliShell.default = "agent";
@@ -170,10 +206,11 @@ in
     };
 
   testScript =
-    _:
+    { nodes, ... }:
     common.prelude {
       onPty = "${onPty}";
       fgCheck = "${fgCheck}";
+      report = "${nodes.machine.system.build.flatnixReport}";
       inherit httpPort part;
     }
     + ''
@@ -216,7 +253,10 @@ in
           f"chmod +x .git/hooks/pre-commit; git worktree add -q {HOME}/proj-wt -b wt; "
           f"mkdir -p {HOME}/other-repo {HOME}/plain {HOME}/.ssh {HOME}/.var/app/org.example.App; "
           f"git -C {HOME}/other-repo init -q; echo key > {HOME}/.ssh/id_test; echo secret > {HOME}/secret.txt; "
-          f"echo x > {HOME}/.var/app/org.example.App/data"
+          f"echo x > {HOME}/.var/app/org.example.App/data; "
+          # a tool's state directory on the host (binds readOnly)
+          f"mkdir -p {HOME}/.config/vmtool/hooks; echo 'exit 0' > {HOME}/.config/vmtool/hooks/pre.sh; "
+          f"echo '{{}}' > {HOME}/.config/vmtool/settings.json"
       )
       PROTECTED = f"{P}/.git/config {P}/.git/hooks/pre-commit {P}/.envrc {P}/.direnv/profile.rc"
       cfg_before = sh(f"md5sum {PROTECTED}")
@@ -521,6 +561,42 @@ in
               (t,) = ops("agent", P, [["term"]], env="TERM=flatnix-vmterm")
               soft(t == "OK", f"terminfo entry of the system profile: {t}")
 
+          with subtest("/etc/hostname"):
+              # synthesized like /etc/passwd; the UTS namespace is shared,
+              # so it agrees with uname
+              host_name = sh("cat /etc/hostname").strip()
+              hn, un = ops("agent-offline", P, [["read", "/etc/hostname"], ["run", "uname", "-n"]])
+              soft(host_name != "" and hn == host_name + "\n", f"/etc/hostname inside: {hn!r} (host {host_name!r})")
+              soft(un[0] == 0 and un[1].strip() == host_name, f"uname -n inside: {un}")
+
+          with subtest("the report lists every cli entry with its grants"):
+              # docs/cli-sandbox.md 6.1: a section of system.build.flatnixReport
+              txt = sh(f"cat {CFG['report']}/report.txt")
+              soft("=== cli sandboxes (security.flatnix.cli) ===" in txt, "no cli section in the report")
+              sec = txt.split("=== cli sandboxes (security.flatnix.cli) ===", 1)[-1]
+              lines = {ln.split()[0]: ln for ln in sec.splitlines() if ln.startswith("org.flatnix.cli.")}
+              names = ["agent", "offline", "open", "dev", "ssh", "nixd", "userns", "pp", "inherit-path", "ro"]
+              soft(sorted(lines) == sorted(f"org.flatnix.cli.{n}" for n in names), f"report entries: {sorted(lines)}")
+              want = {
+                  "agent": ["network", "bind ~/.gitconfig ro", "home ~/.var/cli/agent"],
+                  "open": ["CHECK: host-executed paths writable: .git/config"],
+                  "dev": ["(shell only)"],
+                  "ssh": ["ssh-agent"],
+                  "nixd": ["CHECK: nix-daemon", "CHECK: whole /nix/store"],
+                  "userns": ["CHECK: user namespaces"],
+                  "pp": ["home per project"],
+                  "inherit-path": ["inherit PATH"],
+                  "ro": ["bind ~/.config/vmtool rw (read-only inside: hooks settings.json plugins)"],
+              }
+              for n, parts in want.items():
+                  ln = lines.get(f"org.flatnix.cli.{n}", "")
+                  for x in parts:
+                      soft(x in ln, f"report line of {n} lacks {x!r}: {ln!r}")
+              rep = json.loads(sh(f"cat {CFG['report']}/report.json"))
+              cli_sec = [x["report"] for x in rep["sections"] if x["label"].startswith("cli sandboxes")]
+              soft(len(cli_sec) == 1 and sorted(e["name"] for e in cli_sec[0]["cli"]) == sorted(names),
+                   f"report.json cli section: {cli_sec}")
+
       if PART == "grants":
           with subtest("allowSshAgent"):
               alice(f"ssh-keygen -q -t ed25519 -N ''' -f {HOME}/.ssh/id_agent && "
@@ -538,7 +614,26 @@ in
                   ["env"],
                   ["listdir", "/nix/store"],
                   ["http", HP],
+                  ["read", "/etc/nix/nix.conf"],
+                  ["run", "readlink", "/etc/nix/nix.conf"],
+                  ["run", "nix", "config", "show", "experimental-features"],
+                  ["run", "nix", "config", "show", "substituters"],
+                  ["exists", "/etc/nix/netrc"],
+                  ["exists", "/etc/static"],
               ])
+              # the host's configuration, file by file at its resolved
+              # target (/etc/nix/nix.conf is a link into /etc/static on
+              # NixOS, which the sandbox does not have)
+              host_conf = sh("cat /etc/nix/nix.conf")
+              soft(sh("readlink /etc/nix/nix.conf").startswith("/etc/static/"), "nix.conf is not a link into /etc/static on the host")
+              soft(r[5] == host_conf, f"/etc/nix/nix.conf inside differs from the host's: {r[5]!r}")
+              soft(r[6][0] != 0, f"/etc/nix/nix.conf inside is a link: {r[6]}")
+              soft(r[7][0] == 0 and "flakes" in r[7][1] and "nix-command" in r[7][1], f"nix config show experimental-features: {r[7]}")
+              soft(r[8][0] == 0 and "flatnix-vmtest-cache.invalid" in r[8][1], f"nix config show substituters: {r[8]}")
+              # a file only root can read (credentials) is left out; the
+              # host's /etc/static stays invisible
+              soft(sh("stat -c %a /etc/nix/netrc").strip() == "600", "the test netrc is not mode 0600")
+              soft(not r[9] and not r[10], f"/etc/nix/netrc={r[9]} /etc/static={r[10]} inside")
               soft(r[0] == "OK" and r[1][0] == 0 and "/nix/store/" in r[1][1], f"nix-store --add: {r[1]}")
               if r[1][0] == 0:
                   added = r[1][1].strip().splitlines()[-1]
@@ -608,6 +703,43 @@ in
               alice(f"mkdir -p {HOME}/proj4 && ln -s /etc/hostname {HOME}/proj4/.envrc")
               status, out = rc_of(f"cd {HOME}/proj4 && agent-ro ops '[[\"id\"]]'")
               soft(status == 125 and "symbolic link" in out, f"projectReadOnly link: {status} {out!r}")
+
+          with subtest("binds: readOnly paths in a read-write bind"):
+              # binds = [ { src = "~/.config/vmtool"; mode = "rw";
+              #   readOnly = [ "hooks" "settings.json" "plugins" ]; } ]:
+              # the state directory is writable, the files a host program
+              # later runs or loads are not, and missing ones cannot be
+              # created
+              T = f"{HOME}/.config/vmtool"
+              TI = f"{PH}/ro/.config/vmtool"
+              before = sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json")
+              P3 = f"{HOME}/proj3"
+              r = ops("agent-ro", P3, [
+                  ["write", f"{TI}/state.json", "state"],
+                  ["write", f"{TI}/settings.json", "evil"],
+                  ["write", f"{TI}/hooks/pre.sh", "evil"],
+                  ["write", f"{TI}/hooks/post.sh", "evil"],
+                  ["mkdir", f"{TI}/plugins/evil"],
+                  ["write", f"{TI}/plugins", "evil"],
+                  ["run", "mv", f"{TI}/hooks", f"{TI}/hooks2"],
+                  ["run", "mv", f"{TI}/settings.json", f"{TI}/settings2.json"],
+                  ["listdir", TI],
+              ])
+              soft(r[0] == "OK" and sh(f"cat {T}/state.json") == "state", f"the bind is not writable: {r[0]}")
+              soft(r[1] == "ERR:EROFS" and r[2] == "ERR:EROFS" and r[3] == "ERR:EROFS",
+                   f"readOnly paths writable: settings={r[1]} hook={r[2]} new hook={r[3]}")
+              soft(r[4].startswith("ERR") and r[5].startswith("ERR"), f"a missing readOnly path was created: {r[4:6]}")
+              soft(r[6][0] != 0 and r[7][0] != 0, f"readOnly paths renamed: {r[6:8]}")
+              soft(sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json") == before, "readOnly files changed on the host")
+              soft(machine.execute(f"test -e {T}/hooks/post.sh")[0] != 0, "a new hook reached the host")
+              # the mask of the missing path is an empty directory on the
+              # host (bubblewrap's mount point), as for projectReadOnly
+              soft(sh(f"ls -A {T}/plugins") == "", f"plugins on the host: {sh(f'ls -lA {T}')}")
+              # a symbolic link at a readOnly path refuses the launch
+              alice(f"mv {T}/hooks {T}/hooks.real && ln -s {T}/hooks.real {T}/hooks")
+              status, out = rc_of(f"cd {P3} && agent-ro ops '[[\"id\"]]'")
+              soft(status == 125 and "symbolic link" in out and "readOnly" in out, f"readOnly link: {status} {out!r}")
+              alice(f"rm {T}/hooks && mv {T}/hooks.real {T}/hooks")
 
       check(failures == [], "cli sandbox:\n  " + "\n  ".join(failures))
     '';
