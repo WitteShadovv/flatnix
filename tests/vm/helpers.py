@@ -70,7 +70,7 @@ ENV_ALLOWED: set[str] = set(
     GTK_THEME GTK_IM_MODULE QT_IM_MODULE QT_IM_MODULES XMODIFIERS SDL_IM_MODULE GDK_SCALE
     GDK_DPI_SCALE QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS QT_AUTO_SCREEN_SCALE_FACTOR
     QT_ENABLE_HIGHDPI_SCALING QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME
-    QT_WAYLAND_DISABLE_WINDOWDECORATION QT_STYLE_OVERRIDE XCURSOR_THEME XCURSOR_SIZE
+    QT_WAYLAND_DISABLE_WINDOWDECORATION QT_STYLE_OVERRIDE XCURSOR_THEME XCURSOR_SIZE XCURSOR_PATH
     MOZ_ENABLE_WAYLAND NIXOS_OZONE_WL ELECTRON_OZONE_PLATFORM_HINT SDL_VIDEODRIVER
     _JAVA_AWT_WM_NONREPARENTING GTK_USE_PORTAL NO_AT_BRIDGE ACCESSIBILITY_ENABLED
     QT_LINUX_ACCESSIBILITY_ALWAYS_ON DRI_PRIME __NV_PRIME_RENDER_OFFLOAD
@@ -483,7 +483,13 @@ def check_bwrap_argv(
     check(envs.get("FLATPAK_ID") == app_id, f"FLATPAK_ID={envs.get('FLATPAK_ID')} != {app_id}")
     check(envs.get("container") == "flatpak", f"container={envs.get('container')}")
     for k in LEAK_ENV:
-        if k not in ("DISPLAY", "SSH_AUTH_SOCK", "XAUTHORITY"):
+        if k == "QT_PLUGIN_PATH" and k in envs:
+            # host theming: only the sandbox's own Qt plugin directories
+            check(
+                all(re.fullmatch(r"/run/host/qt-plugins/\d+", d) for d in envs[k].split(":")),
+                f"QT_PLUGIN_PATH={envs[k]} in the sandbox env",
+            )
+        elif k not in ("DISPLAY", "SSH_AUTH_SOCK", "XAUTHORITY"):
             check(k not in envs, f"{k} set in the sandbox env")
     # tmpfs that hide host subtrees (e.g. /run/host/root/nix over a / export)
     tmpfs = [(k, a[0]) for k, (o, a) in enumerate(ops) if o == "--tmpfs"]
@@ -558,7 +564,20 @@ def check_bwrap_argv(
         elif src.startswith("/nix/store/"):
             r = store_root(src)
             theme = re.fullmatch(r"/run/host/profile-share/\d+/icons/([^/]+)", dst)
-            if theme is not None:
+            # host theming (architecture.md 6.13): one theme directory, one
+            # configuration file or directory entry resolved into the store
+            host_theme = re.fullmatch(
+                r"/run/host/(share|user-share|user-home-share|profile-share/\d+)/(themes|icons|Kvantum|color-schemes)/[^/]+"
+                r"|/run/host/user-config/[^/]+",
+                dst,
+            ) or re.fullmatch(
+                rf"{re.escape(HOME)}/\.var/app/{re.escape(app_id)}/config/"
+                r"(gtk-3\.0|gtk-4\.0|qt5ct|qt6ct|Kvantum)(/.+)?",
+                dst,
+            )
+            if host_theme is not None and theme is None:
+                check(r not in farm_roots, f"host theming bind of a profile: {where}")
+            elif theme is not None:
                 # an icon theme of the user's profile: one theme directory of
                 # one package, never hicolor (app icons) or a profile root
                 check(
@@ -592,6 +611,16 @@ def check_bwrap_argv(
                 not any(under(target, p) for p in FORBIDDEN_DST_PREFIX),
                 f"--symlink into a profile / state tree: {target} {dst}",
             )
+            # host theming: a Qt plugin file of one package in the closure
+            if under(dst, "/run/host/qt-plugins"):
+                check(
+                    re.fullmatch(r"/run/host/qt-plugins/\d+/(platformthemes|styles)/[^/]+\.so", dst)
+                    is not None
+                    and target.startswith("/nix/store/")
+                    and store_root(target) in allowed
+                    and store_root(target) not in farm_roots,
+                    f"Qt plugin link: {target} {dst}",
+                )
         elif o == "--chmod":
             check(
                 a[1] != "/.flatpak-info" and not under(a[1], "/run/flatpak/.flatpak"),

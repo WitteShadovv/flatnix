@@ -109,6 +109,24 @@ The first release (v1). Everything below is new.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
   `$XDG_DATA_HOME/flatnix/overrides` at launch.
+- `hostTheming` (on by default; per app `apps.<name>.hostTheming`): sandboxed
+  apps follow the host's theme. The host's GTK themes, `~/.themes`,
+  `~/.icons`, `~/.config/gtk-3.0` and `gtk-4.0` (`settings.ini`, `gtk.css`),
+  `kdeglobals` and the `~/.config/<key>` directories of the selected Qt
+  plugins are mounted read-only, symlinks followed only into the store and
+  the theme directories; `XCURSOR_PATH` covers the mounted icon
+  directories. KDE colour schemes and the `share/<key>` theme directories
+  of the selected Qt plugins are mounted like GTK themes. Qt apps get the
+  platform-theme and style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
+  `QT_STYLE_OVERRIDE`, a style key in the platform theme's configuration)
+  from the store paths behind the host's Nix profiles, with their closures,
+  for the app's Qt major version and only when linked against the qtbase
+  build in the app's closure; absolute paths in the plugins' configuration
+  are rewritten to resolve inside (store files only, never of a profile,
+  the system or `/etc`). No plugin is known by name: everything follows
+  from the chosen plugins' metadata keys, and an app's own environment can
+  only narrow the host's selection. Entries outside the store are bound by
+  fd, opened without following links, so a swapped symlink mounts nothing. More permissive than Flatpak; `false` gives Flatpak's behaviour.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
   the modules. The lib functions take `desktopComponents` and

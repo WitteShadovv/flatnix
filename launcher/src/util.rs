@@ -370,6 +370,46 @@ pub fn openat_fd(dirfd: RawFd, path: &str, flags: i32, mode: u32) -> io::Result<
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// Open the absolute path `path` without following a symlink in any of its
+/// components: each directory is opened with O_NOFOLLOW below the one
+/// before, and the last component with `flags | O_NOFOLLOW | O_CLOEXEC`
+/// (with O_PATH a final symlink is opened itself; the caller fstat()s the
+/// result). `.`, `..` and empty components are refused, so the fd refers to
+/// the file that is at `path` now, whatever `path` resolved to earlier
+/// (the check-then-mount race of a path bind).
+pub fn open_no_symlinks(path: &str, flags: i32) -> io::Result<OwnedFd> {
+    let rest = path
+        .strip_prefix('/')
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let comps: Vec<&str> = rest.split('/').collect();
+    if comps.iter().any(|c| c.is_empty() || *c == "." || *c == "..") {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut cur = open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)?;
+    let last = comps.len() - 1;
+    for (i, c) in comps.iter().enumerate() {
+        let f = if i == last {
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC
+        } else {
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+        };
+        cur = openat_fd(cur.as_raw_fd(), c, f, 0)?;
+    }
+    Ok(cur)
+}
+
+/// fstat(2).
+pub fn fstat(fd: RawFd) -> Option<libc::stat> {
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointer; an invalid fd only makes fstat fail.
+    if unsafe { libc::fstat(fd, &mut st) } == 0 {
+        Some(st)
+    } else {
+        None
+    }
+}
+
 /// lstat-like file type query.
 pub fn lstat(path: &str) -> Option<libc::stat> {
     let c = CString::new(path).ok()?;

@@ -62,6 +62,7 @@ let
     documentPortal = true;
     a11yBus = true;
     runtimeOverrides = false;
+    hostTheming = true;
     x11 = "wayland-preferred";
     landlock = "auto";
     extraEnvPassthrough = [ ];
@@ -80,6 +81,8 @@ let
     extraBinds = [ ];
     environment = { };
     envPassthrough = [ ];
+    # null: the global options.hostTheming
+    hostTheming = null;
     x11 = null;
     landlock = null;
   };
@@ -111,6 +114,7 @@ let
     extraBinds = a.extraBinds ++ b.extraBinds;
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+    hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
   };
@@ -445,6 +449,7 @@ let
       extraBinds ? [ ],
       environment ? { },
       envPassthrough ? [ ],
+      hostTheming ? null,
       x11 ? null,
       landlock ? null,
       policy ? "strict",
@@ -479,6 +484,7 @@ let
           extraBinds
           environment
           envPassthrough
+          hostTheming
           x11
           landlock
           ;
@@ -507,6 +513,7 @@ let
         extraBinds = args.extraBinds or [ ];
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
+        hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
         enable = true;
