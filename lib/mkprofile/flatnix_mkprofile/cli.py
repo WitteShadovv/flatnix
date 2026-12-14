@@ -248,15 +248,37 @@ def x11_flags(g):
         out.append("CHECK: X11 denied and no Wayland socket: the app will not start")
     elif action == "no-display":
         out.append("CHECK: fallback-x11 without wayland: no display on a Wayland session")
+    elif action == "kept-no-wayland-client":
+        # wayland-only.md 2.6: nothing the app runs can open a Wayland
+        # window, so taking X11 away would leave it without one
+        w = x.get("waylandClient") or {}
+        progs = w.get("programs") or []
+        where = (
+            progs[0] + (f" (+{len(progs) - 1} more)" if len(progs) > 1 else "")
+            if progs
+            else "its programs (none found)"
+        )
+        out.append(
+            "CHECK: X11 kept: no Wayland client support found in {}{}: the app"
+            " declared X11 next to Wayland and keeps X11 ({}), which can read"
+            " input of other X11 apps; if it has a Wayland backend, set"
+            ' apps.<name>.x11 = "wayland-preferred"'.format(
+                where, "" if w.get("complete", True) else " (search incomplete)", mode
+            )
+        )
     elif action == "fallback":
         # The app declared X11 next to Wayland, which in Flatpak terms means
         # it needs X11 even on Wayland; a toolkit without a Wayland backend
         # then finds no display (or runs headless) on a Wayland session.
+        w = x.get("waylandClient") or {}
         out.append(
             "CHECK: x11 -> fallback-x11 ({}): the app declared X11 next to"
-            " Wayland and gets no X11 while Wayland is available; if it shows"
+            " Wayland and gets no X11 while Wayland is available{}; if it shows"
             ' no window, set apps.<name>.x11 = "flatpak"{}'.format(
                 mode,
+                " (Wayland client support: {})".format(w["evidence"].rsplit(" -> ", 1)[-1])
+                if w.get("evidence")
+                else "",
                 "; this includes the x11 granted in apps.<name>.permissions"
                 if x.get("userGranted")
                 else "",

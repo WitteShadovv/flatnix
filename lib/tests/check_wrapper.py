@@ -177,6 +177,14 @@ else:
             got = prof["permissions"]["context"][k]
             if sorted(got) != sorted(val):
                 err(f"{app_id}: context.{k} = {got}, expected {val}")
+        # the manifest's x11 entry (docs/wayland-only.md 2.5, 2.6): a subset,
+        # one level deep (waylandClient)
+        for k, val in ex.get("x11", {}).items():
+            got = (g.get("x11") or {}).get(k)
+            if isinstance(val, dict):
+                got = {kk: (got or {}).get(kk) for kk in val} if isinstance(got, dict) else got
+            if got != val:
+                err(f"{app_id}: x11.{k} = {got}, expected {val}")
         for k, val in ex.get("options", {}).items():
             if prof["options"][k] != val:
                 err("{}: options.{} = {}, expected {}".format(app_id, k, prof["options"][k], val))

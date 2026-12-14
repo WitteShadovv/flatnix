@@ -33,6 +33,7 @@ from .context import (
     refused_filesystem_reason,
     strict_context,
     strip_escape_grants,
+    x11_fallback_applies,
     x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
@@ -2048,10 +2049,32 @@ class Plan:
             raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
         return val
 
+    def wayland_client(self, g):
+        """docs/wayland-only.md 2.6: whether a program of the group can open
+        a Wayland window (component.ExecScanner.wayland_window over its bins
+        and the Exec targets of its entries), with the evidence."""
+        progs = [it.path for it in g.bins]
+        progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
+        progs = list(dict.fromkeys(progs))
+        chain, complete = self.scanner.wayland_window(progs)
+
+        def name(p):
+            root = store_root(p)
+            return p[len(root) + 1 :] if root in self.self_roots else comp_mod.short(p)
+
+        return {
+            "found": chain is not None,
+            "evidence": " -> ".join(comp_mod.short(p) for p in chain) if chain else None,
+            "programs": [name(p) for p in progs],
+            "complete": complete,
+        }
+
     def apply_display_policy(self, g, ctx, entries, layers):
         """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
         the app's own X11 grants; it never adds `wayland` or per-toolkit
-        settings (docs/wayland-only.md 0)."""
+        settings (docs/wayland-only.md 0). Under a `wayland-preferred` that
+        no `apps.<name>.x11` sets, an app whose programs show no Wayland
+        client support keeps its X11 (2.6): its profile gets `flatpak`."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -2063,15 +2086,28 @@ class Plan:
                     "--socket-if=x11:"
                 ):
                     user_x11 = True
-        action = apply_x11_policy(ctx, mode)
+        policy, client = mode, None
+        if (
+            mode == "wayland-preferred"
+            and not any(ent.get("x11") is not None for _k, ent in entries)
+            and x11_fallback_applies(ctx)
+        ):
+            client = self.wayland_client(g)
+            if not client["found"]:
+                policy = "flatpak"  # X11 as declared, also at launch
+        action = apply_x11_policy(ctx, policy)
+        if policy != mode:
+            action = "kept-no-wayland-client"
         if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
         _wayland, x11, fallback = x11_grants(ctx)
         network = ctx.shares.allows_unconditionally("network")
         x11_kept = x11 == "always" and not fallback
-        withheld_net = mode != "flatpak" and network and not x11_kept
+        withheld_net = policy != "flatpak" and network and not x11_kept
         g.x11 = {
             "mode": mode,
+            # the policy the profile carries (options.x11)
+            "effective": policy,
             "action": action,
             "userGranted": user_x11 and action in ("fallback", "denied"),
             # X11 reachable on a Wayland session together with the host
@@ -2088,6 +2124,8 @@ class Plan:
             "tcpWithHome": withheld_net
             and bool(broad_filesystem_grants(ctx, X11_COOKIE_FILESYSTEMS)),
         }
+        if client is not None:
+            g.x11["waylandClient"] = client
 
     def inner_sandbox_reason(self, g):
         """(kind, reason) when the group is an Electron app (kind
@@ -2489,7 +2527,7 @@ class Plan:
                 opts.setdefault(k, v)
             opts["hostTheming"] = self.host_theming(g, opts["hostTheming"])
             # the group's effective policies (per-app keys over the globals)
-            opts["x11"] = g.x11["mode"]
+            opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)

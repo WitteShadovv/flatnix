@@ -120,6 +120,26 @@ PATH_RE = re.compile(
     rb"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._?=@-]+)*"
 )
 
+# Wayland client support (docs/wayland-only.md 2.6). A program can open a
+# window on Wayland when it, or a library it loads, carries the client code
+# of xdg-shell: the interface name below is in the .rodata of every
+# wayland-scanner build of xdg-shell.xml (GTK 3/4, Qt 6's QtWaylandClient,
+# SDL 3, GLFW, Electron/Chromium's bundled libwayland, mpv, Blender, Wine's
+# winewayland.so, ...). It says more than linking libwayland-client, which
+# libraries also do for buffers, EGL or the clipboard (libva-wayland,
+# libEGL backends, KDE's KGuiAddons) without ever opening a window.
+WAYLAND_WINDOW_MARKER = b"xdg_wm_base"
+# a library name for dlopen() in .rodata (sdl2-compat loads "libSDL3.so.0")
+SO_NAME_RE = re.compile(r"\.so(?:\.[0-9]+)*$")
+DLOPEN_NAME_RE = re.compile(
+    rb"(?:/[A-Za-z0-9+._?=@/-]+/)?lib[A-Za-z0-9_+-][A-Za-z0-9_+.-]{0,126}\.so(?:\.[0-9]+){0,4}"
+)
+MAX_DLOPEN = 64  # dlopen() names per file
+MAX_WINDOW_FILES = 4000  # ELF files and scripts per detection
+PLUGIN_DEPTH = 4  # lib/<pkg>/plugins/<kind>/x.so
+MAX_PLUGINS = 1024  # shared objects per package
+MAX_PLUGIN_ENTRIES = 20000  # directory entries listed per package
+
 PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
 
@@ -296,6 +316,27 @@ def merge_ranges(spans, size):
     return [(a, b - a) for a, b in out]
 
 
+def dlopen_names(mm, spans):
+    """Library names (lib*.so[.N], also as an absolute path) that stand
+    alone as C strings in the [(start, end)] spans of `mm`, in order, at
+    most MAX_DLOPEN."""
+    out = []
+    for a, b in spans:
+        i = mm.find(b".so", a, b)
+        while i >= 0 and len(out) < MAX_DLOPEN:
+            lo = max(a, i - 256)
+            z = mm.rfind(b"\0", lo, i)
+            end = mm.find(b"\0", i, min(b, i + 32))
+            if end > 0 and (z >= 0 or lo == a):
+                m = DLOPEN_NAME_RE.fullmatch(mm[z + 1 if z >= 0 else lo : end])
+                if m:
+                    n = m.group().decode()
+                    if n not in out:
+                        out.append(n)
+            i = mm.find(b".so", i + 3, b)
+    return out
+
+
 class Hit:
     """Protocol names found in one file, and how the scan reached it."""
 
@@ -315,9 +356,12 @@ class ExecScanner:
     ELF reached. Only .rodata is searched where section headers exist.
     Results are cached per file for the lifetime of the scanner (one build)."""
 
-    def __init__(self):
+    def __init__(self, store="/nix/store/"):
+        self.store = store  # only files under it are read (tests: a fake store)
         self._hits = {}  # realpath -> frozenset(protocols)
         self._elf = {}  # realpath -> parse_elf result
+        self._window = {}  # realpath -> (window marker found, dlopen names)
+        self._plugin_cache = {}  # store root -> its shared objects
         self.files = 0
         self._budget = 0
 
@@ -410,21 +454,154 @@ class ExecScanner:
         return out
 
     @staticmethod
-    def _resolve_needed(real, needed, runpath):
+    def _resolve_needed(real, needed, runpath, store="/nix/store/"):
         out = []
         origin = os.path.dirname(real)
         dirs = [d.replace("$ORIGIN", origin).replace("${ORIGIN}", origin) for d in runpath]
-        dirs = [d for d in dirs if d.startswith("/nix/store/")]
+        dirs = [d for d in dirs if d.startswith(store)]
         for n in needed[:MAX_NEEDED]:
             if "/" in n:
                 cands = [n]
             else:
                 cands = [os.path.join(d, n) for d in dirs[:MAX_RUNPATH]]
             for c in cands:
-                if c.startswith("/nix/store/") and os.path.isfile(c):
+                if c.startswith(store) and os.path.isfile(c):
                     out.append(c)
                     break
         return out
+
+    # -- Wayland client support (docs/wayland-only.md 2.6) -----------------
+
+    def wayland_window(self, entries):
+        """(chain, complete) for the X11 policy: `chain` is [real, ...] from
+        one of `entries` (the app's programs) to the first file that can
+        open a Wayland window (WAYLAND_WINDOW_MARKER in its .rodata), None
+        if no file can; `complete` is False when a bound cut the search
+        short. Searched, in this order: the programs and the store programs
+        their wrapper scripts and binary wrappers exec (the chain `scan`
+        follows), the DT_NEEDED closure of every ELF reached and the
+        libraries their .rodata names for dlopen() that resolve in their
+        RUNPATH (nixpkgs adds the directories of dlopen()ed libraries
+        there); then the shared objects under lib/ of every package that a
+        program or library reached belongs to (plugins and backends a
+        program or toolkit loads from its own package), with their
+        closures. Positive
+        evidence only: nothing found means "no Wayland window" to the
+        caller, which then keeps the app's X11 (the fail-safe direction)."""
+        seen, roots, queued = set(), [], set()
+        budget = MAX_SCAN_BYTES
+        queue = [(p, 0, True, ()) for p in entries]
+        while True:
+            while queue:
+                path, depth, follow, via = queue.pop(0)
+                real = os.path.realpath(path)
+                if real in seen or not real.startswith(self.store):
+                    continue
+                seen.add(real)
+                if len(seen) > MAX_WINDOW_FILES or budget <= 0:
+                    return None, False
+                chain = via + (real,)
+                elf, has, libs, refs, cost = self._window_file(real, follow, budget)
+                budget -= cost
+                if has:
+                    return list(chain), True
+                root = self._store_root(real)
+                if (elf or follow) and root not in queued:
+                    queued.add(root)
+                    roots.append((root, chain))
+                for lib in libs:
+                    queue.append((lib, depth, False, chain))
+                if follow and depth < MAX_CHAIN:
+                    for r in refs:
+                        queue.append((r, depth + 1, True, chain))
+            if not roots:
+                return None, True
+            root, chain = roots.pop(0)
+            queue = [(p, 0, False, chain) for p in self._plugins(root)]
+
+    def _store_root(self, path):
+        """The package tree (store root) of `path`."""
+        rel = path[len(self.store) :].split("/", 1)[0]
+        return self.store + rel
+
+    def _window_file(self, real, follow, budget):
+        """(is ELF, has the window marker, libraries to follow (DT_NEEDED and
+        dlopen() names resolved), exec targets, bytes searched)."""
+        try:
+            st = os.stat(real)
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                return False, False, (), (), 0
+            f = open(real, "rb")
+        except OSError:
+            return False, False, (), (), 0
+        with f:
+            try:
+                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                return False, False, (), (), 0
+            with mm:
+                if mm[:4] != b"\x7fELF":
+                    if follow and mm[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
+                        return False, False, (), self._exec_refs(mm[:], real), 0
+                    return False, False, (), (), 0
+                info = self._elf.get(real)
+                if info is None:
+                    info = parse_elf(mm) or ([], [], None)
+                    self._elf[real] = info
+                needed, runpath, ranges = info
+                cost = 0
+                cached = self._window.get(real)
+                if cached is None:
+                    spans = []
+                    limit = min(MAX_FILE_BYTES, budget)
+                    for off, size in merge_ranges(
+                        [(0, len(mm))] if ranges is None else ranges, len(mm)
+                    ):
+                        size = min(size, limit - cost)
+                        if size <= 0:
+                            break
+                        spans.append((off, off + size))
+                        cost += size
+                    has = any(mm.find(WAYLAND_WINDOW_MARKER, a, b) >= 0 for a, b in spans)
+                    cached = (has, dlopen_names(mm, spans) if not has else ())
+                    self._window[real] = cached
+                has, names = cached
+                libs = self._resolve_needed(
+                    real, list(needed) + [n for n in names if n not in needed], runpath, self.store
+                )
+                refs = ()
+                if follow and st.st_size <= SMALL_ELF:
+                    refs = self._exec_refs(mm[:], real)
+                return True, has, libs, refs, cost
+
+    def _plugins(self, root):
+        """Shared objects (regular files, not links into other packages)
+        under `root`/lib, at most PLUGIN_DEPTH directories down: the
+        plugins and backends a package ships for its programs or for the
+        programs that link its libraries. Sorted, at most MAX_PLUGINS."""
+        found = self._plugin_cache.get(root)
+        if found is not None:
+            return found
+        found, entries = [], 0
+        top = os.path.join(root, "lib")
+        for dirpath, dirnames, filenames in os.walk(top):
+            depth = dirpath[len(top) :].count("/")
+            if depth >= PLUGIN_DEPTH:
+                dirnames[:] = []
+            dirnames.sort()
+            entries += len(dirnames) + len(filenames)
+            for fn in sorted(filenames):
+                if SO_NAME_RE.search(fn):
+                    # also a link: a wrapper package links its program's
+                    # libraries next to its own copy of the program
+                    p = os.path.realpath(os.path.join(dirpath, fn))
+                    if p.startswith(self.store) and p not in found and os.path.isfile(p):
+                        found.append(p)
+            if entries > MAX_PLUGIN_ENTRIES or len(found) >= MAX_PLUGINS:
+                break
+        found = found[:MAX_PLUGINS]
+        self._plugin_cache[root] = found
+        return found
 
     @staticmethod
     def _exec_refs(data, real):

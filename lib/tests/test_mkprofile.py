@@ -1039,7 +1039,7 @@ class X11Policy(unittest.TestCase):
 class DisplayPolicyLayer(unittest.TestCase):
     """build_permissions: the policy:x11 layer, per-app keys."""
 
-    def plan(self, overrides=None, options=None, kind=None, extra_args=None):
+    def plan(self, overrides=None, options=None, kind=None, extra_args=None, client=True):
         from flatnix_mkprofile.wrap import Group, Plan
 
         class P(Plan):
@@ -1059,11 +1059,26 @@ class DisplayPolicyLayer(unittest.TestCase):
         g.app_id = "org.example.Fake"
         g.res = {"matched": False, "method": "own-id"}
         p.group_pname = lambda _g: "fake"
+        # Wayland client detection (wayland-only.md 2.6): its result, and
+        # the groups it ran for
+        p.detected = []
+
+        def wayland_client(grp):
+            p.detected.append(grp)
+            return {
+                "found": client,
+                "evidence": "bin/fake -> gtk/lib/libgdk.so" if client else None,
+                "programs": ["bin/fake"],
+                "complete": True,
+            }
+
+        p.wayland_client = wayland_client
         return p, g
 
     def build(self, **kw):
         p, g = self.plan(**kw)
         source, layers, perms, _env, ctx = p.build_permissions(g)
+        self.detected = p.detected
         return g, layers, perms
 
     def test_default_is_wayland_preferred(self):
@@ -1074,6 +1089,86 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertEqual(layers[-1], "policy:x11=wayland-preferred")
         self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
         self.assertEqual(g.landlock, "auto")
+
+    def test_no_wayland_client_keeps_x11(self):
+        """wayland-preferred, but nothing the app runs can open a Wayland
+        window: its X11 stays as declared (wayland-only.md 2.6), and the
+        profile carries `flatpak` so that the launcher keeps it too."""
+        wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
+        g, layers, perms = self.build(overrides={"fake": wx}, client=False)
+        self.assertEqual(g.x11["mode"], "wayland-preferred")
+        self.assertEqual(g.x11["effective"], "flatpak")
+        self.assertEqual(g.x11["action"], "kept-no-wayland-client")
+        self.assertEqual(g.x11["waylandClient"]["programs"], ["bin/fake"])
+        self.assertFalse(g.x11["waylandClient"]["found"])
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["wayland", "x11"])
+        self.assertNotIn("policy:x11=wayland-preferred", layers)
+        self.assertIsNone(C.x11_policy_conflict(perms["context"]["sockets"], "flatpak"))
+        # with Wayland client support: rewritten, with the evidence
+        g, layers, perms = self.build(overrides={"fake": wx})
+        self.assertEqual((g.x11["effective"], g.x11["action"]), ("wayland-preferred", "fallback"))
+        self.assertTrue(g.x11["waylandClient"]["found"])
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+
+    def test_detection_only_where_it_decides(self):
+        """The detection runs only when wayland-preferred would rewrite x11:
+        not for x11-only apps (never upgraded), not for apps whose
+        fallback-x11 already wins, not under flatpak or deny, and not when
+        apps.<name>.x11 sets the policy (the per-app key wins, also an
+        explicit wayland-preferred)."""
+        for perms in (["--socket=x11"], ["--socket=wayland", "--socket=fallback-x11"]):
+            g, _l, out = self.build(
+                overrides={"fake": {"replacePermissions": True, "permissions": perms}},
+                client=False,
+            )
+            self.assertEqual(self.detected, [], perms)
+            self.assertNotIn("waylandClient", g.x11)
+            self.assertEqual(g.x11["effective"], "wayland-preferred")
+        wx = ["--socket=wayland", "--socket=x11"]
+        for mode, action, socks in (
+            ("wayland-preferred", "fallback", ["fallback-x11", "wayland"]),
+            ("flatpak", "none", ["wayland", "x11"]),
+            ("deny", "denied", ["wayland"]),
+        ):
+            g, _l, out = self.build(
+                overrides={"fake": {"replacePermissions": True, "permissions": wx, "x11": mode}},
+                client=False,
+            )
+            self.assertEqual(self.detected, [], mode)
+            self.assertEqual((g.x11["effective"], g.x11["action"]), (mode, action))
+            self.assertEqual(sorted(out["context"]["sockets"]), socks)
+        # the global option is not a per-app key: detection runs
+        g, _l, out = self.build(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}},
+            options={"x11": "wayland-preferred"},
+            client=False,
+        )
+        self.assertEqual(len(self.detected), 1)
+        self.assertEqual(g.x11["action"], "kept-no-wayland-client")
+        # ... and deny never asks
+        g, _l, out = self.build(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}},
+            options={"x11": "deny"},
+            client=False,
+        )
+        self.assertEqual(self.detected, [])
+        self.assertEqual(out["context"]["sockets"], ["wayland"])
+
+    def test_kept_x11_with_network(self):
+        """X11 kept by the detection counts as granted X11: Landlock scopes
+        signals only (withNetwork), nothing is withheld."""
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": ["--socket=wayland", "--socket=x11", "--share=network"],
+                }
+            },
+            client=False,
+        )
+        self.assertTrue(g.x11["withNetwork"])
+        self.assertFalse(g.x11["withheldWithNetwork"])
+        self.assertFalse(g.x11["tcpWithHome"])
 
     def test_strict_unchanged(self):
         g, layers, perms = self.build()
@@ -1223,6 +1318,20 @@ class DisplayPolicyLayer(unittest.TestCase):
             return x11_flags({"x11": {"mode": mode, "action": action, **kw}, "landlock": "auto"})
 
         self.assertIn("CHECK: X11 app: can read input of other X11 apps", flags("kept-x11-only")[0])
+        # wayland-only.md 2.6: kept because nothing it runs opens a Wayland window
+        w = {"found": False, "programs": ["bin/a", "bin/b"], "complete": True}
+        line = flags("kept-no-wayland-client", waylandClient=w)[0]
+        self.assertTrue(
+            line.startswith("CHECK: X11 kept: no Wayland client support found in bin/a (+1 more):"),
+            line,
+        )
+        self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
+        w = {"found": False, "programs": [], "complete": False}
+        line = flags("kept-no-wayland-client", waylandClient=w)[0]
+        self.assertIn("in its programs (none found) (search incomplete):", line)
+        w = {"found": True, "evidence": "bin/a -> gtk+3-3.24/lib/libgdk-3.so.0"}
+        line = flags("fallback", waylandClient=w)[0]
+        self.assertIn("(Wayland client support: gtk+3-3.24/lib/libgdk-3.so.0)", line)
         self.assertIn("will not start", flags("no-display", "deny")[0])
         self.assertIn("apps.<name>.permissions", flags("fallback", userGranted=True)[0])
         # a rewritten app may lose its only display: CHECK, not NOTE
@@ -1607,6 +1716,98 @@ class DesktopComponentSignals(unittest.TestCase):
         self.assertIsNone(D.parse_elf(b"#!/bin/sh\nexec foo\n" + b"\0" * 64))
         # truncated headers: parsed as far as possible, whole file searched
         self.assertEqual(D.parse_elf(b"\x7fELF\x02\x01" + b"\xff" * 58), ([], [], None))
+
+
+class WaylandClientDetection(unittest.TestCase):
+    """ExecScanner.wayland_window (wayland-only.md 2.6) over a fake store:
+    the program, then the shared objects of the packages reached."""
+
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self.tmp.name, "store") + "/"
+        os.makedirs(self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put(self, rel, data, mode=0o755):
+        p = os.path.join(self.store, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        os.chmod(p, mode)
+        return p
+
+    def scan(self, *progs):
+        return D.ExecScanner(store=self.store).wayland_window(list(progs))
+
+    def test_marker_in_program(self):
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), ([prog], True))
+        # only in .rodata: a debug string elsewhere says nothing
+        prog = self.put("b-app/bin/app", _elf64(other=b"\0xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+        # privileged or core protocol names are not the marker
+        prog = self.put("c-app/bin/app", _elf64(rodata=b"\0wl_compositor\0wl_shell\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_plugin_of_the_package(self):
+        """A backend the program's package ships (a plugin it loads from
+        its own tree), also as a link into another package (a wrapper's
+        copy of the program next to links to its libraries)."""
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0hello\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+        plug = self.put("a-app/lib/app/plugins/video/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), ([prog, plug], True))
+        real = self.put("u-app/lib/app/libcore.so.1", _elf64(rodata=b"xdg_wm_base\0"))
+        prog = self.put("w-app/lib/app/app", _elf64(rodata=b"\0"))
+        os.symlink(real, os.path.join(self.store, "w-app/lib/app/libcore.so.1"))
+        self.assertEqual(self.scan(prog), ([prog, real], True))
+        # too deep below lib/, or not a shared object: not a plugin
+        prog = self.put("d-app/bin/app", _elf64(rodata=b"\0"))
+        self.put("d-app/lib/a/b/c/d/e/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("d-app/lib/libwl.so.txt", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("d-app/share/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_outside_the_store_and_missing(self):
+        outside = os.path.join(self.tmp.name, "app")
+        with open(outside, "wb") as f:
+            f.write(_elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(outside), (None, True))
+        self.assertEqual(self.scan(self.store + "x-gone/bin/app"), (None, True))
+        self.assertEqual(self.scan(), (None, True))
+
+    def test_plugins_bounded(self):
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0"))
+        for i in range(D.MAX_PLUGINS + 5):
+            self.put(f"a-app/lib/p/lib{i:05d}.so", b"not elf", 0o644)
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(len(s._plugins(self.store + "a-app")), D.MAX_PLUGINS)
+        self.assertEqual(s.wayland_window([prog]), (None, True))
+
+    def test_dlopen_names(self):
+        data = (
+            b"\0libSDL3.so.0\0SDL3_VERSION\0x.so\0lib.so\0libfoo.so.1.2\0"
+            b"/nix/store/abc-x/lib/libbar.so\0not libbaz.so\0libqux.sox\0libSDL3.so.0\0"
+        )
+        self.assertEqual(
+            D.dlopen_names(data, [(0, len(data))]),
+            ["libSDL3.so.0", "libfoo.so.1.2", "/nix/store/abc-x/lib/libbar.so"],
+        )
+        many = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN + 10)) + b"\0"
+        self.assertEqual(len(D.dlopen_names(many, [(0, len(many))])), D.MAX_DLOPEN)
+
+    def test_fallback_applies(self):
+        f = C.x11_fallback_applies
+        P = C.parse_finish_args
+        self.assertTrue(f(P(["--socket=wayland", "--socket=x11"])))
+        self.assertTrue(f(P(["--socket-if=wayland:has-wayland", "--socket=x11"])))
+        self.assertFalse(f(P(["--socket=x11"])))
+        self.assertFalse(f(P(["--socket=wayland", "--socket=fallback-x11"])))
+        self.assertFalse(f(P(["--socket=wayland"])))
 
 
 if __name__ == "__main__":
