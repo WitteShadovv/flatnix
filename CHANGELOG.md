@@ -86,6 +86,10 @@ The first release (v1). Everything below is new.
   cache, so zypak works for Electron apps packaged from an AppImage
   (`appimageTools.wrapType2`), whose zygote exec failed with "No such file
   or directory" (missing ELF interpreter).
+- The D-Bus proxy ignores SIGHUP, SIGINT and SIGTERM and exits with its
+  sandbox, so stopping an app's service or scope (or logging out) no longer
+  closes its buses before the app has shut down; Electron 33 aborted on the
+  lost connection with SIGTRAP and a core dump.
 - Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
   `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
 
