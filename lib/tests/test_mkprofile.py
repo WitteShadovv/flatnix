@@ -828,8 +828,8 @@ class EngineSignals(unittest.TestCase):
         def signatures(self, path):
             return self.sigs.get(path, frozenset())
 
-    def hit(self, path, sigs, program=True):
-        return D.Hit(path, frozenset(), program, ["/nix/store/w/bin/app", path], None, sigs)
+    def hit(self, path, sigs, program=True, exec_=True):
+        return D.Hit(path, frozenset(), program, ["/nix/store/w/bin/app", path], None, sigs, exec_)
 
     def detect(self, hits):
         return G.detect(["/nix/store/w/bin/app"], [], self.Scanner(hits))
@@ -889,6 +889,54 @@ class EngineSignals(unittest.TestCase):
             )
             e = G.detect(["/nix/store/w/bin/app"], [], sc)
             self.assertEqual(e.helper, os.path.join(d, "a-helper"))
+
+    def test_named_only_does_not_count(self):
+        # a host the wrapper only names (an environment value, an argument)
+        # is not a program the group runs (review of 3d83f36, issue 2)
+        self.assertIsNone(
+            self.detect([self.hit("/nix/store/c/libexec/c/c", self.HOST, exec_=False)])
+        )
+        # a helper may be named only (CHROME_DEVEL_SANDBOX)
+        e = self.detect(
+            [
+                self.hit("/nix/store/s/bin/named-helper", self.HELPER, exec_=False),
+                self.hit("/nix/store/c/libexec/c/c", self.HOST),
+            ]
+        )
+        self.assertEqual(e.helper, "/nix/store/s/bin/named-helper")
+
+    def test_exec_targets(self):
+        P = "/nix/store/" + "a" * 32 + "-x-1/bin/x"
+        Q = "/nix/store/" + "b" * 32 + "-y-1/bin/y"
+        T = D.ExecScanner._exec_targets
+        for text in (
+            f'exec {P} "$@"\n',
+            f'exec -a "$0" "{P}"  --flag\n',
+            f"exec -c -a name {P}\n",
+            f"  '{P}' arg\n",
+            f"a | {P} -v\n",
+            f"if a; then {P}; fi\n",
+        ):
+            self.assertEqual(T(text.encode(), True), {P.encode()}, text)
+        for text in (
+            f"export PUPPETEER_EXECUTABLE_PATH={P}\n",
+            f'X="{P}"\n',
+            f"exec {Q} --browser {P}\n",
+            f"exec {Q} --browser={P}\n",
+        ):
+            self.assertNotIn(P.encode(), T(text.encode(), True), text)
+        # binary wrappers: C strings of their own, not NAME=value
+        img = f"\0{P}\0X={Q}\0--b={Q}\0makeCWrapper '{Q}'".encode()
+        self.assertEqual(T(img, False), {P.encode()})
+
+    def test_large_program_must_be_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "run")
+            with open(script, "w") as f:
+                f.write('#!/bin/sh\nHERE=x\n"$HERE/host" "$@"\n')
+            got = G.named_programs(["/o/lib/host", "/o/lib/other", "/o/lib/hos"], [script])
+            self.assertEqual(got, ["/o/lib/host"])
+            self.assertEqual(G.named_programs(["/o/lib/host"], []), [])
 
     def test_is_program(self):
         with tempfile.TemporaryDirectory() as d:

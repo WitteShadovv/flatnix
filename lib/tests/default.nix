@@ -223,6 +223,23 @@ let
       $CC -o $out/libexec/chrome-sandbox ${engineMain suidHelper}
     ''
   );
+  # Not a browser either: a wrapper that only names a Chromium host (in an
+  # environment variable, as a test runner's browser path) and execs
+  # something else, and a large Electron host in its own outputs that
+  # nothing it runs names (engine.py: exec targets only).
+  fakeNamesBrowser = pkgs.runCommandCC "fake-names-browser-1.0" { } (
+    desktop {
+      id = "io.example.NamesBrowser";
+      exec = "namesbrowser";
+    }
+    + ''
+      mkdir -p $out/bin $out/lib/unused
+      $CC -o $out/lib/unused/unused ${engineMain electronHost}
+      truncate -s 17M $out/lib/unused/unused
+      printf '#!/bin/sh\nexport BROWSER_PATH=${fakeBrowserEngine}/libexec/engine/engine\nexec ${pkgs.hello}/bin/hello --browser ${fakeBrowserEngine}/libexec/engine/engine "$@"\n' > $out/bin/namesbrowser
+      chmod +x $out/bin/namesbrowser
+    ''
+  );
   # GUI app that propagates another GUI app and a CLI tool.
   fakePropagating = pkgs.stdenvNoCC.mkDerivation {
     pname = "fake-propagating";
@@ -1336,6 +1353,22 @@ let
           groups."io.example.WebEngine" = {
             layers = [ "strict" ];
             permissions.environment = { };
+            extraArgs = [ ];
+            wrapper = [ ];
+            innerSandbox = null;
+            chromiumKind = null;
+            gecko = null;
+          };
+        };
+
+    # A host the wrapper only names, and a large host nothing it runs
+    # names: not a Chromium app, so no chromium-own-sandbox passthrough.
+    names-browser-not-chromium =
+      check "names-browser-not-chromium" (w fakeNamesBrowser) fakeNamesBrowser
+        {
+          decision = "wrapped";
+          groups."io.example.NamesBrowser" = {
+            layers = [ "strict" ];
             extraArgs = [ ];
             wrapper = [ ];
             innerSandbox = null;

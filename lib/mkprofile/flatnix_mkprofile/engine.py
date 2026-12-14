@@ -5,7 +5,9 @@
 # Gecko (Firefox, Thunderbird and their forks) are recognised by names their
 # engine code itself reads, found by component.ExecScanner in the .rodata of
 # the ELF files a group's programs reach (its executables, the programs their
-# wrapper scripts and binary wrappers exec, bounded chain). Never by package,
+# wrapper scripts and binary wrappers exec, bounded chain; a path a wrapper
+# only names, in an environment variable or an argument, is not a program
+# the group runs). Never by package,
 # program, helper or app names: a name the engine reads cannot change
 # without breaking every user of it, so these are stable across versions
 # and vendors (checked against nixpkgs builds, docs/spawn.md 6.5).
@@ -69,15 +71,21 @@ class Engine:
 def detect(programs, own_roots, scanner):
     """The Engine of a group, or None. `programs`: the group's executables
     and the Exec targets of its entries; `own_roots`: its own store
-    outputs. A Chromium host is looked for in the programs' exec chains,
-    then among the large programs of the group's own outputs (vendor
-    builds start it from a script by a relative path: "$HERE/brave",
-    "$VSCODE_PATH/codium"); a Chromium host wins over Gecko (one group runs
-    one engine)."""
+    outputs. A Chromium host is looked for in the programs' exec chains
+    (exec targets only, component.Hit.exec), then among the large programs
+    of the group's own outputs whose file name a program of that chain
+    names after a "/" (vendor builds start it from a script by a relative
+    path: "$HERE/brave", "$VSCODE_PATH/codium"); a Chromium host wins over
+    Gecko (one group runs one engine). The setuid helper may be any
+    program the chain names: nixpkgs' wrappers name it in
+    CHROME_DEVEL_SANDBOX, and its file name can only make Chromium fail
+    (ZYPAK_SANDBOX_FILENAME)."""
     hits = [h for h in scanner.scan(programs, libraries=False) if h.program]
-    host = next((h for h in hits if is_host(h.signatures)), None)
+    ran = [h for h in hits if getattr(h, "exec", True)]
+    host = next((h for h in ran if is_host(h.signatures)), None)
     if host is None:
-        own = scanner.scan(large_programs(own_roots), libraries=False)
+        named = named_programs(large_programs(own_roots), getattr(scanner, "exec_reached", ()))
+        own = scanner.scan(named, libraries=False)
         host = next((h for h in own if is_host(h.signatures)), None)
     if host is not None:
         kind = "electron" if ELECTRON_SWITCH in host.signatures else "chromium"
@@ -87,7 +95,7 @@ def detect(programs, own_roots, scanner):
         if helper is None:
             helper = helper_next_to(host.real, scanner)
         return Engine(kind, host.real, host.chain, helper)
-    gecko = next((h for h in hits if GECKO_BOOTSTRAP in h.signatures), None)
+    gecko = next((h for h in ran if GECKO_BOOTSTRAP in h.signatures), None)
     if gecko is not None:
         return Engine("gecko", gecko.real, gecko.chain)
     return None
@@ -149,6 +157,47 @@ def large_programs(roots):
                 ):
                     out.append(p)
     return out
+
+
+# Bytes of a program of the exec chain that are read for the names of the
+# large programs (scripts and binary wrappers are small).
+NAMES_MAX = 256 * 1024
+
+
+def named_programs(candidates, chain_files):
+    """The candidates whose file name one of `chain_files` (the programs a
+    group's exec chain reached) names after a "/": a large program of the
+    package that nothing the group runs mentions is not the group's."""
+    if not candidates:
+        return []
+    texts = []
+    for p in chain_files:
+        try:
+            with open(p, "rb") as f:
+                if os.fstat(f.fileno()).st_size <= NAMES_MAX:
+                    texts.append(f.read(NAMES_MAX))
+        except OSError:
+            continue
+    out = []
+    for c in candidates:
+        needle = b"/" + os.path.basename(c).encode()
+        for t in texts:
+            i = t.find(needle)
+            while i >= 0:
+                nxt = t[i + len(needle) : i + len(needle) + 1]
+                if not nxt or nxt not in NAME_CHARS:
+                    out.append(c)
+                    break
+                i = t.find(needle, i + 1)
+            else:
+                continue
+            break
+    return out
+
+
+NAME_CHARS = frozenset(
+    bytes([b]) for b in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-"
+)
 
 
 def helper_next_to(program, scanner):
