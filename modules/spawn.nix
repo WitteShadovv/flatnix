@@ -149,11 +149,11 @@ in
   offAffectsChromiumActivation =
     requests:
     lib.optional (requests != [ ]) ''
-      Chromium-family browsers and Electron apps in zypak mode
-      (${lib.concatStringsSep ", " requests} = "zypak") cannot start their
-      sandboxed child processes (renderers) through zypak: they fail. Set
-      security.flatnix.chromiumSandbox.browsers = "unsandboxed-app" and
-      .electron = "disabled" to run them without Spawn.'';
+      Chromium-family browsers and Electron apps in zypak mode cannot start
+      their sandboxed child processes (renderers) through zypak: they fail.
+      Set to "zypak" here: ${lib.concatStringsSep ", " requests}. To run
+      them without Spawn, set security.flatnix.chromiumSandbox.browsers =
+      "unsandboxed-app" and .electron = "disabled".'';
 
   # The same situation with `spawn.enable = true` set explicitly: the user
   # asked for flatnix's own service, which cannot coexist, so it is an error.
