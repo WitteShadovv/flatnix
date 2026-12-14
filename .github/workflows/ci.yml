@@ -141,6 +141,8 @@ jobs:
           - vm-electron
           - vm-electron-inner-sandbox
           - vm-spawn
+          - vm-zypak
+          - vm-zypak-off
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]
