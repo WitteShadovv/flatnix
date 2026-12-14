@@ -538,12 +538,9 @@ security.flatnix.cli.my-agent = {
 > in it without asking: a version-control tool's hooks and repository
 > configuration, a `.envrc` that direnv loads on `cd`, a shell prompt
 > that calls such tools on every `cd`. Whatever the tool writes there
-> runs **outside the sandbox**. flatnix protects none of these by
-> default, because it knows no tool or project format: list them in
-> `projectReadOnly` (below). Until you set `projectReadOnly` (`[ ]` if
-> nothing on your host does this), the module prints a warning for the
-> entry. Even a complete list does not cover files the tool **adds**
-> (see "What the tool still has").
+> runs **outside the sandbox**. By default flatnix makes the well-known
+> ones read-only (`protectHostExecuted`, below), but no list covers
+> files the tool **adds** (see "What the tool still has").
 
 The programs in the package's `bin/` are then wrappers. Each starts in a
 sandbox with:
@@ -585,30 +582,67 @@ the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
 `allowNixDaemon`, `allowUserNamespaces` and Flatpak finish-args in
 `permissions`.
 
-Nothing about the tools you run in the project is built in either: you
-describe your projects with the generic options. For git checkouts, for
-example:
+### Files your host runs by itself (`protectHostExecuted`)
+
+One list of project files is built in, as a deliberate exception to
+flatnix's rule of no per-tool knowledge: files that widespread host
+programs run or obey **by themselves**, so that a tool which writes them
+gets code run outside its sandbox the next time you `cd` into the
+project or run git there. They are conventions of security-critical host
+tools, not configuration of the sandboxed tool. The default:
+
+| path | why |
+|---|---|
+| `.git/config`, `.git/config.worktree` | every git command obeys it, including the one your prompt runs: `core.fsmonitor`, `core.pager`, `core.hooksPath`, aliases, filter and diff drivers run commands (`config.worktree` with `extensions.worktreeConfig`) |
+| `.git/hooks` | run by commit, merge, checkout, push |
+| `.hg/hgrc` | Mercurial hooks and extensions (Python loaded by every hg command) |
+| `.envrc` | direnv runs it on `cd` (once allowed, or at once under a trusted prefix) |
+| `.direnv` | direnv's directory: environments that extensions such as nix-direnv load from cache without a new `direnv allow`, and `bin` directories that `layout` puts on `PATH` |
+
+Each path that **exists** when the sandbox starts is read-only inside
+(the directories above it cannot be renamed, and a symbolic link in the
+way refuses the launch). When `.git` is a file (a linked worktree or a
+submodule checkout), that file is read-only, so the tool cannot point it
+at a git directory of its own. Commits still work: objects, refs and the
+index stay writable; commands that change the repository's
+configuration (`git config`, `git remote add`, setting an upstream
+branch) fail inside. A path that does **not** exist is left alone, and
+the tool can create it: blocking it would need a mount point in your
+project on the host (an empty `.git` or `.envrc` directory there), which
+changes how git and direnv see the project. direnv still asks before it
+runs a new `.envrc`, unless you trust the directory by prefix.
+
+```nix
+security.flatnix.cli.my-agent.protectHostExecuted = [ ".git/config" ".git/hooks" ]; # fewer
+security.flatnix.cli.my-agent.protectHostExecuted = [ ];  # off (the report flags it)
+```
+
+### Describing your projects
+
+Everything else about your projects is generic options. For git
+checkouts, for example:
 
 ```nix
 security.flatnix.cli.my-agent = {
   # …
   projectRootMarkers = [ ".git" ];                  # the checkout, not the subdirectory
-  projectReadOnly = [ ".git/config" ".git/hooks" ]; # files git runs or obeys
+  projectReadOnly = [ ".envrc" "scripts/hooks" ];   # more paths, also when missing
   binds = [ { src = "~/.gitconfig"; optional = true; } ];  # your identity, read-only
 };
 ```
 
-For direnv, `projectReadOnly = [ ".envrc" ]`; add every file that
-something on your host runs or loads from a project.
-
-`projectReadOnly` makes each listed path read-only (a missing one, or its
-first missing parent, is masked by an empty read-only directory), keeps
-the directories above it from being renamed, and refuses the launch when a
-symbolic link is in the way. It protects only what you list: a file the
-tool **adds** is not covered, and for git several new files redirect it
-(see below). A bound configuration file is readable by the tool, with any
-token in it. The project is only what the root is: a linked worktree's or
-submodule's git directory outside it is not visible unless you bind it.
+`projectReadOnly` adds paths of your own (add every file that something
+on your host runs or loads from your projects, for example a `mise.toml`
+your shell trusts, or the directory `core.hooksPath` names). It works like
+`protectHostExecuted`, except that a missing path, or its first missing
+parent, is masked by an empty read-only directory, so the tool cannot
+create it; bubblewrap leaves that directory in the project on the host.
+Both protect only what they name: a file the tool **adds** elsewhere is
+not covered, and for git several new files redirect it (see below). A
+bound configuration file is readable by the tool, with any token in it.
+The project is only what the root is: a linked worktree's or submodule's
+git directory outside it is not visible unless you bind it, and then
+nothing protects its configuration.
 
 **What the tool still has, by design:**
 
@@ -624,15 +658,18 @@ submodule's git directory outside it is not visible unless you bind it.
   from the project **without you asking**, as soon as you or your shell
   prompt use them there. Git is the common case: its repository
   configuration and hooks run commands (`core.fsmonitor`, hooks, filters,
-  pagers), and the tool can change them unless you list them in
-  `projectReadOnly`. Even then it can add new files that git obeys: a
+  pagers); `protectHostExecuted` keeps the tool from changing them, but
+  it can still add new files that git obeys: a
   `commondir` or `config.worktree` file in the git directory, a nested
   repository that it records as a submodule (git then runs that
   repository's configuration from a plain `git status` in **your**
   checkout), a repository in a subdirectory (it runs as soon as a
   git-aware prompt shows that directory), or a half-finished rebase whose
-  todo list runs on `git rebase --continue`. `projectReadOnly` is
-  defence in depth, not a boundary: after a session, run git on the
+  todo list runs on `git rebase --continue`. A repository that has
+  submodules keeps their git directories (`.git/modules`) writable, and
+  each submodule's `.git` file inside the project is not protected
+  either. `protectHostExecuted` and `projectReadOnly` are defence in
+  depth, not a boundary: after a session, run git on the
   project inside `flatnix-shell`, or inspect `.git` and new nested
   repositories before you run git on the host. Review the diff before
   you run anything the tool wrote.

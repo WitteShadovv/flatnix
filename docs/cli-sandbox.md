@@ -61,12 +61,10 @@ sandbox, and flatnix never needs to know where any tool keeps its files.
 > and programs on the host run some project files by themselves:
 > version-control hooks and configuration, a `.envrc` that direnv loads
 > on `cd`. A tool that writes them gets code run **outside the sandbox**.
-> flatnix has no built-in list of such files (§2): the user names them in
-> `projectReadOnly` (§5.4), for example
-> `projectReadOnly = [ ".git/config" ".git/hooks" ".envrc" ];`.
-> While `projectReadOnly` is unset (`null`, the default) the module warns
-> for the entry; `[ ]` says "nothing to protect" and silences it.
-> Whether flatnix should ship a default here is open (§10).
+> By default the well-known ones are read-only (`protectHostExecuted`,
+> §5.4: a repository's configuration and hooks, `.hg/hgrc`, `.envrc`,
+> `.direnv`), the one built-in list and a deliberate exception to §2.
+> Files the tool **adds** are not covered by any list (§4.3).
 
 A second front end, `flatnix-shell [dir]`, starts a shell (or a given
 command) in the same kind of sandbox: a lightweight dev container limited to
@@ -99,15 +97,30 @@ follows.
   Flathub database). No new data file is added.
 * **No project format is known either.** An earlier revision knew git's
   repository layout (a `cwd-git-root` project root, protection of the
-  repository's configuration and hooks, binding `~/.gitconfig`). The owner
-  did not accept that exception (§10), and the security review showed the
-  protection was incomplete anyway (§11). What it did is now done with
-  generic options the user sets: `projectRootMarkers` (names that mark a
-  project root), `projectReadOnly` (paths made read-only) and `binds`
-  (host files such as a configuration file). Their defaults are empty.
+  repository's configuration and hooks found by following `.git` files
+  and `commondir`, binding `~/.gitconfig`). The owner did not accept that
+  (§10), and the security review showed the protection was incomplete
+  anyway (§11). What it did is now done with generic options the user
+  sets: `projectRootMarkers` (names that mark a project root),
+  `projectReadOnly` (paths made read-only) and `binds` (host files such
+  as a configuration file). Their defaults are empty.
+* **The one exception: files the host runs by itself.** The owner
+  accepted a single built-in list (§10): the default of
+  `protectHostExecuted` (`lib/cli-host-executed.nix`), project-relative
+  paths that widespread host programs run or obey without being asked
+  (`.git/config`, `.git/config.worktree`, `.git/hooks`, `.hg/hgrc`,
+  `.envrc`, `.direnv`). The justification is that these are
+  security-critical conventions of tools on the **host**, which the
+  sandbox exists to protect, not configuration of the sandboxed tool.
+  The list is data in one Nix file: the launcher and the builder only
+  see a list of paths ("read-only if present", §5.4), parse no file
+  format and follow no `.git` file. An entry belongs on the list only if
+  a widespread host program executes code from it on its own (prompt,
+  `cd`, any command in the project) and it is not ordinary project
+  content; the user can shorten or empty the list.
 * **Docs** explain the generic options and show how to set them for a
-  common case (a git checkout) as an example. They ship no presets: no
-  default, no data file and no code path names a tool.
+  common case (a git checkout) as an example. Apart from that one list
+  they ship no presets: no data file and no code path names a tool.
 
 ---------------------------------------------------------------------------
 ## 3. Research
@@ -227,10 +240,11 @@ tool can close it:
   common case: the repository's `config` (`core.fsmonitor`, `core.pager`,
   `core.sshCommand`, filter and diff drivers, aliases) and `hooks/*` run
   commands, often from a shell prompt that calls git on every `cd`.
-  `projectReadOnly` (§5.4) can make such files read-only, but only the
-  paths you list: the security review ran code on the host through files
-  the tool **adds**, which a list of paths cannot cover (masking a missing
-  `commondir` breaks git on the host, which then fails to read it):
+  `protectHostExecuted` (by default) and `projectReadOnly` (§5.4) make
+  such files read-only, but only the paths they name: the security
+  review ran code on the host through files the tool **adds**, which a
+  list of paths cannot cover (masking a missing `commondir` breaks git
+  on the host, which then fails to read it):
   a `commondir` file (git then loads the configuration and hooks of a
   directory the tool made), a `config.worktree` file (with
   `extensions.worktreeConfig`), a nested repository recorded as a
@@ -238,9 +252,16 @@ tool can close it:
   `git status` in it, with its configuration), a repository in a
   subdirectory (runs when a git-aware prompt shows that directory), and a
   planted `rebase-merge/git-rebase-todo` with `exec` lines (runs on
-  `git rebase --continue`). Git's own `diff.ignoreSubmodules = dirty`
-  stops the `git status` trigger of the gitlink case, not `git diff`;
-  that is a setting of the user's git, not of flatnix;
+  `git rebase --continue`). In a superproject the submodules' git
+  directories (`.git/modules/*`, with their `config` and `hooks`) and the
+  submodules' `.git` files stay writable, and `git status` in the
+  superproject runs `git status` in each submodule; the default does not
+  follow them (a gitlink reaches the same trigger anyway). A missing
+  default path (no `.envrc`, no `.git` yet) can be created (§5.4). Git's
+  own `diff.ignoreSubmodules = dirty` stops the `git status` trigger of
+  the gitlink case, not `git diff` (`all` stopped `status`, `diff`,
+  `diff HEAD` and `commit --dry-run` in a check with git 2.56); that is a
+  setting of the user's git, not of flatnix;
 * build files, scripts, `.envrc` (direnv runs it on `cd`), a flake's
   `shellHook`, editor task files and the code itself are ordinary project
   files. Anything the tool changed there is code the tool wrote.
@@ -248,7 +269,10 @@ tool can close it:
 What to do: review the diff before you run anything on the host; run
 git and builds on the project inside `flatnix-shell` (§5.11) after a
 session; or inspect the repository directory and new nested repositories
-first. `projectReadOnly` is defence in depth, not a boundary.
+first. `protectHostExecuted` and `projectReadOnly` are defence in depth,
+not a boundary: they stop a tool that edits the well-known files
+(`pre-commit install`, `git config core.hooksPath`, a prompt-injected
+"add this hook"), not one that sets out to get around them.
 
 ### 4.4 Grants that change the model
 
@@ -278,7 +302,7 @@ New invariants for cli profiles:
 | C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot` or `/usr`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. Nor is it a directory every user can write (`/tmp`, `/var/tmp`: other programs keep sockets there, and a socket works across the network namespace), or a directory that directly holds one (`/var`). The check runs on the realpath, and on the directory the launcher opened once and binds by fd; a violation is exit 125 with a message naming the option to use. Nor is it chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125 |
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font/icon mount unless the profile grants it (`portals`, `permissions`) |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or cli, that can see the home directory, as `~/.var/app` is |
-| C4 | Each `projectReadOnly` path, or the first component on the way to it that is not a directory, is read-only; a missing one is an empty read-only directory, so the tool cannot create it; the directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125. Only listed paths are covered (§4.3) |
+| C4 | Each `projectReadOnly` path, and each `protectHostExecuted` path that exists at launch, or the first component on the way to it that is not a directory, is read-only; a missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it (a missing `protectHostExecuted` path gets no mount); the directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125 (for both options). Only listed paths are covered (§4.3) |
 | C5 | The environment is the host allowlist of architecture.md §6.6 plus the terminal allowlist (§5.6) plus only the names the user lists. No `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_*` or `PATH` from the host unless granted |
 
 ---------------------------------------------------------------------------
@@ -403,36 +427,67 @@ Then:
 
 ### 5.4 Read-only project paths
 
-`projectReadOnly` (list of project-relative paths, default `[ ]`) is where
-you name the files in your projects that something on the host runs or
-obeys: `.envrc`, a hook directory, a repository's configuration. The
-default is `null`, which protects nothing, because those names depend on
-your projects and tools; the module then warns for the entry (§6.1).
-`[ ]` also protects nothing but states that this is
-intended and silences the warning.
-For each entry the launcher walks the path from the root (C4):
+Two options name project-relative paths that are made read-only:
+
+* `protectHostExecuted` (default: the list in `lib/cli-host-executed.nix`,
+  §2) names files that host programs run or obey by themselves:
+  `.git/config`, `.git/config.worktree`, `.git/hooks`, `.hg/hgrc`,
+  `.envrc`, `.direnv`. Only paths that **exist** at launch are
+  protected; a missing one gets no mount. The user can shorten the list
+  or set `[ ]`; the report then flags the entry
+  (`CHECK: host-executed paths writable: …`). No warning: the default
+  is the documented behaviour, and turning it off is a deliberate
+  choice.
+* `projectReadOnly` (default `[ ]`) names further paths of the user's
+  own (a `mise.toml` the shell trusts, the directory `core.hooksPath`
+  names). A missing one is masked, so the tool cannot create it.
+
+The builder passes them to the profile as `project.readOnlyIfPresent`
+and `project.readOnly`; the launcher knows no names. For each entry it
+walks the path from the root (C4):
 
 * the path itself, or the first component on the way that is a file
-  instead of a directory, is bound read-only at itself;
-* if a component is missing, the first missing one gets an empty
-  read-only directory (`--tmpfs` followed by `--remount-ro`), so neither
-  it nor anything below it can be created;
+  instead of a directory, is bound read-only at itself. When `.git` is a
+  file (a linked worktree, a submodule checkout), `.git/config` thus
+  protects the `.git` file: the tool cannot point it at a git directory
+  of its own. The git directory it names is outside the project in
+  those layouts and then not visible at all (§11);
+* if a component is missing: for `projectReadOnly` the first missing one
+  gets an empty read-only directory (`--tmpfs` followed by
+  `--remount-ro`), so neither it nor anything below it can be created;
+  for `protectHostExecuted` the entry is skipped (no mount, not even for
+  the directories above it);
 * every directory above it is bound read-write at itself. That changes
   nothing about access, but makes it a mount point: the tool cannot
   rename it (`EBUSY`) and put a directory of its own in its place;
-* a symbolic link on the way refuses the launch (exit 125): the path
-  cannot be protected, and a launch that silently left it writable would
-  fail open;
+* a symbolic link on the way refuses the launch (exit 125), for both
+  options: the path cannot be protected, and a launch that silently left
+  it writable would fail open;
 * bind sources are passed as file descriptors (`--ro-bind-fd`,
   `--bind-fd`) that the launcher opens below the project root,
   component by component with `O_NOFOLLOW`, so a link swapped in after
   the check cannot redirect a bind.
 
-A path below a read-only entry is never bound read-write again. Example
-for a git checkout: `[ ".git/config" ".git/hooks" ]` keeps the repository
-writable (commits work) while its configuration and hooks are not, and
-`.git` cannot be renamed. §4.3 lists what this does **not** cover: files
-the tool adds, such as a `commondir` file or a nested repository.
+A path below a read-only entry is never bound read-write again; a path
+in both lists is masked when missing. For a git checkout the default
+keeps the repository writable (objects, refs, the index: commits work)
+while its configuration and hooks are not, and `.git` cannot be renamed.
+Git commands that write the configuration (`git config`, `git remote
+add`, setting an upstream branch, `git submodule init`) fail inside.
+
+Why missing defaults are not masked: bubblewrap needs a mount point, and
+it creates it in the project on the host, where it stays (§11: removing
+it would lift the mask of another sandbox on the same project). An empty
+`.git` directory in every project a tool ever ran in would make it look
+like a repository root to editors and to `projectRootMarkers`, and block
+`git init` inside; an empty `.envrc` directory or file makes direnv
+complain on every `cd`. For direnv a new `.envrc` still needs `direnv
+allow` (unless the directory is trusted by prefix); a new repository is
+like any repository the tool creates (§4.3). A user who wants a missing
+path blocked lists it in `projectReadOnly` and accepts the mount point.
+
+§4.3 lists what this does **not** cover: files the tool adds, such as a
+`commondir` file or a nested repository.
 
 ### 5.5 Base context, sockets and buses
 
@@ -649,7 +704,8 @@ which only governs GUI wrapping):
 | `shell` | package | `pkgs.bashInteractive` | `flatnix-shell`'s default command (`meta.mainProgram` or `bin/<pname>`) |
 | `projectDir` | either (enum `"cwd"`) path | `"cwd"` | §5.3 |
 | `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
-| `projectReadOnly` | nullOr (listOf str) | `null` | project-relative paths made read-only (§5.4); `null` protects nothing and makes the module warn, `[ ]` protects nothing silently |
+| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.hg/hgrc` `.envrc` `.direnv` | project-relative paths host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
+| `projectReadOnly` | listOf str | `[ ]` | further project-relative paths made read-only, masked when missing (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
 | `portals` | bool | `false` | session-bus proxy with portal access only (§5.5) |
@@ -671,7 +727,8 @@ an unwrapped copy of the same package elsewhere in the profile) and
 `home.packages`. The wrappers carry `flatnixWrapped = true`, so the GUI hook
 leaves them alone. `exclude`, the built-in excludes and `apps.*` do not
 apply to cli entries. The report lists every entry with its grants, `CHECK`
-for `allowNixDaemon`, `allowUserNamespaces` and `nixStore = "all"`.
+for `allowNixDaemon`, `allowUserNamespaces` and `nixStore = "all"`, and
+for default `protectHostExecuted` paths the entry no longer protects.
 
 Library: `wrapCli { package ? null; name; programs ? null; ... }` in
 `lib/default.nix`, with the same arguments as the module entry.
@@ -685,7 +742,9 @@ Library: `wrapCli { package ? null; name; programs ? null; ... }` in
   "project": { "mode": "cwd",                 // cwd | path
                "path": null,
                "rootMarkers": [],             // file names, set by the user
-               "readOnly": [] },
+               "readOnly": [],                // masked when missing
+               "readOnlyIfPresent": [ ".git/config", ".git/config.worktree", ".git/hooks",
+                                      ".hg/hgrc", ".envrc", ".direnv" ] },  // protectHostExecuted
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,
@@ -728,6 +787,8 @@ The manifest has `"decision": "wrapped-cli"`.
 | empty base context | the GUI strict profile | a CLI has no use for Wayland, X11 or the GPU; the strict profile would give it the display |
 | keep the Flatpak identity (`/.flatpak-info`, instance dir) | a non-Flatpak "light" mode | invariants I1/I3/I6 and `flatpak ps` keep working; portals identify the tool when `portals` is set |
 | no built-in project format: `projectRootMarkers`, `projectReadOnly` and `binds` set by the user | the earlier revision: git root search, protection of git's configuration and hooks and `~/.gitconfig` by default | the owner's rule (§2, §10); the review also showed the built-in protection could be bypassed with files the tool adds (§4.3), so it promised more than it held |
+| one built-in list, `protectHostExecuted`, as plain paths "read-only if present" | no default and a module warning (the previous revision); a mandatory option; read-only dot-directories at the root; resolving `.git` files, `commondir` and submodule git directories in the launcher | the owner's decision (§10): safe by default for the common case. Plain paths keep the launcher free of any file format; resolving git's indirections was the earlier revision, which the review bypassed anyway (a gitlink or a planted `commondir` reach the same trigger) |
+| missing `protectHostExecuted` paths are not masked | an empty read-only directory or file as a placeholder; remove the placeholder on exit | a mount point stays in the project on the host and changes how git and direnv see it; removing it would lift another sandbox's mask (§11) |
 | `projectReadOnly` fails closed (a link on the way refuses the launch) and binds from fds | warn and skip; bind by path | a protection the user asked for must not silently vanish; a path string can be swapped between check and bind |
 | `allowUserNamespaces` as a new seccomp variant | drop seccomp; allow only in `devel` | keeps every other Flatpak rule; explicit and reported |
 | `allowNixDaemon` forces the whole store | closure plus a live view of new outputs | new build outputs are unknown before the launch |
@@ -756,17 +817,23 @@ Setup for alice: `~/proj` (a git repository with a commit, `sub/`, a
 of `~/proj`), `~/other-repo/.git`, `~/.ssh/id_test`, `~/secret.txt`,
 `~/.gitconfig` (`user.name = Alice Test`), a session bus with
 `org.flatnix.HostSecret`, the nix-daemon, a running `ssh-agent` with a key.
+`~/proj` also has `.envrc`, `.direnv/profile.rc` and `.hg/hgrc`.
 Entries: `agent` (`package = agent; network = true;` plus the README's
-git example: `projectRootMarkers = [ ".git" ]`, `projectReadOnly = [
-".git/config" ".git/hooks" ]`, a bind of `~/.gitconfig`) and
-`agent-offline` (same package, defaults).
+git example: `projectRootMarkers = [ ".git" ]`, a bind of
+`~/.gitconfig`; `protectHostExecuted` at its default),
+`agent-offline` (same package, defaults) and `agent-open`
+(`protectHostExecuted = [ ]`).
 
 | check | expected |
 |---|---|
 | run from `~/proj/sub` | project root `~/proj` (marker); cwd inside is `~/proj/sub`; reads `~/proj/README`; a file written in `~/proj` appears on the host |
 | `agent-offline` (defaults) from `~/proj/sub` | the project is `~/proj/sub`; `~/proj/.git` and a git configuration are not visible |
 | `~/proj-wt` | the main checkout's git directory is not visible (no `.git` file is followed); `git status` fails |
-| `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git` | `EROFS` (`EBUSY` for the rename); host files unchanged |
+| `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git`, `.envrc`, `mv .envrc`, `.direnv/profile.rc`, a new file in `.direnv`, `.hg/hgrc` (default `protectHostExecuted`) | `EROFS` (`EBUSY` for the renames); host files unchanged; `git add` and `git commit` work |
+| `~/proj-wt` and a submodule checkout `~/proj/mod` as the project | their `.git` file is `EROFS` and cannot be moved; `.git/config` below it fails |
+| a linked worktree `~/proj/wt-in` inside the project | `git config` there fails (common configuration read-only), `git commit` there works |
+| `~/proj5` without any of the paths | nothing appears in it on the host after a launch; the tool can create `.envrc` (§5.4) |
+| `agent-open` (`protectHostExecuted = [ ]`) | a new hook, `.envrc` and `git config --local` are written to the host |
 | `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | exit 125; a link inside the project is accepted |
 | `cd /tmp`, `cd /var/tmp`, `flatnix-shell /tmp`, `flatnix-shell /var` | exit 125 (a directory every user can write, or one that holds such a directory); a directory of alice's own below `/tmp` is accepted |
 | `~/other-repo`, `~/.ssh`, `~/secret.txt`, `~/.var/app`, other `~/.var/cli/*`, `/etc/nixos` | invisible |
@@ -810,7 +877,9 @@ terminfo (a test package installs it there) loads that entry through the rewritt
   planted links that lead out of their directory), every C1 refusal
   (shared directories by their mode, a root swapped after it was opened),
   the root bound from its fd, the
-  `projectReadOnly` walk (ancestors, masks, links refused), the
+  `projectReadOnly` walk (ancestors, masks, links refused) and the
+  if-present walk of `protectHostExecuted` (missing paths get no mount,
+  links refused), the
   environment build, terminfo farm walking, `--project` refused for GUI
   profiles, and that the removed options are unknown profile keys.
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are
@@ -818,11 +887,14 @@ terminfo (a test package installs it there) loads that entry through the rewritt
   syscalls and keeps every other rule.
 * `lib-tests`: a cli wrapper's profile passes `--check-profile`; `programs`
   selection; completions not exported; no `lib/data` or DB file is read
-  (the spec has no such paths); the default profile's `cli` object names
-  no tool (no `git` anywhere in it).
+  (the spec has no such paths); the builder adds no path of its own (no
+  `git` in a profile built without `protectHostExecuted`), and the
+  module's default list reaches `readOnlyIfPresent` unchanged.
 * `eval-cli`: option types, the name regex, the warnings (daemon,
-  daemon without network, trusted users), `hiPrio`, the Home Manager
-  module equivalent, and that the GUI hook leaves the wrappers alone.
+  daemon without network, trusted users; none for `protectHostExecuted`
+  at its default or `[ ]`), the `protectHostExecuted` default,
+  `hiPrio`, the Home Manager module equivalent, and that the GUI hook
+  leaves the wrappers alone.
 
 ---------------------------------------------------------------------------
 ## 9. Implementation plan
@@ -856,16 +928,13 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   path, `repositoryMetadata`, `cwd-git-root` and `gitConfig` are removed,
   and the generic `projectRootMarkers` takes the place of the root search
   (§11).
-* **Owner (open):** should anything protect host-executed project files
-  by default? Without `projectReadOnly` the tool can write files the host
-  later runs by itself (VCS hooks and configuration, `.envrc`): a sandbox
-  escape that needs no action beyond `cd` or `git status`. A built-in
-  list would be per-tool knowledge (§2), so today there is none: the
-  module warns for every entry with `projectReadOnly = null`, and the
-  README and §4.3 show how to set it. Alternatives: keep the warning;
-  make the option mandatory (an assertion instead of a warning); or a
-  generic default such as read-only dot-directories at the project root
-  (protects more, breaks tools that write their own dot-directories).
+* ~~**Owner:** should anything protect host-executed project files by
+  default?~~ Answered: yes, a built-in default list of well-known files
+  that host tools execute by themselves, as a deliberate and documented
+  exception to §2 ("as generic as possible", naming the paths directly
+  where a generic rule would not be simple). Implemented as
+  `protectHostExecuted` (§2, §5.4); the `projectReadOnly` warning is
+  gone.
 * `network` default: `false` (least privilege, and most agents need it, so
   the user must say so) or `true`?
 * A private network mode (`network = "isolated"`: `pasta` with no host
@@ -921,6 +990,23 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   checks; it is now opened once and bound by fd (§5.3).
 * **`TERMINFO`** outside the store is no longer bound, and the terminal
   allowlist no longer has a variable of one terminal library (§5.6).
+* **`protectHostExecuted` (2026-12-14).** The owner's answer to §10:
+  the default list described in §2 and §5.4, as plain paths in one Nix
+  file (`lib/cli-host-executed.nix`), passed to the launcher as
+  `project.readOnlyIfPresent`. Decisions: missing paths are not masked
+  (§5.4); `.git` files, `commondir` and submodule git directories are
+  not resolved (the default protects the `.git` file itself, and a git
+  directory outside the project is invisible; inside a superproject the
+  submodules' git directories stay writable, §4.3); `.gitattributes`,
+  `.git/info/attributes` and `.gitmodules` are not on the list
+  (attributes only select drivers that a configuration defines, and git
+  ignores `update = !command` and refuses `ext::` URLs from
+  `.gitmodules`); `.vscode/` and other editor files are not on it
+  (editors ask before they trust a workspace), nor `.tool-versions`
+  (versions, not commands), nor the files of less common tools that run
+  project configuration (mise, other version-control systems): the user
+  adds them to `projectReadOnly`. The module no longer warns; the report
+  flags dropped defaults.
 * **Mount points on the host.** Masking a missing `projectReadOnly` path
   makes bwrap create an empty directory at that path in the project on
   the host. The launcher does not remove it when the sandbox exits: on
@@ -932,7 +1018,7 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   project whose entry does not list the same paths can change, remove or
   rename them, and (by the rule above) that detaches the binds in the
   first one. Give every entry you use on a project the same
-  `projectReadOnly`.
+  `projectReadOnly` and `protectHostExecuted`.
 * **Masks and swapped links.** A missing path is masked with `--tmpfs` at
   its path; that destination is resolved by bwrap. A link that another
   running sandbox of the same project swaps in at that moment makes the
