@@ -2107,7 +2107,9 @@ class Plan:
     def wayland_client(self, g):
         """docs/wayland-only.md 2.6: whether a program of the group can open
         a Wayland window (component.ExecScanner.wayland_window over its bins
-        and the Exec targets of its entries), with the evidence."""
+        and the Exec targets of its entries), and, only when that search
+        found none and was complete, whether one of them is an X11 client
+        (ExecScanner.x11_client), with the evidence."""
         progs = [it.path for it in g.bins]
         progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
         progs = list(dict.fromkeys(progs))
@@ -2117,19 +2119,34 @@ class Plan:
             root = store_root(p)
             return p[len(root) + 1 :] if root in self.self_roots else comp_mod.short(p)
 
+        x11 = None
+        if chain is None and complete:
+            hit = self.scanner.x11_client(progs)
+            if hit is not None:
+                x11 = {
+                    "evidence": " -> ".join(name(p) for p in hit[0]),
+                    "program": name(hit[0][-1]),
+                    "symbol": hit[1],
+                }
         return {
             "found": chain is not None,
             "evidence": " -> ".join(comp_mod.short(p) for p in chain) if chain else None,
             "programs": [name(p) for p in progs],
             "complete": complete,
+            # X11-only evidence (kept only with it): None when not searched
+            # or nothing found
+            "x11": x11,
         }
 
     def apply_display_policy(self, g, ctx, entries, layers):
         """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
         the app's own X11 grants; it never adds `wayland` or per-toolkit
         settings (docs/wayland-only.md 0). Under a `wayland-preferred` that
-        no `apps.<name>.x11` sets, an app whose programs show no Wayland
-        client support keeps its X11 (2.6): its profile gets `flatpak`."""
+        no `apps.<name>.x11` sets, an app keeps its X11 only on positive
+        evidence (2.6): no program of it can open a Wayland window (a
+        complete search) and one of them is an X11 client; its profile then
+        gets `flatpak`. Every other case loses X11 as without the
+        detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -2148,11 +2165,11 @@ class Plan:
             and x11_fallback_applies(ctx)
         ):
             client = self.wayland_client(g)
-            if not client["found"]:
+            if client["x11"] is not None:
                 policy = "flatpak"  # X11 as declared, also at launch
         action = apply_x11_policy(ctx, policy)
         if policy != mode:
-            action = "kept-no-wayland-client"
+            action = "kept-x11-client"
         if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
         _wayland, x11, fallback = x11_grants(ctx)
@@ -2180,7 +2197,7 @@ class Plan:
             and bool(broad_filesystem_grants(ctx, X11_COOKIE_FILESYSTEMS)),
         }
         if client is not None:
-            g.x11["waylandClient"] = client
+            g.x11["detection"] = client
 
     def group_engine(self, g):
         """The browser engine the group's programs run (engine.py, cached):

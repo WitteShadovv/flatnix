@@ -648,13 +648,15 @@ let
   ];
   # an ordinary xdg-shell window
   fakeXdgWin = wlClient "fake-xdgwin" [ wlXml.xdgShell ];
-  # --- X11 policy: Wayland client detection (docs/wayland-only.md 2.6) ----
+  # --- X11 policy: Wayland/X11 client detection (docs/wayland-only.md 2.6)
   # Programs (never run) next to fakeXdgWin: one that links
   # libwayland-client but has no xdg-shell code (no window: what libraries
-  # do for buffers, EGL or the clipboard), a plain one (X11-only for the
-  # detection), one that dlopen()s fakeXdgWin's library by name through its
-  # RUNPATH (as sdl2-compat loads SDL 3), and a package whose window code is
-  # a plugin under its own lib/.
+  # do for buffers, EGL or the clipboard), a plain one, one that dlopen()s
+  # fakeXdgWin's library by name through its RUNPATH (as sdl2-compat loads
+  # SDL 3), a package whose window code is a plugin under its own lib/, and
+  # X11 clients: one that calls XOpenDisplay (X11-only evidence), one that
+  # links libX11 without opening a display, one that calls XOpenDisplay and
+  # carries xdg-shell code, and wrappers around the first.
   smallProg =
     {
       pname,
@@ -700,10 +702,101 @@ let
     ccArgs = "-lwayland-client";
     extra.buildInputs = [ pkgs.wayland ];
   };
-  fakeX11Only = smallProg {
-    pname = "fake-x11only";
-    id = "io.example.X11Only";
+  fakePlain = smallProg {
+    pname = "fake-plain";
+    id = "io.example.Plain";
     src = "int main(void) { return 0; }";
+  };
+  # imports XOpenDisplay: an X11 client without Wayland window code
+  x11ClientSrc = ''
+    #include <X11/Xlib.h>
+    int main(void) {
+      Display *d = XOpenDisplay(0);
+      if (d) XCloseDisplay(d);
+      return 0;
+    }
+  '';
+  fakeX11Client = smallProg {
+    pname = "fake-x11client";
+    id = "io.example.X11Client";
+    src = x11ClientSrc;
+    ccArgs = "-lX11";
+    extra.buildInputs = [ pkgs.libx11 ];
+  };
+  # links libX11 (DT_NEEDED, as GL libraries do) but opens no display
+  fakeX11Linked = smallProg {
+    pname = "fake-x11linked";
+    id = "io.example.X11Linked";
+    src = ''
+      #include <X11/Xlib.h>
+      int main(void) { return XInitThreads() ? 0 : 1; }
+    '';
+    ccArgs = "-lX11";
+    extra.buildInputs = [ pkgs.libx11 ];
+  };
+  # an X11 client that also carries xdg-shell client code (a toolkit with
+  # both backends): Wayland window code wins
+  fakeX11Wayland = smallProg {
+    pname = "fake-x11wayland";
+    id = "io.example.X11Wayland";
+    src = x11ClientSrc;
+    ccArgs = "-lX11";
+    install = ''
+      wayland-scanner private-code ${wlXml.xdgShell} p0.c
+      $CC -o $out/bin/fake-x11wayland m.c p0.c -lX11 -lwayland-client
+    '';
+    extra = {
+      nativeBuildInputs = [ pkgs.wayland-scanner ];
+      buildInputs = [
+        pkgs.libx11
+        pkgs.wayland
+      ];
+    };
+  };
+  # a wrapper script that execs fakeX11Client's program (an exec target:
+  # code the app runs), and one that only names it in an environment value
+  fakeX11Exec = pkgs.runCommand "fake-x11exec-1.0" { } (
+    ''
+      mkdir -p $out/bin
+      cat > $out/bin/fake-x11exec <<'EOF'
+      #!${pkgs.runtimeShell}
+      exec ${fakeX11Client}/bin/fake-x11client "$@"
+      EOF
+      chmod +x $out/bin/fake-x11exec
+    ''
+    + desktop {
+      id = "io.example.X11Exec";
+      exec = "fake-x11exec";
+    }
+  );
+  fakeX11Named = pkgs.runCommand "fake-x11named-1.0" { } (
+    ''
+      mkdir -p $out/bin
+      cat > $out/bin/fake-x11named <<'EOF'
+      #!${pkgs.runtimeShell}
+      export FAKE_HELPER=${fakeX11Client}/bin/fake-x11client
+      exec "$@"
+      EOF
+      chmod +x $out/bin/fake-x11named
+    ''
+    + desktop {
+      id = "io.example.X11Named";
+      exec = "fake-x11named";
+    }
+  );
+  # an X11 client whose package is deeper than the search goes
+  # (component.OWN_DEPTH): the search is incomplete, X11-only evidence does
+  # not count
+  fakeX11Deep = smallProg {
+    pname = "fake-x11deep";
+    id = "io.example.X11Deep";
+    src = x11ClientSrc;
+    ccArgs = "-lX11";
+    install = ''
+      mkdir -p $out/share/d/d/d/d/d/d/d/d/d
+      touch $out/share/d/d/d/d/d/d/d/d/d/data
+    '';
+    extra.buildInputs = [ pkgs.libx11 ];
   };
   fakeDlopenWin = smallProg {
     pname = "fake-dlopenwin";
@@ -756,23 +849,6 @@ let
       exec = "fake-optwin";
     };
   };
-  # a script that only names another package's Wayland client in an
-  # environment value: not a program it runs, so no Wayland client
-  fakeNamedWin = pkgs.runCommand "fake-namedwin-1.0" { } (
-    ''
-      mkdir -p $out/bin
-      cat > $out/bin/fake-namedwin <<'EOF'
-      #!${pkgs.runtimeShell}
-      export FAKE_WINDOW=${fakeXdgWin}/libexec/fake-xdgwin
-      exec "$@"
-      EOF
-      chmod +x $out/bin/fake-namedwin
-    ''
-    + desktop {
-      id = "io.example.NamedWin";
-      exec = "fake-namedwin";
-    }
-  );
   # wayland + x11 declared (the class wayland-preferred rewrites)
   wxWrap =
     package: extra:
@@ -1631,24 +1707,28 @@ let
           groups."com.brave.Browser" = {
             method = "override";
             source = "flathub";
-            # wayland + x11 on Flathub, but the fixture's program is a shell
-            # script that opens no Wayland window: X11 stays as declared
-            # (docs/wayland-only.md 2.6)
+            # wayland + x11 on Flathub: x11 becomes fallback-x11 (the
+            # fixture's program is a shell script: no X11-only evidence,
+            # docs/wayland-only.md 2.6)
             layers = [
               "flathub:com.brave.Browser"
               "nix-chromium:base"
+              "policy:x11=wayland-preferred"
             ];
             context.sockets = [
               "cups"
+              "fallback-x11"
               "pcsc"
               "pulseaudio"
               "wayland"
-              "x11"
             ];
-            options.x11 = "flatpak";
             x11 = {
               mode = "wayland-preferred";
-              action = "kept-no-wayland-client";
+              action = "fallback";
+              detection = {
+                found = false;
+                x11 = null;
+              };
             };
             extraArgs = [ "--no-sandbox" ];
           };
@@ -1813,11 +1893,12 @@ let
             options.landlock = "off";
           };
         };
-    # Wayland client detection (docs/wayland-only.md 2.6): wayland + x11 is
-    # rewritten to fallback-x11 only when a program the app runs (through
-    # its wrapper chain, DT_NEEDED and dlopen() names) or a plugin of a
-    # package reached can open a Wayland window; otherwise X11 is kept as
-    # declared and the profile carries x11 = "flatpak".
+    # Wayland/X11 client detection (docs/wayland-only.md 2.6): wayland + x11
+    # keeps X11 (profile x11 = "flatpak") only when no program the app runs
+    # can open a Wayland window (a complete search through its wrapper
+    # chain, DT_NEEDED, dlopen() names and the plugins of the packages
+    # reached) and one of them imports an X11 connection call; every other
+    # case is rewritten to fallback-x11.
     x11-detect-window = check "x11-detect-window" (wxWrap fakeXdgWin { }) fakeXdgWin {
       decision = "wrapped";
       groups."org.flatnix.fake-xdgwin" = {
@@ -1828,7 +1909,7 @@ let
         options.x11 = "wayland-preferred";
         x11 = {
           action = "fallback";
-          waylandClient = {
+          detection = {
             found = true;
             evidence = "fake-xdgwin-1.0/bin/fake-xdgwin -> fake-xdgwin-1.0/libexec/fake-xdgwin -> fake-xdgwin-1.0/lib/libfake-xdgwin.so";
           };
@@ -1844,7 +1925,7 @@ let
         ];
         x11 = {
           action = "fallback";
-          waylandClient = {
+          detection = {
             found = true;
             evidence = "fake-dlopenwin-1.0/bin/fake-dlopenwin -> fake-xdgwin-1.0/lib/libfake-xdgwin.so";
           };
@@ -1860,7 +1941,7 @@ let
         ];
         x11 = {
           action = "fallback";
-          waylandClient = {
+          detection = {
             found = true;
             evidence = "fake-pluginwin-1.0/bin/fake-pluginwin -> fake-pluginwin-1.0/lib/fake-pluginwin/backends/libwl.so";
           };
@@ -1876,35 +1957,18 @@ let
         ];
         x11 = {
           action = "fallback";
-          waylandClient = {
+          detection = {
             found = true;
             evidence = "fake-optwin-1.0/bin/fake-optwin -> fake-optwin-1.0/opt/vendor/app/fake-optwin";
           };
         };
       };
     };
-    # a path a wrapper only names is not followed (exec targets only)
-    x11-detect-named-only = check "x11-detect-named-only" (wxWrap fakeNamedWin { }) fakeNamedWin {
+    # X11-only evidence: the program imports XOpenDisplay and nothing it
+    # runs carries Wayland window code: X11 kept as declared
+    x11-detect-x11-client = check "x11-detect-x11-client" (wxWrap fakeX11Client { }) fakeX11Client {
       decision = "wrapped";
-      groups."io.example.NamedWin" = {
-        context.sockets = [
-          "wayland"
-          "x11"
-        ];
-        options.x11 = "flatpak";
-        x11 = {
-          action = "kept-no-wayland-client";
-          waylandClient = {
-            found = false;
-            complete = true;
-          };
-        };
-      };
-    };
-    # libwayland-client without xdg-shell: no window, X11 kept
-    x11-detect-no-shell = check "x11-detect-no-shell" (wxWrap fakeWlNoShell { }) fakeWlNoShell {
-      decision = "wrapped";
-      groups."io.example.WlNoShell" = {
+      groups."io.example.X11Client" = {
         context.sockets = [
           "wayland"
           "x11"
@@ -1913,32 +1977,150 @@ let
         x11 = {
           mode = "wayland-preferred";
           effective = "flatpak";
-          action = "kept-no-wayland-client";
-          waylandClient = {
+          action = "kept-x11-client";
+          detection = {
             found = false;
-            programs = [ "bin/fake-wlnoshell" ];
             complete = true;
+            programs = [ "bin/fake-x11client" ];
+            x11 = {
+              evidence = "bin/fake-x11client";
+              program = "bin/fake-x11client";
+              symbol = "XOpenDisplay";
+            };
           };
         };
       };
     };
-    x11-detect-x11-only = check "x11-detect-x11-only" (wxWrap fakeX11Only { }) fakeX11Only {
+    # ... also behind a wrapper script that execs it (an exec target)
+    x11-detect-x11-exec = check "x11-detect-x11-exec" (wxWrap fakeX11Exec { }) fakeX11Exec {
       decision = "wrapped";
-      groups."io.example.X11Only" = {
+      groups."io.example.X11Exec" = {
         context.sockets = [
           "wayland"
           "x11"
         ];
         options.x11 = "flatpak";
-        x11.action = "kept-no-wayland-client";
+        x11 = {
+          action = "kept-x11-client";
+          detection.x11 = {
+            evidence = "bin/fake-x11exec -> fake-x11client-1.0/bin/fake-x11client";
+            program = "fake-x11client-1.0/bin/fake-x11client";
+            symbol = "XOpenDisplay";
+          };
+        };
+      };
+    };
+    # Fail-closed: every case without that evidence loses X11. A program
+    # that links libX11 without opening a display (DT_NEEDED alone is no
+    # evidence) ...
+    x11-detect-x11-linked = check "x11-detect-x11-linked" (wxWrap fakeX11Linked { }) fakeX11Linked {
+      decision = "wrapped";
+      groups."io.example.X11Linked" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        options.x11 = "wayland-preferred";
+        x11 = {
+          effective = "wayland-preferred";
+          action = "fallback";
+          detection = {
+            found = false;
+            complete = true;
+            x11 = null;
+          };
+        };
+      };
+    };
+    # ... an X11 client that also carries Wayland window code ...
+    x11-detect-x11-wayland = check "x11-detect-x11-wayland" (wxWrap fakeX11Wayland { }) fakeX11Wayland {
+      decision = "wrapped";
+      groups."io.example.X11Wayland" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        x11 = {
+          action = "fallback";
+          detection = {
+            found = true;
+            evidence = "fake-x11wayland-1.0/bin/fake-x11wayland";
+            x11 = null;
+          };
+        };
+      };
+    };
+    # ... a script that only names an X11 client (not code it runs) ...
+    x11-detect-named-only = check "x11-detect-named-only" (wxWrap fakeX11Named { }) fakeX11Named {
+      decision = "wrapped";
+      groups."io.example.X11Named" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        x11 = {
+          action = "fallback";
+          detection = {
+            found = false;
+            complete = true;
+            x11 = null;
+          };
+        };
+      };
+    };
+    # ... an X11 client whose search a bound cut short (incomplete) ...
+    x11-detect-incomplete = check "x11-detect-incomplete" (wxWrap fakeX11Deep { }) fakeX11Deep {
+      decision = "wrapped";
+      groups."io.example.X11Deep" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        x11 = {
+          action = "fallback";
+          detection = {
+            found = false;
+            complete = false;
+            x11 = null;
+          };
+        };
+      };
+    };
+    # ... libwayland-client without xdg-shell, and a plain program
+    x11-detect-no-shell = check "x11-detect-no-shell" (wxWrap fakeWlNoShell { }) fakeWlNoShell {
+      decision = "wrapped";
+      groups."io.example.WlNoShell" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        x11 = {
+          action = "fallback";
+          detection = {
+            found = false;
+            programs = [ "bin/fake-wlnoshell" ];
+            complete = true;
+            x11 = null;
+          };
+        };
+      };
+    };
+    x11-detect-plain = check "x11-detect-plain" (wxWrap fakePlain { }) fakePlain {
+      decision = "wrapped";
+      groups."io.example.Plain" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        x11.action = "fallback";
       };
     };
     # apps.<name>.x11 wins over the detection, also "wayland-preferred"
     x11-detect-per-app =
-      check "x11-detect-per-app" (wxWrap fakeX11Only { x11 = "wayland-preferred"; }) fakeX11Only
+      check "x11-detect-per-app" (wxWrap fakeX11Client { x11 = "wayland-preferred"; }) fakeX11Client
         {
           decision = "wrapped";
-          groups."io.example.X11Only" = {
+          groups."io.example.X11Client" = {
             context.sockets = [
               "fallback-x11"
               "wayland"
@@ -1946,11 +2128,11 @@ let
             options.x11 = "wayland-preferred";
             x11 = {
               action = "fallback";
-              waylandClient = null;
+              detection = null;
             };
           };
         };
-    # the report's CHECK lines for both outcomes
+    # the report's CHECK lines for the three outcomes
     x11-detect-report =
       let
         wx = {
@@ -1964,20 +2146,24 @@ let
           fl.report
             {
               overrides = {
-                fake-x11only = wx;
+                fake-x11client = wx;
+                fake-x11linked = wx;
                 fake-xdgwin = wx;
               };
             }
             [
-              fakeX11Only
+              fakeX11Client
+              fakeX11Linked
               fakeXdgWin
             ];
       in
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
-        grep "io.example.X11Only" ${r}/report.txt | grep -qF 'CHECK: X11 kept: no Wayland client support found in bin/fake-x11only: the app declared X11 next to Wayland and keeps X11 (wayland-preferred)'
+        grep "io.example.X11Client" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Linked" ${r}/report.txt | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi
+        if grep "io.example.X11Linked" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi
         touch $out
       '';
     # the global option (library `options`): deny

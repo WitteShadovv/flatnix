@@ -178,7 +178,7 @@ else:
             if sorted(got) != sorted(val):
                 err(f"{app_id}: context.{k} = {got}, expected {val}")
         # the manifest's x11 entry (docs/wayland-only.md 2.5, 2.6): a subset,
-        # one level deep (waylandClient)
+        # one level deep (detection)
         for k, val in ex.get("x11", {}).items():
             got = (g.get("x11") or {}).get(k)
             if isinstance(val, dict):

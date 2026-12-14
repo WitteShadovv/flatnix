@@ -13,13 +13,18 @@
 #     session it gets Wayland and no X11, without Wayland X11 only;
 #   * xo (x11 only): keeps X11, xdpyinfo works, the report has the X11
 #     CHECK;
-#   * wxnc (wayland + x11, but no program of it can open a Wayland window,
+#   * wxx (wayland + x11, its package ships a program that imports
+#     XOpenDisplay and none with Wayland window code: X11-only evidence,
 #     docs/wayland-only.md 2.6): keeps X11 as declared (profile
 #     x11 = "flatpak"), xdpyinfo works on the Wayland session, the report
-#     has the "X11 kept" CHECK. The other apps that declare Wayland ship a
-#     small xdg-shell client (never run) in their own package, which makes
-#     them Wayland clients for the detection; their script only names it in
-#     an environment value, which alone does not count (exec targets only);
+#     has the "X11 kept" CHECK naming the program and the symbol;
+#   * wxnc (wayland + x11, a script only: neither Wayland window code nor
+#     X11-only evidence): loses X11 like wx (fail-closed), the report says
+#     "X11 removed". The apps that declare Wayland except wxx and wxnc ship
+#     a small xdg-shell client (never run) in their own package, which makes
+#     them Wayland clients for the detection. Every app's script names both
+#     helpers in environment values, which does not count (only code the
+#     app runs: exec targets and its own packages);
 #   * flatpak (wx + apps.<n>.x11 = "flatpak"): raw X11 next to Wayland;
 #   * deny-wx, deny-xo (apps.<n>.x11 = "deny"): no X11 on any session; the
 #     X11-only one has no display at all and its report line says so;
@@ -55,6 +60,16 @@ let
         mkdir -p $out/bin
         $CC -o $out/bin/wlwindow m.c p.c -lwayland-client
       '';
+  # an X11 client: imports XOpenDisplay (never run)
+  x11Client = pkgs.runCommandCC "flatnix-vmtest-xp-x11client" { buildInputs = [ pkgs.libx11 ]; } ''
+    cat > m.c <<'EOF'
+    #include <X11/Xlib.h>
+    int main(void) { Display *d = XOpenDisplay(0); if (d) XCloseDisplay(d); return 0; }
+    EOF
+    mkdir -p $out/bin
+    $CC -o $out/bin/x11client m.c -lX11
+  '';
+  # client: "wayland" (ships wlwindow), "x11" (ships x11client) or null
   mkApp =
     pname: client:
     pkgs.runCommand "${pname}-1" { } ''
@@ -63,10 +78,16 @@ let
       #!${pkgs.bash}/bin/bash
       export PATH=${toolPath}
       export FLATNIX_VMTEST_WLWINDOW=${wlWindow}/bin/wlwindow
+      export FLATNIX_VMTEST_X11CLIENT=${x11Client}/bin/x11client
       exec "\$@"
       EOF
       chmod 0755 $out/bin/${pname}
-      ${lib.optionalString client "install -Dm0755 ${wlWindow}/bin/wlwindow $out/libexec/wlwindow"}
+      ${lib.optionalString (
+        client == "wayland"
+      ) "install -Dm0755 ${wlWindow}/bin/wlwindow $out/libexec/wlwindow"}
+      ${lib.optionalString (
+        client == "x11"
+      ) "install -Dm0755 ${x11Client}/bin/x11client $out/libexec/x11client"}
       cat > $out/share/applications/${pname}.desktop <<EOF
       [Desktop Entry]
       Type=Application
@@ -76,16 +97,30 @@ let
       Categories=Utility;
       EOF
     '';
-  apps = lib.genAttrs [
-    "wx"
-    "xo"
-    "flatpak"
-    "deny-wx"
-    "deny-xo"
-    "condwl"
-    "deny-condwl"
-    "wxnc"
-  ] (n: mkApp "flatnix-vmtest-xp-${n}" (n != "xo" && n != "wxnc"));
+  apps =
+    lib.genAttrs
+      [
+        "wx"
+        "xo"
+        "flatpak"
+        "deny-wx"
+        "deny-xo"
+        "condwl"
+        "deny-condwl"
+        "wxx"
+        "wxnc"
+      ]
+      (
+        n:
+        mkApp "flatnix-vmtest-xp-${n}" (
+          {
+            xo = null;
+            wxx = "x11";
+            wxnc = null;
+          }
+          .${n} or "wayland"
+        )
+      );
   wx = {
     replacePermissions = true;
     permissions = [
@@ -139,6 +174,7 @@ in
           flatnix-vmtest-xp-deny-condwl = condwl // {
             x11 = "deny";
           };
+          flatnix-vmtest-xp-wxx = wx;
           flatnix-vmtest-xp-wxnc = wx;
         };
       };
@@ -197,7 +233,7 @@ in
           start_session()
 
       if not CFG["preconditionsOnly"]:
-          ALL = ("wx", "xo", "flatpak", "deny-wx", "deny-xo", "condwl", "deny-condwl", "wxnc")
+          ALL = ("wx", "xo", "flatpak", "deny-wx", "deny-xo", "condwl", "deny-condwl", "wxx", "wxnc")
           prof = {n: read_json(wrapper_script(app(n))[1]) for n in ALL}
 
           with subtest("profiles"):
@@ -210,8 +246,10 @@ in
                   # a conditional wayland grant is Wayland (it was kept as x11-only)
                   "condwl": (["fallback-x11", "if:wayland:has-wayland"], "wayland-preferred", True),
                   "deny-condwl": (["if:wayland:has-wayland"], "deny", True),
-                  # no Wayland client support: X11 as declared (2.6)
-                  "wxnc": (["wayland", "x11"], "flatpak", False),
+                  # X11-only evidence: X11 as declared (2.6)
+                  "wxx": (["wayland", "x11"], "flatpak", False),
+                  # neither Wayland window code nor X11-only evidence: fail-closed
+                  "wxnc": (["fallback-x11", "wayland"], "wayland-preferred", True),
               }
               for n, (socks, mode, layer) in want.items():
                   p = prof[n]
@@ -227,7 +265,7 @@ in
               alice(f"{XWAYLAND} :5 -auth {XA} -nolisten tcp >/tmp/vmtest-xwayland.log 2>&1 &")
               machine.wait_until_succeeds(as_alice(f"{X11ENV} {XDPYINFO} >/dev/null"), timeout=60)  # noqa: F821
 
-          with subtest("Wayland session: X11 only for apps without Wayland (client support) or with x11 = flatpak"):
+          with subtest("Wayland session: X11 only for apps without Wayland, X11-only clients or x11 = flatpak"):
               for n, ok in (
                   ("wx", False),
                   ("xo", True),
@@ -236,7 +274,8 @@ in
                   ("deny-xo", False),
                   ("condwl", False),
                   ("deny-condwl", False),
-                  ("wxnc", True),
+                  ("wxx", True),
+                  ("wxnc", False),
               ):
                   v, err = inside(n)
                   check(x11_ok(v) if ok else no_x11(v), f"{n}: X11 {'missing' if ok else 'present'}: {v}\n{err}")
@@ -246,7 +285,7 @@ in
                   socks = prof[n]["permissions"]["context"]["sockets"]
                   want = sorted(socks + [x.split(":")[1] for x in socks if x.startswith("if:")])
                   check(fi == want, f"{n}: /.flatpak-info sockets {fi}, expected {want}")
-              for n in ("condwl", "deny-condwl", "wxnc"):
+              for n in ("condwl", "deny-condwl", "wxx", "wxnc"):
                   v, err = inside(n)
                   check(v.get("WL") == "yes", f"{n}: no Wayland socket inside: {v}\n{err}")
 
@@ -258,6 +297,7 @@ in
                   ("deny-xo", False),
                   ("condwl", True),
                   ("deny-condwl", False),
+                  ("wxx", True),
                   ("wxnc", True),
               ):
                   v, err = inside(n, NO_WL)
@@ -286,10 +326,17 @@ in
               check("will not start" in lines["deny-xo"], f"deny-xo: {lines['deny-xo']}")
               check("X11" not in lines["flatpak"], f"flatpak: {lines['flatpak']}")
               check(
-                  "CHECK: X11 kept: no Wayland client support found in bin/flatnix-vmtest-xp-wxnc" in lines["wxnc"],
+                  "CHECK: X11 kept: libexec/x11client uses X11 (imports XOpenDisplay) and has no Wayland client code"
+                  in lines["wxx"],
+                  f"wxx: {lines['wxx']}",
+              )
+              check("fallback-x11" not in lines["wxx"], f"wxx: {lines['wxx']}")
+              check(
+                  "CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence"
+                  in lines["wxnc"],
                   f"wxnc: {lines['wxnc']}",
               )
-              check("fallback-x11" not in lines["wxnc"], f"wxnc: {lines['wxnc']}")
+              check("X11 kept" not in lines["wxnc"], f"wxnc: {lines['wxnc']}")
               # found in its own package, not through the environment value
               check(
                   "Wayland client support: flatnix-vmtest-xp-wx-1/libexec/wlwindow" in lines["wx"],

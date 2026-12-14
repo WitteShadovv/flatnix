@@ -1128,7 +1128,7 @@ class X11Policy(unittest.TestCase):
 class DisplayPolicyLayer(unittest.TestCase):
     """build_permissions: the policy:x11 layer, per-app keys."""
 
-    def plan(self, overrides=None, options=None, kind=None, extra_args=None, client=True):
+    def plan(self, overrides=None, options=None, kind=None, extra_args=None, client="wayland"):
         from flatnix_mkprofile.wrap import Group, Plan
 
         class P(Plan):
@@ -1148,17 +1148,27 @@ class DisplayPolicyLayer(unittest.TestCase):
         g.app_id = "org.example.Fake"
         g.res = {"matched": False, "method": "own-id"}
         p.group_pname = lambda _g: "fake"
-        # Wayland client detection (wayland-only.md 2.6): its result, and
-        # the groups it ran for
+        # Wayland/X11 client detection (wayland-only.md 2.6): its result
+        # ("wayland": Wayland window code found; "x11": none, a complete
+        # search, and X11-only evidence; "none": neither; "incomplete": a
+        # bound cut the search), and the groups it ran for
         p.detected = []
 
         def wayland_client(grp):
             p.detected.append(grp)
+            x11 = None
+            if client == "x11":
+                x11 = {
+                    "evidence": "bin/fake -> jre/lib/libawt_xawt.so",
+                    "program": "jre/lib/libawt_xawt.so",
+                    "symbol": "XOpenDisplay",
+                }
             return {
-                "found": client,
-                "evidence": "bin/fake -> gtk/lib/libgdk.so" if client else None,
+                "found": client == "wayland",
+                "evidence": "bin/fake -> gtk/lib/libgdk.so" if client == "wayland" else None,
                 "programs": ["bin/fake"],
-                "complete": True,
+                "complete": client != "incomplete",
+                "x11": x11,
             }
 
         p.wayland_client = wayland_client
@@ -1179,25 +1189,36 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
         self.assertEqual(g.landlock, "auto")
 
-    def test_no_wayland_client_keeps_x11(self):
-        """wayland-preferred, but nothing the app runs can open a Wayland
-        window: its X11 stays as declared (wayland-only.md 2.6), and the
-        profile carries `flatpak` so that the launcher keeps it too."""
+    def test_x11_client_keeps_x11(self):
+        """wayland-preferred, an app that declares wayland + x11, no
+        Wayland window code in a complete search and an X11 client among
+        what it runs: its X11 stays as declared (wayland-only.md 2.6), and
+        the profile carries `flatpak` so that the launcher keeps it too."""
         wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
-        g, layers, perms = self.build(overrides={"fake": wx}, client=False)
+        g, layers, perms = self.build(overrides={"fake": wx}, client="x11")
         self.assertEqual(g.x11["mode"], "wayland-preferred")
         self.assertEqual(g.x11["effective"], "flatpak")
-        self.assertEqual(g.x11["action"], "kept-no-wayland-client")
-        self.assertEqual(g.x11["waylandClient"]["programs"], ["bin/fake"])
-        self.assertFalse(g.x11["waylandClient"]["found"])
+        self.assertEqual(g.x11["action"], "kept-x11-client")
+        self.assertEqual(g.x11["detection"]["x11"]["symbol"], "XOpenDisplay")
+        self.assertFalse(g.x11["detection"]["found"])
         self.assertEqual(sorted(perms["context"]["sockets"]), ["wayland", "x11"])
         self.assertNotIn("policy:x11=wayland-preferred", layers)
         self.assertIsNone(C.x11_policy_conflict(perms["context"]["sockets"], "flatpak"))
-        # with Wayland client support: rewritten, with the evidence
-        g, layers, perms = self.build(overrides={"fake": wx})
-        self.assertEqual((g.x11["effective"], g.x11["action"]), ("wayland-preferred", "fallback"))
-        self.assertTrue(g.x11["waylandClient"]["found"])
-        self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+
+    def test_unclear_loses_x11(self):
+        """Fail-closed: Wayland window code found, nothing found either
+        way, or a search a bound cut short: rewritten to fallback-x11 as
+        without the detection, with the detection in the manifest."""
+        wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
+        for client in ("wayland", "none", "incomplete"):
+            g, layers, perms = self.build(overrides={"fake": wx}, client=client)
+            self.assertEqual(
+                (g.x11["effective"], g.x11["action"]), ("wayland-preferred", "fallback"), client
+            )
+            self.assertEqual(g.x11["detection"]["found"], client == "wayland")
+            self.assertIsNone(g.x11["detection"]["x11"])
+            self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+            self.assertEqual(layers[-1], "policy:x11=wayland-preferred")
 
     def test_detection_only_where_it_decides(self):
         """The detection runs only when wayland-preferred would rewrite x11:
@@ -1208,10 +1229,10 @@ class DisplayPolicyLayer(unittest.TestCase):
         for perms in (["--socket=x11"], ["--socket=wayland", "--socket=fallback-x11"]):
             g, _l, out = self.build(
                 overrides={"fake": {"replacePermissions": True, "permissions": perms}},
-                client=False,
+                client="x11",
             )
             self.assertEqual(self.detected, [], perms)
-            self.assertNotIn("waylandClient", g.x11)
+            self.assertNotIn("detection", g.x11)
             self.assertEqual(g.x11["effective"], "wayland-preferred")
         wx = ["--socket=wayland", "--socket=x11"]
         for mode, action, socks in (
@@ -1221,7 +1242,7 @@ class DisplayPolicyLayer(unittest.TestCase):
         ):
             g, _l, out = self.build(
                 overrides={"fake": {"replacePermissions": True, "permissions": wx, "x11": mode}},
-                client=False,
+                client="x11",
             )
             self.assertEqual(self.detected, [], mode)
             self.assertEqual((g.x11["effective"], g.x11["action"]), (mode, action))
@@ -1230,15 +1251,15 @@ class DisplayPolicyLayer(unittest.TestCase):
         g, _l, out = self.build(
             overrides={"fake": {"replacePermissions": True, "permissions": wx}},
             options={"x11": "wayland-preferred"},
-            client=False,
+            client="x11",
         )
         self.assertEqual(len(self.detected), 1)
-        self.assertEqual(g.x11["action"], "kept-no-wayland-client")
+        self.assertEqual(g.x11["action"], "kept-x11-client")
         # ... and deny never asks
         g, _l, out = self.build(
             overrides={"fake": {"replacePermissions": True, "permissions": wx}},
             options={"x11": "deny"},
-            client=False,
+            client="x11",
         )
         self.assertEqual(self.detected, [])
         self.assertEqual(out["context"]["sockets"], ["wayland"])
@@ -1253,7 +1274,7 @@ class DisplayPolicyLayer(unittest.TestCase):
                     "permissions": ["--socket=wayland", "--socket=x11", "--share=network"],
                 }
             },
-            client=False,
+            client="x11",
         )
         self.assertTrue(g.x11["withNetwork"])
         self.assertFalse(g.x11["withheldWithNetwork"])
@@ -1407,20 +1428,34 @@ class DisplayPolicyLayer(unittest.TestCase):
             return x11_flags({"x11": {"mode": mode, "action": action, **kw}, "landlock": "auto"})
 
         self.assertIn("CHECK: X11 app: can read input of other X11 apps", flags("kept-x11-only")[0])
-        # wayland-only.md 2.6: kept because nothing it runs opens a Wayland window
-        w = {"found": False, "programs": ["bin/a", "bin/b"], "complete": True}
-        line = flags("kept-no-wayland-client", waylandClient=w)[0]
+        # wayland-only.md 2.6: kept on X11-only evidence
+        x = {"program": "jre/lib/libawt_xawt.so", "symbol": "XOpenDisplay"}
+        w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": x}
+        line = flags("kept-x11-client", detection=w)[0]
         self.assertTrue(
-            line.startswith("CHECK: X11 kept: no Wayland client support found in bin/a (+1 more):"),
+            line.startswith(
+                "CHECK: X11 kept: jre/lib/libawt_xawt.so uses X11 (imports XOpenDisplay)"
+                " and has no Wayland client code"
+            ),
             line,
         )
         self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
-        w = {"found": False, "programs": [], "complete": False}
-        line = flags("kept-no-wayland-client", waylandClient=w)[0]
-        self.assertIn("in its programs (none found) (search incomplete):", line)
+        # ... and removed without it (fail-closed)
+        w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
+        line = flags("fallback", detection=w)[0]
+        self.assertEqual(
+            line,
+            "CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no"
+            " X11-only evidence either; if the app shows no window, set"
+            ' apps.<name>.x11 = "flatpak"',
+        )
+        w = {"found": False, "programs": ["bin/a"], "complete": False, "x11": None}
+        line = flags("fallback", detection=w)[0]
+        self.assertIn("the search was incomplete, so X11-only evidence does not count", line)
         w = {"found": True, "evidence": "bin/a -> gtk+3-3.24/lib/libgdk-3.so.0"}
-        line = flags("fallback", waylandClient=w)[0]
+        line = flags("fallback", detection=w)[0]
         self.assertIn("(Wayland client support: gtk+3-3.24/lib/libgdk-3.so.0)", line)
+        self.assertTrue(line.startswith("CHECK: x11 -> fallback-x11"), line)
         self.assertIn("will not start", flags("no-display", "deny")[0])
         self.assertIn("apps.<name>.permissions", flags("fallback", userGranted=True)[0])
         # a rewritten app may lose its only display: CHECK, not NOTE
@@ -1603,21 +1638,32 @@ class CliWrapper(unittest.TestCase):
                 WC.plan(*self.full_spec(projectDir=bad))
 
 
-def _elf64(rodata=b"", other=b""):
+def _elf64(rodata=b"", other=b"", dynsym=None):
     """A minimal little-endian ELF64 image with section headers: [null,
-    .shstrtab, .rodata, .data]; `rodata` and `other` are section contents."""
+    .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],
+    bind 1 global, 2 weak), [.dynstr, .dynsym] after them; `rodata` and
+    `other` are section contents."""
     import struct
 
-    shstr = b"\0.shstrtab\0.rodata\0.data\0"
-    body = shstr + rodata + other
+    shstr = b"\0.shstrtab\0.rodata\0.data\0.dynstr\0.dynsym\0"
+    dynstr, syms = b"\0", struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)
+    for name, defined, bind in dynsym or ():
+        syms += struct.pack("<IBBHQQ", len(dynstr), bind << 4 | 2, 0, 3 if defined else 0, 0, 0)
+        dynstr += name.encode() + b"\0"
+    if dynsym is None:
+        dynstr = syms = b""
+    body = shstr + rodata + other + dynstr + syms
     off_shstr, off_ro = 64, 64 + len(shstr)
     off_other = off_ro + len(rodata)
+    off_dynstr = off_other + len(other)
+    off_syms = off_dynstr + len(dynstr)
     shoff = 64 + len(body)
+    shnum = 4 if dynsym is None else 6
     hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
-    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 4, 1)
+    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, shnum, 1)
 
-    def sh(name, typ, off, size):
-        return struct.pack("<IIQQQQIIQQ", name, typ, 0, 0, off, size, 0, 0, 1, 0)
+    def sh(name, typ, off, size, link=0, entsize=0):
+        return struct.pack("<IIQQQQIIQQ", name, typ, 0, 0, off, size, link, 0, 1, entsize)
 
     shdrs = (
         sh(0, 0, 0, 0)
@@ -1625,6 +1671,8 @@ def _elf64(rodata=b"", other=b""):
         + sh(11, 1, off_ro, len(rodata))
         + sh(19, 1, off_other, len(other))
     )
+    if dynsym is not None:
+        shdrs += sh(25, 3, off_dynstr, len(dynstr)) + sh(33, 11, off_syms, len(syms), 4, 24)
     return hdr + body + shdrs
 
 
@@ -1967,6 +2015,71 @@ class WaylandClientDetection(unittest.TestCase):
         many = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN + 10)) + b"\0"
         names, more = D.dlopen_names(many, [(0, len(many))])
         self.assertEqual((len(names), more), (D.MAX_DLOPEN, True))
+
+    def test_elf_imports(self):
+        """X11-only evidence: an undefined, global .dynsym entry of an X11
+        connection call; a definition, a weak reference or the name in
+        .rodata are none."""
+        W = D.X11_CONNECT_SYMBOLS
+        img = _elf64(dynsym=[("XOpenDisplay", False, 1), ("XFlush", False, 1)])
+        self.assertEqual(D.elf_imports(img, W), ["XOpenDisplay"])
+        img = _elf64(dynsym=[("xcb_connect", False, 1), ("XtOpenApplication", False, 1)])
+        self.assertEqual(D.elf_imports(img, W), ["XtOpenApplication", "xcb_connect"])
+        for syms in (
+            [("XOpenDisplay", True, 1)],  # libX11 itself defines it ...
+            [("XOpenDisplay", True, 1), ("xcb_connect", False, 1)],  # ... and calls libxcb
+            [("XtOpenApplication", True, 1), ("XOpenDisplay", False, 1)],  # libXt
+            [("XOpenDisplay", False, 2)],  # weak: optional
+            [("XOpenDisplayX", False, 1), ("_XOpenDisplay2", False, 1)],
+            [],
+        ):
+            self.assertEqual(D.elf_imports(_elf64(dynsym=syms), W), [], syms)
+        self.assertEqual(D.elf_imports(_elf64(rodata=b"\0XOpenDisplay\0"), W), [])
+        self.assertEqual(D.elf_imports(b"#!/bin/sh\n" + b"\0" * 64, W), [])
+        self.assertEqual(D.elf_imports(b"\x7fELF\x02\x01" + b"\xff" * 58, W), [])
+
+    def test_x11_client_program_and_own_package(self):
+        """The program itself, or an ELF file of its own package (a JDK's
+        libawt_xawt.so next to its java launcher)."""
+        x = [("XOpenDisplay", False, 1)]
+        prog = self.put("a-app/bin/app", _elf64(dynsym=x))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s.x11_client([prog]), ([prog], "XOpenDisplay"))
+        java = self.put("j-jre/bin/java", _elf64(dynsym=[("dlopen", False, 1)]))
+        awt = self.put("j-jre/lib/libawt_xawt.so", _elf64(dynsym=x), 0o644)
+        self.assertEqual(s.x11_client([java]), ([java, awt], "XOpenDisplay"))
+        # an Xt program opens the display through Xt (xterm, xeyes)
+        xt = self.put("x-term/bin/xterm", _elf64(dynsym=[("XtOpenApplication", False, 1)]))
+        self.assertEqual(s.x11_client([xt]), ([xt], "XtOpenApplication"))
+        # linking libX11 without calling into it, or a script: nothing
+        plain = self.put("p-app/bin/app", _elf64(dynsym=[("XFlush", False, 1)]))
+        script = self.put("s-app/bin/app", b"#!/bin/sh\nexec python3 -m app\n")
+        self.assertIsNone(s.x11_client([plain, script]))
+        self.assertIsNone(s.x11_client([]))
+
+    def test_x11_client_direct_needed_only(self):
+        """A library in the program's own DT_NEEDED list counts, its own
+        dependencies (Mesa's GL pulling libX11) and the rest of a library
+        package do not."""
+        x = [("XOpenDisplay", False, 1)]
+        prog = self.put("a-app/bin/app", _elf64(dynsym=[("glClear", False, 1)]))
+        gl = self.put("g-gl/lib/libGL.so.1", _elf64(dynsym=[("dlopen", False, 1)]), 0o644)
+        self.put("g-gl/lib/dri/libx11_backend.so", _elf64(dynsym=x), 0o644)
+        glx = self.put("m-mesa/lib/libGLX_mesa.so.0", _elf64(dynsym=x), 0o644)
+        s = D.ExecScanner(store=self.store)
+        # DT_NEEDED as parse_elf would report it (the fake ELF has none)
+        s._elf[prog] = (["libGL.so.1"], [self.store + "g-gl/lib"], None)
+        s._elf[gl] = (["libGLX_mesa.so.0"], [self.store + "m-mesa/lib"], None)
+        self.assertIsNone(s.x11_client([prog]))
+        tk = self.put("t-tk/lib/libtk.so", _elf64(dynsym=x), 0o644)
+        s = D.ExecScanner(store=self.store)
+        s._elf[prog] = (
+            ["libGL.so.1", "libtk.so"],
+            [self.store + "g-gl/lib", self.store + "t-tk/lib"],
+            None,
+        )
+        self.assertEqual(s.x11_client([prog]), ([prog, tk], "XOpenDisplay"))
+        self.assertNotIn(glx, s._imports)
 
     def test_fallback_applies(self):
         f = C.x11_fallback_applies

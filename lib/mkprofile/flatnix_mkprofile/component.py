@@ -147,6 +147,30 @@ PLUGIN_DEPTH = 4  # lib/<pkg>/plugins/<kind>/x.so
 OWN_DEPTH = 8  # opt/<vendor>/<app>/<program> in an app's own package
 MAX_PLUGINS = 1024  # files searched per package
 MAX_PLUGIN_ENTRIES = 20000  # directory entries listed per package
+# X11-only evidence (docs/wayland-only.md 2.6): the calls of the X11 client
+# libraries that open the connection to an X server. Xlib's and XCB's
+# (toolkits and programs on Xlib or XCB, OpenJDK's libawt_xawt.so) and the
+# X Toolkit's that open the display themselves (xterm and xclock call
+# XtOpenApplication, xeyes XtAppInitialize, without XOpenDisplay of their
+# own). A file is evidence only when it imports one of them: an undefined,
+# global symbol of its dynamic symbol table, and defines none of them (the
+# X11 client libraries call each other's). Linking libX11 or libxcb
+# (DT_NEEDED) is not: libraries link them for GLX, EGL or input methods,
+# and Mesa's or libglvnd's GL libraries pull libX11 into Wayland programs.
+X11_CONNECT_SYMBOLS = (
+    "XOpenDisplay",
+    "xcb_connect",
+    "xcb_connect_to_display_with_auth_info",
+    "XtOpenDisplay",
+    "XtOpenApplication",
+    "XtVaOpenApplication",
+    "XtAppInitialize",
+    "XtVaAppInitialize",
+    "XtInitialize",
+)
+MAX_DYNSYM = 1 << 20  # dynamic symbols read per file
+SHT_DYNSYM = 11
+STB_GLOBAL = 1
 # Where a script runs a store path as a command (the start of a line or of
 # a command after ; & | ( or `, then/do/else, optionally after `exec` and
 # its options, optionally quoted), as opposed to naming it in an
@@ -294,6 +318,74 @@ def parse_elf(mm):
         return [], [], None
 
 
+def elf_imports(mm, wanted):
+    """The names of `wanted` (a tuple of symbol names) that the ELF image
+    `mm` imports: undefined (SHN_UNDEF), global (not weak) symbols of its
+    .dynsym, the section the dynamic linker resolves against the libraries
+    it loads. Sorted; empty when the file defines one of `wanted` itself
+    (a library that implements them: libX11 calls libxcb's xcb_connect,
+    libXt Xlib's XOpenDisplay), when it is not ELF, has no section headers
+    or no .dynsym (a file the search cannot read is no evidence), and for
+    the symbols after MAX_DYNSYM. Only names that are in .dynstr at all
+    cost a walk over the symbols."""
+    if len(mm) < 64 or mm[:4] != b"\x7fELF" or mm[4] not in (1, 2):
+        return []
+    cls, end = mm[4], "<" if mm[5] == 1 else ">"
+    try:
+        if cls == 2:
+            (shoff,) = struct.unpack_from(end + "Q", mm, 0x28)
+            shentsize, shnum = struct.unpack_from(end + "HH", mm, 0x3A)
+            sh_fmt, sym_fmt = end + "IIQQQQIIQQ", end + "IBBHQQ"
+        else:
+            (shoff,) = struct.unpack_from(end + "I", mm, 0x20)
+            shentsize, shnum = struct.unpack_from(end + "HH", mm, 0x2E)
+            sh_fmt, sym_fmt = end + "IIIIIIIIII", end + "IIIBBH"
+        if not shoff or not shnum or shentsize < struct.calcsize(sh_fmt):
+            return []
+        secs = [
+            struct.unpack_from(sh_fmt, mm, shoff + i * shentsize)
+            for i in range(min(shnum, MAX_SECTIONS))
+        ]
+        dynsym = next((s for s in secs if s[1] == SHT_DYNSYM), None)
+        if dynsym is None or dynsym[6] >= len(secs):
+            return []
+        _n, _t, _f, _a, sym_off, sym_size, link, _i, _al, entsize = dynsym
+        str_off, str_size = secs[link][4], secs[link][5]
+        if entsize != struct.calcsize(sym_fmt):
+            return []
+        # the offsets in .dynstr where a wanted name starts (also as the
+        # tail of a longer string: linkers merge string tails)
+        names = {}
+        str_end = min(len(mm), str_off + str_size)
+        for w in wanted:
+            needle = w.encode() + b"\0"
+            i = mm.find(needle, str_off, str_end)
+            while i >= 0:
+                names[i - str_off] = w
+                i = mm.find(needle, i + 1, str_end)
+        if not names:
+            return []
+        count = min(sym_size // entsize, MAX_DYNSYM)
+        sym_end = min(len(mm), sym_off + count * entsize)
+        sym_end -= (sym_end - sym_off) % entsize
+        found = set()
+        for sym in struct.iter_unpack(sym_fmt, mm[sym_off:sym_end]):
+            if cls == 2:
+                name, info, _o, shndx, _v, _s = sym
+            else:
+                name, _v, _s, info, _o, shndx = sym
+            w = names.get(name)
+            if w is None:
+                continue
+            if shndx != 0:
+                return []  # it implements the call: an X11 client library
+            if info >> 4 == STB_GLOBAL:
+                found.add(w)
+        return sorted(found)
+    except (struct.error, IndexError, ValueError, OverflowError):
+        return []
+
+
 def elf_interp(path):
     """PT_INTERP (the program interpreter, i.e. the dynamic loader) of the
     ELF file at `path`, or None (not ELF, none, unreadable)."""
@@ -404,6 +496,7 @@ class ExecScanner:
         # realpath -> (window marker found, dlopen names, a bound cut it)
         self._window = {}
         self._plugin_cache = {}  # (store root, own) -> (files, cut)
+        self._imports = {}  # realpath -> X11_CONNECT_SYMBOLS it imports
         self.files = 0
         self._budget = 0
         # the programs the last scan reached through exec targets only
@@ -681,6 +774,97 @@ class ExecScanner:
                     refs, many = self._run_targets(mm[:], real, False)
                     short = short or many
                 return True, has, libs, refs, cost, short
+
+    # -- X11-only evidence (docs/wayland-only.md 2.6) ----------------------
+
+    def x11_client(self, entries):
+        """(chain, symbol) for the X11 policy, or None: `chain` is [real,
+        ...] from one of `entries` (the app's programs) to the first file
+        that imports an X11 connection call (X11_CONNECT_SYMBOLS, elf_imports)
+        and `symbol` the first such call it imports. Only code the app runs
+        counts, in this order: (1) the programs and the store programs their
+        wrapper scripts and binary wrappers exec (exec targets only, as in
+        wayland_window; at most MAX_CHAIN hops); (2) the libraries directly
+        in the DT_NEEDED list of an ELF program of 1 (not their own
+        dependencies: Mesa's and libglvnd's GL libraries link libX11 into
+        every GL program); (3) the ELF files of the packages of the programs
+        of 1 (their own packages: a JDK's libawt_xawt.so next to its java
+        launcher, a vendor build's program under opt/). Positive evidence
+        only: what a bound leaves out is simply not found, and the caller
+        then removes X11 (it only asks after a complete wayland_window
+        search, which covers all of this and more)."""
+        seen, roots, libs = set(), [], []
+        queue = [(p, 0, ()) for p in entries]
+        while queue:
+            path, depth, via = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return None
+            chain = via + (real,)
+            syms, needed, refs = self._x11_file(real)
+            if syms:
+                return list(chain), syms[0]
+            root = self._store_root(real)
+            if root not in (r for r, _c in roots):
+                roots.append((root, chain))
+            libs += [(lib, chain) for lib in needed]
+            if depth < MAX_CHAIN:
+                queue += [(r, depth + 1, chain) for r in refs]
+        candidates = libs + [
+            (p, chain) for root, chain in roots for p in self._package_files(root, True)[0]
+        ]
+        for path, chain in candidates:
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return None
+            syms = self._x11_file(real, follow=False)[0]
+            if syms:
+                return list(chain) + [real], syms[0]
+        return None
+
+    def _x11_file(self, real, follow=True):
+        """(X11_CONNECT_SYMBOLS the file imports, the libraries of its
+        DT_NEEDED list resolved, the exec targets of a wrapper): only an
+        ELF file imports; with `follow`, a script or a small ELF file is
+        read for exec targets as well."""
+        none = ([], (), ())
+        try:
+            st = os.stat(real)
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                return none
+            f = open(real, "rb")
+        except OSError:
+            return none
+        with f:
+            try:
+                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                return none
+            with mm:
+                if mm[:4] != b"\x7fELF":
+                    if follow and mm[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
+                        return [], (), self._run_targets(mm[:], real, True)[0]
+                    return none
+                syms = self._imports.get(real)
+                if syms is None:
+                    syms = self._imports[real] = elf_imports(mm, X11_CONNECT_SYMBOLS)
+                if not follow:
+                    return syms, (), ()
+                info = self._elf.get(real)
+                if info is None:
+                    info = self._elf[real] = parse_elf(mm) or ([], [], None)
+                needed, runpath, _ranges = info
+                libs = self._resolve_needed(real, needed, runpath, self.store)
+                refs = ()
+                if st.st_size <= SMALL_ELF:
+                    refs = self._run_targets(mm[:], real, False)[0]
+                return syms, libs, refs
 
     def _package_files(self, root, own):
         """(files, cut): the files of the package `root` to search, sorted,
