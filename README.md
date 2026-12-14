@@ -282,8 +282,11 @@ the FileChooser and Documents portals.
   `services.flatpak.enable` (standalone Home Manager: a host `flatpak`)
   the shim is off unless you set `flatpakShim.enable = true`, with a
   warning: the autostart entries and app-installed launchers of flatnix
-  apps then reach the real Flatpak and fail (or start a real Flatpak app
-  of the same ID). Launchers installed through the DynamicLauncher portal
+  apps then reach the real Flatpak and fail, or start a real Flatpak app
+  of the same ID; and since the portals do not quote an app's words, a
+  flatnix app can make the real Flatpak start any installed Flatpak app
+  or runtime with options of its choice (for example
+  `--filesystem=home`), as real Flatpak apps can. Launchers installed through the DynamicLauncher portal
   get no `TryExec`, so they stay in the menu after the app is removed
   (starting one then fails).
 - **`org.freedesktop.portal.Flatpak` Spawn: only on request.** With
@@ -1011,11 +1014,16 @@ Two portals let an app arrange to be started later:
   `Exec=flatpak run --command=<cmd> '<app id>' <args>`, shown in the menu.
 
 Both resolve the word `flatpak` through `PATH`. flatnix installs a `flatpak`
-shim first in `PATH` (in the system profile on NixOS, so the login shell, the
-systemd user manager and xdg-desktop-portal all find it): `flatpak run` of
-the app ID of an installed flatnix app starts that app in its flatnix
-sandbox; every other call (`flatpak install`, `flatpak run` of a real
-Flatpak app, ...) goes to the real `flatpak` with its arguments unchanged.
+shim first in `PATH` (on NixOS in the system profile and in a profile of
+its own ahead of all others, so the login shell, the systemd user manager
+and xdg-desktop-portal all find it, also when a user's profile has a
+`flatpak`): `flatpak run` of the app ID of an installed flatnix app starts
+that app in its flatnix sandbox; every other call (`flatpak install`,
+`flatpak run` of a real Flatpak app, ...) goes to the real `flatpak` with
+its arguments unchanged. An app ID that is also installed as a real
+Flatpak is the real one's: `flatpak run` starts it (its exported desktop
+entries and `exports/bin` call `flatpak run`); flatnix's own desktop
+entries start the flatnix app through `flatnix-run`.
 
 | | no Flatpak (default) | `services.flatpak.enable` |
 |---|---|---|
@@ -1032,7 +1040,12 @@ then in `~/.nix-profile/bin`, so it is used only where that directory is
 in `PATH` before any other `flatpak`: the login shell (Nix's profile
 script) usually has it; on many distributions the systemd user manager
 (which `systemd-xdg-autostart-generator` and xdg-desktop-portal use) does
-not, which `systemctl --user show-environment` shows. Inside NixOS the
+not, which `systemctl --user show-environment` shows. Activation then
+warns (when the shim serves flatnix apps): the portal-written lines of
+flatnix apps would reach the `flatpak` found there, or none. Put the
+profile first, for example with
+`~/.config/environment.d/50-nix-profile.conf` containing
+`PATH=$HOME/.nix-profile/bin:$PATH`, and log in again. Inside NixOS the
 NixOS setting decides, and the system's index includes each user's Home
 Manager packages.
 
@@ -1060,9 +1073,22 @@ What the shim honours for a flatnix app:
   write), the invocation must be `flatpak run` of that app, whether or not
   it is a flatnix app: an app cannot use its autostart entry or its
   launchers to start another app, flatnix or Flatpak, or to reach the real
-  `flatpak` otherwise. Launchers that give neither signal (other
-  autostart implementations) are not checked; see
-  [architecture.md §6.15](docs/architecture.md).
+  `flatpak` otherwise. The entry is read exactly as GLib reads it; one
+  with a key that only looks like `X-Flatpak` or `X-XDP-Autostart` is
+  refused.
+- Otherwise (launchers and autostart programs that give no such signal:
+  rofi, fuzzel, Quickshell-based shells, dex, a shell), a
+  command line of the form the portals write, `flatpak run --command=…`
+  with `--command=` first, runs only if it is the line of an autostart
+  entry (`~/.config/autostart/<app id>.desktop`) or launcher
+  (`~/.local/share/xdg-desktop-portal/applications/<app id>.*.desktop`)
+  the portals wrote for the requested app, word for word (field codes
+  such as `%u` may be left out, empty or kept; a launcher that fills in a
+  file there is refused). Such launchers may split an app's words
+  differently from GLib, so the line could otherwise name another app or
+  carry options. To run such a command yourself, put another option
+  first: `flatpak run --user --command=sh <app id>` (or `--system`;
+  for a flatnix app both are ignored), or use the app's desktop entry.
 - `--arch` (and `<id>/<arch>/<branch>`) must be the app's arch. `--branch`,
   `--user`, `--system` and `--installation` are accepted and ignored: a
   flatnix app has one build, from the configuration that installed it.

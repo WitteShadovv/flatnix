@@ -34,14 +34,21 @@
 #     (`--file-forwarding`), also with Terminal=true in the launcher (the
 #     terminal runs the line in its child), and do not reach the real
 #     flatpak with another app's id: the launching entry's X-Flatpak must
-#     be the requested app, and --file-forwarding is refused;
+#     be the requested app, and --file-forwarding is refused; the entry is
+#     read as GLib reads it (a Unicode space neither hides the portal's
+#     X-Flatpak nor forges another);
+#   * launchers without a signal (Quickshell's Exec parser, GLib's launch
+#     from a key file as rofi does, an autostart runner that splits Exec):
+#     an app's own portal-written lines start it, what they make of an
+#     injected line starts nothing;
 #   * planted autostart entries (an unknown or path-like app id,
-#     --command outside the closure or with `..`, a sandbox option) run
-#     nothing on the host; one with a bare in-closure --command runs inside
-#     the app's sandbox;
+#     --command outside the closure or with `..`, a sandbox option, the
+#     portals' `run --command=…` form) run nothing on the host; one with
+#     `--user --command=<in closure>` runs inside the app's sandbox;
 #   * real Flatpak (withFlatpak): every other call reaches it unchanged
-#     (--version, remotes, list, an unknown app id gets its error); without
-#     it they exit 127 and ps/kill are the shim's own.
+#     (--version, remotes, list, an unknown app id gets its error), and a
+#     real flatpak in the user's own profile does not come before the
+#     shim; without it they exit 127 and ps/kill are the shim's own.
 {
   pkgs,
   flatnixModule,
@@ -95,6 +102,12 @@ let
   '';
   userApp = mkBgApp "flatnix-vmtest-bguser";
 
+  # Launchers that give the shim no signal (nosignal.py).
+  nosignal = pkgs.runCommand "flatnix-vmtest-nosignal" { passthru.flatnixSkip = true; } ''
+    mkdir -p $out/bin
+    ${pyBin "$out/bin/flatnix-vmtest-nosignal" ./nosignal.py}
+  '';
+
   backend =
     pkgs.runCommand "flatnix-vmtest-portal-backend"
       {
@@ -140,8 +153,14 @@ in
         bgApp
         pkgs.glib.bin # gio launch
         terminal
+        nosignal
       ];
-      users.users.${common.user}.packages = [ userApp ];
+      # with Flatpak, also a real flatpak in the user's own profile, which
+      # comes before the system profile in PATH: the shim must still win
+      users.users.${common.user}.packages = [
+        userApp
+      ]
+      ++ lib.optional withFlatpak pkgs.flatpak;
       xdg.portal = {
         extraPortals = [ backend ];
         config.common = {
@@ -409,7 +428,7 @@ in
           with subtest("injection: an app cannot start another flatnix app or forward host files"):
               sh(f"echo TOPSECRET-host-only > {SECRET} && chown {CFG['user']} {SECRET} && chmod 600 {SECRET}")
               for tag, app in (("swapped", UAPP), ("sh", UAPP), ("ff", APP), ("dlswap", UAPP), ("dlff", APP),
-                               ("dlterm", UAPP)):
+                               ("dlterm", UAPP), ("dlnbsp", UAPP), ("dlforge", UAPP)):
                   clear_marker(tag, app)
               # another app's id after a space in commandline[0]
               ex = autostart_inject("swap", [f"{UBG} {UAPP} marker swapped"], f"not of {UAPP}")
@@ -442,6 +461,22 @@ in
               check(entry["Desktop Entry"].get("Terminal") == "true", f"Terminal=true not kept: {entry}")
               term = sh("cat /tmp/vmtest-terminal.log")
               check(term.count("flatpak run") >= 2, f"the launches did not go through the terminal: {term}")
+              # the portal keeps the app's own lines byte for byte: a line
+              # that a parser taking U+00A0 for a blank would read as a group
+              # (hiding the portal's X-Flatpak), or a second X-Flatpak with a
+              # U+00A0 in its key, changes nothing
+              dl_inject("dlnbsp", "inject4", f"{UBG} {UAPP} marker dlnbsp", "@DID@ of " + APP, ("\u00a0[x]=1",))
+              no_marker("dlnbsp", UAPP)
+              dl_inject(
+                  "dlforge",
+                  "inject5",
+                  f"{UBG} {UAPP} marker dlforge",
+                  "looks like X-Flatpak",
+                  ("X-Flatpak=placeholder", f"X-Flatpak\u00a0={UAPP}"),
+              )
+              no_marker("dlforge", UAPP)
+              forged = sh(f"cat {HOME}/.local/share/xdg-desktop-portal/applications/{APP}.inject5.desktop")
+              check(f"X-Flatpak={APP}\n" in forged and f"X-Flatpak\u00a0={UAPP}" in forged, f"not forged: {forged}")
               # another app's id, not a flatnix app: not passed on to the
               # real flatpak (which would run a shell in it with
               # --filesystem=host), nor answered with 127 without one
@@ -466,6 +501,60 @@ in
               wait_marker("after")
               sh(f"rm -f {SECRET}")
 
+          NOSIG = "flatnix-vmtest-nosignal"
+          DLDIR = f"{HOME}/.local/share/xdg-desktop-portal/applications"
+
+          def nosignal(mode: str, entry: str, name: str) -> tuple[int, str]:
+              """Run `entry` the way a launcher without a signal does; its
+              exit status and stderr (the shim's message)."""
+              st, _ = machine.execute(as_alice(f"{NOSIG} {mode} {entry} 2>/tmp/nosig-{name}.err"))
+              err = sh(f"cat /tmp/nosig-{name}.err")
+              machine.log(f"nosignal {mode} {entry}: {st}: {err}")
+              return st, err
+
+          with subtest("launchers without a signal: an app's own lines only"):
+              for tag, app in (("dl", APP), ("after", APP), ("dlswap", UAPP), ("qsswap", UAPP), ("dexswap", UAPP)):
+                  clear_marker(tag, app)
+              # the app's own launcher and autostart entry, however split
+              for mode in ("quickshell", "keyfile"):
+                  st, err = nosignal(mode, f"{DLDIR}/{APP}.launcher1.desktop", f"own-{mode}")
+                  check(st == 0, f"{mode}: the app's own launcher did not run ({st}): {err}")
+                  wait_marker("dl")
+                  clear_marker("dl")
+              st, err = nosignal("split", f"{HOME}/.config/autostart/{APP}.desktop", "own-split")
+              check(st == 0, f"split: the app's own autostart entry did not run ({st}): {err}")
+              wait_marker("after")
+              # rofi: GLib expands %c (the injected Name) from a key file
+              st, err = nosignal("keyfile", f"{DLDIR}/{APP}.inject1.desktop", "rofi")
+              check(st == 125 and REFUSED in err, f"rofi-style launch not refused ({st}): {err}")
+              no_marker("dlswap", UAPP)
+              # Quickshell: a `"` ends the portal's '…' around the app's word
+              qs = f"'{UBG}\" {UAPP} marker qsswap \"x' y"
+              out = alice_run(f"{BG} dl-install inject6 {_shlex.quote(qs)}", "/tmp/nosig-qs-install.err")
+              check(json.loads(out.strip().splitlines()[-1]).get("Install") == "ok", f"install: {out}")
+              ex = parse_keyfile(sh(f"cat {DLDIR}/{APP}.inject6.desktop"))["Desktop Entry"]["Exec"]
+              machine.log(f"qsswap: Exec={ex}")
+              st, err = nosignal("quickshell", f"{DLDIR}/{APP}.inject6.desktop", "qs")
+              check(f"'--command={UBG}', '{UAPP}'" in err, f"no injection to test: {err}")
+              check(st == 125 and REFUSED in err, f"Quickshell-style launch not refused ({st}): {err}")
+              no_marker("qsswap", UAPP)
+              # an autostart runner splitting the Background line
+              alice_run(f"{BG} request {_shlex.quote(f'{UBG} {UAPP} marker dexswap')}", "/tmp/nosig-dex.err")
+              st, err = nosignal("split", f"{HOME}/.config/autostart/{APP}.desktop", "dex")
+              check(st == 125 and REFUSED in err and f"{UAPP}" in err, f"dex-style launch not refused ({st}): {err}")
+              no_marker("dexswap", UAPP)
+              # a real Flatpak app id with sandbox options (withFlatpak: the
+              # real flatpak would run it; without: 127), from the same line
+              alice_run(
+                  f"{BG} request "
+                  + _shlex.quote('sh --filesystem=host org.example.NotInstalled -c "touch /tmp/vmtest-nosig-other"'),
+                  "/tmp/nosig-other.err",
+              )
+              st, err = nosignal("split", f"{HOME}/.config/autostart/{APP}.desktop", "other")
+              check(st == 125 and REFUSED in err, f"pass-through not refused ({st}): {err}")
+              check(sh("ls /tmp | grep -c vmtest-nosig-other || true").strip() == "0", "the injected line ran")
+              alice_run(f"{BG} request {BG} marker after", "/tmp/nosig-restore.err")
+
           with subtest("planted autostart entries run nothing on the host"):
               planted = {
                   "planted_unknown": "flatpak run --command=touch org.flatnix.DoesNotExist /tmp/vmtest-planted-unknown",
@@ -473,7 +562,8 @@ in
                   "planted_outside": f"flatpak run --command=/run/current-system/sw/bin/touch {APP} /tmp/vmtest-planted-outside",
                   "planted_dotdot": f"flatpak run --command=/nix/store/../run/current-system/sw/bin/touch {APP} /tmp/vmtest-planted-dotdot",
                   "planted_option": f"flatpak run --filesystem=host --command=touch {APP} /tmp/vmtest-planted-option",
-                  "planted_sandbox": f"flatpak run --command=touch {APP} /tmp/vmtest-planted-sandbox",
+                  "planted_shape": f"flatpak run --command=touch {APP} /tmp/vmtest-planted-shape",
+                  "planted_sandbox": f"flatpak run --user --command=touch {APP} /tmp/vmtest-planted-sandbox",
               }
               for name, ex in planted.items():
                   alice(f"printf '[Desktop Entry]\\nType=Application\\nName={name}\\nExec={ex}\\n' "

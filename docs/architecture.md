@@ -1781,8 +1781,13 @@ portal itself (`DynamicLauncher.Launch`, with its own `PATH`).
 The modules install `flatpak-shim` as `bin/flatpak` (a compiled wrapper
 adding `--flatnix-config=<store file> --`) with `meta.priority = -10`, so it
 wins over a real flatpak in the same profile. On NixOS it is in the system
-profile, which is on the `PATH` of all three (the user manager's comes from
-`/etc/pam/environment`). Standalone Home Manager adds it to `home.packages`.
+profile, and its package is also the first of `environment.profiles`
+(`mkBefore`), so it comes before the users' profiles (a `flatpak` in
+`users.users.*.packages`, Home Manager or `nix profile`) in the `PATH` of
+all three (the user manager's comes from `/etc/pam/environment` and
+`environment.d`). Standalone Home Manager adds it to `home.packages`;
+activation warns when the user manager's `PATH` does not find it first
+(the lines would reach that `flatpak`, unbound).
 
 Decision per invocation (argv without argv[0]):
 
@@ -1797,7 +1802,12 @@ Decision per invocation (argv without argv[0]):
    with a warning; a profile is refused, exit 125). `null` (two packages
    claim the ID), a profile of another app ID or a cli profile: 125. Nothing
    in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
-3. A flatnix app: the options are checked (README, "Background apps,
+3. A flatnix app whose ID a real Flatpak installation also has
+   (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
+   `/var/lib/flatpak`, `installations.d`) goes to the real flatpak, if
+   there is one: `flatpak run <id>` is the real app's (its exports call
+   it; flatnix's entries call flatnix-run). Otherwise
+   the options are checked (README, "Background apps,
    autostart and launchers"; anything not honoured exactly is 125, and so
    is `--file-forwarding`, see below), then the launching entry (below);
    then `exec flatnix-run --profile <realpath> -- <cmd> <args…>`, where
@@ -1861,18 +1871,66 @@ arguments, under its own permissions). The shim therefore:
   `hostFlatpak = "yield"`. An entry that cannot be read, or whose keys
   name two apps, is refused. Entries without either key (the user's own, a
   terminal's) bind nothing.
+* reads entries exactly as GLib does (`KeyFile::parse_strict`, checked
+  against `g_key_file_load_from_data` with random files): only GLib's ASCII
+  whitespace (` \t\n\f\r`) is stripped, a group header is `[name]`
+  followed by nothing but blanks, and a file GLib would not load is
+  refused. The DynamicLauncher portal keeps an app's own lines byte for
+  byte and sets `X-Flatpak` in place or at the end, so a parser that took
+  U+00A0 for a blank could see `\u00a0[x]=1` (a key for GLib) as a group
+  that hides the portal's `X-Flatpak`, or `X-Flatpak\u00a0=<other app>`
+  as a second `X-Flatpak`. As defence in depth, an entry with a key that
+  only looks like `X-Flatpak`/`X-XDP-Autostart` (another group, a locale,
+  other case, Unicode spaces) is refused.
+* without a binding entry (no signal, or entries that name no app),
+  checks the line itself if it has the portals' form: `run` and then a word
+  starting with `--command=`. `rewrite_commandline` writes exactly that for
+  every app command line with words, nothing the app chooses comes before
+  `--command=`, and every launcher's parser examined (GLib, rofi,
+  Quickshell, Noctalia, fuzzel, KIO, `sh`) keeps that word at the start of
+  the second argument, however it splits the rest. Such a line runs only
+  if it is the line of an entry the portals wrote for the requested app Y:
+  `<config home>/autostart/Y.desktop` (the one the generator would use) or
+  `<data home>/xdg-desktop-portal/applications/Y.*.desktop` (the portal's
+  own directory), whose `X-Flatpak`/`X-XDP-Autostart` is Y (the file name
+  alone does not bind). The entry's `Exec` is split like
+  `g_shell_parse_argv` (`gshell.rs`, the inverse of the portal's
+  `g_shell_quote`); it must be `flatpak run`, options and Y without field
+  codes, and the invocation must have these words exactly, then the app's
+  words: a whole-word field code (the portal writes `'%u'`) matches
+  nothing, one empty word (GLib) or itself (a launcher that keeps quoted
+  codes); a code inside a word is empty or kept. Lines of other forms pass
+  (no portal writes them). This makes the check independent of the
+  launcher: a launcher that splits an app's line differently from GLib
+  (Quickshell ends a `'…'` string at a `"`; rofi launches from a key file,
+  so GLib sets no variable and expands `%c` inside the portal's quotes;
+  dex splits a Background line) produces words that are not the line of an
+  entry of the app they name. Cost: a user's own
+  `flatpak run --command=X Y` from a shell has the same form and is
+  refused (125, with a hint): `flatpak run --user --command=X Y` (or
+  `--system`; both ignored for a flatnix app) runs it. A launcher without a
+  signal that fills a file, URI, name or icon into a field code is refused
+  too (rare for these entries).
 
 Words injected in front of the caller's own id then gain nothing that its
 own `--command` (inside its closure) and arguments do not already give,
-as with Flatpak. Remaining gap: a launcher that sets neither signal (an
-autostart implementation other than the systemd generator, a non-GLib
-launcher that expands `%c` the same way, a terminal that does not pass its
-environment on to the command) still lets an app start another app with
-arguments of its choice. A real Flatpak app's own lines reach the real
-flatpak with the options injected in front of its own id (upstream). Covered by `cargo test` (`shim::tests`,
-`tests/shim_cli.rs`), `eval-flatpak-shim`, `flatpak-shim-index`,
-`vm-background` (also the injections through both portals) and
-`vm-background-flatpak`.
+as with Flatpak. An app's own line, parsed differently by some launcher,
+gives a different argv, which is refused; if it gives exactly the line of
+an entry another app's portal wrote, it runs that line as that app wrote
+it, nothing else. Remaining gaps: when the shim is off next to a real
+Flatpak (the default with `services.flatpak.enable`; warned), or another
+`flatpak` comes first in the `PATH` of whoever runs the lines (standalone
+Home Manager: warned at activation), the lines reach the real flatpak
+unchecked, and an app can make it start an installed Flatpak app or
+runtime with options of its choice (`--filesystem=home`), at the next
+login without asking; real Flatpak apps can do the same with their own
+lines (upstream: the Background portal does not quote). A real Flatpak
+app's own lines reach the real flatpak with the options injected in front
+of its own id (upstream). Covered by `cargo test` (`keyfile`, `gshell`,
+`shim::tests`, `tests/shim_cli.rs`), `eval-flatpak-shim`,
+`flatpak-shim-index`, `vm-background` (also the injections through both
+portals, Unicode spaces in a launcher, and launchers without a signal)
+and `vm-background-flatpak` (also a `flatpak` in the user's profile).
 
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
@@ -1911,11 +1969,11 @@ flatpak with the options injected in front of its own id (upstream). Covered by 
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
-| Background portal autostart, background monitor, dynamic-launcher portal | **exact** through the `flatpak` shim (§6.15) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). |
+| Background portal autostart, background monitor, dynamic-launcher portal | **exact** through the `flatpak` shim (§6.15) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). **Stricter**: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |
 | Chromium/Electron inner sandbox | see §9.2 | Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
 | host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
-| `flatpak run --command` for a flatnix app | **exact** through the `flatpak` shim (§6.15) | the command must be in the app's closure |
+| `flatpak run --command` for a flatnix app | **exact** through the `flatpak` shim (§6.15) | the command must be in the app's closure; from a shell, with another option first (`--user`): `run --command=…` alone is the portals' form, which runs only as a portal-written line |
 | `flatpak run --file-forwarding` for a flatnix app | **refused** by the shim (125) | apps can inject it into portal-written lines (§6.15); flatnix's own desktop entries forward files through flatnix-run |
 | `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | **unsupported** (refused by the shim, 125; `--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 

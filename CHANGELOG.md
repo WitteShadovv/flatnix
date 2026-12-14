@@ -77,13 +77,27 @@ The first release (v1). Everything below is new.
   systemd-xdg-autostart-generator unit, also through a `Terminal=true`
   entry's terminal), requires the invocation to be `flatpak run` of the
   entry's `X-Flatpak`/`X-XDP-Autostart` app (no other flatnix or Flatpak
-  app, no other subcommand). Pass-through keeps the caller's SIGPIPE
-  disposition and gives the real flatpak `flatpak` as argv[0].
+  app, no other subcommand). Without such an entry (launchers and
+  autostart programs that set no signal and may split the words
+  differently from GLib), a line of the portals' form
+  (`flatpak run --command=…`) runs only if it is exactly the line of an
+  autostart entry or launcher the portals wrote for the requested app.
+  Desktop entries are read exactly as GLib reads them (ASCII whitespace,
+  group headers, `g_shell_parse_argv`); an entry with a key that only
+  looks like `X-Flatpak`/`X-XDP-Autostart` is refused. An app id that is
+  also an installed Flatpak is run by the real `flatpak`. Pass-through
+  keeps the caller's SIGPIPE disposition and gives the real flatpak
+  `flatpak` as argv[0].
 - On by default without a system Flatpak; with `services.flatpak.enable`
   it is opt-in (`flatpakShim.enable = true` puts it in front of the
-  system's `flatpak`), with a warning naming what does not work without it.
-  Standalone Home Manager installs it but lets a host `flatpak` take every
-  call unless `flatpakShim.enable = true`; activation warns.
+  system's `flatpak`), with a warning naming what happens without it (the
+  lines reach the real Flatpak, through which an app can start an
+  installed Flatpak app with options of its choice). On NixOS its profile
+  comes before every other one in `PATH` (also the systemd user
+  manager's). Standalone Home Manager installs it but lets a host
+  `flatpak` take every call unless `flatpakShim.enable = true`; activation
+  warns, and also when the systemd user manager's `PATH` does not find the
+  shim first.
 - Without a real `flatpak`, the shim answers `flatpak ps` and
   `flatpak kill` for flatnix instances itself (`kill` checks that the
   process is that instance's sandbox).

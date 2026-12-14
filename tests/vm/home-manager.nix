@@ -29,8 +29,9 @@
 #   flatnix's own service file out and stops flatnix's running portal,
 #   which then cannot be started (ConditionPathExists); without the host
 #   file the file is linked again. The `flatpak` shim (architecture.md
-#   6.15) in ~/.nix-profile starts the app; with a host `flatpak` in PATH
-#   activation warns and the shim hands every call to it.
+#   6.15) in ~/.nix-profile starts the app (`run --command=…` first, the
+#   portals' form, only as a portal-written line); with a host `flatpak`
+#   in PATH activation warns and the shim hands every call to it.
 {
   pkgs,
   flatnixModule,
@@ -326,7 +327,13 @@ in
                   check(fp.startswith(HOME) and real.startswith("/nix/store/"), f"flatpak is {fp} -> {real}")
                   conf = json.loads(sh(f"cat {real.rsplit('/', 2)[0]}/share/flatnix-shim/config.json"))
                   check(conf["hostFlatpak"] == "yield" and conf["indexes"][0].startswith("/nix/store/"), f"{conf}")
-                  out = alice(f"flatpak run --command=flatnix-vmtest-strict-check {APP} --quick-info")
+                  # `run --command=…` first is the portals' form: from a
+                  # shell, with no portal-written entry of the app, refused
+                  st, out = machine.execute(
+                      as_alice(f"flatpak run --command=flatnix-vmtest-strict-check {APP} --quick-info 2>&1")
+                  )
+                  check(st == 125 and "flatpak run --user --command=" in out, f"portal-form line ran ({st}): {out}")
+                  out = alice(f"flatpak run --user --command=flatnix-vmtest-strict-check {APP} --quick-info")
                   got = parse_keyfile(json.loads(out.strip().splitlines()[-1])["flatpak_info"])
                   check(got["Application"]["name"] == APP, f"flatpak run started {got['Application']}")
                   # a host flatpak (a distribution's /usr/bin/flatpak, not in
@@ -352,5 +359,8 @@ in
                   sh(f"rm {host_fp}")
                   out = alice(f"{CFG['activation']}/activate 2>&1")
                   check("shim for flatnix apps is OFF" not in out, f"warning without a host flatpak:\n{out[-4000:]}")
+                  # the user manager's PATH finds the shim (~/.nix-profile/bin
+                  # through environment.d): no warning about it
+                  check("systemd user manager's PATH" not in out, f"user manager PATH warning:\n{out[-4000:]}")
     '';
 }
