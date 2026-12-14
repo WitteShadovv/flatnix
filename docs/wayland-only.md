@@ -218,9 +218,13 @@ Wayland session (§8, "Apps that declare Wayland but need X11"). The owner
 decided for keeping X11 only on positive evidence: the build checks, per
 app, whether what the app runs is an X11-only client, and keeps its X11
 only then. In every unclear case the app loses X11 exactly as without the
-detection (§2.2). The detection is **fail-closed**: a search it cannot
-finish, a toolkit it cannot see and a program it cannot read all remove
-X11.
+detection (§2.2). The detection is **fail-closed** where it can be: a
+search it cannot finish and a program it cannot read remove X11. A
+toolkit it cannot see removes X11 when nothing else is found, but not when
+the app also imports an X11 connection call somewhere: rule 3 below then
+keeps X11. That is the one fail-open case, and the search is made broad
+for it (it follows what wrappers name on search paths, item 4 below, and
+anything it finds only removes X11); see "Security".
 
 **When.** Only where the answer changes the result: the effective policy is
 `wayland-preferred`, no `apps.<name>.x11` sets it (the per-app key always
@@ -272,9 +276,12 @@ bounded like the desktop-component scan of architecture.md 5.1.1):
    autostart entries) and the store programs their wrapper scripts and
    binary wrappers *run*, up to four hops: a store path in command position
    of a script (`exec /nix/store/...`, the meaning of `Hit.exec`,
-   docs/spawn.md 6.5), or a C string of its own in a binary wrapper. A
-   store path a wrapper only names, in an environment value
-   (`export X=/nix/store/...`, `JAVA_HOME`) or an argument, is not followed;
+   docs/spawn.md 6.5), or, in a binary wrapper, the first argument of the
+   `makeCWrapper` command that makeBinaryWrapper embeds in it (without that
+   command: every C string of its own, a superset that includes
+   `--set-default` values). A program a wrapper only names, in an
+   environment value (`export X=/nix/store/...`, `JAVA_HOME`) or an
+   argument, is not followed as a program;
 2. the `DT_NEEDED` closure of every ELF file reached, plus the libraries an
    ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
    store path) that resolve in its own `RUNPATH` (sdl2-compat loads
@@ -285,7 +292,19 @@ bounded like the desktop-component scan of architecture.md 5.1.1):
    a relative path, `"$HERE/brave"`), and the shared objects under `lib/`
    of the package of a library of 2 (four levels down: the backends and
    plugins a toolkit loads from its own package, Qt 6's
-   `libQt6WaylandClient.so`). Links are followed into the store.
+   `libQt6WaylandClient.so`). Links are followed into the store;
+4. the shared objects a wrapper of 1 names (a script's text, a binary
+   wrapper's `makeCWrapper` command; not the `RUNPATH` strings of an
+   ordinary program): a library (`LD_PRELOAD`), and every shared object
+   under a directory with a `lib`, `lib32`, `lib64` or `libexec`
+   component, four levels down (`LD_LIBRARY_PATH`, `QT_PLUGIN_PATH`,
+   `GIO_EXTRA_MODULES`, `PYTHONPATH`; a bare store root counts as its
+   `lib/`), with their closures as in 2. The variable's name does not
+   matter. This is how a Qt 5 app's Wayland platform plugin is found
+   (qtwayland 5's `libxdg-shell.so` is only on `QT_PLUGIN_PATH`), and
+   Eclipse's SWT, which loads GTK 3 from `LD_LIBRARY_PATH` at run time.
+   Such a library may never be loaded; finding the marker in it only
+   removes X11, the safe direction.
 
 The first file with the marker ends the search; the manifest's
 `x11.detection.evidence` records the chain to it.
@@ -307,8 +326,7 @@ only `XtOpenApplication`, xeyes only `XtAppInitialize`; OpenJDK's
 is an X11 client library (libX11 calls libxcb's `xcb_connect`, libXt
 calls `XOpenDisplay`) and no evidence; so are weak references (optional
 calls), a name in `.rodata` only, and a file without section headers or
-`.dynsym`. The files that may carry the evidence are only code the app
-runs, in this order:
+`.dynsym`. The files that may carry the evidence are, in this order:
 
 1. the programs of rule 1 above (exec targets only, four hops);
 2. the libraries directly in the `DT_NEEDED` list of an ELF program of 1,
@@ -319,77 +337,109 @@ runs, in this order:
    `libawt_xawt.so` next to its `java` launcher, a vendor build's program
    under `opt/`).
 
+This is broader than the code the app runs: any ELF file of such a package
+counts, also one of another program in it (nedit's evidence is its `nc`)
+or of a runtime an exec target belongs to (a JRE), and a script's
+conditional command (`then /nix/store/…/bin/xmessage`) is an exec target
+too. The package's author decides all of these files, so this is no
+weaker than trusting the package's declared X11 (see "Security"). What a
+wrapper only names (item 4 above) is never evidence.
+
 This search runs only after a complete Wayland search found nothing, and
-covers a subset of what that search read, so its own bounds (the 4000
+covers a subset of what that search read, so its own bounds (the 8000
 files per app, the per-package listing) can only lose evidence, which
 removes X11.
 
 **Bounds** (of the Wayland search; any of them makes it incomplete, and an
-incomplete search removes X11): 4000 files and 1 GiB searched per app,
-256 MiB per file, four wrapper hops, 32 store paths followed per wrapper,
-256 `DT_NEEDED` entries and 64 `RUNPATH` directories per ELF file, 64
-`dlopen()` names per file, the directory depths and 1024 files per package
-above, 20000 directory entries per package; 2^20 dynamic symbols read per
-file for the evidence. `x11.detection.complete` is `false` when one of
+incomplete search removes X11): 8000 files and 1 GiB searched per app,
+256 MiB per file, four wrapper hops, 32 store paths followed and 64
+library paths named per wrapper, 256 `DT_NEEDED` entries and 64 `RUNPATH`
+directories per ELF file, 64 `dlopen()` names per file, 4096 files per
+package (emacs' own package has 1500 ELF files, its native-compiled
+`.eln`), 20000 directory entries per package, and the directory depths
+above. A depth bound cuts only when a file the search would read lies
+below it: the walk goes on below the bound without reading (within the
+20000 entries) to find out, so a deep tree of Python sources or javadoc is
+no cut. 2^20 dynamic symbols are read per file for the evidence. `x11.detection.complete` is `false` when one of
 them left something out. Results are cached per file and per package for
 the whole build, except a file the 1 GiB budget cut short.
 
-**Security.** The detection never adds X11, and in every case it cannot
-decide, X11 is removed, as without it. It is still not a boundary against
-a package that wants X11: the package decides its own content, so a
-program that imports `XOpenDisplay` and carries no xdg-shell code keeps the
-X11 it declared, which Flatpak would give it anyway. To enforce, set
-`apps.<name>.x11 = "wayland-preferred"` (rewritten without detection) or
-`security.flatnix.x11 = "deny"`; `"flatpak"` keeps X11 for an app the
-detection removed it from.
+**Security.** The detection never adds X11: an app keeps at most the X11
+it declared, which Flatpak would give it anyway. It removes X11 whenever
+its search is incomplete or finds Wayland window code or finds no X11-only
+evidence. The one case where it keeps X11 although the app could do
+without it (fail-open) is a Wayland backend the search cannot see (loaded
+from a computed path, extracted at run time, from a directory that no
+wrapper names) next to an X11 connection call it can see; item 4 above
+closes the case it was found in (a Qt 5 app whose qtwayland plugins are
+only on `QT_PLUGIN_PATH`). It is not a boundary against a package that
+wants X11: the package decides its own content, so a program that imports
+`XOpenDisplay` and carries no xdg-shell code keeps the X11 it declared. To
+enforce, set `apps.<name>.x11 = "wayland-preferred"` (rewritten without
+detection) or `security.flatnix.x11 = "deny"`; `"flatpak"` keeps X11 for
+an app the detection removed it from.
 
 **Measurements** (nixpkgs a349d4b, packages from cache.nixos.org, the
 search over each package's bins and desktop Exec targets as if it declared
 `wayland` + `x11`; "Flathub" is the display sockets of the app's x86_64
 Flathub entry, `w+x` = `wayland` + `x11` (the class the detection decides
 for), `w+fb` = `wayland` + `fallback-x11`, `w+x+fb` = all three, `x` =
-`x11` only, – = no entry; times with a warm page cache):
+`x11` only, – = no entry, ? = not looked up; times with a warm page cache;
+"before" is the result of the first version of this rule, without item 4
+and with a depth bound that cut on any directory):
 
 | package | Flathub | result | reason (first file) | time |
 |---|---|---|---|---:|
-| xterm 412 | – | **keep** | `.xterm-wrapped` imports `XtOpenApplication` | 0.04 s |
+| xterm 412 | – | **keep** | `.xterm-wrapped` imports `XtOpenApplication` | 0.11 s |
 | xeyes 1.3.1, xclock 1.2.1 | – | **keep** | the program imports `XtAppInitialize` / `XtOpenApplication` | 0.03 s |
-| st 0.9.3, feh 3.13.1, mupdf 1.28.5 (`mupdf-x11`) | – | **keep** | the program imports `XOpenDisplay` | ≤ 0.13 s |
-| cgoban 3.5.144 (Temurin JRE 17) | – | **keep** | `temurin-jre-bin-17/lib/libawt_xawt.so` imports `XOpenDisplay` (rule 3: the package of the `java` the wrapper runs) | 0.05 s |
-| gnome-calculator, gnome-text-editor | w+fb | drop | gtk4 `libgtk-4.so` | ≤ 0.01 s |
-| kate, krita, keepassxc, qbittorrent, featherpad, qview (Qt 6) | w+fb, x, w+x, w+fb, –, w+fb | drop | qtbase `libQt6WaylandClient.so` | ≤ 0.15 s |
-| obs-studio 33.0.3 | w+fb | drop | CEF `libcef.so` | 0.17 s |
-| mpv 0.42.0, blender 5.2.3 | w+x, w+fb | drop | the program | ≤ 0.01 s |
-| firefox 162.0, tor-browser 16.0.4 | w+x+fb, w+fb | drop | `libxul.so` | 0.03 s |
-| chromium 159, brave 1.100, element-desktop (Electron 44), signal-desktop (Electron 45), vscodium 1.143, zed-editor 1.31 | w+x, w+x, w+x, w+fb, w+fb, w+fb | drop | the browser/Electron/editor program | ≤ 0.18 s |
-| gimp 3.2.8, inkscape 1.4.4, libreoffice 26.8.3.1 | w+fb, w+x, w+fb | drop | gtk+3 `libgdk-3.so` | ≤ 0.28 s |
-| sdlpop 1.23, supertux 0.7.0.1, dosbox 0.74-3 | –, w+fb, w+fb | drop | sdl3 `libSDL3.so` (through sdl2-compat's `dlopen()`) | ≤ 0.01 s |
-| wine 11.0, wine-wow64 11.0 | w+x | drop | its `winewayland.so` | ≤ 0.14 s |
-| josm, logisim-evolution, digital, jameica (nixpkgs OpenJDK 21) | x, x, –, w+x | drop | gtk+3 `libgdk-3.so`: nixpkgs' OpenJDK links `libgtk-3.so.0` into every ELF file (`-lgtk-3`, for the GTK look and feel), so GTK 3's xdg-shell code is reached from `java` | ≤ 0.01 s |
-| freeplane 1.13.2, freemind 1.0.1 | w+x, – | drop | no evidence: the JDK is reached only through `JAVA_HOME` (named, not run); freeplane's search is also incomplete (javadoc deeper than eight levels) | ≤ 0.03 s |
-| git-cola, virt-manager, anki, qutebrowser, rednotebook, apostrophe, gnome-tweaks, protontricks (Python) | w+x, w+fb, w+fb, w+x+fb, w+x, w+fb, –, w+x | drop | no evidence: the interpreter loads the toolkit through `PYTHONPATH`/`GI_TYPELIB_PATH` | ≤ 0.05 s |
-| gajim 2.7.0, deluge 2.2.0 (Python) | w+fb | drop | incomplete (library packages deeper than `lib/`'s four levels) | 0.07 s |
-| nyxt 3.12.0 | w+x | drop | no evidence (WebKitGTK through an FFI at run time) | 0.04 s |
-| eclipse-java 4.41 | w+fb | drop | incomplete (its `plugins/` tree is deeper than eight levels) | 0.10 s |
-| vlc 3.0.24 (Qt 5) | x | drop | incomplete (python3's and samba's `lib/` deeper than four levels); deeper bounds find `lib/vlc/libvlc_xcb_events.so` importing `xcb_connect` | 0.96 s |
-| octave 11.3.0 | w+x | drop | incomplete; deeper bounds find `bin/octave-11.3.0` importing `XOpenDisplay` | 0.28 s |
-| Steam (`steam`, buildFHSEnv) | w+x | drop | no evidence: the FHS runScript starts `steam` by name; the client ships in `bootstraplinux_ubuntu12_32.tar.xz`, and of its 54 ELF files only the bundled `libX11.so.6` imports a connection call (`xcb_connect`), and it defines `XOpenDisplay`, so it is no evidence; the bootstrap client loads X11 at run time | 0.03 s |
+| st 0.9.3, feh 3.13.1, mupdf 1.28.5 (`mupdf-x11`) | – | **keep** | the program imports `XOpenDisplay` | ≤ 0.30 s |
+| gv, xfig, xcalc, nedit (Xt/Motif), dmenu, nsxiv, xfe (FOX), godot 3, tk (`wish`), dillo (FLTK 1.3), gnuplot (`libexec/gnuplot_x11`) | ? | **keep** | the program, a file of its package (nedit: its `nc`) or a library in its `DT_NEEDED` list (`libtk`, `libfltk`) imports a connection call | ≤ 0.25 s |
+| emacs 31.1 (the nixpkgs default, Lucid) | ? | **keep** (before: drop, incomplete) | `bin/emacs-31.1` imports `XOpenDisplay`; its own package has 1500 ELF files (native-compiled `.eln`), within the 4096 per package | 0.97 s |
+| octave 11.3.0 | w+x | **keep** (before: drop, incomplete) | `bin/octave-11.3.0` imports `XOpenDisplay`; the trees below the depth bounds hold no file to read | 0.45 s |
+| mumble 1.5.939 (Qt 5) | ? | drop (before: **keep**, wrong) | item 4: its binary wrapper puts qtbase 5's and qtwayland 5's plugin directories on `QT_PLUGIN_PATH`; qtbase's `platformthemes/libqgtk3.so` reaches gtk+3 `libgdk-3.so` first (qtwayland's `libxdg-shell.so` is next) | 0.14 s |
+| vlc 3.0.24, smplayer, sqlitebrowser, qpdfview, hydrogen, x2goclient (Qt 5) | x, ?, ?, ?, ?, ? | drop | as mumble (before: vlc incomplete, the others no evidence) | ≤ 1.06 s |
+| eclipse-java 4.41 | w+fb | drop | item 4: its wrapper puts webkitgtk's and gtk+3's `lib/` on `LD_LIBRARY_PATH` (SWT loads GTK 3 at run time); before: incomplete, a bound that deeper bounds would have lifted to a wrong keep (its bundled JRE's `libawt_xawt.so` is evidence) | 0.18 s |
+| cgoban 3.5.144 (Temurin JRE 17) | – | drop (before: **keep**) | item 4: Temurin's `java` wrapper puts gtk+3's `lib/` on `LD_LIBRARY_PATH` (AWT's GTK look and feel); the search cannot tell that AWT itself is X11-only. A false removal | 0.07 s |
+| josm, logisim-evolution, digital, jameica, sweethome3d (nixpkgs OpenJDK) | x, x, –, w+x, ? | drop | gtk+3 `libgdk-3.so`: nixpkgs' OpenJDK links `libgtk-3.so.0` into every ELF file (`-lgtk-3`, for the GTK look and feel) | ≤ 0.06 s |
+| freeplane 1.13.2, jedit 5.7.0 | w+x, ? | drop | item 4: the JDK named in `JAVA_HOME` (a bare store root: its `lib/`), whose libraries link GTK 3 (before: no evidence) | ≤ 0.04 s |
+| freemind 1.0.1 | – | drop | incomplete: the OpenJDK 8 JRE its `JAVA_HOME` names has shared objects deeper than four levels in `lib/` | 0.11 s |
+| gnome-calculator | w+fb | drop | gtk4 `libgtk-4.so` | 0.45 s |
+| kate, krita, keepassxc, qbittorrent, featherpad, qview, wireshark, copyq, flameshot (Qt 6) | w+fb, x, w+x, w+fb, –, w+fb, ?, ?, ? | drop | qtbase 6 `libQt6WaylandClient.so` or its `wayland-shell-integration/libxdg-shell.so` | ≤ 0.68 s |
+| obs-studio | w+fb | drop | CEF `libcef.so` | 0.29 s |
+| mpv 0.42.0, blender 5.2.3, alacritty, conky, godot 4 | w+x, w+fb, ?, ?, ? | drop | the program | ≤ 0.06 s |
+| kitty | ? | drop | its `glfw-wayland.so` | 0.16 s |
+| firefox 162.0, tor-browser | w+x+fb, w+fb | drop | `libxul.so` | ≤ 0.15 s |
+| brave 1.100, vscodium 1.143, zed-editor 1.31 | w+x, w+fb, w+fb | drop | the browser/Electron/editor program | ≤ 0.22 s |
+| gimp 3.2.8, inkscape 1.4.4, libreoffice, geany, mousepad, xournalpp, remmina, audacity | w+fb, w+x, w+fb, ?, ?, ?, ?, ? | drop | gtk+3 `libgdk-3.so` (audacity: qtbase 6) | ≤ 1.45 s |
+| sdlpop 1.23, supertux 0.7.0.1, dosbox, scrcpy, love | –, w+fb, w+fb, ?, ? | drop | sdl3 `libSDL3.so` (through sdl2-compat's `dlopen()`) | ≤ 0.30 s |
+| wine 11.0 | w+x | drop | its `winewayland.so` | 0.26 s |
+| tigervnc 1.16.2 | ? | drop | gst-plugins-base `libgstgl` (its `w0vncserver`, an ELF file of the own package, links pipewire, whose GStreamer plugin links it); `vncviewer` is X11-only (FLTK 1.3): a false removal | 0.51 s |
+| git-cola, qutebrowser (Python, Qt 6) | w+x, w+x+fb | drop | qtbase 6 `libxdg-shell.so` through the `PYTHONPATH` the wrapper names (item 4) | 0.10 s |
+| virt-manager, anki, gajim 2.7.0, nyxt 3.12.0 | w+fb, w+fb, w+fb, w+x | drop | gst-plugins-base `libgstgl` (before: no evidence or incomplete) | ≤ 0.28 s |
+| rednotebook, apostrophe, gnome-tweaks, protontricks, thonny (Python) | w+x, w+fb, –, w+x, ? | drop | no evidence: the interpreter loads the toolkit through `GI_TYPELIB_PATH` or imports tkinter (thonny before: incomplete) | ≤ 0.78 s |
+| Steam (`steam`, buildFHSEnv) | w+x | drop | no evidence: the FHS runScript starts `steam` by name; the client ships in `bootstraplinux_ubuntu12_32.tar.xz`, and of its 54 ELF files only the bundled `libX11.so.6` imports a connection call (`xcb_connect`), and it defines `XOpenDisplay`, so it is no evidence | 0.04 s |
+| arandr, avalonia-ilspy, gitk (gitFull) | ? | drop | no evidence (Python GTK 3, P/Invoke) or incomplete | ≤ 0.11 s |
 
-So the X11-only programs (xterm, xeyes, xclock, st, feh, mupdf) and a Java
-app on an X11-only JRE keep X11, and every Wayland-capable app of the
-earlier measurement, the Python apps, Nyxt and Eclipse lose it. Apps that
+So the X11-only programs (xterm, xeyes, xclock, st, feh, mupdf, the Xt,
+Motif, FOX, FLTK and Tk programs, emacs' Lucid build, Octave) keep X11,
+and every Wayland-capable app of the measurement loses it, including
+mumble, whose first version of this rule kept X11 (fail-open). Apps that
 lose X11 although they need it (*false removals*, the price of
-fail-closed): Java apps on nixpkgs' OpenJDK (its forced GTK 3 dependency is
-Wayland window code to the search) or on a JDK named only in `JAVA_HOME`,
-the Steam client, VLC 3 and Octave (incomplete searches), and Python X11
-programs; each needs `apps.<name>.x11 = "flatpak"`.
+fail-closed): Java apps (nixpkgs' OpenJDK links GTK 3; Temurin's wrapper
+puts GTK 3 on `LD_LIBRARY_PATH`), tigervnc's viewer (its package's VNC
+server reaches GStreamer's GL library), the Steam client, Python X11
+programs (Tk), emacs' GTK 3 build and xscreensaver (GTK 3 forced to X11),
+and apps whose X11 code is loaded in ways the search cannot see
+(avalonia-ilspy, Steam); each needs `apps.<name>.x11 = "flatpak"`.
 
-The depth bounds were kept on purpose: with 32 levels instead of eight and
-four, VLC and Octave are kept (right), but so is Eclipse, whose bundled
-JustJ JRE carries `libawt_xawt.so` while its SWT/GTK 3 user interface is
-extracted from jars at run time and invisible to the search (wrong). A
-complete search is therefore no proof either; it only makes the evidence
-count.
+The depth bounds cut only where they hide a file the search would read:
+directories deeper than eight levels (own package) or four (`lib/`, named
+directories) are still listed, without reading, within the 20000
+entries per package, and only a shared object or an ELF file there makes
+the search incomplete. A complete search is still no proof that the app
+has no Wayland code (a toolkit extracted at run time is invisible); it
+only makes the evidence count, and item 4 is there to make such toolkits
+visible where a wrapper names them.
 
 ## 3. (b) Landlock scoping
 

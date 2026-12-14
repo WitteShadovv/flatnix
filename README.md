@@ -102,16 +102,18 @@ Two defaults are stricter than Flatpak
   `fallback-x11` does. The only exception is an app whose programs are
   X11-only clients: the build keeps its X11 when nothing the app runs
   carries Wayland window code (xdg-shell client code in the programs, the
-  libraries they link or `dlopen()`, the app's own packages and its
-  toolkits' plugins), that search was complete, and a program it runs, a
-  file of that program's package or a library it links directly imports an
-  X11 connection call (`XOpenDisplay`, `xcb_connect`, the X Toolkit's
-  `XtOpenApplication` and kin): xterm, xeyes, st, feh, mupdf-x11, a Java app
-  on an X11-only JRE (`CHECK: X11 kept: <program> uses X11 (imports
-  <symbol>) and has no Wayland client code`). Every unclear case loses
-  X11 (fail-closed): Python apps, toolkits loaded at run time, an
-  incomplete search, nixpkgs' OpenJDK (it links GTK 3 into every JVM), the
-  Steam client (`CHECK: X11 removed (wayland-preferred): no Wayland window
+  libraries they link or `dlopen()`, the app's own packages, its
+  toolkits' plugins and the library directories its wrappers name, such as
+  a Qt 5 app's `QT_PLUGIN_PATH`), that search was complete, and a program
+  it runs, a file of that program's package or a library it links directly
+  imports an X11 connection call (`XOpenDisplay`, `xcb_connect`, the X
+  Toolkit's `XtOpenApplication` and kin): xterm, xeyes, st, feh,
+  mupdf-x11, emacs' default Lucid build, Octave (`CHECK: X11 kept:
+  <program> uses X11 (imports <symbol>) and has no Wayland client code`).
+  Every unclear case loses X11 (fail-closed): Python apps, toolkits loaded
+  at run time, an incomplete search, Java apps (nixpkgs' OpenJDK links
+  GTK 3 into every JVM, Temurin's wrapper puts it on `LD_LIBRARY_PATH`),
+  the Steam client (`CHECK: X11 removed (wayland-preferred): no Wayland window
   code found, but no X11-only evidence either`); see
   [`docs/wayland-only.md` 2.6](docs/wayland-only.md#26-x11-client-detection-owner-decision-2026-12-14)
   for the rule and the measurements. The detection never adds X11; a
@@ -438,14 +440,14 @@ the FileChooser and Documents portals.
   `wayland-preferred` (the default) rewrites exactly that. Only an app the
   build can show to be an X11-only client keeps its X11
   ([`docs/wayland-only.md` 2.6](docs/wayland-only.md#26-x11-client-detection-owner-decision-2026-12-14)):
-  X11-only programs (xterm, st, feh) and Java apps on an X11-only JRE. The
+  X11-only programs (xterm, st, feh, emacs' Lucid build). The
   others that need X11 have no window on a Wayland session until
   `apps.<name>.x11 = "flatpak"` is set:
-  apps whose X11 use the detection cannot see (Python apps with Tk or an
-  X11-only toolkit, a JDK reached only through `JAVA_HOME`, the Steam
-  client, which an FHS script starts by name, and Java apps on nixpkgs'
-  OpenJDK, which links GTK 3 and with it GTK's Wayland code into every
-  JVM), apps whose search a bound cut short (VLC 3, Octave), and apps whose
+  apps whose X11 use the detection cannot see or tell apart (Python apps with Tk or an
+  X11-only toolkit, the Steam client, which an FHS script starts by name,
+  Java apps, whose JDK links GTK 3 (nixpkgs' OpenJDK) or puts it on
+  `LD_LIBRARY_PATH` (Temurin), and with it GTK's Wayland code, and
+  tigervnc's viewer), apps whose search a bound cut short, and apps whose
   toolkit has a Wayland backend that they do not use (they pick X11 in
   code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
   `SDL_VIDEODRIVER=x11` in their own environment or Exec line, or link a

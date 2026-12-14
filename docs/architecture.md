@@ -107,8 +107,10 @@ in a program the group runs, and they are trivial to forge. Under
 `spawn.enable` is false (Home Manager without Spawn, library users). The
 programs a group runs are its executables, its entries' `Exec` targets and
 the store paths their wrappers exec. A path a wrapper only names (an
-environment value, an argument) is not one, but a binary wrapper's
-`setenv()` values cannot be told apart from its exec target, so they count.
+environment value, an argument) is not one. A binary wrapper's exec
+target is the first argument of the `makeCWrapper` command that
+makeBinaryWrapper embeds in it; without that command its `setenv()`
+values cannot be told apart from its exec target, so they count.
 A large program of the package's own outputs counts too when a program of
 that chain names its file name after a `/` (vendor launch scripts:
 `"$HERE/brave"`). With `zypak` or `disabled`, a forged signal weakens
@@ -711,8 +713,9 @@ name).
    (docs/wayland-only.md §2.6, fail-closed): no program of the group (bins
    and entry Exec targets, through the programs their wrappers exec), no
    library in its `DT_NEEDED` closure or named for `dlopen()` and found
-   in a `RUNPATH`, no ELF file of the package of such a program and no
-   shared object under `lib/` of the package of such a library carries
+   in a `RUNPATH`, no ELF file of the package of such a program, no
+   shared object under `lib/` of the package of such a library and none
+   in a library directory a wrapper of the group names carries
    xdg-shell client code (`xdg_wm_base` in `.rodata`;
    `component.ExecScanner.wayland_window`), that search was complete, and
    a program of the group, an ELF file of its package or a library

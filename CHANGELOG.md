@@ -126,18 +126,23 @@ The first release (v1). Everything below is new.
   their X11. The build keeps it only on positive evidence and removes it
   in every unclear case (fail-closed): no Wayland window code (xdg-shell,
   `xdg_wm_base`) in the programs the app runs (exec targets of its wrappers
-  only), the libraries they link or `dlopen()` through their `RUNPATH`, the
-  ELF files of the app's own packages and the shared objects under `lib/`
-  of the packages of those libraries; that search complete (no bound cut
-  it short); and a program the app runs, an ELF file of its package or a
+  only; of a binary wrapper, the first argument of its embedded
+  `makeCWrapper` command), the libraries they link or `dlopen()` through
+  their `RUNPATH`, the ELF files of the app's own packages, the shared
+  objects under `lib/` of the packages of those libraries and the shared
+  objects in the library directories its wrappers name (`QT_PLUGIN_PATH`,
+  `LD_LIBRARY_PATH`, whatever the variable); that search complete (no
+  bound cut it short; a depth bound only when it hides a file to read);
+  and a program the app runs, an ELF file of its package or a
   library directly in its `DT_NEEDED` list imports an X11 connection call
   (`XOpenDisplay`, `xcb_connect`, the X Toolkit's `XtOpenApplication` and
   kin) as an undefined dynamic symbol, which linking libX11 alone does not
   do (docs/wayland-only.md 2.6, with measurements: xterm, xeyes, st, feh,
-  mupdf-x11 and a Java app on Temurin keep X11; GTK, Qt 6, SDL,
+  mupdf-x11, emacs' Lucid build and Octave keep X11; GTK, Qt 5 and 6, SDL,
   Electron/Chromium, Firefox, Wine, Python, Eclipse and Nyxt apps lose it,
-  and so do apps that need X11 but that the detection cannot see through:
-  Java apps on nixpkgs' OpenJDK, which links GTK 3, the Steam client, VLC 3).
+  and so do apps that need X11 but that the detection cannot tell apart:
+  Java apps, whose JDK links GTK 3 or puts it on `LD_LIBRARY_PATH`,
+  tigervnc's viewer, the Steam client).
   The report says `CHECK: X11 kept: <program> uses X11 (imports <symbol>)
   and has no Wayland client code` or `CHECK: X11 removed
   (wayland-preferred): no Wayland window code found, but no X11-only
