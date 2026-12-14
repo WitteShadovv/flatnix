@@ -54,7 +54,9 @@ The first release (v1). Everything below is new.
   `enable`) wraps a tool's programs so they run with the project directory
   read-write, a private home `~/.var/cli/<name>` as `$HOME` (the tool keeps
   its configuration and login there; nothing is configured per tool or
-  per project format), the paths you list in `projectReadOnly` read-only,
+  per project format), the paths you list in `projectReadOnly` read-only
+  (the module warns while it is unset: files the host runs by itself,
+  such as hooks or `.envrc`, are otherwise writable by the tool),
   and no session bus, display, network, SSH agent or Nix daemon unless
   granted. `projectRootMarkers` makes the project the nearest directory
   with one of the names you list. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or

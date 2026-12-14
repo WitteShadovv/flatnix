@@ -520,17 +520,23 @@ let
           '';
         };
         projectReadOnly = mkOption {
-          type = types.listOf (types.strMatching "[^/].*");
-          default = [ ];
+          type = types.nullOr (types.listOf (types.strMatching "[^/].*"));
+          default = null;
           example = [ ".envrc" ];
           description = ''
             Project-relative paths made read-only: name the files in your
             projects that something on your host runs or reads as
-            configuration. A missing path (or its first missing parent) is
-            masked by an empty read-only directory, the directories above it
-            cannot be renamed, and a symbolic link on the way refuses the
-            launch. Files the tool creates elsewhere in the project are not
-            covered.
+            configuration (hook directories, a repository's configuration,
+            files a shell extension loads on `cd`). Without this the tool
+            can write such files and the host runs them later, outside the
+            sandbox. A missing path (or its first missing parent) is masked
+            by an empty read-only directory, the directories above it cannot
+            be renamed, and a symbolic link on the way refuses the launch.
+            Files the tool creates elsewhere in the project are not covered.
+
+            `null` (the default) protects nothing and makes the module warn;
+            `[ ]` protects nothing without the warning (you checked that
+            nothing on your host runs files from your projects implicitly).
           '';
         };
         homePerProject = mkOption {

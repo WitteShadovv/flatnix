@@ -22,6 +22,7 @@ let
     name: e:
     glue.flatnixLib.wrapCli {
       inherit name nixPackage;
+      projectReadOnly = if e.projectReadOnly == null then [ ] else e.projectReadOnly;
       inherit (e)
         package
         programs
@@ -29,7 +30,6 @@ let
         shell
         projectDir
         projectRootMarkers
-        projectReadOnly
         homePerProject
         network
         portals
@@ -63,6 +63,10 @@ let
     default = defaultShell;
   };
 
+  # Entries whose project has no read-only paths and whose user has not said
+  # that this is intended (`projectReadOnly = [ ]`).
+  unprotected = lib.attrNames (lib.filterAttrs (_: e: e.projectReadOnly == null) entries);
+
   daemonEntries = lib.attrNames (lib.filterAttrs (_: e: e.allowNixDaemon) entries);
   offlineDaemon = lib.attrNames (lib.filterAttrs (_: e: e.allowNixDaemon && !e.network) entries);
   nonRootTrusted = if trustedUsers == null then [ ] else lib.filter (u: u != "root") trustedUsers;
@@ -75,6 +79,7 @@ let
     ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
+    ++ lib.optional (e.projectReadOnly == null) "CHECK: no projectReadOnly"
     ++ lib.optional e.inheritPath "inherit PATH"
     ++ lib.optional e.homePerProject "home per project"
     ++ lib.optional (e.permissions != [ ]) "permissions ${lib.concatStringsSep " " e.permissions}"
@@ -117,7 +122,16 @@ in
     );
 
   warnings =
-    lib.optional (daemonEntries != [ ]) ''
+    lib.optional (unprotected != [ ]) ''
+      security.flatnix.cli: ${lib.concatStringsSep ", " unprotected} can write every
+      file of the project, including files that programs on your host run or obey
+      without asking (hook directories, a repository's configuration, files a shell
+      extension loads on `cd`). Such a file runs outside the sandbox the next time
+      that program runs in the project. List them in projectReadOnly, or set
+      projectReadOnly = [ ] if nothing on your host does this (docs/cli-sandbox.md
+      §4.3, §5.4).
+    ''
+    ++ lib.optional (daemonEntries != [ ]) ''
       security.flatnix.cli: ${lib.concatStringsSep ", " daemonEntries} can use the Nix
       daemon (allowNixDaemon): the tool can build and realise arbitrary derivations
       through it, see the whole /nix/store, and fill the disk.

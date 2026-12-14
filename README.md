@@ -439,6 +439,18 @@ security.flatnix.cli.my-agent = {
 };
 ```
 
+> **Warning: the tool can plant code that your host runs by itself.** The
+> project is writable, and some programs on your host run or obey files
+> in it without asking: a version-control tool's hooks and repository
+> configuration, a `.envrc` that direnv loads on `cd`, a shell prompt
+> that calls such tools on every `cd`. Whatever the tool writes there
+> runs **outside the sandbox**. flatnix protects none of these by
+> default, because it knows no tool or project format: list them in
+> `projectReadOnly` (below). Until you set `projectReadOnly` (`[ ]` if
+> nothing on your host does this), the module prints a warning for the
+> entry. Even a complete list does not cover files the tool **adds**
+> (see "What the tool still has").
+
 The programs in the package's `bin/` are then wrappers. Each starts in a
 sandbox with:
 
@@ -490,6 +502,9 @@ security.flatnix.cli.my-agent = {
   binds = [ { src = "~/.gitconfig"; optional = true; } ];  # your identity, read-only
 };
 ```
+
+For direnv, `projectReadOnly = [ ".envrc" ]`; add every file that
+something on your host runs or loads from a project.
 
 `projectReadOnly` makes each listed path read-only (a missing one, or its
 first missing parent, is masked by an empty read-only directory), keeps

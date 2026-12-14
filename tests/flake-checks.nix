@@ -343,6 +343,8 @@ in
             dev = {
               allowNixDaemon = true;
             };
+            # explicit `[ ]`: no projectReadOnly warning
+            quiet.projectReadOnly = [ ];
           };
           cliShell.default = "tool";
         };
@@ -399,8 +401,11 @@ in
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
     ) "eval-cli: no hiPrio wrapper for cli.tool";
     assert lib.assertMsg (shell != null) "eval-cli: flatnix-shell is not installed";
-    assert lib.assertMsg (builtins.length cliWarnings == 3)
-      "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
+    assert lib.assertMsg (builtins.length cliWarnings == 4)
+      "eval-cli: want 4 cli warnings (projectReadOnly, daemon, offline daemon, trusted users), got ${toString cliWarnings}";
+    assert lib.assertMsg
+      (lib.any (lib.hasPrefix "security.flatnix.cli: dev, tool can write every") cliWarnings)
+      "eval-cli: the projectReadOnly warning does not name exactly dev and tool";
     assert lib.assertMsg (lib.any (lib.hasInfix "alice") cliWarnings)
       "eval-cli: trusted user not named";
     assert lib.assertMsg (bad { "bad name" = { }; } != [ ]) "eval-cli: an invalid name is accepted";

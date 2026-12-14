@@ -57,6 +57,17 @@ that holds that directory and a private home `~/.var/cli/my-agent`. The tool
 keeps its configuration, state and login there. You log in once, inside the
 sandbox, and flatnix never needs to know where any tool keeps its files.
 
+> **Warning: residual host escape (§4.3).** The project is writable,
+> and programs on the host run some project files by themselves:
+> version-control hooks and configuration, a `.envrc` that direnv loads
+> on `cd`. A tool that writes them gets code run **outside the sandbox**.
+> flatnix has no built-in list of such files (§2): the user names them in
+> `projectReadOnly` (§5.4), for example
+> `projectReadOnly = [ ".git/config" ".git/hooks" ".envrc" ];`.
+> While `projectReadOnly` is unset (`null`, the default) the module warns
+> for the entry; `[ ]` says "nothing to protect" and silences it.
+> Whether flatnix should ship a default here is open (§10).
+
 A second front end, `flatnix-shell [dir]`, starts a shell (or a given
 command) in the same kind of sandbox: a lightweight dev container limited to
 one project.
@@ -380,7 +391,10 @@ Then:
 `projectReadOnly` (list of project-relative paths, default `[ ]`) is where
 you name the files in your projects that something on the host runs or
 obeys: `.envrc`, a hook directory, a repository's configuration. The
-default is empty because those names depend on your projects and tools.
+default is `null`, which protects nothing, because those names depend on
+your projects and tools; the module then warns for the entry (§6.1).
+`[ ]` also protects nothing but states that this is
+intended and silences the warning.
 For each entry the launcher walks the path from the root (C4):
 
 * the path itself, or the first component on the way that is a file
@@ -620,7 +634,7 @@ which only governs GUI wrapping):
 | `shell` | package | `pkgs.bashInteractive` | `flatnix-shell`'s default command (`meta.mainProgram` or `bin/<pname>`) |
 | `projectDir` | either (enum `"cwd"`) path | `"cwd"` | §5.3 |
 | `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
-| `projectReadOnly` | listOf str | `[ ]` | project-relative paths made read-only (§5.4) |
+| `projectReadOnly` | nullOr (listOf str) | `null` | project-relative paths made read-only (§5.4); `null` protects nothing and makes the module warn, `[ ]` protects nothing silently |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
 | `portals` | bool | `false` | session-bus proxy with portal access only (§5.5) |
@@ -824,6 +838,16 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   path, `repositoryMetadata`, `cwd-git-root` and `gitConfig` are removed,
   and the generic `projectRootMarkers` takes the place of the root search
   (§11).
+* **Owner (open):** should anything protect host-executed project files
+  by default? Without `projectReadOnly` the tool can write files the host
+  later runs by itself (VCS hooks and configuration, `.envrc`): a sandbox
+  escape that needs no action beyond `cd` or `git status`. A built-in
+  list would be per-tool knowledge (§2), so today there is none: the
+  module warns for every entry with `projectReadOnly = null`, and the
+  README and §4.3 show how to set it. Alternatives: keep the warning;
+  make the option mandatory (an assertion instead of a warning); or a
+  generic default such as read-only dot-directories at the project root
+  (protects more, breaks tools that write their own dot-directories).
 * `network` default: `false` (least privilege, and most agents need it, so
   the user must say so) or `true`?
 * A private network mode (`network = "isolated"`: `pasta` with no host
