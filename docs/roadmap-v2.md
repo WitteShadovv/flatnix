@@ -225,6 +225,9 @@ option 1 below (upstream flatpak-portal with `FLATPAK` pointing at flatnix)
 but with a dedicated binary, `flatnix-spawn`, instead of the shim, and with
 `--usr-fd`/`--app-fd` supported for same-app relaunches (pressure-vessel
 needs them). The study below is kept for its source references.
+**Decided (2026-12-14):** Spawn is on by default through flatnix's own
+portal unit; routing the system Flatpak's portal through `flatnix-spawn` is
+an opt-in (`spawn.interceptFlatpakPortal`, spawn.md D2a, §2.2).
 **Status:** sandbox-mode sub-sandboxes are implemented (P1, spawn.md §12);
 relaunches, zypak and FHS mode are next.
 

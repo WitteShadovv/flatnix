@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-spawn: org.freedesktop.portal.Flatpak Spawn for flatnix apps
-# (docs/spawn.md 10.2) with the real flatpak-portal (mode B:
-# services.flatpak.enable, FLATPAK set to flatnix-spawn by a drop-in).
+# (docs/spawn.md 10.2). Default mode (A): no system Flatpak, flatnix's own
+# flatnix-flatpak-portal.service owns the bus name. With
+# `intercept = true` (vm-spawn-intercept, mode B): services.flatpak.enable
+# and spawn.interceptFlatpakPortal, FLATPAK of the system's
+# flatpak-portal.service set to flatnix-spawn by a drop-in.
 # A test client inside a flatnix sandbox (spawnclient.py) issues raw Spawn
 # calls; the payload (spawnprobe.py) reports what the sub-sandbox allows.
 #
-#   * wiring: flatpak-portal.service runs with FLATPAK = the flatnix-spawn
-#     program; run-environ names the instance;
+#   * wiring: the portal unit of the mode is the one D-Bus activates and
+#     runs with FLATPAK = the flatnix-spawn program, the other one is not
+#     there; mode A's program refuses non-flatnix callers (no realFlatpak);
+#     run-environ names the instance;
 #   * a host process (no sandbox, no proxy) cannot use Spawn;
 #   * spawn = none: every request exits 125;
 #   * sandbox mode: /.flatpak-info sandbox=true and an own instance, no
@@ -47,6 +52,7 @@
   flatnixModule,
   common,
   preconditionsOnly ? false,
+  intercept ? false,
   ...
 }:
 
@@ -76,7 +82,7 @@ let
   );
 in
 {
-  name = "flatnix-spawn";
+  name = if intercept then "flatnix-spawn-intercept" else "flatnix-spawn";
 
   nodes.machine =
     { ... }:
@@ -85,9 +91,10 @@ in
         flatnixModule
         common.sessionModule
       ];
-      services.flatpak.enable = true;
+      services.flatpak.enable = intercept;
       security.flatnix = {
         enable = true;
+        spawn.interceptFlatpakPortal = intercept;
         # the override directory must stay out of reach of sub-sandboxes too
         runtimeOverrides = true;
         spawn.maxInstances = 3;
@@ -121,6 +128,7 @@ in
         stubConfig = "${stubConfig}";
         stub = "${stub}";
         spawnBin = "${nodes.machine.security.flatnix.package}/bin/flatnix-spawn";
+        inherit intercept;
       }
       // common.nodeCfg nodes
     )
@@ -161,8 +169,29 @@ in
           start_session()
           if CFG["preconditionsOnly"]:
               raise SystemExit(0)
-          env = alice("systemctl --user show flatpak-portal.service -p Environment")
-          check("flatnix-spawn-program" in env, f"flatpak-portal has no flatnix FLATPAK: {env}")
+          # D-Bus activation of org.freedesktop.portal.Flatpak starts the
+          # unit of this mode; the other one does not exist.
+          alice(f"{CFG['gdbus']} call --session --dest org.freedesktop.portal.Flatpak "
+                "--object-path /org/freedesktop/portal/Flatpak "
+                "--method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.Flatpak version")
+          UNIT, OTHER = (("flatpak-portal", "flatnix-flatpak-portal") if CFG["intercept"]
+                         else ("flatnix-flatpak-portal", "flatpak-portal"))
+          check(alice(f"systemctl --user is-active {UNIT}.service || true").strip() == "active",
+                f"{UNIT}.service did not start on activation")
+          env = alice(f"systemctl --user show {UNIT}.service -p Environment")
+          check("flatnix-spawn-program" in env, f"{UNIT} has no flatnix FLATPAK: {env}")
+          other = alice(f"systemctl --user show {OTHER}.service -p LoadState").strip()
+          check(other == "LoadState=not-found", f"{OTHER}.service exists: {other}")
+          prog = next(w for w in env.replace("Environment=", "").split() if w.startswith("FLATPAK="))[8:]
+          if not CFG["intercept"]:
+              # flatnix-only: a call that is not from a flatnix instance is
+              # refused (no realFlatpak), nothing runs
+              sh("rm -f /tmp/vmtest-modea-ran")
+              st, _out = machine.execute(as_alice(
+                  f"env -u FLATNIX_INSTANCE_ID {prog} run --sandbox --command=/bin/sh "
+                  "org.example.Real/x86_64/stable -c 'touch /tmp/vmtest-modea-ran'"))
+              check(st == 125, f"mode A program with a non-flatnix caller exited {st}")
+              check(machine.execute("test -e /tmp/vmtest-modea-ran")[0] != 0, "mode A ran a non-flatnix call")
           _r, prof_path, _o = wrapper_script(CLIENT)
           prof = read_json(prof_path)
           APP = prof["appId"]

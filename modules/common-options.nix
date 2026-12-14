@@ -891,15 +891,61 @@ in
         {
           type = types.bool;
           description = ''
-            Wire flatpak-portal (`org.freedesktop.portal.Flatpak`) to
-            `flatnix-spawn`, so that flatnix apps can start sub-sandboxes
-            (Spawn, `flatpak-spawn --sandbox`, zypak; docs/spawn.md 2.2).
-            Non-flatnix callers (real Flatpak apps) are passed to
-            `spawn.realFlatpak` unchanged. Which apps may call Spawn is
+            Spawn support for flatnix apps (`org.freedesktop.portal.Flatpak`:
+            sub-sandboxes, `flatpak-spawn --sandbox`, zypak; docs/spawn.md
+            2.2). flatnix runs its own copy of flatpak-portal
+            (`flatnix-flatpak-portal.service`, owning
+            `org.freedesktop.portal.Flatpak`) with `FLATPAK` set to
+            `flatnix-spawn`; Spawn calls from anything that is not a flatnix
+            instance are refused. Which apps may call Spawn is
             `spawn.defaultAccess` / `apps.<name>.spawn`.
+
+            There is only one owner of that bus name per session, and every
+            Spawn client hard-codes it. ${
+              if isNixOS then
+                ''
+                  With `services.flatpak.enable` the system's flatpak-portal
+                  owns it, so evaluation fails until you choose: set
+                  `spawn.interceptFlatpakPortal = true` (flatnix apps get
+                  Spawn through the system's portal) or `spawn.enable = false`.''
+              else
+                ''
+                  Standalone, activation fails if another
+                  `org.freedesktop.portal.Flatpak.service` (a host Flatpak) is
+                  found, until you set `spawn.interceptFlatpakPortal = true`
+                  or `spawn.enable = false`.''
+            }
           '';
         }
-        // dflt [ "spawn" "enable" ] isNixOS null
+        // dflt [ "spawn" "enable" ] true null
+      );
+      interceptFlatpakPortal = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Opt-in: route the Spawn calls of the real Flatpak's portal through
+            `flatnix-spawn`, so that flatnix apps get Spawn while a Flatpak
+            installation owns `org.freedesktop.portal.Flatpak`.
+            flatnix-spawn starts sub-sandboxes for flatnix callers and
+            `execv`s `spawn.realFlatpak` with argv, environment and fds
+            unchanged for every other caller (real Flatpak apps), so a bug
+            in flatnix-spawn's caller check would affect them.
+            ${
+              if isNixOS then
+                ''
+                  Needs `services.flatpak.enable`; adds a drop-in with
+                  `FLATPAK=<flatnix-spawn>` to the user unit
+                  `flatpak-portal.service`. Run `systemctl --user restart
+                  flatpak-portal` once after switching.''
+              else
+                ''
+                  Needs `spawn.realFlatpak`; flatnix's own portal unit then
+                  also serves real Flatpak apps (its D-Bus service file in
+                  `$XDG_DATA_HOME` shadows the host's).''
+            }
+          '';
+        }
+        // dflt [ "spawn" "interceptFlatpakPortal" ] false null
       );
       defaultAccess = mkOption (
         {
@@ -922,7 +968,7 @@ in
       flatpakPortalPackage = mkOption (
         {
           type = types.package;
-          description = "Provides `libexec/flatpak-portal` when flatnix runs the portal itself (no `services.flatpak.enable`).";
+          description = "Provides `libexec/flatpak-portal` for flatnix's own portal unit (`flatnix-flatpak-portal.service`; not used with `interceptFlatpakPortal` on NixOS).";
         }
         // dflt [ "spawn" "flatpakPortalPackage" ] pkgs.flatpak "pkgs.flatpak"
       );
@@ -930,9 +976,11 @@ in
         {
           type = types.nullOr types.str;
           description = ''
-            The real `flatpak` for Spawn calls from non-flatnix callers
-            (`null`: such calls are refused). NixOS: set automatically when
-            `services.flatpak.enable` is on.
+            The real `flatpak` for Spawn calls from non-flatnix callers, used
+            only with `spawn.interceptFlatpakPortal` (`null`: such calls are
+            refused). NixOS: `''${services.flatpak.package}/bin/flatpak` when
+            `null`; standalone Home Manager: required with
+            `interceptFlatpakPortal`.
           '';
         }
         // dflt [ "spawn" "realFlatpak" ] null null

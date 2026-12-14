@@ -11,21 +11,29 @@ The first release (v1). Everything below is new.
 
 ### Spawn (v2, phase P1)
 
-- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps: sub-sandboxes
-  (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream flatpak-portal
-  stays the D-Bus front end; its `FLATPAK` program is the new
-  `flatnix-spawn`, which passes real Flatpak apps to the real `flatpak`
-  unchanged and builds sub-sandboxes for flatnix apps that are strictly
-  narrower than the caller (docs/spawn.md). Every launch writes an
-  instance record (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
+- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps, on by default:
+  sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream
+  flatpak-portal stays the D-Bus front end; its `FLATPAK` program is the new
+  `flatnix-spawn`, which builds sub-sandboxes for flatnix apps that are
+  strictly narrower than the caller (docs/spawn.md). By default flatnix
+  runs its own portal (`flatnix-flatpak-portal.service`) for flatnix apps
+  and leaves Flatpak alone. Every launch writes an instance record
+  (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
   `FLATNIX_INSTANCE_ID` into `run-environ`.
-- Options `spawn.{enable,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
+- Opt-in `spawn.interceptFlatpakPortal`: the system Flatpak's
+  `flatpak-portal.service` starts `flatnix-spawn`, which passes real Flatpak
+  apps' Spawn calls to the real `flatpak` unchanged. With
+  `services.flatpak.enable` the build fails until this or
+  `spawn.enable = false` is chosen (both portals need the same bus name);
+  standalone Home Manager checks for a host Flatpak's portal at activation.
+- Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
   and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
 - Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
   CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
   to the spawned process.
-- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn` and
-  `eval-spawn-portal-version`.
+- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn`
+  (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
+  `eval-spawn-modes` and `eval-spawn-portal-version`.
 
 ### Sandboxing
 

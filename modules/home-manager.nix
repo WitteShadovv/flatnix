@@ -33,7 +33,7 @@ let
 
   spawnWiring = import ./spawn.nix {
     inherit lib pkgs cfg;
-    inherit (cfg.spawn) realFlatpak;
+    realFlatpak = if cfg.spawn.interceptFlatpakPortal then cfg.spawn.realFlatpak else null;
   };
 
   common = import ./common-options.nix {
@@ -235,8 +235,9 @@ in
 
       # Spawn, standalone only (inside NixOS the NixOS module wires the portal):
       # flatnix runs flatpak-portal as a user unit with its own D-Bus service
-      # file (docs/spawn.md 2.2, mode A). Off by default: HM cannot see whether
-      # a system Flatpak already provides org.freedesktop.portal.Flatpak.
+      # file (docs/spawn.md 2.2, mode A). HM cannot see a host Flatpak at
+      # evaluation time, so activation checks for one before the service
+      # file (which would shadow the host's) is linked.
       (lib.mkIf (!insideNixOS && cfg.spawn.enable) {
         systemd.user.services.${spawnWiring.unitName} = {
           Unit = {
@@ -252,10 +253,34 @@ in
         };
         xdg.dataFile."dbus-1/services/org.freedesktop.portal.Flatpak.service".text =
           spawnWiring.dbusServiceText;
+        home.activation = lib.mkIf (!cfg.spawn.interceptFlatpakPortal) {
+          flatnixSpawnHostPortal = {
+            after = [ ];
+            before = [ "writeBoundary" ];
+            data = spawnWiring.hostPortalCheck;
+          };
+        };
         assertions = [
           {
             assertion = spawnWiring.portalVersionOk;
             message = spawnWiring.portalVersionMessage (lib.getVersion cfg.spawn.flatpakPortalPackage);
+          }
+          {
+            assertion = cfg.spawn.interceptFlatpakPortal -> cfg.spawn.realFlatpak != null;
+            message = ''
+              security.flatnix.spawn.interceptFlatpakPortal = true needs
+              spawn.realFlatpak (the host's flatpak binary): flatnix's portal
+              then also serves real Flatpak apps and passes their Spawn calls
+              to it.
+            '';
+          }
+          {
+            assertion = cfg.spawn.realFlatpak != null -> cfg.spawn.interceptFlatpakPortal;
+            message = ''
+              security.flatnix.spawn.realFlatpak is used only with
+              spawn.interceptFlatpakPortal = true. flatnix's own portal serves
+              flatnix apps only and refuses every other caller.
+            '';
           }
         ];
       })

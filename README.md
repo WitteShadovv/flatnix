@@ -209,16 +209,24 @@ the FileChooser and Documents portals.
   Flatpak deployment. If a real Flatpak with the same app ID is installed, a
   Background-portal autostart starts *that* Flatpak, not the flatnix app.
 - **`org.freedesktop.portal.Flatpak` Spawn: sub-sandboxes only.** With
-  `spawn.enable` (on by default on NixOS) an app whose
+  `spawn.enable` (on by default) an app whose
   `apps.<name>.spawn` (or `spawn.defaultAccess`) is `sandbox` or `all` can
   start sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX`
   flag): each one is strictly narrower than its caller (no home, no app
   data, no D-Bus, only the display, sound and devices the caller has and
   asks for). The default is `none`. Relaunches (Spawn without `SANDBOX`,
-  what pressure-vessel uses) are refused for now. After a switch that
-  changes the Spawn configuration, run `systemctl --user restart
-  flatpak-portal` (`flatnix-flatpak-portal` without `services.flatpak`), or
-  wait until the portal exits by itself. See [`docs/spawn.md`](docs/spawn.md).
+  what pressure-vessel uses) are refused for now. flatnix runs its own
+  copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
+  does not touch a Flatpak installation. **With `services.flatpak.enable`
+  the build fails until you choose**, because both portals need the same
+  bus name: `spawn.interceptFlatpakPortal = true` (opt-in: the system's
+  flatpak-portal starts `flatnix-spawn`, which passes real Flatpak apps'
+  Spawn calls to the real `flatpak` unchanged) or `spawn.enable = false`.
+  Standalone Home Manager makes the same check when it activates. After a
+  switch that changes the Spawn configuration, run `systemctl --user
+  restart flatnix-flatpak-portal` (`flatpak-portal` with
+  `interceptFlatpakPortal`), or wait until the portal exits by itself. See
+  [`docs/spawn.md`](docs/spawn.md) §2.2.
 - **Chromium- and Electron-based apps run without Chromium's own
   sandbox.** Inside flatnix they cannot create user namespaces and there is
   no setuid helper or zypak/`org.freedesktop.portal.Flatpak` Spawn, so
@@ -430,10 +438,11 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
-| `spawn.enable` | NixOS `true`, standalone HM `false` | wire flatpak-portal (`org.freedesktop.portal.Flatpak`) to `flatnix-spawn` (sub-sandboxes; real Flatpak apps are passed to the real `flatpak` unchanged) |
+| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` set `interceptFlatpakPortal` or turn this off |
+| `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
 | `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |
-| `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target and portal binary |
+| `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
 | `wrapSystemdPackages` (NixOS) | `true` | also wrap `systemd.packages` |

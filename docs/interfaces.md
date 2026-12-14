@@ -578,11 +578,12 @@ implementation.
 
 | option | type | default | meaning |
 |---|---|---|---|
-| `spawn.enable` | bool | NixOS `true`; HM standalone `false`; HM in NixOS inherits | wire flatpak-portal to `flatnix-spawn` (spawn.md §2.2) |
+| `spawn.enable` | bool | `true`; HM in NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2); with `services.flatpak.enable` an evaluation error unless `interceptFlatpakPortal` (standalone HM: an activation error if a host Flatpak's portal is found) |
+| `spawn.interceptFlatpakPortal` | bool | `false`; HM in NixOS inherits | opt-in mode B: NixOS: drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`); standalone HM: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`) |
 | `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps the builder does not set it for |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |
-| `spawn.flatpakPortalPackage` | package | NixOS: `services.flatpak.package` if enabled, else `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A |
-| `spawn.realFlatpak` | nullOr str | NixOS: `${services.flatpak.package}/bin/flatpak` if enabled, else `null`; HM: `null` | pass-through target for non-flatnix callers |
+| `spawn.flatpakPortalPackage` | package | `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A (mode B on NixOS uses `services.flatpak.package`) |
+| `spawn.realFlatpak` | nullOr str | `null` (NixOS mode B: `${services.flatpak.package}/bin/flatpak`) | pass-through target for non-flatnix callers; only with `interceptFlatpakPortal` (evaluation error otherwise) |
 | `chromiumSandbox.browsers` | enum `zypak` `disabled` `unsandboxed-app` | before the zypak VM test passes `unsandboxed-app`; afterwards `zypak` if `spawn.enable` else `unsandboxed-app` | Chromium-family browsers |
 | `chromiumSandbox.electron` | same enum | before `disabled`; afterwards `zypak` if `spawn.enable` else `disabled` | Electron apps |
 | `fhs.enable` | bool | `true` | wrap `buildFHSEnv` packages in FHS mode (`false`: they are passed through with reason `fhs-disabled`) |

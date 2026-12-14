@@ -34,14 +34,22 @@ let
 
   cfg = config.security.flatnix;
 
-  # Spawn wiring (docs/spawn.md 2.2)
+  # Spawn wiring (docs/spawn.md 2.2). Default: flatnix's own portal unit,
+  # flatnix callers only. Opt-in (`interceptFlatpakPortal`): the system
+  # Flatpak's portal unit gets FLATPAK=<flatnix-spawn> (drop-in).
   flatpakEnabled = config.services.flatpak.enable or false;
+  intercept = cfg.spawn.interceptFlatpakPortal;
   spawnPortalPackage =
-    if flatpakEnabled then config.services.flatpak.package else cfg.spawn.flatpakPortalPackage;
+    if intercept && flatpakEnabled then
+      config.services.flatpak.package
+    else
+      cfg.spawn.flatpakPortalPackage;
   spawnWiring = import ./spawn.nix {
     inherit lib pkgs cfg;
     realFlatpak =
-      if cfg.spawn.realFlatpak != null then
+      if !intercept then
+        null
+      else if cfg.spawn.realFlatpak != null then
         cfg.spawn.realFlatpak
       else if flatpakEnabled then
         "${config.services.flatpak.package}/bin/flatpak"
@@ -368,9 +376,10 @@ in
         '';
     })
 
-    # Spawn (docs/spawn.md 2.2). Mode B: the system's Flatpak runs
-    # flatpak-portal; only its FLATPAK is changed (drop-in). Mode A: no
-    # system Flatpak, flatnix runs flatpak-portal itself.
+    # Spawn (docs/spawn.md 2.2). Default (mode A): flatnix runs its own
+    # flatpak-portal for flatnix apps and leaves the system's Flatpak alone.
+    # Opt-in (mode B, `interceptFlatpakPortal`): the system's Flatpak runs
+    # flatpak-portal; only its FLATPAK is changed (drop-in).
     (mkIf (cfg.enable && cfg.spawn.enable) (mkMerge [
       {
         assertions = [
@@ -378,12 +387,34 @@ in
             assertion = spawnWiring.portalVersionSafe (lib.getVersion spawnPortalPackage);
             message = spawnWiring.portalVersionMessage (lib.getVersion spawnPortalPackage);
           }
+          {
+            assertion = intercept || !flatpakEnabled;
+            message = spawnWiring.conflictMessage;
+          }
+          {
+            assertion = !intercept || flatpakEnabled;
+            message = ''
+              security.flatnix.spawn.interceptFlatpakPortal = true needs
+              services.flatpak.enable: it changes the system Flatpak's
+              flatpak-portal.service, and there is none. Without a system
+              Flatpak, leave it off: flatnix runs its own portal for flatnix
+              apps.
+            '';
+          }
+          {
+            assertion = intercept || cfg.spawn.realFlatpak == null;
+            message = ''
+              security.flatnix.spawn.realFlatpak is used only with
+              spawn.interceptFlatpakPortal = true. flatnix's own portal serves
+              flatnix apps only and refuses every other caller.
+            '';
+          }
         ];
       }
-      (mkIf flatpakEnabled {
+      (mkIf (intercept && flatpakEnabled) {
         systemd.user.services.flatpak-portal.environment.FLATPAK = spawnWiring.flatpakProgram;
       })
-      (mkIf (!flatpakEnabled) {
+      (mkIf (!intercept && !flatpakEnabled) {
         services.dbus.packages = [ spawnWiring.dbusService ];
         systemd.user.services.${spawnWiring.unitName} = {
           description = "flatpak portal (Spawn for flatnix apps)";
