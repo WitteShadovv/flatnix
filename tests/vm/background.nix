@@ -27,6 +27,12 @@
 #   * DynamicLauncher: PrepareInstall + Install write a launcher with a
 #     `flatpak run` Exec; Launch (from the portal's PATH) and `gio launch`
 #     (from the session's) start the app sandboxed;
+#   * injection: words a sandboxed app puts in front of its own app id in
+#     its portal-written lines (a space in the autostart commandline[0],
+#     a DynamicLauncher `Exec=%c` with a translated Name) neither start
+#     another flatnix app (also not a shell in it) nor forward host files
+#     (`--file-forwarding`): the launching entry's X-Flatpak must be the
+#     requested app, and --file-forwarding is refused;
 #   * planted autostart entries (an unknown or path-like app id,
 #     --command outside the closure or with `..`, a sandbox option) run
 #     nothing on the host; one with a bare in-closure --command runs inside
@@ -320,6 +326,105 @@ in
               clear_marker("dl")
               alice(f"gio launch {HOME}/.local/share/applications/{did}")
               wait_marker("dl")
+
+          UBG = "flatnix-vmtest-bguser"
+          SECRET = f"{HOME}/secret.txt"
+          REFUSED = "flatpak (flatnix shim)"
+
+
+          def autostart_inject(name: str, cmdline: list[str], expect: str) -> str:
+              """APP (in its sandbox) asks for autostart with `cmdline`; the
+              generator's unit is started, the shim refuses it (`expect` in
+              its message). Returns the Exec."""
+              q = " ".join(_shlex.quote(c) for c in cmdline)
+              out = alice_run(f"{BG} request {q}", f"/tmp/inject-{name}.err")
+              res = json.loads(out.strip().splitlines()[-1])
+              check(res["response"] == 0 and res["results"].get("autostart") is True, f"{name}: {res}")
+              ex = parse_keyfile(sh(f"cat {HOME}/.config/autostart/{APP}.desktop"))["Desktop Entry"]["Exec"]
+              machine.log(f"{name}: Exec={ex}")
+              alice("systemctl --user daemon-reload")
+              unit = f"app-{APP}@autostart.service"
+              alice(f"systemctl --user reset-failed {unit} || true")
+              since = sh("date +%s").strip()
+              alice(f"systemctl --user start {unit} || true")
+              machine.wait_until_fails(as_alice(f"systemctl --user is-active {unit}"), timeout=60)
+              machine.wait_until_succeeds(
+                  f"journalctl _SYSTEMD_USER_UNIT={unit} --since=@{since} -o cat --no-pager"
+                  f" | grep -F '{REFUSED}' | grep -F -e {_shlex.quote(expect)}",
+                  timeout=30,
+              )
+              return ex
+
+
+          def dl_inject(name: str, suffix: str, injected: str, expect: str) -> None:
+              """APP installs a launcher with `Exec=%c` whose translated
+              Names are `injected`, and the portal launches it."""
+              extra = "\\n".join(f"Name[{lang}]={injected}" for lang in ("en_US.UTF-8", "en_US", "en", "C"))
+              since = sh("date +%s").strip()
+              out = alice_run(f"{BG} dl-install {suffix} %c {_shlex.quote(extra)}", f"/tmp/inject-{name}.err")
+              res = json.loads(out.strip().splitlines()[-1])
+              check(res.get("Install") == "ok" and res.get("Launch") == "ok", f"{name}: {res}")
+              did = f"{APP}.{suffix}.desktop"
+              machine.log(f"{name}: " + sh(f"cat {HOME}/.local/share/xdg-desktop-portal/applications/{did}"))
+              machine.wait_until_succeeds(
+                  f"journalctl _UID={UID} --since=@{since} -o cat --no-pager | grep -F '{REFUSED}'"
+                  f" | grep -F -e {_shlex.quote(expect.replace('@DID@', did))}",
+                  timeout=60,
+              )
+              # the same entry from the session (gio launch)
+              sh(f"rm -f /tmp/inject-{name}.gio")
+              alice(f"gio launch {HOME}/.local/share/applications/{did} 2>/tmp/inject-{name}.gio || true")
+              machine.wait_until_succeeds(
+                  f"grep -F '{REFUSED}' /tmp/inject-{name}.gio"
+                  f" | grep -F -e {_shlex.quote(expect.replace('@DID@', did))}",
+                  timeout=60,
+              )
+
+
+          def no_marker(tag: str, app: str) -> None:
+              sh("sleep 2")
+              p = marker_path(tag, app)
+              st, out = machine.execute(f"test -e {p} && cat {p}")
+              check(st != 0, f"{tag}: {app} ran: {out}")
+
+          with subtest("injection: an app cannot start another flatnix app or forward host files"):
+              sh(f"echo TOPSECRET-host-only > {SECRET} && chown {CFG['user']} {SECRET} && chmod 600 {SECRET}")
+              for tag, app in (("swapped", UAPP), ("sh", UAPP), ("ff", APP), ("dlswap", UAPP), ("dlff", APP)):
+                  clear_marker(tag, app)
+              # another app's id after a space in commandline[0]
+              ex = autostart_inject("swap", [f"{UBG} {UAPP} marker swapped"], f"not of {UAPP}")
+              check(ex.startswith(f"flatpak run --command={UBG} {UAPP} "), f"no injection to test: {ex}")
+              no_marker("swapped", UAPP)
+              # ... with a shell as the command
+              autostart_inject("sh", [f'sh {UAPP} -c "exec {UBG} marker sh"'], f"not of {UAPP}")
+              no_marker("sh", UAPP)
+              # --file-forwarding with a host file the app cannot see
+              ex = autostart_inject(
+                  "ff", [f"{BG} --file-forwarding", "marker", "ff", "@@", SECRET, "@@"], "--file-forwarding is refused"
+              )
+              check("--file-forwarding" in ex.split(), f"no injection to test: {ex}")
+              no_marker("ff", APP)
+              # DynamicLauncher: %c expands to the app's translated Name
+              dl_inject("dlswap", "inject1", f"{UBG} {UAPP} marker dlswap", "@DID@ of " + APP)
+              no_marker("dlswap", UAPP)
+              dl_inject(
+                  "dlff", "inject2", f"{BG} --file-forwarding {APP} marker dlff @@ {SECRET} @@", "--file-forwarding is refused"
+              )
+              no_marker("dlff", APP)
+              # nothing of the host file reached a sandbox
+              st, out = machine.execute(f"grep -rl TOPSECRET {HOME}/.var/app")
+              check(st != 0, f"the host file reached a sandbox: {out}")
+              # the app's own lines still run
+              clear_marker("after")
+              autostart_ok = f"flatpak run --command={BG} {APP} marker after"
+              alice_run(f"{BG} request {BG} marker after", "/tmp/inject-after.err")
+              ex = parse_keyfile(sh(f"cat {HOME}/.config/autostart/{APP}.desktop"))["Desktop Entry"]["Exec"]
+              check(ex == autostart_ok, f"autostart Exec: {ex}")
+              alice("systemctl --user daemon-reload")
+              alice(f"systemctl --user reset-failed app-{APP}@autostart.service || true")
+              alice(f"systemctl --user start app-{APP}@autostart.service")
+              wait_marker("after")
+              sh(f"rm -f {SECRET}")
 
           with subtest("planted autostart entries run nothing on the host"):
               planted = {

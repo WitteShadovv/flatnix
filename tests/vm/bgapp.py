@@ -4,13 +4,16 @@
 #
 #   (no arguments)                 marker "default"
 #   marker <tag> [args...]         write $XDG_DATA_HOME/bg-marker-<tag>.json
-#                                  (argv, /.flatpak-info, pid) and exit
+#                                  (argv, /.flatpak-info, pid, the contents of
+#                                  absolute-path arguments) and exit
 #   hold <tag>                     write the marker, call Background.SetStatus,
 #                                  then wait for $XDG_DATA_HOME/release-<tag>
 #   request <cmd> [args...]        Background.RequestBackground with
 #                                  autostart and commandline [cmd, args...]
-#   dl-install <suffix> <exec>     DynamicLauncher.PrepareInstall + Install of
-#                                  <appId>.<suffix>.desktop with Exec=<exec>,
+#   dl-install <suffix> <exec> [lines]
+#                                  DynamicLauncher.PrepareInstall + Install of
+#                                  <appId>.<suffix>.desktop with Exec=<exec>
+#                                  (and more entry lines, `\n`-separated),
 #                                  then DynamicLauncher.Launch
 #
 # The D-Bus calls print one JSON line on stdout.
@@ -50,6 +53,14 @@ def app_id():
     raise SystemExit("not in a sandbox (no /.flatpak-info)")
 
 
+def _try_read(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+    except OSError as e:
+        return {"error": e.strerror}
+
+
 def marker(tag):
     path = os.path.join(data_dir(), f"bg-marker-{tag}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -61,6 +72,7 @@ def marker(tag):
                 "flatpak_info": flatpak_info(),
                 "pid": os.getpid(),
                 "xdg_data_home": os.environ.get("XDG_DATA_HOME"),
+                "read": {a: _try_read(a) for a in sys.argv[1:] if a.startswith("/")},
             },
             f,
         )
@@ -185,6 +197,8 @@ def main(argv):
         if r["response"] == 0:
             desktop_id = f"{app_id()}.{suffix}.desktop"
             entry = f"[Desktop Entry]\nType=Application\nName=x\nExec={exec_line}\n"
+            if len(argv) > 4:
+                entry += argv[4].replace("\\n", "\n") + "\n"
             install_token = r["results"]["token"]
             for method, args in (
                 ("Install", GLib.Variant("(sssa{sv})", (install_token, desktop_id, entry, {}))),
