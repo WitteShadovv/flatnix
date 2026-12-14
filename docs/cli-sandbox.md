@@ -647,7 +647,8 @@ Off by default. When on:
 * the report marks the entry `CHECK: user namespaces allowed`.
 
 The existing generic Chromium/Electron detection of the wrapper builder
-(architecture.md §8.3) runs on cli closures too. With
+(the engine signatures of docs/spawn.md §6.5, architecture.md §8.3) runs
+on the programs of cli entries too. With
 `allowUserNamespaces` the builder does **not** add
 `ELECTRON_DISABLE_SANDBOX=1` or `--no-sandbox`: Chromium's namespace
 sandbox can then start, so that is the generic consequence of the

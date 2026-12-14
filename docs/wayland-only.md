@@ -222,9 +222,9 @@ does not already override (`x11_fallback_applies`). x11-only apps, the
 it never adds a grant: an app keeps at most the X11 it declared.
 
 **Signal.** A file can open a Wayland window when its `.rodata` holds the
-interface name `xdg_wm_base`: the xdg-shell client code that
-wayland-scanner generates for every program or toolkit that creates
-toplevel windows (GTK 3/4, Qt 6's `libQt6WaylandClient`, SDL 3, GLFW, mpv,
+interface name `xdg_wm_base`: the xdg-shell protocol code that
+wayland-scanner generates, which every program or toolkit that creates
+toplevel windows carries (GTK 3/4, Qt 6's `libQt6WaylandClient`, SDL 3, GLFW, mpv,
 Blender, Electron/Chromium with their bundled libwayland, Wine's
 `winewayland.so`). Linking `libwayland-client` is not enough: libraries
 link it for buffers, EGL or the clipboard without ever opening a window
@@ -232,37 +232,61 @@ link it for buffers, EGL or the clipboard without ever opening a window
 libwayland-client` alone would call some X11-only programs Wayland-capable.
 The core protocol's `wl_shell` is in every `libwayland-client` and says
 nothing; the pre-stable `xdg_shell` (v5) and `zxdg_shell_v6` are not offered
-by current compositors and do not count.
+by current compositors and do not count. The marker is not limited to
+client code: wayland-scanner emits the same interface table for the
+compositor side (`libQt6WaylandCompositor`, which Telegram links) and
+GStreamer's GL library carries it for its Wayland window sink (reached by
+Qt 5's and Qt 6's multimedia modules, e.g. Jamulus, Shotcut). These
+matches are false positives in the safe direction (X11 removed).
 
 **Where** (`ExecScanner.wayland_window`, `component.py`; bounded like the
 desktop-component scan of architecture.md 5.1.1):
 
 1. the group's programs (its bins and the Exec targets of its desktop and
    autostart entries) and the store programs their wrapper scripts and
-   binary wrappers exec, up to four hops (the chain the component scan
-   follows);
+   binary wrappers *run*, up to four hops: a store path in command position
+   of a script (`exec /nix/store/...`, the meaning of `Hit.exec`,
+   docs/spawn.md 6.5), or a C string of its own in a binary wrapper. A
+   store path a wrapper only names, in an environment value
+   (`export X=/nix/store/...`) or an argument, is not followed;
 2. the `DT_NEEDED` closure of every ELF file reached, plus the libraries an
    ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
    store path) that resolve in its own `RUNPATH`: nixpkgs puts the
    directories of `dlopen()`ed libraries there (sdl2-compat loads
    `libSDL3.so.0`, which links libwayland);
-3. then the shared objects under `lib/` (four levels down, at most 1024 per
-   package, links into other packages followed) of every package a file of
-   1 or 2 belongs to, with their closures as in 2: the backends and plugins
-   a program loads from its own package (Firefox's `libxul.so` next to the
-   wrapper's copy of `firefox`, LibreOffice's GTK VCL plugin, Wine's
-   `winewayland.so`) or a toolkit loads from its package (Qt 6's
-   `libQt6WaylandClient.so` and `platforms/libqwayland.so` in qtbase, which
-   no `DT_NEEDED` names).
+3. then, per package a file of 1 or 2 belongs to, with their closures as
+   in 2:
+   * the package of a program of 1 (the app's own packages): every ELF
+     file in it (executable, or named `*.so[.N]`), eight levels down, at
+     most 1024. Vendor builds start their real program from a script by a
+     relative path that no store path names (`"$HERE/brave"` under
+     `opt/brave.com/brave/`, `$VSCODE_PATH/codium`, Tor Browser's
+     `libxul.so` under `share/`, Zed's CLI, which builds its `libexec`
+     path at run time); Firefox's `libxul.so` next to the wrapper's copy
+     of `firefox`, LibreOffice's GTK VCL plugin and Wine's
+     `winewayland.so` are found the same way;
+   * the package of a library of 2: the shared objects under its `lib/`
+     (four levels down, at most 1024), the backends and plugins a toolkit
+     loads from its own package (Qt 6's `libQt6WaylandClient.so` and
+     `platforms/libqwayland.so` in qtbase, which no `DT_NEEDED` names).
+
+   Links are followed into the store in both (a wrapper package links its
+   program's files next to its own copy of the program).
 
 The first file with the marker ends the search; the manifest's
 `x11.waylandClient.evidence` records the chain to it. Bounds: 4000 files
-and 1 GiB searched per app, 256 MiB per file, 64 `dlopen()` names per file,
-20000 directory entries per package. Results are cached per file and per
-package for the whole build.
+and 1 GiB searched per app, 256 MiB per file, four wrapper hops, 32 store
+paths followed per wrapper, 256 `DT_NEEDED` entries and 64 `RUNPATH`
+directories per ELF file, 64 `dlopen()` names per file, the directory
+depths and 1024 files per package above, 20000 directory entries per
+package. Whenever one of them leaves something out,
+`x11.waylandClient.complete` is `false` and the report's `CHECK` says
+"(search incomplete)". Results are cached per file and per package for the
+whole build, except a file the 1 GiB budget cut short: what was searched
+before it decides that, so it is searched again for the next app.
 
-**Fail-safe direction.** Only positive evidence rewrites. Nothing found,
-also when a bound cut the search short (`waylandClient.complete = false`),
+**Direction: fail-safe for the window, fail-open for X11.** Only positive
+evidence rewrites. Nothing found, also when a bound cut the search short,
 keeps the app's X11 as declared: action `kept-no-wayland-client`, the
 profile's `options.x11` is `flatpak` (so the launcher's own policy pass and
 its consistency check keep it too), and the report says
@@ -270,29 +294,50 @@ its consistency check keep it too), and the report says
 trade-off is deliberate: an app the detection cannot see through keeps
 X11 and with it the X11 risks (it can read the input of other X11 apps and
 inject input into them, §4), exactly as under Flatpak, instead of losing
-its window. A user who knows the app has a Wayland backend sets
-`apps.<name>.x11 = "wayland-preferred"` (rewritten without detection) or
-`"deny"`.
+its window.
 
-**False negatives (X11 kept, although the app could use Wayland).** A
-toolkit whose Wayland backend is a plugin of a *separate* package named
-only in a wrapper's environment: Qt 5 apps (`qtwayland` in
-`QT_PLUGIN_PATH`, e.g. VLC 3's Qt interface) and Python/PyGObject apps
-(GTK found through `GI_TYPELIB_PATH`). Directories that wrappers name are
-not searched on purpose: `LD_LIBRARY_PATH` wrappers of JVM apps can name
-GTK, which the JVM loads only for its X11 look-and-feel, so following them
-would turn X11-only apps into false positives. Programs started by name
-inside an FHS root, or by a script through a relative path (LibreOffice's
-`soffice` script runs `$sd_prog/oosplash`), are covered only through rule 3.
+For security this is fail-open, and it is not a boundary. The detection
+never adds X11 (it runs only for an app that already declares `x11`), but
+a package decides by its content whether it keeps the X11 it declared: a
+program without a static `xdg_wm_base` (a script, a name built at run
+time, a toolkit loaded at run time) keeps it. Under the default
+`wayland-preferred`, removing X11 from a `wayland` + `x11` app is
+therefore a default that a package can opt out of, not an enforcement. To
+enforce, set `apps.<name>.x11 = "wayland-preferred"` (rewritten without
+detection) or `security.flatnix.x11 = "deny"`. A user who knows the app has
+a Wayland backend uses the same per-app key; `"flatpak"` keeps X11.
+
+**False negatives (X11 kept, although the app could use Wayland).**
+Measured (below):
+
+* Python apps, PyQt as well as PyGObject (Anki, qutebrowser, Gajim,
+  Deluge, virt-manager, Apostrophe, git-cola, RedNotebook, protontricks):
+  the interpreter loads the toolkit through `PYTHONPATH` or
+  `GI_TYPELIB_PATH`, which name directories, not programs. Covering them
+  is open (an owner decision): following the directories a wrapper names
+  would also follow the `LD_LIBRARY_PATH` of JVM apps, which can name GTK
+  that the JVM loads only for its X11 look-and-feel, and so turn X11-only
+  apps into false positives;
+* toolkits loaded at run time through an FFI: Nyxt (Common Lisp,
+  WebKitGTK), Vinegar (Go, puregotk), Eclipse (SWT);
+* Qt 5 apps, whose Wayland plugin is in `qtwayland`, named only in
+  `QT_PLUGIN_PATH` (VLC 3's Qt interface);
+* programs started by name inside an FHS root (the Steam client).
 
 **False positives (rewritten, although the app needs X11).** An app whose
 toolkit has a Wayland backend that the app does not use: it forces X11 in
 code (`gdk_set_allowed_backends("x11")`), in its own environment or Exec
 line (`GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `SDL_VIDEODRIVER=x11`), or
-links a library whose package also ships a Wayland window backend
-(GStreamer's GL library), or runs on a runtime whose Wayland backend is
-opt-in (the JetBrains Runtime's WLToolkit, below). Reading toolkit
-variables would be per-tool knowledge (§0); these apps keep the report
+links a library that carries the marker without a window of its own
+(GStreamer's GL library, `libQt6WaylandCompositor`, above), or runs on a
+runtime whose Wayland backend is opt-in (the JetBrains Runtime's
+WLToolkit, below), or its own package ships another program that is a
+Wayland client while the program the app shows is not (rule 3). A launcher
+whose own UI is Wayland-capable but whose downloaded payloads need X11
+(Prism Launcher's Minecraft through LWJGL, Heroic's Proton games, itch,
+Unity games) is rewritten as well: its payloads lose X11 on a Wayland
+session, as before the detection. Reading toolkit variables or knowing
+launchers would be per-tool knowledge (§0); these apps keep the report
 `CHECK: x11 -> fallback-x11` and the escape hatch
 `apps.<name>.x11 = "flatpak"`.
 
@@ -336,6 +381,22 @@ uses its Wayland driver when X11 is unavailable, which is what
 `fallback-x11` gives it on a Wayland session. Steam was inspected, not
 built (unfree, not in the binary cache); the JetBrains Runtime (1.2 GB)
 was not downloaded.
+
+The table was measured with the first version of rule 3, which searched
+only `lib/` of every package reached; its rule numbers still hold.
+**Re-measured** after the own-package search of rule 3 and the
+exec-targets-only rule 1 (review of 03fc0ce: 86 packages of the same
+nixpkgs, 30 of them `wayland` + `x11` on Flathub): Brave
+(`opt/brave.com/brave/brave`, 0.05 s), VSCodium (`lib/vscode/codium`,
+0.70 s), Tor Browser (`share/tor-browser/libxul.so`, 0.12 s) and Zed
+(`libexec/.zed-editor-wrapped`, 0.02 s) are now found; no other verdict of
+the sample changed. Google Chrome, Microsoft Edge and Vivaldi have the
+same layout (`$HERE/chrome`, `opt/vivaldi`) but were not measured (unfree,
+not in the binary cache). Still kept: the Python apps and the run-time
+toolkits of the false negatives above, and Octave, fcitx5, Carla,
+DisplayCAL and Minigalaxy, where keeping X11 is arguably right. Eight
+searches report `complete = false` (mostly directory depth in large
+packages: Octave, Emacs, VLC, Eclipse); the slowest took 2.1 s (VLC).
 
 ## 3. (b) Landlock scoping
 
@@ -558,14 +619,20 @@ classes of §1; conditional `x11`; the user-granted `x11` NOTE;
 Electron/Chromium runtime (§2.3); report lines;
 `deny`; per-app keys by pname and by app ID. Wayland client detection
 (§2.6): the search over a fake store (marker in a program, plugins, links,
-bounds, `dlopen()` names) and when it runs; in `lib-tests` small compiled
+any ELF file of the app's own package, bounds that make the search
+incomplete, a file the byte budget cut short is not cached, `dlopen()`
+names) and when it runs; in `lib-tests` small compiled
 programs: an xdg-shell client behind a wrapper script and a library, a
 program that `dlopen()`s that library through its `RUNPATH`, a package
-whose window code is a plugin under its `lib/` (all rewritten), a program
-that links `libwayland-client` without xdg-shell and a plain one (X11
-kept, profile `flatpak`), the per-app key over the detection, and the
-report lines. `vm-x11-policy` has an app that declares Wayland but runs no
-Wayland client: it keeps X11 on the Wayland session.
+whose window code is a plugin under its `lib/`, a vendor layout whose
+script starts its program under `opt/` by a relative path (all
+rewritten), a program that links `libwayland-client` without xdg-shell, a
+plain one and a script that only names an xdg-shell client in an
+environment value (X11 kept, profile `flatpak`), the per-app key over the
+detection, and the report lines. `vm-x11-policy` has an app that declares
+Wayland but runs no Wayland client (its script names one in an
+environment value only): it keeps X11 on the Wayland session; the others
+ship one in their own package.
 **Eval:** option types, per-app values reaching the profile, the default
 change visible in `eval-nixos`.
 

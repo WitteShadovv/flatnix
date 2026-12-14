@@ -34,6 +34,39 @@ let
 
   cfg = config.security.flatnix;
 
+  # Spawn wiring (docs/spawn.md 2.2). Default: flatnix's own portal unit,
+  # flatnix callers only. Opt-in (`interceptFlatpakPortal`): the system
+  # Flatpak's portal unit gets FLATPAK=<flatnix-spawn> (drop-in).
+  flatpakEnabled = config.services.flatpak.enable or false;
+  # Interception needs a system Flatpak to intercept. Without one the
+  # setting is ignored with a warning and flatnix runs its own portal
+  # (mode A): removing services.flatpak.enable must not break the build.
+  interceptAsked = cfg.spawn.interceptFlatpakPortal;
+  intercept = interceptAsked && flatpakEnabled;
+  # spawn.realFlatpak is read only when intercepting; otherwise a warning
+  # says it is ignored.
+  realFlatpakIgnored = cfg.spawn.realFlatpak != null && !intercept;
+  # Whether `spawn.enable` was set by the user (any definition above the
+  # option default, mkDefault included).
+  spawnExplicit =
+    options.security.flatnix.spawn.enable.highestPrio < (lib.mkOptionDefault null).priority;
+  # Owner decision D2a, option B (docs/spawn.md 2.4): with a system Flatpak
+  # and no choice made, Spawn for flatnix apps is off with a warning.
+  spawnYields = cfg.spawn.enable && flatpakEnabled && !intercept && !spawnExplicit;
+  spawnWired = cfg.enable && cfg.spawn.enable && !spawnYields;
+  spawnPortalPackage =
+    if intercept then config.services.flatpak.package else cfg.spawn.flatpakPortalPackage;
+  spawnWiring = import ./spawn.nix {
+    inherit lib pkgs cfg;
+    realFlatpak =
+      if !intercept then
+        null
+      else if cfg.spawn.realFlatpak != null then
+        cfg.spawn.realFlatpak
+      else
+        "${config.services.flatpak.package}/bin/flatpak";
+  };
+
   common = import ./common-options.nix {
     inherit lib pkgs;
     variant = "nixos";
@@ -277,6 +310,17 @@ in
           message = "unreachable";
         }
         {
+          # docs/spawn.md 6.4: zypak needs Spawn; never a silent downgrade
+          assertion = glue.zypakRequests == [ ] || cfg.spawn.available;
+          message = ''
+            security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
+            Spawn for flatnix apps, which is ${cfg.spawn.status} (zypak starts
+            Chromium's child processes through the org.freedesktop.portal.Flatpak
+            Spawn portal). With `services.flatpak.enable` Spawn needs
+            `security.flatnix.spawn.interceptFlatpakPortal = true` (docs/spawn.md 2.4).
+          '';
+        }
+        {
           assertion = config.security.allowUserNamespaces;
           message = ''
             security.flatnix: bubblewrap needs unprivileged user namespaces, but
@@ -388,6 +432,104 @@ in
           `system.build.flatnixReport` for which ones.
         '';
     })
+
+    # Spawn (docs/spawn.md 2.2). Default (mode A): flatnix runs its own
+    # flatpak-portal for flatnix apps and leaves the system's Flatpak alone.
+    # Opt-in (mode B, `interceptFlatpakPortal`): the system's Flatpak runs
+    # flatpak-portal; only its FLATPAK is changed (drop-in). With
+    # services.flatpak.enable and neither interceptFlatpakPortal nor an
+    # explicit spawn.enable: nothing is wired and a warning explains it
+    # (2.4). `spawn.available`/`spawn.status` say which of these applies.
+    {
+      security.flatnix.spawn = {
+        available = spawnWired;
+        status =
+          if !cfg.enable then
+            "off (security.flatnix.enable = false)"
+          else if !cfg.spawn.enable then
+            "off (security.flatnix.spawn.enable = false)"
+          else if spawnYields then
+            "off (Flatpak enabled, see warning)"
+          else if intercept then
+            "on (the system Flatpak's flatpak-portal.service runs flatnix-spawn: interceptFlatpakPortal)"
+          else if interceptAsked then
+            "on (${spawnWiring.unitName}.service; interceptFlatpakPortal ignored: no services.flatpak.enable)"
+          else
+            "on (${spawnWiring.unitName}.service)";
+      };
+    }
+    (mkIf (cfg.enable && spawnYields) {
+      warnings = [
+        (spawnWiring.offWarning {
+          why = "services.flatpak.enable is on.";
+          affects =
+            spawnWiring.offAffectsEvaluated
+            ++ spawnWiring.offAffectsChromiumEvaluated (lib.mapAttrs (_: v: v == null) cfg.chromiumSandbox);
+          enable = ''
+              security.flatnix.spawn.interceptFlatpakPortal = true;
+            The system's flatpak-portal then starts flatnix-spawn, which serves
+            flatnix apps and passes the Spawn calls of real Flatpak apps on to
+            flatpak unchanged.'';
+        })
+      ];
+    })
+    (mkIf (cfg.enable && cfg.spawn.enable) {
+      warnings =
+        lib.optional (interceptAsked && !flatpakEnabled) ''
+          security.flatnix.spawn.interceptFlatpakPortal = true is ignored:
+          services.flatpak.enable is off, so there is no system flatpak-portal
+          to intercept. flatnix runs its own portal (flatnix-flatpak-portal)
+          for flatnix apps instead. Remove the setting to silence this warning.
+        ''
+        ++ lib.optional realFlatpakIgnored ''
+          security.flatnix.spawn.realFlatpak is ignored: it is used only with
+          spawn.interceptFlatpakPortal = true next to services.flatpak.enable.
+          ${
+            if spawnYields then
+              "Spawn for flatnix apps is off (see the other warning)."
+            else
+              "flatnix's own portal serves flatnix apps only and refuses every other caller."
+          }
+          Remove the setting to silence this warning.
+        '';
+    })
+    (mkIf spawnWired (mkMerge [
+      {
+        assertions = [
+          {
+            assertion = spawnWiring.portalVersionSafe (lib.getVersion spawnPortalPackage);
+            message = spawnWiring.portalVersionMessage (lib.getVersion spawnPortalPackage);
+          }
+          {
+            assertion = intercept || !flatpakEnabled;
+            message = spawnWiring.conflictMessage;
+          }
+        ];
+      }
+      (mkIf intercept {
+        systemd.user.services.flatpak-portal.environment.FLATPAK = spawnWiring.flatpakProgram;
+      })
+      (mkIf (!intercept && !flatpakEnabled) {
+        services.dbus.packages = [ spawnWiring.dbusService ];
+        # A Flatpak portal from a package (no services.flatpak.enable) fails
+        # the build: system/user packages and every D-Bus service package.
+        system.checks = [
+          (spawnWiring.portalConflictCheck (
+            config.services.dbus.packages ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users)
+          ))
+        ];
+        systemd.user.services.${spawnWiring.unitName} = {
+          description = "flatpak portal (Spawn for flatnix apps)";
+          partOf = [ "graphical-session.target" ];
+          environment.FLATPAK = spawnWiring.flatpakProgram;
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "org.freedesktop.portal.Flatpak";
+            ExecStart = spawnWiring.execStart;
+          };
+        };
+      })
+    ]))
 
     # Home Manager's NixOS module present: inject the HM module. It reads its
     # defaults from `osConfig.security.flatnix`. Injected whatever

@@ -17,6 +17,8 @@ import re
 import stat
 import struct
 
+from . import engine as engine_mod
+
 # Wayland globals that a compositor hides from clients behind a
 # security-context listener (sway's is_privileged(), the set that
 # tests/vm/wayland.nix checks) and that ordinary applications do not bind,
@@ -74,6 +76,11 @@ CATALOG_MARKERS = (
     "zwlr_input_inhibit_manager_v1",
     "wp_security_context_manager_v1",
 )
+
+
+# Everything one pass over a file looks for: the Wayland names above and
+# the browser-engine signatures (engine.py, docs/spawn.md 6.5).
+SEARCHED = tuple(PRIVILEGED_WAYLAND) + CATALOG_MARKERS + engine_mod.NEEDLES
 
 
 def wayland_families(found):
@@ -137,8 +144,19 @@ DLOPEN_NAME_RE = re.compile(
 MAX_DLOPEN = 64  # dlopen() names per file
 MAX_WINDOW_FILES = 4000  # ELF files and scripts per detection
 PLUGIN_DEPTH = 4  # lib/<pkg>/plugins/<kind>/x.so
-MAX_PLUGINS = 1024  # shared objects per package
+OWN_DEPTH = 8  # opt/<vendor>/<app>/<program> in an app's own package
+MAX_PLUGINS = 1024  # files searched per package
 MAX_PLUGIN_ENTRIES = 20000  # directory entries listed per package
+# Where a script runs a store path as a command (the start of a line or of
+# a command after ; & | ( or `, then/do/else, optionally after `exec` and
+# its options, optionally quoted), as opposed to naming it in an
+# assignment or an argument (`export X=/nix/store/...`). Only such paths
+# are the script's exec targets (Hit.exec).
+SCRIPT_CMD_RE = re.compile(
+    rb"(?m)(?:^|[;&|(`]|\b(?:then|do|else)\b)[ \t]*"
+    rb"(?:exec[ \t]+(?:-[a-z]+[ \t]+(?:(?:\"[^\"\n]*\"|'[^'\n]*'|[^ \t\n\"'/]\S*)[ \t]+)?)*)?"
+    rb"[\"']?(" + PATH_RE.pattern + rb")"
+)
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
@@ -166,6 +184,17 @@ def _is_exec_file(path):
     except OSError:
         return False
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
+
+
+def _is_elf_file(path):
+    """An executable regular file that starts with the ELF magic."""
+    if not _is_exec_file(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
 
 
 def _cstr(mm, off):
@@ -317,13 +346,14 @@ def merge_ranges(spans, size):
 
 
 def dlopen_names(mm, spans):
-    """Library names (lib*.so[.N], also as an absolute path) that stand
-    alone as C strings in the [(start, end)] spans of `mm`, in order, at
-    most MAX_DLOPEN."""
+    """(names, more): the library names (lib*.so[.N], also as an absolute
+    path) that stand alone as C strings in the [(start, end)] spans of
+    `mm`, in order, at most MAX_DLOPEN; `more` is True when the bound left
+    names out."""
     out = []
     for a, b in spans:
         i = mm.find(b".so", a, b)
-        while i >= 0 and len(out) < MAX_DLOPEN:
+        while i >= 0:
             lo = max(a, i - 256)
             z = mm.rfind(b"\0", lo, i)
             end = mm.find(b"\0", i, min(b, i + 32))
@@ -332,69 +362,111 @@ def dlopen_names(mm, spans):
                 if m:
                     n = m.group().decode()
                     if n not in out:
+                        if len(out) >= MAX_DLOPEN:
+                            return out, True
                         out.append(n)
             i = mm.find(b".so", i + 3, b)
-    return out
+    return out, False
 
 
 class Hit:
-    """Protocol names found in one file, and how the scan reached it."""
+    """Protocol names and engine signatures found in one file, and how the
+    scan reached it."""
 
-    def __init__(self, real, protocols, program, chain, prog_root=None):
+    def __init__(
+        self, real, protocols, program, chain, prog_root=None, signatures=frozenset(), exec_=True
+    ):
         self.real = real
         self.protocols = protocols
+        self.signatures = signatures  # engine.NEEDLES found
         self.program = program  # reached as a program (not as a library)
         self.chain = chain  # [real, ...] from the package's program to this file
+        # every hop of the chain is an exec target (ExecScanner._exec_refs),
+        # not a path a wrapper only names (an environment value, an argument)
+        self.exec = exec_
         # store root of the program that loads this library
         self.prog_root = prog_root
 
 
 class ExecScanner:
-    """Finds privileged Wayland protocol names in the programs a package
-    runs: its executables, the store programs their wrapper scripts and
-    binary wrappers exec (bounded chain), and the DT_NEEDED closure of every
-    ELF reached. Only .rodata is searched where section headers exist.
-    Results are cached per file for the lifetime of the scanner (one build)."""
+    """Finds privileged Wayland protocol names and browser-engine signatures
+    (engine.py) in the programs a package runs: its executables, the store
+    programs their wrapper scripts and binary wrappers exec (bounded chain),
+    and the DT_NEEDED closure of every ELF reached. Only .rodata is searched
+    where section headers exist. Results are cached per file for the
+    lifetime of the scanner (one build)."""
 
     def __init__(self, store="/nix/store/"):
-        self.store = store  # only files under it are read (tests: a fake store)
-        self._hits = {}  # realpath -> frozenset(protocols)
+        # only files under it are read by wayland_window (tests: a fake store)
+        self.store = store
+        self._hits = {}  # realpath -> frozenset(SEARCHED names found)
         self._elf = {}  # realpath -> parse_elf result
-        self._window = {}  # realpath -> (window marker found, dlopen names)
-        self._plugin_cache = {}  # store root -> its shared objects
+        # realpath -> (window marker found, dlopen names, a bound cut it)
+        self._window = {}
+        self._plugin_cache = {}  # (store root, own) -> (files, cut)
         self.files = 0
         self._budget = 0
+        # the programs the last scan reached through exec targets only
+        self.exec_reached = []
 
-    def scan(self, entries):
+    def scan(self, entries, libraries=True):
         """entries: paths of executables. Returns [Hit] for every file with
-        protocol names, in scan order."""
+        protocol names or engine signatures, in scan order. Without
+        `libraries`, only programs are scanned (engine signatures count in
+        programs only, engine.py)."""
         out = []
-        seen = set()
+        # realpath -> how it was reached: "lib", "ref" (a program a wrapper
+        # only names) or "exec"; a file is scanned again only to upgrade
+        # "ref" to "exec"
+        seen = {}
         self._budget = MAX_SCAN_BYTES
-        queue = [(p, 0, True, (), None) for p in entries]
+        self.exec_reached = []
+        queue = [(p, 0, True, (), None, True) for p in entries]
         while queue:
-            path, depth, follow, via, prog_root = queue.pop(0)
+            path, depth, follow, via, prog_root, exe = queue.pop(0)
             real = os.path.realpath(path)
-            if real in seen or not real.startswith("/nix/store/"):
+            if not real.startswith("/nix/store/"):
                 continue
-            seen.add(real)
+            how = ("exec" if exe else "ref") if follow else "lib"
+            prev = seen.get(real)
+            if prev is not None and not (prev == "ref" and how == "exec"):
+                continue
+            seen[real] = how
             if len(seen) > MAX_FILES or self._budget <= 0:
                 break
             chain = via + (real,)
             if follow:
                 prog_root = store_root_of(real)
-            hits, needed, refs = self._scan_file(real, follow)
-            if hits:
-                out.append(Hit(real, hits, follow, list(chain), prog_root))
-            for lib in needed:
-                queue.append((lib, depth, False, chain, prog_root))
+            if how == "exec":
+                self.exec_reached.append(real)
+            found, needed, refs = self._scan_file(real, follow)
+            if found:
+                protocols = self._protocols(found)
+                signatures = frozenset(n for n in engine_mod.NEEDLES if n in found)
+                if protocols or signatures:
+                    out.append(
+                        Hit(real, protocols, follow, list(chain), prog_root, signatures, exe)
+                    )
+            for lib in needed if libraries and prev is None else ():
+                queue.append((lib, depth, False, chain, prog_root, False))
             if follow and depth < MAX_CHAIN:
-                for r in refs:
-                    queue.append((r, depth + 1, True, chain, None))
+                for r, r_exec in refs:
+                    queue.append((r, depth + 1, True, chain, None, exe and r_exec))
         return out
 
+    def signatures(self, path):
+        """The engine signatures in one file (cached), without following
+        anything from it."""
+        real = os.path.realpath(path)
+        if not real.startswith("/nix/store/"):
+            return frozenset()
+        self._budget = max(self._budget, MAX_FILE_BYTES)
+        found = self._scan_file(real, False)[0]
+        return frozenset(n for n in engine_mod.NEEDLES if n in found)
+
     def _scan_file(self, real, follow):
-        """(protocol hits, resolved DT_NEEDED libs, exec targets to follow)."""
+        """(SEARCHED names found, resolved DT_NEEDED libs, [(store path to
+        follow, is an exec target)])."""
         try:
             st = os.stat(real)
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
@@ -418,21 +490,33 @@ class ExecScanner:
                     hits = self._hits.get(real)
                     if hits is None:
                         spans = ranges if ranges is not None else [(0, len(mm))]
-                        hits = self._search(mm, spans, min(MAX_FILE_BYTES, self._budget))
+                        hits = self._find(mm, spans, min(MAX_FILE_BYTES, self._budget))
                         self._budget -= min(MAX_FILE_BYTES, sum(n for _o, n in spans))
                         self._hits[real] = hits
                     libs = self._resolve_needed(real, needed, runpath)
                     refs = ()
                     if follow and st.st_size <= SMALL_ELF:
-                        refs = self._exec_refs(mm[:], real)
+                        refs = self._exec_refs(mm[:], real, script=False)
                     return hits, libs, refs
                 if follow and mm[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
-                    return (), (), self._exec_refs(mm[:], real)
+                    return (), (), self._exec_refs(mm[:], real, script=True)
         return (), (), ()
 
     @staticmethod
     def _search(mm, ranges, limit=MAX_FILE_BYTES):
-        """Protocol names in the (merged) ranges, at most `limit` bytes.
+        """Protocol names in the (merged) ranges, at most `limit` bytes."""
+        return ExecScanner._protocols(ExecScanner._find(mm, ranges, limit))
+
+    @staticmethod
+    def _protocols(found):
+        out = frozenset(n for n in PRIVILEGED_WAYLAND if n in found)
+        if out and any(m in found for m in CATALOG_MARKERS):
+            return frozenset()  # a protocol catalog: says nothing
+        return out
+
+    @staticmethod
+    def _find(mm, ranges, limit=MAX_FILE_BYTES):
+        """SEARCHED names in the (merged) ranges, at most `limit` bytes.
         One bytes.find per name over each range is linear and faster than a
         regex alternation (measured: 0.05 s vs 0.16 s for 16 MiB)."""
         spans = []
@@ -448,10 +532,7 @@ class ExecScanner:
             needle = name.encode()
             return any(mm.find(needle, a, b) >= 0 for a, b in spans)
 
-        out = frozenset(n for n in PRIVILEGED_WAYLAND if has(n))
-        if out and any(has(m) for m in CATALOG_MARKERS):
-            return frozenset()  # a protocol catalog: says nothing
-        return out
+        return frozenset(n for n in SEARCHED if has(n))
 
     @staticmethod
     def _resolve_needed(real, needed, runpath, store="/nix/store/"):
@@ -476,20 +557,26 @@ class ExecScanner:
         """(chain, complete) for the X11 policy: `chain` is [real, ...] from
         one of `entries` (the app's programs) to the first file that can
         open a Wayland window (WAYLAND_WINDOW_MARKER in its .rodata), None
-        if no file can; `complete` is False when a bound cut the search
-        short. Searched, in this order: the programs and the store programs
-        their wrapper scripts and binary wrappers exec (the chain `scan`
-        follows), the DT_NEEDED closure of every ELF reached and the
-        libraries their .rodata names for dlopen() that resolve in their
-        RUNPATH (nixpkgs adds the directories of dlopen()ed libraries
-        there); then the shared objects under lib/ of every package that a
-        program or library reached belongs to (plugins and backends a
-        program or toolkit loads from its own package), with their
-        closures. Positive
-        evidence only: nothing found means "no Wayland window" to the
-        caller, which then keeps the app's X11 (the fail-safe direction)."""
+        if no file can; `complete` is False when any bound cut the search
+        short (files, bytes, chain hops, exec targets, DT_NEEDED, RUNPATH,
+        dlopen() names, directory depth and entries, files per package).
+        Searched, in this order: the programs and the store programs their
+        wrapper scripts and binary wrappers exec (exec targets only, the
+        meaning of Hit.exec; a path a wrapper only names, in an environment
+        value or an argument, is not followed), the DT_NEEDED closure of
+        every ELF reached and the libraries their .rodata names for
+        dlopen() that resolve in their RUNPATH (nixpkgs adds the directories
+        of dlopen()ed libraries there); then, per package reached, with
+        their closures: every ELF file of the package of a program reached
+        (the app's own packages: a vendor build starts its real program
+        from a script by a relative path, "$HERE/brave"), and the shared
+        objects under lib/ of the package of a library reached (plugins and
+        backends a toolkit loads from its own package). Positive evidence
+        only: nothing found means "no Wayland window" to the caller, which
+        then keeps the app's X11 as declared."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
+        cut = False
         queue = [(p, 0, True, ()) for p in entries]
         while True:
             while queue:
@@ -501,49 +588,65 @@ class ExecScanner:
                 if len(seen) > MAX_WINDOW_FILES or budget <= 0:
                     return None, False
                 chain = via + (real,)
-                elf, has, libs, refs, cost = self._window_file(real, follow, budget)
+                elf, has, libs, refs, cost, short = self._window_file(real, follow, budget)
                 budget -= cost
+                cut = cut or short
                 if has:
                     return list(chain), True
-                root = self._store_root(real)
-                if (elf or follow) and root not in queued:
-                    queued.add(root)
-                    roots.append((root, chain))
+                # a program the app runs: its whole package; a library: lib/
+                key = (self._store_root(real), follow)
+                if (elf or follow) and key not in queued:
+                    queued.add(key)
+                    roots.append((key, chain))
                 for lib in libs:
                     queue.append((lib, depth, False, chain))
-                if follow and depth < MAX_CHAIN:
+                if refs and depth >= MAX_CHAIN:
+                    cut = True
+                elif follow:
                     for r in refs:
                         queue.append((r, depth + 1, True, chain))
             if not roots:
-                return None, True
-            root, chain = roots.pop(0)
-            queue = [(p, 0, False, chain) for p in self._plugins(root)]
+                return None, not cut
+            (root, own), chain = roots.pop(0)
+            files, short = self._package_files(root, own)
+            cut = cut or short
+            queue = [(p, 0, False, chain) for p in files]
 
     def _store_root(self, path):
         """The package tree (store root) of `path`."""
         rel = path[len(self.store) :].split("/", 1)[0]
         return self.store + rel
 
+    @staticmethod
+    def _run_targets(data, real, script):
+        """(the store programs a wrapper runs, FOLLOW_MAX cut the list)."""
+        refs = ExecScanner._exec_refs(data, real, script)
+        return [p for p, run in refs if run], len(refs) >= FOLLOW_MAX
+
     def _window_file(self, real, follow, budget):
         """(is ELF, has the window marker, libraries to follow (DT_NEEDED and
-        dlopen() names resolved), exec targets, bytes searched)."""
+        dlopen() names resolved), exec targets, bytes searched, a bound cut
+        what was read from it). A file cut short by the scan's byte budget
+        is not cached: that depends on what was searched before it."""
+        none = (False, False, (), (), 0, False)
         try:
             st = os.stat(real)
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
-                return False, False, (), (), 0
+                return none
             f = open(real, "rb")
         except OSError:
-            return False, False, (), (), 0
+            return none
         with f:
             try:
                 mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
             except (OSError, ValueError):
-                return False, False, (), (), 0
+                return none
             with mm:
                 if mm[:4] != b"\x7fELF":
                     if follow and mm[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
-                        return False, False, (), self._exec_refs(mm[:], real), 0
-                    return False, False, (), (), 0
+                        refs, many = self._run_targets(mm[:], real, True)
+                        return False, False, (), refs, 0, many
+                    return none
                 info = self._elf.get(real)
                 if info is None:
                     info = parse_elf(mm) or ([], [], None)
@@ -552,61 +655,91 @@ class ExecScanner:
                 cost = 0
                 cached = self._window.get(real)
                 if cached is None:
-                    spans = []
+                    ranges = merge_ranges([(0, len(mm))] if ranges is None else ranges, len(mm))
+                    total = sum(n for _o, n in ranges)
                     limit = min(MAX_FILE_BYTES, budget)
-                    for off, size in merge_ranges(
-                        [(0, len(mm))] if ranges is None else ranges, len(mm)
-                    ):
+                    spans = []
+                    for off, size in ranges:
                         size = min(size, limit - cost)
                         if size <= 0:
                             break
                         spans.append((off, off + size))
                         cost += size
                     has = any(mm.find(WAYLAND_WINDOW_MARKER, a, b) >= 0 for a, b in spans)
-                    cached = (has, dlopen_names(mm, spans) if not has else ())
-                    self._window[real] = cached
-                has, names = cached
+                    names, more = dlopen_names(mm, spans) if not has else ((), False)
+                    cached = (has, names, not has and (more or total > limit))
+                    if has or total <= budget:
+                        self._window[real] = cached
+                has, names, short = cached
+                if not has and (len(needed) > MAX_NEEDED or len(runpath) > MAX_RUNPATH):
+                    short = True
                 libs = self._resolve_needed(
                     real, list(needed) + [n for n in names if n not in needed], runpath, self.store
                 )
                 refs = ()
                 if follow and st.st_size <= SMALL_ELF:
-                    refs = self._exec_refs(mm[:], real)
-                return True, has, libs, refs, cost
+                    refs, many = self._run_targets(mm[:], real, False)
+                    short = short or many
+                return True, has, libs, refs, cost, short
 
-    def _plugins(self, root):
-        """Shared objects (regular files, not links into other packages)
-        under `root`/lib, at most PLUGIN_DEPTH directories down: the
-        plugins and backends a package ships for its programs or for the
-        programs that link its libraries. Sorted, at most MAX_PLUGINS."""
-        found = self._plugin_cache.get(root)
-        if found is not None:
-            return found
-        found, entries = [], 0
-        top = os.path.join(root, "lib")
+    def _package_files(self, root, own):
+        """(files, cut): the files of the package `root` to search, sorted,
+        at most MAX_PLUGINS. `own` (the package of a program the app runs):
+        every ELF file in it, OWN_DEPTH directories down. Otherwise (the
+        package of a library): the shared objects under its lib/,
+        PLUGIN_DEPTH directories down. Links are followed into the store (a
+        wrapper package links its program's files next to its own copy of
+        the program). `cut` is True when a bound left directories or files
+        out."""
+        hit = self._plugin_cache.get((root, own))
+        if hit is not None:
+            return hit
+        found, have, entries, cut = [], set(), 0, False
+        top = root if own else os.path.join(root, "lib")
+        limit = OWN_DEPTH if own else PLUGIN_DEPTH
         for dirpath, dirnames, filenames in os.walk(top):
-            depth = dirpath[len(top) :].count("/")
-            if depth >= PLUGIN_DEPTH:
+            if dirpath[len(top) :].count("/") >= limit:
+                cut = cut or bool(dirnames)
                 dirnames[:] = []
             dirnames.sort()
             entries += len(dirnames) + len(filenames)
             for fn in sorted(filenames):
-                if SO_NAME_RE.search(fn):
-                    # also a link: a wrapper package links its program's
-                    # libraries next to its own copy of the program
-                    p = os.path.realpath(os.path.join(dirpath, fn))
-                    if p.startswith(self.store) and p not in found and os.path.isfile(p):
-                        found.append(p)
-            if entries > MAX_PLUGIN_ENTRIES or len(found) >= MAX_PLUGINS:
+                p = os.path.realpath(os.path.join(dirpath, fn))
+                if p in have or not p.startswith(self.store):
+                    continue
+                if (SO_NAME_RE.search(fn) and os.path.isfile(p)) or (own and _is_elf_file(p)):
+                    if len(found) >= MAX_PLUGINS:
+                        cut = True
+                        break
+                    have.add(p)
+                    found.append(p)
+            if entries > MAX_PLUGIN_ENTRIES or (cut and len(found) >= MAX_PLUGINS):
+                cut = True
                 break
-        found = found[:MAX_PLUGINS]
-        self._plugin_cache[root] = found
-        return found
+        self._plugin_cache[(root, own)] = (found, cut)
+        return found, cut
 
     @staticmethod
-    def _exec_refs(data, real):
+    def _exec_targets(data, script):
+        """The store paths a wrapper runs, as opposed to paths it only
+        names. Script: a path in command position (SCRIPT_CMD_RE).
+        Binary wrapper: a path that is a C string of its own (the execv
+        target of makeBinaryWrapper's code), not the value in a
+        `NAME=value` or `--flag=value` string; the values it passes to
+        setenv() are strings of their own as well, so a binary wrapper's
+        exec targets are a superset (docs/spawn.md 6.5)."""
+        if script:
+            return {m.group(1) for m in SCRIPT_CMD_RE.finditer(data)}
+        return {
+            m.group(0) for m in PATH_RE.finditer(data) if m.start() == 0 or data[m.start() - 1] == 0
+        }
+
+    @staticmethod
+    def _exec_refs(data, real, script):
+        """[(store program the wrapper names, is an exec target)]."""
         own = real[:44]
         out = []
+        targets = ExecScanner._exec_targets(data, script)
         for m in dict.fromkeys(PATH_RE.findall(data)):
             p = m.decode("ascii", "replace")
             if p.count("/") < 4 or ".so" in os.path.basename(p):
@@ -614,7 +747,7 @@ class ExecScanner:
             if p.startswith(own) and os.path.realpath(p) == real:
                 continue
             if _is_exec_file(p):
-                out.append(p)
+                out.append((p, m in targets))
                 if len(out) >= FOLLOW_MAX:
                     break
         return out

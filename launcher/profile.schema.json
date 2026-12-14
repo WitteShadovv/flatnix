@@ -206,6 +206,12 @@
             "maxLength": 4096,
             "pattern": "^--[A-Za-z0-9][A-Za-z0-9_-]*(=[^\\u0000\\n]*)?$"
           }
+        },
+        "wrapper": {
+          "description": "Programs (store paths in storeClosure) the launcher puts in front of the command when it is one of `binaries`, e.g. flatnix-zypak-launch for Chromium/Electron apps in zypak mode (docs/spawn.md 6.2).",
+          "type": "array",
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/storePath" }
         }
       }
     },
@@ -409,6 +415,7 @@
         "documentPortal": { "type": "boolean" },
         "a11yBus": { "type": "boolean", "description": "false = Flatpak's no-a11y-bus (also written as [Instance] no-a11y-bus=true)." },
         "runtimeOverrides": { "type": "boolean", "description": "Merge /etc/flatnix/overrides and $XDG_DATA_HOME/flatnix/overrides at launch (roadmap-v2.md section 5). Absent = false." },
+        "spawn": { "enum": ["none", "sandbox", "all"], "description": "Which Spawn (org.freedesktop.portal.Flatpak) requests this app's instances may make (docs/spawn.md 5.1). Absent = none." },
         "hostTheming": { "type": "boolean", "description": "Expose the host's GTK themes, icon/cursor themes in the home directory and toolkit configuration (GTK settings.ini/gtk.css, qt5ct/qt6ct, Kvantum, kdeglobals) read-only (architecture.md 6.13). Absent = true." },
         "x11": { "enum": ["flatpak", "wayland-preferred", "deny"], "description": "X11 policy (wayland-only.md 2). The launcher refuses a context that contradicts it and applies it again after runtime overrides. Absent = flatpak." },
         "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },

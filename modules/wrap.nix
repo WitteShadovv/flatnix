@@ -54,6 +54,8 @@ let
       replacePermissions
       environment
       envPassthrough
+      spawn
+      chromiumSandbox
       hostTheming
       x11
       landlock
@@ -69,7 +71,32 @@ let
     }) a.extraBinds;
   };
 
+  # docs/spawn.md 6.4: the automatic chromiumSandbox values (owner
+  # decision). `zypakByDefault` was flipped to true once vm-zypak passed:
+  # with Spawn, browsers and Electron apps keep Chromium's sandbox through
+  # zypak; without Spawn, browsers are not wrapped and Electron apps run
+  # with their sandbox off.
+  zypakByDefault = true;
+  autoChromiumSandbox = {
+    browsers = if zypakByDefault && cfg.spawn.available then "zypak" else "unsandboxed-app";
+    electron = if zypakByDefault && cfg.spawn.available then "zypak" else "disabled";
+  };
+  chromiumSandbox = lib.mapAttrs (
+    k: auto: if cfg.chromiumSandbox.${k} != null then cfg.chromiumSandbox.${k} else auto
+  ) autoChromiumSandbox;
+  # Settings that ask for zypak (global or per app), for the assertion that
+  # Spawn is wired (never a silent downgrade).
+  zypakRequests =
+    lib.mapAttrsToList (k: _: "chromiumSandbox.${k}") (
+      lib.filterAttrs (_: v: v == "zypak") chromiumSandbox
+    )
+    ++ lib.mapAttrsToList (n: _: "apps.${n}.chromiumSandbox") (
+      lib.filterAttrs (_: a: (a.chromiumSandbox or null) == "zypak") apps
+    );
+
   wrapCfg = {
+    inherit chromiumSandbox;
+    zypak = cfg.zypakPackage;
     overrides =
       if bindErrors == [ ] then
         lib.mapAttrs toOverride apps
@@ -97,6 +124,7 @@ let
         x11
         landlock
         ;
+      spawn = cfg.spawn.defaultAccess;
     };
     tools = checkedTools;
   };
@@ -104,6 +132,17 @@ let
   # Output-specified elements (`pkgs.libressl.nc`) come back as the same
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
+
+  # Spawn availability for the report only (`spawn.available`/`status`,
+  # docs/spawn.md 2.4); not part of wrapCfg's profile inputs, so it never
+  # changes a wrapper.
+  reportCfg =
+    wrapCfg
+    // lib.optionalAttrs (cfg.spawn ? available) {
+      spawn = {
+        inherit (cfg.spawn) available status;
+      };
+    };
 
   # The original of a wrapper; anything else (including nixpkgs wrappers that
   # carry their own `passthru.unwrapped`, e.g. mpv-with-scripts) is itself.
@@ -292,6 +331,9 @@ in
     wrap
     bindErrors
     toolErrors
+    chromiumSandbox
+    zypakRequests
+    zypakByDefault
     ;
 
   # The function used by every `apply` hook. Identity when disabled, and for
@@ -302,9 +344,9 @@ in
   unwrapped =
     ps: lib.unique (map original (lib.filter (p: lib.isDerivation p && !(isCliWrapper p)) ps));
 
-  report = ps: flatnixLib.report wrapCfg ps;
+  report = ps: flatnixLib.report reportCfg ps;
   # The same with other reports appended (`[ { label; report; } ]`).
-  reportWith = ps: sections: flatnixLib.reportWithSections wrapCfg ps sections;
+  reportWith = ps: sections: flatnixLib.reportWithSections reportCfg ps sections;
 
   # Non-dotted `apps` keys (package names) among `keys` that match no
   # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]

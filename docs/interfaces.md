@@ -13,12 +13,16 @@ flake.nix                         packages, lib, modules, overlay, checks, devSh
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse/merge/evaluate/serialize, finish-args parser
   src/run/                        instance, bwrap argv, host closures, exports, proxy, wayland, x11, sockets, portal, env
+  src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
+  src/run/sub.rs                  sandbox-mode sub-instances (docs/spawn.md 5.2)
   src/bin/flatnix-run.rs
+  src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
+  tests/spawn_cli.rs              flatnix-spawn pass-through and refusals as a program
   src/bin/flatnix-profile-tool.rs debug: parse-finish-args / check-profile through the Rust code
 lib/default.nix                   wrapPackage & co
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
@@ -29,6 +33,7 @@ lib/data/nix-overrides.json       appId -> extra finish-args for nixpkgs builds
 lib/tests/                        wrapper-builder test suite (flake check lib-tests)
 modules/common-options.nix        option declarations (shared NixOS/HM)
 modules/wrap.nix                  wrap function and warning helpers (shared NixOS/HM)
+modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, mode A unit/D-Bus file
 modules/nixos.nix                 NixOS module
 modules/home-manager.nix          Home Manager module
 modules/options-doc.nix           rendered option docs (packages.options-doc)
@@ -129,7 +134,10 @@ between two runs or two versions.
 Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`: `<id>/{.ref,info,bwrapinfo.json,pid}`,
 `<id>-private/run-environ`, `<appId>/{.ref,tmp/,xdg-run/,dev-shm/}` and
 `wl/wayland-XXXXXX`. Also `$XDG_RUNTIME_DIR/.dbus-proxy/*-bus-proxy-XXXXXX`,
-`$XDG_RUNTIME_DIR/app/<appId>/`,
+`$XDG_RUNTIME_DIR/app/<appId>/`, the instance record
+`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json` (docs/spawn.md 3.2; removed
+at exit, stale ones by the GC) and its lock file `.flatnix/instances/.lock`
+(flatnix-spawn: count of live sub-instances),
 `~/.var/app/<appId>/{data,cache,cache/fontconfig,cache/tmp,config,.local/state}`,
 and the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
 (architecture.md §6.4; dirs 0700, files 0600). Nothing else. The launcher never writes inside `~/.local/share/flatpak` or
@@ -215,6 +223,7 @@ of the wrapper's primary output):
       "launcherTargets": [],           // launcher entries left alone: store names of the packages they start
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
       "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
+      "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
       "fhs": {                         // FHS mode only (architecture.md 5.10)
         "rootfs": "/nix/store/…-steam-run-1.0.0.87-fhsenv-rootfs", "multiArch": true,
         "dropped": ["extraBwrapArgs --bind /srv /srv: not applied: …"],   // the package's own bwrap options, never applied
@@ -229,7 +238,7 @@ of the wrapper's primary output):
           "found": true,               // a program can open a Wayland window (xdg_wm_base)
           "evidence": "gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped -> gtk4-4.24.1/lib/libgtk-4.so.1.2400.1",
           "programs": ["bin/gnome-text-editor"],  // what was searched
-          "complete": true             // false: a bound cut the search short (X11 kept)
+          "complete": true             // false: any bound of the search left something out
         },
         "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
@@ -427,7 +436,7 @@ names under `security.flatnix`.
 | option | type | default | meaning |
 |---|---|---|---|
 | `enable` | bool | `false` | turn on wrapping |
-| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` |
+| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` and `bin/flatnix-spawn` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
 | `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
@@ -495,8 +504,15 @@ program are not listed); `report.txt` repeats them in sections
 profile with an `own-id` or `synthesized` app ID and no `apps.*` layer are
 marked `CHECK: unknown app sandboxed with the strict profile …` (for
 launcher entries, with a pointer to `userLaunchers`). Launcher entries left
-alone that the configuration did not write are marked `CHECK`. The NixOS
-report ends with one section per Home Manager user that loads the flatnix
+alone that the configuration did not write are marked `CHECK`. The
+module's Spawn availability (`spawn.available`, `spawn.status`;
+spawn.md §2.4) is `report.json`'s top-level `spawn`
+(`{ available, status }`) and `report.txt`'s first line
+(`Spawn: <status>`, e.g. `Spawn: off (Flatpak enabled, see warning)`);
+each group carries its `spawn` access (manifest `spawn`), and while Spawn
+is off every group with `sandbox` or `all` is marked
+`CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
+The NixOS report ends with one section per Home Manager user that loads the flatnix
 module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
 in `report.json`).
 
@@ -546,3 +562,124 @@ finish-arg string"), and by the builder as a **build error** that names the
 offending app and string (e.g. for direct `wrapPackage` calls). Refused filesystems (architecture.md
 §5.3) are a build error for user overrides, and are only dropped for the DB
 layer.
+
+---------------------------------------------------------------------------
+## 6. v2 interfaces: Spawn, zypak, FHS mode
+
+**Status:** §6.1, §6.2 (records, `FLATNIX_INSTANCE_ID`), `options.spawn` of
+§6.3, the `spawn.*` and `apps.<name>.spawn` options of §6.5 and the checks
+`spawn-units` and `vm-spawn` of §6.6 are **implemented** (P1, sandbox mode;
+docs/spawn.md §12). `command.wrapper`, the zypak package, the
+`chromiumSandbox` options, the manifest fields `innerSandbox`/`chromiumKind`/
+`gecko`, the reason `chromium-own-sandbox` and the checks
+`eval-chromium-sandbox`, `vm-zypak`, `vm-zypak-off` are **implemented** (P0,
+P2; docs/spawn.md §13). The rest (relaunch, `fhs`, `fhs.enable`,
+`vm-steam-fhs`) is binding design, not yet implemented. When a part lands, merge it into the section it
+extends.
+
+### 6.1 `flatnix-spawn` (new binary in the launcher crate)
+
+```
+flatnix-spawn --flatnix-config=<store json> -- run [options…] <appId>/<arch>/<branch> [args…]
+```
+
+Not for direct use: it is the `FLATPAK` program of flatpak-portal, started
+through a generated store script (`exec <flatnix-spawn> --flatnix-config=<json> -- "$@"`)
+with the caller instance's `run-environ` as its environment and the
+caller's fds already in place.
+
+* Config JSON (`schemaVersion` 1, unknown keys refused): `realFlatpak`
+  (absolute path or null) and `maxInstances` (positive int). Tools, seccomp
+  filters and host-closure settings come from the caller's profile, named in
+  its instance record. The module builds the program flatpak-portal runs as
+  a compiled wrapper, `<flatnix-spawn-program>/bin/flatnix-spawn-program`
+  (`modules/spawn.nix`).
+* No flatnix markers (`FLATNIX_INSTANCE_ID` unset and no
+  `--runtime=org.flatnix.Platform`): `execv(realFlatpak, [realFlatpak, "run", …])`
+  with environ and fds untouched; exit 125 if `realFlatpak` is null.
+* Both markers: request grammar, identity checks and sub-instance
+  construction of spawn.md §3-§5; the process then supervises bwrap like
+  `flatnix-run` (signals, exit status, architecture.md §6.12).
+* One marker only: exit 125.
+* Exit codes as `flatnix-run`: 125 refused request, 126 setup failure,
+  else the payload's status. Messages on stderr prefixed `flatnix-spawn: `
+  (they reach the journal of the portal unit).
+* `FLATNIX_DEBUG=1` in the caller instance's `run-environ` (i.e. set when
+  the caller was launched) logs every decision.
+
+### 6.2 Changes to `flatnix-run`
+
+* `run-environ` gets `FLATNIX_INSTANCE_ID=<id>` (an inherited value is
+  dropped first).
+* Writes the instance record `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`
+  (directory 0700, file 0600, atomic, `O_NOFOLLOW`; layout in spawn.md
+  §3.2) before exec'ing bwrap, and removes it on exit; the instance GC
+  removes stale records. §2.3's list of created files gains this path.
+* Profile fields `command.wrapper` and `fhs` (§6.3) are honoured.
+* No new command-line option: sub-instances are built by the library entry
+  `flatnix::spawn` (`run::sub` for the bwrap argv) that `flatnix-spawn`
+  calls. `flatnix-spawn --flatnix-config=<json> --print-bwrap-args -- run …`
+  (dry run, same tokens as §2.2 plus `{fd:expose:<n>}`, `{fd:userns}`,
+  `{fd:userns2}`, `{fd:pidns}`; `{fd:usr}`, `{fd:app}` with relaunches) is
+  the debugging aid; it still performs the identity checks and only reads
+  the host.
+
+### 6.3 Profile additions (schemaVersion stays 1; all optional)
+
+| field | type | meaning |
+|---|---|---|
+| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1) |
+| `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/flatnix-zypak-launch"]`); the launcher refuses an entry outside `storeClosure` |
+| `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
+
+Validation: `command.wrapper` entries and `fhs.rootfs`/`fhs.init` must be in
+`storeClosure`; `fhs.glibcEtc` entries must be `<closure path>/etc`.
+`profile.schema.json` and profile-schema.md gain these fields with the
+implementation.
+
+### 6.4 Manifest additions
+
+* per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
+  `chromiumKind`: `"chromium"` \| `"electron"` \| absent; `gecko`: `true` \|
+  absent (report `NOTE`); `engine`: the evidence of the engine detection
+  (spawn.md §6.5) or absent;
+  `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
+* new passthrough reason `chromium-own-sandbox` (policy
+  `unsandboxed-app`);
+* layer names in `match.layers`: `nix-zypak:<base|program>` (and
+  `nix-electron:`/`nix-chromium:` with the same reasons),
+  `nix-fhs:multiarch`.
+
+### 6.5 Module options (NixOS and Home Manager, `security.flatnix.…`)
+
+| option | type | default | meaning |
+|---|---|---|---|
+| `spawn.enable` | bool | `true`; HM in NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2); with `services.flatpak.enable` (standalone HM: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing wired, a warning (spawn.md §2.4); set explicitly to `true` there it is an evaluation (HM: activation) error |
+| `spawn.available` | bool, read-only | NixOS: computed; HM in NixOS: the NixOS value; standalone HM: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; what Spawn-dependent features read (spawn.md §2.4) |
+| `spawn.status` | str, read-only | as `available` | the reason as one line, e.g. `off (Flatpak enabled, see warning)`; the report's `Spawn:` line |
+| `spawn.interceptFlatpakPortal` | bool | `false`; HM in NixOS inherits | opt-in mode B: NixOS: drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`, ignored with a warning without it); standalone HM: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`, ignored with a warning without it) |
+| `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps the builder does not set it for |
+| `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |
+| `spawn.flatpakPortalPackage` | package | `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A (mode B on NixOS uses `services.flatpak.package`) |
+| `spawn.realFlatpak` | nullOr str | `null` (NixOS mode B: `${services.flatpak.package}/bin/flatpak`) | pass-through target for non-flatnix callers; only with `interceptFlatpakPortal` (ignored with a warning otherwise) |
+| `chromiumSandbox.browsers` | nullOr enum `zypak` `disabled` `unsandboxed-app` | `null` = automatic: `zypak` if `spawn.available` else `unsandboxed-app` (before `vm-zypak` passed: always `unsandboxed-app`; `zypakByDefault` in `modules/wrap.nix`) | Chromium-family browsers |
+| `chromiumSandbox.electron` | same | `null` = automatic: `zypak` if `spawn.available` else `disabled` | Electron apps |
+| `zypakPackage` | package | `flatnix.packages.<system>.zypak` | zypak and `flatnix-zypak-launch` |
+| `fhs.enable` | bool | `true` | wrap `buildFHSEnv` packages in FHS mode (`false`: they are passed through with reason `fhs-disabled`) |
+| `apps.<name>.spawn` | nullOr (enum `none` `sandbox` `all`) | `null` | per-app `options.spawn` |
+| `apps.<name>.chromiumSandbox` | nullOr (same enum as above) | `null` | per-app policy |
+
+`chromiumSandbox.* = "zypak"` (global or per app) while Spawn is not
+available (`spawn.available = false`: `spawn.enable = false`, or
+`services.flatpak.enable` without `interceptFlatpakPortal`) is an
+evaluation error. A wrapped multiarch FHS package without
+`hardware.graphics.enable32Bit` gives a warning (NixOS).
+
+### 6.6 Flake additions
+
+`packages.<system>.zypak`; checks `spawn-units` (cargo tests of the
+`spawn` module), `vm-spawn`, `eval-chromium-sandbox`, `vm-zypak`,
+`vm-zypak-off`, `vm-steam-fhs` (spawn.md §10). `flatnix.lib.<system>.zypak`
+is the same package; `wrapPackage` takes `chromiumSandbox` (per app) and
+`chromiumSandboxDefaults` (`{ browsers; electron; }`, default
+`unsandboxed-app`/`disabled`).

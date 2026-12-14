@@ -81,9 +81,16 @@ grant that lets the app run commands on the host, whose reason starts with
   when the resolved command is exactly one of the `binaries` values. A shell
   or helper started in the same sandbox gets the caller's arguments
   unchanged. The builder writes `["--no-sandbox"]` for Chromium-family
-  browsers (layer `nix-chromium:*`, architecture.md 8.3); there is no
-  module option for it. They do not change the sandbox: the command runs
+  browsers with `chromiumSandbox = "disabled"` (layer `nix-chromium:*`,
+  architecture.md 8.3). They do not change the sandbox: the command runs
   inside it either way.
+* `wrapper` (optional, at most 4): store paths in `storeClosure` that the
+  launcher puts in front of the command under the same rule as `extraArgs`
+  (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`); an entry
+  outside the closure is refused at launch. The builder writes
+  `["<zypak>/bin/flatnix-zypak-launch"]` for Chromium/Electron apps with
+  `chromiumSandbox = "zypak"` (layer `nix-zypak:*`, docs/spawn.md §6.2,
+  §13). Sub-instances started through Spawn never get it.
 
 **Command acceptance rule (launcher):** the command after `--` must be an
 absolute path whose store root (`/nix/store/<hash>-<name>`) is in
@@ -235,6 +242,7 @@ flatpak-version`).
 | `x11` | `"flatpak"` when absent; the builder writes the effective policy (default `"wayland-preferred"`; `"flatpak"` for an app whose X11 it kept because none of its programs can open a Wayland window, docs/wayland-only.md 2.6) | X11 policy (docs/wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`. A profile whose `context.sockets` contradicts it (`x11` next to `wayland`, also a conditional `if:wayland:…`, without `fallback-x11` under `wayland-preferred`; any X11 under `deny`) is refused (exit 125, also `--check-profile`). The launcher applies the policy again after runtime overrides |
 | `landlock` | `"auto"` | Landlock IPC scoping (docs/wayland-only.md 3): `auto` scopes abstract unix sockets and signals when the kernel has Landlock ABI >= 6, `require` refuses to start without (exit 126), `off` never. X11 allowed with a local `DISPLAY` and `shared=network`: signals only. With `x11 = "deny"` and `shared=network`, `auto` acts as `require` |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
+| `spawn` | `"none"` (may be absent) | which `org.freedesktop.portal.Flatpak` Spawn requests this app's instances may make: `none` (every request exits 125), `sandbox` (sub-sandboxes, `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches; not implemented yet, refused). Recorded in the instance record; see docs/spawn.md 5.1 |
 
 ## 10. `cli` (sandboxes for command-line tools)
 

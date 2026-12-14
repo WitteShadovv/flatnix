@@ -314,6 +314,10 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "broadGrants",
     "innerSandboxDisabled",
+    "innerSandbox",
+    "chromiumKind",
+    "gecko",
+    "engine",
     "fhs",
     "hostTheming",
     "x11",
@@ -325,6 +329,7 @@ GROUP_KEYS = (
     "launcherTargets",
     "evidence",
     "pname",
+    "spawn",
 )
 
 
@@ -366,8 +371,33 @@ def unknown_app(g):
     )
 
 
-def _row_lines(r):
-    """The report.txt lines of one package."""
+def spawn_off_check(g, spawn):
+    """The CHECK of a group whose profile asks for Spawn (options.spawn
+    "sandbox" or "all") while the module has not wired it (docs/spawn.md
+    2.4), or None."""
+    if not spawn or spawn.get("available", True):
+        return None
+    if g.get("passthrough") or g.get("spawn") not in ("sandbox", "all"):
+        return None
+    return "CHECK: Spawn access {} but Spawn is {}; its Spawn calls fail".format(
+        g["spawn"], spawn.get("status") or "off"
+    )
+
+
+def zypak_hint(spawn):
+    """How the report says that zypak would keep Chromium's own sandbox:
+    `chromiumSandbox = "zypak"`, or, while Spawn is not wired (docs/spawn.md
+    2.4, 6.4), that zypak needs it."""
+    if spawn and not spawn.get("available", True):
+        return 'chromiumSandbox = "zypak" would keep it but needs Spawn, which is {}'.format(
+            spawn.get("status") or "off"
+        )
+    return 'chromiumSandbox = "zypak" keeps it'
+
+
+def _row_lines(r, spawn=None):
+    """The report.txt lines of one package. `spawn`: the module's Spawn
+    availability ({available, status}) or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
     if r["reason"] == "home-manager-path":
         out.append(
@@ -407,13 +437,22 @@ def _row_lines(r):
                     c["owner"], "; ".join(c["evidence"])
                 )
             )
-    if r.get("chromiumSandbox"):
-        disabled = any(g.get("innerSandboxDisabled") for g in r["groups"])
+    if r["reason"] == "chromium-own-sandbox" or any(
+        g.get("passthrough") == "chromium-own-sandbox" for g in r["groups"]
+    ):
+        # docs/spawn.md 6.4, chromiumSandbox = "unsandboxed-app"
+        out.append(
+            "    (CHECK: Chromium-family app NOT sandboxed by flatnix"
+            " (chromium-own-sandbox): it keeps only its own sandbox and has full"
+            f" access to your files and session; {zypak_hint(spawn)}, wrapped)"
+        )
+    if r.get("chromiumSandbox") and not any(
+        g.get("innerSandbox") or g.get("passthrough") for g in r["groups"]
+    ):
         out.append(
             "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
-            " flatnix, {})".format(
-                ",".join(r["chromiumSandbox"]),
-                "so it is disabled" if disabled else "it may need --no-sandbox",
+            " flatnix without zypak, it may need --no-sandbox)".format(
+                ",".join(r["chromiumSandbox"])
             )
         )
     for g in r["groups"]:
@@ -475,11 +514,26 @@ def _row_lines(r):
                 " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
             )
         if g.get("innerSandboxDisabled"):
-            # architecture.md 8.3: no userns/setuid helper/zypak inside
+            # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
                 "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
-                " isolated only by the flatnix sandbox".format(" ".join(g["innerSandboxDisabled"]))
+                " isolated only by the flatnix sandbox; {}".format(
+                    " ".join(g["innerSandboxDisabled"]), zypak_hint(spawn)
+                )
             )
+        if g.get("innerSandbox") == "zypak":
+            flags.append(
+                "NOTE: Chromium's own sandbox kept through zypak (renderers in Spawn sub-sandboxes)"
+            )
+        if g.get("gecko"):
+            flags.append(
+                "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
+                " active inside flatnix; its chroot and user/network/IPC"
+                " namespaces are unavailable (as on Flathub)"
+            )
+        off = spawn_off_check(g, spawn)
+        if off:
+            flags.append(off)
         flags += x11_flags(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
@@ -520,6 +574,8 @@ def cmd_report(argv):
     attrs = _attrs()
     entries = attrs["flatnix"]["report"]
     sections = attrs["flatnix"].get("sections") or []
+    # the module's Spawn availability (docs/spawn.md 2.4), or None
+    spawn = attrs["flatnix"].get("spawn")
     out = attrs["outputs"]["out"]
     rows = [_report_row(e) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
@@ -584,6 +640,7 @@ def cmd_report(argv):
         json.dump(
             {
                 "schemaVersion": 1,
+                "spawn": spawn,
                 "packages": rows,
                 "broadGrants": broad,
                 "unsandboxedComponents": components,
@@ -594,8 +651,14 @@ def cmd_report(argv):
             indent=2,
         )
     with open(os.path.join(out, "report.txt"), "w") as f:
+        if spawn is not None:
+            f.write(
+                "Spawn: {}\n\n".format(
+                    spawn.get("status") or ("on" if spawn["available"] else "off")
+                )
+            )
         for r in rows:
-            f.write("".join(x + "\n" for x in _row_lines(r)))
+            f.write("".join(x + "\n" for x in _row_lines(r, spawn)))
         # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):
         # one summary instead of a column, since it is on for nearly every app.
         theming = {True: [], False: []}

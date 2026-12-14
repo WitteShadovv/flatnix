@@ -23,6 +23,11 @@ path = "src/bin/flatnix-run.rs"
 name = "flatnix-profile-tool"
 path = "src/bin/flatnix-profile-tool.rs"
 
+# flatpak-portal's FLATPAK program: Spawn sub-sandboxes (docs/spawn.md).
+[[bin]]
+name = "flatnix-spawn"
+path = "src/bin/flatnix-spawn.rs"
+
 # PROTOTYPE (docs/roadmap-v2.md): `flatpak run <flatnix app>` dispatcher.
 [[bin]]
 name = "flatpak-shim"

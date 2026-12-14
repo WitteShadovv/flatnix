@@ -16,6 +16,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(
@@ -33,6 +34,7 @@ FIXDB = (
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
+from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
@@ -546,6 +548,93 @@ class EnvAndPaths(unittest.TestCase):
         for fs in ["/var/run/user/1000/.flatpak", "/var/run", "/run//user/1000/./.dbus-proxy"]:
             self.assertIsNotNone(C.refused_filesystem_reason(fs), fs)
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
+
+    def test_spawn_access(self):
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"spawn": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        # appId entry first, then pname; the first non-null wins
+        self.assertEqual(
+            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(None),
+            "all",
+        )
+        self.assertEqual(
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(
+                None
+            ),
+            "sandbox",
+        )
+        self.assertEqual(P([], "none").spawn_access(None), "none")
+        self.assertIsNone(P([], None).spawn_access(None))
+        with self.assertRaises(BuildError):
+            P([("a", {"spawn": "host"})], "none").spawn_access(None)
+        with self.assertRaises(BuildError):
+            P([], "everything").spawn_access(None)
+
+    def test_report_spawn_off(self):
+        # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
+        # module has not wired it; nothing when it is on or not asked for.
+        from flatnix_mkprofile.cli import spawn_off_check
+
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        g = {"appId": "org.x.A", "spawn": "sandbox"}
+        msg = spawn_off_check(g, off)
+        self.assertTrue(msg.startswith("CHECK: Spawn access sandbox"), msg)
+        self.assertIn("off (Flatpak enabled, see warning)", msg)
+        self.assertIsNotNone(spawn_off_check(g | {"spawn": "all"}, off))
+        self.assertIsNone(spawn_off_check(g, on))
+        self.assertIsNone(spawn_off_check(g, None))
+        self.assertIsNone(spawn_off_check(g | {"spawn": "none"}, off))
+        self.assertIsNone(spawn_off_check(g | {"spawn": None}, off))
+        self.assertIsNone(spawn_off_check(g | {"passthrough": "excluded"}, off))
+
+    def test_report_chromium_spawn_off(self):
+        # docs/spawn.md 6.4: while Spawn is off, the report says that zypak
+        # needs it instead of offering chromiumSandbox = "zypak" as the fix
+        from flatnix_mkprofile.cli import _row_lines
+
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        browser = {
+            "package": "browser-1",
+            "decision": "passthrough",
+            "reason": "chromium-own-sandbox",
+            "groups": [],
+        }
+        electron = {
+            "package": "el-1",
+            "decision": "wrapped",
+            "reason": None,
+            "groups": [
+                {
+                    "appId": "org.x.El",
+                    "method": "flathub",
+                    "source": "flathub",
+                    "innerSandbox": "disabled",
+                    "innerSandboxDisabled": ["ELECTRON_DISABLE_SANDBOX=1"],
+                }
+            ],
+        }
+        for r, what in ((browser, "NOT sandboxed by flatnix"), (electron, "is DISABLED")):
+            text = "\n".join(_row_lines(r, off))
+            self.assertIn(what, text)
+            self.assertIn(
+                'chromiumSandbox = "zypak" would keep it but needs Spawn, which is'
+                " off (Flatpak enabled, see warning)",
+                text,
+            )
+            for spawn in (on, None):
+                text = "\n".join(_row_lines(r, spawn))
+                self.assertIn('chromiumSandbox = "zypak" keeps it', text)
+                self.assertNotIn("needs Spawn", text)
 
 
 class FhsMode(unittest.TestCase):
@@ -1398,7 +1487,7 @@ class CliWrapper(unittest.TestCase):
         return s
 
     def test_layers_from_options_only(self):
-        layers, perms, extra = WC.build_permissions(self.spec(), [])
+        layers, perms, extra = WC.build_permissions(self.spec())
         self.assertEqual(layers, ["cli"])
         ctx = perms["context"]
         self.assertEqual(
@@ -1412,23 +1501,32 @@ class CliWrapper(unittest.TestCase):
                 permissions=["--socket=wayland"],
                 env={"A": "1", "B": None},
             ),
-            [],
         )
         self.assertEqual(layers, ["cli", "cli:network", "cli:allowSshAgent", "cli:permissions"])
         self.assertEqual(perms["context"]["shared"], ["network"])
         self.assertEqual(sorted(perms["context"]["sockets"]), ["ssh-auth", "wayland"])
         self.assertEqual(perms["environment"], {"A": "1", "B": None})
         with self.assertRaises(W.BuildError):
-            WC.build_permissions(self.spec(permissions=["--filesystem=xdg-run/.flatpak"]), [])
+            WC.build_permissions(self.spec(permissions=["--filesystem=xdg-run/.flatpak"]))
 
     def test_runtime_detection_is_generic(self):
-        el = [self.STORE + "-electron-30.0.0"]
-        layers, perms, _ = WC.build_permissions(self.spec(), el)
+        # the kind comes from the engine signatures of what the entry's
+        # programs exec (engine.py), never from package or program names
+        host = frozenset({G.SUID_HOST, G.SUID_API})
+        for sigs, kind in ((host | {G.ELECTRON_SWITCH}, "electron"), (host, "chromium")):
+            hit = D.Hit("/nix/store/x/libexec/x", frozenset(), True, [], None, sigs, True)
+            scanner = EngineSignals.Scanner([hit])
+            self.assertEqual(WC.inner_sandbox_kind(["/nix/store/w/bin/app"], [], scanner), kind)
+        self.assertIsNone(WC.inner_sandbox_kind([], [], EngineSignals.Scanner([])))
+        self.assertIsNone(
+            WC.inner_sandbox_kind(["/nix/store/w/bin/app"], [], EngineSignals.Scanner([]))
+        )
+        layers, perms, _ = WC.build_permissions(self.spec(), "electron")
         self.assertIn("cli:electron", layers)
         self.assertEqual(perms["environment"]["ELECTRON_DISABLE_SANDBOX"], "1")
-        layers, perms, _ = WC.build_permissions(self.spec(allowUserNamespaces=True), el)
+        layers, perms, _ = WC.build_permissions(self.spec(allowUserNamespaces=True), "electron")
         self.assertNotIn("cli:electron", layers)
-        _, _, extra = WC.build_permissions(self.spec(), [self.STORE + "-chromium-unwrapped-1.0"])
+        _, _, extra = WC.build_permissions(self.spec(), "chromium")
         self.assertEqual(extra, ["--no-sandbox"])
 
     def test_names_and_paths(self):
@@ -1765,12 +1863,36 @@ class WaylandClientDetection(unittest.TestCase):
         prog = self.put("w-app/lib/app/app", _elf64(rodata=b"\0"))
         os.symlink(real, os.path.join(self.store, "w-app/lib/app/libcore.so.1"))
         self.assertEqual(self.scan(prog), ([prog, real], True))
-        # too deep below lib/, or not a shared object: not a plugin
-        prog = self.put("d-app/bin/app", _elf64(rodata=b"\0"))
-        self.put("d-app/lib/a/b/c/d/e/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
-        self.put("d-app/lib/libwl.so.txt", _elf64(rodata=b"xdg_wm_base\0"))
-        self.put("d-app/share/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
-        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_own_package_any_elf(self):
+        """Review of 03fc0ce, issue 1: a vendor build whose script starts
+        the real program by a relative path ("$HERE/brave") under opt/ or
+        share/, outside lib/: every ELF file of the app's own package."""
+        script = self.put("b-app/bin/app", b'#!/bin/sh\nexec "$HERE/app" "$@"\n')
+        self.put("b-app/share/doc/README", b"xdg_wm_base\n", 0o644)  # not ELF
+        self.put("b-app/opt/vendor/app/data.bin", _elf64(rodata=b"\0"), 0o644)  # no x, no .so
+        prog = self.put("b-app/opt/vendor/app/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        self.assertEqual(self.scan(script), ([script, prog], True))
+        os.remove(prog)
+        self.assertEqual(self.scan(script), (None, True))
+        # too deep in the own package: not searched, and said so
+        self.put("c-app/bin/app", b"#!/bin/sh\n")
+        self.put("c-app/" + "d/" * (D.OWN_DEPTH + 1) + "deep", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(self.scan(self.store + "c-app/bin/app"), (None, False))
+
+    def test_library_package_lib_only(self):
+        """The package of a library (not the app's own): shared objects
+        under lib/, PLUGIN_DEPTH down, only."""
+        s = D.ExecScanner(store=self.store)
+        root = self.store + "q-lib"
+        ok = self.put("q-lib/lib/a/b/c/d/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("q-lib/lib/libwl.so.txt", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("q-lib/share/libwl.so", _elf64(rodata=b"xdg_wm_base\0"))
+        self.put("q-lib/bin/tool", _elf64(rodata=b"xdg_wm_base\0"))
+        self.assertEqual(s._package_files(root, False), ([ok], False))
+        self.put("q-lib/lib/a/b/c/d/e/libdeep.so", _elf64(rodata=b"xdg_wm_base\0"))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s._package_files(root, False), ([ok], True))
 
     def test_outside_the_store_and_missing(self):
         outside = os.path.join(self.tmp.name, "app")
@@ -1781,12 +1903,57 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(self.scan(), (None, True))
 
     def test_plugins_bounded(self):
+        """Review of 03fc0ce, issue 3: a bound that cuts the search makes
+        it incomplete."""
         prog = self.put("a-app/bin/app", _elf64(rodata=b"\0"))
         for i in range(D.MAX_PLUGINS + 5):
             self.put(f"a-app/lib/p/lib{i:05d}.so", b"not elf", 0o644)
         s = D.ExecScanner(store=self.store)
-        self.assertEqual(len(s._plugins(self.store + "a-app")), D.MAX_PLUGINS)
-        self.assertEqual(s.wayland_window([prog]), (None, True))
+        files, cut = s._package_files(self.store + "a-app", True)
+        self.assertEqual((len(files), cut), (D.MAX_PLUGINS, True))
+        self.assertEqual(s.wayland_window([prog]), (None, False))
+        # exactly at the bound: nothing left out
+        prog = self.put("e-app/bin/app", _elf64(rodata=b"\0"))
+        for i in range(D.MAX_PLUGINS - 1):
+            self.put(f"e-app/lib/p/lib{i:05d}.so", b"not elf", 0o644)
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_dlopen_bound_incomplete(self):
+        many = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN + 1)) + b"\0"
+        prog = self.put("a-app/bin/app", _elf64(rodata=many))
+        self.assertEqual(self.scan(prog), (None, False))
+        few = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN)) + b"\0"
+        prog = self.put("b-app/bin/app", _elf64(rodata=few))
+        self.assertEqual(self.scan(prog), (None, True))
+
+    def test_byte_budget_not_cached(self):
+        """Review of 03fc0ce, issue 2: a file cut short by the scan's byte
+        budget is no final answer for a later app of the same build, and
+        the search that hit the budget is incomplete."""
+        pad = b"\0" * 600
+        b_prog = self.put("b-app/bin/app", _elf64(rodata=pad + b"xdg_wm_base\0"))
+        a_prog = self.put("a-app/bin/app", _elf64(rodata=pad + b"\0"))
+        old = D.MAX_SCAN_BYTES
+        D.MAX_SCAN_BYTES = 1000
+        try:
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.wayland_window([b_prog]), ([b_prog], True))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.wayland_window([a_prog, b_prog]), (None, False))
+            self.assertEqual(s.wayland_window([b_prog]), ([b_prog], True))
+        finally:
+            D.MAX_SCAN_BYTES = old
+
+    def test_per_file_bound_incomplete(self):
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0" * 64 + b"xdg_wm_base\0"))
+        old = D.MAX_FILE_BYTES
+        D.MAX_FILE_BYTES = 32
+        try:
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.wayland_window([prog]), (None, False))
+            self.assertEqual(s.wayland_window([prog]), (None, False))  # cached, still cut
+        finally:
+            D.MAX_FILE_BYTES = old
 
     def test_dlopen_names(self):
         data = (
@@ -1795,10 +1962,11 @@ class WaylandClientDetection(unittest.TestCase):
         )
         self.assertEqual(
             D.dlopen_names(data, [(0, len(data))]),
-            ["libSDL3.so.0", "libfoo.so.1.2", "/nix/store/abc-x/lib/libbar.so"],
+            (["libSDL3.so.0", "libfoo.so.1.2", "/nix/store/abc-x/lib/libbar.so"], False),
         )
         many = b"".join(b"\0lib%d.so" % i for i in range(D.MAX_DLOPEN + 10)) + b"\0"
-        self.assertEqual(len(D.dlopen_names(many, [(0, len(many))])), D.MAX_DLOPEN)
+        names, more = D.dlopen_names(many, [(0, len(many))])
+        self.assertEqual((len(names), more), (D.MAX_DLOPEN, True))
 
     def test_fallback_applies(self):
         f = C.x11_fallback_applies
@@ -1808,6 +1976,143 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertFalse(f(P(["--socket=x11"])))
         self.assertFalse(f(P(["--socket=wayland", "--socket=fallback-x11"])))
         self.assertFalse(f(P(["--socket=wayland"])))
+
+
+class EngineSignals(unittest.TestCase):
+    """Browser engines by the names their engine code reads (engine.py,
+    docs/spawn.md 6.5), never by program or package names."""
+
+    HOST = frozenset({G.SUID_HOST, G.SUID_API})
+    HELPER = frozenset({G.SUID_API})
+
+    class Scanner:
+        def __init__(self, hits, sigs=None):
+            self.hits, self.sigs = hits, sigs or {}
+
+        def scan(self, entries, libraries=True):
+            return self.hits if entries else []
+
+        def signatures(self, path):
+            return self.sigs.get(path, frozenset())
+
+    def hit(self, path, sigs, program=True, exec_=True):
+        return D.Hit(path, frozenset(), program, ["/nix/store/w/bin/app", path], None, sigs, exec_)
+
+    def detect(self, hits):
+        return G.detect(["/nix/store/w/bin/app"], [], self.Scanner(hits))
+
+    def test_found_in_rodata_only(self):
+        names = b"\0CHROME_DEVEL_SANDBOX\0SBX_CHROME_API_PRV\0ELECTRON_DISABLE_SANDBOX\0"
+        img = _elf64(rodata=names)
+        found = D.ExecScanner._find(img, D.parse_elf(img)[2])
+        self.assertEqual(found & set(G.NEEDLES), set(G.NEEDLES) - {G.GECKO_BOOTSTRAP})
+        # engine names are not Wayland protocols
+        self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset())
+        img = _elf64(other=names)
+        self.assertEqual(D.ExecScanner._find(img, D.parse_elf(img)[2]), frozenset())
+
+    def test_kinds(self):
+        e = self.detect([self.hit("/nix/store/c/libexec/c/c", self.HOST)])
+        self.assertEqual((e.kind, e.helper), ("chromium", None))
+        e = self.detect([self.hit("/nix/store/e/e", self.HOST | {G.ELECTRON_SWITCH})])
+        self.assertEqual(e.kind, "electron")
+        e = self.detect([self.hit("/nix/store/f/lib/f/f", frozenset({G.GECKO_BOOTSTRAP}))])
+        self.assertEqual(e.kind, "gecko")
+        # one group, one engine: a Chromium host wins
+        e = self.detect(
+            [
+                self.hit("/nix/store/f/f", frozenset({G.GECKO_BOOTSTRAP})),
+                self.hit("/nix/store/c/c", self.HOST),
+            ]
+        )
+        self.assertEqual(e.kind, "chromium")
+        self.assertIsNone(self.detect([]))
+
+    def test_libraries_and_helpers_alone_do_not_count(self):
+        # Qt WebEngine / CEF: the host code in a library the program links
+        self.assertIsNone(self.detect([self.hit("/nix/store/q/lib/libq.so", self.HOST, False)]))
+        # a setuid helper without a host (never started): nothing to keep
+        self.assertIsNone(self.detect([self.hit("/nix/store/h/bin/h", self.HELPER)]))
+
+    def test_helper(self):
+        # named by the wrapper (CHROME_DEVEL_SANDBOX): reached in the chain
+        e = self.detect(
+            [
+                self.hit("/nix/store/c/libexec/c/c", self.HOST),
+                self.hit("/nix/store/s/bin/any-name-sandbox", self.HELPER),
+            ]
+        )
+        self.assertEqual(e.helper, "/nix/store/s/bin/any-name-sandbox")
+        # otherwise next to the host
+        with tempfile.TemporaryDirectory() as d:
+            host = os.path.join(d, "host")
+            for n in ("host", "a-helper", "data"):
+                with open(os.path.join(d, n), "wb") as f:
+                    f.write(b"x")
+                os.chmod(os.path.join(d, n), 0o755)
+            sc = self.Scanner(
+                [self.hit(host, self.HOST)],
+                {os.path.join(d, "a-helper"): self.HELPER, host: self.HOST},
+            )
+            e = G.detect(["/nix/store/w/bin/app"], [], sc)
+            self.assertEqual(e.helper, os.path.join(d, "a-helper"))
+
+    def test_named_only_does_not_count(self):
+        # a host the wrapper only names (an environment value, an argument)
+        # is not a program the group runs (review of 3d83f36, issue 2)
+        self.assertIsNone(
+            self.detect([self.hit("/nix/store/c/libexec/c/c", self.HOST, exec_=False)])
+        )
+        # a helper may be named only (CHROME_DEVEL_SANDBOX)
+        e = self.detect(
+            [
+                self.hit("/nix/store/s/bin/named-helper", self.HELPER, exec_=False),
+                self.hit("/nix/store/c/libexec/c/c", self.HOST),
+            ]
+        )
+        self.assertEqual(e.helper, "/nix/store/s/bin/named-helper")
+
+    def test_exec_targets(self):
+        P = "/nix/store/" + "a" * 32 + "-x-1/bin/x"
+        Q = "/nix/store/" + "b" * 32 + "-y-1/bin/y"
+        T = D.ExecScanner._exec_targets
+        for text in (
+            f'exec {P} "$@"\n',
+            f'exec -a "$0" "{P}"  --flag\n',
+            f"exec -c -a name {P}\n",
+            f"  '{P}' arg\n",
+            f"a | {P} -v\n",
+            f"if a; then {P}; fi\n",
+        ):
+            self.assertEqual(T(text.encode(), True), {P.encode()}, text)
+        for text in (
+            f"export PUPPETEER_EXECUTABLE_PATH={P}\n",
+            f'X="{P}"\n',
+            f"exec {Q} --browser {P}\n",
+            f"exec {Q} --browser={P}\n",
+        ):
+            self.assertNotIn(P.encode(), T(text.encode(), True), text)
+        # binary wrappers: C strings of their own, not NAME=value
+        img = f"\0{P}\0X={Q}\0--b={Q}\0makeCWrapper '{Q}'".encode()
+        self.assertEqual(T(img, False), {P.encode()})
+
+    def test_large_program_must_be_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "run")
+            with open(script, "w") as f:
+                f.write('#!/bin/sh\nHERE=x\n"$HERE/host" "$@"\n')
+            got = G.named_programs(["/o/lib/host", "/o/lib/other", "/o/lib/hos"], [script])
+            self.assertEqual(got, ["/o/lib/host"])
+            self.assertEqual(G.named_programs(["/o/lib/host"], []), [])
+
+    def test_is_program(self):
+        with tempfile.TemporaryDirectory() as d:
+            lib = os.path.join(d, "lib.so")
+            with open(lib, "wb") as f:
+                f.write(_elf64(rodata=b"CHROME_DEVEL_SANDBOX\0"))
+            self.assertFalse(G.is_program(lib))  # no PT_INTERP
+            self.assertEqual(G.large_programs([d]), [])
+            self.assertTrue(G.is_program(os.path.realpath(sys.executable)))
 
 
 if __name__ == "__main__":

@@ -98,6 +98,28 @@ component is listed with its evidence in a section of its own in the
 report, and `desktopComponents = "report-only"` sandboxes them anyway
 (`extraPackagesToWrap` does so for one package).
 
+The Chromium-family decision (§8.3 item 3, spawn.md §6.5) is
+author-controlled in the same way. Its signal is two names that Chromium's
+setuid-sandbox host reads (`CHROME_DEVEL_SANDBOX` and `SBX_CHROME_API_PRV`)
+in a program the group runs, and they are trivial to forge. Under
+`chromiumSandbox.browsers = "unsandboxed-app"` such a group is not wrapped
+(reason `chromium-own-sandbox`), and that is the default when
+`spawn.enable` is false (Home Manager without Spawn, library users). The
+programs a group runs are its executables, its entries' `Exec` targets and
+the store paths their wrappers exec. A path a wrapper only names (an
+environment value, an argument) is not one, but a binary wrapper's
+`setenv()` values cannot be told apart from its exec target, so they count.
+A large program of the package's own outputs counts too when a program of
+that chain names its file name after a `/` (vendor launch scripts:
+`"$HERE/brave"`). With `zypak` or `disabled`, a forged signal weakens
+nothing: the group stays wrapped, and zypak only adds Spawn `sandbox`
+sub-sandboxes, which are a subset of the caller (spawn.md §5). The
+mitigations: the report marks every such passthrough `CHECK`, and the
+manifest's `engine` field gives the evidence (signature and exec chain);
+`chromiumSandbox.browsers = "disabled"` (or `"zypak"`) keeps every
+detected browser wrapped, and `apps.<name>.chromiumSandbox` does so for
+one app.
+
 Launcher-only packages (§5.1.2) are the opposite case: a package's own
 attributes never make it trusted. A launcher entry gets an app's identity,
 or is left alone because its target is not sandboxed, only when every
@@ -686,9 +708,11 @@ name).
    keeps X11 for apps without `wayland`; `deny` removes `x11`
    and `fallback-x11`. Under a `wayland-preferred` that no per-app key
    sets, the rewrite needs Wayland client support: a program of the group
-   (bins and entry Exec targets, through wrapper chains), a library in
-   its `DT_NEEDED` closure or named for `dlopen()` and found in a
-   `RUNPATH`, or a shared object under `lib/` of a package reached carries
+   (bins and entry Exec targets, through the programs their wrappers
+   exec), a library in its `DT_NEEDED` closure or named for `dlopen()`
+   and found in a `RUNPATH`, an ELF file of the package of such a
+   program, or a shared object under `lib/` of the package of such a
+   library carries
    xdg-shell client code (`xdg_wm_base` in `.rodata`;
    `component.ExecScanner.wayland_window`, docs/wayland-only.md §2.6).
    Without it the app keeps its X11 as declared, the profile's
@@ -840,13 +864,13 @@ symlink is replaced by the file).
   are removed. Removals are listed in the manifest's `swept` and the
   profile's `match.dropped`.
 * `Icon=` is kept. Icons are read on the host side.
-* **Chromium/Electron apps** (a `chrome-sandbox` in the package, or a `bin/`
-  script that runs a store path carrying one) cannot start their own
-  sandbox inside flatnix (no user namespaces, no setuid helper, no zypak).
-  The build log warns, the manifest lists them in `chromiumSandbox` and the
-  report marks the package `CHECK`. Electron apps and Chromium-family
-  browsers get Chromium's sandbox switched off (§8.3); the report's group
-  line says so.
+* **Chromium/Electron apps** (a program the group runs carries Chromium's
+  setuid-sandbox host, recognised by the names its code reads, spawn.md
+  §6.5) cannot start their own sandbox inside flatnix by themselves (no
+  user namespaces, no setuid helper). `chromiumSandbox` decides (§9.2):
+  zypak, switched off (§8.3), or not wrapped. The manifest lists the
+  evidence per group in `engine` and the mode in `innerSandbox`; the report
+  says which.
 
 ### 5.5 Propagated user-env packages
 
@@ -1767,10 +1791,11 @@ root that each run their own `runScript`).
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| Background portal autostart, dynamic-launcher portal, `org.freedesktop.portal.Flatpak` (Spawn / sub-sandboxes, `flatpak-spawn`) | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
+| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
+| Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
 | host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
-| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) | **unsupported** | v2 plans: `docs/roadmap-v2.md` |
+| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------
 ## 8. Open risks / verification items for builders
@@ -1792,34 +1817,36 @@ root that each run their own `runScript`).
    `org.freedesktop.portal.Flatpak` Spawn sub-sandboxes; flatnix does not
    implement that portal. The builder detects them (`chromiumSandbox` in the
    manifest, `CHECK` in the report) so that users are told at build time.
-   **v1:** the builder adds the layer
-   `nix-electron:<base|closure|helper>` = `--env=ELECTRON_DISABLE_SANDBOX=1`
-   after nix-overrides (so `apps.<n>.environment` can unset it) when the
-   Flathub entry's `base` is `org.electronjs.Electron2.BaseApp`, the group
-   closure has an `electron[-unwrapped][-bin]-<ver>` package, or the group's
-   own outputs contain a `chrome-sandbox` helper. Cost: renderers lose
-   Chromium's per-process isolation (namespaces and its seccomp-bpf layer);
-   the outer bwrap sandbox is unchanged. `vm-electron` checks
-   element-desktop and signal-desktop; `vm-electron-inner-sandbox` shows that
-   without the variable they die at start. Chromium-family browsers
-   (Chromium, ungoogled-chromium, Brave, Chrome, Edge, Vivaldi) have no
-   environment switch and need `--no-sandbox` as an argument: the layer
-   `nix-chromium:<base|closure>` (Flathub `base`
-   `org.chromium.Chromium.BaseApp`, or a `[ungoogled-]chromium-unwrapped-<ver>`
-   package in the group closure) writes the profile field
+   **v1:** the builder adds the layer `nix-electron:<base|program>` =
+   `--env=ELECTRON_DISABLE_SANDBOX=1` after nix-overrides (so
+   `apps.<n>.environment` can unset it) when the Flathub entry's `base` is
+   `org.electronjs.Electron2.BaseApp` or a program the group runs is
+   Chromium's setuid-sandbox host that also reads
+   `ELECTRON_DISABLE_SANDBOX` (spawn.md §6.5: names the engine code reads,
+   never package or helper names). Cost: renderers lose Chromium's
+   per-process isolation (namespaces and its seccomp-bpf layer); the outer
+   bwrap sandbox is unchanged. `vm-electron` checks element-desktop and
+   signal-desktop; `vm-electron-inner-sandbox` shows that without the
+   variable they die at start. Chromium-family browsers (Chromium,
+   ungoogled-chromium, Brave, Chrome, Edge, Vivaldi) have no environment
+   switch and need `--no-sandbox` as an argument: the layer
+   `nix-chromium:<base|program>` (Flathub `base`
+   `org.chromium.Chromium.BaseApp`, or a setuid-sandbox host without
+   Electron's switch) writes the profile field
    `command.extraArgs = ["--no-sandbox"]`, which the launcher inserts after
    the group's own programs only (profile-schema.md 2). `vm-electron` runs
    nixpkgs' chromium as well; `vm-electron-inner-sandbox` starts its
    wrapper script through `flatnix-run` as an argument of its interpreter
    (not a group program, so no `--no-sandbox`), which then stops with
-   Chromium's FATAL "SUID sandbox helper" error. A bundled
-   `chrome-sandbox` alone counts as Electron, so an unmatched browser
-   without a chromium-unwrapped package only gets the harmless variable; the
-   report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a
+   Chromium's FATAL "SUID sandbox helper" error. A setuid helper alone
+   (no host the group runs) and host code in a shared library (Qt
+   WebEngine, CEF) make nothing a Chromium app; the report's `CHECK` for
+   bundled `chrome-sandbox` files stays. The signals can be forged (§1). The manifest's `innerSandboxDisabled` and a
    `CHECK` on the report's group line say which apps run without
-   Chromium's sandbox. **v2:** an `org.freedesktop.portal.Flatpak` Spawn
-   implementation (sub-sandboxes with `--sandbox` semantics) would let
-   zypak-style launchers keep per-process isolation and drop both rules.
+   Chromium's sandbox. This is the `chromiumSandbox = "disabled"` mode
+   since v2: with Spawn enabled the default is zypak, which keeps
+   per-process isolation (§9.2, `vm-zypak`); without Spawn, browsers are
+   not wrapped and Electron apps use this mode.
 4. Heuristic ID matches (step 5) are not adopted (§5.2). Apps that only a
    heuristic would match get the strict profile under their own or a
    synthesized ID; `system.build.flatnixReport` marks them `CHECK`, so users
@@ -1846,3 +1873,93 @@ root that each run their own `runScript`).
    Flatpak, §7), and store roots skip the per-path `realpath()` once
    `/nix/store` itself is known not to be a symlink. `vm-wayland` logs the
    time to exec inside the sandbox for a small app closure.
+
+---------------------------------------------------------------------------
+## 9. v2: Spawn, sub-sandboxes, zypak and FHS apps
+
+**Status:** §9.1 is implemented for **sandbox mode** (P1: instance
+records, `flatnix-spawn`, sub-sandboxes, module wiring; tested by
+`spawn-units` and `vm-spawn`); relaunch mode is refused until P3 (spawn.md
+§12). §9.2 (zypak) is implemented (P0, P2: spawn.md §13; tested by
+`vm-zypak` and `vm-zypak-off`); §8.3 describes the `disabled` mode. §9.3
+(FHS mode, Steam) is binding design, not yet implemented, and Steam stays
+excluded. The full design, the source
+analysis of the clients and the test plan are in
+[`docs/spawn.md`](spawn.md); this is the summary.
+
+### 9.1 Spawn
+
+* `org.freedesktop.portal.Flatpak` stays owned by **upstream
+  flatpak-portal** (real Flatpak apps and the clients flatnix must support,
+  zypak and pressure-vessel, hard-code that name; xdg-dbus-proxy cannot
+  rename). flatnix sets the portal's `FLATPAK` to a store program (a
+  compiled wrapper) running the launcher-crate binary **`flatnix-spawn`**. It builds the
+  sub-instance in-process for flatnix callers and `execv`s the real
+  `flatpak` unchanged for every other caller (spawn.md §2, §4.1). No own
+  D-Bus service (rejected alternatives: spawn.md §2.3).
+* Wiring: by default flatnix runs flatpak-portal from `pkgs.flatpak` as
+  `flatnix-flatpak-portal.service` with a D-Bus service file, for flatnix
+  apps only; a Flatpak installation is not touched. Opt-in
+  (`spawn.interceptFlatpakPortal`, needs `services.flatpak.enable`): a
+  drop-in on the system's `flatpak-portal.service` instead. With
+  `services.flatpak.enable` and no choice, flatnix gives way (one bus
+  name): its service is not installed, Spawn is off
+  (`spawn.available = false`) and a warning says what that affects and how
+  to turn it on (spawn.md §2.2, §2.4). Standalone Home Manager does the
+  same at activation when it finds a host Flatpak's portal.
+* Caller identity: the portal's proxy-pid → `/.flatpak-info` lookup (the
+  I2 model), then `FLATNIX_INSTANCE_ID` from the caller instance's
+  `run-environ`, the `.ref` lock, `info`, a new per-instance record
+  `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`, and a pidfd check of the
+  bwrapinfo child's `/.flatpak-info` (spawn.md §3).
+* Two modes: **sandbox** (`SANDBOX` flag: Flatpak's
+  `flatpak_context_make_sandboxed` intersected with the caller's recorded
+  permissions; no home, no app data, no bus, narrowed seccomp variant) and
+  **relaunch** (same app, same profile; optional `usr-fd`/`app-fd` with
+  `/run/parent` for pressure-vessel). Per-profile permission
+  `options.spawn = none | sandbox | all`, default `none` (spawn.md §5).
+* New invariants (spawn.md §9.2):
+
+| # | invariant |
+|---|---|
+| I9 | A sandbox-mode sub-instance is a subset of its caller's recorded permissions in every dimension; a relaunch never exceeds a fresh launch of the caller's profile. |
+| I10 | No host-side flatnix component runs a program the caller names; the caller's argv runs only inside a sub-instance. |
+| I11 | Caller data never reaches a host process's environment, an option position of a command line, or an unconfined host path lookup. |
+| I12 | Spawn fails closed (exit 125/126); never a fallback to broader permissions, to the real flatpak for a flatnix caller, or to no sandbox. |
+| I13 | Non-flatnix callers reach the real `flatpak` with argv, envp and fds unchanged, or are refused. |
+| I14 | A sub-instance never gets a bus, socket, device or filesystem its caller lacks, and has its own launcher-written `/.flatpak-info` (I1-I3 apply). |
+
+### 9.2 Chromium and Electron: zypak
+
+flatnix packages zypak (BSD-3-Clause, two patches) and starts
+Chromium-family browsers and Electron apps through `flatnix-zypak-launch`
+(profile `command.wrapper`), which hands the Chromium binary at the end of
+nixpkgs' wrapper scripts to zypak (spawn.md §13). Chromium's sandboxed
+zygote, and so every renderer and sandboxed utility it forks, runs in a
+sandbox-mode sub-instance with Chromium's own seccomp-bpf layer on top of
+Flatpak's; processes Chromium starts unsandboxed (GPU, network service)
+stay in the app's sandbox, as on the host. Option
+`security.flatnix.chromiumSandbox.{browsers,electron}` =
+`zypak | disabled | unsandboxed-app` (per app:
+`apps.<name>.chromiumSandbox`). Owner-decided defaults: `zypak` for both
+when Spawn is enabled (since `vm-zypak` passed); without Spawn, browsers
+`unsandboxed-app` (build-time passthrough, reason `chromium-own-sandbox`)
+and Electron `disabled` (the §8.3 behaviour). Firefox stays sandboxed: its
+seccomp-bpf layer and file broker keep working inside flatnix (spawn.md §6).
+
+### 9.3 FHS mode and Steam
+
+`buildFHSEnv` packages (detected at evaluation time from
+`passthru.fhsenv`/`passthru.args`) are wrapped in **FHS mode**: flatnix
+mounts the package's FHS root itself in its single bwrap (closure-only
+store, flatnix's synthesized `/etc`, `ld.so.conf`/`ld.so.cache` on a small
+writable tmpfs, an init script that runs `ldconfig`, sources the root's
+`/etc/profile` and execs the run script); the package's own bubblewrap
+script never runs, its `extraBwrapArgs` are translated or dropped, and no
+host `/etc` or host top-level directory is bound (spawn.md §7). Steam runs
+as `com.valvesoftware.Steam` with Flathub's permissions (`devices=all`,
+`multiarch`, `bluetooth`, `devel`, `per-app-dev-shm`, `persistent=.`),
+the 32-bit GPU closure, and `spawn = all` so that pressure-vessel can start
+Steam Linux Runtime containers through Spawn with `usr-fd`. Steam leaves
+the built-in excludes once FHS mode and the Spawn relaunch path pass their
+VM tests (spawn.md §7.8, §10).

@@ -16,9 +16,10 @@
 #   * wxnc (wayland + x11, but no program of it can open a Wayland window,
 #     docs/wayland-only.md 2.6): keeps X11 as declared (profile
 #     x11 = "flatpak"), xdpyinfo works on the Wayland session, the report
-#     has the "X11 kept" CHECK. The other apps that declare Wayland name a
-#     small xdg-shell client in their script, which makes them Wayland
-#     clients for the detection;
+#     has the "X11 kept" CHECK. The other apps that declare Wayland ship a
+#     small xdg-shell client (never run) in their own package, which makes
+#     them Wayland clients for the detection; their script only names it in
+#     an environment value, which alone does not count (exec targets only);
 #   * flatpak (wx + apps.<n>.x11 = "flatpak"): raw X11 next to Wayland;
 #   * deny-wx, deny-xo (apps.<n>.x11 = "deny"): no X11 on any session; the
 #     X11-only one has no display at all and its report line says so;
@@ -61,10 +62,11 @@ let
       cat > $out/bin/${pname} <<EOF
       #!${pkgs.bash}/bin/bash
       export PATH=${toolPath}
-      ${lib.optionalString client "export FLATNIX_VMTEST_WLWINDOW=${wlWindow}/bin/wlwindow"}
+      export FLATNIX_VMTEST_WLWINDOW=${wlWindow}/bin/wlwindow
       exec "\$@"
       EOF
       chmod 0755 $out/bin/${pname}
+      ${lib.optionalString client "install -Dm0755 ${wlWindow}/bin/wlwindow $out/libexec/wlwindow"}
       cat > $out/share/applications/${pname}.desktop <<EOF
       [Desktop Entry]
       Type=Application
@@ -288,7 +290,11 @@ in
                   f"wxnc: {lines['wxnc']}",
               )
               check("fallback-x11" not in lines["wxnc"], f"wxnc: {lines['wxnc']}")
-              check("Wayland client support: " in lines["wx"], f"wx: {lines['wx']}")
+              # found in its own package, not through the environment value
+              check(
+                  "Wayland client support: flatnix-vmtest-xp-wx-1/libexec/wlwindow" in lines["wx"],
+                  f"wx: {lines['wx']}",
+              )
 
           with subtest("a profile that contradicts its policy is refused"):
               run, path, orig = wrapper_script(app("wx"))

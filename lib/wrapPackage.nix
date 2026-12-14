@@ -12,6 +12,7 @@
   flatnix-run,
   seccomp-filters,
   database,
+  zypak,
 }:
 let
   data = {
@@ -81,10 +82,19 @@ let
     extraBinds = [ ];
     environment = { };
     envPassthrough = [ ];
+    spawn = null;
+    chromiumSandbox = null;
     # null: the global options.hostTheming
     hostTheming = null;
     x11 = null;
     landlock = null;
+  };
+
+  # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
+  # library users (the modules pass their own, see modules/wrap.nix).
+  defaultChromiumSandbox = {
+    browsers = "unsandboxed-app";
+    electron = "disabled";
   };
 
   # Normalize one apps.<name> entry (module submodule or plain attrset).
@@ -114,6 +124,8 @@ let
     extraBinds = a.extraBinds ++ b.extraBinds;
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+    spawn = if b.spawn != null then b.spawn else a.spawn;
+    chromiumSandbox = if b.chromiumSandbox != null then b.chromiumSandbox else a.chromiumSandbox;
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
@@ -345,6 +357,12 @@ let
       overrides = sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; };
       outs = outputsOf package;
       built = builtOutputsOf package;
+      chromiumSandbox = defaultChromiumSandbox // (cfg.chromiumSandbox or { });
+      # The zypak package is an input only when some app may use it.
+      usesZypak =
+        builtins.elem "zypak" (builtins.attrValues chromiumSandbox)
+        || lib.any (e: (e.chromiumSandbox or null) == "zypak") (builtins.attrValues overrides);
+      zypakPkg = cfg.zypak or zypak;
     in
     {
       specVersion = 1;
@@ -415,6 +433,15 @@ let
         "${bash}/bin"
       ];
       closureRoots = map toString closureRoots;
+      inherit chromiumSandbox;
+      zypak =
+        if usesZypak then
+          {
+            package = "${zypakPkg}";
+            launch = "${zypakPkg}/bin/flatnix-zypak-launch";
+          }
+        else
+          null;
       inherit propagated;
       profileDefaults = {
         hostClosures = defaultHostClosures // (cfg.hostClosures or { });
@@ -507,7 +534,10 @@ let
           allowSubstitutes = false;
           preferLocalBuild = true;
           exportReferencesGraph.closure =
-            map (o: "${package.${o}}") oti ++ map toString closureRoots ++ fhsRoots cfg package;
+            map (o: "${package.${o}}") oti
+            ++ map toString closureRoots
+            ++ fhsRoots cfg package
+            ++ lib.optional (spec.zypak != null) spec.zypak.package;
           flatnix = spec;
         }
         // lib.optionalAttrs (package ? pname) { inherit (package) pname; }
@@ -560,6 +590,8 @@ let
       extraBinds ? [ ],
       environment ? { },
       envPassthrough ? [ ],
+      spawn ? null,
+      chromiumSandbox ? null,
       hostTheming ? null,
       x11 ? null,
       landlock ? null,
@@ -571,6 +603,7 @@ let
       options ? { },
       hostClosures ? defaultHostClosures,
       tools ? { },
+      chromiumSandboxDefaults ? { },
       fhs ? { },
     }:
     let
@@ -584,6 +617,7 @@ let
           tools
           fhs
           ;
+        chromiumSandbox = chromiumSandboxDefaults;
       }
       // userLauncherCfg { inherit package userLauncher; };
     in
@@ -597,6 +631,8 @@ let
           extraBinds
           environment
           envPassthrough
+          spawn
+          chromiumSandbox
           hostTheming
           x11
           landlock
@@ -616,6 +652,7 @@ let
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
         desktopComponents = args.desktopComponents or "unsandboxed";
+        chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
       }
       // userLauncherCfg args;
@@ -627,10 +664,17 @@ let
         extraBinds = args.extraBinds or [ ];
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
+        spawn = args.spawn or null;
+        chromiumSandbox = args.chromiumSandbox or null;
         hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
         enable = true;
+      };
+      spec = mkSpec cfg {
+        inherit package direct;
+        force = args.force or false;
+        mode = "profile";
       };
     in
     derivation {
@@ -642,12 +686,11 @@ let
       preferLocalBuild = true;
       allowSubstitutes = false;
       exportReferencesGraph.closure =
-        map (o: "${package.${o}}") oti ++ map toString closureRoots ++ fhsRoots cfg package;
-      flatnix = mkSpec cfg {
-        inherit package direct;
-        force = args.force or false;
-        mode = "profile";
-      };
+        map (o: "${package.${o}}") oti
+        ++ map toString closureRoots
+        ++ fhsRoots cfg package
+        ++ lib.optional (spec.zypak != null) spec.zypak.package;
+      flatnix = spec;
     };
 
   # Classification only (architecture.md 5.1/5.2): JSON with decision,
@@ -722,11 +765,15 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
-      flatnix.report = map entry packages;
-      flatnix.sections = map (s: {
-        inherit (s) label;
-        path = "${s.report}";
-      }) sections;
+      flatnix = {
+        report = map entry packages;
+        # { available; status; } of the module (docs/spawn.md 2.4), or null
+        spawn = cfg.spawn or null;
+        sections = map (s: {
+          inherit (s) label;
+          path = "${s.report}";
+        }) sections;
+      };
     };
   report = cfg: packages: reportWithSections cfg packages [ ];
 in
@@ -742,6 +789,7 @@ in
     builtinExcludes
     evalSkipReason
     mkSpec
+    defaultChromiumSandbox
     ;
   wrapPackages = cfg: map (mkWrapFn cfg);
   # Shared with ./wrapCli.nix (cli sandboxes).

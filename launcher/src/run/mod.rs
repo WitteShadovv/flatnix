@@ -21,6 +21,7 @@ pub mod portal;
 pub mod proxy;
 pub mod qttheme;
 pub mod sockets;
+pub mod sub;
 pub mod supervise;
 pub mod theming;
 pub mod wayland;
@@ -351,7 +352,37 @@ fn resolve_command(p: &Profile, argv: &[OsString], closure: &BTreeSet<String>) -
     if !util::exists(&resolved) {
         return Err(Error::notfound(format!("{}: no such file", resolved)));
     }
-    Ok((resolved.clone(), with_extra_args(p, &resolved, args)))
+    let args = with_extra_args(p, &resolved, args);
+    with_wrapper(p, resolved, args, closure)
+}
+
+/// `command.wrapper` (docs/spawn.md 6.2): when the command is one of the
+/// group's own programs, the wrapper programs go in front of it
+/// (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`). Every entry must
+/// be in the store closure, like the command itself.
+fn with_wrapper(
+    p: &Profile,
+    resolved: String,
+    args: Vec<OsString>,
+    closure: &BTreeSet<String>,
+) -> Result<(String, Vec<OsString>)> {
+    let c = &p.command;
+    if c.wrapper.is_empty() || !c.binaries.values().any(|b| *b == resolved) {
+        return Ok((resolved, args));
+    }
+    for w in &c.wrapper {
+        let in_closure = util::store_root(w).is_some_and(|r| closure.contains(&r));
+        if !in_closure {
+            return Err(Error::usage(format!(
+                "refusing command.wrapper {} (not in storeClosure)",
+                w
+            )));
+        }
+    }
+    let mut out: Vec<OsString> = c.wrapper[1..].iter().map(OsString::from).collect();
+    out.push(OsString::from(resolved));
+    out.extend(args);
+    Ok((c.wrapper[0].clone(), out))
 }
 
 /// `command.extraArgs` go right after the command, before the caller's
@@ -366,7 +397,7 @@ fn with_extra_args(p: &Profile, resolved: &str, args: Vec<OsString>) -> Vec<OsSt
     c.extra_args.iter().map(OsString::from).chain(args).collect()
 }
 
-fn read_store_closure(p: &Profile) -> Result<BTreeSet<String>> {
+pub(crate) fn read_store_closure(p: &Profile) -> Result<BTreeSet<String>> {
     let data = std::fs::read_to_string(&p.store_closure)
         .map_err(|e| Error::usage(format!("cannot read storeClosure {}: {}", p.store_closure, e)))?;
     let mut set = BTreeSet::new();
@@ -544,6 +575,15 @@ pub struct Launch {
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
     pub pid_file: Option<String>,
+    /// `--instance-id-fd` (Spawn's NOTIFY_START): the instance id is
+    /// written to this fd, which is then closed, right after the pid file
+    /// (Flatpak's finalize_instance_dir).
+    pub notify: Option<(OwnedFd, String)>,
+    /// Files removed when the launcher exits (the instance record).
+    pub cleanup: Vec<String>,
+    /// Forward signals to the sandbox's processes but not to the outer
+    /// bwrap (sub-instances, which run with --die-with-parent).
+    pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
 }
@@ -1139,6 +1179,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // ---- D: flatpak_run_add_app_info_args ----
     let inst = if dry { None } else { Some(instance::allocate(&base)?) };
+    if !dry {
+        crate::spawn::record::gc(&h.real_rt);
+    }
     let instance_id = inst
         .as_ref()
         .map(|i| i.id.clone())
@@ -1193,14 +1236,22 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
         )?;
         // run-environ (flatpak_run_save_environ)
+        // [+] FLATNIX_INSTANCE_ID names this instance to flatnix-spawn,
+        // which flatpak-portal starts with this file as its environment
+        // (docs/spawn.md 3.1); an inherited value is dropped first.
         let mut environ = Vec::new();
         for (k, v) in std::env::vars_os() {
             use std::os::unix::ffi::OsStrExt;
+            if k == "FLATNIX_INSTANCE_ID" {
+                continue;
+            }
             environ.extend_from_slice(k.as_bytes());
             environ.push(b'=');
             environ.extend_from_slice(v.as_bytes());
             environ.push(0);
         }
+        environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", i.id).as_bytes());
+        environ.push(0);
         let re = format!("{}/run-environ", i.private_dir);
         let fd = util::open_fd(
             &re,
@@ -1810,6 +1861,26 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     if let Some(fd) = app_dir_fd {
         drop(fd);
     }
+    // [+] The instance record (docs/spawn.md 3.2), read by flatnix-spawn.
+    // A launch does not fail without it; Spawn then refuses the instance.
+    let profile_path = util::realpath(&opts.profile).unwrap_or_else(|| opts.profile.clone());
+    let rec = sub::app_record(
+        &instance_id,
+        &app_id,
+        &profile_path,
+        &profile,
+        (shares, sockets, devices, features),
+        &ex.entries(),
+        &h.home,
+    );
+    let mut cleanup = Vec::new();
+    match crate::spawn::record::write(&h.real_rt, &rec) {
+        Ok(p) => cleanup.push(p),
+        Err(e) => crate::warn(&format!(
+            "instance record not written (Spawn will refuse this instance): {}",
+            e
+        )),
+    }
     crate::debug(&format!(
         "exec {}",
         argv.iter()
@@ -1822,6 +1893,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         inherit: fin.inherit,
         noinherit,
         pid_file: Some(format!("{}/pid", instance_dir)),
+        notify: None,
+        cleanup,
+        spare_outer: false,
         landlock,
     }))
 }
@@ -3184,6 +3258,32 @@ mod tests {
         );
         // another program of the closure (a shell, a helper) is left alone
         assert_eq!(with_extra_args(&p, &p.fhs.bin_sh.clone(), args()), args());
+    }
+
+    #[test]
+    fn wrapper_only_for_own_programs() {
+        let mut p =
+            Profile::from_json(include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json")).unwrap();
+        let own = p.command.binaries.values().next().unwrap().clone();
+        let wrap = "/nix/store/00000000000000000000000000000000-zypak/bin/flatnix-zypak-launch".to_string();
+        let args = || vec![OsString::from("--new-window")];
+        let mut closure: BTreeSet<String> = BTreeSet::new();
+        // no wrapper: unchanged
+        assert_eq!(
+            with_wrapper(&p, own.clone(), args(), &closure).unwrap(),
+            (own.clone(), args())
+        );
+        p.command.wrapper = vec![wrap.clone()];
+        // a wrapper outside the closure is refused
+        assert!(with_wrapper(&p, own.clone(), args(), &closure).is_err());
+        closure.insert(util::store_root(&wrap).unwrap());
+        assert_eq!(
+            with_wrapper(&p, own.clone(), args(), &closure).unwrap(),
+            (wrap.clone(), vec![OsString::from(&own), OsString::from("--new-window")])
+        );
+        // another program of the closure is left alone
+        let sh = p.fhs.bin_sh.clone();
+        assert_eq!(with_wrapper(&p, sh.clone(), args(), &closure).unwrap(), (sh, args()));
     }
 
     #[test]

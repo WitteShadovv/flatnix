@@ -9,6 +9,80 @@ git history has the details.
 
 The first release (v1). Everything below is new.
 
+### Spawn (v2, phase P1)
+
+- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps, on by default:
+  sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream
+  flatpak-portal stays the D-Bus front end; its `FLATPAK` program is the new
+  `flatnix-spawn`, which builds sub-sandboxes for flatnix apps that are
+  strictly narrower than the caller (docs/spawn.md). By default flatnix
+  runs its own portal (`flatnix-flatpak-portal.service`) for flatnix apps
+  and leaves Flatpak alone. Every launch writes an instance record
+  (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
+  `FLATNIX_INSTANCE_ID` into `run-environ`.
+- Opt-in `spawn.interceptFlatpakPortal`: the system Flatpak's
+  `flatpak-portal.service` starts `flatnix-spawn`, which passes real Flatpak
+  apps' Spawn calls to the real `flatpak` unchanged.
+- With `services.flatpak.enable` and no choice, flatnix gives way (both
+  portals need the same bus name; docs/spawn.md §2.4): no error, its own
+  Spawn service is not installed, Flatpak is untouched, Spawn for flatnix
+  apps is off, and a warning says what that affects (flatnix apps that
+  use Spawn) and names `spawn.interceptFlatpakPortal = true` and
+  `spawn.enable = false` (silences it). Standalone Home Manager does the
+  same when activation finds a host Flatpak's portal: it prints the
+  warning, succeeds, takes flatnix's D-Bus service file out again and
+  stops flatnix's portal if it is running. An explicit
+  `spawn.enable = true` there is an error. `interceptFlatpakPortal`
+  without `services.flatpak.enable` (standalone Home Manager: without
+  `spawn.realFlatpak`) and `spawn.realFlatpak` where it is not used are
+  ignored with a warning, not an error. Read-only `spawn.available`
+  and `spawn.status` give the effective state; the report starts with
+  `Spawn: <status>` and marks apps that ask for Spawn while it is off.
+  On NixOS a system or user package that brings its own
+  `org.freedesktop.portal.Flatpak` service without
+  `services.flatpak.enable` fails the build (`system.checks`).
+- Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`,
+  read-only `spawn.{available,status}`,
+  and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
+- Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
+  CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
+  to the spawned process.
+- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn`
+  (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
+  `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
+
+### Chromium's own sandbox: zypak (v2, phases P0 and P2)
+
+- `security.flatnix.chromiumSandbox.{browsers,electron}` and
+  `apps.<name>.chromiumSandbox`: `zypak`, `disabled` or `unsandboxed-app`
+  (docs/spawn.md §6). Default when Spawn is available (`spawn.available`;
+  not with `services.flatpak.enable` unless `interceptFlatpakPortal`):
+  `zypak` for both,
+  so Chromium-family browsers and Electron apps keep Chromium's own sandbox:
+  its sandboxed zygote and every renderer run in Spawn sub-sandboxes with
+  Chromium's seccomp-bpf filter on top of flatnix's (chrome://sandbox:
+  "adequately sandboxed"). Without Spawn: browsers are not wrapped
+  (`chromium-own-sandbox`), Electron apps keep `ELECTRON_DISABLE_SANDBOX=1`;
+  the report and the Spawn-off warning say so.
+- The CLI sandboxes (`security.flatnix.cli`) detect Electron and Chromium
+  runtimes by the same engine signatures instead of store names.
+- `packages.<system>.zypak`: zypak with two patches (glibc ≥ 2.33 symbols,
+  every sandbox-helper path) and flatnix's entry into it
+  (`flatnix-zypak-launch`, an exec hook for nixpkgs' wrapper scripts).
+- Profile field `command.wrapper`; Spawn accepts read-only exposes of store
+  paths in the caller's closure.
+- Report: `CHECK` for browsers left unwrapped, `NOTE` for zypak apps and for
+  Gecko apps (their seccomp-bpf sandbox and broker stay active).
+- Chromium, Electron and Gecko are recognised by names their engine code
+  reads (`CHROME_DEVEL_SANDBOX`/`SBX_CHROME_API_PRV`,
+  `ELECTRON_DISABLE_SANDBOX`, `XRE_GetBootstrap`) in the programs an app
+  runs, never by package, program, helper or app names; the setuid
+  helper's file name is found the same way. Qt WebEngine apps are not
+  Chromium apps (manifest field `engine`; layer reason `program` replaces
+  `closure`/`helper`).
+- Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
+  `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
+
 ### Sandboxing
 
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
@@ -48,9 +122,15 @@ The first release (v1). Everything below is new.
   every rewritten app `CHECK`. This changes what Flathub-matched apps with
   `wayland` and `x11` get on a Wayland session (234 Flathub apps), but only
   for apps whose programs can open a Wayland window: the build looks for
-  xdg-shell client code (`xdg_wm_base`) in the programs an app runs, the
-  libraries they link or `dlopen()` through their `RUNPATH`, and the
-  plugins of their packages (docs/wayland-only.md 2.6, with measurements).
+  xdg-shell code (`xdg_wm_base`) in the programs an app runs (exec
+  targets of its wrappers only), the libraries they link or `dlopen()`
+  through their `RUNPATH`, every ELF file of the app's own packages (vendor
+  builds such as Brave that start their program by a relative path) and the
+  shared objects under `lib/` of the packages of those libraries
+  (docs/wayland-only.md 2.6, with measurements). The detection never adds
+  X11 but is not a security boundary: a package keeps the X11 it declared
+  by carrying no static xdg-shell code; `x11.waylandClient.complete` is
+  `false` whenever a bound cut the search short.
   An app that declares Wayland but shows no Wayland client support (the
   Steam client, Java AWT/Swing apps) keeps its X11 as declared, with a
   report `CHECK: X11 kept: no Wayland client support found in <program>`;
