@@ -100,6 +100,33 @@ The first release (v1). Everything below is new.
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
 
+- Opt-in sandboxes for command-line tools and coding agents:
+  `security.flatnix.cli.<name>` (NixOS and Home Manager, independent of
+  `enable`) wraps a tool's programs so they run with the project directory
+  read-write, a private home `~/.var/cli/<name>` as `$HOME` (the tool keeps
+  its configuration and login there; nothing is configured per tool or
+  per project format), files that host programs run by themselves
+  read-only when present (`protectHostExecuted`, by default a
+  repository's `.git/config`, `.git/config.worktree` and `.git/hooks`,
+  `.envrc` and `.direnv` at the project root: the one built-in list, a
+  documented exception to the no-per-tool-knowledge rule; the launcher
+  says when the root is a directory of repositories it does not cover,
+  and refuses to start when a link was planted at one of the paths), the paths you
+  list in `projectReadOnly` read-only, and no session bus, display, network, SSH agent or Nix daemon unless
+  granted. The project directory is never a system directory, the home
+  directory or one of its ancestors, or a directory every user can write
+  (such as `/tmp`), and it is bound from the directory the launcher
+  checked. `projectRootMarkers` makes the project the nearest directory
+  with one of the names you list. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
+  command in the same sandbox. Grants: `network`, `portals`,
+  `allowSshAgent`, `allowNixDaemon`, `allowUserNamespaces` (with
+  flatnix-only `userns` seccomp variants), `binds`, `envPassthrough`,
+  `inheritPath`, `homePerProject`. Landlock IPC scoping follows
+  `security.flatnix.landlock` as for apps (host abstract sockets and
+  signals out of reach, also with `network`); host theming is off (the
+  launcher ignores `hostTheming` for cli profiles). See
+  `docs/cli-sandbox.md`.
+
 ### Configuration
 
 - Per-app overrides in `security.flatnix.apps.<name>`, keyed by package name

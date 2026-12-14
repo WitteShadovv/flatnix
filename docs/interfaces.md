@@ -44,7 +44,7 @@ tests/probe/                      sandbox probe and the differential harness
 ## 2. `flatnix-run` CLI
 
 ```
-flatnix-run --profile <profile.json> [--file-forwarding] [--] [<cmd> [<arg>...]]
+flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
 flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
 flatnix-run --check-profile <profile.json>...
 flatnix-run --version | --help
@@ -58,6 +58,10 @@ flatnix-run --version | --help
   is forwarded) are exported through the document portal unless they are
   already visible in the sandbox. The markers are removed. Without the flag,
   `@@` arguments are passed through literally (as Flatpak does).
+* `--project <dir>` is accepted only for cli profiles (a profile with a
+  `cli` object, cli-sandbox.md §6.3); otherwise exit 125. It overrides the
+  profile's project rule for this launch (relative to the cwd); the C1
+  refusals still apply. `flatnix-shell DIR` passes it.
 * Exit status: when the launch succeeds, the status is the sandboxed
   command's (bwrap passes it through; 128+N if it died of signal N). The
   launcher stays running as bwrap's parent, forwards SIGTERM, SIGINT,
@@ -157,6 +161,7 @@ the token mode with `{probe}`, `{probedir}`, `{hostns}`).
 
 ```
 flatnix-mkprofile wrap            # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+flatnix-mkprofile wrap-cli        # builder of a cli sandbox wrapper (cli-sandbox.md 6.4), $NIX_ATTRS_JSON_FILE
 flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classification JSON (no outputs written)
 flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
 flatnix-mkprofile check-profile [--schema S] <profile.json>...   # semantic (+ JSON Schema if available) validation
@@ -301,6 +306,14 @@ of the wrapper's primary output):
   # The same, with other reports appended as sections (the NixOS report
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
+  # A cli sandbox (cli-sandbox.md 6.1): arguments as the module entry
+  # security.flatnix.cli.<name>, plus nixPackage (put on PATH with
+  # allowNixDaemon), hostClosures, tools and options.systemdScope. Returns the
+  # wrapper (hiPrio; passthru flatnixWrapped and
+  # flatnixCli = { name; appId; profile; shellPath; }).
+  wrapCli = { name, package ? null, programs ? null, ... }: <derivation>;
+  # flatnix-shell for an attrset name -> wrapCli result.
+  mkCliShell = { entries, default ? null }: <derivation>;
   mkprofile = <the builder package>;
 }
 ```
@@ -409,7 +422,7 @@ names under `security.flatnix`.
 | `enable` | bool | `false` | turn on wrapping |
 | `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
-| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 BPF filters |
+| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
 | `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
 | `userLaunchers` | list of packages | `[ ]` | launcher packages the configuration wrote (architecture.md §5.1.2), compared by store path; Home Manager adds its `xdg.desktopEntries` (in the Home Manager module the NixOS list comes first) |
@@ -435,6 +448,9 @@ names under `security.flatnix`.
 | `systemdScope` | bool | `true` | profile option |
 | `hostClosureFallback` | enum `"nix-store"` `"none"` | `"nix-store"` | profile `hostClosures.fallback` |
 
+| `cli` | attrsOf (submodule) | `{ }` | sandboxes for command-line tools; the submodule's options are listed in cli-sandbox.md §6.1. Independent of `enable` |
+| `cliShell.default` | nullOr str | `null` | the `cli` entry `flatnix-shell` uses without `-s` |
+
 `apps.<name>` submodule:
 
 | option | type | default | meaning |
@@ -449,6 +465,10 @@ names under `security.flatnix`.
 | `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
+
+`system.build.flatnixCliReport` (NixOS) is a text file listing every
+enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user
+namespaces and the whole store).
 
 Read-only results: `system.build.flatnixReport` (NixOS) and
 `home.flatnixReport` (HM): a derivation with `report.json` and `report.txt`

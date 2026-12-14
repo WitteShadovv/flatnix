@@ -2,6 +2,7 @@
 #
 # flatnix-mkprofile CLI (interfaces.md 3):
 #   wrap                               builder of the wrapper derivation ($NIX_ATTRS_JSON_FILE)
+#   wrap-cli                           builder of a cli sandbox wrapper (docs/cli-sandbox.md 6.4)
 #   classify --attrs <attrs.json>      classification JSON on stdout, nothing written
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
@@ -78,6 +79,19 @@ def cmd_wrap(argv):
                 (" passthrough=" + g["passthrough"]) if g.get("passthrough") else "",
             )
         )
+    return 0
+
+
+def cmd_wrap_cli(argv):
+    from .wrapcli import cmd_wrap_cli as run
+
+    r = run(_attrs())
+    m = r["manifest"]
+    sys.stderr.write(
+        "flatnix-mkprofile: cli {}: programs={} grants={}\n".format(
+            m["appId"], ",".join(m["programs"]) or "-", ",".join(m["grants"]) or "-"
+        )
+    )
     return 0
 
 
@@ -175,6 +189,12 @@ def check_profile(path, schema=None):
     for e in fhs.get("glibcEtc", []):
         if store_root(e) not in closure or e != store_root(e) + "/etc":
             errs.append(f"fhs.glibcEtc entry {e} is not <closure path>/etc")
+    cli = prof.get("cli")
+    if cli is not None:
+        if prof.get("appId") != "org.flatnix.cli." + str(cli.get("name")):
+            errs.append("appId of a cli profile must be org.flatnix.cli.<cli.name>")
+        if store_root(cli.get("shell") or "") not in closure:
+            errs.append(f"cli.shell {cli.get('shell')} is not in storeClosure")
     fd = (prof.get("seccomp") or {}).get("filtersDir")
     if fd and not os.path.isfile(os.path.join(fd, "base.bpf")):
         errs.append(f"seccomp.filtersDir {fd} has no base.bpf")
@@ -638,6 +658,7 @@ def cmd_fhs_launchers(argv):
 
 COMMANDS = {
     "wrap": cmd_wrap,
+    "wrap-cli": cmd_wrap_cli,
     "classify": cmd_classify,
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,

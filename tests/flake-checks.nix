@@ -154,7 +154,7 @@ in
   inherit (p) options-doc;
 
   # ------------------------------------------------------------- seccomp
-  # The 16 filters, then tests/run.sh's behavioural checks of every filter
+  # The 32 filters (16 Flatpak, 16 flatnix-only userns), then tests/run.sh's behavioural checks of every filter
   # under bwrap inside the build sandbox (needs unprivileged userns in the
   # builder, which the Nix sandbox provides).
   inherit (p) seccomp-filters;
@@ -394,6 +394,106 @@ in
       disabled.config.system.build.toplevel.drvPath == baseline.config.system.build.toplevel.drvPath
     ) "eval-nixos-disabled: enable = false changes the system";
     evalCheck "eval-nixos-disabled" disabled.config.system.build.toplevel.drvPath;
+
+  # cli sandboxes (docs/cli-sandbox.md): options, warnings, wrappers with
+  # priority over the original, flatnix-shell, the GUI hook leaves them
+  # alone, and the Home Manager module offers the same.
+  eval-cli =
+    let
+      tool = pkgs.writeShellScriptBin "flatnix-evaltool" "echo tool";
+      sys = mkSystem {
+        security.flatnix = {
+          enable = true;
+          cli = {
+            tool = {
+              package = tool;
+              network = true;
+            };
+            dev = {
+              allowNixDaemon = true;
+            };
+            # the built-in protection turned off: no warning (the report
+            # flags it)
+            open.protectHostExecuted = [ ];
+          };
+          cliShell.default = "tool";
+        };
+        nix.settings.trusted-users = [
+          "root"
+          "alice"
+        ];
+      };
+      c = sys.config;
+      wrapper = lib.findFirst (
+        x: (x.flatnixCli.name or null) == "tool"
+      ) null c.environment.systemPackages;
+      shell = lib.findFirst (x: lib.getName x == "flatnix-shell") null c.environment.systemPackages;
+      cliWarnings = lib.filter (lib.hasPrefix "security.flatnix.cli") c.warnings;
+      bad =
+        extra:
+        let
+          s = mkSystem { security.flatnix.cli = extra; };
+        in
+        lib.filter (a: !a.assertion) s.config.assertions;
+      hmCli = lib.evalModules {
+        specialArgs = { inherit pkgs; };
+        modules = [
+          self.homeManagerModules.default
+          (
+            { lib, ... }:
+            {
+              options = {
+                home.packages = lib.mkOption {
+                  type = lib.types.listOf lib.types.package;
+                  default = [ ];
+                };
+                home.file = lib.mkOption {
+                  type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+                  default = { };
+                };
+                assertions = lib.mkOption {
+                  type = lib.types.listOf lib.types.unspecified;
+                  default = [ ];
+                };
+                warnings = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                };
+              };
+              config.security.flatnix.cli.tool.package = tool;
+            }
+          )
+        ];
+      };
+      hmNames = map lib.getName hmCli.config.home.packages;
+    in
+    assert lib.assertMsg (
+      wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
+    ) "eval-cli: no hiPrio wrapper for cli.tool";
+    assert lib.assertMsg (shell != null) "eval-cli: flatnix-shell is not installed";
+    assert lib.assertMsg (builtins.length cliWarnings == 3)
+      "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
+    # protectHostExecuted: the documented default, not a warning
+    assert lib.assertMsg (
+      c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
+      && builtins.elem ".git/hooks" c.security.flatnix.cli.tool.protectHostExecuted
+      && builtins.elem ".envrc" c.security.flatnix.cli.tool.protectHostExecuted
+    ) "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix";
+    assert lib.assertMsg (
+      c.security.flatnix.cli.open.protectHostExecuted == [ ]
+    ) "eval-cli: protectHostExecuted = [ ] is not honoured";
+    assert lib.assertMsg (lib.any (lib.hasInfix "alice") cliWarnings)
+      "eval-cli: trusted user not named";
+    assert lib.assertMsg (bad { "bad name" = { }; } != [ ]) "eval-cli: an invalid name is accepted";
+    assert lib.assertMsg (
+      bad { x.programs = [ "a" ]; } != [ ]
+    ) "eval-cli: programs without a package is accepted";
+    assert lib.assertMsg (
+      builtins.elem "flatnix-cli-tool" hmNames && builtins.elem "flatnix-shell" hmNames
+    ) "eval-cli: Home Manager module does not install the cli wrapper (${toString hmNames})";
+    evalCheck "eval-cli" (
+      wrapper.drvPath + " " + shell.drvPath + " " + c.system.build.flatnixCliReport.drvPath
+    );
 
   eval-home-manager-stub =
     assert lib.assertMsg (isWrapped (

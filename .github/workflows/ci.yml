@@ -146,6 +146,8 @@ jobs:
           - vm-x11-policy
           - vm-landlock
           - vm-landlock-unavailable
+          - vm-cli
+          - vm-cli-grants
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]

@@ -7,7 +7,8 @@
 #   FILTERS_DIR defaults to building ../default.nix with the nixpkgs of
 #   flake.lock.
 #
-# For each of the 16 pre-generated filters this runs tests/probe.py inside
+# For each of the 32 pre-generated filters (Flatpak's 16, and the same 16
+# with the flatnix-only `userns` flag) this runs tests/probe.py inside
 #   bwrap --ro-bind / / --dev /dev --proc /proc --seccomp 3 3<FILTER
 # and compares every probe against the result expected from Flatpak's rules
 # (allowed probes must match an unfiltered bwrap baseline run).
@@ -57,6 +58,8 @@ declare -A always_blocked=(
   [ioctl_TIOCLINUX]=EPERM [syslog_dmesg]=EPERM [keyctl]=EPERM
   [add_key]=EPERM [acct]=EPERM [set_mempolicy]=EPERM [uselib]=EPERM)
 blocked_families=(sock_AF_PACKET sock_AF_KEY sock_AF_ALG sock_AF_VSOCK sock_AF_XDP)
+# What the flatnix-only `userns` variants allow (and nothing else).
+userns_allowed=(clone_CLONE_NEWUSER unshare_NEWUSER mount chroot)
 
 for f in "$filters"/*.bpf; do
   name=$(basename "$f" .bpf)
@@ -72,7 +75,11 @@ for f in "$filters"/*.bpf; do
   for p in "${!always_blocked[@]}"; do
     # a syscall this architecture does not have (uselib on aarch64) cannot be probed
     [[ ${base[$p]} == n/a ]] && continue
-    check "$name" "$p" "${got[$p]}" "${always_blocked[$p]}"
+    if has userns && [[ " ${userns_allowed[*]} " == *" $p "* ]]; then
+      check "$name" "$p" "${got[$p]}" "${base[$p]}"
+    else
+      check "$name" "$p" "${got[$p]}" "${always_blocked[$p]}"
+    fi
   done
 
   # Flatpak quirk (faithfully kept): with multiarch the x86 (socketcall) arch
@@ -106,6 +113,9 @@ echo "# CLI demonstrations (base filter):"
 if "${BWRAP[@]}" --seccomp 3 unshare -U true 3<"$filters/base.bpf" 2>/dev/null; then
   fails=$((fails + 1)); echo "FAIL unshare -U succeeded"
 else passes=$((passes + 1)); fi
+if "${BWRAP[@]}" --seccomp 3 unshare -U true 3<"$filters/userns.bpf"; then
+  passes=$((passes + 1)); echo "  unshare -U under userns.bpf: works"
+else fails=$((fails + 1)); echo "FAIL unshare -U under userns.bpf"; fi
 if out=$("${BWRAP[@]}" --seccomp 3 sh -c 'ls / >/dev/null && echo hello' 3<"$filters/base.bpf") && [[ $out == hello ]]; then
   passes=$((passes + 1)); echo "  sh/ls: works ($out)"
 else fails=$((fails + 1)); echo "FAIL normal program under filter"; fi

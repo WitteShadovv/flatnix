@@ -34,6 +34,8 @@ from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import wrap as W  # noqa: E402
+from flatnix_mkprofile import wrapcli as WC  # noqa: E402
 
 
 class PermissionsFlatpakVectors(unittest.TestCase):
@@ -1273,6 +1275,125 @@ class KeyFileAndExec(unittest.TestCase):
         self.assertEqual(K.parse_exec(K.join_exec(["a b", 'q"`$\\'])), ["a b", 'q"`$\\'])
         self.assertEqual(K.escape("a\\b"), "a\\\\b")
         self.assertEqual(K.unescape("a\\\\b\\s"), "a\\b ")
+
+
+class CliWrapper(unittest.TestCase):
+    """flatnix-mkprofile wrap-cli (docs/cli-sandbox.md 6.4): the profile is
+    the empty base context plus the entry's options; nothing names a tool."""
+
+    STORE = "/nix/store/" + "0" * 32
+
+    def spec(self, **kw):
+        s = {"name": "t", "cli": {}}
+        s.update(kw)
+        return s
+
+    def test_layers_from_options_only(self):
+        layers, perms, extra = WC.build_permissions(self.spec(), [])
+        self.assertEqual(layers, ["cli"])
+        ctx = perms["context"]
+        self.assertEqual(
+            (ctx["shared"], ctx["sockets"], ctx["devices"], ctx["filesystems"]), ([], [], [], [])
+        )
+        self.assertEqual(extra, [])
+        layers, perms, _ = WC.build_permissions(
+            self.spec(
+                network=True,
+                allowSshAgent=True,
+                permissions=["--socket=wayland"],
+                env={"A": "1", "B": None},
+            ),
+            [],
+        )
+        self.assertEqual(layers, ["cli", "cli:network", "cli:allowSshAgent", "cli:permissions"])
+        self.assertEqual(perms["context"]["shared"], ["network"])
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["ssh-auth", "wayland"])
+        self.assertEqual(perms["environment"], {"A": "1", "B": None})
+        with self.assertRaises(W.BuildError):
+            WC.build_permissions(self.spec(permissions=["--filesystem=xdg-run/.flatpak"]), [])
+
+    def test_runtime_detection_is_generic(self):
+        el = [self.STORE + "-electron-30.0.0"]
+        layers, perms, _ = WC.build_permissions(self.spec(), el)
+        self.assertIn("cli:electron", layers)
+        self.assertEqual(perms["environment"]["ELECTRON_DISABLE_SANDBOX"], "1")
+        layers, perms, _ = WC.build_permissions(self.spec(allowUserNamespaces=True), el)
+        self.assertNotIn("cli:electron", layers)
+        _, _, extra = WC.build_permissions(self.spec(), [self.STORE + "-chromium-unwrapped-1.0"])
+        self.assertEqual(extra, ["--no-sandbox"])
+
+    def test_names_and_paths(self):
+        for bad in ("", "a b", "-x", "a/b", "x" * 65):
+            with self.assertRaises(W.BuildError):
+                WC.plan(self.spec(name=bad, shell=self.STORE + "-bash/bin/bash"), {})
+        self.assertIsNone(WC.PROGRAM_RE.match(".hidden"))
+        self.assertIsNone(WC.PROGRAM_RE.match("a/b"))
+
+    def full_spec(self, **cli):
+        sh = self.STORE + "-bash"
+        spec = {
+            "name": "t",
+            "shell": sh + "/bin/bash",
+            "cli": cli,
+            "fhs": {"binSh": sh + "/bin/sh", "usrBinEnv": sh + "/bin/env"},
+            "profileDefaults": {
+                "hostClosures": {},
+                "seccomp": {"filtersDir": sh},
+                "tools": {},
+                "flatpakInfo": {},
+            },
+            "launcher": sh + "/bin/flatnix-run",
+            "wrapperShell": sh + "/bin/sh",
+        }
+        return spec, {sh: []}
+
+    def test_landlock_and_host_theming(self):
+        # Landlock IPC scoping follows security.flatnix.landlock (auto when
+        # unset); host theming is never on in a cli sandbox (no host home).
+        opts = WC.plan(*self.full_spec())["profile"]["options"]
+        self.assertEqual((opts["landlock"], opts["hostTheming"]), ("auto", False))
+        spec, closures = self.full_spec()
+        spec["profileDefaults"]["options"] = {"landlock": "off"}
+        opts = WC.plan(spec, closures)["profile"]["options"]
+        self.assertEqual((opts["landlock"], opts["hostTheming"]), ("off", False))
+
+    def test_project_options_are_generic(self):
+        # the owner's rule: no tool's configuration files or layout in the
+        # builder (no git configuration, no repository layout). The one
+        # exception, the default of protectHostExecuted, is a Nix default
+        # (lib/cli-host-executed.nix) that reaches the builder as data.
+        cli = WC.plan(*self.full_spec())["profile"]["cli"]
+        self.assertEqual(
+            cli["project"],
+            {
+                "mode": "cwd",
+                "path": None,
+                "rootMarkers": [],
+                "readOnly": [],
+                "readOnlyIfPresent": [],
+            },
+        )
+        self.assertNotIn("git", json.dumps(cli).lower())
+        self.assertEqual(cli["binds"], [])
+        cli = WC.plan(
+            *self.full_spec(projectRootMarkers=["flake.nix", ".hg"], projectReadOnly=[".envrc"])
+        )["profile"]["cli"]
+        self.assertEqual(cli["project"]["rootMarkers"], ["flake.nix", ".hg"])
+        self.assertEqual(cli["project"]["readOnly"], [".envrc"])
+        cli = WC.plan(*self.full_spec(protectHostExecuted=[".hg/hgrc", "a/b"]))["profile"]["cli"]
+        self.assertEqual(cli["project"]["readOnlyIfPresent"], [".hg/hgrc", "a/b"])
+        for bad in ("/abs", "a/../b", "a//b", "."):
+            for opt in ("projectReadOnly", "protectHostExecuted"):
+                with self.assertRaises(W.BuildError):
+                    WC.plan(*self.full_spec(**{opt: [bad]}))
+        cli = WC.plan(*self.full_spec(projectDir="/srv/p"))["profile"]["cli"]
+        self.assertEqual((cli["project"]["mode"], cli["project"]["path"]), ("path", "/srv/p"))
+        for bad in ("", ".", "..", "a/b"):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(projectRootMarkers=[bad]))
+        for bad in ("cwd-git-root", "rel/path"):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(projectDir=bad))
 
 
 def _elf64(rodata=b"", other=b""):
