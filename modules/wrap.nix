@@ -54,6 +54,7 @@ let
       replacePermissions
       environment
       envPassthrough
+      hostTheming
       x11
       landlock
       ;
@@ -91,6 +92,7 @@ let
         documentPortal
         a11yBus
         runtimeOverrides
+        hostTheming
         x11
         landlock
         ;

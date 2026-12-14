@@ -255,6 +255,7 @@ of the wrapper's primary output):
     , extraBinds ? [ ]            # [ { src; dest ? src; mode ? "ro"; optional ? false; create ? false; } ]
     , environment ? { }           # attrsOf (nullOr str); null = unset
     , envPassthrough ? [ ]        # extra host env names
+    , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
     , x11 ? null                  # X11 policy of this app (null: options.x11)
     , landlock ? null             # Landlock scoping of this app (null: options.landlock)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
@@ -262,7 +263,7 @@ of the wrapper's primary output):
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
-    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; x11 ? "wayland-preferred"; landlock ? "auto"; }
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
     }: <derivation>;
@@ -323,7 +324,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
-    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; x11; landlock; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { … }; };
@@ -408,6 +409,7 @@ names under `security.flatnix`.
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch (roadmap-v2.md section 5) |
+| `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `tools.{bwrap,xdgDbusProxy,nixStore,gpgconf}` | nullOr str | `null` | internal: host tool paths written into profiles; `bwrap` must be a plain store path (never setuid) |
 | `homeManager.enable` | bool | `true` | NixOS only: inject the HM module into `home-manager.sharedModules` when HM's NixOS module is present |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
@@ -428,6 +430,7 @@ names under `security.flatnix`.
 | `extraBinds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw dev); optional ? false; create ? false; }`) | `[ ]` | profile `permissions.extraBinds` |
 | `environment` | attrsOf (nullOr str) | `{ }` | like `--env=K=V` (null = `--unset-env=K`); not filtered |
 | `envPassthrough` | listOf str | `[ ]` | profile `options.extraEnvPassthrough` |
+| `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
 

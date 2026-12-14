@@ -256,6 +256,7 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "broadGrants",
     "innerSandboxDisabled",
+    "hostTheming",
     "x11",
     "landlock",
     "layers",
@@ -517,6 +518,20 @@ def cmd_report(argv):
     with open(os.path.join(out, "report.txt"), "w") as f:
         for r in rows:
             f.write("".join(x + "\n" for x in _row_lines(r)))
+        # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):
+        # one summary instead of a column, since it is on for nearly every app.
+        theming = {True: [], False: []}
+        for r in rows:
+            if r["decision"] != "wrapped":
+                continue
+            for g in r["groups"]:
+                if not g.get("passthrough") and g.get("hostTheming") is not None:
+                    theming[bool(g["hostTheming"])].append(g["appId"])
+        if theming[True] or theming[False]:
+            f.write("\nHost theming (read-only host GTK/Qt themes and configuration):\n")
+            for on, label in ((True, "on"), (False, "off")):
+                if theming[on]:
+                    f.write("    {:<4}{}\n".format(label + ":", " ".join(sorted(set(theming[on])))))
         if broad:
             f.write(
                 "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"
