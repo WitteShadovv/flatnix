@@ -193,7 +193,7 @@ in
   inherit (p) options-doc;
 
   # ------------------------------------------------------------- seccomp
-  # The 32 filters (16 Flatpak, 16 flatnix-only userns), then tests/run.sh's behavioural checks of every filter
+  # The 48 filters (16 Flatpak, 16 flatnix-only userns, 16 flatnix-only nsnomount), then tests/run.sh's behavioural checks of every filter
   # under bwrap inside the build sandbox (needs unprivileged userns in the
   # builder, which the Nix sandbox provides).
   inherit (p) seccomp-filters;
