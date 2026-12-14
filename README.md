@@ -194,11 +194,16 @@ the FileChooser and Documents portals.
   the package's FHS root inside its own sandbox instead of running the
   package's bubblewrap script, which cannot work inside flatnix. Multi-arch
   roots get the `multiarch` seccomp filter, so 32-bit programs run (tested
-  with a 32-bit program in `vm-fhs-env`). The package's own bubblewrap
-  options (`extraBwrapArgs`, `extraPreBwrapCmds`) are **not applied**: a
-  package does not pick its own sandbox grants; the report lists them
-  (`CHECK`) and `apps.<name>.extraBinds` or `permissions` grant what is
-  needed. Steam and the other game launchers stay in the built-in excludes
+  with a 32-bit program in `vm-fhs-env`). As in Flatpak, that filter does
+  **not filter socket families** (`AF_ALG`, `AF_VSOCK`, `AF_PACKET`, ...
+  reach the kernel; `seccomp/README.md`), and here the package's metadata
+  turns it on, so the report says `CHECK`;
+  `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes it. The
+  package's own bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`)
+  are **not applied**: a package does not pick its own sandbox grants;
+  the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or
+  `permissions` grant what is needed. A package with two different
+  bubblewrap scripts is refused (one init, one `runScript`). Steam and the other game launchers stay in the built-in excludes
   until each has its own VM test (Steam also needs the Spawn portal for its
   Steam Linux Runtime, `docs/spawn.md`); `extraPackagesToWrap` sandboxes
   one anyway. `fhs.enable = false` passes every FHS package through

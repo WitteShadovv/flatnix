@@ -17,7 +17,8 @@
 #
 # Checks: the profile (fhs section, multiarch layer, init as the program,
 # the package's bubblewrap script, bubblewrap and container-init outside the
-# closure); the dry run obeys the invariants (with FHS mode's two
+# closure; the manifest and the report flag every dropped bubblewrap option
+# and the multiarch grant); the dry run obeys the invariants (with FHS mode's two
 # exceptions) and has no host /etc (/.host-etc) and no host directory
 # binds; the 32-bit program finds libc and libz through the in-sandbox
 # ld.so.cache and its i386 syscalls pass the multiarch filter; the checker
@@ -111,7 +112,17 @@ in
 
   testScript =
     { nodes, ... }:
-    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        report =
+          let
+            r = nodes.machine.system.build.flatnixReport or null;
+          in
+          if r == null then null else "${r}";
+      }
+      // common.nodeCfg nodes
+    )
     + ''
       FHS = "/run/current-system/sw/bin/flatnix-vmtest-fhs"
       NOMULTI = "/run/current-system/sw/bin/flatnix-vmtest-fhs-nomulti"
@@ -131,6 +142,20 @@ in
               f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
               "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
           ).split())
+
+
+      MULTI_CHECK = "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
+      DROP_CHECK = "CHECK: FHS mode; the package's own bubblewrap options are not applied"
+
+
+      def manifest(prof_path: str) -> dict:
+          return read_json(prof_path.split("/share/flatnix/")[0] + "/nix-support/flatnix-manifest.json")
+
+
+      def report_line(app_id: str) -> str:
+          lines = [ln for ln in sh(f"cat {CFG['report']}/report.txt").splitlines() if ln.split()[:1] == [app_id]]
+          check(len(lines) == 1, f"report lines for {app_id}: {lines}")
+          return lines[0]
 
 
       def fhs_profile(bin_path: str) -> tuple:
@@ -201,9 +226,14 @@ in
               check(prof["fhs"]["multiArch"] is True, "multiArch")
               dropped = prof["fhs"].get("dropped", [])
               check(any("--bind /srv /srv" in d and "not applied" in d for d in dropped), f"dropped {dropped}")
-              man = read_json(prof_path.split("/share/flatnix/")[0] + "/nix-support/flatnix-manifest.json")
+              man = manifest(prof_path)
               g = man["groups"][0]
               check(man["decision"] == "wrapped" and g["fhs"]["check"] is True, f"manifest {man}")
+              # the root's metadata turned the multiarch filter on, which also
+              # stops socket-family filtering: the report says so
+              check(g["fhs"]["multiarchFilter"] is True, f"manifest {g['fhs']}")
+              line = report_line(APP)
+              check(MULTI_CHECK in line and DROP_CHECK in line, f"report: {line}")
 
           with subtest("FHS dry run: invariants, no host /etc, no host directories"):
               ops = dry_run(run, prof_path, prof)
@@ -244,6 +274,9 @@ in
               nrun, nprof_path, nprof = fhs_profile(NOMULTI)
               check("multiarch" not in nprof["permissions"]["context"]["features"], "multiarch not removed")
               check("nix-fhs:multiarch" in nprof["match"]["layers"], "layer missing")
+              # removed by the user: no multiarch CHECK
+              check(manifest(nprof_path)["groups"][0]["fhs"]["multiarchFilter"] is False, "multiarchFilter")
+              check(MULTI_CHECK not in report_line(nprof["appId"]), "multiarch CHECK after --disallow=multiarch")
               dry_run(nrun, nprof_path, nprof)
               st, out = machine.execute(as_alice(f"{NOMULTI} /usr/bin/flatnix-vmtest-hello32 2>/tmp/nomulti.err"))
               machine.log(f"nomulti hello32: exit {st} {out} {sh('cat /tmp/nomulti.err')}")
@@ -261,8 +294,14 @@ in
               SAPP = sprof["appId"]
               check(SAPP == "org.flatnix.steam-run", f"app id {SAPP}")
               check("multiarch" in sprof["permissions"]["context"]["features"], "no multiarch feature")
-              # Steam's two bwrap options are known and not a CHECK
-              check(len(sprof["fhs"].get("dropped", [])) == 2, f"dropped {sprof['fhs'].get('dropped')}")
+              # Steam's two bwrap options are dropped and reported like any
+              # other: flatnix keeps no per-tool list of "known" options
+              sdropped = sprof["fhs"].get("dropped", [])
+              check(len(sdropped) == 2 and all("not applied" in d for d in sdropped), f"dropped {sdropped}")
+              sfhs = manifest(sprof_path)["groups"][0]["fhs"]
+              check(sfhs["check"] is True and sfhs["multiarchFilter"] is True, f"manifest {sfhs}")
+              line = report_line(SAPP)
+              check(DROP_CHECK in line and "/tmp/dumps" in line and MULTI_CHECK in line, f"report: {line}")
               dry_run(srun, sprof_path, sprof)
               d = f"{HOME}/.var/app/{SAPP}"
               alice(f"mkdir -p {d} && cp {HELLO32} {d}/hello32 && chmod 755 {d}/hello32")

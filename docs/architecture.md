@@ -682,29 +682,42 @@ never runs the package's script.
   (a small text file naming the root and `bwrap`) count as the package's
   own files (owner SELF); their `command.binaries` entry, and so the bin
   script, desktop `Exec` and `command.default`, is the init script. The
+  init runs the package's one `runScript`, so a package with two distinct
+  bubblewrap scripts (one script under several names is fine) is refused
+  with a build error (in the report: decision `error`) instead of starting
+  the wrong program for one of them; wrap each launcher as its own
+  package, or use `fhs.enable = false` or `exclude`. The
   group closure is that of the package's outputs, the root and the init,
   without following the package's references to its bubblewrap script
   (bubblewrap and `container-init` stay out). `command.path` starts with
   the root's `usr/bin` and `usr/sbin`. A multi-arch root adds the layer
   `nix-fhs:multiarch` (`--allow=multiarch`) after nix-overrides, so user
-  overrides can take it away again. The profile's `fhs` object gains
-  `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list),
+  overrides can take it away again. This is the one grant FHS mode takes
+  from the package's metadata (`fhsenv.isMultiBuild`,
+  `passthru.args.multiArch`, `flatnixFhs.multiArch`): without it no 32-bit
+  program of the root runs. It is not silent, because Flatpak's multiarch
+  filter also stops filtering socket families (`seccomp/README.md`: i386
+  `socketcall`), so `socket(AF_ALG)`, `AF_VSOCK`, `AF_PACKET`, `AF_KEY`, ...
+  reach the kernel (and may autoload its modules) where the plain filter
+  returns `EAFNOSUPPORT`. While the grant is in effect after the user's
+  overrides the manifest has `fhs.multiarchFilter = true` and the report
+  says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
+  removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
+  object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list),
   `glibcEtc` (every plain `glibc-<version>` path in the closure with a
   regular `etc/rpc`) and `multiArch`; the manifest group gets
-  `fhs = { rootfs, multiArch, dropped, check }`.
+  `fhs = { rootfs, multiArch, dropped, check, multiarchFilter }`.
 * **The package's own bwrap options are never applied.** **Deviation
   (security) from `docs/spawn.md` §7.4**, which translates
   `--bind[-try]`/`--ro-bind[-try]` from `extraBwrapArgs` into `extraBinds`:
   those strings are part of the package (`passthru.args`), and a package
   must not pick its own grants (§1). Every entry is listed in `fhs.dropped`
-  with the reason; the two that Steam's FHS env sets (`--bind /etc/zoneinfo
-  /usr/share/zoneinfo`, covered by §6.13, and `--bind-try /tmp/dumps
-  /tmp/dumps`, host `/tmp` is not shared) are known and harmless, any
-  other entry and every non-empty `extraPreBwrapCmds` makes the report say
-  `CHECK`. Users grant what is needed with `apps.<name>.extraBinds` or
-  `permissions`. `privateTmp`, `unshare*`, `dieWithParent` and
-  `chdirToPwd` are ignored: flatnix's per-app `/tmp`, namespaces and cwd
-  rules apply.
+  with the reason. flatnix keeps no list of "known" options (which ones a
+  launcher sets is per-package knowledge), so every entry and every
+  non-empty `extraPreBwrapCmds` makes the report say `CHECK`. Users
+  grant what is needed with `apps.<name>.extraBinds` or `permissions`.
+  `privateTmp`, `unshare*`, `dieWithParent` and `chdirToPwd` are ignored:
+  flatnix's per-app `/tmp`, namespaces and cwd rules apply.
 * **Excludes.** Steam, Lutris, Heroic, Bottles, itch, appimage-run and
   steam-run stay in the built-in excludes (§5.1 rule 5). `steam-run`'s job
   is to run arbitrary programs, which a sandbox without home access cannot
@@ -1192,7 +1205,7 @@ binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
 | `--dev-bind /dev /dev`, `--proc /proc` | flatnix's `/dev` per `devices`, its `/proc` |
 | `--tmpfs /etc` + `container-init` writing `/etc/ld.so.conf`, running `ldconfig` | `--ro-bind-data /etc/ld.so.conf` (`fhs.ldSoConf`), `--size 16777216 --tmpfs /run/flatnix/fhs` (writable, a separate mount, so it stays writable after `--remount-ro /`), `--symlink /run/flatnix/fhs/ld.so.cache /etc/ld.so.cache`; the init script runs `ldconfig` |
 | `--tmpfs <glibc>/etc`, `ld.so.conf`/`ld.so.cache` links, `--ro-bind <glibc>/etc/rpc`, `--remount-ro <glibc>/etc` (64- and 32-bit glibc) | the same for each `fhs.glibcEtc` entry (must be `<closure path>/etc`). The only mounts onto store subpaths: read-only, nothing from the host; the VM invariant checker allows exactly these |
-| `--bind /etc/zoneinfo /usr/share/zoneinfo` (Steam) | step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; nothing is mounted into the root's read-only `/usr` |
+| the package's `extraBwrapArgs` (any, e.g. a zone database bind onto `/usr/share/zoneinfo`) | **never applied** (§5.10). Step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; `/etc` is read-only, and nothing is mounted onto the root's `/usr`, so a program that reads the host database from `/usr/share/zoneinfo` needs `apps.<name>.extraBinds` |
 | `--tmpfs /tmp` (privateTmp), `--chdir`, `--die-with-parent`, `--unshare-*` | flatnix's per-app `/tmp`, namespaces and cwd rules |
 | X11 socket guessing | flatnix's X11 handling (§6.9) |
 

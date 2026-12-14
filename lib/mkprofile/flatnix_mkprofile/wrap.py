@@ -204,12 +204,7 @@ FHS_LD_SO_CONF = [
 # glibc store paths whose etc/ gets nixpkgs' ld.so.conf / ld.so.cache links
 FHS_GLIBC_RE = re.compile(r"^glibc-[0-9][0-9.]*(?:-[0-9]+)?$")
 FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
-# extraBwrapArgs that flatnix already covers (architecture.md 5.10)
-FHS_KNOWN_BWRAP_ARGS = {
-    "--bind /etc/zoneinfo /usr/share/zoneinfo": "flatnix binds the host zone database"
-    " (/etc/zoneinfo, TZDIR of the FHS profile)",
-    "--bind-try /tmp/dumps /tmp/dumps": "the host /tmp is not shared (per-app /tmp)",
-}
+FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 
 
 class BuildError(Exception):
@@ -499,6 +494,17 @@ class Plan:
                         continue
                     if b"\0" not in data and rootfs.encode() in data and b"bwrap" in data:
                         self.fhs_launchers.add(root)
+        if len(self.fhs_launchers) > 1:
+            # every launcher is replaced by the one init script, which runs
+            # the package's one runScript: with two distinct bubblewrap
+            # scripts one of them would silently start the wrong program
+            raise BuildError(
+                "FHS mode: {} distinct bubblewrap scripts for the root {} ({}); flatnix"
+                " runs one runScript per package; wrap each launcher as its own"
+                " package, or set fhs.enable = false or exclude the package".format(
+                    len(self.fhs_launchers), rootfs, ", ".join(sorted(self.fhs_launchers))
+                )
+            )
         self.self_roots |= self.fhs_launchers
 
     def scan(self):
@@ -1234,7 +1240,7 @@ class Plan:
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
             ctx.merge(parse_finish_args(FHS_MULTIARCH_ARGS))
-            layers.append("nix-fhs:multiarch")
+            layers.append(FHS_MULTIARCH_LAYER)
         g.extra_args = []
         kind, why = self.inner_sandbox_reason(g)
         if kind == "electron":
@@ -1425,24 +1431,34 @@ class Plan:
         out = []
         check = False
         for a in fe.get("extraBwrapArgs") or []:
+            # no entry is treated as known or harmless: which options a
+            # package sets is package knowledge (owner rule: no per-tool
+            # tables), so every one is listed and makes the report say CHECK
             norm = " ".join(a.split())
-            why = FHS_KNOWN_BWRAP_ARGS.get(norm)
-            if why is None:
-                check = True
-                why = (
-                    "not applied: a package does not pick its own sandbox grants;"
-                    " use apps.<name>.extraBinds or permissions"
-                )
-            out.append(f"extraBwrapArgs {norm}: {why}")
+            check = True
+            out.append(
+                f"extraBwrapArgs {norm}: not applied: a package does not pick its own"
+                " sandbox grants; use apps.<name>.extraBinds or permissions"
+            )
         if (fe.get("extraPreBwrapCmds") or "").strip():
             check = True
             out.append("extraPreBwrapCmds: not run (host commands outside the sandbox)")
         return out, check
 
+    @staticmethod
+    def fhs_multiarch_filter(profile):
+        """True when FHS mode's multiarch grant is in effect after the user's
+        overrides: the root's metadata, not the user, turned on the multiarch
+        seccomp filter, which (as in Flatpak) also stops filtering socket
+        families (seccomp/README.md). The report says CHECK."""
+        layers = (profile.get("match") or {}).get("layers") or []
+        feats = ((profile.get("permissions") or {}).get("context") or {}).get("features") or []
+        on = any(f == "multiarch" or f.startswith("if:multiarch:") for f in feats)
+        return FHS_MULTIARCH_LAYER in layers and on
+
     def fhs_profile(self, g):
         fe = self.fhs_env
-        dropped, check = self.fhs_dropped()
-        g.fhs_check = check
+        dropped, _check = self.fhs_dropped()
         return {
             "rootfs": fe["rootfs"],
             "init": fe["init"],
@@ -2335,13 +2351,16 @@ class Plan:
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
             }
-            fhs = (g.profile or {}).get("fhs") or {}
-            if fhs.get("rootfs"):
+            if self.is_fhs_group(g) and not g.passthrough:
+                # from the spec, not the profile: classify mode (the report)
+                # builds no fhs profile section
+                dropped, check = self.fhs_dropped()
                 d["fhs"] = {
-                    "rootfs": fhs["rootfs"],
-                    "multiArch": fhs.get("multiArch", False),
-                    "dropped": fhs.get("dropped", []),
-                    "check": bool(getattr(g, "fhs_check", False)),
+                    "rootfs": self.fhs_env["rootfs"],
+                    "multiArch": bool(self.fhs_env.get("multiArch")),
+                    "dropped": dropped,
+                    "check": check,
+                    "multiarchFilter": self.fhs_multiarch_filter(g.profile or {}),
                 }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

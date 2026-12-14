@@ -227,6 +227,14 @@ else:
             err(f"{app_id}: fhs.glibcEtc {got}, expected {ex['fhsGlibcEtc']} entries")
         if "fhsCheck" in ex and (g.get("fhs") or {}).get("check") != ex["fhsCheck"]:
             err(f"{app_id}: manifest fhs {g.get('fhs')}, expected check={ex['fhsCheck']}")
+        if (
+            "fhsMultiarchFilter" in ex
+            and (g.get("fhs") or {}).get("multiarchFilter") != ex["fhsMultiarchFilter"]
+        ):
+            err(
+                f"{app_id}: manifest fhs {g.get('fhs')},"
+                f" expected multiarchFilter={ex['fhsMultiarchFilter']}"
+            )
         if "closureInfo" in ex:
             with open(ex["closureInfo"]) as f:
                 want = set(f.read().split())

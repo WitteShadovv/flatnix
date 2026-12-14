@@ -202,8 +202,9 @@ of the wrapper's primary output):
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "fhs": {                         // FHS mode only (architecture.md 5.10)
         "rootfs": "/nix/store/…-steam-run-1.0.0.87-fhsenv-rootfs", "multiArch": true,
-        "dropped": ["extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: …"],   // the package's own bwrap options, never applied
-        "check": false                 // true: unknown bwrap options or extraPreBwrapCmds (report CHECK)
+        "dropped": ["extraBwrapArgs --bind /srv /srv: not applied: …"],   // the package's own bwrap options, never applied
+        "check": true,                 // true: any bwrap option or extraPreBwrapCmds (report CHECK)
+        "multiarchFilter": true        // the root's multiarch grant is in effect: no socket-family filtering (report CHECK)
       }
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group

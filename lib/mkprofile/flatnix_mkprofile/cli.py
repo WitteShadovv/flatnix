@@ -306,6 +306,17 @@ def cmd_report(argv):
                         "CHECK: FHS mode; the package's own bubblewrap options are not"
                         " applied: {}".format("; ".join(fhs.get("dropped", [])))
                     )
+                if fhs.get("multiarchFilter"):
+                    # architecture.md 5.10, seccomp/README.md: granted from the
+                    # root's metadata; Flatpak's multiarch filter cannot filter
+                    # socket families (i386 socketcall)
+                    flags.append(
+                        "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
+                        " (32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
+                        " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
+                        ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
+                        " 32-bit program runs"
+                    )
                 if g.get("removedServices"):
                     flags.append(
                         "CHECK: D-Bus services removed: {}; exclude the package if it is a"

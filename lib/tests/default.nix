@@ -434,6 +434,34 @@ let
     '';
   };
   fakeFhsSpec = (fl.wrapPackage { package = fakeFhs; }).flatnixSpec.fhsEnv;
+  # Only the bubblewrap options a real launcher (Steam) sets: no option is
+  # "known" to flatnix (owner rule: no per-tool tables), so CHECK all the
+  # same. Single-arch: no multiarch grant, no multiarch CHECK.
+  fakeFhsPlain = pkgs.buildFHSEnv {
+    name = "fake-fhs-plain";
+    runScript = pkgs.writeShellScript "fake-fhs-plain-run" ''exec "$@"'';
+    extraBwrapArgs = [
+      "--bind /etc/zoneinfo /usr/share/zoneinfo"
+      "--bind-try /tmp/dumps /tmp/dumps"
+    ];
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=plain\nExec=fake-fhs-plain %%U\n' \
+        > $out/share/applications/io.example.FakeFhsPlain.desktop
+    '';
+  };
+  # Two distinct bubblewrap scripts for one root: flatnix's one init script
+  # runs the package's one runScript, so wrapping must refuse.
+  fakeFhsTwo = pkgs.symlinkJoin {
+    name = "fake-fhs-two";
+    paths = [
+      fakeFhsPlain
+      (pkgs.writeShellScriptBin "fake-fhs-two-other" ''
+        exec bwrap --ro-bind ${fakeFhsPlain.fhsenv}/usr /usr -- /other-run "$@"
+      '')
+    ];
+    passthru = { inherit (fakeFhsPlain) fhsenv args; };
+  };
   fhsMulti = pkgs.stdenv.hostPlatform.isx86_64;
 
   w = p: fl.wrapPackage { package = p; };
@@ -656,18 +684,72 @@ let
           inherit (fakeFhsSpec) rootfs init;
           multiArch = fhsMulti;
           dropped = [
-            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: flatnix binds the host zone database (/etc/zoneinfo, TZDIR of the FHS profile)"
+            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
             "extraBwrapArgs --ro-bind /srv /srv: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
             "extraPreBwrapCmds: not run (host commands outside the sandbox)"
           ];
         };
         fhsGlibcEtc = if fhsMulti then 2 else 1;
         fhsCheck = true;
+        # the root's metadata turned the multiarch filter on (report CHECK)
+        fhsMultiarchFilter = fhsMulti;
         closureExcludes = [ "${pkgs.bubblewrap}" ];
       };
       fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.init} \"$@\"";
       fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
     };
+
+    # Review F1: a launcher's real options are not "known" either; every
+    # extraBwrapArgs entry is dropped and makes the report say CHECK.
+    fhs-plain = check "fhs-plain" (w fakeFhsPlain) fakeFhsPlain {
+      decision = "wrapped";
+      groups."io.example.FakeFhsPlain" = {
+        method = "own-id";
+        source = "strict";
+        layers = [ "strict" ];
+        context = strictCtx;
+        fhs.dropped = [
+          "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+          "extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+        ];
+        fhsCheck = true;
+        fhsMultiarchFilter = false;
+      };
+    };
+
+    # FHS report: the dropped-options CHECK (F1), the multiarch CHECK only
+    # while the root's grant is in effect (F2; a user --disallow=multiarch
+    # removes it), and a refusal for two distinct launchers (F4).
+    fhs-report =
+      let
+        r = fl.report { } [
+          fakeFhs
+          fakeFhsPlain
+          fakeFhsTwo
+        ];
+        rOff = fl.report { overrides.fake-fhs.permissions = [ "--disallow=multiarch" ]; } [ fakeFhs ];
+        multi = "CHECK: FHS multi-arch root; the multiarch seccomp filter is on";
+      in
+      pkgs.runCommand "flatnix-lib-fhs-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        cat ${r}/report.txt ${rOff}/report.txt
+        jq -e '[.packages[] | .decision] == ["wrapped","wrapped","error"]' ${r}/report.json
+        jq -e '.packages[2].reason | contains("2 distinct bubblewrap scripts")' ${r}/report.json
+        jq -e '.packages[1].groups[0].fhs.check == true and .packages[1].groups[0].fhs.multiarchFilter == false' ${r}/report.json
+        grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -q "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
+        if grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -qF "${multi}"; then
+          echo "multiarch CHECK on a single-arch root" >&2; exit 1
+        fi
+        ${lib.optionalString fhsMulti ''
+          jq -e '.packages[0].groups[0].fhs.multiarchFilter == true' ${r}/report.json
+          grep "io.example.FakeFhs " ${r}/report.txt | grep -qF "${multi}"
+          grep -qF "socket families NOT filtered" ${r}/report.txt
+        ''}
+        jq -e '.packages[0].groups[0].fhs.multiarchFilter == false' ${rOff}/report.json
+        if grep -qF "${multi}" ${rOff}/report.txt; then
+          echo "multiarch CHECK although the user removed the filter" >&2; exit 1
+        fi
+        touch $out
+      '';
 
     # fhs.enable = false: passed through (its own bubblewrap cannot run)
     fhs-disabled =

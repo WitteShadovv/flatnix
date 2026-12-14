@@ -495,6 +495,94 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
 
 
+class FhsMode(unittest.TestCase):
+    """architecture.md 5.10 (review of feat/fhs-env: F1, F2, F4)."""
+
+    def plan(self, fhs_env):
+        from flatnix_mkprofile.wrap import Plan
+
+        p = Plan.__new__(Plan)
+        p.fhs_env = fhs_env
+        return p
+
+    def test_no_bwrap_option_is_known(self):
+        # F1: the options a real launcher (Steam) sets are dropped and
+        # reported like any other (no per-tool table)
+        p = self.plan(
+            {
+                "extraBwrapArgs": [
+                    "--bind /etc/zoneinfo /usr/share/zoneinfo",
+                    "--bind-try  /tmp/dumps /tmp/dumps",
+                ]
+            }
+        )
+        out, check = p.fhs_dropped()
+        self.assertTrue(check)
+        self.assertEqual(len(out), 2)
+        self.assertIn("extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied", out[1])
+        for d in out:
+            self.assertIn("not applied", d)
+        self.assertEqual(self.plan({}).fhs_dropped(), ([], False))
+        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
+        self.assertTrue(check)
+
+    def test_multiarch_filter_flag(self):
+        # F2: the root's grant is flagged while it is in effect
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER, Plan
+
+        def prof(layers, feats):
+            return {
+                "match": {"layers": layers},
+                "permissions": {"context": {"features": feats}},
+            }
+
+        f = Plan.fhs_multiarch_filter
+        self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["multiarch"])))
+        self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
+        # removed again by the user's --disallow=multiarch
+        self.assertFalse(f(prof(["strict", FHS_MULTIARCH_LAYER], [])))
+        # granted by Flathub metadata, not by the FHS root: not this CHECK
+        self.assertFalse(f(prof(["flathub"], ["multiarch"])))
+        self.assertFalse(f({}))
+
+    def test_one_launcher_per_package(self):
+        # F4: two distinct bubblewrap scripts would share one runScript
+        import tempfile
+
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                rootfs = store + "/r-root"
+                pkg = store + "/p-pkg"
+                os.makedirs(pkg + "/bin")
+                for n in ("l1", "l2"):
+                    with open(f"{store}/{n}-launch", "w") as fh:
+                        fh.write(f"#!/bin/sh\nexec bwrap --bind {rootfs}/usr /usr -- /{n}\n")
+                os.symlink(store + "/l1-launch", pkg + "/bin/a")
+                os.symlink(store + "/l1-launch", pkg + "/bin/a-alias")
+
+                def run():
+                    p = self.plan({"rootfs": rootfs})
+                    p.oti = ["out"]
+                    p.orig = {"out": pkg}
+                    p.self_roots = {pkg}
+                    p.fhs_launchers = set()
+                    p.find_fhs_launchers()
+                    return p
+
+                # the same script under two names is one launcher
+                self.assertEqual(run().fhs_launchers, {store + "/l1-launch"})
+                os.symlink(store + "/l2-launch", pkg + "/bin/b")
+                with self.assertRaisesRegex(W.BuildError, "2 distinct bubblewrap scripts"):
+                    run()
+            finally:
+                W.STORE = old
+
+
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):
         text = (

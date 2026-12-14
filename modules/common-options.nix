@@ -744,8 +744,11 @@ in
           `steam-run`) in FHS mode: flatnix builds the package's FHS root
           (`/usr`, `/lib*`, `/bin`, the root's own `/etc` entries, an
           `ld.so.cache` on a small writable tmpfs) inside its single sandbox
-          and never runs the package's own bubblewrap script. Multi-arch
-          roots get the `multiarch` seccomp filter. `false`: such packages
+          and never runs the package's own bubblewrap script, whose
+          options it never applies (each one is a report `CHECK`). Multi-arch
+          roots get the `multiarch` seccomp filter, which, as in Flatpak,
+          does not filter socket families (report `CHECK`; remove it with
+          `apps.<name>.permissions = [ "--disallow=multiarch" ]`). `false`: such packages
           are passed through unsandboxed (reason `fhs-disabled`). The
           built-in excludes (Steam, Lutris, …) still apply either way.
         '';
