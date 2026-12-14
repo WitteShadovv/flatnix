@@ -457,6 +457,34 @@ the FileChooser and Documents portals.
   once. Offline only Steam's bootstrap is tested; see the manual
   checklist in `tests/vm/README.md` before relying on it.
   `exclude = [ "steam" ]` restores the unsandboxed Steam.
+- **Gamescope with a sandboxed Steam.** Run gamescope inside Steam's
+  sandbox, nested in your Wayland session: add it to Steam's FHS
+  environment (`programs.steam.extraPackages = [ pkgs.gamescope ];`) and
+  start a game with the launch option `gamescope <options> -- %command%`.
+  Gamescope is then a Wayland client of your compositor like any window,
+  and the game runs on gamescope's own Xwayland inside the same sandbox.
+  Flathub's Steam does the same (its gamescope extension runs inside the
+  Flatpak sandbox). This is not covered by a VM test (it needs a real GPU)
+  [unverified]. `programs.gamescope.capSysNice` does not apply there: the
+  capability is on a wrapper in `/run/wrappers`, which the sandbox
+  neither contains nor could use (no new privileges), so gamescope runs
+  without raising its own priority.
+  flatnix does not grant compositor IPC sockets (`$NIRI_SOCKET`,
+  `$SWAYSOCK`, Hyprland's sockets below `$XDG_RUNTIME_DIR/hypr`) and has
+  no option for them: their commands include starting programs
+  (`niri msg action spawn`, `swaymsg exec`, `hyprctl dispatch exec`), which
+  the compositor runs outside any sandbox with your full rights, so an app
+  that can reach such a socket can leave the sandbox. Gamescope does not
+  need them when it is nested.
+  A gamescope login session (`programs.steam.gamescopeSession.enable`) is
+  something else: the display manager starts nixpkgs' `steam-gamescope`
+  script by its store path, unsandboxed, and its gamescope is the session's
+  compositor, unsandboxed like any compositor. The script starts `steam` by
+  name from the session's `PATH`; in the nixpkgs flatnix is tested with
+  that is the flatnix wrapper when `programs.steam` is sandboxed, but this
+  session has no VM test either [unverified]: check with
+  `flatpak ps` (flatnix instances are listed) whether Steam runs sandboxed
+  there, and treat everything else that session starts as unsandboxed.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
   A component that uses only one privileged Wayland protocol (a launcher or
@@ -495,6 +523,12 @@ the FileChooser and Documents portals.
   code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
   `SDL_VIDEODRIVER=x11` in their own environment or Exec line, or link a
   library whose package ships a Wayland window backend they do not use).
+  The detection reads only what is in the Nix store when the wrapper is
+  built. A toolkit or native library that an app downloads at run time
+  (for example a game launcher that fetches LWJGL and its GLFW natives for
+  each game version, or a client that updates itself) is invisible to it,
+  so such an app is judged by what it ships and usually loses X11; if the
+  downloaded part needs X11, set `apps.<name>.x11 = "flatpak"`.
   Each is a report `CHECK` (`x11 -> fallback-x11` or `X11 removed`), and
   `apps.<name>.x11 = "flatpak"` gives it its X11 back (or unset the
   variable with `apps.<name>.environment`). flatnix sets no
