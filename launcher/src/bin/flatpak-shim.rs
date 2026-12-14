@@ -9,7 +9,10 @@
 // (if the desktop entry the process was started from, if any, is for that
 // app); everything else execs the real flatpak with the caller's argv
 // unchanged. An invocation started from a desktop entry that names an app
-// may only be `run` of that app, whoever would handle it.
+// may only be `run` of that app, whoever would handle it; without such an
+// entry, a `run --command=…` line must be one the portals wrote for the
+// requested app. An app id that is also an installed Flatpak goes to the
+// real flatpak.
 // Without a real flatpak, `ps` and `kill` of flatnix instances are answered
 // here and the rest exits 127.
 
@@ -113,13 +116,22 @@ fn main() {
     };
     let inv = shim::classify(argv);
     // a portal-written line may carry other words in front of the caller's
-    // app id: the entry it came from decides, before anything is run
-    let origins = shim::launch_origins();
+    // app id: the entry it came from decides, before anything is run; with
+    // no entry that names an app, the line must be one the portals wrote
+    // for the requested app
+    let dirs = shim::EntryDirs::from_env();
+    let origins = shim::launch_origins(&dirs);
     for entry in &origins {
         flatnix::debug(&format!("shim: started from {}", entry));
     }
-    if let Err(e) = shim::check_launch(&origins, &inv) {
-        die(EXIT_REFUSED, &e);
+    match shim::check_launch(&origins, &inv) {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Err(e) = shim::check_portal_line(argv, &inv, &dirs) {
+                die(EXIT_REFUSED, &e);
+            }
+        }
+        Err(e) => die(EXIT_REFUSED, &e),
     }
     if cfg.host_flatpak == "yield" && real.is_some() {
         flatnix::debug("shim: hostFlatpak = yield and a real flatpak exists: passing everything through");
@@ -131,6 +143,19 @@ fn main() {
             let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
             match shim::lookup(&cfg, &req.app_id, user.as_deref(), &mut warn) {
                 Lookup::Found(path, profile) => {
+                    // the same app id installed as a real Flatpak: `flatpak
+                    // run` means that one (its exported entries and
+                    // exports/bin call `flatpak run`; flatnix's own entries
+                    // call flatnix-run)
+                    if real.is_some() {
+                        if let Some(dir) = shim::installed_flatpak(&req.app_id, dirs.data_home.as_deref()) {
+                            flatnix::debug(&format!(
+                                "shim: {} is also a Flatpak installed in {}: the real flatpak runs it",
+                                req.app_id, dir
+                            ));
+                            pass("unreachable");
+                        }
+                    }
                     let opts = match shim::parse_run_options(&req, &profile) {
                         Ok(o) => o,
                         Err(e) => die(EXIT_REFUSED, &e),

@@ -29,6 +29,11 @@
 // for flatnix apps (no portal writes it), and when the process was started
 // from a desktop entry (`launch_origins`) whose `X-Flatpak` or
 // `X-XDP-Autostart` names an app, the requested app id must be that one.
+// Launchers that give no such signal may also split the words differently
+// from GLib; there a line of the portals' form (`run --command=…`) runs
+// only if it is the line of an entry the portals wrote for the requested
+// app (`check_portal_line`). Desktop entries are read exactly as GLib
+// reads them (`KeyFile::parse_strict`, `gshell::parse_argv`).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -526,62 +531,95 @@ pub fn autostart_entry(id: &str, config_home: Option<&str>, config_dirs: &[Strin
         .find(|p| util::lstat(p).is_some())
 }
 
+/// Where the portals write desktop entries, and where
+/// systemd-xdg-autostart-generator reads autostart entries: absolute
+/// `$XDG_CONFIG_HOME` (else `$HOME/.config`), `$XDG_CONFIG_DIRS` (else
+/// `/etc/xdg`), absolute `$XDG_DATA_HOME` (else `$HOME/.local/share`).
+#[derive(Debug, Clone, Default)]
+pub struct EntryDirs {
+    pub config_home: Option<String>,
+    pub config_dirs: Vec<String>,
+    pub data_home: Option<String>,
+}
+
+impl EntryDirs {
+    pub fn from_env() -> Self {
+        let abs = |k: &str| std::env::var(k).ok().filter(|d| d.starts_with('/'));
+        let home = abs("HOME");
+        EntryDirs {
+            config_home: abs("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| format!("{}/.config", h))),
+            config_dirs: std::env::var("XDG_CONFIG_DIRS")
+                .ok()
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| "/etc/xdg".into())
+                .split(':')
+                .map(str::to_string)
+                .collect(),
+            data_home: abs("XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| format!("{}/.local/share", h))),
+        }
+    }
+}
+
 /// The desktop entries this process was started from (GLib's launch, an
 /// autostart unit), from the process's environment and cgroup.
-pub fn launch_origins() -> Vec<String> {
+pub fn launch_origins(dirs: &EntryDirs) -> Vec<String> {
     let mut v = vec![];
     if let Some(f) = gio_origin(std::env::var_os("GIO_LAUNCHED_DESKTOP_FILE").as_deref()) {
         v.push(f);
     }
     let cgroup = read_small("/proc/self/cgroup", MAX_INFO_SIZE).unwrap_or_default();
     if let Some(id) = autostart_unit_id(&cgroup) {
-        let abs = |k: &str| std::env::var(k).ok().filter(|d| d.starts_with('/'));
-        let home = abs("XDG_CONFIG_HOME").or_else(|| abs("HOME").map(|h| format!("{}/.config", h)));
-        let dirs: Vec<String> = std::env::var("XDG_CONFIG_DIRS")
-            .ok()
-            .filter(|d| !d.is_empty())
-            .unwrap_or_else(|| "/etc/xdg".into())
-            .split(':')
-            .map(str::to_string)
-            .collect();
         // a unit whose entry cannot be found: the entry is checked as
         // missing (refused), not skipped
-        v.push(autostart_entry(&id, home.as_deref(), &dirs).unwrap_or_else(|| {
-            format!(
-                "{}/autostart/{}.desktop",
-                home.as_deref().unwrap_or("$XDG_CONFIG_HOME"),
-                id
-            )
-        }));
+        v.push(
+            autostart_entry(&id, dirs.config_home.as_deref(), &dirs.config_dirs).unwrap_or_else(|| {
+                format!(
+                    "{}/autostart/{}.desktop",
+                    dirs.config_home.as_deref().unwrap_or("$XDG_CONFIG_HOME"),
+                    id
+                )
+            }),
+        );
     }
     v
 }
 
-/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`), with
-/// the key that names it; None for an entry that names no app. An entry
-/// that cannot be read, or whose keys name different apps, is an error.
-pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String> {
+/// The keys that name the app an entry is for (the portals write both).
+const APP_KEYS: [&str; 2] = ["X-Flatpak", "X-XDP-Autostart"];
+
+/// A desktop entry as GLib reads it (`KeyFile::parse_strict`): a regular
+/// file of at most 1 MiB, UTF-8, that GLib would load.
+fn read_entry(entry: &str) -> Result<KeyFile, String> {
     let data = match std::fs::metadata(entry) {
         Ok(m) if m.is_file() && m.len() <= MAX_ENTRY_SIZE => std::fs::read(entry).ok(),
         _ => None,
     }
-    .ok_or_else(|| {
-        format!(
-            "started from the desktop entry {}, which cannot be read; refused",
-            entry
-        )
-    })?;
-    let kf = KeyFile::parse(&String::from_utf8_lossy(&data));
+    .ok_or("cannot be read")?;
+    let text = String::from_utf8(data).map_err(|_| "is not UTF-8")?;
+    KeyFile::parse_strict(&text).map_err(|e| format!("is not a valid key file ({})", e))
+}
+
+/// The app the keys of an entry name (`APP_KEYS` in `[Desktop Entry]`,
+/// exactly as GLib reads them), with the key; None if it names none. An
+/// entry whose keys name two apps, or that has a key only similar to one
+/// of them (in another group, with a locale, in other case, with Unicode
+/// spaces: a parser that differs from GLib could take it for the key), is
+/// an error.
+fn entry_app(kf: &KeyFile) -> Result<Option<(String, &'static str)>, String> {
     let mut app: Option<(String, &'static str)> = None;
-    for key in ["X-Flatpak", "X-XDP-Autostart"] {
-        if let Some(v) = kf.get_string("Desktop Entry", key) {
-            let v = v.trim().to_string();
+    for g in kf.groups() {
+        for k in kf.keys(g) {
+            let base = k.split('[').next().unwrap_or(k).trim_matches(char::is_whitespace);
+            let Some(key) = APP_KEYS.iter().find(|a| a.eq_ignore_ascii_case(base)) else {
+                continue;
+            };
+            if g != "Desktop Entry" || k != *key {
+                return Err(format!("has a key {:?} in [{}] that looks like {}", k, g, key));
+            }
+            let v = kf.get_string(g, k).unwrap_or_default();
             match &app {
-                Some((a, k)) if *a != v => {
-                    return Err(format!(
-                        "started from the desktop entry {}, which names two apps ({} {}, {} {}); refused",
-                        entry, k, a, key, v
-                    ))
+                Some((a, k0)) if *a != v => {
+                    return Err(format!("names two apps ({} {}, {} {})", k0, a, key, v));
                 }
                 Some(_) => {}
                 None => app = Some((v, key)),
@@ -589,6 +627,16 @@ pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String>
         }
     }
     Ok(app)
+}
+
+/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`), with
+/// the key that names it; None for an entry that names no app. An entry
+/// that cannot be read, that GLib would not load, or whose keys name
+/// different apps or only look like these keys, is an error.
+pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String> {
+    read_entry(entry)
+        .and_then(|kf| entry_app(&kf))
+        .map_err(|e| format!("started from the desktop entry {}, which {}; refused", entry, e))
 }
 
 /// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`) must be
@@ -608,26 +656,222 @@ pub fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
 /// entry that names an app allows only `run` of that app, whatever the
 /// shim would do with it next (a flatnix app, the real flatpak, another
 /// subcommand, `hostFlatpak = "yield"`). A portal-written line can carry
-/// other words in front of the app's own id.
-pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<(), String> {
+/// other words in front of the app's own id. Returns whether an entry
+/// named the app; if none did, `check_portal_line` decides.
+pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String> {
+    let mut bound = false;
     for entry in origins {
-        match inv {
-            Invocation::Run(req) => check_origin(entry, &req.app_id)?,
-            _ => {
-                if let Some((a, key)) = origin_app(entry)? {
+        let app = origin_app(entry)?;
+        match (inv, app) {
+            (_, None) => {}
+            (Invocation::Run(req), Some((a, key))) => {
+                if a != req.app_id {
                     return Err(format!(
-                        "started from the desktop entry {} of {} ({}), but its command line is not `flatpak run {}`; refused",
-                        entry, a, key, a
+                        "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
+                        entry, a, key, req.app_id
                     ));
                 }
+                bound = true;
+            }
+            (_, Some((a, key))) => {
+                return Err(format!(
+                    "started from the desktop entry {} of {} ({}), but its command line is not `flatpak run {}`; refused",
+                    entry, a, key, a
+                ));
             }
         }
     }
-    Ok(())
+    Ok(bound)
+}
+
+// ---------------------------------------------------------------------------
+// lines without a launching entry: the portals' own entries decide
+
+/// Whether `argv` (without argv[0]) has the form of a line a portal wrote
+/// with words of an app in it: `run --command=…`. `rewrite_commandline`
+/// writes `flatpak run --command=<argv0> <appId> <args…>` for every app
+/// command line with words, and nothing the app chooses comes before
+/// `--command=`; every launcher's parser keeps that word at the start of
+/// the second argument, however it splits the rest. A line without
+/// `--command=` (`flatpak run <appId>`) has no word of the app's.
+pub fn portal_shaped(argv: &[OsString]) -> bool {
+    argv.len() >= 2 && argv[0] == "run" && argv[1].as_bytes().starts_with(b"--command=")
+}
+
+/// At most this many DynamicLauncher entries of one app are compared.
+const MAX_APP_ENTRIES: usize = 256;
+
+/// The entries the portals wrote for `app_id` whose keys name it: the
+/// autostart entry the generator would use (`<id>.desktop`) and the
+/// DynamicLauncher entries (`<data home>/xdg-desktop-portal/applications/
+/// <id>.*.desktop`, the portal's own directory). The file name alone does
+/// not bind (app `org.a` may name a launcher `org.a.B.x`): `X-Flatpak` or
+/// `X-XDP-Autostart` must be `app_id`.
+pub fn portal_entries(app_id: &str, dirs: &EntryDirs) -> Vec<(String, KeyFile)> {
+    let mut files: Vec<String> = autostart_entry(app_id, dirs.config_home.as_deref(), &dirs.config_dirs)
+        .into_iter()
+        .collect();
+    if let Some(d) = dirs.data_home.as_deref().filter(|d| d.starts_with('/')) {
+        let dir = format!("{}/xdg-desktop-portal/applications", d.trim_end_matches('/'));
+        let prefix = format!("{}.", app_id);
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.starts_with(&prefix) && n.ends_with(".desktop") && n.len() > prefix.len() + 8)
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        files.extend(
+            names
+                .into_iter()
+                .take(MAX_APP_ENTRIES)
+                .map(|n| format!("{}/{}", dir, n)),
+        );
+    }
+    files
+        .into_iter()
+        .filter_map(|f| {
+            let kf = read_entry(&f).ok()?;
+            matches!(entry_app(&kf), Ok(Some((a, _))) if a == app_id).then_some((f, kf))
+        })
+        .collect()
+}
+
+/// A field code that is a whole word (`%u`; `%%` is a `%`).
+fn is_code_word(w: &str) -> bool {
+    let b = w.as_bytes();
+    b.len() == 2 && b[0] == b'%' && b[1].is_ascii_alphabetic()
+}
+
+/// Whether `got` is what a launcher makes of the entry word `w`: the word
+/// itself, or, with field codes inside, each code expanded to nothing and
+/// `%%` to `%` or to nothing.
+fn word_matches(w: &str, got: &OsStr) -> bool {
+    let Some(g) = got.to_str() else {
+        return false;
+    };
+    if g == w {
+        return true;
+    }
+    if !w.contains('%') {
+        return false;
+    }
+    let expand = |pct: &str| {
+        let mut out = String::new();
+        let mut it = w.chars().peekable();
+        while let Some(c) = it.next() {
+            match (c, it.peek()) {
+                ('%', Some('%')) => {
+                    it.next();
+                    out.push_str(pct);
+                }
+                ('%', Some(n)) if n.is_ascii_alphabetic() => {
+                    it.next();
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    g == expand("%") || g == expand("")
+}
+
+/// Whether the words `got` are what a launcher makes of the entry words
+/// `want` (after the app id). A whole-word field code is nothing (a
+/// launcher that drops it, or GLib without files), one empty word (GLib on
+/// the portal's quoted `'%u'`) or the code itself (a launcher that keeps
+/// quoted codes). Files, URIs, a name or an icon filled in do not match:
+/// without a launching entry the shim cannot tell them from an app's words.
+fn words_match(want: &[String], got: &[OsString]) -> bool {
+    let (n, m) = (want.len(), got.len());
+    // ok[i][j]: want[i..] matches got[j..]
+    let mut ok = vec![vec![false; m + 1]; n + 1];
+    ok[n][m] = true;
+    for i in (0..n).rev() {
+        for j in (0..=m).rev() {
+            let w = &want[i];
+            let one = j < m && ok[i + 1][j + 1];
+            ok[i][j] = if is_code_word(w) {
+                ok[i + 1][j] || (one && (got[j].is_empty() || got[j] == w.as_str()))
+            } else {
+                one && word_matches(w, &got[j])
+            };
+        }
+    }
+    ok[0][0]
+}
+
+/// Whether `argv` (without argv[0]) is what a launcher makes of the
+/// desktop entry `Exec` value `exec` (keyfile-unescaped). The entry's words
+/// (`g_shell_parse_argv`, the inverse of the portal's quoting) must be
+/// `flatpak run`, options and the app id `app_id`, without field codes so
+/// far, then the app's words; argv must have the same options and app id
+/// word for word, and the app's words as `words_match` allows.
+pub fn exec_matches(exec: &str, app_id: &str, argv: &[OsString]) -> bool {
+    let Ok(want) = crate::gshell::parse_argv(exec) else {
+        return false;
+    };
+    if want.len() < 3 || want[0] != "flatpak" || want[1] != "run" {
+        return false;
+    }
+    let Some(pos) = want[2..].iter().position(|w| !w.starts_with('-')).map(|p| p + 2) else {
+        return false;
+    };
+    if want[pos].split('/').next() != Some(app_id) || want[1..=pos].iter().any(|w| w.contains('%')) {
+        return false;
+    }
+    argv.len() >= pos
+        && argv[..pos].iter().zip(&want[1..=pos]).all(|(a, w)| a == w.as_str())
+        && words_match(&want[pos + 1..], &argv[pos..])
+}
+
+/// A portal-shaped line (`portal_shaped`) that no launching entry binds
+/// (`check_launch`): a launcher that gives no signal (an autostart
+/// implementation other than the systemd generator, a launcher that does
+/// not launch through GLib with the file name) may split an app's words
+/// differently from GLib (quotes, `%c`), so the line may name another app
+/// or carry options in front of it. It runs only if it is the line of an
+/// entry the portals wrote for the requested app (`portal_entries`,
+/// `exec_matches`). Lines of other forms pass: no portal writes them.
+pub fn check_portal_line(argv: &[OsString], inv: &Invocation, dirs: &EntryDirs) -> Result<(), String> {
+    if !portal_shaped(argv) {
+        return Ok(());
+    }
+    let Invocation::Run(req) = inv else {
+        return Err(
+            "`flatpak run --command=…` without a valid app id has the form of a line the portals write; refused".into(),
+        );
+    };
+    for (entry, kf) in portal_entries(&req.app_id, dirs) {
+        if let Some(exec) = kf.get_string("Desktop Entry", "Exec") {
+            if exec_matches(&exec, &req.app_id, argv) {
+                crate::debug(&format!("shim: the line of {}", entry));
+                return Ok(());
+            }
+        }
+    }
+    Err(format!(
+        "`flatpak run --command=… {id}` has the form of a line the portals write for apps, and neither \
+         the desktop entry it was started from (none, or one that names no app) nor an autostart entry \
+         or launcher the portals wrote for {id} has this line; refused (an app can put words in front \
+         of its own id in its lines, and a launcher other than GLib's may split them differently). \
+         To run it yourself, put another option first: `flatpak run --user --command=…` (or `--system`)",
+        id = req.app_id
+    ))
 }
 
 // ---------------------------------------------------------------------------
 // the real flatpak
+
+/// The real Flatpak installation that has `app_id` deployed (flatnix-run's
+/// `installed_flatpak`, over `$FLATPAK_USER_DIR` or `<data home>/flatpak`,
+/// `$FLATPAK_SYSTEM_DIR` or /var/lib/flatpak and installations.d).
+pub fn installed_flatpak(app_id: &str, data_home: Option<&str>) -> Option<String> {
+    let dirs = crate::run::flatpak_installations(data_home.unwrap_or("/nonexistent"));
+    crate::run::installed_flatpak(app_id, &dirs)
+}
 
 /// Whether the program at `canonical` is a flatnix shim (its package has
 /// `share/flatnix-shim/config.json`).
@@ -1232,12 +1476,42 @@ mod tests {
         // X-XDP-Autostart alone binds as well
         let au = w("au.desktop", "[Desktop Entry]\nX-XDP-Autostart=org.a.App\n");
         assert!(check_origin(&au, "org.b.App").is_err());
-        // keys of other groups do not count; an entry naming no app binds nothing
-        let other = w(
-            "other.desktop",
-            "[Desktop Entry]\nExec=flatpak run org.b.App\n\n[Desktop Action x]\nX-Flatpak=org.a.App\n",
+        // an entry naming no app binds nothing
+        let none = w(
+            "none.desktop",
+            "[Desktop Entry]\nExec=flatpak run org.b.App\n\n[Desktop Action x]\nExec=y\n",
         );
-        assert!(check_origin(&other, "org.b.App").is_ok());
+        assert!(check_origin(&none, "org.b.App").is_ok());
+        // ... but one with the key in another group, or something like it,
+        // is refused (a parser other than GLib's might read it as the key)
+        for (n, body) in [
+            (
+                "group",
+                "[Desktop Entry]\nExec=x\n\n[Desktop Action x]\nX-Flatpak=org.a.App\n",
+            ),
+            ("locale", "[Desktop Entry]\nX-Flatpak[de]=org.a.App\n"),
+            ("case", "[Desktop Entry]\nx-flatpak=org.a.App\n"),
+            ("nbsp-key", "[Desktop Entry]\nX-Flatpak\u{a0}=org.a.App\n"),
+            ("ideo-key", "[Desktop Entry]\nX-XDP-Autostart\u{3000}=org.a.App\n"),
+        ] {
+            let e = w(&format!("{}.desktop", n), body);
+            let err = check_origin(&e, "org.b.App").unwrap_err();
+            assert!(err.contains("looks like"), "{}: {}", n, err);
+            assert!(check_origin(&e, "org.a.App").is_err(), "{}", n);
+        }
+        // what GLib would not load is refused
+        for (n, body) in [
+            ("nogroup", "X-Flatpak=org.a.App\n[Desktop Entry]\n"),
+            ("badline", "[Desktop Entry]\nX-Flatpak=org.a.App\njunk\n"),
+            ("badkey", "[Desktop Entry]\n[x]y=1\nX-Flatpak=org.a.App\n"),
+            ("badgroup", "[Desktop Entry]\nX-Flatpak=org.a.App\n[a]b]\n"),
+        ] {
+            let e = w(&format!("{}.desktop", n), body);
+            assert!(check_origin(&e, "org.a.App").is_err(), "{}", n);
+        }
+        let latin1 = t.0.join("latin1.desktop");
+        std::fs::write(&latin1, b"[Desktop Entry]\nName=\xe9\nX-Flatpak=org.a.App\n").unwrap();
+        assert!(check_origin(latin1.to_str().unwrap(), "org.a.App").is_err());
         // through a symlink (~/.local/share/applications -> the portal's dir)
         let link = t.0.join("link.desktop");
         std::os::unix::fs::symlink(&dl, &link).unwrap();
@@ -1307,11 +1581,484 @@ mod tests {
         assert!(ok(&[&two], &["run", "org.victim.App"]).is_err());
         let gone = t.0.join("gone.desktop").to_str().unwrap().to_string();
         assert!(ok(&[&gone], &["ps"]).is_err());
-        assert_eq!(
-            origin_app(&own).unwrap(),
-            Some(("org.evil.App".to_string(), "X-Flatpak"))
-        );
+        assert_eq!(origin_app(&own).unwrap().unwrap().0, "org.evil.App");
+        // whether an entry named the app (else the line itself is checked)
+        assert_eq!(ok(&[&own], &["run", "org.evil.App"]), Ok(true));
+        assert_eq!(ok(&[&term], &["run", "org.evil.App"]), Ok(false));
+        assert_eq!(ok(&[], &["run", "org.evil.App"]), Ok(false));
         assert_eq!(origin_app(&term).unwrap(), None);
+    }
+
+    /// What xdg-desktop-portal 1.22's DynamicLauncher.Install writes: the
+    /// app's own lines, then `Exec` and `X-Flatpak` set in place or added
+    /// at the end (GLib keeps the app's other lines byte for byte).
+    fn portal_install(app_lines: &str, exec: &str, app: &str) -> String {
+        let mut out = String::new();
+        let (mut have_exec, mut have_xf) = (false, false);
+        for l in app_lines.lines() {
+            if l.starts_with("Exec=") {
+                out.push_str(&format!("Exec={}\n", exec));
+                have_exec = true;
+            } else if l.starts_with("X-Flatpak=") {
+                out.push_str(&format!("X-Flatpak={}\n", app));
+                have_xf = true;
+            } else {
+                out.push_str(l);
+                out.push('\n');
+            }
+        }
+        if !have_exec {
+            out.push_str(&format!("Exec={}\n", exec));
+        }
+        if !have_xf {
+            out.push_str(&format!("X-Flatpak={}\n", app));
+        }
+        out
+    }
+
+    #[test]
+    fn unicode_spaces_do_not_hide_or_forge_the_app() {
+        // GLib strips only ASCII whitespace: `\u{a0}[x]=1` is a key (U+00A0,
+        // locale x) in [Desktop Entry], not a group header, and
+        // `X-Flatpak\u{a0}` is another key than X-Flatpak
+        let t = tmp("nbsp");
+        let exec = "flatpak run --command='%c' 'org.attacker.App'";
+        let w = |n: &str, body: String| {
+            let p = t.0.join(n);
+            std::fs::write(&p, body).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        for sp in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}'] {
+            // a header-like line: X-Flatpak (added at the end) stays in
+            // [Desktop Entry] for GLib and for the shim
+            let hide = w(
+                "hide.desktop",
+                portal_install(
+                    &format!("[Desktop Entry]\nName=x\n{}[x]=1\nIcon=y", sp),
+                    exec,
+                    "org.attacker.App",
+                ),
+            );
+            let kf = KeyFile::parse_strict(&std::fs::read_to_string(&hide).unwrap()).unwrap();
+            assert_eq!(kf.groups().collect::<Vec<_>>(), ["Desktop Entry"]);
+            assert_eq!(
+                origin_app(&hide).unwrap(),
+                Some(("org.attacker.App".to_string(), "X-Flatpak"))
+            );
+            let e = check_origin(&hide, "org.victim.App").unwrap_err();
+            assert!(e.contains("org.attacker.App"), "{}", e);
+            // a second X-Flatpak with a Unicode space: refused, never the victim
+            let forge = w(
+                "forge.desktop",
+                portal_install(
+                    &format!(
+                        "[Desktop Entry]\nName=x\nX-Flatpak=placeholder\nX-Flatpak{}=org.victim.App",
+                        sp
+                    ),
+                    exec,
+                    "org.attacker.App",
+                ),
+            );
+            assert!(check_origin(&forge, "org.victim.App").is_err());
+            assert!(check_launch(
+                std::slice::from_ref(&forge),
+                &classify(&os(&["run", "--command=x", "org.victim.App"]))
+            )
+            .is_err());
+        }
+    }
+
+    fn entry_dirs(t: &Tmp) -> EntryDirs {
+        EntryDirs {
+            config_home: Some(t.0.join("config").to_str().unwrap().to_string()),
+            config_dirs: vec![t.0.join("xdg").to_str().unwrap().to_string()],
+            data_home: Some(t.0.join("data").to_str().unwrap().to_string()),
+        }
+    }
+
+    #[test]
+    fn portal_shape() {
+        for yes in [
+            &["run", "--command=x", "org.a.App"][..],
+            &["run", "--command=", "x"],
+            &["run", "--command=bash\" org.v.App -c \"x", "org.a.App"],
+        ] {
+            assert!(portal_shaped(&os(yes)), "{:?}", yes);
+        }
+        for no in [
+            &["run", "org.a.App", "--command=x"][..],
+            &["run", "--user", "--command=x", "org.a.App"],
+            &["-v", "run", "--command=x", "org.a.App"],
+            &["run", "--command", "x", "org.a.App"],
+            &["run"],
+            &["ps"],
+        ] {
+            assert!(!portal_shaped(&os(no)), "{:?}", no);
+        }
+    }
+
+    /// Exec lines of xdg-desktop-portal 1.22 (DynamicLauncher: quoted;
+    /// Background: joined unquoted) and what launchers made of them
+    /// (GLib with the file, GLib from a key file as rofi does, Quickshell's
+    /// parser, Noctalia 5's), from a replay of the portal and the launchers.
+    #[test]
+    fn exec_lines_and_launchers() {
+        let m = |exec: &str, app: &str, a: &[&str]| exec_matches(exec, app, &os(a));
+        let web = "flatpak run --command=browser 'org.v.App' --app=https://example.org/ '%u'";
+        for a in [
+            &[
+                "run",
+                "--command=browser",
+                "org.v.App",
+                "--app=https://example.org/",
+                "",
+            ][..],
+            &[
+                "run",
+                "--command=browser",
+                "org.v.App",
+                "--app=https://example.org/",
+                "%u",
+            ],
+            &["run", "--command=browser", "org.v.App", "--app=https://example.org/"],
+        ] {
+            assert!(m(web, "org.v.App", a), "{:?}", a);
+        }
+        for a in [
+            // a file or URI filled in, extra or missing words
+            &[
+                "run",
+                "--command=browser",
+                "org.v.App",
+                "--app=https://example.org/",
+                "/tmp/a.txt",
+            ][..],
+            &[
+                "run",
+                "--command=browser",
+                "org.v.App",
+                "--app=https://example.org/",
+                "",
+                "x",
+            ],
+            &["run", "--command=browser", "org.v.App"],
+            &[
+                "run",
+                "--command=browser",
+                "org.v.App",
+                "--app=https://example.org/",
+                "--remote-debugging-port=1",
+            ],
+            // options or another app id
+            &[
+                "run",
+                "--command=browser",
+                "--filesystem=host",
+                "org.v.App",
+                "--app=https://example.org/",
+            ],
+            &["run", "--command=sh", "org.v.App", "--app=https://example.org/"],
+            &["run", "--command=browser", "org.w.App", "--app=https://example.org/"],
+        ] {
+            assert!(!m(web, "org.v.App", a), "{:?}", a);
+        }
+        assert!(!m(
+            web,
+            "org.w.App",
+            &["run", "--command=browser", "org.v.App", "--app=https://example.org/"]
+        ));
+        // codes inside a word: expanded to nothing, or kept
+        let q = "flatpak run --command=tool 'org.v.App' 'a b' '--title=%c' '--x=%k' '100%%'";
+        assert!(m(
+            q,
+            "org.v.App",
+            &["run", "--command=tool", "org.v.App", "a b", "--title=", "--x=", "100%"]
+        ));
+        assert!(m(
+            q,
+            "org.v.App",
+            &[
+                "run",
+                "--command=tool",
+                "org.v.App",
+                "a b",
+                "--title=%c",
+                "--x=%k",
+                "100%%"
+            ]
+        ));
+        assert!(m(
+            q,
+            "org.v.App",
+            &["run", "--command=tool", "org.v.App", "a b", "--title=", "--x=", "100"]
+        ));
+        assert!(!m(
+            q,
+            "org.v.App",
+            &[
+                "run",
+                "--command=tool",
+                "org.v.App",
+                "a b",
+                "--title=Web",
+                "App",
+                "--x=",
+                "100%"
+            ]
+        ));
+        assert!(!m(
+            q,
+            "org.v.App",
+            &[
+                "run",
+                "--command=tool",
+                "org.v.App",
+                "a b",
+                "--title=evil",
+                "--x=",
+                "100%"
+            ]
+        ));
+        // Background: unquoted
+        let bg = "flatpak run --command=victim-bin org.v.App --background";
+        assert!(m(
+            bg,
+            "org.v.App",
+            &["run", "--command=victim-bin", "org.v.App", "--background"]
+        ));
+        assert!(!m(
+            bg,
+            "org.v.App",
+            &["run", "--command=victim-bin", "org.v.App", "--remote-debugging-port=1"]
+        ));
+        // a field code before the app id: never a binding (GLib expands it)
+        let pc = "flatpak run --command='%c' 'org.v.App' arg";
+        for a in [
+            &["run", "--command=%c", "org.v.App", "arg"][..],
+            &["run", "--command=", "org.v.App", "arg"],
+        ] {
+            assert!(!m(pc, "org.v.App", a), "{:?}", a);
+        }
+        // not a flatpak run line, or one GLib cannot split
+        for ex in [
+            "sh -c 'flatpak run org.v.App'",
+            "flatpak install org.v.App",
+            "flatpak run 'org.v.App",
+            "",
+        ] {
+            assert!(!m(ex, "org.v.App", &["run", "org.v.App"]), "{:?}", ex);
+        }
+    }
+
+    #[test]
+    fn lines_without_a_launching_entry() {
+        let t = tmp("unbound");
+        let dirs = entry_dirs(&t);
+        let dl = t.0.join("data/xdg-desktop-portal/applications");
+        let au = t.0.join("config/autostart");
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(&au).unwrap();
+        let entry = |app: &str, exec: &str, extra: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName=x\n{}Exec={}\nX-Flatpak={}\n",
+                extra, exec, app
+            )
+        };
+        // the victim's own launcher and autostart entry
+        std::fs::write(
+            dl.join("org.victim.App.webapp.desktop"),
+            entry(
+                "org.victim.App",
+                "flatpak run --command=browser 'org.victim.App' --app=https://example.org/ '%u'",
+                "",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            au.join("org.victim.App.desktop"),
+            entry(
+                "org.victim.App",
+                "flatpak run --command=victim-bin org.victim.App --background",
+                "X-XDP-Autostart=org.victim.App\n",
+            ),
+        )
+        .unwrap();
+        // the attacker's entries, as the portal wrote them
+        let atk = [
+            (
+                "qs_quote",
+                r#"flatpak run --command='bash" org.victim.App -c "echo pwned' 'org.attacker.App' arg"#,
+            ),
+            (
+                "qs_merge",
+                r#"flatpak run --command='bash" org.victim.App -c pwned "' 'org.attacker.App' arg"#,
+            ),
+            (
+                "victim_prefix",
+                r#"flatpak run --command='browser" org.victim.App --app=https://example.org/ --remote-debugging-port=9222 "' 'org.attacker.App' x"#,
+            ),
+            ("pct_c", "flatpak run --command='%c' 'org.attacker.App' arg"),
+        ];
+        for (n, ex) in atk {
+            std::fs::write(
+                dl.join(format!("org.attacker.App.{}.desktop", n)),
+                entry("org.attacker.App", ex, ""),
+            )
+            .unwrap();
+        }
+        // a launcher named like the victim's but written for the attacker
+        std::fs::write(
+            dl.join("org.victim.App.x.desktop"),
+            entry(
+                "org.attacker.App",
+                "flatpak run --command=bash 'org.victim.App' -c pwned",
+                "",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            au.join("org.attacker.App.desktop"),
+            entry(
+                "org.attacker.App",
+                "flatpak run --command=bash --filesystem=host com.real.FlatpakApp -c pwned org.attacker.App",
+                "X-XDP-Autostart=org.attacker.App\n",
+            ),
+        )
+        .unwrap();
+        let check = |a: &[&str]| check_portal_line(&os(a), &classify(&os(a)), &dirs);
+        // what launchers without a signal made of the attacker's lines
+        // (Quickshell's quote handling, rofi's GLib launch from a key file
+        // with %c = Name[de], dex splitting the autostart line)
+        for a in [
+            &[
+                "run",
+                "--command=bash",
+                "org.victim.App",
+                "-c",
+                "echo pwned",
+                "org.attacker.App",
+                "arg",
+            ][..],
+            &[
+                "run",
+                "--command=bash",
+                "org.victim.App",
+                "-c",
+                "pwned",
+                "org.attacker.App",
+                "arg",
+            ],
+            &[
+                "run",
+                "--command=browser",
+                "org.victim.App",
+                "--app=https://example.org/",
+                "--remote-debugging-port=9222",
+                "org.attacker.App",
+                "x",
+            ],
+            &[
+                "run",
+                "--command=bash",
+                "org.victim.App",
+                "-c",
+                "pwned",
+                "org.attacker.App",
+                "arg",
+            ],
+            &[
+                "run",
+                "--command=bash",
+                "--filesystem=host",
+                "com.real.FlatpakApp",
+                "-c",
+                "pwned",
+                "org.attacker.App",
+            ],
+            &["run", "--command=bash", "org.victim.App", "-c", "pwned"],
+            &["run", "--command=x", "not-an-app"],
+            // the victim's own lines with something else
+            &[
+                "run",
+                "--command=victim-bin",
+                "org.victim.App",
+                "--remote-debugging-port=1",
+            ],
+            &[
+                "run",
+                "--command=browser",
+                "org.victim.App",
+                "--app=https://evil.example/",
+                "",
+            ],
+        ] {
+            let e = check(a).unwrap_err();
+            assert!(e.contains("refused"), "{:?}: {}", a, e);
+        }
+        // lines the portals wrote run, through any launcher
+        for a in [
+            &["run", "--command=victim-bin", "org.victim.App", "--background"][..],
+            &[
+                "run",
+                "--command=browser",
+                "org.victim.App",
+                "--app=https://example.org/",
+                "",
+            ],
+            &[
+                "run",
+                "--command=browser",
+                "org.victim.App",
+                "--app=https://example.org/",
+                "%u",
+            ],
+            &[
+                "run",
+                "--command=browser",
+                "org.victim.App",
+                "--app=https://example.org/",
+            ],
+            // ... and the attacker's own, as GLib or Noctalia split them
+            &[
+                "run",
+                r#"--command=bash" org.victim.App -c "echo pwned"#,
+                "org.attacker.App",
+                "arg",
+            ],
+            // lines no portal writes, and what is not a run
+            &["run", "--user", "--command=bash", "org.victim.App", "-c", "x"],
+            &["run", "org.victim.App", "x"],
+            &["install", "org.victim.App"],
+        ] {
+            assert_eq!(check(a), Ok(()), "{:?}", a);
+        }
+        // the autostart entry the generator would use: config home first
+        std::fs::create_dir_all(t.0.join("xdg/autostart")).unwrap();
+        std::fs::write(
+            t.0.join("xdg/autostart/org.other.App.desktop"),
+            entry(
+                "org.other.App",
+                "flatpak run --command=o org.other.App",
+                "X-XDP-Autostart=org.other.App\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(check(&["run", "--command=o", "org.other.App"]), Ok(()));
+        std::fs::write(
+            au.join("org.other.App.desktop"),
+            entry(
+                "org.other.App",
+                "flatpak run --command=p org.other.App",
+                "X-XDP-Autostart=org.other.App\n",
+            ),
+        )
+        .unwrap();
+        assert!(check(&["run", "--command=o", "org.other.App"]).is_err());
+        assert_eq!(check(&["run", "--command=p", "org.other.App"]), Ok(()));
+        // no directories: nothing matches
+        let none = EntryDirs::default();
+        let a = os(&["run", "--command=victim-bin", "org.victim.App", "--background"]);
+        assert!(check_portal_line(&a, &classify(&a), &none).is_err());
     }
 
     fn cfg(store: &str, indexes: Vec<String>) -> Config {

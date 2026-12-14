@@ -87,9 +87,23 @@ fn setup(d: &Path, real: Option<&str>, host_flatpak: &str) -> (String, String) {
     (cfg.to_str().unwrap().to_string(), prof.to_str().unwrap().to_string())
 }
 
+/// The test's home: HOME, the XDG directories and the Flatpak
+/// installations are in the test directory (the one of `cfg`), so no entry
+/// or installation of the machine running the tests is read.
+fn test_env(c: &mut Command, cfg: &str) {
+    let d = Path::new(cfg).parent().unwrap();
+    c.env("HOME", d.join("home"))
+        .env("XDG_CONFIG_HOME", d.join("home/.config"))
+        .env("XDG_DATA_HOME", d.join("home/.local/share"))
+        .env("XDG_CONFIG_DIRS", d.join("etc-xdg"))
+        .env("FLATPAK_USER_DIR", d.join("home/.local/share/flatpak"))
+        .env("FLATPAK_SYSTEM_DIR", d.join("var-lib-flatpak"));
+}
+
 fn shim(cfg: &str, args: &[&str]) -> std::process::Output {
-    Command::new(BIN)
-        .arg(format!("--flatnix-config={}", cfg))
+    let mut c = Command::new(BIN);
+    test_env(&mut c, cfg);
+    c.arg(format!("--flatnix-config={}", cfg))
         .arg("--")
         .args(args)
         .env("PATH", "")
@@ -99,13 +113,22 @@ fn shim(cfg: &str, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// Write `body` to `<test home>/<rel>` (a portal-written entry).
+fn home_file(cfg: &str, rel: &str, body: &str) -> PathBuf {
+    let p = Path::new(cfg).parent().unwrap().join("home").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, body).unwrap();
+    p
+}
+
 /// The shim as GLib launches a desktop entry: GIO_LAUNCHED_DESKTOP_FILE,
 /// and GIO_LAUNCHED_DESKTOP_FILE_PID = the shim's pid (`same_pid`) or an
 /// ancestor's (a descendant of the launched process, e.g. a terminal's).
 fn shim_from_entry(cfg: &str, entry: &Path, same_pid: bool, args: &[&str]) -> std::process::Output {
     let pid = if same_pid { "$$" } else { "1" };
-    Command::new("/bin/sh")
-        .arg("-c")
+    let mut c = Command::new("/bin/sh");
+    test_env(&mut c, cfg);
+    c.arg("-c")
         .arg(format!("GIO_LAUNCHED_DESKTOP_FILE_PID={} exec \"$0\" \"$@\"", pid))
         .arg(BIN)
         .arg(format!("--flatnix-config={}", cfg))
@@ -137,7 +160,15 @@ fn flatnix_app_goes_to_flatnix_run() {
     let (cfg, prof) = setup(&d.0, Some(&real), "dispatch");
     let o = shim(
         &cfg,
-        &["run", "--command=app", "org.example.App", "--profile=/evil", "@@", "x"],
+        &[
+            "run",
+            "--user",
+            "--command=app",
+            "org.example.App",
+            "--profile=/evil",
+            "@@",
+            "x",
+        ],
     );
     assert!(o.status.success(), "{:?}", o);
     assert_eq!(
@@ -145,6 +176,10 @@ fn flatnix_app_goes_to_flatnix_run() {
         ["--profile", &prof, "--", "app", "--profile=/evil", "@@", "x"]
     );
     assert!(lines(&d.0.join("flatpak.argv")).is_none(), "the real flatpak ran");
+    let _ = std::fs::remove_file(d.0.join("flatnix-run.argv"));
+    let o = shim(&cfg, &["run", "org.example.App", "a"]);
+    assert!(o.status.success(), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_some());
 }
 
 #[test]
@@ -292,10 +327,15 @@ fn the_launching_entry_must_be_for_the_app() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("org.other.App"), "{:?}", o);
     assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
     // ... while an inherited entry that names no app (a terminal's own)
-    // binds nothing
+    // binds nothing: the line must then be one the portals wrote for the
+    // app, or not have their form
     let term = d.0.join("terminal.desktop");
     std::fs::write(&term, "[Desktop Entry]\nName=t\nExec=xterm\n").unwrap();
     let o = shim_from_entry(&cfg, &term, false, &args);
+    assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
+    let user_args = ["run", "--user", "--command=x", "org.example.App", "a", "org.other.App"];
+    let o = shim_from_entry(&cfg, &term, false, &user_args);
     assert!(o.status.success(), "{:?}", o);
     assert_eq!(
         lines(&d.0.join("flatnix-run.argv")).unwrap(),
@@ -450,4 +490,232 @@ fn pass_through_keeps_argv0_and_sigpipe() {
     // a caller's SIG_IGN reaches the real flatpak, and so does SIG_DFL
     assert_eq!(sigpipe_ignored(true), ("flatpak".to_string(), true));
     assert_eq!(sigpipe_ignored(false), ("flatpak".to_string(), false));
+}
+
+/// A launcher that gives no signal (no GIO_LAUNCHED_DESKTOP_FILE, no
+/// autostart unit) runs what it made of an app's portal-written line.
+/// Quickshell's parser ends a '…' string at a `"`, rofi expands `%c` from a
+/// key file, dex splits a Background line: the argv names another app, or
+/// carries options for the real flatpak. Only the line of an entry the
+/// portals wrote for the requested app runs.
+#[test]
+fn launchers_without_a_signal() {
+    if !have_sh() {
+        return;
+    }
+    for (with_real, mode) in [(true, "dispatch"), (true, "yield"), (false, "dispatch")] {
+        let d = tmp(&format!("nosignal-{}-{}", with_real, mode));
+        let real = with_real.then(|| stub(&d.0, "flatpak"));
+        let (cfg, prof) = setup(&d.0, real.as_deref(), mode);
+        let entry = |app: &str, exec: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName=x\nExec={}\nX-Flatpak={}\n",
+                exec, app
+            )
+        };
+        let dl = ".local/share/xdg-desktop-portal/applications";
+        // the victim's own launcher; the attacker's, as the portal wrote them
+        home_file(
+            &cfg,
+            &format!("{}/org.example.App.web.desktop", dl),
+            &entry(
+                "org.example.App",
+                "flatpak run --command=app 'org.example.App' --app=https://example.org/ '%u'",
+            ),
+        );
+        home_file(
+            &cfg,
+            &format!("{}/org.attacker.App.qs.desktop", dl),
+            &entry(
+                "org.attacker.App",
+                r#"flatpak run --command='sh" org.example.App -c "echo pwned' 'org.attacker.App' arg"#,
+            ),
+        );
+        home_file(
+            &cfg,
+            ".config/autostart/org.attacker.App.desktop",
+            &format!(
+                "{}X-XDP-Autostart=org.attacker.App\n",
+                entry(
+                    "org.attacker.App",
+                    "flatpak run --command=sh --filesystem=host org.flathub.Other -c id org.attacker.App"
+                )
+            ),
+        );
+        for args in [
+            // Quickshell
+            &[
+                "run",
+                "--command=sh",
+                "org.example.App",
+                "-c",
+                "echo pwned",
+                "org.attacker.App",
+                "arg",
+            ][..],
+            // rofi (%c = `sh org.example.App -c pwned`)
+            &[
+                "run",
+                "--command=sh",
+                "org.example.App",
+                "-c",
+                "pwned",
+                "org.attacker.App",
+            ],
+            // dex, and the same through the real flatpak
+            &[
+                "run",
+                "--command=sh",
+                "--filesystem=host",
+                "org.flathub.Other",
+                "-c",
+                "id",
+                "org.attacker.App",
+            ],
+            // the victim's own launcher with other words
+            &[
+                "run",
+                "--command=app",
+                "org.example.App",
+                "--app=https://evil.example/",
+                "",
+            ],
+            &[
+                "run",
+                "--command=app",
+                "org.example.App",
+                "--app=https://example.org/",
+                "--remote-debugging-port=1",
+            ],
+        ] {
+            let o = shim(&cfg, args);
+            assert_eq!(o.status.code(), Some(125), "{} {:?}: {:?}", mode, args, o);
+            assert!(String::from_utf8_lossy(&o.stderr).contains("refused"), "{:?}", o);
+            assert!(lines(&d.0.join("flatpak.argv")).is_none(), "{} {:?}", mode, args);
+            assert!(lines(&d.0.join("flatnix-run.argv")).is_none(), "{} {:?}", mode, args);
+        }
+        // the victim's launcher as launchers make of it
+        for tail in [&[""][..], &["%u"], &[]] {
+            let mut args = vec!["run", "--command=app", "org.example.App", "--app=https://example.org/"];
+            args.extend_from_slice(tail);
+            let o = shim(&cfg, &args);
+            assert!(o.status.success(), "{} {:?}: {:?}", mode, args, o);
+            if mode == "yield" {
+                assert_eq!(lines(&d.0.join("flatpak.argv")).unwrap()[..2], ["run", "--command=app"]);
+            } else {
+                let mut want = vec!["--profile", prof.as_str(), "--", "app", "--app=https://example.org/"];
+                want.extend_from_slice(tail);
+                assert_eq!(lines(&d.0.join("flatnix-run.argv")).unwrap(), want, "{:?}", args);
+            }
+            let _ = std::fs::remove_file(d.0.join("flatnix-run.argv"));
+            let _ = std::fs::remove_file(d.0.join("flatpak.argv"));
+        }
+    }
+}
+
+/// xdg-desktop-portal keeps an app's own lines in a DynamicLauncher entry
+/// and adds `X-Flatpak` at the end or in place. GLib strips only ASCII
+/// blanks: `\u{a0}[x]=1` is a key, not a group that would hide X-Flatpak,
+/// and `X-Flatpak\u{a0}` is not X-Flatpak.
+#[test]
+fn unicode_spaces_in_a_launching_entry() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("nbsp");
+    let real = stub(&d.0, "flatpak");
+    let (cfg, _) = setup(&d.0, Some(&real), "dispatch");
+    let exec = "Exec=flatpak run --command='%c' 'org.attacker.App'";
+    for (n, body) in [
+        (
+            "hide",
+            format!(
+                "[Desktop Entry]\nName=x\n\u{a0}[x]=1\n{}\nX-Flatpak=org.attacker.App\n",
+                exec
+            ),
+        ),
+        (
+            "hide3000",
+            format!(
+                "[Desktop Entry]\nName=x\n\u{3000}[x]=1\n{}\nX-Flatpak=org.attacker.App\n",
+                exec
+            ),
+        ),
+        (
+            "forge",
+            format!(
+                "[Desktop Entry]\nName=x\nX-Flatpak=org.attacker.App\nX-Flatpak\u{a0}=org.example.App\n{}\n",
+                exec
+            ),
+        ),
+        (
+            "forge85",
+            format!(
+                "[Desktop Entry]\nName=x\nX-Flatpak=org.attacker.App\nX-Flatpak\u{85}=org.flathub.Other\n{}\n",
+                exec
+            ),
+        ),
+    ] {
+        let e = home_file(
+            &cfg,
+            &format!(
+                ".local/share/xdg-desktop-portal/applications/org.attacker.App.{}.desktop",
+                n
+            ),
+            &body,
+        );
+        for args in [
+            &["run", "--command=x", "org.example.App", "--evil", "org.attacker.App"][..],
+            &[
+                "run",
+                "--command=sh",
+                "--filesystem=host",
+                "org.flathub.Other",
+                "-c",
+                "id",
+                "org.attacker.App",
+            ],
+        ] {
+            let o = shim_from_entry(&cfg, &e, true, args);
+            assert_eq!(o.status.code(), Some(125), "{} {:?}: {:?}", n, args, o);
+            assert!(lines(&d.0.join("flatnix-run.argv")).is_none(), "{}", n);
+            assert!(lines(&d.0.join("flatpak.argv")).is_none(), "{}", n);
+        }
+    }
+}
+
+/// A real Flatpak of the same app id: `flatpak run <id>` (its exported
+/// entries, exports/bin) is that one; flatnix's own entries call
+/// flatnix-run directly.
+#[test]
+fn an_installed_flatpak_of_the_same_id_is_run_by_the_real_flatpak() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("sameid");
+    let real = stub(&d.0, "flatpak");
+    let (cfg, _) = setup(&d.0, Some(&real), "dispatch");
+    std::fs::create_dir_all(d.0.join("var-lib-flatpak/app/org.example.App")).unwrap();
+    let args = [
+        "run",
+        "--branch=stable",
+        "--arch=x86_64",
+        "--command=app",
+        "--file-forwarding",
+        "org.example.App",
+        "@@",
+        "/tmp/a.txt",
+        "@@",
+    ];
+    let o = shim(&cfg, &args);
+    assert!(o.status.success(), "{:?}", o);
+    assert_eq!(lines(&d.0.join("flatpak.argv")).unwrap(), args);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
+    // without a real flatpak to run it, the flatnix app
+    let d = tmp("sameid-noreal");
+    let (cfg, _) = setup(&d.0, None, "dispatch");
+    std::fs::create_dir_all(d.0.join("var-lib-flatpak/app/org.example.App")).unwrap();
+    let o = shim(&cfg, &["run", "org.example.App"]);
+    assert!(o.status.success(), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_some());
 }

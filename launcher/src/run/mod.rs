@@ -2756,7 +2756,7 @@ fn add_host_qt_args(bw: &mut Bwrap, plugins: &[qttheme::Plugin]) {
 /// Flatpak installation directories: the user's (`$FLATPAK_USER_DIR` or
 /// `$XDG_DATA_HOME/flatpak`), the system's (`$FLATPAK_SYSTEM_DIR` or
 /// /var/lib/flatpak) and the `Path=` of /etc/flatpak/installations.d/*.conf.
-fn flatpak_installations(data_home: &str) -> Vec<String> {
+pub fn flatpak_installations(data_home: &str) -> Vec<String> {
     let mut v = vec![
         std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", data_home)),
         std::env::var("FLATPAK_SYSTEM_DIR").unwrap_or_else(|_| "/var/lib/flatpak".into()),
@@ -2778,7 +2778,7 @@ fn flatpak_installations(data_home: &str) -> Vec<String> {
 }
 
 /// The first installation in `dirs` that has app `app_id` deployed.
-fn installed_flatpak(app_id: &str, dirs: &[String]) -> Option<String> {
+pub fn installed_flatpak(app_id: &str, dirs: &[String]) -> Option<String> {
     dirs.iter()
         .find(|d| util::is_dir(&format!("{}/app/{}", d, app_id)))
         .cloned()

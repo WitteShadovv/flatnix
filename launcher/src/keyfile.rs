@@ -173,32 +173,124 @@ impl KeyFile {
         s
     }
 
-    /// Lenient parser (comments and blank lines ignored).
+    /// Parse like `g_key_file_load_from_data`, skipping the lines GLib
+    /// would reject (a reader of files flatnix or Flatpak wrote).
     pub fn parse(data: &str) -> Self {
+        Self::parse_glib(data, false).unwrap_or_default()
+    }
+
+    /// Parse like `g_key_file_load_from_data`, and fail where GLib fails:
+    /// for a file another program reads with GLib (a desktop entry), so
+    /// both see the same groups, keys and values.
+    pub fn parse_strict(data: &str) -> Result<Self, String> {
+        Self::parse_glib(data, true)
+    }
+
+    /// GLib's rules (gkeyfile.c): lines end at `\n` (a `\r` before it is
+    /// dropped); leading whitespace is `is_glib_space` only; a line is a
+    /// comment (`#`, empty), a group (`[name]`, then only spaces or tabs;
+    /// the name without `[`, `]` or control characters) or a key (`=` not
+    /// first; the key without trailing ASCII whitespace must be a valid key
+    /// name, the value starts after leading ASCII whitespace). A key before
+    /// the first group is an error. Later keys and groups of the same name
+    /// replace and merge into earlier ones, as in GLib.
+    fn parse_glib(data: &str, strict: bool) -> Result<Self, String> {
         let mut kf = KeyFile::new();
         let mut cur: Option<String> = None;
-        for line in data.lines() {
-            let l = line.trim_start();
+        let mut lines: Vec<&str> = data.split('\n').collect();
+        if data.ends_with('\n') {
+            lines.pop();
+        }
+        let last = lines.len().saturating_sub(1);
+        for (n, line) in lines.iter().enumerate() {
+            let line = if n < last || data.ends_with('\n') {
+                line.strip_suffix('\r').unwrap_or(line)
+            } else {
+                line
+            };
+            let l = line.trim_start_matches(is_glib_space);
             if l.is_empty() || l.starts_with('#') {
                 continue;
             }
-            if l.starts_with('[') {
-                if let Some(end) = l.find(']') {
-                    let g = l[1..end].to_string();
-                    kf.group_mut(&g);
-                    cur = Some(g);
+            let bad = |what: &str| format!("line {}: {} ({:?})", n + 1, what, line);
+            if let Some(g) = group_line(l) {
+                if !is_group_name(g) {
+                    if strict {
+                        return Err(bad("invalid group name"));
+                    }
+                    cur = None;
+                    continue;
+                }
+                kf.group_mut(g);
+                cur = Some(g.to_string());
+                continue;
+            }
+            let Some(eq) = l.find('=').filter(|e| *e > 0) else {
+                if strict {
+                    return Err(bad("neither a key, a group nor a comment"));
+                }
+                continue;
+            };
+            let k = l[..eq].trim_end_matches(is_glib_space);
+            let v = l[eq + 1..].trim_start_matches(is_glib_space);
+            let Some(g) = cur.clone() else {
+                if strict {
+                    return Err(bad("a key before the first group"));
+                }
+                continue;
+            };
+            if !is_key_name(k) {
+                if strict {
+                    return Err(bad("invalid key name"));
                 }
                 continue;
             }
-            if let (Some(g), Some(eq)) = (&cur, l.find('=')) {
-                let k = l[..eq].trim_end().to_string();
-                let v = l[eq + 1..].trim_start().to_string();
-                let g = g.clone();
-                kf.set_raw(&g, &k, v);
-            }
+            kf.set_raw(&g, k, v.to_string());
         }
-        kf
+        Ok(kf)
     }
+}
+
+/// `g_ascii_isspace`: space, `\t`, `\n`, `\f`, `\r` (not `\v`, unlike C's
+/// isspace); never a Unicode space (U+00A0 and the like are part of a key
+/// or value in GLib).
+pub fn is_glib_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')
+}
+
+/// `g_key_file_line_is_group`: `[`, up to the first `]`, then only spaces
+/// or tabs. Returns the name.
+fn group_line(l: &str) -> Option<&str> {
+    let rest = l.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    rest[end + 1..]
+        .chars()
+        .all(|c| c == ' ' || c == '\t')
+        .then(|| &rest[..end])
+}
+
+/// `g_key_file_is_group_name`.
+fn is_group_name(g: &str) -> bool {
+    !g.is_empty() && !g.chars().any(|c| c == '[' || c == ']' || c.is_ascii_control())
+}
+
+/// `g_key_file_is_key_name`: no `=`, `[`, `]` in the name, no space at
+/// either end, then an optional `[locale]` of alphanumerics and `-_.@`.
+fn is_key_name(k: &str) -> bool {
+    let name_end = k.find(['=', '[', ']']).unwrap_or(k.len());
+    let name = &k[..name_end];
+    if name.is_empty() || name.starts_with(' ') || name.ends_with(' ') {
+        return false;
+    }
+    let rest = &k[name_end..];
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(loc) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
+        return false;
+    };
+    loc.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
 }
 
 #[cfg(test)]
@@ -224,5 +316,62 @@ mod tests {
             vec!["~/a;b", "host:ro"]
         );
         assert_eq!(p.get_string("Environment", "X").unwrap(), " lead\\");
+    }
+
+    /// Cases checked against GLib 2.90's `g_key_file_load_from_data` (also
+    /// differentially, with random files).
+    #[test]
+    fn parses_like_glib() {
+        type Groups = Vec<(String, Vec<(String, String)>)>;
+        let kv = |d: &str| -> Option<Groups> { KeyFile::parse_strict(d).ok().map(|k| k.groups) };
+        let g = |name: &str, kv: &[(&str, &str)]| {
+            (
+                name.to_string(),
+                kv.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        // only ASCII blanks (not \v) are stripped; U+00A0 belongs to the key
+        assert_eq!(
+            kv("[E]\n \t\x0c\rk \t= \t v \n\u{a0}[x]=1\nX-F\u{a0}=b\n"),
+            Some(vec![g("E", &[("k", "v "), ("\u{a0}[x]", "1"), ("X-F\u{a0}", "b")])])
+        );
+        assert_eq!(kv("[E]\n\x0b=1\n"), Some(vec![g("E", &[("\x0b", "1")])]));
+        assert_eq!(
+            kv("[E]\n k =1\n[E]\n k\u{a0} =1\n"),
+            Some(vec![g("E", &[("k", "1"), ("k\u{a0}", "1")])])
+        );
+        assert_eq!(kv("[E]\n\x0b[x]\n"), None);
+        // a header is `[name]` and then only spaces or tabs
+        assert_eq!(kv("[E] \t\nk=1\n"), Some(vec![g("E", &[("k", "1")])]));
+        for bad in [
+            "[E]x\n",
+            "[E]\n[x]y=1\n",
+            "[E]\n[a[b]]\n",
+            "[]\n",
+            "k=1\n[E]\n",
+            "[E]\njunk\n",
+            "[E]\n=v\n",
+            "[E]\na[b c]=1\n",
+            "[E]\n\x0b\r\n",
+        ] {
+            assert_eq!(kv(bad), None, "{:?}", bad);
+        }
+        // \r only before \n; later keys and groups replace and merge
+        assert_eq!(
+            kv("[E]\r\na=1\r\n[F]\nb=2\n[E]\na=3\nc=4\r"),
+            Some(vec![g("E", &[("a", "3"), ("c", "4\r")]), g("F", &[("b", "2")])])
+        );
+        // comments and locales
+        assert_eq!(
+            kv("# c\n[E]\n  # c\nName[de_DE@euro]=x\n"),
+            Some(vec![g("E", &[("Name[de_DE@euro]", "x")])])
+        );
+        // the lenient parser skips what GLib rejects
+        assert_eq!(
+            KeyFile::parse("k=0\n[E]\njunk\nk=1\n").get_string("E", "k").as_deref(),
+            Some("1")
+        );
     }
 }
