@@ -498,6 +498,9 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     // refuses the launch
     let mounts = cli::project_read_only(&project.root, &c.project.read_only, &c.project.read_only_if_present)
         .map_err(Error::usage)?;
+    if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
+        eprintln!("flatnix-run: {}", n);
+    }
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
         .unwrap_or_default();

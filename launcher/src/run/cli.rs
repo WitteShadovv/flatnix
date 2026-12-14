@@ -330,14 +330,21 @@ pub fn project_read_only(root: &str, entries: &[String], if_present: &[String]) 
             let kind = match util::lstat(&p) {
                 None => 2,
                 Some(st) if util::is_type(&st, libc::S_IFLNK) => {
+                    // protectHostExecuted: the link may be one a sandboxed
+                    // tool planted, so the way out is never to drop the
+                    // protection
                     let (opt, what) = if optional {
-                        ("protectHostExecuted", "the entry from protectHostExecuted")
+                        (
+                            "protectHostExecuted",
+                            "a tool run in this project (possibly a sandboxed one) may have \
+                             planted it: check where it points, and remove it",
+                        )
                     } else {
-                        ("projectReadOnly", "the entry")
+                        ("projectReadOnly", "remove the link, or the entry")
                     };
                     return Err(format!(
                         "{} {}: {} is a symbolic link; refusing to start (the path could not be \
-                         protected). Remove the link, or {}",
+                         protected). {}",
                         opt, e, p, what
                     ));
                 }
@@ -380,6 +387,60 @@ pub fn project_read_only(root: &str, entries: &[String], if_present: &[String]) 
         }
     }
     Ok(out)
+}
+
+/// A notice when `protectHostExecuted` protects nothing at the project root
+/// although directories directly below it would have something to protect
+/// (docs/cli-sandbox.md 5.4): the root is then most likely a directory of
+/// checkouts, whose repositories stay writable. Only the first component of
+/// each entry is looked at, one `readdir` of the root, no names known here.
+pub fn unprotected_below(root: &str, if_present: &[String]) -> Option<String> {
+    let mut firsts: Vec<&str> = if_present
+        .iter()
+        .filter_map(|e| e.split('/').find(|c| !c.is_empty()))
+        .collect();
+    firsts.dedup();
+    if firsts.is_empty()
+        || firsts
+            .iter()
+            .any(|f| util::lstat(&util::build_filename(root, f)).is_some())
+    {
+        return None;
+    }
+    let mut hits: Vec<String> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        // DirEntry::file_type does not follow a symbolic link
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|d| {
+            let name = d.file_name().to_string_lossy().into_owned();
+            let sub = util::build_filename(root, &name);
+            firsts
+                .iter()
+                .any(|f| util::lstat(&util::build_filename(&sub, f)).is_some())
+                .then_some(name)
+        })
+        .collect();
+    if hits.is_empty() {
+        return None;
+    }
+    hits.sort();
+    let more = hits.len().saturating_sub(3);
+    hits.truncate(3);
+    Some(format!(
+        "protectHostExecuted only protects the project root {}; {}{} below it {} not protected \
+         (start the tool inside {} to protect {})",
+        root,
+        hits.join(", "),
+        if more > 0 {
+            format!(" and {} more", more)
+        } else {
+            String::new()
+        },
+        if hits.len() + more == 1 { "is" } else { "are" },
+        if hits.len() + more == 1 { "it" } else { "one" },
+        if hits.len() + more == 1 { "it" } else { "that one" },
+    ))
 }
 
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
@@ -894,16 +955,55 @@ mod tests {
                 bad,
                 r
             );
-            // also when only protected if present: a link exists
+            // also when only protected if present: a link exists. The
+            // tool may have planted it, so the message never suggests
+            // dropping the protection
             let r = project_read_only(&d, &[], &e(&[bad]));
             assert!(
-                r.as_ref()
-                    .is_err_and(|e| e.contains("symbolic link") && e.contains("protectHostExecuted")),
+                r.as_ref().is_err_and(|e| e.contains("symbolic link")
+                    && e.contains("protectHostExecuted")
+                    && e.contains("planted")
+                    && !e.contains("the entry")),
                 "{} {:?}",
                 bad,
                 r
             );
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unprotected_below_notice() {
+        let d = std::env::temp_dir()
+            .join(format!("flatnix-below-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["a/.meta", "b", "c/.meta"] {
+            std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
+        }
+        std::fs::write(format!("{}/b/.rc", d), "x").unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".meta/config", ".meta/hooks", ".rc"]);
+        // the root has none, three directories below it have one
+        let n = unprotected_below(&d, &list).unwrap();
+        assert!(
+            n.contains("a, b, c") && n.contains(&d) && n.contains("are not"),
+            "{}",
+            n
+        );
+        // nothing to protect, or no directory below has anything
+        assert_eq!(unprotected_below(&d, &[]), None);
+        assert_eq!(unprotected_below(&d, &e(&[".other"])), None);
+        // one hit
+        let n = unprotected_below(&d, &e(&[".rc"])).unwrap();
+        assert!(n.contains("; b below it is not"), "{}", n);
+        // a link below the root is not followed
+        std::os::unix::fs::symlink(format!("{}/a", d), format!("{}/link", d)).unwrap();
+        assert!(!unprotected_below(&d, &list).unwrap().contains("link"));
+        // the root has one: it is protected, no notice
+        std::fs::create_dir(format!("{}/.meta", d)).unwrap();
+        assert_eq!(unprotected_below(&d, &list), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
