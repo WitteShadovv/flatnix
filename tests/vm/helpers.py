@@ -371,6 +371,9 @@ BIND_OPTS: set[str] = {
     "--bind-fd",
     "--ro-bind-fd",
 }
+# FHS mode: top-level entries of the root that may be bound at "/<name>"
+# (launcher/src/run/fhs.rs TOP_LEVEL).
+FHS_TOP_LEVEL: set[str] = {f"/{n}" for n in "bin lib lib32 lib64 libexec opt sbin usr".split()}
 # Destinations that would expose the host system or the whole store.
 # ($HOME and /home are legitimate destinations: filesystems=home/host.)
 FORBIDDEN_DST_EXACT: set[str] = {
@@ -433,12 +436,22 @@ def check_bwrap_argv(
     file_roots: set[str],
     farm_roots: set[str],
     context: dict[str, Any],
+    fhs: dict[str, Any] | None = None,
 ) -> None:
     """Invariants I3-I6 on a --print-bwrap-args argv (without argv[0]).
     `allowed`: store paths that may be identity-bound; `file_roots`: roots of
     host files bound at other destinations by content (CA bundles, zoneinfo,
     fonts); `farm_roots`: roots of icon farms (only under /run/host/*/icons);
-    `context`: the profile's permissions.context (devices, sockets)."""
+    `context`: the profile's permissions.context (devices, sockets); `fhs`:
+    the profile's `fhs` section. In FHS mode (architecture.md 6.14) the root's
+    top-level entries are bound read-only at /usr, /lib*, ... and each
+    fhs.glibcEtc directory gets a read-only tmpfs with the two ld.so links:
+    the only mounts onto store subpaths."""
+    rootfs = (fhs or {}).get("rootfs")
+    glibc_etc = set((fhs or {}).get("glibcEtc") or []) if rootfs else set()
+    fhs_links = {f"{g}/ld.so.conf": "/etc/ld.so.conf" for g in glibc_etc} | {
+        f"{g}/ld.so.cache": "/etc/ld.so.cache" for g in glibc_etc
+    }
     granted = {f"devices:{d}" for d in context.get("devices", [])} | {
         f"sockets:{x}" for x in context.get("sockets", [])
     }
@@ -514,8 +527,13 @@ def check_bwrap_argv(
         # nothing from the store is ever writable
         if src.startswith("/nix/store/") or under(dst, "/nix"):
             check(o in RO_BIND_OPTS, f"writable bind of a store path: {where} (I5)")
+        fhs_top = (
+            rootfs is not None and o == "--ro-bind" and dst in FHS_TOP_LEVEL and src == rootfs + dst
+        )
         check(
-            dst not in FORBIDDEN_DST_EXACT or (dst == RUNTIME and src.endswith("/xdg-run")),
+            dst not in FORBIDDEN_DST_EXACT
+            or (dst == RUNTIME and src.endswith("/xdg-run"))
+            or fhs_top,
             f"forbidden destination: {where} (I4/I5)",
         )
         check(
@@ -597,6 +615,16 @@ def check_bwrap_argv(
                     r in allowed or r in file_roots,
                     f"store source outside the closure / host files: {where} (I5)",
                 )
+    # mounts onto store subpaths: only FHS mode's <glibc>/etc tmpfs, made
+    # read-only again (architecture.md 6.14)
+    for k, (o, a) in enumerate(ops):
+        if o in ("--tmpfs", "--remount-ro") and under(a[0], "/nix"):
+            check(a[0] in glibc_etc, f"{o} {a[0]}: mount onto the store (I5)")
+            if o == "--tmpfs":
+                check(
+                    ("--remount-ro", [a[0]]) in ops[k + 1 :],
+                    f"--tmpfs {a[0]} is not made read-only again",
+                )
     # symlinks and chmods: never over the identity file, the instance dir or /nix
     for o, a in ops:
         if o == "--symlink":
@@ -604,7 +632,7 @@ def check_bwrap_argv(
             check(
                 dst != "/.flatpak-info"
                 and not under(dst, "/run/flatpak/.flatpak")
-                and not under(dst, "/nix"),
+                and (not under(dst, "/nix") or fhs_links.get(dst) == target),
                 f"--symlink {target} {dst}",
             )
             check(
@@ -929,10 +957,17 @@ def check_common_sandbox(
                 f"LOCALE_ARCHIVE={la} does not name the bound store path",
             )
     allowed_roots = allowed_store_paths(profile)
+    # FHS mode: /usr/local is the FHS root's (its /etc/profile adds
+    # /usr/local/share), not the host's
+    search = tuple(
+        q
+        for q in HOST_SEARCH_PREFIXES
+        if not ((profile.get("fhs") or {}).get("rootfs") and q == "/usr/local")
+    )
     for var in ("PATH", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"):
         for e in [x for x in env.get(var, "").split(":") if x]:
             check(
-                not any(under(e, q) for q in HOST_SEARCH_PREFIXES),
+                not any(under(e, q) for q in search),
                 f"host entry in sandbox {var}: {e} ({env.get(var)})",
             )
             if e.startswith("/nix/store/"):
