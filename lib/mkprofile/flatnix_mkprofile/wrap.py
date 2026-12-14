@@ -209,13 +209,16 @@ GLUE_MAX_FILES = 64
 UNKNOWN_METHODS = ("synthesized", "own-id")
 
 # FHS mode (architecture.md 5.10). nixpkgs' container-init writes this
-# /etc/ld.so.conf (build-fhsenv-bubblewrap/container-init.cc).
+# /etc/ld.so.conf (build-fhsenv-bubblewrap/container-init.cc); {triplet} is
+# the host's multiarch triplet (fhsEnv.triplet from the platform, e.g.
+# x86_64-linux-gnu, aarch64-linux-gnu: container-init always writes the
+# x86_64 one). The i386 entries are the 32-bit half of multi-arch roots.
 FHS_LD_SO_CONF = [
     "/lib",
-    "/lib/x86_64-linux-gnu",
+    "/lib/{triplet}",
     "/lib64",
     "/usr/lib",
-    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/{triplet}",
     "/usr/lib64",
     "/lib/i386-linux-gnu",
     "/lib32",
@@ -224,8 +227,10 @@ FHS_LD_SO_CONF = [
     "/run/opengl-driver/lib",
     "/run/opengl-driver-32/lib",
 ]
-# glibc store paths whose etc/ gets nixpkgs' ld.so.conf / ld.so.cache links
-FHS_GLIBC_RE = re.compile(r"^glibc-[0-9][0-9.]*(?:-[0-9]+)?$")
+# files read for their PT_INTERP (fhs_glibc_etc) per FHS root
+FHS_INTERP_SCAN_MAX = 20000
+# most fhs.glibcEtc entries the launcher accepts (launcher/src/profile.rs)
+FHS_GLIBC_ETC_MAX = 8
 FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
 FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 
@@ -243,6 +248,11 @@ def store_root(path):
         return None
     name = path[len(STORE) + 1 :].split("/", 1)[0]
     return STORE + "/" + name if name else None
+
+
+def fhs_ld_so_conf(fhs_env):
+    """FHS_LD_SO_CONF for the spec's host triplet."""
+    return [d.format(triplet=fhs_env["triplet"]) for d in FHS_LD_SO_CONF]
 
 
 def store_name(root):
@@ -2155,21 +2165,53 @@ class Plan:
     def is_fhs_group(self, g):
         return self.fhs_env is not None and SELF in g.owners
 
-    def fhs_glibc_etc(self, closure):
-        """<glibc>/etc of every plain glibc output in the closure that has
-        etc/rpc (nixpkgs' FHS bwrap links ld.so.conf/ld.so.cache there for
-        the 64- and 32-bit glibc; their ld.so reads <glibc>/etc/ld.so.cache)."""
+    def fhs_glibc_etc(self, rootfs, closure):
+        """<loader store path>/etc of the dynamic loaders the FHS root's
+        libraries name: the PT_INTERP of every ELF file in the root's
+        ld.so.conf directories (glibc's libc.so.6 names its own ld.so, 64-
+        and 32-bit). That ld.so reads <its store path>/etc/ld.so.cache
+        (nixpkgs' glibc), where nixpkgs' FHS bwrap links the root's cache.
+        Found from the files, not from store names (owner rule)."""
+        closure = set(closure)
+        roots = set()
+        budget = FHS_INTERP_SCAN_MAX
+        seen = set()
+        for d in fhs_ld_so_conf(self.fhs_env):
+            top = os.path.realpath(rootfs + d)
+            # the root's aliases (lib -> /usr/lib) are absolute links inside
+            # the root: they resolve outside the store (and name directories
+            # scanned anyway). A directory linked into the store (buildEnv
+            # links a directory only one package provides) is scanned.
+            if not store_root(top) or top in seen or not os.path.isdir(top):
+                continue
+            seen.add(top)
+            for name in sorted(os.listdir(top)):
+                if budget <= 0:
+                    break
+                real = os.path.realpath(os.path.join(top, name))
+                if not store_root(real) or not os.path.isfile(real):
+                    continue
+                budget -= 1
+                interp = comp_mod.elf_interp(real)
+                # a non-store interpreter (/lib/ld-linux.so.2) is one of the
+                # root's own loader links, whose libc is in these directories
+                if interp and store_root(interp):
+                    root = store_root(os.path.realpath(interp))
+                    if root in closure:
+                        roots.add(root)
+        if budget <= 0:
+            log(f"FHS root {rootfs}: PT_INTERP scan stopped after {FHS_INTERP_SCAN_MAX} files")
         out = []
-        for p in closure:
-            if not FHS_GLIBC_RE.match(store_name(p)):
-                continue
-            etc = os.path.join(p, "etc")
-            if os.path.islink(etc) or not os.path.isfile(os.path.join(etc, "rpc")):
-                continue
-            if os.path.islink(os.path.join(etc, "rpc")):
-                continue
-            out.append(etc)
-        return sorted(out)
+        for r in sorted(roots):
+            etc = os.path.join(r, "etc")
+            if os.path.isdir(etc) and not os.path.islink(etc):
+                out.append(etc)
+        if not out:
+            log(
+                f"warning: FHS root {rootfs}: no library names a store loader with an"
+                " etc/ directory; its programs get no ld.so.cache (fhs.glibcEtc is empty)"
+            )
+        return out
 
     def fhs_dropped(self):
         """extraBwrapArgs / extraPreBwrapCmds of the package: never applied
@@ -2206,11 +2248,18 @@ class Plan:
     def fhs_profile(self, g):
         fe = self.fhs_env
         dropped, _check = self.fhs_dropped()
+        glibc_etc = self.fhs_glibc_etc(fe["rootfs"], g.store_closure)
+        if len(glibc_etc) > FHS_GLIBC_ETC_MAX:
+            # the launcher refuses such a profile at run time: fail the build
+            raise BuildError(
+                f"FHS root {fe['rootfs']}: {len(glibc_etc)} loaders found"
+                f" (at most {FHS_GLIBC_ETC_MAX}): {', '.join(glibc_etc)}"
+            )
         return {
             "rootfs": fe["rootfs"],
             "init": fe["init"],
-            "ldSoConf": list(FHS_LD_SO_CONF),
-            "glibcEtc": self.fhs_glibc_etc(g.store_closure),
+            "ldSoConf": fhs_ld_so_conf(fe),
+            "glibcEtc": glibc_etc,
             "multiArch": bool(fe.get("multiArch")),
             "dropped": dropped,
         }

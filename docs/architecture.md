@@ -885,7 +885,8 @@ never runs the package's script.
   `passthru.args` (set by `build-fhsenv-bubblewrap`), or
   `passthru.flatnixFhs = { rootfs; runScript; multiArch; extraBwrapArgs; }`
   for other builders. The spec gets `fhsEnv = { rootfs, init, multiArch,
-  extraBwrapArgs, extraPreBwrapCmds, privateTmp }`; `rootfs` and `init` are
+  extraBwrapArgs, extraPreBwrapCmds, privateTmp, triplet }` (`triplet`: the
+  host platform's `<cpu>-<kernel>-<abi>`); `rootfs` and `init` are
   added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
   `disabled` and the builder passes the package through (reason
   `fhs-disabled`, also with `force`: a normal wrapper would only start a
@@ -923,9 +924,19 @@ never runs the package's script.
   overrides the manifest has `fhs.multiarchFilter = true` and the report
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
-  object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list),
-  `glibcEtc` (every plain `glibc-<version>` path in the closure with a
-  regular `etc/rpc`) and `multiArch`; the manifest group gets
+  object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
+  with the host's multiarch triplet, e.g. `aarch64-linux-gnu`, where
+  `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
+  `multiArch`. `glibcEtc` is found from the files, not from store names:
+  the `PT_INTERP` (dynamic loader) of every ELF file in the root's
+  `ldSoConf` directories (glibc's `libc.so.6` names its own `ld.so`, 64- and
+  32-bit) gives the loader's store path, whose `etc/` that loader reads
+  `ld.so.cache` from (nixpkgs' glibc); each such path in the closure with a
+  real `etc/` directory is listed. A directory that is a link into the store
+  (a `buildEnv` root links a directory only one package provides) is
+  scanned; the root's own aliases (`lib64 -> /usr/lib64`) resolve outside
+  the store and are skipped. An empty result is logged as a warning; more
+  than 8 loaders (the launcher's limit) fail the build. The manifest group gets
   `fhs = { rootfs, multiArch, dropped, check, multiarchFilter }`.
 * **The package's own bwrap options are never applied.** **Deviation
   (security) from `docs/spawn.md` §7.4**, which translates

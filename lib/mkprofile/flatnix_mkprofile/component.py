@@ -120,7 +120,7 @@ PATH_RE = re.compile(
     rb"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._?=@-]+)*"
 )
 
-PT_LOAD, PT_DYNAMIC = 1, 2
+PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
 
 
@@ -243,6 +243,40 @@ def parse_elf(mm):
         return [n for n in needed if n], runpath, ranges
     except (struct.error, IndexError, ValueError, OverflowError):
         return [], [], None
+
+
+def elf_interp(path):
+    """PT_INTERP (the program interpreter, i.e. the dynamic loader) of the
+    ELF file at `path`, or None (not ELF, none, unreadable)."""
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(64)
+            if len(hdr) < 52 or hdr[:4] != b"\x7fELF" or hdr[4] not in (1, 2):
+                return None
+            end = "<" if hdr[5] == 1 else ">"
+            if hdr[4] == 2:
+                (phoff,) = struct.unpack_from(end + "Q", hdr, 0x20)
+                phentsize, phnum = struct.unpack_from(end + "HH", hdr, 0x36)
+                fmt = end + "IIQQQQ"  # type, flags, offset, vaddr, paddr, filesz
+            else:
+                (phoff,) = struct.unpack_from(end + "I", hdr, 0x1C)
+                phentsize, phnum = struct.unpack_from(end + "HH", hdr, 0x2A)
+                fmt = end + "IIIIII"  # type, offset, vaddr, paddr, filesz, memsz
+            if phentsize < struct.calcsize(fmt):
+                return None
+            fh.seek(phoff)
+            phdrs = fh.read(phentsize * min(phnum, 256))
+            for i in range(len(phdrs) // phentsize):
+                e = struct.unpack_from(fmt, phdrs, i * phentsize)
+                if e[0] != PT_INTERP:
+                    continue
+                off, size = (e[2], e[5]) if hdr[4] == 2 else (e[1], e[4])
+                fh.seek(off)
+                name = fh.read(min(size, 4096)).split(b"\0", 1)[0]
+                return name.decode("utf-8", "replace") or None
+    except (OSError, struct.error, ValueError, OverflowError):
+        return None
+    return None
 
 
 def merge_ranges(spans, size):
