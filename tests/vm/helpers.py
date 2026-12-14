@@ -1228,6 +1228,13 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
         )
         st, txt = machine.execute(f"cat /proc/{p}/root/.flatpak-info")  # noqa: F821
         check(st == 0, f"xdg-dbus-proxy {p} has no /.flatpak-info")
+        # it outlives a stop of the whole unit (SIGTERM to every process)
+        # and exits with its sandbox (architecture.md 6.7)
+        ign = int(sh(f"sed -n 's/^SigIgn:\\s*//p' /proc/{p}/status").strip() or "0", 16)
+        check(
+            all(ign & (1 << (sig - 1)) for sig in (1, 2, 15)),
+            f"xdg-dbus-proxy {p} does not ignore SIGHUP/SIGINT/SIGTERM (SigIgn {ign:#x})",
+        )
         proxy_infos.append(txt)
     check(
         res["flatpak_info"] in proxy_infos,

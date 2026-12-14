@@ -3,7 +3,9 @@
 # vm-zypak: Chromium and Electron keep their own sandbox inside flatnix
 # through zypak and Spawn sub-sandboxes (docs/spawn.md 6, 10.3). chromium,
 # element-desktop, signal-desktop and (zypak mode only) mqttx, an Electron
-# AppImage in FHS mode, from the binary cache, in the headless
+# AppImage in FHS mode (its sandboxed renderers forked from a zygote that
+# runs with the FHS root and the caller's ld.so cache), from the binary
+# cache, in the headless
 # sway session with software rendering, Spawn in its default mode A
 # (flatnix's own flatnix-flatpak-portal.service, no services.flatpak;
 # docs/spawn.md 2.2), `chromiumSandbox = { browsers = "zypak";
@@ -27,6 +29,8 @@
 #   * chrome://sandbox (read through the DevTools protocol): layer 1 SUID
 #     (zypak), PID and network namespaces, Seccomp-BPF with TSYNC,
 #     "adequately sandboxed";
+#   * `systemctl --user stop` (SIGTERM to every process of the unit, the
+#     D-Bus proxy included) ends each app without a crash;
 #   * after the apps stop, no sub-instance record is left.
 #
 # mode = "disabled" (vm-zypak-off, the negative control): the same apps with
@@ -90,13 +94,13 @@ let
       exe = "-extracted/";
       kind = "electron";
       # Electron < 38 starts on X11 unless told otherwise; the session has
-      # no DISPLAY for it (x11 policy wayland-preferred)
-      args = "--ozone-platform=wayland --disable-gpu";
+      # no DISPLAY for it (x11 policy wayland-preferred). Its main window
+      # has webPreferences.sandbox = false, as Signal's; Electron's
+      # --enable-sandbox (app.enableSandbox()) sandboxes every renderer, so
+      # the FHS root is used by sandboxed children of the zygote too, not
+      # only by its exec.
+      args = "--ozone-platform=wayland --disable-gpu --enable-sandbox";
       fhs = true;
-      # its main window has webPreferences.sandbox = false, as Signal's:
-      # the zygote is in a sub-sandbox, that renderer is not (seen in the
-      # test: --no-sandbox on the renderer only)
-      sandboxedRenderer = false;
     };
   };
 in
@@ -335,6 +339,12 @@ in
                           zid = f"{name}: sub-sandbox zygote {z['pid']}"
                           soft(z["ns"]["pid"] != b["ns"]["pid"] and z["ns"]["net"] != b["ns"]["net"], f"{zid}: in the browser's namespaces")
                           soft(z["netdev"] == ["lo"] and not z["varApp"], f"{zid}: netdev {z['netdev']} varApp {z['varApp']}")
+                          if a.get("fhs"):
+                              # the caller's ld.so cache (built by its init
+                              # script) arrived unchanged (docs/spawn.md 5.2)
+                              cache = "root/run/flatnix/fhs/ld.so.cache"
+                              same = machine.execute(f"test -s /proc/{b['pid']}/{cache} && cmp /proc/{b['pid']}/{cache} /proc/{z['pid']}/{cache}")
+                              soft(same[0] == 0, f"{zid}: not the browser's ld.so cache: {same[1]}")
                       for r in renderers:
                           rid = f"{name}: renderer {r['pid']}"
                           soft(r["filters"] == "2", f"{rid}: Seccomp_filters {r['filters']} (Chromium's seccomp-bpf missing)")
@@ -370,10 +380,21 @@ in
                           soft("You are NOT adequately sandboxed." in page, "not 'NOT adequately sandboxed'")
 
               with subtest(f"{name}: stop"):
+                  # systemd sends SIGTERM to every process of the unit at
+                  # once, the D-Bus proxy included; the app must still shut
+                  # down cleanly (a proxy that died first made Electron 33
+                  # abort on the lost bus: SIGTRAP, a core dump)
+                  stopped = machine.succeed("date +%s").strip()
                   alice(f"systemctl --user stop {unit}")
                   machine.sleep(3)
                   left = [p for p in procs(a["exe"]) if p["app"] == app_id]
                   soft(left == [], f"{name}: processes left after stop:\n{table(left)}")
+                  crashes = machine.execute(
+                      f"journalctl --no-pager -o cat -t systemd-coredump --since=@{stopped} | grep 'terminated abnormally'"
+                  )[1].strip()
+                  status = machine.execute(as_alice(f"systemctl --user show -p ExecMainStatus -p Result {unit}"))[1].split()
+                  machine.log(f"{name}: after stop {status}")
+                  soft(crashes == "", f"{name}: crashed on stop:\n{crashes}")
 
           with subtest("no sub-instance records left"):
               machine.sleep(2)

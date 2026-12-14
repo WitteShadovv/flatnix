@@ -1584,7 +1584,10 @@ Where P0/P2 differ from, or narrow, §6:
   "exec failed for …-extracted/<bin> --type=zygote: No such file or
   directory", the missing ELF interpreter. `vm-zypak` covers it with
   mqttx (its Flathub ID set with `apps.mqttx.appId`, the Electron kind
-  from the Flathub base).
+  from the Flathub base), started with Electron's `--enable-sandbox` so
+  that its renderer is forked from the zygote in the FHS sub-sandbox
+  (`Seccomp_filters: 2`); the zygote's ld.so cache is checked to be the
+  caller's.
 * **What `vm-zypak` showed** (chromium 159, Electron 44/45, kernel in the
   VM, software rendering): the browser process has flatnix's filter only;
   Chromium's sandboxed zygote runs in a Spawn sub-sandbox (own pid, network
