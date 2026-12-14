@@ -205,9 +205,11 @@ architecture.md §6.4.
 no flag is set, else the enabled flags in the fixed order
 `devel, multiarch, bluetooth, canbus` joined by `-`, plus `.bpf`. Examples:
 `devel.bpf`, `multiarch-bluetooth.bpf`. Flags come from the **evaluated**
-`context.features`. A cli profile with `cli.userNamespaces`, or any profile
-with `options.userNamespaces`, appends the
-flatnix-only flag `userns` (`userns.bpf`, `devel-userns.bpf`). A missing file is fatal. The filters are generated for
+`context.features`. A cli profile with `cli.userNamespaces` appends the
+flatnix-only flag `userns` (`userns.bpf`, `devel-userns.bpf`); otherwise a
+profile with `options.userNamespaces` appends the flatnix-only flag
+`nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`: namespaces and
+`chroot`, no mount syscalls). A missing file is fatal. The filters are generated for
 `flatpakInfo.arch`. The launcher does not check this, but the module and lib
 use matching `pkgs`.
 

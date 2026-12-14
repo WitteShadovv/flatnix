@@ -443,7 +443,7 @@ names under `security.flatnix`.
 | `enable` | bool | `false` | turn on wrapping |
 | `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` and `bin/flatnix-spawn` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
-| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` variants |
+| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` and 16 flatnix-only `nsnomount` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
 | `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
 | `userLaunchers` | list of packages | `[ ]` | launcher packages the configuration wrote (architecture.md §5.1.2), compared by store path; Home Manager adds its `xdg.desktopEntries` (in the Home Manager module the NixOS list comes first) |

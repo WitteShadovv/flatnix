@@ -859,15 +859,19 @@ let
             their own sandbox from them, e.g. Gecko-based browsers (Firefox,
             LibreWolf, Thunderbird): their content processes then get their
             own namespaces and chroot inside flatnix's sandbox. Drops
-            `--disable-userns` and uses the flatnix-only `userns` seccomp
-            variant of the app's filter (as the cli sandbox's
-            `allowUserNamespaces`); everything else of the sandbox is
-            unchanged. Never set automatically. The cost: the kernel's
-            user-namespace attack surface for this app, and services that
-            identify a directly connected client by its
-            `/proc/<pid>/root/.flatpak-info` (PipeWire, a compositor without
-            the Wayland security context) can be shown a process without
-            it; portals and D-Bus are not affected. Spawn requests that join
+            `--disable-userns` and uses the flatnix-only `nsnomount`
+            seccomp variant of the app's filter: `unshare`, `chroot` and
+            `clone(CLONE_NEWUSER)` are allowed, the mount syscalls
+            (`mount`, `umount2`, `pivot_root`) stay blocked, unlike the
+            cli sandbox's `allowUserNamespaces`. Everything else of the
+            sandbox is unchanged. Never set automatically. The cost: the
+            kernel's user-namespace attack surface for this app, and
+            services that identify a directly connected client by its
+            `/proc/<pid>/root/.flatpak-info` (PipeWire and its PulseAudio
+            server, a compositor without the Wayland security context) can
+            be shown a chrooted process without that file or with a forged
+            one, so the app can pass for a host app or another app; portals
+            and D-Bus are not affected. Spawn requests that join
             the app's pid namespace (zypak, `--share-pids`) are refused, and
             together with `chromiumSandbox = "zypak"` it is a build error.
             See the README section "Firefox-based browsers". The report

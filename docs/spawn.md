@@ -782,7 +782,8 @@ non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.
   enter the caller's user namespace, in which user namespaces are not
   disabled, so `--assert-userns-disabled` could not hold. Requests without
   them are unaffected (a new user namespace with `--disable-userns`, the
-  sub-sandbox filter has no `userns` flag). For the same reason the
+  sub-sandbox filter has neither the `userns` nor the `nsnomount` flag).
+  For the same reason the
   builder refuses `allowUserNamespaces` together with
   `chromiumSandbox = "zypak"`.
 * Always `--die-with-parent` for sub-instances (deviation from the normal

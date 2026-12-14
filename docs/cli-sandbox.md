@@ -641,6 +641,9 @@ Off by default. When on:
   (`ENOSYS`, glibc falls back to `clone`), the new mount API, `TIOCSTI`,
   `TIOCLINUX` and the socket families. The 16 Flatpak variants stay
   byte-identical; the 16 `userns` variants are documented as flatnix-only.
+  (GUI apps with `apps.<name>.allowUserNamespaces` get the narrower
+  flatnix-only `nsnomount` variants instead, which keep the mount
+  syscalls blocked; README "Firefox-based browsers".)
   If the VM test (§8.3) shows that bwrap needs one of the new mount
   syscalls, that syscall is allowed in this variant and the document
   says so;
@@ -931,7 +934,9 @@ terminfo (a test package installs it there) loads that entry through the rewritt
   profiles, and that the removed options are unknown profile keys.
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are
   unchanged byte for byte; each `userns` variant allows exactly the listed
-  syscalls and keeps every other rule.
+  syscalls and keeps every other rule, and each `nsnomount` variant allows
+  only `unshare`, `chroot` and `clone(CLONE_NEWUSER)` (mount, umount2 and
+  pivot_root in a new namespace stay EPERM).
 * `lib-tests`: a cli wrapper's profile passes `--check-profile`; `programs`
   selection; completions not exported; no `lib/data` or DB file is read
   (the spec has no such paths); the builder adds no path of its own (no

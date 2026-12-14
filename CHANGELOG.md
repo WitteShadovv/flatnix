@@ -122,11 +122,17 @@ The first release (v1). Everything below is new.
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers (README "Firefox-based
   browsers"). It keeps `--unshare-user`, drops `--disable-userns` and uses
-  the flatnix-only `userns` seccomp variant of the app's filter (profile
-  `options.userNamespaces`), so Firefox's content processes get their own
+  the new flatnix-only `nsnomount` seccomp variant of the app's filter
+  (profile `options.userNamespaces`): `unshare`, `chroot` and
+  `clone(CLONE_NEWUSER)` are allowed, `mount`, `umount2` and `pivot_root`
+  stay blocked (the cli sandbox's wider `userns` variant is unchanged).
+  Firefox's content processes get their own
   user, network and IPC namespaces and chroot inside flatnix's sandbox
   (`vm-userns`). It is never set automatically. The report marks such
-  apps with a `CHECK`. Spawn requests that join their pid namespace
+  apps with a `CHECK`, which also names the grants (`wayland`,
+  `pulseaudio`, `xdg-run/pipewire-0`, ...) through which a chrooted
+  process could hide or forge its `/.flatpak-info` towards services that
+  identify clients by it. Spawn requests that join their pid namespace
   (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused, and setting it together with
   `chromiumSandbox = "zypak"` is a build error.
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
