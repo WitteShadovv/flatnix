@@ -732,9 +732,21 @@ also finds desktop components (architecture.md 5.1.1): the group's
 executables and the `Exec` targets of its entries, the programs their
 wrapper scripts and binary wrappers exec (bounded chain), and, when no
 Chromium host is found that way, the programs of at least 16 MiB in the
-group's own outputs (vendor builds start their binary from a script by a
-relative path: `"$HERE/brave"`, `"$VSCODE_PATH/codium"`). Shared libraries
-never count.
+group's own outputs whose file name a program of that chain names after a
+`/` (vendor builds start their binary from a script by a relative path:
+`"$HERE/brave"`, `"$VSCODE_PATH/codium"`). Shared libraries never count.
+
+A wrapper script execs a store path that it has in command position: at
+the start of a line or of a command, after `exec` and its options, quoted
+or not. A path it only names (`export PUPPETEER_EXECUTABLE_PATH=/nix/store/…`,
+`--browser /nix/store/…`) is not a program the group runs. A binary
+wrapper execs a store path that is a C string of its own (makeBinaryWrapper's
+`execv` target), not the value in a `NAME=value` string; the values it
+passes to `setenv()` look the same and count as well. The setuid helper is
+the exception: any program the chain names counts, because nixpkgs'
+wrappers name it in `CHROME_DEVEL_SANDBOX` and a wrong file name only makes
+Chromium stop. The signals can be forged; architecture.md §1 says what that
+gives a malicious package.
 
 | signature | meaning |
 |---|---|
@@ -1268,12 +1280,13 @@ Where P0/P2 differ from, or narrow, §6:
   caller's `storeClosure`) and then skipped, because the sub-sandbox
   mounts the caller's closure anyway; anything else under `/nix` stays
   refused, and read-write store exposes are refused.
-* **Detection** (§6.5) also reads the store paths that the group's own
-  wrapper scripts name (nixpkgs' `chromium` names
-  `chromium-unwrapped-<ver>`, element-desktop names `electron-<ver>`), so
+* **Detection** (§6.5) reads the programs the group runs, following the
+  store paths its wrappers exec (nixpkgs' `chromium` execs
+  `chromium-unwrapped-<ver>/libexec/chromium/chromium`, element-desktop
+  execs `electron-<ver>/bin/electron`), not the closure, so
   `flatnixReport` (which has no reference graph) classifies them like the
   real build. The `chromium-own-sandbox` passthrough is decided before the
-  closure is built (`check_group_policy`). The manifest's group fields are
+  group is wrapped (`check_group_policy`). The manifest's group fields are
   `innerSandbox` (`zypak` | `disabled`), `chromiumKind` (`chromium` |
   `electron`) and `gecko`; the package field `chromiumSandbox` keeps the
   file evidence of v1.

@@ -87,6 +87,28 @@ component is listed with its evidence in a section of its own in the
 report, and `desktopComponents = "report-only"` sandboxes them anyway
 (`extraPackagesToWrap` does so for one package).
 
+The Chromium-family decision (§8.3 item 3, spawn.md §6.5) is
+author-controlled in the same way. Its signal is two names that Chromium's
+setuid-sandbox host reads (`CHROME_DEVEL_SANDBOX` and `SBX_CHROME_API_PRV`)
+in a program the group runs, and they are trivial to forge. Under
+`chromiumSandbox.browsers = "unsandboxed-app"` such a group is not wrapped
+(reason `chromium-own-sandbox`), and that is the default when
+`spawn.enable` is false (Home Manager without Spawn, library users). The
+programs a group runs are its executables, its entries' `Exec` targets and
+the store paths their wrappers exec. A path a wrapper only names (an
+environment value, an argument) is not one, but a binary wrapper's
+`setenv()` values cannot be told apart from its exec target, so they count.
+A large program of the package's own outputs counts too when a program of
+that chain names its file name after a `/` (vendor launch scripts:
+`"$HERE/brave"`). With `zypak` or `disabled`, a forged signal weakens
+nothing: the group stays wrapped, and zypak only adds Spawn `sandbox`
+sub-sandboxes, which are a subset of the caller (spawn.md §5). The
+mitigations: the report marks every such passthrough `CHECK`, and the
+manifest's `engine` field gives the evidence (signature and exec chain);
+`chromiumSandbox.browsers = "disabled"` (or `"zypak"`) keeps every
+detected browser wrapped, and `apps.<name>.chromiumSandbox` does so for
+one app.
+
 Launcher-only packages (§5.1.2) are the opposite case: a package's own
 attributes never make it trusted. A launcher entry gets an app's identity,
 or is left alone because its target is not sandboxed, only when every
@@ -1393,30 +1415,31 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
    `org.freedesktop.portal.Flatpak` Spawn sub-sandboxes; flatnix does not
    implement that portal. The builder detects them (`chromiumSandbox` in the
    manifest, `CHECK` in the report) so that users are told at build time.
-   **v1:** the builder adds the layer
-   `nix-electron:<base|closure|helper>` = `--env=ELECTRON_DISABLE_SANDBOX=1`
-   after nix-overrides (so `apps.<n>.environment` can unset it) when the
-   Flathub entry's `base` is `org.electronjs.Electron2.BaseApp`, the group
-   closure has an `electron[-unwrapped][-bin]-<ver>` package, or the group's
-   own outputs contain a `chrome-sandbox` helper. Cost: renderers lose
-   Chromium's per-process isolation (namespaces and its seccomp-bpf layer);
-   the outer bwrap sandbox is unchanged. `vm-electron` checks
-   element-desktop and signal-desktop; `vm-electron-inner-sandbox` shows that
-   without the variable they die at start. Chromium-family browsers
-   (Chromium, ungoogled-chromium, Brave, Chrome, Edge, Vivaldi) have no
-   environment switch and need `--no-sandbox` as an argument: the layer
-   `nix-chromium:<base|closure>` (Flathub `base`
-   `org.chromium.Chromium.BaseApp`, or a `[ungoogled-]chromium-unwrapped-<ver>`
-   package in the group closure) writes the profile field
+   **v1:** the builder adds the layer `nix-electron:<base|program>` =
+   `--env=ELECTRON_DISABLE_SANDBOX=1` after nix-overrides (so
+   `apps.<n>.environment` can unset it) when the Flathub entry's `base` is
+   `org.electronjs.Electron2.BaseApp` or a program the group runs is
+   Chromium's setuid-sandbox host that also reads
+   `ELECTRON_DISABLE_SANDBOX` (spawn.md §6.5: names the engine code reads,
+   never package or helper names). Cost: renderers lose Chromium's
+   per-process isolation (namespaces and its seccomp-bpf layer); the outer
+   bwrap sandbox is unchanged. `vm-electron` checks element-desktop and
+   signal-desktop; `vm-electron-inner-sandbox` shows that without the
+   variable they die at start. Chromium-family browsers (Chromium,
+   ungoogled-chromium, Brave, Chrome, Edge, Vivaldi) have no environment
+   switch and need `--no-sandbox` as an argument: the layer
+   `nix-chromium:<base|program>` (Flathub `base`
+   `org.chromium.Chromium.BaseApp`, or a setuid-sandbox host without
+   Electron's switch) writes the profile field
    `command.extraArgs = ["--no-sandbox"]`, which the launcher inserts after
    the group's own programs only (profile-schema.md 2). `vm-electron` runs
    nixpkgs' chromium as well; `vm-electron-inner-sandbox` starts its
    wrapper script through `flatnix-run` as an argument of its interpreter
    (not a group program, so no `--no-sandbox`), which then stops with
-   Chromium's FATAL "SUID sandbox helper" error. A bundled
-   `chrome-sandbox` alone counts as Electron, so an unmatched browser
-   without a chromium-unwrapped package only gets the harmless variable; the
-   report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a
+   Chromium's FATAL "SUID sandbox helper" error. A setuid helper alone
+   (no host the group runs) and host code in a shared library (Qt
+   WebEngine, CEF) make nothing a Chromium app; the report's `CHECK` for
+   bundled `chrome-sandbox` files stays. The signals can be forged (§1). The manifest's `innerSandboxDisabled` and a
    `CHECK` on the report's group line say which apps run without
    Chromium's sandbox. This is the `chromiumSandbox = "disabled"` mode
    since v2: with Spawn enabled the default is zypak, which keeps
