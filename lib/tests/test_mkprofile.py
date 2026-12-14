@@ -360,6 +360,46 @@ class DbLayer(unittest.TestCase):
         )
         self.assertTrue(all(d["reason"].startswith("host-escape grant") for d in dropped))
 
+    def test_escape_grants_parent_directories(self):
+        # a writable parent of an autostart/systemd/shell start-up location
+        # is that location too; read-only and unrelated grants stay
+        for fs in (
+            "xdg-config",
+            "~/.config",
+            "xdg-data",
+            "~/.local",
+            "~/.local/share",
+            "~/.local/bin",
+            "~/.local/bin/x",
+            "xdg-config/fish",
+            "~/.config/fish/conf.d",
+            "~/.config/plasma-workspace/env",
+            "xdg-data/dbus-1/services",
+            "~/.zlogin",
+            "~/.bash_login",
+            "~/.xprofile",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
+        for fs in (
+            "xdg-config/gtk-3.0",
+            "~/.config/foo",
+            "xdg-data/foo",
+            "~/.local/state",
+            "~/.localx",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        dropped = []
+        entry = {
+            "context": {"filesystems": ["xdg-config", "~/.local/share", "xdg-config/gtk-3.0:ro"]}
+        }
+        ctx = C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+        self.assertEqual(
+            ctx.profile_permissions()["context"]["filesystems"], ["xdg-config/gtk-3.0:ro"]
+        )
+        self.assertEqual(sorted(d["value"] for d in dropped), ["xdg-config", "~/.local/share"])
+
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")
         self.assertNotIn("dconf", e)

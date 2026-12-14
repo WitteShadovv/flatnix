@@ -972,11 +972,16 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
-# writable host locations whose contents the host executes later
+# writable host locations whose contents the host executes later, and the
+# directories that contain them (a grant of ~/.config is one of
+# ~/.config/autostart too)
 _PERSIST_FS_RE = re.compile(
-    r"^(xdg-config|~/\.config)/(autostart|systemd|environment\.d)(/|$)"
-    r"|^(xdg-data|~/\.local/share)/(applications|systemd)(/|$)"
-    r"|^~/\.(bashrc|bash_profile|profile|zshrc|zprofile|zshenv)$"
+    r"^(xdg-config|~/\.config|xdg-data|~/\.local|~/\.local/share|~/\.local/bin)$"
+    r"|^(xdg-config|~/\.config)/(autostart|systemd|environment\.d|fish|plasma-workspace)(/|$)"
+    r"|^(xdg-data|~/\.local/share)/(applications|systemd|dbus-1)(/|$)"
+    r"|^~/\.local/bin/"
+    r"|^~/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv"
+    r"|zlogin|zlogout|xprofile|xsession|xsessionrc|xinitrc|pam_environment)$"
 )
 
 
