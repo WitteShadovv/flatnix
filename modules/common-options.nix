@@ -691,6 +691,17 @@ let
     }
   );
 
+  x11Type = types.enum [
+    "flatpak"
+    "wayland-preferred"
+    "deny"
+  ];
+  landlockType = types.enum [
+    "auto"
+    "require"
+    "off"
+  ];
+
   appType = types.submodule (
     { name, ... }:
     {
@@ -775,6 +786,32 @@ let
           default = [ ];
           example = [ "MOZ_LOG" ];
           description = "Host environment variables copied into the sandbox in addition to the built-in allowlist.";
+        };
+        hostTheming = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          example = false;
+          description = "Override `security.flatnix.hostTheming` for this app (`null` = the global setting).";
+        };
+        x11 = mkOption {
+          type = types.nullOr x11Type;
+          default = null;
+          example = "flatpak";
+          description = ''
+            The X11 policy for this entry (see `security.flatnix.x11`);
+            `null` uses the global value. It is the only way to give an app
+            raw X11 next to Wayland under `wayland-preferred`: an
+            `--socket=x11` in `permissions` is rewritten by the policy too.
+          '';
+        };
+        landlock = mkOption {
+          type = types.nullOr landlockType;
+          default = null;
+          example = "off";
+          description = ''
+            Landlock IPC scoping for this entry (see
+            `security.flatnix.landlock`); `null` uses the global value.
+          '';
         };
       };
     }
@@ -1116,6 +1153,52 @@ in
       // dflt [ "wayland" "securityContext" ] "auto" null
     );
 
+    x11 = mkOption (
+      {
+        type = x11Type;
+        description = ''
+          X11 policy (docs/wayland-only.md). `flatpak`: the permissions as
+          declared. `wayland-preferred`: an app that declares Wayland
+          (`--socket=wayland`, also conditionally) never gets X11 while the
+          session has a Wayland display; its `x11` grant becomes
+          `fallback-x11`, so it still gets X11 on a session without Wayland.
+          An app that declares Wayland but needs X11 anyway (a toolkit
+          without a Wayland backend) then has no window on a Wayland
+          session: the report marks every rewritten app `CHECK`, and
+          `apps.<name>.x11 = "flatpak"` keeps its X11. Apps without Wayland
+          keep X11 (the report flags them); the policy never adds Wayland
+          (grant it with `apps.<name>.permissions`). `deny`: no app gets the
+          X11 socket or `DISPLAY`; X11-only apps do not start, and apps that
+          share the network refuse to start without Landlock
+          (`landlock = "auto"` acts as `"require"` for them). Not covered:
+          an X server that listens on TCP (`-listen tcp`, `ssh -X`) stays
+          reachable for apps with the network, and an app that can also
+          read the X authority cookie (home or host access) gets X11 there;
+          the report marks such apps. Per app: `apps.<name>.x11`.
+        '';
+      }
+      // dflt [ "x11" ] "wayland-preferred" null
+    );
+
+    landlock = mkOption (
+      {
+        type = landlockType;
+        description = ''
+          Landlock IPC scoping (Linux 6.12+, Landlock ABI 6): the sandbox
+          cannot connect to abstract unix sockets created outside it (the X
+          server's, other sandboxes', host services') nor signal processes
+          outside it. Stricter than Flatpak. `auto` uses it when the kernel
+          supports it, `require` refuses to start without it, `off` never
+          uses it. An app that is granted X11 and shares the network only
+          gets the signal scope (libxcb cannot fall back from a refused
+          abstract X11 socket). Without Landlock a network app can reach the
+          X server's abstract socket even when the X11 policy withholds X11;
+          the launcher warns then. Per app: `apps.<name>.landlock`.
+        '';
+      }
+      // dflt [ "landlock" ] "auto" null
+    );
+
     systemdScope = mkOption (
       {
         type = types.bool;
@@ -1153,6 +1236,39 @@ in
         '';
       }
       // dflt [ "runtimeOverrides" ] false null
+    );
+
+    hostTheming = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Make sandboxed apps follow the host's theme (a flatnix extension;
+          Flatpak shows none of this). At every launch, read-only:
+          the GTK themes and KDE colour schemes of the system
+          profile and the user's Nix profiles (one theme directory or file
+          each, never the profile), the same of `$XDG_DATA_HOME`,
+          `~/.themes` and `~/.icons` (each entry resolved on the host,
+          symlinks followed only into the store or those theme
+          directories); the host's `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
+          (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`) over
+          the app's own `~/.var/app/<id>/config/gtk-{3,4}.0` inside the
+          sandbox; `$XDG_CONFIG_HOME/kdeglobals`; and, for Qt apps, the Qt
+          platform-theme and style plugins that the host's
+          `QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE` and the platform
+          theme's configuration select (an app's own environment only
+          narrows that), with the `$XDG_CONFIG_HOME/<key>` and
+          `share/<key>` directories named like the chosen plugins' keys,
+          taken from the store paths behind the host's Nix profiles (with
+          their closures) and only when linked against the qtbase build in
+          the app's closure. Entries outside the store are bound by fd,
+          opened without following symlinks.
+          `XCURSOR_PATH` covers the mounted icon directories. The only
+          write on the host is an empty mount point
+          `~/.var/app/<id>/config/<dir>`. `false` gives Flatpak's
+          behaviour. Per app: `apps.<name>.hostTheming`.
+        '';
+      }
+      // dflt [ "hostTheming" ] true null
     );
 
     hostClosureFallback = mkOption (

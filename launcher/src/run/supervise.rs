@@ -41,6 +41,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use super::Launch;
 use crate::util::{self, Error};
 
+/// Error-pipe step of a failed execve (Landlock steps: landlock::Step).
+const STEP_EXEC: i32 = 0;
+
 /// Signals forwarded to the sandbox's process group.
 const FORWARD: &[libc::c_int] = &[
     libc::SIGHUP,
@@ -138,6 +141,10 @@ pub fn run(l: Launch) -> Error {
     ptrs.push(std::ptr::null());
     let envp: [*const libc::c_char; 1] = [std::ptr::null()];
     let inherit: Vec<RawFd> = l.inherit.iter().map(|f| f.as_raw_fd()).collect();
+    // Landlock (docs/wayland-only.md 3.2): the ruleset fd (O_CLOEXEC) and
+    // flags, applied by the child only, so the launcher stays outside the
+    // domain and can keep forwarding signals into it.
+    let landlock: Option<(RawFd, u32)> = l.landlock.as_ref().map(|r| (r.raw(), r.flags));
 
     let (tty_fd, fg) = controlling_tty();
     let tty = Tty { fd: tty_fd };
@@ -156,7 +163,8 @@ pub fn run(l: Launch) -> Error {
         unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
     }
 
-    // Error pipe: the child writes errno if execve fails; EOF means exec'd.
+    // Error pipe: the child writes (step, errno) if Landlock or execve
+    // fails; EOF means exec'd.
     let mut p = [0 as RawFd; 2];
     // SAFETY: valid array of two ints.
     if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -211,9 +219,18 @@ pub fn run(l: Launch) -> Error {
                 let fl = libc::fcntl(*fd, libc::F_GETFD);
                 libc::fcntl(*fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC);
             }
+            // Last, so that nothing above runs restricted: no_new_privs,
+            // then the Landlock domain that bwrap and the app inherit.
+            if let Some((fd, flags)) = landlock {
+                if let Err((step, e)) = super::landlock::restrict_self(fd, flags) {
+                    let msg: [i32; 2] = [step as i32, e];
+                    libc::write(err_w.as_raw_fd(), msg.as_ptr() as *const libc::c_void, 8);
+                    libc::_exit(126);
+                }
+            }
             libc::execve(ptrs[0], ptrs.as_ptr(), envp.as_ptr());
-            let e: i32 = *libc::__errno_location();
-            libc::write(err_w.as_raw_fd(), &e as *const i32 as *const libc::c_void, 4);
+            let msg: [i32; 2] = [STEP_EXEC, *libc::__errno_location()];
+            libc::write(err_w.as_raw_fd(), msg.as_ptr() as *const libc::c_void, 8);
             libc::_exit(127);
         }
     }
@@ -230,28 +247,35 @@ pub fn run(l: Launch) -> Error {
         }
     }
     drop(err_w);
-    let mut e = [0u8; 4];
+    let mut e = [0i32; 2];
     let n = loop {
         // SAFETY: valid buffer, our read end.
-        let n = unsafe { libc::read(err_r.as_raw_fd(), e.as_mut_ptr() as *mut libc::c_void, 4) };
+        let n = unsafe { libc::read(err_r.as_raw_fd(), e.as_mut_ptr() as *mut libc::c_void, 8) };
         if n < 0 && util::errno() == libc::EINTR {
             continue;
         }
         break n;
     };
     drop(err_r);
-    if n == 4 {
+    if n == 8 {
         // SAFETY: reap the failed child.
         unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
         if fg {
             // SAFETY: plain syscall.
             tty.set_foreground(unsafe { libc::getpgrp() });
         }
-        return Error::setup(format!(
-            "Unable to start app: execve {}: {}",
-            String::from_utf8_lossy(&l.argv[0]),
-            std::io::Error::from_raw_os_error(i32::from_ne_bytes(e))
-        ));
+        let err = std::io::Error::from_raw_os_error(e[1]);
+        return Error::setup(match e[0] {
+            STEP_EXEC => format!(
+                "Unable to start app: execve {}: {}",
+                String::from_utf8_lossy(&l.argv[0]),
+                err
+            ),
+            s if s == super::landlock::Step::NoNewPrivs as i32 => {
+                format!("Unable to start app: PR_SET_NO_NEW_PRIVS: {}", err)
+            }
+            _ => format!("Unable to start app: landlock_restrict_self: {}", err),
+        });
     }
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.

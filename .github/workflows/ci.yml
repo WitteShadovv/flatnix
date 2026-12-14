@@ -136,10 +136,17 @@ jobs:
           - vm-wayland
           - vm-gpu
           - vm-sockets
+          - vm-theming
+          - vm-theming-qt
           - vm-dbus-precedence-broker
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
           - vm-electron-inner-sandbox
+          - vm-x11-policy
+          - vm-landlock
+          - vm-landlock-unavailable
+          - vm-cli
+          - vm-cli-grants
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]
