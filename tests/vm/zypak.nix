@@ -9,7 +9,10 @@
 #
 #   * profiles: layer nix-zypak:<why>, command.wrapper =
 #     flatnix-zypak-launch, no --no-sandbox, no ELECTRON_DISABLE_SANDBOX,
-#     options.spawn = sandbox, zypak in the store closure;
+#     options.spawn = sandbox, zypak in the store closure,
+#     ZYPAK_SANDBOX_FILENAME = the setuid helper's file name where it is not
+#     zypak's default; the manifest's engine evidence (docs/spawn.md 6.5:
+#     signatures in the programs, never names) agrees with the Flathub base;
 #   * each app runs as a user service, owns a window in sway that came
 #     through its Wayland security context (sandbox_app_id = app ID);
 #   * the browser process: flatnix's seccomp filter only
@@ -47,6 +50,8 @@ let
       bin = "chromium";
       exe = "chromium-unwrapped";
       kind = "browsers";
+      # the setuid helper nixpkgs' wrapper names in CHROME_DEVEL_SANDBOX
+      helper = "__chromium-suid-sandbox";
       args = "--ozone-platform=wayland --disable-gpu --no-first-run --remote-debugging-port=9333 about:blank";
     };
     element-desktop = {
@@ -180,7 +185,19 @@ in
                   cmd = prof["command"]
                   machine.log(f"{name}: layers {layers} environment {env} command.wrapper {cmd.get('wrapper')} extraArgs {cmd.get('extraArgs')} spawn {prof['options'].get('spawn')}")
                   closure = set(sh(f"cat {prof['storeClosure']}").split())
+                  # docs/spawn.md 6.5: the engine by its signatures
+                  manifest = read_json(store_root(prof_path) + "/share/flatnix/manifest.json")
+                  grp = next(g for g in manifest["groups"] if g["appId"] == app_id)
+                  engine = grp.get("engine") or ""
+                  machine.log(f"{name}: engine {engine}")
+                  electron = a["kind"] == "electron"
+                  check(grp.get("chromiumKind") == ("electron" if electron else "chromium"), f"chromiumKind {grp.get('chromiumKind')}")
+                  check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
+                  check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
+                  helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""
+                  check("/" + (a.get("helper") or "chrome-sandbox") + " " in helper + " ", f"engine {engine}")
                   if ZYPAK:
+                      check(env.get("ZYPAK_SANDBOX_FILENAME") == a.get("helper"), f"environment {env}")
                       check(any(x.startswith("nix-zypak:") for x in layers), f"layers {layers}")
                       check(cmd.get("wrapper") == [LAUNCH], f"command.wrapper {cmd.get('wrapper')}")
                       check(cmd.get("extraArgs", []) == [], f"extraArgs {cmd.get('extraArgs')}")
