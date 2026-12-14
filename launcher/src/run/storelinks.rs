@@ -20,7 +20,10 @@
 // never walked: an app that can write there could choose the store paths
 // bound into another sandbox. Store paths that `deny` refuses (the host's
 // Nix profiles, the system and its /etc tree: their closures list the host's
-// packages and configuration) are never bound.
+// packages and configuration) are never bound, and neither is any store path
+// whose closure holds one (a NixOS `/etc` entry such as a unit or a D-Bus
+// configuration names the system's package set): such a link stays as on
+// the host, and a bound path that resolves into one keeps its plain bind.
 
 use std::collections::BTreeSet;
 
@@ -43,7 +46,7 @@ pub enum Op {
     Tmpfs(String),
     /// `--dir`
     Dir(String),
-    /// `--ro-bind src dest`
+    /// `--ro-bind-try src dest`
     Bind(String, String),
     /// `--symlink target dest`
     Symlink(String, String),
@@ -56,7 +59,9 @@ impl Op {
         match self {
             Op::Tmpfs(d) => vec!["--tmpfs", d],
             Op::Dir(d) => vec!["--dir", d],
-            Op::Bind(s, d) => vec!["--ro-bind", s, d],
+            // -try: an entry removed since the scan is left out, as a
+            // plain bind of the directory would not show it either
+            Op::Bind(s, d) => vec!["--ro-bind-try", s, d],
             Op::Symlink(t, d) => vec!["--symlink", t, d],
             Op::RemountRo(d) => vec!["--remount-ro", d],
         }
@@ -66,10 +71,18 @@ impl Op {
 /// What a read-only bind of a host path needs.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Store roots to bind with their closures.
-    pub store_roots: BTreeSet<String>,
+    /// Store paths to bind: the closures of the store roots the bind needs.
+    pub store_paths: BTreeSet<String>,
     /// Mounts that replace the plain bind (`None`: the plain bind).
     pub ops: Option<Vec<Op>>,
+}
+
+/// The host store as `plan` sees it.
+pub struct Store<'a> {
+    /// The closure of a store root (it contains the root).
+    pub closure: &'a dyn Fn(&str) -> Vec<String>,
+    /// Store roots that may neither be bound nor be in a bound closure.
+    pub deny: &'a dyn Fn(&str) -> bool,
 }
 
 /// Who may change a path that a link is followed through: its owner must be
@@ -150,77 +163,130 @@ pub fn resolve(path: &str, trust: &Trust) -> Option<String> {
 }
 
 /// The mounts for a read-only bind of the host path `src` at `dest`.
-pub fn plan(src: &str, dest: &str, trust: &Trust, deny: &dyn Fn(&str) -> bool) -> Plan {
+pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
     let mut plan = Plan::default();
     let Some(real) = resolve(src, trust) else {
         return plan;
     };
-    if let Some(root) = util::store_root(&real).filter(|r| !deny(r)) {
-        // bwrap binds the realpath; its closure holds what it links to
-        plan.store_roots.insert(root);
+    let mut w = Walk {
+        trust,
+        store,
+        allowed: BTreeSet::new(),
+        refused: BTreeSet::new(),
+        paths: BTreeSet::new(),
+        scanned: 0,
+        incomplete: None,
+    };
+    if let Some(root) = util::store_root(&real) {
+        // bwrap binds the realpath; its closure holds what it links to.
+        // Into a refused root (a path in a profile or the system's package
+        // set) nothing is walked: its links would bring in the packages.
+        if w.admit(&root) {
+            plan.store_paths = w.paths;
+        } else {
+            crate::warn(&format!(
+                "bind {}: resolves into {}, a host profile or system store path or one whose \
+                 closure holds one; bound without its closure, its links into the store may not \
+                 resolve in the sandbox",
+                src, root
+            ));
+        }
         return plan;
     }
     if !util::is_dir(&real) {
         return plan;
     }
-    let mut w = Walk {
-        trust,
-        deny,
-        roots: BTreeSet::new(),
-        scanned: 0,
-        complete: true,
+    let Some((ops, found)) = w.dir(&real, dest, 0) else {
+        return plan;
     };
-    let (ops, found) = w.dir(&real, dest, 0);
+    if !w.refused.is_empty() {
+        crate::warn(&format!(
+            "bind {}: links into {} are left as on the host (they do not resolve in the \
+             sandbox): each is a host profile or system store path or its closure holds one",
+            src,
+            w.refused.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
     if !found {
         return plan;
     }
-    if !w.complete || ops.len() + 2 > MAX_OPS {
+    if ops.len() + 2 > MAX_OPS {
+        w.incomplete = Some(format!("more than {} mounts", MAX_OPS));
+    }
+    if let Some(why) = &w.incomplete {
         crate::warn(&format!(
-            "bind {}: too many entries to re-create (more than {} scanned or {} mounts); \
-             its links into the store may not resolve in the sandbox",
-            src, MAX_SCAN, MAX_OPS
+            "bind {}: not re-created ({}); its links into the store may not resolve in the sandbox",
+            src, why
         ));
         return plan;
     }
     let mut all = vec![Op::Tmpfs(dest.to_string())];
     all.extend(ops);
     all.push(Op::RemountRo(dest.to_string()));
-    plan.store_roots = w.roots;
+    plan.store_paths = w.paths;
     plan.ops = Some(all);
     plan
 }
 
 struct Walk<'a> {
     trust: &'a Trust,
-    deny: &'a dyn Fn(&str) -> bool,
-    roots: BTreeSet<String>,
+    store: &'a Store<'a>,
+    /// Store roots that may be bound, and those that may not.
+    allowed: BTreeSet<String>,
+    refused: BTreeSet<String>,
+    /// The closures of `allowed`.
+    paths: BTreeSet<String>,
     scanned: usize,
-    /// False if an entry could not be listed or the scan stopped early.
-    complete: bool,
+    /// Why the directory cannot be re-created as on the host.
+    incomplete: Option<String>,
 }
 
 impl Walk<'_> {
+    /// Whether the store root `root` and its closure may be bound (the
+    /// closure is then in `paths`).
+    fn admit(&mut self, root: &str) -> bool {
+        if self.allowed.contains(root) {
+            return true;
+        }
+        if self.refused.contains(root) {
+            return false;
+        }
+        let deny = self.store.deny;
+        let closure = (self.store.closure)(root);
+        if let Some(d) = std::iter::once(root)
+            .chain(closure.iter().map(String::as_str))
+            .find(|p| deny(p))
+        {
+            crate::debug(&format!("bind: {} is not bound: its closure holds {}", root, d));
+            self.refused.insert(root.to_string());
+            return false;
+        }
+        self.paths.insert(root.to_string());
+        self.paths.extend(closure);
+        self.allowed.insert(root.to_string());
+        true
+    }
+
     /// Mounts that re-create the trusted real directory `dir` at `dest`
-    /// (below a tmpfs), and whether a link below it leads into the store.
-    fn dir(&mut self, dir: &str, dest: &str, depth: u32) -> (Vec<Op>, bool) {
+    /// (below a tmpfs), and whether a link below it leads into the store;
+    /// `None` if `dir` cannot be listed.
+    fn dir(&mut self, dir: &str, dest: &str, depth: u32) -> Option<(Vec<Op>, bool)> {
         let mut ops = Vec::new();
         let mut found = false;
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            self.complete = false;
-            return (ops, found);
-        };
+        let rd = std::fs::read_dir(dir).ok()?;
         let mut names = Vec::new();
         for e in rd {
             match e.map(|e| e.file_name().into_string()) {
                 Ok(Ok(n)) => names.push(n),
-                _ => self.complete = false,
+                Ok(Err(_)) => self.incomplete = Some(format!("a name in {} is not UTF-8", dir)),
+                Err(e) => self.incomplete = Some(format!("cannot list {}: {}", dir, e)),
             }
         }
         names.sort();
         for name in names {
             self.scanned += 1;
             if self.scanned > MAX_SCAN {
-                self.complete = false;
+                self.incomplete = Some(format!("more than {} entries", MAX_SCAN));
                 break;
             }
             let p = format!("{}/{}", dir, name);
@@ -234,31 +300,31 @@ impl Walk<'_> {
                     ops.push(Op::Symlink(t, d));
                 }
             } else if util::is_type(&st, libc::S_IFDIR) && depth < MAX_DEPTH && self.trust.ok(&p, &st) {
-                let (sub, f) = self.dir(&p, &d, depth + 1);
-                if f {
-                    found = true;
-                    ops.push(Op::Dir(d));
-                    ops.extend(sub);
-                } else {
-                    ops.push(Op::Bind(p, d));
+                // an unreadable subdirectory is bound as it is
+                match self.dir(&p, &d, depth + 1) {
+                    Some((sub, true)) => {
+                        found = true;
+                        ops.push(Op::Dir(d));
+                        ops.extend(sub);
+                    }
+                    _ => ops.push(Op::Bind(p, d)),
                 }
             } else {
                 ops.push(Op::Bind(p, d));
             }
         }
-        (ops, found)
+        Some((ops, found))
     }
 
     /// The realpath of the link `link` if it leads into a store path that
-    /// may be bound (recorded in `roots`).
+    /// may be bound (its closure is then in `paths`).
     fn store_target(&mut self, link: &str) -> Option<String> {
         let real = resolve(link, self.trust)?;
         let root = util::store_root(&real)?;
-        if (self.deny)(&root) {
+        if !self.admit(&root) {
             crate::debug(&format!("bind: link {} leads into {}, which is not bound", link, root));
             return None;
         }
-        self.roots.insert(root);
         Some(real)
     }
 }
@@ -331,9 +397,19 @@ mod tests {
         v
     }
 
+    fn own(r: &str) -> Vec<String> {
+        vec![r.to_string()]
+    }
+
     fn no_deny(_: &str) -> bool {
         false
     }
+
+    /// A store whose closures are the roots alone, nothing denied.
+    const OPEN: Store = Store {
+        closure: &own,
+        deny: &no_deny,
+    };
 
     #[test]
     fn resolve_follows_trusted_links_only() {
@@ -405,8 +481,8 @@ mod tests {
         mkdir(&format!("{}/plain", etc));
         symlink("/nonexistent/elsewhere", format!("{}/other", etc)).unwrap();
         let tr = trust(d);
-        let p = plan(&etc, "/etc/app", &tr, &no_deny);
-        assert_eq!(p.store_roots, BTreeSet::from([root.clone()]));
+        let p = plan(&etc, "/etc/app", &tr, &OPEN);
+        assert_eq!(p.store_paths, BTreeSet::from([root.clone()]));
         let real_file = util::realpath(&file).unwrap();
         let want = vec![
             Op::Tmpfs("/etc/app".into()),
@@ -422,21 +498,46 @@ mod tests {
         assert_eq!(p.ops, Some(want));
         // a denied store path is neither bound nor re-created
         let deny = |r: &str| r == root;
-        assert_eq!(plan(&etc, "/etc/app", &tr, &deny), Plan::default());
+        let denied = Store {
+            closure: &own,
+            deny: &deny,
+        };
+        assert_eq!(plan(&etc, "/etc/app", &tr, &denied), Plan::default());
+        // ... and neither is one whose closure holds a denied store path
+        // (an /etc entry naming the system's package set)
+        let system = format!("{}/00000000000000000000000000000000-system-path", STORE_DIR);
+        let with_system = |r: &str| vec![r.to_string(), system.clone()];
+        let in_closure = |r: &str| r == system;
+        let names_system = Store {
+            closure: &with_system,
+            deny: &in_closure,
+        };
+        assert_eq!(plan(&etc, "/etc/app", &tr, &names_system), Plan::default());
+        // ... while an allowed one brings its whole closure
+        let p = plan(
+            &etc,
+            "/etc/app",
+            &tr,
+            &Store {
+                closure: &with_system,
+                deny: &no_deny,
+            },
+        );
+        assert_eq!(p.store_paths, BTreeSet::from([root.clone(), system.clone()]));
         // a directory others may write is not walked
         std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(plan(&etc, "/etc/app", &tr, &no_deny), Plan::default());
+        assert_eq!(plan(&etc, "/etc/app", &tr, &OPEN), Plan::default());
         std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o755)).unwrap();
         // ... nor is a link through one followed
         std::fs::set_permissions(format!("{}/static", d), std::fs::Permissions::from_mode(0o777)).unwrap();
-        let p = plan(&etc, "/etc/app", &tr, &no_deny);
+        let p = plan(&etc, "/etc/app", &tr, &OPEN);
         let ops = p.ops.unwrap();
         assert!(ops.contains(&Op::Symlink(
             format!("{}/static/app/policies.json", d),
             "/etc/app/policies.json".into()
         )));
         // (sub/f links into the store directly)
-        assert_eq!(p.store_roots, BTreeSet::from([root.clone()]));
+        assert_eq!(p.store_paths, BTreeSet::from([root.clone()]));
     }
 
     #[test]
@@ -446,12 +547,9 @@ mod tests {
         mkdir(&format!("{}/x", d));
         std::fs::write(format!("{}/x/f", d), "x").unwrap();
         symlink("f", format!("{}/x/g", d)).unwrap();
-        assert_eq!(plan(&format!("{}/x", d), "/x", &trust(d), &no_deny), Plan::default());
+        assert_eq!(plan(&format!("{}/x", d), "/x", &trust(d), &OPEN), Plan::default());
         // a missing source (optional bind) too
-        assert_eq!(
-            plan(&format!("{}/missing", d), "/x", &trust(d), &no_deny),
-            Plan::default()
-        );
+        assert_eq!(plan(&format!("{}/missing", d), "/x", &trust(d), &OPEN), Plan::default());
     }
 
     #[test]
@@ -465,16 +563,39 @@ mod tests {
         symlink(&file, format!("{}/f", d)).unwrap();
         symlink(&root, format!("{}/dir", d)).unwrap();
         for src in ["f", "dir"] {
-            let p = plan(&format!("{}/{}", d, src), "/x", &trust(d), &no_deny);
-            assert_eq!(p.store_roots, BTreeSet::from([root.clone()]), "{}", src);
+            let p = plan(&format!("{}/{}", d, src), "/x", &trust(d), &OPEN);
+            assert_eq!(p.store_paths, BTreeSet::from([root.clone()]), "{}", src);
             assert_eq!(p.ops, None);
         }
         // a denied store path is bound as before, without its closure
         let deny = |r: &str| r == root;
-        assert_eq!(plan(&format!("{}/f", d), "/x", &trust(d), &deny), Plan::default());
+        let denied = Store {
+            closure: &own,
+            deny: &deny,
+        };
+        for src in ["f", "dir"] {
+            assert_eq!(
+                plan(&format!("{}/{}", d, src), "/x", &trust(d), &denied),
+                Plan::default()
+            );
+        }
+        // so is one whose closure holds a denied store path
+        let system = format!("{}/00000000000000000000000000000000-system-path", STORE_DIR);
+        let with_system = |r: &str| vec![r.to_string(), system.clone()];
+        let in_closure = |r: &str| r == system;
+        let names_system = Store {
+            closure: &with_system,
+            deny: &in_closure,
+        };
+        for src in ["f", "dir"] {
+            assert_eq!(
+                plan(&format!("{}/{}", d, src), "/x", &trust(d), &names_system),
+                Plan::default()
+            );
+        }
         // a real file outside the store needs nothing
         std::fs::write(format!("{}/real", d), "x").unwrap();
-        assert_eq!(plan(&format!("{}/real", d), "/x", &trust(d), &no_deny), Plan::default());
+        assert_eq!(plan(&format!("{}/real", d), "/x", &trust(d), &OPEN), Plan::default());
     }
 
     #[test]
@@ -489,6 +610,36 @@ mod tests {
         for i in 0..MAX_OPS {
             symlink(&file, format!("{}/x/l{}", d, i)).unwrap();
         }
-        assert_eq!(plan(&format!("{}/x", d), "/x", &trust(d), &no_deny), Plan::default());
+        assert_eq!(plan(&format!("{}/x", d), "/x", &trust(d), &OPEN), Plan::default());
+    }
+
+    #[test]
+    fn unreadable_subdirectory_is_bound_as_it_is() {
+        // SAFETY: geteuid cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads a 0700 directory of another mode anyway
+        }
+        let stores = store_files();
+        let Some((_, file)) = stores.first().cloned() else {
+            return;
+        };
+        let t = tmpdir("unreadable");
+        let d = &t.0;
+        mkdir(&format!("{}/x", d));
+        symlink(&file, format!("{}/x/l", d)).unwrap();
+        mkdir(&format!("{}/x/closed", d));
+        std::fs::set_permissions(format!("{}/x/closed", d), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let p = plan(&format!("{}/x", d), "/x", &trust(d), &OPEN);
+        std::fs::set_permissions(format!("{}/x/closed", d), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real_file = util::realpath(&file).unwrap();
+        assert_eq!(
+            p.ops,
+            Some(vec![
+                Op::Tmpfs("/x".into()),
+                Op::Bind(format!("{}/x/closed", d), "/x/closed".into()),
+                Op::Symlink(real_file, "/x/l".into()),
+                Op::RemountRo("/x".into()),
+            ])
+        );
     }
 }

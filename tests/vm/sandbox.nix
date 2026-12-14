@@ -39,7 +39,9 @@
 #   * extraBinds of a NixOS environment.etc directory (links through
 #     /etc/static into the store) into a GUI app: the files are readable,
 #     and so is a store path a file names (its closure), while /etc/static
-#     and the /etc tree's store path stay out (architecture.md 6.11).
+#     and the /etc tree's store path stay out (architecture.md 6.11); an
+#     /etc entry whose closure holds the system's package set, and a bind
+#     into that package set, bring none of it in.
 {
   pkgs,
   flatnixModule,
@@ -69,7 +71,7 @@ in
   name = "flatnix-sandbox-${dbusImplementation}";
 
   nodes.machine =
-    { ... }:
+    { config, ... }:
     {
       imports = [
         flatnixModule
@@ -90,6 +92,18 @@ in
               src = "/etc/flatnix-vmtest-policies";
               mode = "ro";
             }
+            # its entry names the system's package set (as a NixOS unit or
+            # D-Bus configuration does): left as on the host
+            {
+              src = "/etc/flatnix-vmtest-sysref";
+              mode = "ro";
+            }
+            # a directory inside the system's package set: not walked
+            {
+              src = "/run/current-system/sw/share/applications";
+              dest = "/run/flatnix-vmtest-sw-applications";
+              mode = "ro";
+            }
           ];
         };
       };
@@ -101,6 +115,7 @@ in
           text = "local-marker\n";
           mode = "0444";
         };
+        "flatnix-vmtest-sysref/ref.conf".text = "sysref-marker ${config.system.path}\n";
       };
       environment.systemPackages = [
         common.matchedApp
@@ -396,6 +411,28 @@ in
                   eallowed |= {q.split("/")[3] for q in sh(f"nix-store -qR {root}").split()}
               eextra = sorted(set(estore) - eallowed)
               check(not eextra, f"/nix/store entries outside the closures: {eextra[:20]}")
+
+          with subtest("extraBinds whose store closure holds the system's package set"):
+              SREF = "/etc/flatnix-vmtest-sysref"
+              SWAPPS = "/run/flatnix-vmtest-sw-applications"
+              sys_root = realpath_root("/run/current-system/sw")
+              assert sys_root is not None
+              ref_root = realpath_root(f"{SREF}/ref.conf")
+              assert ref_root is not None
+              # control: the entry's closure does hold the system's package set
+              check(sys_root in sh(f"nix-store -qR {ref_root}").split(), f"{ref_root}: closure without {sys_root}")
+              sres = run_checker(EBIN, f"--path {SREF} --path {SWAPPS} {SREF}/ref.conf")
+              sp = sres["paths"]
+              check(sp[SREF].get("entries") == ["ref.conf"], f"{SREF}: {sp[SREF]}")
+              ref = {f["arg"]: f for f in sres["files"]}[f"{SREF}/ref.conf"]
+              check("sysref-marker" not in ref.get("content", ""), f"{SREF}/ref.conf readable: {ref}")
+              check(sp[SWAPPS]["exists"], f"{SWAPPS}: {sp[SWAPPS]}")
+              sstore = sres["nix_store"]
+              check(isinstance(sstore, list), f"/nix/store unreadable: {sstore}")
+              for r in (sys_root, ref_root):
+                  check(r.split("/")[3] not in sstore, f"{r} is bound")
+              sextra = sorted(set(sstore) - eallowed)
+              check(not sextra, f"/nix/store entries outside the closures: {sextra[:20]}")
 
           with subtest("startup cost (architecture 8.5)"):
               n = len(sh(f"cat {prof['storeClosure']}").split())

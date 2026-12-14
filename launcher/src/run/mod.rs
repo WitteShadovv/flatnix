@@ -1750,23 +1750,28 @@ fn prepare_full(
 
     // ---- M: extraBinds (+ probe) ----
     // [+] Read-only binds whose links lead into the store (storelinks.rs);
-    // the deny list is read once, and only when a bind needs it.
+    // the deny list is read once, and only when a bind needs it. A store
+    // root is refused when its closure holds a denied path, not only when
+    // it is one (an /etc entry can name the system's package set).
     let deny_roots: std::cell::OnceCell<BTreeSet<String>> = std::cell::OnceCell::new();
     let deny = |root: &str| {
         deny_roots.get_or_init(|| nix_profile_store_roots(&h)).contains(root) || is_profile_store_path(root)
     };
+    let closure_of = |root: &str| hc.closure_of(root);
+    let store = storelinks::Store {
+        closure: &closure_of,
+        deny: &deny,
+    };
     let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, dest: &str| {
-        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &deny);
-        for root in plan.store_roots.iter().filter(|_| !whole_store) {
-            let new: Vec<String> = hc
-                .closure_of(root)
-                .into_iter()
-                .filter(|p| !all_store.contains(p))
-                .collect();
-            all_store.extend(new.iter().cloned());
-            for p in &new {
-                add_store_bind(bw, p, &all_store);
-            }
+        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
+        let new: Vec<String> = plan
+            .store_paths
+            .into_iter()
+            .filter(|p| !whole_store && !all_store.contains(p))
+            .collect();
+        all_store.extend(new.iter().cloned());
+        for p in &new {
+            add_store_bind(bw, p, &all_store);
         }
         match plan.ops {
             Some(ops) => {

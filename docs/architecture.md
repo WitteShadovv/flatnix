@@ -1518,8 +1518,13 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   root: a directory a user process can change (anything in the home) is
   never walked, so no app chooses the store paths bound into another
   sandbox. Store paths of the host's Nix profiles, of the system and of its
-  /etc tree (`/etc/static`) are never bound. `rw` and `dev` binds are
-  unchanged.
+  /etc tree (`/etc/static`) are never bound, and neither is a store path
+  whose closure holds one (a NixOS unit or D-Bus configuration names the
+  system's package set): a link to it stays as on the host, a bound path
+  that resolves into it keeps its plain bind without a closure, and either
+  is reported with a warning. An entry that cannot be listed is bound as
+  it is, and entries are bound with `--ro-bind-try`. `rw` and `dev` binds
+  are unchanged.
 
 ### 6.12 Processes, signals, exit status and the terminal
 
