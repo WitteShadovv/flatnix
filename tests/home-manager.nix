@@ -50,9 +50,16 @@ let
     # A launcher-only package (makeDesktopItem) that starts an app by store
     # path with arguments of its own: the configuration wrote it, so it is
     # wrapped as that app.
+    # Recognised only because the entry says what is configured here
+    # (commands of the entry and its actions, Name, Icon).
     xdg.desktopEntries.calc-launcher = {
       name = "Calculator launcher";
+      icon = "accessories-calculator";
       exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
+      actions.basic = {
+        name = "Basic";
+        exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=basic";
+      };
     };
   };
 
@@ -168,6 +175,13 @@ in
         (launcherOf hm.home.packages).flatnixSpec.package.userLauncher == {
           desktopIds = [ "calc-launcher.desktop" ];
           via = "xdg.desktopEntries.calc-launcher";
+          expect = {
+            exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
+            name = "Calculator launcher";
+            icon = "accessories-calculator";
+            path = null;
+            actions.basic = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=basic";
+          };
         }
     ) "eval-home-manager-nixos: the xdg.desktopEntries launcher is not trusted as the user's";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;

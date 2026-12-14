@@ -410,7 +410,7 @@ class ExecScanner:
 
 
 def wayland_signal(hits, own_roots):
-    """(families, [Hit] that contributed) of a scan, by the A1 rule
+    """(families, [(Hit, the families it added)]) of a scan, by the A1 rule
     (architecture.md 5.1.1): protocol names in a file reached as a program
     (the package's executables, its entries' Exec targets, the programs
     their wrappers exec) or in a library of the package's own outputs (or
@@ -430,7 +430,7 @@ def wayland_signal(hits, own_roots):
         if full(h):
             f = set(wayland_families(h.protocols))
             if f - fams:
-                used.append(h)
+                used.append((h, sorted(f - fams)))
             fams |= f
     for h in hits:
         if full(h):
@@ -438,7 +438,7 @@ def wayland_signal(hits, own_roots):
         f = wayland_families(h.protocols)
         if f and not set(f) & fams:
             fams.add(f[0])
-            used.append(h)
+            used.append((h, [f[0]]))
     return sorted(fams), used
 
 
@@ -471,6 +471,33 @@ def unit_session_binding(text):
                 if GRAPHICAL_TARGET_RE.match(t):
                     return f"{k}={t}"
     return None
+
+
+def unit_socket_activated(fn, text, sockets):
+    """True if a service unit is started by a socket unit of its own (the
+    package ships `<name>.socket`, or the unit requires or binds to
+    `%N.socket` / `<name>.socket`): an app's on-demand server mode (a
+    terminal's server, say), not a part of the session, even when its
+    [Install] section names the graphical session."""
+    if not fn.endswith(".service"):
+        return False
+    sock = fn[: -len(".service")] + ".socket"
+    if sock in sockets:
+        return True
+    section = None
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if line.startswith("["):
+            section = line
+            continue
+        if section != "[Unit]" or "=" not in line or line.startswith(("#", ";")):
+            continue
+        k, v = (x.strip() for x in line.split("=", 1))
+        if k in ("Requires", "BindsTo", "Requisite") and any(
+            t in ("%N.socket", sock) for t in v.split()
+        ):
+            return True
+    return False
 
 
 def unit_bus_name(text):

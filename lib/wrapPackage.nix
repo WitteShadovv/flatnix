@@ -154,23 +154,33 @@ let
   # so never a reason to trust anything (see userLauncherOf).
   isLocalOnly = p: (p.preferLocalBuild or false) && (p.allowSubstitutes or true) == false;
 
-  # cfg.userLaunchers = { paths = [ outPath ]; desktopEntryNames = [ "<key>.desktop" ]; via }
+  # cfg.userLaunchers = {
+  #   paths = [ outPath ];
+  #   desktopEntries."<key>.desktop" = { exec; name; icon; path; actions.<a> = exec; };
+  #   via;
+  # }
+  # A Home Manager entry is recognised by its derivation name (a package
+  # can take it too), and trusted only if the entry says what the
+  # configuration wrote (`expect`, checked by wrap.py entry_differs).
   userLauncherOf =
     cfg: p:
     let
       ul = cfg.userLaunchers or { };
       out = builtins.unsafeDiscardStringContext (toString p);
-      names = ul.desktopEntryNames or [ ];
+      entries = ul.desktopEntries or { };
+      name = p.name or "";
     in
     if builtins.elem out (ul.paths or [ ]) then
       {
         desktopIds = null;
         via = ul.via or "security.flatnix.userLaunchers";
+        expect = null;
       }
-    else if isLocalOnly p && builtins.elem (p.name or "") names then
+    else if isLocalOnly p && entries ? ${name} then
       {
-        desktopIds = [ p.name ];
-        via = "xdg.desktopEntries.${lib.removeSuffix ".desktop" p.name}";
+        desktopIds = [ name ];
+        via = "xdg.desktopEntries.${lib.removeSuffix ".desktop" name}";
+        expect = entries.${name};
       }
     else
       null;
@@ -235,10 +245,12 @@ let
         );
         outputsToInstall = outputsToInstallOf package;
         # A launcher package that the configuration itself wrote, or null
-        # (architecture.md 5.1.2). Anchored in the configuration, never in
-        # package attributes: listed in `userLaunchers`, or (Home Manager)
-        # the makeDesktopItem of an `xdg.desktopEntries.<key>`, whose
-        # derivation is named `<key>.desktop` and holds exactly that entry.
+        # (architecture.md 5.1.2). Anchored in the configuration: listed in
+        # `userLaunchers` (by store path), or (Home Manager) named like the
+        # makeDesktopItem of an `xdg.desktopEntries.<key>` (`<key>.desktop`)
+        # AND saying what that entry configures (`expect`: commands, Name,
+        # Icon, Path); the name and the local-only attributes alone are the
+        # package's own and vouch for nothing.
         userLauncher = userLauncherOf cfg package;
       };
       # `apps.<pname>` entries of other packages: a launcher-only package

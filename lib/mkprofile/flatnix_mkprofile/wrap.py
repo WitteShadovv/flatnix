@@ -112,6 +112,8 @@ EXEC_KEYS = (
 STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
 FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]$")
+# The field codes that expand to what the user opens (Desktop Entry spec).
+FILE_FIELD_CODES = ("%f", "%F", "%u", "%U")
 # The "already wrapped" marker. In nix-support/ because pkgs.buildEnv skips
 # that directory: a fixed path in share/ would make two wrapped apps collide
 # in Home Manager's home.path (buildEnv without ignoreCollisions).
@@ -274,6 +276,20 @@ def env_prog_index(argv):
     return i if i < len(argv) else None
 
 
+def field_codes(arg):
+    """The field code letters in one Exec argument ("%" for "%%"). Desktops
+    expand a code anywhere in an argument, not only as a whole one."""
+    out = []
+    i = 0
+    while i < len(arg) - 1:
+        if arg[i] == "%":
+            out.append(arg[i + 1])
+            i += 2
+        else:
+            i += 1
+    return out
+
+
 def _unit_cmd_harmless(prog, bin_names, roots):
     """A unit command that may stay outside the launcher (rewrite_unit)."""
     if not prog or "$" in prog or prog in bin_names or mentions(prog, roots):
@@ -359,6 +375,9 @@ class Group:
         # entries of a launcher-only package that follow no app: their own
         # identity, never a Flathub one (appid.resolve adopt=False)
         self.launcher_default = False
+        # launcher entries the configuration wrote (passthrough groups)
+        self.launcher_trusted = None
+        self.launcher_targets = []  # store names of the packages they start
 
 
 class Plan:
@@ -430,7 +449,9 @@ class Plan:
         # launcher-only package (architecture.md 5.1.2)
         self.launcher_overrides = spec.get("launcherOverrides") or {}
         self.launcher_only = False
+        self.launcher_notes = {}  # desktop ID -> why it is not the configuration's
         self._subs = {}  # root -> classified sub-plan (launcher targets)
+        self._trusted = {}  # desktop ID -> trusted_entry()
 
     # -- scanning ----------------------------------------------------------
 
@@ -894,9 +915,11 @@ class Plan:
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
-        qual = [it for it in qual if not self.owner_excluded(it.owner)]
-        if not qual and not self.force:
-            return self._passthrough("no-gui-entry")
+        rest = [it for it in qual if not self.owner_excluded(it.owner)]
+        if not rest and not self.force:
+            # an aggregate whose entries all belong to components it holds
+            return self._passthrough("desktop-component" if qual else "no-gui-entry")
+        qual = rest
 
         # union-find over owner keys
         parent = {}
@@ -1126,14 +1149,24 @@ class Plan:
         hits = self.scanner.scan(progs)
         fams, used = comp_mod.wayland_signal(hits, own)
         if len(fams) >= comp_mod.MIN_FAMILIES:
-            for h in used[:3]:
-                names = sorted(h.protocols)
+
+            def hit_text(h):
+                return "{}{} in {}".format(
+                    " ".join(sorted(h.protocols)[:4]),
+                    " ..." if len(h.protocols) > 4 else "",
+                    comp_mod.chain_text(h.chain, own),
+                )
+
+            if len(used) == 1:
+                ev.append("Wayland {} ({})".format("+".join(fams), hit_text(used[0][0])))
+            else:
+                # the total once, then what each file added
                 ev.append(
-                    "Wayland {} ({}{} in {})".format(
+                    "Wayland {}: {}".format(
                         "+".join(fams),
-                        " ".join(names[:4]),
-                        " ..." if len(names) > 4 else "",
-                        comp_mod.chain_text(h.chain, own),
+                        "; ".join(
+                            "{} ({})".format("+".join(added), hit_text(h)) for h, added in used[:3]
+                        ),
                     )
                 )
         # D-Bus activation files: their names and the units they activate
@@ -1157,7 +1190,9 @@ class Plan:
             if unit:
                 activation_units.add(unit)
         unit_names = set()
-        for fn, p in self._own_files(roots, own, UNIT_DIRS):
+        unit_files = self._own_files(roots, own, UNIT_DIRS)
+        sockets = {fn for fn, _p in unit_files if fn.endswith(".socket")}
+        for fn, p in unit_files:
             if fn in unit_names:
                 continue  # the same unit in lib/ and share/systemd/user
             unit_names.add(fn)
@@ -1169,6 +1204,8 @@ class Plan:
             binding = comp_mod.unit_session_binding(text)
             if not binding or not self._starts_own(text, own, bin_names):
                 continue
+            if comp_mod.unit_socket_activated(fn, text, sockets):
+                continue  # an app's server mode, started on demand by its socket
             bus = comp_mod.unit_bus_name(text)
             if (
                 bus
@@ -1312,13 +1349,66 @@ class Plan:
         it: Home Manager's xdg.desktopEntries, or listed in
         security.flatnix.userLaunchers), or None. Anchored in the user's
         configuration by the module, never by package attributes."""
+        if it.desktop_id not in self._trusted:
+            self._trusted[it.desktop_id] = self._trusted_entry(it)
+        return self._trusted[it.desktop_id]
+
+    def _trusted_entry(self, it):
         ul = self.pkg.get("userLauncher")
         if not isinstance(ul, dict):
             return None
         ids = ul.get("desktopIds")
         if ids is not None and it.desktop_id not in ids:
             return None
-        return ul.get("via") or "the configuration"
+        via = ul.get("via") or "the configuration"
+        exp = ul.get("expect")
+        if exp is not None:
+            diff = self.entry_differs(it.kf, exp)
+            if diff:
+                note = f"named like {via}, but {diff}: not the configuration's entry"
+                log(f"{it.desktop_id}: {note}")
+                self.launcher_notes[it.desktop_id] = f"{it.desktop_id} {note}"
+                return None
+        return via
+
+    @staticmethod
+    def entry_differs(kf, exp):
+        """What in the entry differs from what the configuration wrote
+        (Home Manager's xdg.desktopEntries.<key>: `exp` holds its rendered
+        Exec of the entry and of each action, Name, Icon and Path), or None.
+        A package that merely takes the entry's name (its derivation name
+        and local-only attributes are its own) runs only the configuration's
+        commands this way. Name and Icon reach the command line through %c
+        and %i; %k (the entry's own path) and the deprecated codes are never
+        vouched for."""
+        de = "Desktop Entry"
+
+        def norm(v):
+            return None if v is None else v.lstrip()  # as KeyFile reads it
+
+        want = {}
+        if exp.get("exec") is not None:
+            want[de] = norm(exp["exec"])
+        for a, x in (exp.get("actions") or {}).items():
+            if x is not None:
+                want["Desktop Action " + a] = norm(x)
+        got = {}
+        for grp in kf.group_names():
+            if grp == de or grp.startswith("Desktop Action "):
+                x = kf.get_raw(grp, "Exec")
+                if x is not None:
+                    got[grp] = x
+        if got != want:
+            return "its commands are not the configured ones"
+        for key, field in (("Name", "name"), ("Icon", "icon"), ("Path", "path")):
+            if kf.get_raw(de, key) != norm(exp.get(field)):
+                return f"its {key} is not the configured one"
+        codes = {c for x in want.values() for a in x.split() for c in field_codes(a)}
+        if codes - set("fFuU%ci"):
+            return "its commands use field codes other than %f %F %u %U %c %i"
+        if codes & set("ci") and any(k.startswith(("Name[", "Icon[")) for k in kf.keys(de)):
+            return "it has translated Name or Icon keys, which %c and %i would pass"
+        return None
 
     @staticmethod
     def exec_lines(kf):
@@ -1343,9 +1433,17 @@ class Plan:
         ]
 
     def command_signature(self, ex):
-        """(realpath of the program, arguments without field codes) of an
-        Exec line that starts a store program directly (no `env` prefix, no
-        shell), else None."""
+        """(realpath of the program, arguments without the file field codes)
+        of an Exec line that starts a store program directly (no `env`
+        prefix, no shell), else None.
+
+        Only %f %F %u %U are dropped: they expand to what the user opens.
+        Any other field code makes the line unmatchable (None): the desktop
+        expands %c to the entry's Name, %i to `--icon <Icon>` and %k to the
+        entry's own path, all chosen by whoever wrote the entry, and the
+        deprecated codes (%d %D %n %N %v %m) are desktop-specific. A
+        launcher entry could otherwise pass arguments of its own while
+        repeating the target's command (security review)."""
         try:
             argv = parse_exec(ex)
         except ExecParseError:
@@ -1358,7 +1456,14 @@ class Plan:
         real = os.path.realpath(tgt)
         if not real.startswith(STORE + "/"):
             return None
-        return real, tuple(a for a in argv[1:] if not FIELD_CODE_RE.match(a))
+        args = []
+        for a in argv[1:]:
+            if a in FILE_FIELD_CODES:
+                continue
+            if any(c != "%" for c in field_codes(a)):
+                return None
+            args.append(a)
+        return real, tuple(args)
 
     def match_own_entries(self, it, sub):
         """The target package's own desktop entries whose commands this
@@ -1386,6 +1491,21 @@ class Plan:
                 return None
             matched.append(own[sig])
         return matched
+
+    def starts_bare_program(self, it, sub):
+        """True if every Exec line of the entry starts one of the target's
+        own programs (bin/, sbin/) with no arguments but file field codes."""
+        lines = self.exec_lines(it.kf)
+        own = {
+            os.path.realpath(b.path)
+            for b in sub.items
+            if b.kind == "bin" and b.owner == SELF and os.path.exists(b.path)
+        }
+        for _grp, ex in lines:
+            sig = self.command_signature(ex)
+            if sig is None or sig[1] or sig[0] not in own:
+                return False
+        return bool(lines)
 
     @staticmethod
     def same_commands(root, matched):
@@ -1434,6 +1554,27 @@ class Plan:
                         + why
                         + self.glue_notes(tgt, root),
                     )
+                # A desktop component without desktop entries of its own (a
+                # shell or bar started by its runtime): its signals decide,
+                # as for one with entries. An entry the configuration did
+                # not write must start one of its programs with no
+                # arguments of its own (it has no own commands to repeat).
+                comp = sub.components.get(SELF)
+                if comp is None:
+                    comp = sub.components[SELF] = sub.component_signals(SELF, [])
+                if comp:
+                    if self.component_mode != "unsandboxed":
+                        self.launcher_notes[it.desktop_id] = (
+                            f"{it.desktop_id} starts desktop component {store_name(root)},"
+                            f" SANDBOXED (desktopComponents = {self.component_mode}):"
+                            f" {'; '.join(comp)}"
+                        )
+                    elif trusted or self.starts_bare_program(it, sub):
+                        return (
+                            "passthrough",
+                            "launcher:desktop-component",
+                            [starts + " (desktop-component)"] + lines + why + comp,
+                        )
                 return ("default",)
             matched = self.match_own_entries(it, sub)
             if ex is not None:
@@ -1527,13 +1668,22 @@ class Plan:
                 g.evidence += [e for e in ev if e not in g.evidence]
             elif d[0] == "passthrough":
                 _k, reason, ev = d
-                key = ("passthrough", reason)
+                # an entry the configuration did not write is left alone on
+                # the strength of package-level facts: CHECK in the report
+                trusted = self.trusted_entry(it) is not None
+                key = ("passthrough", reason, trusted)
                 g = groups.get(key)
                 if g is None:
                     g = groups[key] = Group(key)
                     g.passthrough = reason
                     g.launcher = True
+                    g.launcher_trusted = trusted
                 g.evidence += [e for e in ev if e not in g.evidence]
+                tgt = it.exec_path
+                if tgt and tgt.startswith(STORE + "/"):
+                    root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+                    if root not in (None, SELF) and store_name(root) not in g.launcher_targets:
+                        g.launcher_targets.append(store_name(root))
             else:
                 default.append(it)
                 continue
@@ -1559,6 +1709,11 @@ class Plan:
             g.owners = {SELF}
             g.launcher_default = True
             g.desktops = default
+            g.evidence = [
+                self.launcher_notes[it.desktop_id]
+                for it in default
+                if it.desktop_id in self.launcher_notes
+            ]
             for it in default:
                 it.group = g
             out.insert(0, g)
@@ -2767,6 +2922,9 @@ class Plan:
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
+                "launcherDefault": g.launcher_default,
+                "launcherTrusted": g.launcher_trusted,
+                "launcherTargets": list(g.launcher_targets),
                 "evidence": list(g.evidence),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,

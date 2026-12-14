@@ -17,10 +17,10 @@
   hostClosures,
   tools ? { },
   # Launchers the configuration wrote (lib/wrapPackage.nix userLauncherOf):
-  # the store paths of `userLaunchers`, and (Home Manager) the derivation
-  # names of `xdg.desktopEntries` ("<key>.desktop").
+  # the store paths of `userLaunchers`, and (Home Manager) what each
+  # `xdg.desktopEntries.<key>` says, by derivation name ("<key>.desktop").
   userLaunchers ? cfg.userLaunchers,
-  desktopEntryNames ? [ ],
+  desktopEntries ? { },
 }:
 let
   common = import ./common-options.nix { inherit lib pkgs; };
@@ -76,7 +76,7 @@ let
     inherit (cfg) desktopComponents;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
-      inherit desktopEntryNames;
+      inherit desktopEntries;
     };
     exclude = lib.unique (map (e: if lib.isString e then e else lib.getName e) exclude);
     inherit (cfg) useBuiltinExcludes;

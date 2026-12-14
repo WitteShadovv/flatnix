@@ -342,6 +342,7 @@ in
       launcherSpec "flatnix-eval-mine.desktop" == {
         desktopIds = null;
         via = "security.flatnix.userLaunchers";
+        expect = null;
       }
       && launcherSpec "flatnix-eval-other.desktop" == null
       # local-only: the other packages' apps.<pname> entries reach it

@@ -471,6 +471,54 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(env_prog_index(["env", "-S", "prog -x"]))
         self.assertIsNone(env_prog_index(["env", "A=1"]))
 
+    def test_field_codes(self):
+        from flatnix_mkprofile.wrap import field_codes
+
+        self.assertEqual(field_codes("%c"), ["c"])
+        self.assertEqual(field_codes("--title=%c"), ["c"])
+        self.assertEqual(field_codes("100%%"), ["%"])
+        self.assertEqual(field_codes("%U"), ["U"])
+        self.assertEqual(field_codes("plain"), [])
+        self.assertEqual(field_codes("50%"), [])
+
+    def test_entry_differs(self):
+        """A launcher named like a Home Manager xdg.desktopEntries entry is
+        the configuration's only if it says what the configuration wrote
+        (security review: the derivation name is the package's own)."""
+        from flatnix_mkprofile.keyfile import KeyFile
+        from flatnix_mkprofile.wrap import Plan
+
+        exp = {
+            "exec": "/nix/store/x-notes %U",
+            "name": "Notes",
+            "icon": None,
+            "path": None,
+            "actions": {"new": "/nix/store/x-notes --new"},
+        }
+        base = (
+            "[Desktop Entry]\nType=Application\nName=Notes\nExec=/nix/store/x-notes %U\n"
+            "Actions=new\n[Desktop Action new]\nName=New\nExec=/nix/store/x-notes --new\n"
+        )
+        self.assertIsNone(Plan.entry_differs(KeyFile(base), exp))
+        for bad in (
+            base.replace("x-notes %U", "sh -c 'echo flatnix-test-payload'"),
+            base.replace("x-notes --new", "evil"),
+            base + "[Desktop Action more]\nName=M\nExec=/nix/store/x-notes\n",
+            base.replace("Name=Notes", "Name=Other"),
+            base.replace("Type=Application", "Type=Application\nIcon=/nix/store/y-i"),
+            base.replace("Type=Application", "Type=Application\nPath=/tmp"),
+        ):
+            self.assertIsNotNone(Plan.entry_differs(KeyFile(bad), exp), bad)
+        # %c passes Name: no translated Name the configuration did not write
+        e2 = dict(exp, exec="/nix/store/x-notes %c", actions={})
+        b2 = "[Desktop Entry]\nType=Application\nName=Notes\nExec=/nix/store/x-notes %c\n"
+        self.assertIsNone(Plan.entry_differs(KeyFile(b2), e2))
+        self.assertIsNotNone(Plan.entry_differs(KeyFile(b2 + "Name[de]=--x\n"), e2))
+        # %k (the entry's own path) is never vouched for
+        e3 = dict(e2, exec="/nix/store/x-notes %k")
+        b3 = b2.replace("%c", "%k")
+        self.assertIsNotNone(Plan.entry_differs(KeyFile(b3), e3))
+
     def test_bind_and_fs_canonicalization(self):
         from flatnix_mkprofile.wrap import BuildError, Plan
 
@@ -686,6 +734,38 @@ class DesktopComponentSignals(unittest.TestCase):
         oprog = other.replace("lib/libtk.so", "bin/shell")
         olib = D.Hit(other, two, False, [prog, oprog, other], D.store_root_of(oprog))
         self.assertEqual(len(D.wayland_signal([olib], own)[0]), 2)
+
+    def test_per_file_families(self):
+        own = {"/nix/store/" + "a" * 32 + "-app-1.0"}
+        prog = "/nix/store/" + "a" * 32 + "-app-1.0/bin/app"
+        other = "/nix/store/" + "b" * 32 + "-rt-1.0/lib/librt.so"
+        p1 = D.Hit(prog, frozenset({"zwlr_layer_shell_v1"}), True, [prog])
+        lib = D.Hit(
+            other,
+            frozenset({"ext_session_lock_manager_v1", "zwlr_foreign_toplevel_manager_v1"}),
+            False,
+            [prog, other],
+            D.store_root_of(prog),
+        )
+        fams, used = D.wayland_signal([p1, lib], own)
+        self.assertEqual(fams, ["layer-shell", "session-lock"])
+        # what each file added, not the total
+        self.assertEqual([added for _h, added in used], [["layer-shell"], ["session-lock"]])
+
+    def test_socket_activated_unit(self):
+        bound = "[Unit]\nPartOf=graphical-session.target\n"
+        self.assertTrue(
+            D.unit_socket_activated("foot-server.service", bound + "Requires=%N.socket\n", set())
+        )
+        self.assertTrue(
+            D.unit_socket_activated("srv.service", bound + "BindsTo=srv.socket\n", set())
+        )
+        self.assertTrue(D.unit_socket_activated("srv.service", bound, {"srv.socket"}))
+        # another unit's socket, or the key outside [Unit]: no
+        self.assertFalse(D.unit_socket_activated("srv.service", bound, {"other.socket"}))
+        self.assertFalse(
+            D.unit_socket_activated("srv.service", "[Service]\nRequires=%N.socket\n", set())
+        )
 
     def test_unit_bus_name(self):
         self.assertEqual(

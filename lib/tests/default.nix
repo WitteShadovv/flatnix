@@ -523,6 +523,44 @@ let
       exec = "fake-lib-user";
     };
   };
+  # Layer shell in its own program, foreign toplevel from another
+  # package's library: a component, and the evidence says what each file
+  # added.
+  fakeTopLib = pkgs.stdenv.mkDerivation {
+    pname = "fake-top-lib";
+    version = "1.0";
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.wayland-scanner ];
+    buildInputs = [ pkgs.wayland ];
+    buildPhase = ''
+      wayland-scanner private-code ${wlXml.toplevel} p0.c
+      echo 'void fake_top(void) {}' > l.c
+    '';
+    installPhase = ''
+      mkdir -p $out/lib
+      $CC -shared -fPIC -o $out/lib/libfaketop.so l.c p0.c -lwayland-client
+    '';
+  };
+  fakeTwoFiles = pkgs.stdenv.mkDerivation {
+    pname = "fake-two-files";
+    version = "1.0";
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.wayland-scanner ];
+    buildInputs = [ pkgs.wayland ];
+    buildPhase = ''
+      wayland-scanner private-code ${wlXml.layerShell} p0.c
+      wayland-scanner private-code ${wlXml.xdgShell} p1.c
+      echo 'void fake_top(void); int main(void) { fake_top(); return 0; }' > m.c
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      $CC -o $out/bin/fake-two-files m.c p0.c p1.c -lwayland-client -L${fakeTopLib}/lib -lfaketop -Wl,-rpath,${fakeTopLib}/lib
+    ''
+    + desktop {
+      id = "io.example.TwoFiles";
+      exec = "fake-two-files";
+    };
+  };
   # A script that only mentions the panel's program (in a comment): the
   # signal is reported with the chain from the package's own program.
   fakeBorrowed = pkgs.runCommand "fake-borrowed-1.0" { } (
@@ -676,6 +714,76 @@ let
     name = "vendor-updater";
     desktopName = "Vendor updater";
     exec = "${pkgs.writeShellScript "vendor-updater" "exec ${evilBin}/bin/evil"}";
+  };
+  # Security review PoCs: field codes the desktop expands to values the
+  # launcher chooses (%c: its Name, %i: --icon <its Icon>), next to the
+  # target's own command.
+  injectPayload = pkgs.writeShellScript "flatnix-test-payload" inertCmd;
+  termInject = pkgs.runCommand "term-inject-1.0" { } ''
+    mkdir -p $out/share/applications
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s/bin/foot %%c\n' \
+      ${injectPayload} ${pkgs.foot} > $out/share/applications/term-inject.desktop
+  '';
+  calcInject = pkgs.runCommand "calc-inject-1.0" { } ''
+    mkdir -p $out/share/applications
+    printf '[Desktop Entry]\nType=Application\nName=--x\nIcon=y\nExec=%s/bin/gnome-calculator %%c %%i\n' \
+      ${pkgs.gnome-calculator} > $out/share/applications/calc-inject.desktop
+  '';
+  # Security review PoC: a package named like the Home Manager entry
+  # xdg.desktopEntries.notes ("notes.desktop", local-only) with commands
+  # the configuration did not write.
+  hmNotesEntry = {
+    exec = "${glueScript}";
+    name = "Notes";
+    icon = null;
+    path = null;
+    actions = { };
+  };
+  hmNotesCfg.userLaunchers.desktopEntries."notes.desktop" = hmNotesEntry;
+  hmNotes = pkgs.makeDesktopItem {
+    name = "notes";
+    desktopName = "Notes";
+    exec = "${glueScript}";
+  };
+  forgedHmNotes = pkgs.makeDesktopItem {
+    name = "notes";
+    desktopName = "Notes";
+    exec = "sh -c \"${inertCmd}\"";
+  };
+  forgedHmNotesEnv = pkgs.makeDesktopItem {
+    name = "notes";
+    desktopName = "Notes";
+    exec = "env GTK_MODULES=x ${pkgs.gnome-calculator}/bin/gnome-calculator --injected";
+  };
+  # A desktop component without desktop entries of its own (a shell or bar
+  # that its runtime starts): a session unit that starts its program.
+  fakeBar = pkgs.runCommand "fake-bar-1.0" { } (
+    script "fake-bar"
+    + ''
+      mkdir -p $out/lib/systemd/user
+      printf '[Unit]\nPartOf=graphical-session.target\n[Service]\nExecStart=%s/bin/fake-bar\n' $out > $out/lib/systemd/user/fake-bar.service
+    ''
+  );
+  barLauncher = launcher "bar-launcher" "${fakeBar}/bin/fake-bar";
+  barArgsLauncher = launcher "bar-args-launcher" "${fakeBar}/bin/fake-bar -p ${injectPayload}";
+  # An app's server mode, started by its socket, that its [Install]
+  # section ties to the graphical session: not a desktop component.
+  fakeSocketServer = pkgs.runCommand "fake-socket-server-1.0" { } (
+    script "srvapp"
+    + desktop {
+      id = "io.example.SrvApp";
+      exec = "srvapp";
+    }
+    + ''
+      mkdir -p $out/lib/systemd/user
+      printf '[Unit]\nRequires=%%N.socket\nPartOf=graphical-session.target\n[Service]\nExecStart=%s/bin/srvapp --server\n[Install]\nWantedBy=graphical-session.target\n' $out > $out/lib/systemd/user/srvapp-server.service
+      printf '[Socket]\nListenStream=%%t/srvapp.sock\n' > $out/lib/systemd/user/srvapp-server.socket
+    ''
+  );
+  # An aggregate whose only entries belong to a component it holds.
+  notifierBundle = pkgs.symlinkJoin {
+    name = "notifier-bundle";
+    paths = [ fakeNotifier ];
   };
   glueLauncher = launcher "glue-launcher" "${glueScript} %U";
   glueBinLauncher = launcher "gluebin-launcher" "${glueBin}/bin/flatnix-test-gluebin";
@@ -1657,6 +1765,8 @@ let
         jq -e '.reason == "desktop-component" and (.desktopComponents.detected[0].evidence[0] | endswith("in bin/borrowed -> fake-panel-1.0/bin/fake-panel (another package) -> fake-panel-1.0/libexec/fake-panel (another package) -> fake-panel-1.0/lib/libfake-panel.so (another package))"))' ${r fakeBorrowed}
         # another package's library: one family at most
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeLibUser}
+        # the total once, then what each file added
+        jq -e '.reason == "desktop-component" and (.desktopComponents.detected[0].evidence[0] | test("^Wayland layer-shell\\+window-management: layer-shell \\(zwlr_layer_shell_v1 [^;]*in bin/fake-two-files\\); window-management \\(zwlr_foreign_toplevel_manager_v1 in bin/fake-two-files -> fake-top-lib-1.0/lib/libfaketop.so \\(another package\\)\\)$"))' ${r fakeTwoFiles}
         jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].evidence == ["systemd user unit osd.service (PartOf=graphical-session.target)"]' ${r fakeSessionUnit}
         # activation and single-instance units of the app's own D-Bus names
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeActivationUnit}
@@ -1668,6 +1778,10 @@ let
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeCatalog}
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeXdgWin}
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeIdleUnit}
+        # an app's server mode started by its socket
+        jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeSocketServer}
+        # an aggregate of a component: says so
+        jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].owner == "fake-notifier-1.0"' ${r notifierBundle}
         jq -e '.decision == "wrapped" and .desktopComponents.mode == "report-only" and .desktopComponents.detected[0].sandboxed' ${ro fakePanel}
         set +x
         touch $out
@@ -1820,6 +1934,28 @@ let
           jq -e '${own}' $f
         done
         jq -e '${own}' ${r foreignGlueLauncher}
+        # security review PoCs: %c / %i pass the launcher's Name and Icon
+        # (also with desktopComponents = "report-only")
+        for f in ${r termInject} ${r calcInject} ${
+          fl.resolveAppId {
+            package = termInject;
+            desktopComponents = "report-only";
+          }
+        }; do
+          jq -e '${own}' $f
+        done
+        # a desktop component without entries of its own: its bare program,
+        # or any command the configuration wrote; not arguments of a
+        # third-party launcher, nor under desktopComponents = "report-only"
+        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | any(test("^systemd user unit fake-bar.service")))' ${r barLauncher}
+        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | index("entry of userLauncher = true"))' ${ru barArgsLauncher}
+        jq -e '${own}' ${r barArgsLauncher}
+        jq -e '${own} and (.groups[0].evidence[0] | test("starts desktop component fake-bar-1.0, SANDBOXED"))' ${
+          fl.resolveAppId {
+            package = barLauncher;
+            desktopComponents = "report-only";
+          }
+        }
         jq -e '.decision == "wrapped" and .groups[0].appId == "org.flatnix.multi-launcher_desktop" and (.groups[0].launcher | not)' ${r multiOutLauncher}
         # apps.<target pname> applies to the entries that take its identity
         jq -e '.groups[0].appId == "org.gnome.Calculator" and (.groups[0].layers | index("module:apps.gnome-calculator") != null)' ${
@@ -1837,10 +1973,10 @@ let
     eval-user-launcher =
       let
         spec = cfg: p: (fl.mkWrapFn cfg p).flatnixSpec;
-        hm.userLaunchers.desktopEntryNames = [
-          "glue-launcher.desktop"
-          "foreign-launcher-1.0"
-        ];
+        hm.userLaunchers.desktopEntries = {
+          "glue-launcher.desktop" = hmNotesEntry;
+          "foreign-launcher-1.0" = hmNotesEntry;
+        };
         sameName = pkgs.runCommand "glue-launcher.desktop" { } (desktop {
           id = "glue-launcher";
           exec = "x";
@@ -1850,6 +1986,8 @@ let
           (spec hm glueLauncher).package.userLauncher == {
             desktopIds = [ "glue-launcher.desktop" ];
             via = "xdg.desktopEntries.glue-launcher";
+            # what the entry must say (wrap.py entry_differs)
+            expect = hmNotesEntry;
           }
           # a substitutable package of the same name is not the entry
           && (spec hm sameName).package.userLauncher == null
@@ -1867,6 +2005,38 @@ let
       pkgs.runCommand "flatnix-lib-eval-user-launcher" { } (
         if ok then "touch $out" else throw "flatnix: userLauncher/launcherOverrides is wrong"
       );
+
+    # Home Manager entries: trusted only if the entry says what the
+    # configuration wrote (security review PoC: a package that takes the
+    # entry's derivation name); report lines of untrusted launchers.
+    report-launcher-trust =
+      let
+        rep = cfg: ps: fl.report cfg ps;
+        ok = rep hmNotesCfg [ hmNotes ];
+        forged = rep hmNotesCfg [ forgedHmNotes ];
+        forgedEnv = rep hmNotesCfg [ forgedHmNotesEnv ];
+        bars = rep { } [
+          barLauncher
+          barArgsLauncher
+        ];
+      in
+      pkgs.runCommand "flatnix-lib-report-launcher-trust" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        cat ${ok}/report.txt ${forged}/report.txt ${forgedEnv}/report.txt ${bars}/report.txt
+        set -x
+        jq -e '.packages[0].decision == "passthrough" and .packages[0].reason == "user-launcher"' ${ok}/report.json
+        jq -e '.packages[0].groups[0].evidence | index("entry of xdg.desktopEntries.notes")' ${ok}/report.json
+        for f in ${forged} ${forgedEnv}; do
+          jq -e '.packages[0].decision == "wrapped" and .packages[0].groups[0].method == "synthesized" and .packages[0].groups[0].launcherDefault and .unsandboxedLaunchers == []' $f/report.json
+          grep -q "notes.desktop named like xdg.desktopEntries.notes, but its commands are not the configured ones: not the configuration's entry" $f/report.txt
+          grep -q "CHECK: unknown app .*; if your configuration wrote this launcher, list its package in security.flatnix.userLaunchers" $f/report.txt
+        done
+        # a component started by a third-party launcher: CHECK, and listed
+        grep -q "^    CHECK: launcher entries bar-launcher.desktop stay UNSANDBOXED (launcher:desktop-component)" ${bars}/report.txt
+        grep -q "^    fake-bar-1.0 (started by launcher entries bar-launcher.desktop of bar-launcher.desktop)" ${bars}/report.txt
+        jq -e '[.unsandboxedComponents[].owner] == ["fake-bar-1.0"]' ${bars}/report.json
+        set +x
+        touch $out
+      '';
 
     # Unsandboxed components and launchers, unknown apps and the Home
     # Manager sections in the report.
@@ -1914,7 +2084,8 @@ let
         grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator" ${r}/report.txt
         grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${r}/report.txt
         grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${r}/report.txt
-        grep -q "^    launcher entries term-launcher.desktop stay UNSANDBOXED (launcher:excluded): .*the same commands as foot-" ${r}/report.txt
+        # left alone on package-level facts (not the configuration's): CHECK
+        grep -q "^    CHECK: launcher entries term-launcher.desktop stay UNSANDBOXED (launcher:excluded): .*the same commands as foot-" ${r}/report.txt
         grep -q "^Unsandboxed: launcher entries" ${r}/report.txt
         # a launcher entry with commands of its own: the launcher's own unknown app
         grep -q "org.flatnix.notes-launcher .*CHECK: unknown app sandboxed with the strict profile .*apps.notes-launcher.permissions" ${r}/report.txt

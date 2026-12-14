@@ -13,7 +13,15 @@ import re
 import sys
 
 from .context import ContextError, is_valid_app_id, parse_finish_args
-from .wrap import STORE_PATH_RE, BuildError, Plan, store_root, write_outputs, write_profile_only
+from .wrap import (
+    STORE_PATH_RE,
+    UNKNOWN_METHODS,
+    BuildError,
+    Plan,
+    store_root,
+    write_outputs,
+    write_profile_only,
+)
 
 
 def _attrs(path=None):
@@ -180,7 +188,6 @@ def cmd_check_profile(argv):
     return 1 if bad else 0
 
 
-UNKNOWN_METHODS = ("synthesized", "own-id")
 GROUP_KEYS = (
     "appId",
     "method",
@@ -193,6 +200,9 @@ GROUP_KEYS = (
     "innerSandboxDisabled",
     "layers",
     "launcher",
+    "launcherDefault",
+    "launcherTrusted",
+    "launcherTargets",
     "evidence",
     "pname",
 )
@@ -241,8 +251,9 @@ def _row_lines(r):
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
     if r["reason"] == "home-manager-path":
         out.append(
-            "    (Home Manager's packages are wrapped by its own module: see the Home"
-            " Manager sections below or home-manager.users.<user>.home.flatnixReport)"
+            "    (Home Manager's packages are wrapped by its own module: see its user's"
+            " Home Manager section below, if it loads the flatnix module, or"
+            " home-manager.users.<user>.home.flatnixReport)"
         )
     if r.get("unsandboxedGui") and r["reason"] != "desktop-component":
         out.append(
@@ -294,7 +305,11 @@ def _row_lines(r):
             )
             continue
         if g.get("passthrough") and g.get("launcher"):
-            loud = any("UNSANDBOXED" in x for x in g.get("evidence") or [])
+            # loud: an app started unsandboxed through glue, or an entry the
+            # configuration did not write (left alone on package-level facts)
+            loud = any("UNSANDBOXED" in x for x in g.get("evidence") or []) or (
+                g.get("launcherTrusted") is False
+            )
             out.append(
                 "    {}launcher entries {} stay UNSANDBOXED ({}): {}".format(
                     "CHECK: " if loud else "",
@@ -305,7 +320,7 @@ def _row_lines(r):
             )
             continue
         flags = []
-        if g.get("launcher") and g.get("evidence"):
+        if (g.get("launcher") or g.get("launcherDefault")) and g.get("evidence"):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g):
             # a key with a dot is an app ID (common-options.nix `apps`)
@@ -315,7 +330,12 @@ def _row_lines(r):
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
-                " exclude it"
+                " exclude it{}".format(
+                    "; if your configuration wrote this launcher, list its package in"
+                    " security.flatnix.userLaunchers"
+                    if g.get("launcherDefault")
+                    else ""
+                )
             )
         if g.get("source") == "strict" and g.get("heuristicCandidates"):
             # never adopted automatically (see appid.resolve step 5)
@@ -383,6 +403,18 @@ def cmd_report(argv):
         for r in rows
         for c in r.get("desktopComponents") or []
         if not c.get("sandboxed")
+    ] + [
+        # components started by launcher entries of another package
+        {
+            "package": r["package"],
+            "owner": t,
+            "evidence": g.get("evidence") or [],
+            "desktopFiles": g.get("desktopFiles") or [],
+        }
+        for r in rows
+        for g in r["groups"]
+        if g.get("launcher") and g.get("passthrough") == "launcher:desktop-component"
+        for t in g.get("launcherTargets") or []
     ]
     launchers = [
         {
@@ -445,7 +477,13 @@ def cmd_report(argv):
                     "    {!s:<40} {}\n".format(
                         c["owner"]
                         if c["owner"] == c["package"]
-                        else "{} (in {})".format(c["owner"], c["package"]),
+                        else "{} ({} {})".format(
+                            c["owner"],
+                            "started by launcher entries {} of".format(",".join(c["desktopFiles"]))
+                            if c.get("desktopFiles")
+                            else "in",
+                            c["package"],
+                        ),
                         "; ".join(c["evidence"]),
                     )
                 )

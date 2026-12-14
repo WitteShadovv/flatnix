@@ -708,9 +708,9 @@ in
         own entries' commands, and is otherwise sandboxed as an unknown app.
         ${
           if isNixOS then
-            "Home Manager's `xdg.desktopEntries` are recognised without this (in the Home Manager module)."
+            "Home Manager's `xdg.desktopEntries` are recognised without this (in the Home Manager module), by name and by the entry saying what is configured (its commands, name, icon)."
           else
-            "`xdg.desktopEntries` are recognised without this."
+            "`xdg.desktopEntries` are recognised without this, by name and by the entry saying what is configured (its commands, name, icon)."
         } They must also be installed.
       '';
     };
