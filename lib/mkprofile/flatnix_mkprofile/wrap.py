@@ -1840,7 +1840,8 @@ class Plan:
 
     def spawn_access_per_app(self, g):
         """Whether an apps.<key>.spawn of the group is set (the report marks
-        only these while Spawn is off, docs/spawn.md 2.4)."""
+        only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
+        with zypak is a build error, 6.2)."""
         return any(ent.get("spawn") is not None for _, ent in self.override_entries(g))
 
     def spawn_access(self, g):
@@ -1856,9 +1857,6 @@ class Plan:
         if v is not None and v not in SPAWN_ACCESS:
             raise BuildError(f"options.spawn: invalid value {v!r}")
         return v
-
-    def explicit_spawn(self, g):
-        return any(ent.get("spawn") is not None for _k, ent in self.override_entries(g))
 
     def override_entries(self, g):
         """[(key, entry)] in application order: appId-keyed, then pname-keyed."""
@@ -2616,7 +2614,7 @@ class Plan:
             spawn = self.spawn_access(g)
             if g.inner and g.inner[3] == "zypak":
                 # docs/spawn.md 6.2: zypak needs sandbox-mode Spawn
-                if spawn == "none" and self.explicit_spawn(g):
+                if spawn == "none" and self.spawn_access_per_app(g):
                     raise BuildError(
                         f'{g.app_id}: chromiumSandbox = "zypak" needs spawn = "sandbox"'
                         ' (or "all"), but apps.<name>.spawn is "none"'
