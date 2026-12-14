@@ -631,6 +631,71 @@ class FhsMode(unittest.TestCase):
             finally:
                 W.STORE = old
 
+    def test_glibc_etc_from_pt_interp(self):
+        # F3: the loaders' store paths come from PT_INTERP of the root's
+        # libraries, not from store names
+        import tempfile
+
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                # loader packages with names no name rule would match, and a
+                # decoy that looks like glibc but no library names
+                l64, l32, decoy = store + "/a-libc64", store + "/b-libc32", store + "/c-glibc-2.40"
+                for d in (l64, l32, decoy):
+                    os.makedirs(d + "/lib")
+                    os.makedirs(d + "/etc")
+                    open(d + "/etc/rpc", "w").close()
+                with open(l64 + "/lib/libc.so.6", "wb") as fh:
+                    fh.write(_elf_with_interp(2, l64 + "/lib/ld.so"))
+                with open(l32 + "/lib/libc.so.6", "wb") as fh:
+                    fh.write(_elf_with_interp(1, l32 + "/lib/ld.so"))
+                with open(decoy + "/lib/libz.so", "wb") as fh:
+                    fh.write(_elf_with_interp(2, "/lib64/ld-linux-x86-64.so.2"))
+                rootfs = store + "/r-rootfs"
+                for d in ("usr/lib64", "usr/lib32"):
+                    os.makedirs(f"{rootfs}/{d}")
+                os.symlink("/usr/lib64", rootfs + "/lib64")  # alias, skipped
+                os.symlink(l64 + "/lib/libc.so.6", rootfs + "/usr/lib64/libc.so.6")
+                os.symlink(decoy + "/lib/libz.so", rootfs + "/usr/lib64/libz.so")
+                os.symlink(l32 + "/lib/libc.so.6", rootfs + "/usr/lib32/libc.so.6")
+                os.symlink("/usr/lib32/libc.so.6", rootfs + "/usr/lib64/libc32-alias")
+                p = self.plan({"rootfs": rootfs, "triplet": "aarch64-linux-gnu"})
+                closure = [l64, l32, decoy, rootfs]
+                self.assertEqual(p.fhs_glibc_etc(rootfs, closure), [l64 + "/etc", l32 + "/etc"])
+                # a loader outside the closure is never named
+                self.assertEqual(p.fhs_glibc_etc(rootfs, [l64, rootfs]), [l64 + "/etc"])
+                conf = W.fhs_ld_so_conf(p.fhs_env)
+                self.assertIn("/usr/lib/aarch64-linux-gnu", conf)
+                self.assertFalse(any("x86_64" in d for d in conf))
+            finally:
+                W.STORE = old
+
+
+def _elf_with_interp(cls, interp):
+    """A minimal little-endian ELF (class 1 = 32-bit, 2 = 64-bit) with one
+    PT_INTERP program header naming `interp`."""
+    import struct
+
+    data = interp.encode() + b"\0"
+    if cls == 2:
+        phoff, phentsize = 64, 56
+        hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+        hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0)
+        off = phoff + phentsize
+        ph = struct.pack("<IIQQQQQQ", 3, 4, off, 0, 0, len(data), len(data), 1)
+    else:
+        phoff, phentsize = 52, 32
+        hdr = b"\x7fELF" + bytes([1, 1, 1]) + b"\0" * 9
+        hdr += struct.pack("<HHIIIIIHHHHHH", 3, 3, 1, 0, phoff, 0, 0, 52, phentsize, 1, 40, 0, 0)
+        off = phoff + phentsize
+        ph = struct.pack("<IIIIIIII", 3, off, 0, 0, len(data), len(data), 4, 1)
+    return hdr + ph + data
+
 
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):

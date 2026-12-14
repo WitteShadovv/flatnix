@@ -267,6 +267,13 @@ let
         );
         extraPreBwrapCmds = if given != null then "" else toString (a.extraPreBwrapCmds or "");
         privateTmp = a.privateTmp or false;
+        # multiarch triplet of the /etc/ld.so.conf entries (x86_64-linux-gnu,
+        # aarch64-linux-gnu, ...)
+        triplet =
+          let
+            pl = pkgs.stdenv.hostPlatform.parsed;
+          in
+          "${pl.cpu.name}-${pl.kernel.name}-${pl.abi.name}";
       };
 
   # Extra exportReferencesGraph roots of an FHS package: the root and the init.

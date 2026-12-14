@@ -329,7 +329,8 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     fhs = { binSh = "${bash}/bin/sh"; usrBinEnv = "${coreutils}/bin/env"; };
     # null, or for a buildFHSEnv package (architecture.md 5.10):
     fhsEnv = { disabled = false; rootfs = "${package.fhsenv}"; init = "<eval-time init script>";
-               multiArch; extraBwrapArgs = [ … ]; extraPreBwrapCmds = "…"; privateTmp; };   # or { disabled = true; }
+               multiArch; extraBwrapArgs = [ … ]; extraPreBwrapCmds = "…"; privateTmp;
+               triplet = "x86_64-linux-gnu"; };   # or { disabled = true; }
     extraPath = [ "${flatpak-xdg-utils}/bin" "${coreutils}/bin" "${bash}/bin" ];
     propagated = [ /* wrapped propagatedUserEnvPkgs store paths (eval-time) */ ];
     profileDefaults = { hostClosures; seccomp.filtersDir = "${seccomp-filters}"; tools = { bwrap; xdgDbusProxy;
