@@ -127,6 +127,44 @@ in
     fi
   '';
 
+  # NixOS default mode (docs/spawn.md 2.2): a package installed without
+  # services.flatpak.enable (environment.systemPackages, a user's packages)
+  # can still bring its own org.freedesktop.portal.Flatpak.service, and the
+  # bus would then pick one of the two. Checked when the system is built,
+  # not evaluated: the module only looks at what the packages contain, by
+  # file name and the generic D-Bus key, never at a program name. Any such
+  # file whose SystemdService= is not flatnix's unit fails the build.
+  portalConflictCheck =
+    packages:
+    pkgs.runCommand "flatnix-spawn-portal-conflict"
+      {
+        packages = map toString packages;
+        __structuredAttrs = true;
+      }
+      ''
+        for p in "''${packages[@]}"; do
+          f="$p/share/dbus-1/services/org.freedesktop.portal.Flatpak.service"
+          if [ -e "$f" ] && ! grep -qx 'SystemdService=${unitName}.service' "$f"; then
+            echo "security.flatnix.spawn: a package of this system provides its own" >&2
+            echo "org.freedesktop.portal.Flatpak D-Bus service without" >&2
+            echo "services.flatpak.enable:" >&2
+            echo "  $f" >&2
+            echo "flatnix's own Spawn service (flatnix-flatpak-portal.service) needs the" >&2
+            echo "same bus name, and which of the two the session bus would start is not" >&2
+            echo "defined. Choose one:" >&2
+            echo "  - remove that package (or its D-Bus service) from the system or user" >&2
+            echo "    packages;" >&2
+            echo "  - set services.flatpak.enable = true; plus" >&2
+            echo "    security.flatnix.spawn.interceptFlatpakPortal = true; (the system's" >&2
+            echo "    flatpak-portal then serves flatnix apps through flatnix-spawn);" >&2
+            echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)." >&2
+            echo "See docs/spawn.md section 2.2." >&2
+            exit 1
+          fi
+        done
+        touch "$out"
+      '';
+
   # Whether a flatpak-portal version may front flatnix-spawn: Spawn version
   # 6 (usr-fd, SHARE_PIDS; >= 1.12), the CVE-2021-21261 fix (env-fd) and
   # the CVE-2026-133845 fix (each fd handle of a Spawn call used once;

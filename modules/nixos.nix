@@ -434,6 +434,13 @@ in
       })
       (mkIf (!intercept && !flatpakEnabled) {
         services.dbus.packages = [ spawnWiring.dbusService ];
+        # A Flatpak portal from a package (no services.flatpak.enable) fails
+        # the build: system/user packages and every D-Bus service package.
+        system.checks = [
+          (spawnWiring.portalConflictCheck (
+            config.services.dbus.packages ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users)
+          ))
+        ];
         systemd.user.services.${spawnWiring.unitName} = {
           description = "flatpak portal (Spawn for flatnix apps)";
           partOf = [ "graphical-session.target" ];
