@@ -140,10 +140,21 @@ pub fn add_root_args(bw: &mut Bwrap, fhs: &Fhs, closure: &BTreeSet<String>) -> R
     bw.add_data("fhs-ld-so-conf", conf.as_bytes(), "/etc/ld.so.conf");
     bw.add(&["--size", CACHE_DIR_SIZE, "--tmpfs", CACHE_DIR]);
     bw.add(&["--symlink", CACHE_FILE, "/etc/ld.so.cache"]);
-    // The FHS root's glibc (64- and 32-bit) looks for <glibc>/etc/ld.so.cache
-    // (nixpkgs patch): a read-only tmpfs over that directory with the two
-    // links and the directory's own rpc file, exactly as nixpkgs' FHS bwrap.
-    // These are the only mounts onto store subpaths (I5 exception, read-only).
+    add_glibc_etc_args(bw, fhs, closure)
+}
+
+/// The `<glibc>/etc` links of every glibc of the FHS root (64- and 32-bit,
+/// `fhs.glibcEtc`): nixpkgs' glibc looks for `<glibc>/etc/ld.so.cache`
+/// and `ld.so.conf` (compiled in), and nixpkgs' FHS bwrap puts a read-only
+/// tmpfs over that directory with links to `/etc/ld.so.cache` and
+/// `/etc/ld.so.conf` and the directory's own `rpc` file. Links, never
+/// copies: whatever `/etc` the running container has wins, so the same
+/// mounts serve FHS mode (`/etc/ld.so.cache` -> the init's cache) and a
+/// relaunch with a caller-supplied `/usr` (`/etc/ld.so.cache` -> the
+/// runtime's, e.g. pressure-vessel's link into `$XDG_RUNTIME_DIR`). These
+/// are the only mounts onto store subpaths (I5 exception, read-only); they
+/// must come after the store binds.
+pub fn add_glibc_etc_args(bw: &mut Bwrap, fhs: &Fhs, closure: &BTreeSet<String>) -> Result<()> {
     for g in &fhs.glibc_etc {
         let root = util::store_root(g).unwrap_or_default();
         if !closure.contains(&root) || *g != format!("{}/etc", root) {
