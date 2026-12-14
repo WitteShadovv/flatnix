@@ -16,6 +16,11 @@
   extraPackagesToWrap ? cfg.extraPackagesToWrap,
   hostClosures,
   tools ? { },
+  # Launchers the configuration wrote (lib/wrapPackage.nix userLauncherOf):
+  # the store paths of `userLaunchers`, and (Home Manager) what each
+  # `xdg.desktopEntries.<key>` says, by derivation name ("<key>.desktop").
+  userLaunchers ? cfg.userLaunchers,
+  desktopEntries ? { },
 }:
 let
   common = import ./common-options.nix { inherit lib pkgs; };
@@ -68,6 +73,11 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
+    inherit (cfg) desktopComponents;
+    userLaunchers = {
+      paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
+      inherit desktopEntries;
+    };
     exclude = lib.unique (map (e: if lib.isString e then e else lib.getName e) exclude);
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
@@ -281,6 +291,8 @@ in
   unwrapped = ps: lib.unique (map original (lib.filter lib.isDerivation ps));
 
   report = ps: flatnixLib.report wrapCfg ps;
+  # The same with other reports appended (`[ { label; report; } ]`).
+  reportWith = ps: sections: flatnixLib.reportWithSections wrapCfg ps sections;
 
   # Non-dotted `apps` keys (package names) among `keys` that match no
   # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]

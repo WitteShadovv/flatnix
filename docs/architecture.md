@@ -74,7 +74,33 @@ What remains author-controlled is the system-component decision (§5.1 rule
 3): a package that ships a session file, a portal backend, a system D-Bus
 service, a pkexec action or a system unit *that starts its own programs* is
 not sandboxed. The build log and the report flag such packages when they
-also have launcher entries.
+also have launcher entries. The desktop-component decision (§5.1.1) has the
+same property: its signals (privileged Wayland protocol client code, a
+graphical-session user unit, a session-infrastructure D-Bus service) are
+declared by the package, so a malicious package could use them to stay
+unsandboxed. The units and D-Bus services must start the package's own
+programs; the Wayland signal is read from the programs the package runs,
+which may include another package's program that one of its scripts names
+(the evidence then shows that chain), and two interface names in a binary
+are trivial to forge. The mitigations are the same kind: every detected
+component is listed with its evidence in a section of its own in the
+report, and `desktopComponents = "report-only"` sandboxes them anyway
+(`extraPackagesToWrap` does so for one package).
+
+Launcher-only packages (§5.1.2) are the opposite case: a package's own
+attributes never make it trusted. A launcher entry gets an app's identity,
+or is left alone because its target is not sandboxed, only when every
+command it runs (main `Exec` and every action) is one of that target
+package's own entries' commands, so it can do nothing the target's own
+entries cannot. Anything more is trusted only when the user's configuration
+vouches for the launcher: Home Manager's `xdg.desktopEntries` (matched by
+name, only for a local-only `makeDesktopItem` output, and only if the entry
+says what the configuration wrote: its commands, `Name`, `Icon` and
+`Path`) or `security.flatnix.userLaunchers` (matched by store path).
+`preferLocalBuild`, `allowSubstitutes` and the derivation name are
+package-declared and say nothing about who wrote a package. Entries left
+alone on package-level facts alone (not the configuration's) are marked
+`CHECK` in the report.
 
 Security invariants. Every component must keep these. Tests check them.
 
@@ -317,6 +343,13 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    When such a package also has qualifying desktop entries, the build log
    warns and the report marks it `CHECK` (they stay unsandboxed).
    `extraPackagesToWrap` overrides this.
+3a. **Desktop components** (§5.1.1). The result is passthrough (reason
+   `desktop-component`) if the package's programs need privileges that no
+   sandbox gives, with `desktopComponents = "unsandboxed"` (the default).
+   `report-only` and `extraPackagesToWrap` sandbox it anyway.
+3b. **Launcher-only packages** (§5.1.2). A package with nothing but desktop
+   entries and icons is grouped by the programs its entries start. This is
+   checked before 3a: a launcher's signals would be its targets'.
 4. **Grouping (aggregates).** Every qualifying desktop file is attributed to
    its *owner*: the store path prefix of `realpath(file)`. Owners that are
    flatnix wrappers are left untouched: `<owner>/nix-support/flatnix-manifest.json`
@@ -351,6 +384,188 @@ Decision rationale: wrapping all of `bin/*` of a GUI package is the
 conservative choice. An app must not be reachable unsandboxed under another
 binary name. Packages that are mainly CLI tools are handled by rules 2, 3
 and 5 instead of by leaving binaries unwrapped.
+
+#### 5.1.1 Desktop components
+
+A desktop component is part of the session itself: a bar, shell, dock,
+launcher, notification daemon, OSD, lock screen, display configuration tool,
+on-screen keyboard or portal backend. It needs what a Flatpak-equivalent
+sandbox withholds by design (the compositor hides the privileged Wayland
+globals from security-context clients; the D-Bus proxy lets no app own
+session-infrastructure names), so sandboxing it only breaks it. The
+built-in excludes name a few such programs; everything else is detected
+from generic signals, never from program names (`component.py`). Only
+owners (§5.1 rule 4) with qualifying entries are examined, and only their
+own files count:
+
+* **Privileged Wayland clients.** The owner's executables and the `Exec`
+  targets of its entries are followed through wrapper scripts and binary
+  wrappers (store paths of executables they name, at most 4 hops) and the
+  `DT_NEEDED` closure of every ELF reached (resolved through `DT_RUNPATH`).
+  The `.rodata` sections are searched for the interface names of the
+  privileged globals that sway hides from security-context clients (the
+  set `vm-wayland` checks), in six capability families: layer shell,
+  session lock, window management (foreign toplevel, workspaces), screen
+  capture, output control (output management, power, gamma) and input
+  injection (virtual keyboard/pointer, input method v2, transient seat).
+  Client code of **two or more families** marks a component. Names in a
+  file reached as a program (the owner's executables, its entries' `Exec`
+  targets, the programs their wrappers exec) count in full, and so do names
+  in a library of the owner's own outputs or of the same package as the
+  program that loads it. A library of another package adds **at most one
+  family**, and only one the programs did not already have.
+  * One family is not enough: toolkits and apps compile in optional support
+    for one protocol (gpui-based Zed and KDE apps through LayerShellQt
+    carry the layer shell).
+  * Toolkit libraries are not the app: gtk-layer-shell (>= 0.10) and
+    gtk4-layer-shell (>= 1.1) implement both the layer shell and the session
+    lock, so every GTK app that links them would otherwise count two
+    families (measured on nixpkgs: terminals, editors and viewers of
+    several desktops). The price: a component whose second family comes
+    only from such a library (and that ships no session unit or service)
+    is not detected; it fails closed (sandboxed).
+  * Hidden globals that ordinary programs bind are not signals:
+    `zxdg_output_manager_v1` (GTK 4, Qt 5, SDL 3, Electron), keyboard
+    shortcuts inhibit (GTK 4, SDL 3, Electron), wlr/ext data control
+    (Qt 6's QtWaylandClient and mpv use it for the clipboard), security
+    context (sandbox engines), DRM lease (VR runtimes).
+  * Protocol catalogs: the Rust `wayland-protocols` crates compile the
+    client code of a whole protocol collection into every program that
+    uses them (Tauri apps carry every staging and wlr protocol). A file
+    that also carries an interface that no current client binds (Weston's
+    fullscreen shell and input method v1, the deprecated wlr input
+    inhibitor) or only sandbox engines bind (security context) is such a
+    catalog; its names are ignored.
+  The scan reads at most 400 files per package and only `.rodata` (the
+  whole file when there are no section headers); results are cached per
+  file within one build (tenths of a second for Qt, GTK and Electron apps).
+  A crafted file cannot make it slow: the section ranges are clamped,
+  sorted and merged (each byte is searched once), at most 256 MiB are
+  searched per file and 1 GiB per package, and at most 256 `DT_NEEDED`
+  entries and 64 `RUNPATH` directories are looked up per ELF. The evidence
+  names the chain from the owner's own program to the file, marking files
+  of other packages.
+* **Session units.** A systemd user unit (any unit directory) with
+  `PartOf=`, `BindsTo=`, `Requisite=` or `Requires=` in `[Unit]`, or
+  `WantedBy=`, `RequiredBy=` or `UpheldBy=` in `[Install]`, naming
+  `graphical-session.target`, `graphical-session-pre.target` or a
+  `wayland-session*.target`, whose commands start the owner's programs.
+  Not a signal: a unit whose `BusName=` is not a session-infrastructure
+  name (below) and is either one of the owner's own names (a desktop ID
+  without `.desktop`, or the `Name=` of one of its D-Bus activation files)
+  or the unit is the `SystemdService=` of one of its activation files. Such
+  a unit is an app's D-Bus-activated or single-instance service (a file
+  manager's `FileManager1` unit, a terminal's `app-<id>.service`), started
+  on demand. Nor is a service started by a socket of its own (the owner
+  ships `<name>.socket`, or the unit `Requires=`/`BindsTo=`/`Requisite=`
+  `%N.socket` or `<name>.socket`): an app's on-demand server mode (a
+  terminal's server), even when its `[Install]` names the session. A unit
+  present in several unit directories is listed once.
+* **Session-infrastructure D-Bus services.** A session D-Bus service for
+  `org.freedesktop.Notifications`, `org.kde.StatusNotifierWatcher`,
+  `org.freedesktop.ScreenSaver`, `org.a11y.Bus` or
+  `org.freedesktop.impl.portal.*` whose `Exec=` (or `SystemdService=`)
+  starts the owner's programs. None of these is an own-name of any Flathub
+  app (a lib test checks the DB). `org.freedesktop.secrets` is not a
+  signal: KeePassXC and Enpass own it sandboxed on Flathub.
+
+A component package passes through (reason `desktop-component`; its
+qualifying entries are listed as staying unsandboxed). In an aggregate, a
+component owner is excluded like an excluded package (§5.1 rule 4); an
+aggregate whose entries all belong to components passes through with
+reason `desktop-component` too. When several files contribute, the Wayland
+evidence states the families once, then, per file, the families that file
+added. The
+manifest's `desktopComponents` records the mode and, per detected owner,
+the evidence and whether it ended up sandboxed; the report lists every
+unsandboxed one in its own section, with the evidence.
+
+#### 5.1.2 Launcher-only packages
+
+A package whose outputs hold nothing but `share/applications`,
+`share/icons`, `share/pixmaps` and `nix-support` (what `makeDesktopItem` and
+Home Manager's `xdg.desktopEntries` build) is a launcher. This is decided
+before the desktop-component signals (§5.1.1), which would otherwise read
+a foreign `Exec` target's signals as the launcher's. Each
+`Type=Application` entry is classified by the program its `Exec` starts,
+and the target's package is classified as if it were installed itself
+(with the user's `apps.<pname>` entry of that package, which the spec
+carries as `launcherOverrides` for local-only packages and user
+launchers).
+
+An entry **repeats the target's own commands** when every `Exec` line of
+it, the main one and every `[Desktop Action]`, starts without an `env`
+prefix the very program (same `realpath`) of one of the target package's
+own desktop entries or actions, with the same arguments apart from the
+file field codes `%f %F %u %U`. A line with any other field code never
+matches: the desktop expands `%c` to the entry's `Name`, `%i` to
+`--icon <Icon>` and `%k` to the entry's path, all chosen by the launcher,
+and the deprecated codes are desktop-specific. Such an entry can do
+nothing the target's own entries cannot.
+
+An entry is **written by the configuration** (`spec.package.userLauncher`)
+when the module vouches for it: the package is in
+`security.flatnix.userLaunchers` (compared by store path), or, in the Home
+Manager module, it is a local-only derivation named `<key>.desktop` for a
+key of `xdg.desktopEntries` (Home Manager builds each with
+`makeDesktopItem { name = <key>; }`), the entry's desktop ID is
+`<key>.desktop`, and the entry says what that key configures
+(`spec.package.userLauncher.expect`): the `Exec` of the entry and of each
+action exactly (no other action has an `Exec`), and its `Name`, `Icon`
+and `Path` (`settings` override the options, as in `makeDesktopItem`). Its
+commands may use no field code but `%f %F %u %U %c %i`, and with `%c` or
+`%i` it may have no translated `Name`/`Icon`. A package that only takes
+the name thus runs nothing but the configuration's commands. Package
+attributes such as `preferLocalBuild`, `allowSubstitutes` and the
+derivation name are never trust: any flake or overlay package built with a
+trivial builder has them. An entry named like one but saying something
+else is classified as any other (rule 5), and the report says why.
+
+1. The target is excluded, a system or desktop component, disabled, or
+   unmatched under `defaultPolicy = "unsandboxed"`: the entry is left alone
+   (reason `launcher:<reason of the target>`) if it repeats the target's
+   own commands or the configuration wrote it. A target without desktop
+   entries of its own that has desktop-component signals (§5.1.1; a shell
+   or bar its runtime starts) is a desktop component too: the entry is
+   left alone (`launcher:desktop-component`) if the configuration wrote it
+   or every command starts one of the target's own programs with no
+   arguments but `%f %F %u %U`. Under `desktopComponents = "report-only"`
+   it is not, and the report says the component is sandboxed. The report
+   lists components left alone this way under the desktop components too.
+2. The target is already a flatnix wrapper: left alone
+   (`launcher:already-wrapped`) if every command starts one of the
+   wrapper's programs (they sandbox themselves), or the configuration
+   wrote it. The report does not list these as unsandboxed.
+3. The target is an app (its classification is `wrapped`): the entry is
+   sandboxed **as that app** (its metainfo, desktop IDs, Flathub entry,
+   `apps` entries, closure) if it repeats the commands of one of the app's
+   groups (that group's identity), or the configuration wrote it (the
+   group whose entry or program starts the same file). A Home Manager
+   entry for `gnome-calculator` is `org.gnome.Calculator` from Flathub,
+   whatever the entry is called. No app-ID alias file is written (the
+   target package ships one; two would collide in `buildEnv`).
+4. Glue that the configuration wrote: the configuration wrote the entry,
+   and the target is a store path without an app identity that holds one
+   file or nothing but `bin/`, `sbin/`, `libexec/` (`writeShellScript`,
+   `writeShellScriptBin`, a small compiled helper), or a program found
+   through `PATH`. Left alone (reason `user-launcher`): the configuration
+   is trusted (§1), and a program without desktop entries is not sandboxed
+   when run from a terminal either. A glue script that starts a package
+   with an app identity by store path is flagged `CHECK` in the report:
+   that app runs unsandboxed through it (call the installed, wrapped
+   program by name).
+5. Anything else (an action or arguments of its own, another program of
+   the package, an `env` prefix, a shell): the entry is wrapped as the
+   launcher package's own app, which never takes a Flathub identity from
+   its own names (`appid.resolve(adopt=False)`: they would only
+   corroborate the target's program). It is usually `synthesized`, strict,
+   and marked `CHECK` as an unknown app; `apps.<id>.appId` or
+   `userLaunchers` gives it an identity.
+
+The report lists every entry left alone under `Unsandboxed: launcher
+entries`, with all its `Exec` lines (store hashes elided) and why. The
+heuristic alias adoption of §5.2 step 5 is not involved: rule 3 uses the
+target package's own resolution, never a guessed Flathub match.
 
 ### 5.2 App ID resolution (per group)
 
@@ -405,7 +620,12 @@ and the rest all run as `org.libreoffice.LibreOffice`). Flatpak does the same
 with `<appid>.*.desktop` exports.
 
 `defaultPolicy = "unsandboxed"` turns steps 6a and 6b into passthrough
-(reason `unmatched`).
+(reason `unmatched`). With the default `strict`, the report marks every such
+group (`own-id` or `synthesized`, strict source) that no `apps.*` entry
+touches with `CHECK: unknown app sandboxed with the strict profile (no
+network, no bus names, no host files)`: an unknown app that needs more
+fails silently otherwise. `defaultPolicy` is this switch; no separate
+option exists for it.
 
 ### 5.3 Permission merge (mkprofile)
 

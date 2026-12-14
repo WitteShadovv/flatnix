@@ -13,6 +13,8 @@
 #                                 wrapped packages, no warnings or failed
 #                                 assertions, nix-store tool set.
 #   home-manager-standalone       the standalone activationPackage builds.
+#   report-home-manager-nixos     system.build.flatnixReport has a section
+#                                 with the user's own report.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -37,12 +39,28 @@ let
     pkgs.ripgrep # terminal-only -> passthrough at build time
   ];
 
-  hmUser.home = {
-    stateVersion = "26.05";
-    # nixpkgs and Home Manager are locked independently (both follow their
-    # unstable branches); the check is about release names, not flatnix.
-    enableNixpkgsReleaseCheck = false;
-    packages = homePackages;
+  hmUser = {
+    home = {
+      stateVersion = "26.05";
+      # nixpkgs and Home Manager are locked independently (both follow their
+      # unstable branches); the check is about release names, not flatnix.
+      enableNixpkgsReleaseCheck = false;
+      packages = homePackages;
+    };
+    # A launcher-only package (makeDesktopItem) that starts an app by store
+    # path with arguments of its own: the configuration wrote it, so it is
+    # wrapped as that app.
+    # Recognised only because the entry says what is configured here
+    # (commands of the entry and its actions, Name, Icon).
+    xdg.desktopEntries.calc-launcher = {
+      name = "Calculator launcher";
+      icon = "accessories-calculator";
+      exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
+      actions.basic = {
+        name = "Basic";
+        exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=basic";
+      };
+    };
   };
 
   nixos = nixpkgs.lib.nixosSystem {
@@ -61,6 +79,8 @@ let
         };
         users.users.alice.isNormalUser = true;
         security.flatnix.enable = true;
+        # inherited by the Home Manager module
+        security.flatnix.desktopComponents = "report-only";
         home-manager = {
           useUserPackages = true;
           useGlobalPkgs = true;
@@ -84,6 +104,7 @@ let
   };
 
   byName = list: n: lib.findFirst (x: lib.getName x == n) null list;
+  launcherOf = list: lib.findFirst (x: lib.hasPrefix "calc-launcher" (x.name or "")) null list;
   isWrapped = x: x != null && (x.flatnixWrapped or false);
   failed = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
 
@@ -135,6 +156,34 @@ in
     assert lib.assertMsg (
       hm.home ? flatnixReport
     ) "eval-home-manager-nixos: home.flatnixReport missing";
+    # ... and the NixOS report appends it
+    assert lib.assertMsg (
+      map (s: s.label) cfg.system.build.flatnixReport.flatnix.sections == [
+        "Home Manager user alice (home-manager.users.alice.home.flatnixReport)"
+      ]
+      &&
+        (builtins.head cfg.system.build.flatnixReport.flatnix.sections).path == "${hm.home.flatnixReport}"
+    ) "eval-home-manager-nixos: the NixOS report lacks the Home Manager section";
+    assert lib.assertMsg (
+      hm.security.flatnix.desktopComponents == "report-only"
+      && (byName hm.home.packages "swayimg").flatnixSpec.desktopComponents == "report-only"
+    ) "eval-home-manager-nixos: desktopComponents is not inherited";
+    assert lib.assertMsg (
+      launcherOf hm.home.packages != null
+      && isWrapped (launcherOf hm.home.packages)
+      &&
+        (launcherOf hm.home.packages).flatnixSpec.package.userLauncher == {
+          desktopIds = [ "calc-launcher.desktop" ];
+          via = "xdg.desktopEntries.calc-launcher";
+          expect = {
+            exec = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
+            name = "Calculator launcher";
+            icon = "accessories-calculator";
+            path = null;
+            actions.basic = "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=basic";
+          };
+        }
+    ) "eval-home-manager-nixos: the xdg.desktopEntries launcher is not trusted as the user's";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;
 
   eval-home-manager-standalone =
@@ -151,4 +200,19 @@ in
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
 
   home-manager-standalone = standalone.activationPackage;
+
+  # The NixOS report with the Home Manager user's section: the launcher
+  # entry is sandboxed as gnome-calculator (org.gnome.Calculator).
+  report-home-manager-nixos =
+    let
+      r = nixos.config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-home-manager-nixos" { } ''
+      cat ${r}/report.txt
+      grep -q "^=== Home Manager user alice (home-manager.users.alice.home.flatnixReport) ===$" ${r}/report.txt
+      sed -n '/^=== Home Manager user alice/,$p' ${r}/report.txt > hm.txt
+      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
+      grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
+      touch $out
+    '';
 }
