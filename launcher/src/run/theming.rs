@@ -3,7 +3,8 @@
 // [+] Host theming (architecture.md 6.3 K and 6.13, profile option
 // `hostTheming`): the host's GTK themes, the icon and cursor themes in the
 // user's home and the toolkit configuration (GTK 3/4 `settings.ini` and
-// `gtk.css`, qt5ct/qt6ct, Kvantum, `kdeglobals`), all read-only.
+// `gtk.css`, `kdeglobals`, the configuration directories of the selected Qt
+// plugins), all read-only.
 //
 // Every symlink is resolved on the host. A target must be in the store or
 // in one of the user's theme directories, so a link in a theme or config
@@ -29,13 +30,10 @@ pub const PRIVATE_CONFIG_ENTRIES: &[&str] = &["bookmarks", "servers"];
 
 /// Theme data directories of a share directory (system and user profiles,
 /// `$XDG_DATA_HOME`) that host theming mounts entry by entry, and what an
-/// entry is: GTK themes, Kvantum themes (Kvantum searches
-/// `$XDG_DATA_DIRS/Kvantum` in nixpkgs), KDE colour schemes.
-pub const THEME_DATA_DIRS: &[(&str, Entry)] = &[
-    ("themes", Entry::Dir),
-    ("Kvantum", Entry::Dir),
-    ("color-schemes", Entry::ColorScheme),
-];
+/// entry is: GTK themes, KDE Frameworks colour schemes. The theme
+/// directories of Qt plugins are found by the plugins' keys (run/mod.rs,
+/// `theme_data_dirs`).
+pub const THEME_DATA_DIRS: &[(&str, Entry)] = &[("themes", Entry::Dir), ("color-schemes", Entry::ColorScheme)];
 
 /// What a theme directory's entries are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -19,6 +19,8 @@
 #     with options.hostTheming = false the default palette; with no
 #     platform theme, the Qt 6 app follows the Settings portal's
 #     color-scheme (prefer-dark);
+#     with style=kvantum in qt5ct.conf, the Qt 5 app gets the Kvantum style
+#     (a value of the platform theme's configuration that is a style key);
 #   * the plugins come from the profiles' store paths (never the profiles),
 #     the mismatched plugin is skipped with a debug line, the dry run obeys
 #     the common bwrap invariants with the plugins' closures added.
@@ -382,6 +384,18 @@ in
               check(a["palette"]["window"] == f"#{CFG['kvProfileWindow']}", f"Qt 6 Kvantum palette {a['palette']}; Kvantum {a['kvantum']}")
               check(close(r["mode"], hexcolor(CFG["kvProfileWindow"])), f"Qt 6 Kvantum window {r['hex']}, expected #{CFG['kvProfileWindow']}: {r}")
               alice(f"printf '[General]\\ntheme=FlatnixKv\\n' > {CFGDIR}/Kvantum/kvantum.kvconfig")
+
+          with subtest("a style named by the platform theme's configuration (qt5ct.conf style=kvantum)"):
+              conf5 = f"{CFGDIR}/qt5ct/qt5ct.conf"
+              alice(f"cp {conf5} {conf5}.orig && sed -i 's/^style=.*/style=kvantum/; s/^custom_palette=.*/custom_palette=false/' {conf5}")
+              r = window_colour(f"QT_QPA_PLATFORMTHEME=qt5ct {QT5_BIN}", "flatnix-theming-qt5", "qt5-qt5ct-kvantum")
+              a = r["app"]
+              check(any(p.startswith(CFG["kvantum5"]) for p in a["plugins"]), f"Kvantum plugin not loaded via qt5ct.conf: {a['plugins']}")
+              # qt5ct's proxy style wraps the style it names: the app reports the
+              # proxy, the palette and the pixels are Kvantum's
+              check(a["palette"]["window"] == f"#{CFG['kvWindow']}", f"Qt 5 palette {a['palette']} with qt5ct.conf style=kvantum")
+              check(close(r["mode"], hexcolor(CFG["kvWindow"])), f"Qt 5 window {r['hex']} with qt5ct.conf style=kvantum: {r}")
+              alice(f"mv {conf5}.orig {conf5}")
 
           with subtest("hostTheming = false: the default palette"):
               for run, prof_path, orig, title, major, want in (

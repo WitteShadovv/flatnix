@@ -2,9 +2,10 @@
 //
 // [+] Host theming for Qt (architecture.md 6.13): which platform-theme and
 // style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
-// `QT_STYLE_OVERRIDE`, the style named by the qt5ct/qt6ct or KDE
-// configuration), where the host's Nix profiles have them, and whether a
-// plugin fits the app's Qt.
+// `QT_STYLE_OVERRIDE`, a style key in the configuration of the platform
+// theme), where the host's Nix profiles have them, and whether a plugin fits
+// the app's Qt. Nothing here knows a plugin by name: a plugin's
+// configuration and theme directories are those named like its keys.
 //
 // Plugins are code. Only plugin files whose realpath is in the store, found
 // in a plugin directory whose realpath is in the store (a Nix profile or a
@@ -397,53 +398,56 @@ impl Selection {
         }
     }
 
-    /// qt5ct / qt6ct (each plugin answers to both keys).
-    pub fn qtct(&self) -> bool {
-        self.platform.iter().any(|k| k == "qt5ct" || k == "qt6ct")
-    }
-
-    pub fn kde(&self) -> bool {
-        self.platform.iter().any(|k| k == "kde")
-    }
-
-    pub fn kvantum(&self) -> bool {
-        self.styles.iter().any(|k| k.starts_with("kvantum"))
-    }
-
     pub fn is_empty(&self) -> bool {
         self.platform.is_empty() && self.styles.is_empty()
     }
 
-    /// The configuration directories of `$XDG_CONFIG_HOME` the selection
-    /// reads.
-    pub fn config_dirs(&self) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        if self.qtct() {
-            v.extend(["qt5ct", "qt6ct"]);
-        }
-        if self.kvantum() {
-            v.push("Kvantum");
-        }
-        v
+    /// Every selected key, platform themes and styles.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.platform.iter().chain(self.styles.iter())
     }
 }
 
-/// A tiny INI reader (QSettings files): `value` of `key` in `[section]`.
-pub fn ini_get(text: &str, section: &str, key: &str) -> Option<String> {
-    let mut cur = String::new();
-    for line in text.lines() {
-        let l = line.trim();
-        if let Some(s) = l.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            cur = s.to_string();
-        } else if cur == section {
-            if let Some((k, v)) = l.split_once('=') {
-                if k.trim() == key {
-                    return Some(unquote(v.trim()));
-                }
-            }
-        }
+/// Names of the entries of `dir` that are named like one of `keys` (plugin
+/// keys, lower case), ignoring case: the configuration and data
+/// directories of a plugin are found by its keys (a platform theme or style
+/// that keeps its settings in `$XDG_CONFIG_HOME/<key>` or its themes in
+/// `<share>/<key>`), never by a list of known plugins. Sorted.
+pub fn key_named_entries<'a>(dir: &str, keys: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let keys: BTreeSet<&String> = keys.into_iter().collect();
+    if keys.is_empty() {
+        return Vec::new();
     }
-    None
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_name(n) && keys.contains(&n.to_lowercase()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The selected keys and every key of the `chosen` plugins (lower case).
+pub fn plugin_keys(chosen: &[Plugin], sel: &Selection) -> BTreeSet<String> {
+    sel.keys()
+        .cloned()
+        .chain(chosen.iter().flat_map(|p| p.meta.keys.iter().cloned()))
+        .collect()
+}
+
+/// Every value of an INI file (QSettings), unquoted: a platform theme's
+/// configuration names the style it applies by the style's key, so the
+/// values that equal a style plugin's key select that plugin.
+pub fn ini_values(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !(l.starts_with('[') || l.starts_with('#') || l.starts_with(';')))
+        .filter_map(|l| l.split_once('=').map(|(_, v)| unquote(v.trim())))
+        .filter(|v| !v.is_empty() && v.len() <= 256)
+        .collect()
 }
 
 fn unquote(v: &str) -> String {
@@ -462,69 +466,57 @@ pub fn read_conf(path: &str) -> Option<String> {
     util::read_to_string(path)
 }
 
-/// Keys of qt5ct.conf / qt6ct.conf whose values are file paths (comma
-/// separated for `stylesheets`).
-pub const QTCT_PATH_KEYS: &[(&str, &str)] = &[
-    ("Appearance", "color_scheme_path"),
-    ("Interface", "stylesheets"),
-    ("Appearance", "stylesheets"),
-];
-
-/// Rewrite the file paths in a qt5ct/qt6ct configuration so they resolve in
-/// the sandbox: a path below the host's qtct directory `host_dir` points at
-/// the same file below `sandbox_dir`; any other path is resolved with
-/// `resolve` (store targets only; `None` leaves the value unchanged).
-/// Returns the new text if something changed.
-pub fn rewrite_qtct_conf(
+/// Rewrite the file paths in a plugin's configuration file (INI) so they
+/// resolve in the sandbox: in every value (a comma-separated list is taken
+/// item by item), an absolute path below the host directory `host_dir`
+/// points at the same file below `sandbox_dir`; any other absolute path is
+/// resolved with `resolve` (store targets only; `None` leaves it as is).
+/// Everything else is kept byte for byte. Returns the new text if something
+/// changed.
+pub fn rewrite_conf_paths(
     text: &str,
     host_dir: &str,
     sandbox_dir: &str,
     resolve: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<String> {
-    let mut cur = String::new();
     let mut changed = false;
     let mut out = String::with_capacity(text.len() + 64);
     for line in text.split_inclusive('\n') {
-        let l = line.trim();
-        let body = line.trim_end_matches(['\n', '\r']);
-        let nl = &line[body.len()..];
-        if let Some(s) = l.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            cur = s.to_string();
-            out.push_str(line);
-            continue;
-        }
-        let Some((k, v)) = body.split_once('=') else {
+        let l = line.trim_start();
+        let Some(eq) = line
+            .find('=')
+            .filter(|_| !(l.starts_with('[') || l.starts_with('#') || l.starts_with(';')))
+        else {
             out.push_str(line);
             continue;
         };
-        if !QTCT_PATH_KEYS.iter().any(|(s, key)| *s == cur && *key == k.trim()) {
-            out.push_str(line);
-            continue;
-        }
-        let quoted = v.trim().starts_with('"');
-        let vals: Vec<String> = unquote(v.trim())
-            .split(',')
-            .map(|p| {
-                let p = p.trim();
-                if !p.starts_with('/') {
-                    return p.to_string();
-                }
-                if let Some(rest) = p.strip_prefix(host_dir).filter(|r| r.starts_with('/')) {
-                    return format!("{}{}", sandbox_dir, rest);
-                }
-                resolve(p).unwrap_or_else(|| p.to_string())
-            })
-            .collect();
-        let new = vals.join(", ");
-        if new != unquote(v.trim()) {
-            changed = true;
-            if quoted {
-                out.push_str(&format!("{}=\"{}\"{}", k, new, nl));
-            } else {
-                out.push_str(&format!("{}={}{}", k, new, nl));
+        out.push_str(&line[..=eq]);
+        let mut first = true;
+        for item in line[eq + 1..].split(',') {
+            if !first {
+                out.push(',');
             }
-        } else {
-            out.push_str(line);
+            first = false;
+            // the path without surrounding blanks, quotes and line end
+            let lead = item.len() - item.trim_start_matches([' ', '\t', '"']).len();
+            let core = item[lead..].trim_end_matches([' ', '\t', '"', '\n', '\r']);
+            let tail = &item[lead + core.len()..];
+            let new = if !core.starts_with('/') {
+                None
+            } else if let Some(rest) = core.strip_prefix(host_dir).filter(|r| r.starts_with('/')) {
+                Some(format!("{}{}", sandbox_dir, rest))
+            } else {
+                resolve(core).filter(|n| n != core)
+            };
+            match new {
+                Some(n) => {
+                    changed = true;
+                    out.push_str(&item[..lead]);
+                    out.push_str(&n);
+                    out.push_str(tail);
+                }
+                None => out.push_str(item),
+            }
         }
     }
     changed.then_some(out)
@@ -802,55 +794,75 @@ mod tests {
 
     #[test]
     fn selection_and_keys() {
-        assert_eq!(keys_of("qt5ct"), vec!["qt5ct"]);
-        assert_eq!(keys_of("KDE;gtk3"), vec!["kde", "gtk3"]);
+        assert_eq!(keys_of("mytheme"), vec!["mytheme"]);
+        assert_eq!(keys_of("Theme-A;gtk3"), vec!["theme-a", "gtk3"]);
         assert_eq!(keys_of("x/../y; ok"), vec!["ok"]);
-        let mut s = Selection::from_env(Some("qt5ct"), None);
-        assert!(s.qtct() && !s.kvantum());
-        assert_eq!(s.config_dirs(), vec!["qt5ct", "qt6ct"]);
-        s.add_style("kvantum-dark");
-        assert_eq!(s.config_dirs(), vec!["qt5ct", "qt6ct", "Kvantum"]);
-        let s = Selection::from_env(Some("gtk3"), Some("Kvantum"));
-        assert_eq!(s.config_dirs(), vec!["Kvantum"]);
+        let mut s = Selection::from_env(Some("mytheme"), None);
+        s.add_style("Fancy-Dark");
+        s.add_style("fancy-dark");
+        assert_eq!(s.keys().collect::<Vec<_>>(), vec!["mytheme", "fancy-dark"]);
         assert!(Selection::from_env(None, None).is_empty());
-        assert!(Selection::from_env(Some("kde"), None).config_dirs().is_empty());
+
+        let t = std::env::temp_dir().join(format!("flatnix-qtkeys-{}", std::process::id()));
+        let t = t.to_str().unwrap();
+        let _ = std::fs::remove_dir_all(t);
+        for d in ["MyTheme", "fancy", "other", ".fancy"] {
+            std::fs::create_dir_all(format!("{}/{}", t, d)).unwrap();
+        }
+        let keys: BTreeSet<String> = ["mytheme", "fancy", "fancy-dark"]
+            .iter()
+            .map(|k| k.to_string())
+            .collect();
+        let got = key_named_entries(t, &keys);
+        let none = key_named_entries(t, &BTreeSet::new());
+        let _ = std::fs::remove_dir_all(t);
+        assert_eq!(got, vec!["MyTheme", "fancy"]);
+        assert!(none.is_empty());
+        assert!(key_named_entries("/nonexistent-flatnix", &keys).is_empty());
     }
 
     #[test]
-    fn ini_and_conf_rewrite() {
-        let conf = "[Appearance]\ncolor_scheme_path=/home/u/.config/qt5ct/colors/mine.conf\ncustom_palette=true\nstyle=kvantum\n\n[Interface]\nstylesheets=/run/current-system/sw/share/qt5ct/qss/a.qss, /home/u/elsewhere.qss\n";
-        assert_eq!(ini_get(conf, "Appearance", "style").as_deref(), Some("kvantum"));
-        assert_eq!(ini_get(conf, "Interface", "style"), None);
-        assert_eq!(
-            ini_get("[KDE]\nwidgetStyle=\"Breeze\"\n", "KDE", "widgetStyle").as_deref(),
-            Some("Breeze")
-        );
+    fn ini_values_and_conf_rewrite() {
+        let conf = "[Appearance]\ncolor_scheme_path=/home/u/.config/mytheme/colors/mine.conf\ncustom_palette=true\nstyle=fancy\n# style=commented\n\n[Interface]\nstylesheets=/run/current-system/sw/share/mytheme/qss/a.qss, /home/u/elsewhere.qss\nfont=\"Sans Serif,10,-1,5,50,0,0,0,0,0\"\n";
+        let v = ini_values(conf);
+        assert!(v.contains(&"fancy".to_string()) && !v.contains(&"commented".to_string()));
+        assert!(v.contains(&"Sans Serif,10,-1,5,50,0,0,0,0,0".to_string()));
+        assert_eq!(ini_values("[KDE]\nwidgetStyle=\"Breeze\"\n"), vec!["Breeze"]);
         let mut seen = Vec::new();
-        let out = rewrite_qtct_conf(conf, "/home/u/.config/qt5ct", "/s/config/qt5ct", &mut |p| {
+        let out = rewrite_conf_paths(conf, "/home/u/.config/mytheme", "/s/config/mytheme", &mut |p| {
             seen.push(p.to_string());
             p.starts_with("/run/current-system")
-                .then(|| format!("/nix/store/{}-qt5ct-1.9/share/qt5ct/qss/a.qss", H))
+                .then(|| format!("/nix/store/{}-mytheme-1.9/share/mytheme/qss/a.qss", H))
         })
         .unwrap();
-        assert!(out.contains("color_scheme_path=/s/config/qt5ct/colors/mine.conf\n"));
+        assert!(out.contains("color_scheme_path=/s/config/mytheme/colors/mine.conf\n"));
         assert!(out.contains(&format!(
-            "stylesheets=/nix/store/{}-qt5ct-1.9/share/qt5ct/qss/a.qss, /home/u/elsewhere.qss\n",
+            "stylesheets=/nix/store/{}-mytheme-1.9/share/mytheme/qss/a.qss, /home/u/elsewhere.qss\n",
             H
         )));
-        assert!(out.contains("custom_palette=true\nstyle=kvantum\n"));
+        assert!(out.contains("custom_palette=true\nstyle=fancy\n# style=commented\n"));
+        assert!(out.contains("font=\"Sans Serif,10,-1,5,50,0,0,0,0,0\"\n"));
         assert_eq!(
             seen,
-            vec!["/run/current-system/sw/share/qt5ct/qss/a.qss", "/home/u/elsewhere.qss"]
+            vec![
+                "/run/current-system/sw/share/mytheme/qss/a.qss",
+                "/home/u/elsewhere.qss"
+            ]
+        );
+        // quoted values keep their quotes, CRLF line ends are kept
+        assert_eq!(
+            rewrite_conf_paths("[A]\r\np=\"/h/x.conf\"\r\n", "/h", "/s", &mut |_| None).as_deref(),
+            Some("[A]\r\np=\"/s/x.conf\"\r\n")
         );
         // a sibling directory with the same prefix is not "below" it
-        let c2 = "[Appearance]\ncolor_scheme_path=/home/u/.config/qt5ctx/a.conf\n";
+        let c2 = "[Appearance]\ncolor_scheme_path=/home/u/.config/mythemex/a.conf\n";
         assert_eq!(
-            rewrite_qtct_conf(c2, "/home/u/.config/qt5ct", "/s", &mut |_| None),
+            rewrite_conf_paths(c2, "/home/u/.config/mytheme", "/s", &mut |_| None),
             None
         );
-        // nothing to change
+        // nothing to change; a comment is never rewritten
         assert_eq!(
-            rewrite_qtct_conf("[Appearance]\nstyle=Fusion\n", "/h", "/s", &mut |_| None),
+            rewrite_conf_paths("[Appearance]\nstyle=Fusion\n#p=/h/x\n", "/h", "/s", &mut |_| None),
             None
         );
     }
