@@ -268,22 +268,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         add_store_bind(&mut bw, p, &binds);
     }
     let fhs_mode = profile.fhs.rootfs.is_some();
-    if fhs_mode {
-        // [+] FHS mode (architecture.md 6.14): the caller's programs are
-        // unpatched binaries that need the root's loader and libraries
-        // (/lib64/ld-linux-*.so.2, /usr/lib); without them the exec fails
-        // with ENOENT. The same root as the caller's, which has it mounted
-        // from its closure, and the caller's ld.so cache, since the
-        // command does not run the init script that builds one.
-        fhs::add_root_args(&mut bw, &profile.fhs, &closure)?;
-        match relaunch::caller_ld_cache(s.caller_proc_root) {
-            Some(data) => bw.add_data("fhs-ld-cache", &data, fhs::CACHE_FILE),
-            None => crate::debug("FHS sub-sandbox: no ld.so cache in the caller"),
-        }
-    } else {
-        bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
-        bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
-    }
+    add_root(&mut bw, &profile.fhs, &closure, s.caller_proc_root)?;
 
     // ---- B: base ----
     match s.pid_mode {
@@ -339,13 +324,8 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     }
     bw.add(&["--symlink", "../run/host/os-release", "/etc/os-release"]);
     let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode) {
-        // the root's /usr is read-only
-        fhs::add_tz_args(&mut bw, &tzdir, &tz);
-    } else if let Some(tzdir) = host_tzdir() {
-        bw.add(&["--ro-bind", &tzdir, "/usr/share/zoneinfo"]);
-        bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
-        bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
+    if let Some(tzdir) = host_tzdir() {
+        add_tz(&mut bw, fhs_mode, &tzdir, &tz);
     }
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
     bw.add_fd_arg("--seccomp", "seccomp", FdSource::Owned(seccomp_fd), None);
@@ -650,6 +630,44 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     ))
 }
 
+/// The sub-sandbox's root below the store binds. Without FHS mode the two
+/// shims. [+] In FHS mode (architecture.md 6.14) the caller's programs are
+/// unpatched binaries that need the root's loader and libraries
+/// (/lib64/ld-linux-*.so.2, /usr/lib); without them the exec fails with
+/// ENOENT. So the same root as the caller's, which has it mounted from its
+/// closure, and the caller's ld.so cache, since the command does not run
+/// the init script that builds one.
+fn add_root(
+    bw: &mut Bwrap,
+    fhs: &crate::profile::Fhs,
+    closure: &BTreeSet<String>,
+    caller_root: &OwnedFd,
+) -> Result<()> {
+    if fhs.rootfs.is_none() {
+        bw.add(&["--symlink", &fhs.bin_sh, "/bin/sh"]);
+        bw.add(&["--symlink", &fhs.usr_bin_env, "/usr/bin/env"]);
+        return Ok(());
+    }
+    fhs::add_root_args(bw, fhs, closure)?;
+    match relaunch::caller_ld_cache(caller_root) {
+        Some(data) => bw.add_data("fhs-ld-cache", &data, fhs::CACHE_FILE),
+        None => crate::debug("FHS sub-sandbox: no ld.so cache in the caller"),
+    }
+    Ok(())
+}
+
+/// The host's zone database and the zone link; in FHS mode under /etc
+/// (the root's /usr is read-only).
+fn add_tz(bw: &mut Bwrap, fhs_mode: bool, tzdir: &str, tz: &str) {
+    if fhs_mode {
+        fhs::add_tz_args(bw, tzdir, tz);
+    } else {
+        bw.add(&["--ro-bind", tzdir, "/usr/share/zoneinfo"]);
+        bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
+        bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
+    }
+}
+
 /// Sockets the socket helpers may set up for a sub-sandbox (Wayland is
 /// handled separately).
 const SUB_SOCKET_MASK: u32 = SOCKET_X11 | SOCKET_PULSEAUDIO;
@@ -711,6 +729,106 @@ pub fn app_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dir_fd(p: &std::path::Path) -> OwnedFd {
+        util::open_fd(
+            p.to_str().unwrap(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            0,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn root_of_an_fhs_caller() {
+        let base = std::env::temp_dir().join(format!("flatnix-sub-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("0000000000000000000000000000000b-x-fhsenv-rootfs");
+        std::fs::create_dir_all(root.join("usr/lib64")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib64", root.join("lib64")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        // the caller's root with the cache its init script built
+        let caller = base.join("caller");
+        std::fs::create_dir_all(caller.join("run/flatnix/fhs")).unwrap();
+        let fhs = crate::profile::Fhs {
+            bin_sh: "/nix/store/x-sh/bin/sh".into(),
+            usr_bin_env: "/nix/store/x-env/bin/env".into(),
+            rootfs: Some(r.clone()),
+            init: Some(r.clone()),
+            ld_so_conf: vec!["/usr/lib".into()],
+            glibc_etc: vec![],
+            multi_arch: false,
+            dropped: vec![],
+        };
+        let closure: BTreeSet<String> = [r.clone()].into();
+
+        // no cache in the caller: the root without one
+        let mut bw = Bwrap::new(true);
+        add_root(&mut bw, &fhs, &closure, &dir_fd(&caller)).unwrap();
+        let a = bw.render_dry().join(" ");
+        assert!(a.contains("--symlink /usr/lib64 /lib64"), "{}", a);
+        assert!(a.contains(&format!("--ro-bind {}/usr /usr", r)), "{}", a);
+        assert!(!a.contains("fhs-ld-cache") && !a.contains("/bin/sh"), "{}", a);
+
+        // the caller's cache, as data at the path the root's links name
+        std::fs::write(caller.join("run/flatnix/fhs/ld.so.cache"), b"cache").unwrap();
+        let mut bw = Bwrap::new(true);
+        add_root(&mut bw, &fhs, &closure, &dir_fd(&caller)).unwrap();
+        let a = bw.render_dry().join(" ");
+        assert!(
+            a.contains("--ro-bind-data {fd:fhs-ld-cache} /run/flatnix/fhs/ld.so.cache"),
+            "{}",
+            a
+        );
+        assert!(
+            a.contains("--symlink /run/flatnix/fhs/ld.so.cache /etc/ld.so.cache"),
+            "{}",
+            a
+        );
+
+        // a link in the caller's root is not followed
+        std::fs::remove_file(caller.join("run/flatnix/fhs/ld.so.cache")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", caller.join("run/flatnix/fhs/ld.so.cache")).unwrap();
+        let mut bw = Bwrap::new(true);
+        add_root(&mut bw, &fhs, &closure, &dir_fd(&caller)).unwrap();
+        assert!(!bw.render_dry().join(" ").contains("fhs-ld-cache"));
+
+        // a root outside the caller's closure is refused
+        let mut bw = Bwrap::new(true);
+        assert!(add_root(&mut bw, &fhs, &BTreeSet::new(), &dir_fd(&caller)).is_err());
+
+        // not FHS mode: the two shims only
+        let plain = crate::profile::Fhs {
+            rootfs: None,
+            init: None,
+            ..fhs.clone()
+        };
+        let mut bw = Bwrap::new(true);
+        add_root(&mut bw, &plain, &closure, &dir_fd(&caller)).unwrap();
+        assert_eq!(
+            bw.render_dry().join(" "),
+            "--symlink /nix/store/x-sh/bin/sh /bin/sh --symlink /nix/store/x-env/bin/env /usr/bin/env"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn time_zone_of_an_fhs_caller() {
+        let mut bw = Bwrap::new(true);
+        add_tz(&mut bw, true, "/zi", "Europe/Zurich");
+        assert_eq!(
+            bw.render_dry().join(" "),
+            "--ro-bind /zi /etc/zoneinfo --symlink zoneinfo/Europe/Zurich /etc/localtime"
+        );
+        let mut bw = Bwrap::new(true);
+        add_tz(&mut bw, false, "/zi", "Europe/Zurich");
+        assert_eq!(
+            bw.render_dry().join(" "),
+            "--ro-bind /zi /usr/share/zoneinfo --symlink ../usr/share/zoneinfo/Europe/Zurich /etc/localtime \
+             --symlink ../usr/share/zoneinfo /etc/zoneinfo"
+        );
+    }
 
     #[test]
     fn hidden_paths_are_recorded() {
