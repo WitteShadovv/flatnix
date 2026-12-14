@@ -34,6 +34,9 @@ let
       '';
 
   portalPackage = cfg.spawn.flatpakPortalPackage;
+
+  portalVersionSafe =
+    v: (lib.versionAtLeast v "1.18.6" && lib.versionOlder v "1.19") || lib.versionAtLeast v "1.19.4";
 in
 {
   inherit configJson program;
@@ -59,7 +62,20 @@ in
     SystemdService=flatnix-flatpak-portal.service
   '';
 
-  # flatpak-portal >= 1.12 (Spawn version 6: usr-fd, SHARE_PIDS) and with
-  # the CVE-2021-21261 fix (env-fd, >= 1.10.0).
-  portalVersionOk = lib.versionAtLeast (lib.getVersion portalPackage) "1.12";
+  # Whether a flatpak-portal version may front flatnix-spawn: Spawn version
+  # 6 (usr-fd, SHARE_PIDS; >= 1.12), the CVE-2021-21261 fix (env-fd) and
+  # the CVE-2026-133845 fix (each fd handle of a Spawn call used once;
+  # 1.18.6 (1.18.5 was not released), 1.19.4 and later). flatnix-spawn
+  # passes every fd the portal gives it to the payload, so it relies on the
+  # portal for that (docs/spawn.md 9.4).
+  inherit portalVersionSafe;
+
+  portalVersionOk = portalVersionSafe (lib.getVersion portalPackage);
+
+  portalVersionMessage = v: ''
+    security.flatnix.spawn: flatpak-portal ${v} is too old for Spawn. It needs
+    flatpak >= 1.18.6 (1.19.x: >= 1.19.4), which fixes CVE-2026-133845: older
+    portals let a sandboxed caller pass the portal's own fds (its session bus
+    connection) to the spawned process, a sandbox escape.
+  '';
 }

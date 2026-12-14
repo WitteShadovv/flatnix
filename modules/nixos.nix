@@ -377,11 +377,8 @@ in
       {
         assertions = [
           {
-            assertion = lib.versionAtLeast (lib.getVersion spawnPortalPackage) "1.12";
-            message = ''
-              security.flatnix.spawn: flatpak-portal ${lib.getVersion spawnPortalPackage} is too old;
-              Spawn needs flatpak >= 1.12 (portal version 6, the CVE-2021-21261 fix).
-            '';
+            assertion = spawnWiring.portalVersionSafe (lib.getVersion spawnPortalPackage);
+            message = spawnWiring.portalVersionMessage (lib.getVersion spawnPortalPackage);
           }
         ];
       }

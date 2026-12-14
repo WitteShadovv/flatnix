@@ -21,7 +21,11 @@ The first release (v1). Everything below is new.
   `FLATNIX_INSTANCE_ID` into `run-environ`.
 - Options `spawn.{enable,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
   and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
-- Tests: Spawn unit and CLI tests (check `spawn-units`) and `vm-spawn`.
+- Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
+  CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
+  to the spawned process.
+- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn` and
+  `eval-spawn-portal-version`.
 
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 

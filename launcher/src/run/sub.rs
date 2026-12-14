@@ -58,6 +58,9 @@ pub struct SubSandbox<'a> {
     /// O_PATH dir fd of the caller's /proc/<pid>/root and its pid.
     pub caller_proc_root: &'a OwnedFd,
     pub caller_pid: libc::pid_t,
+    /// pidfd of `caller_pid`: checked again after the namespace fds are
+    /// opened by pid, so they cannot belong to a process that reused it.
+    pub caller_pidfd: &'a OwnedFd,
     pub grants: Grants,
     pub clear_env: bool,
     /// Caller variables (`--env-fd`), then `--unset-env` names.
@@ -422,7 +425,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         let opt = if e.writable { "--bind-fd" } else { "--ro-bind-fd" };
         exports.push(Export {
             path: e.dest.clone(),
-            mode: if e.writable { "rw" } else { "ro" }.into(),
+            mode: if e.writable { record::MODE_RW } else { record::MODE_RO }.into(),
         });
         let src = if dry { FdSource::Dry } else { FdSource::Owned(e.fd) };
         bw.add_fd_arg(opt, &format!("expose:{}", i), src, Some(&e.dest));
@@ -486,6 +489,10 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
             if dry { FdSource::Dry } else { FdSource::Owned(pidns) },
             None,
         );
+    }
+
+    if !dry && !crate::spawn::sys::pidfd_alive(s.caller_pidfd) {
+        return Err(Error::usage("the caller sandbox exited"));
     }
 
     // ---- late sockets, fonts, GPU ----
@@ -580,6 +587,27 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
 /// handled separately).
 const SUB_SOCKET_MASK: u32 = SOCKET_X11 | SOCKET_PULSEAUDIO;
 
+/// The record's `exports` from the launch's export table. Hidden paths are
+/// recorded too: an expose must not show the host's tree where the
+/// caller's has a tmpfs (spawn::expose rule 6).
+pub fn record_exports(exports: &[(String, i32)]) -> Vec<Export> {
+    exports
+        .iter()
+        .filter_map(|(p, m)| {
+            let mode = match *m {
+                x if x == FsMode::ReadOnly as i32 => record::MODE_RO,
+                x if x == FsMode::ReadWrite as i32 || x == FsMode::Create as i32 => record::MODE_RW,
+                exports::FAKE_MODE_TMPFS => record::MODE_HIDDEN,
+                _ => return None,
+            };
+            Some(Export {
+                path: p.clone(),
+                mode: mode.into(),
+            })
+        })
+        .collect()
+}
+
 /// The record of a normal launch (docs/spawn.md 3.2).
 pub fn app_record(
     instance_id: &str,
@@ -591,20 +619,7 @@ pub fn app_record(
     home: &str,
 ) -> Record {
     let (shares, sockets, devices, features) = allowed;
-    let exports = exports
-        .iter()
-        .filter_map(|(p, m)| match *m {
-            x if x == FsMode::ReadOnly as i32 => Some(Export {
-                path: p.clone(),
-                mode: "ro".into(),
-            }),
-            x if x == FsMode::ReadWrite as i32 || x == FsMode::Create as i32 => Some(Export {
-                path: p.clone(),
-                mode: "rw".into(),
-            }),
-            _ => None,
-        })
-        .collect();
+    let exports = record_exports(exports);
     Record {
         schema_version: record::SCHEMA_VERSION,
         instance_id: instance_id.into(),
@@ -623,5 +638,35 @@ pub fn app_record(
         exports,
         seccomp: seccomp_filter_name(features),
         home: home.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_paths_are_recorded() {
+        let e = |p: &str, m: i32| (p.to_string(), m);
+        let got = record_exports(&[
+            e("/home/u", exports::FAKE_MODE_DIR),
+            e("/home/u/.local/share", FsMode::ReadWrite as i32),
+            e("/home/u/.local/share/flatpak", exports::FAKE_MODE_TMPFS),
+            e("/home/u/.var/app", exports::FAKE_MODE_TMPFS),
+            e("/home/u/.var/app/a.b", FsMode::Create as i32),
+            e("/home/u/ro", FsMode::ReadOnly as i32),
+            e("/home/u/link", exports::FAKE_MODE_SYMLINK),
+        ]);
+        let modes: Vec<(&str, &str)> = got.iter().map(|x| (x.path.as_str(), x.mode.as_str())).collect();
+        assert_eq!(
+            modes,
+            vec![
+                ("/home/u/.local/share", "rw"),
+                ("/home/u/.local/share/flatpak", "hidden"),
+                ("/home/u/.var/app", "hidden"),
+                ("/home/u/.var/app/a.b", "rw"),
+                ("/home/u/ro", "ro"),
+            ]
+        );
     }
 }

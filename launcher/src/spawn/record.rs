@@ -102,9 +102,16 @@ impl Allowed {
 pub struct Export {
     /// Host path (realpath at launch).
     pub path: String,
-    /// "ro" or "rw".
+    /// `MODE_RO`, `MODE_RW` or `MODE_HIDDEN`.
     pub mode: String,
 }
+
+/// Export modes: visible read-only, visible read-write, or hidden from the
+/// instance (a tmpfs over the host path: `--nofilesystem`, `~/.var/app`,
+/// the Flatpak user directory, the runtime override directory).
+pub const MODE_RO: &str = "ro";
+pub const MODE_RW: &str = "rw";
+pub const MODE_HIDDEN: &str = "hidden";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -230,8 +237,45 @@ pub fn read(real_rt: &str, id: &str) -> Result<Record> {
     if r.schema_version != SCHEMA_VERSION || r.instance_id != id || !is_instance_id(&r.root) {
         return Err(Error::usage(format!("instance record {} is inconsistent", id)));
     }
+    if r.exports
+        .iter()
+        .any(|e| ![MODE_RO, MODE_RW, MODE_HIDDEN].contains(&e.mode.as_str()) || !e.path.starts_with('/'))
+    {
+        return Err(Error::usage(format!("instance record {}: invalid export", id)));
+    }
     r.allowed.masks()?;
     Ok(r)
+}
+
+/// Take the exclusive lock that serialises "count the live sub-instances"
+/// with "write the new sub-instance's record" (`spawn.maxInstances`):
+/// `flock` on `<real_rt>/.flatnix/instances/.lock`. Held until the returned
+/// fd is closed.
+pub fn lock(real_rt: &str) -> Result<OwnedFd> {
+    let d = open_dir(real_rt, true)?;
+    let fd = util::openat_fd(
+        d.as_raw_fd(),
+        ".lock",
+        libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0o600,
+    )
+    .map_err(|e| Error::setup(format!("instance record lock: {}", e)))?;
+    let st = sys::fstat(fd.as_raw_fd()).map_err(|e| Error::setup(format!("instance record lock: {}", e)))?;
+    if !util::is_type(&st, libc::S_IFREG) {
+        return Err(Error::setup("instance record lock is not a regular file"));
+    }
+    loop {
+        // SAFETY: valid fd.
+        if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(fd);
+        }
+        if util::errno() != libc::EINTR {
+            return Err(Error::setup(format!(
+                "instance record lock: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+    }
 }
 
 /// Remove the record of `id` (launcher exit).
@@ -369,6 +413,60 @@ mod tests {
             .map(|c| unsafe { libc::chmod(c.as_ptr(), 0o600) })
             .unwrap();
         assert!(read(&rt, "128").is_err());
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    #[test]
+    fn export_modes_are_checked() {
+        let rt = rt("modes");
+        let mut r = sample("130");
+        r.exports = vec![
+            Export {
+                path: "/home/u/a".into(),
+                mode: MODE_RW.into(),
+            },
+            Export {
+                path: "/home/u/a/b".into(),
+                mode: MODE_HIDDEN.into(),
+            },
+        ];
+        write(&rt, &r).unwrap();
+        assert_eq!(read(&rt, "130").unwrap(), r);
+        for (path, mode) in [("/home/u/x", "rwx"), ("relative", MODE_RO)] {
+            let mut bad = sample("131");
+            bad.exports = vec![Export {
+                path: path.into(),
+                mode: mode.into(),
+            }];
+            let _ = std::fs::remove_file(format!("{}/131.json", dir(&rt)));
+            write(&rt, &bad).unwrap();
+            assert!(read(&rt, "131").is_err(), "{} {}", path, mode);
+        }
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    /// The count-and-reserve lock is exclusive (flock is per open file
+    /// description, so a second open in this process conflicts).
+    #[test]
+    fn lock_is_exclusive() {
+        let rt = rt("lock");
+        let held = lock(&rt).unwrap();
+        let other = util::open_fd(&format!("{}/.lock", dir(&rt)), libc::O_RDWR | libc::O_CLOEXEC, 0).unwrap();
+        // SAFETY: valid fd.
+        assert_ne!(
+            unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        assert_eq!(util::errno(), libc::EWOULDBLOCK);
+        drop(held);
+        // SAFETY: valid fd.
+        assert_eq!(
+            unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        // the lock file is not a record
+        gc(&rt);
+        assert_eq!(count_children(&rt, "1", 10), 0);
         let _ = std::fs::remove_dir_all(&rt);
     }
 

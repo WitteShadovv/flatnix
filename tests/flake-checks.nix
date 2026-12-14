@@ -332,6 +332,58 @@ in
     # default false: no such warning (eval-nixos checks warnings == [ ])
     evalCheck "eval-broad-grants" (builtins.head on);
 
+  # Spawn needs a flatpak-portal with the CVE-2026-133845 fix (each fd
+  # handle used once; docs/spawn.md 9.4): flatnix-spawn hands every fd the
+  # portal gives it to the payload. Older portals fail the assertion; the
+  # pinned one passes.
+  eval-spawn-portal-version =
+    let
+      wiring = import ../modules/spawn.nix {
+        inherit lib pkgs;
+        cfg = { };
+        realFlatpak = null;
+      };
+      safe = [
+        "1.18.6"
+        "1.18.7"
+        "1.19.4"
+        "1.20.0"
+        "2.0"
+      ];
+      unsafe = [
+        "1.12.0"
+        "1.16.6"
+        "1.18.4"
+        "1.19.0"
+        "1.19.3"
+      ];
+      spawnSystem =
+        portal:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            spawn = {
+              enable = true;
+              flatpakPortalPackage = portal;
+            };
+          };
+        };
+      failedFor = portal: lib.filter (a: !a.assertion) (spawnSystem portal).config.assertions;
+      old = failedFor (pkgs.flatpak // { version = "1.16.6"; });
+      pinned = failedFor pkgs.flatpak;
+    in
+    assert lib.assertMsg (lib.all wiring.portalVersionSafe safe)
+      "eval-spawn-portal-version: a fixed version is refused";
+    assert lib.assertMsg (
+      !(lib.any wiring.portalVersionSafe unsafe)
+    ) "eval-spawn-portal-version: a vulnerable version is accepted";
+    assert lib.assertMsg (lib.any (
+      a: lib.hasInfix "CVE-2026-133845" a.message
+    ) old) "eval-spawn-portal-version: flatpak-portal 1.16.6 passes the assertions";
+    assert lib.assertMsg (pinned == [ ])
+      "eval-spawn-portal-version: the pinned flatpak fails: ${toString (map (a: a.message) pinned)}";
+    evalCheck "eval-spawn-portal-version" (lib.getVersion pkgs.flatpak);
+
   # enable = false must not change the system at all.
   eval-nixos-disabled =
     assert lib.assertMsg (

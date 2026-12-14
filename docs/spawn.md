@@ -189,7 +189,9 @@ unit; the README also tells users to run `systemctl --user restart
 flatpak-portal` (mode A: `flatnix-flatpak-portal`) once after a switch that
 changes the script.
 
-Assertions: portal `version` ≥ 6 (flatpak ≥ 1.12; NixOS ships newer);
+Assertions: flatpak-portal ≥ 1.18.6 (1.19.x: ≥ 1.19.4), which covers
+portal `version` ≥ 6 (flatpak ≥ 1.12), the CVE-2021-21261 fix and the
+CVE-2026-133845 fix (§9.4; checked by `eval-spawn-portal-version`);
 bwrap of the portal package not setuid (else `supports` lacks
 `EXPOSE_PIDS` and zypak falls back to the mimic strategy).
 
@@ -309,7 +311,10 @@ fields refused):
   "spawn": "sandbox",                 // none | sandbox | all
   "allowed": { "shared": ["network"], "sockets": ["wayland"], "devices": ["dri"], "features": [] },
                                       // computed (condition-evaluated) permissions, x11 resolved from fallback-x11
-  "exports": [ { "path": "/home/alice/Downloads", "mode": "rw" }, … ],
+  "exports": [ { "path": "/home/alice/Downloads", "mode": "rw" },
+               { "path": "/home/alice/.local/share/flatpak", "mode": "hidden" }, … ],
+                                      // ro | rw | hidden (a tmpfs over the host path: --nofilesystem,
+                                      // ~/.var/app, the Flatpak user dir, the runtime override dir)
   "seccomp": "base",                  // the filter the instance runs under
   "home": "/home/alice"
 }
@@ -526,22 +531,42 @@ non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.
      O_PATH|O_NOFOLLOW, RESOLVE_IN_ROOT|RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS)`
      yields the same `(st_dev, st_ino)`, with the child pid verified by
      pidfd (§3.1);
-  4. for read-write (`--bind-fd`): `D` lies under an export the caller's
-     record lists as `rw`, or under `~/.var/app/<appId>` (the caller's own
-     data); otherwise refused;
+  4. for read-write (`--bind-fd`): the most specific entry of the caller's
+     record at or above `D` is `rw` (the caller's own `~/.var/app/<appId>`
+     counts as one), so a `:ro` or hidden path below an rw grant stays
+     what it is; and `D` is not on a read-only mount (`fstatvfs`
+     `ST_RDONLY` of the fd, which is the caller's mount); otherwise
+     refused;
   5. `D` is not `/` and is not at, under, or a parent of: `/.flatpak-info`,
      `/proc`, `/sys`, `/dev`, `/etc`, `/usr`, `/app`, `/run/flatpak`,
      `/run/host`, `/run/parent`, `/run/flatnix`, `/run/user`, `/tmp/.X11-unix`,
      `/nix` (store paths inside the caller's closure are skipped as already
      mounted; others refused), and the runtime-dir guard list
-     (`.flatpak`, `.flatpak-helper`, `.dbus-proxy`, `.flatnix`).
+     (`.flatpak`, `.flatpak-helper`, `.dbus-proxy`, `.flatnix`);
+  6. for a directory: the caller sees exactly the host's tree below `D`.
+     bwrap mounts `--bind-fd` by the path of the fd (`realpath` of
+     `/proc/self/fd/N` in flatnix-spawn's namespace) and recursively, so
+     the sub-instance gets the **host's** subtree, not the caller's. `D`
+     is refused when (a) the caller's record has a `hidden` entry strictly
+     below it, or, for read-write, any entry below it that is not `rw`;
+     and (b) any mount point of the caller's mount namespace
+     (`/proc/<child-pid>/mountinfo`, read during identification before the
+     final pidfd check) lies strictly below it. (b) also catches what the
+     record cannot: Flatpak-style hides of paths a grant reaches, read-only
+     sub-grants, and any other bind. It is stricter than needed (a host
+     mount below an exported directory refuses that directory too); expose
+     the directories below it instead. Without rule 6 a caller with
+     `xdg-data` could expose `~/.local/share` and have its sub-sandbox write
+     the runtime override directory, and any `--nofilesystem` below a grant
+     was readable (security review, vm-spawn "exposes show the caller's
+     view").
   Accepted exposes are mounted object-based (`--ro-bind-fd`/`--bind-fd` of
   the verified fd) at `D`, after the tmpfs `$HOME`, so the sub-instance sees
   them where the caller does. flatpak-portal's own check (same inode at the
   readlink path from the host) only ignores failures; flatnix's checks fail
   the request.
-* `usr-fd`/`app-fd`: checks 1-3 and 5 with "directory" required; mounted
-  read-only.
+* `usr-fd`/`app-fd`: checks 1-3, 5 and 6 with "directory" required;
+  mounted read-only.
 
 ### 5.8 Process and pid namespaces
 
@@ -586,7 +611,11 @@ the payload's (architecture.md §6.12).
 
 Per top-level instance (`root` in the record): at most
 `security.flatnix.spawn.maxInstances` (default 256) live sub-instances,
-counted from the records; the request fails beyond that. Per request:
+counted from the records; the request fails beyond that. Counting and
+writing the new sub-instance's record are one step under an exclusive
+`flock` on `$XDG_RUNTIME_DIR/.flatnix/instances/.lock` (held while the
+sub-instance is prepared, released before its supervisor runs), so
+back-to-back requests cannot all see the old count. Per request:
 §4.2, §5.6 and §5.7 limits. The launcher's per-request work is bounded
 (no unbounded directory walks on caller-supplied paths; expose checks are
 `openat2` calls). Every sub-instance is accounted in its own scope.
@@ -891,7 +920,9 @@ Until then the module's warning about excluded launchers stays.
 | impersonate another app's instance | the instance comes from the portal's proxy lookup (I2/I3); flatnix re-checks lock, info, record, pidfd and `/proc/<pid>/root/.flatpak-info` (§3.1) |
 | make a real Flatpak call look like flatnix (or the reverse) | both markers required; info must carry `flatnix-version`; a record must exist; mismatches are refused, not passed through (§3.1, §4.1) |
 | get more than the caller has via flags | §5.2 intersection with the record; seccomp variant only narrows; tests compare probes |
-| expose host objects via crafted fds or paths | §5.7: O_PATH, type, caller-root reachability with `openat2`, rw only under rw exports, reserved destinations |
+| expose host objects via crafted fds or paths | §5.7: O_PATH, type, caller-root reachability with `openat2`, rw only where the most specific record entry is rw and the mount is writable, reserved destinations |
+| expose a directory to see the host's tree below it (hidden paths, `:ro` sub-grants, the override and Flatpak user directories) | §5.7 rule 6: no hidden or (rw) non-rw record entry and no caller mount below a directory |
+| race the instance limit with concurrent requests | §5.10: count and record under one lock |
 | shadow identity or runtime files in the sub-instance | reserved destination list; `/.flatpak-info` and `/run/flatpak` come last from the launcher |
 | run code on the host via env (`LD_PRELOAD`, `GCONV_PATH`, …) | env-fd parsed as data; bwrap envp empty; launcher env from the allowlist (CVE-2021-21261 lesson) |
 | option injection via argv/command/cwd | closed grammar; caller strings only as `--x=value` tokens from the portal and only after `--` in the memfd args; argv[0] must not start with `-` (CVE-2024-32462 lesson) |
@@ -913,6 +944,7 @@ Until then the module's warning about excluded launchers stays.
 | CVE-2024-42472 | `--persist` could follow a symlink out of the app dir | sub-sandboxes have no persist; relaunches use the existing hardened persist code |
 | CVE-2023-28100 | TIOCLINUX on a passed virtual console | Flatpak's filter (blocks TIOCSTI/TIOCLINUX) applies to every sub-instance; passed ttys are the caller's own |
 | CVE-2026-97029 | `kill(0, …)` from a sandbox reached the launcher's process group | bwrap of every sub-instance runs in its own process group (architecture.md §6.12) |
+| CVE-2026-133845 | flatpak-portal accepted one fd handle several times in a Spawn call (fd map, exposes, `usr-fd`); the extra targets inherited the portal's own fds, among them its session bus connection, and a payload could call `HostCommand` on it | **flatnix relies on the portal here**: flatnix-spawn passes every inheritable fd it gets to the payload and cannot tell a caller's fd from a leaked portal fd. The modules assert flatpak-portal ≥ 1.18.6 (1.19.x: ≥ 1.19.4); 1.16.x and older are refused (`eval-spawn-portal-version`) |
 
 ---------------------------------------------------------------------------
 ## 10. Test plan
@@ -958,7 +990,12 @@ options, and the existing probe and checker in caller and sub-instance.
 4. Exposes: `sandbox-expose-fd-ro` of a caller-visible file works; refused:
    non-O_PATH fd, socket, FIFO, symlink, an object not visible in the
    caller, destination `/.flatpak-info`, `/run/user/<uid>`, `/`, `/etc`;
-   rw expose outside an rw export refused, inside works.
+   rw expose outside an rw export refused, inside works. A directory with
+   a `--nofilesystem` path or a `:ro` sub-grant below it, and
+   `~/.local/share` of a caller with `xdg-data` (the Flatpak user dir and
+   the runtime override dir are hidden below it), are refused read-only and
+   read-write; a hostile payload neither reads the hidden file, writes the
+   `:ro` one nor plants an override; a plain directory works read-write.
 5. Env: `LD_PRELOAD`/`GCONV_PATH` pointing at a caller-written library that
    would create a host canary file: inside the sub-instance it is set; on
    the host no canary appears; malformed env names fail.
@@ -974,7 +1011,9 @@ options, and the existing probe and checker in caller and sub-instance.
    caller's pids; `SpawnSignal(SIGKILL)` leaves no process of the
    sub-instance; caller exit with `WATCH_BUS` ends the sub-instance;
    `SpawnExited` carries the payload's status.
-9. Limits: 300 concurrent sub-sandboxes → the 257th fails; all records and
+9. Limits: 300 concurrent sub-sandboxes → the 257th fails (as run: limit 3,
+   with a gap between requests and as a burst of 8 back-to-back requests,
+   of which exactly 3 run); all records and
    instance directories are gone after exit.
 10. Relaunch (`spawn = all`): `flatpak-spawn probe` (no `--sandbox`) equals
     a normal launch (probe diff NEUTRAL only); with `usr-fd` of a small
@@ -1087,7 +1126,21 @@ Where P1 differs from, or narrows, the design above:
   one).
 * Option fds must be distinct and > 2. The env fd, instance-id fd and expose
   fds are consumed (closed) before bwrap starts, so the payload inherits
-  only the caller's `fds` map (at most 256 fds).
+  only the caller's `fds` map (at most 256 fds), plus, with
+  `EXPOSE_PIDS`/`SHARE_PIDS`, the namespace fds bwrap gets for
+  `--userns`/`--userns2`/`--pidns` (bwrap does not close them; upstream
+  Flatpak is the same). They are not usable from the payload: `setns` is
+  blocked by the seccomp filter and the payload has no capabilities.
+* The xdg-dbus-proxy that a launch starts gets `/dev/null` as stdin and no
+  fd but its own (as `g_spawn_async` in Flatpak): a relaunch's proxy is
+  started while flatnix-spawn holds the caller's inheritable Spawn fds.
+* The namespace fds of `EXPOSE_PIDS`/`SHARE_PIDS` are opened by pid; the
+  caller's pidfd is checked again after they are opened.
+* `SpawnSignal(SIGSTOP)` stops flatnix-spawn itself (it cannot be caught or
+  forwarded); if the caller then exits, the stopped launcher and its
+  sub-instance stay until they are continued or killed. Upstream
+  flatpak-portal has the same behaviour; it is a denial of service of the
+  caller's own sub-instances, not an escape.
 * Environment variables and `--cwd` must be UTF-8 (bwrap's `--setenv` and
   `--chdir` take strings); non-UTF-8 values fail the request.
 * Expose destinations: besides the list in §5.7, `/bin`, `/sbin`, `/lib*`,
