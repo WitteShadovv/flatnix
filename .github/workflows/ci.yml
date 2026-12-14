@@ -142,6 +142,9 @@ jobs:
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
           - vm-electron-inner-sandbox
+          - vm-x11-policy
+          - vm-landlock
+          - vm-landlock-unavailable
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]

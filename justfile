@@ -54,6 +54,14 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
+    # the VM tests `just test-all` runs must be the ones CI runs
+    ci=$(sed -n '/^  vm-tests-x86_64:/,/^  [a-z]/s/^          - \(vm-[a-z0-9-]*\)$/\1/p' .github/workflows/ci.yml | sort)
+    local=$(tr ' ' '\n' <<< "{{ vm_tests }}" | sort)
+    if [ "$ci" != "$local" ]; then
+        echo "VM test lists differ (justfile vm_tests vs ci.yml matrix):"
+        diff <(echo "$local") <(echo "$ci") || true
+        rc=1
+    fi
     exit $rc
 
 nix-lint:
