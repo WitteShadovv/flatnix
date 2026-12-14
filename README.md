@@ -41,6 +41,7 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Moving existing app data](#moving-existing-app-data)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Theming](#theming)
 - [Debugging](#debugging)
@@ -818,6 +819,66 @@ systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
 
+## Moving existing app data
+
+A sandboxed app keeps its settings and data in `~/.var/app/<appId>`, as it
+would under Flatpak: its `$XDG_CONFIG_HOME` is `~/.var/app/<appId>/config`,
+`$XDG_DATA_HOME` is `.../data`, `$XDG_CACHE_HOME` is `.../cache` and
+`$XDG_STATE_HOME` is `.../.local/state`. So every app starts empty the first
+time it runs sandboxed: what it wrote to `~/.config/<x>` before is still
+there, but the app no longer sees it. flatnix does not move or share that
+data by itself. `flatnix-migrate`, installed with the module, copies the
+parts you choose:
+
+```sh
+flatnix-migrate --list                         # the installed flatnix apps
+flatnix-migrate example ~/.config/example      # shows the plan, asks before copying
+flatnix-migrate --yes example ~/.config/example ~/.local/share/example
+```
+
+- **The app** is named by its app ID, its package name or one of its
+  program names, looked up in the app index of your configuration
+  (`/etc/flatnix/apps.json` on NixOS, with a section per user; standalone
+  Home Manager installs its own index and also reads that file). An index
+  or a profile that does not resolve into the Nix store is ignored, so a
+  file planted in your home directory cannot redirect the copy.
+- **Each path goes where the app looks for it**, below
+  `~/.var/app/<appId>`: `$XDG_CONFIG_HOME/<x>` (`~/.config/<x>`) to
+  `config/<x>`, `$XDG_DATA_HOME/<x>` (`~/.local/share/<x>`) to `data/<x>`,
+  `$XDG_CACHE_HOME/<x>` to `cache/<x>`, `$XDG_STATE_HOME/<x>` to
+  `.local/state/<x>`. Another path in your home directory (`~/.<x>`) is
+  accepted only if the app's permissions persist it (`--persist=.<x>`,
+  which keeps it in `~/.var/app/<appId>/.<x>`). `--to <dir>` chooses the
+  destination below `~/.var/app/<appId>` yourself (one path at a time).
+- **Paths the app does not read from its own directory are refused**: one
+  covered by an `xdg-config/<x>` (`xdg-data`, `xdg-cache`) grant, which
+  binds the host's directory over the app's own, and a persisted path of
+  an app with `home` or `host` access, which sees the host's file itself.
+- **It copies.** The host copy is not changed, moved or bound into the
+  sandbox; later changes on either side stay on that side.
+- **It asks.** It prints the plan (what goes where, the number of files,
+  directories and links, the size, existing files) and copies only after
+  you answer `y` on a terminal, or with `--yes`. Without a terminal, or
+  with `--dry-run`, nothing is copied.
+- **Existing files are kept.** The app may have written its own defaults
+  on its first start: a file that exists in the app's directory is
+  replaced only with `--force`, and without it nothing at all is copied.
+  Directories are merged.
+- **Symbolic links are copied as links**, with the same target, and never
+  followed. A link that points outside what is copied (an absolute path,
+  `../..`, a dotfile manager's link into another directory) usually points
+  to something the sandbox does not contain; the plan lists each one. To
+  copy what such a link points to, name the target and choose the
+  destination with `--to`. The app's directory is writable by the app, so
+  nothing there is opened through a symbolic link: a link where a
+  directory of the destination belongs is refused, and with `--force` a
+  link where a file belongs is replaced, never written through.
+- **Close the app first**: copying under a running app can mix old and new
+  files.
+
+`flatnix-migrate` knows nothing about particular apps: which paths an app
+uses is up to you (its documentation, or what it wrote before).
+
 ## Sandboxing CLI tools and coding agents
 
 Terminal programs are not sandboxed by `enable`: a compiler or `grep` must
@@ -1242,7 +1303,8 @@ launcher/               flatnix-run (Rust): profile → bwrap argv, instance dir
   profile.schema.json   the profile format (docs/profile-schema.md)
 lib/                    wrapPackage & co (Nix) and the wrapper builder flatnix-mkprofile (lib/mkprofile, Python)
   data/                 curated app-ID aliases, built-in excludes, nixpkgs-specific permission fixes
-modules/                NixOS and Home Manager modules (shared options in common-options.nix)
+modules/                NixOS and Home Manager modules (shared options in common-options.nix), the app index
+migrate/                flatnix-migrate (Python): copies existing app data into ~/.var/app/<appId>
 seccomp/                Flatpak's setup_seccomp() ported to a generator; the 16 pre-generated filters
 db/                     Flathub permission DB snapshot, scraper and refresh script
 tests/vm/               NixOS VM tests

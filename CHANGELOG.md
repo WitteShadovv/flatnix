@@ -304,9 +304,16 @@ The first release (v1). Everything below is new.
   NixOS report includes each Home Manager user's report.
 - Warnings for missing xdg-desktop-portal, for excluded editors, launchers
   and admin tools, and for units that start a package by its raw store path.
-
 ### Tooling
 
+- `flatnix-migrate`, installed with the modules: copies chosen host data of
+  an app (`~/.config/<x>`, `~/.local/share/<x>`, ...) into its
+  `~/.var/app/<appId>` directory, mapped by XDG base directory; the app is
+  found by app ID, package or program name in the new store-backed app
+  index `/etc/flatnix/apps.json` (standalone Home Manager: its own). It
+  copies (never moves or binds), shows the plan and asks, keeps existing
+  files without `--force` and copies symbolic links as links without
+  following any (README.md, "Moving existing app data").
 - `flatnix-run --print-bwrap-args[=json] [--with-proxy]`,
   `--check-profile`, `FLATNIX_DEBUG=1` and `FLATNIX_LOG_DBUS`.
 - A static sandbox probe and a differential comparison against real Flatpak

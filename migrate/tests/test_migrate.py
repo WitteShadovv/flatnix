@@ -1,0 +1,422 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Unit and CLI tests for flatnix-migrate (stdlib unittest).
+#   python3 -I -B migrate/tests/test_migrate.py <path to migrate/>
+#
+# Everything happens below a temporary directory: a fake home, and a fake
+# store holding the app index and the profiles.
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+MIGRATE_DIR = (
+    sys.argv.pop(1) if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..")
+)
+sys.path.insert(0, MIGRATE_DIR)
+SCRIPT = os.path.join(MIGRATE_DIR, "flatnix_migrate.py")
+
+import flatnix_migrate as M  # noqa: E402
+
+USER = M.current_user()
+
+
+def profile(app_id, pname, bins=(), filesystems=(), persistent=()):
+    return {
+        "schemaVersion": 1,
+        "appId": app_id,
+        "match": {"package": {"name": f"{pname}-1.0", "pname": pname}},
+        "command": {"binaries": {b: f"/nix/store/x-{pname}/bin/{b}" for b in bins}},
+        "permissions": {
+            "context": {"filesystems": list(filesystems), "persistent": list(persistent)}
+        },
+    }
+
+
+class Env(unittest.TestCase):
+    """A fake home and store; `apps` and `user_apps` are written as the app
+    index (/etc/flatnix/apps.json's schema)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = os.path.realpath(self.tmp.name)
+        self.home = os.path.join(root, "home")
+        self.store = os.path.join(root, "store")
+        os.makedirs(self.home)
+        os.makedirs(self.store)
+        self.write_index(
+            {
+                "org.example.Editor": profile("org.example.Editor", "editor", ["editor"]),
+                "org.example.Viewer": profile(
+                    "org.example.Viewer", "viewer", ["viewer", "shared-tool"]
+                ),
+                "org.example.Other": profile("org.example.Other", "other", ["shared-tool"]),
+                "org.example.Persist": profile(
+                    "org.example.Persist", "persist", persistent=[".persist-dir"]
+                ),
+                "org.example.Home": profile(
+                    "org.example.Home", "homeapp", filesystems=["home"], persistent=[".h"]
+                ),
+                "org.example.Granted": profile(
+                    "org.example.Granted", "granted", filesystems=["xdg-config/granted:ro"]
+                ),
+            }
+        )
+        self.env = mock.patch.dict(os.environ, {"HOME": self.home}, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            os.environ.pop(v, None)
+
+    def write_index(self, apps, user_apps=None, name="apps.json"):
+        section = {}
+        for app_id, prof in apps.items():
+            p = os.path.join(self.store, f"{app_id}.profile.json")
+            with open(p, "w") as f:
+                json.dump(prof, f)
+            section[app_id] = p
+        users = {}
+        for app_id, prof in (user_apps or {}).items():
+            p = os.path.join(self.store, f"user-{app_id}.profile.json")
+            with open(p, "w") as f:
+                json.dump(prof, f)
+            users[app_id] = p
+        idx = {"schemaVersion": 1, "apps": section, "users": {USER: users} if users else {}}
+        self.index = os.path.join(self.store, name)
+        with open(self.index, "w") as f:
+            json.dump(idx, f)
+        self.config = {"indexes": [self.index], "storeDir": self.store}
+        self.config_file = os.path.join(self.tmp.name, "config.json")
+        with open(self.config_file, "w") as f:
+            json.dump(self.config, f)
+
+    def h(self, rel):
+        return os.path.join(self.home, rel)
+
+    def mk(self, rel, text="x", mode=0o644):
+        p = self.h(rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def read(self, rel):
+        with open(self.h(rel)) as f:
+            return f.read()
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = M.main(["--config", self.config_file, *args])
+        return rc, out.getvalue(), err.getvalue()
+
+    def app_dir(self, app_id="org.example.Editor"):
+        return self.h(f".var/app/{app_id}")
+
+
+class Resolve(Env):
+    def test_by_app_id_package_and_program(self):
+        for name in ("org.example.Viewer", "viewer", "viewer-1.0"):
+            self.assertEqual(
+                M.resolve_app(name, self.config, self.home).app_id, "org.example.Viewer"
+            )
+
+    def test_ambiguous_and_unknown(self):
+        with self.assertRaisesRegex(M.MigrateError, "more than one app"):
+            M.resolve_app("shared-tool", self.config, self.home)
+        with self.assertRaisesRegex(M.MigrateError, "no installed flatnix app"):
+            M.resolve_app("nothing", self.config, self.home)
+        # an unindexed app ID only with an existing directory
+        with self.assertRaisesRegex(M.MigrateError, "no installed flatnix app"):
+            M.resolve_app("org.example.Gone", self.config, self.home)
+        os.makedirs(self.h(".var/app/org.example.Gone"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            app = M.resolve_app("org.example.Gone", self.config, self.home)
+        self.assertIsNone(app.profile)
+
+    def test_index_must_be_in_the_store(self):
+        outside = os.path.join(self.tmp.name, "apps.json")
+        os.rename(self.index, outside)
+        self.config["indexes"] = [outside]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(M.MigrateError):
+            M.resolve_app("editor", self.config, self.home)
+        self.assertIn("is not a file in", err.getvalue())
+        # a link in the store to it does not count either
+        os.symlink(outside, self.index)
+        self.config["indexes"] = [self.index]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(M.MigrateError):
+            M.resolve_app("editor", self.config, self.home)
+
+    def test_profile_must_match_its_app_id(self):
+        self.write_index({"org.example.Editor": profile("org.example.Liar", "editor", ["editor"])})
+        with self.assertRaisesRegex(M.MigrateError, "cannot be read"):
+            M.resolve_app("org.example.Editor", self.config, self.home)
+
+    def test_user_section_first_and_ambiguous_null(self):
+        self.write_index(
+            {"org.example.Sys": profile("org.example.Sys", "tool", ["tool"])},
+            user_apps={"org.example.Mine": profile("org.example.Mine", "tool", ["tool"])},
+        )
+        with self.assertRaisesRegex(M.MigrateError, "more than one app"):
+            M.resolve_app("tool", self.config, self.home)
+        with open(self.index) as f:
+            idx = json.load(f)
+        idx["apps"]["org.example.Sys"] = None
+        with open(self.index, "w") as f:
+            json.dump(idx, f)
+        self.assertEqual(M.resolve_app("tool", self.config, self.home).app_id, "org.example.Mine")
+        with self.assertRaisesRegex(M.MigrateError, "more than one package"):
+            M.resolve_app("org.example.Sys", self.config, self.home)
+
+    def test_list(self):
+        rc, out, _ = self.run_main("--list")
+        self.assertEqual(rc, 0)
+        self.assertIn("org.example.Viewer", out)
+        self.assertIn("shared-tool viewer viewer-1.0", out)
+
+
+class Mapping(Env):
+    def dest(self, path, app="editor", to=None):
+        a = M.resolve_app(app, self.config, self.home)
+        return M.destination(M.source_path(path), a, self.home, os.environ, to)
+
+    def test_xdg_defaults(self):
+        self.assertEqual(self.dest(self.h(".config/editor")), "config/editor")
+        self.assertEqual(self.dest(self.h(".config/editor/sub/f.ini")), "config/editor/sub/f.ini")
+        self.assertEqual(self.dest(self.h(".local/share/editor")), "data/editor")
+        self.assertEqual(self.dest(self.h(".cache/editor")), "cache/editor")
+        self.assertEqual(self.dest(self.h(".local/state/editor")), ".local/state/editor")
+        # a trailing slash names the same directory
+        self.assertEqual(self.dest(self.h(".config/editor") + "/"), "config/editor")
+
+    def test_xdg_variables(self):
+        os.environ["XDG_CONFIG_HOME"] = self.h("cfg")
+        self.assertEqual(self.dest(self.h("cfg/editor")), "config/editor")
+        with self.assertRaisesRegex(M.MigrateError, "persist"):
+            self.dest(self.h(".config/editor"))
+        # relative values are ignored (XDG Base Directory spec)
+        os.environ["XDG_CONFIG_HOME"] = "cfg"
+        self.assertEqual(self.dest(self.h(".config/editor")), "config/editor")
+
+    def test_links_in_the_source_path_are_resolved_but_not_the_last(self):
+        os.makedirs(self.h("real-config/editor"))
+        os.symlink("real-config", self.h(".config"))
+        self.assertEqual(self.dest(self.h(".config/editor")), "config/editor")
+
+    def test_refusals(self):
+        with self.assertRaisesRegex(M.MigrateError, "not the directory itself"):
+            self.dest(self.h(".config"))
+        with self.assertRaisesRegex(M.MigrateError, "does not see"):
+            self.dest(self.h(".editorrc"))
+        with self.assertRaisesRegex(M.MigrateError, "not in your home"):
+            self.dest("/etc/editor")
+        with self.assertRaisesRegex(M.MigrateError, r"~/\.var"):
+            self.dest(self.h(".var/app/org.example.Other/config/x"))
+        with self.assertRaisesRegex(M.MigrateError, "'..'"):
+            self.dest(self.h(".config/../.config/editor"))
+        # granted xdg-config/<x>: the app uses the host directory itself
+        with self.assertRaisesRegex(M.MigrateError, "granted xdg-config/granted"):
+            self.dest(self.h(".config/granted/sub"), app="granted")
+        self.assertEqual(self.dest(self.h(".config/other"), app="granted"), "config/other")
+
+    def test_persist(self):
+        self.assertEqual(self.dest(self.h(".persist-dir/a"), app="persist"), ".persist-dir/a")
+        with self.assertRaisesRegex(M.MigrateError, "does not see"):
+            self.dest(self.h(".persist-dirx"), app="persist")
+        # with home access persist= is not applied (flatnix-run, as Flatpak)
+        with self.assertRaisesRegex(M.MigrateError, "access to your home"):
+            self.dest(self.h(".h"), app="homeapp")
+
+    def test_to(self):
+        self.assertEqual(self.dest("/etc/editor", to="config/editor"), "config/editor")
+        for bad in ("/abs", "../x", "a/../b", "a//b", ""):
+            with self.assertRaisesRegex(M.MigrateError, "--to"):
+                self.dest("/etc/editor", to=bad)
+
+
+class Copy(Env):
+    def setUp(self):
+        super().setUp()
+        self.mk(".config/editor/settings.ini", "[a]\nb=1\n", 0o600)
+        self.mk(".config/editor/themes/dark.css", "dark", 0o644)
+        self.mk(".config/editor/run.sh", "#!/bin/sh\n", 0o755)
+        os.symlink("themes/dark.css", self.h(".config/editor/current.css"))
+        os.symlink("/etc/passwd", self.h(".config/editor/abs-link"))
+        os.symlink("../../.ssh", self.h(".config/editor/themes/escape"))
+        os.utime(self.h(".config/editor/settings.ini"), (1_000_000, 1_000_000))
+        os.mkfifo(self.h(".config/editor/fifo"))
+
+    def test_dry_run_copies_nothing(self):
+        rc, out, _ = self.run_main("-n", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("org.example.Editor", out)
+        self.assertIn("-> ~/.var/app/org.example.Editor/config/editor", out)
+        self.assertIn("(3 files, 2 directories, 3 symbolic links", out)
+        self.assertIn("dry run: nothing copied", out)
+        self.assertIn("abs-link -> /etc/passwd points outside", out)
+        self.assertIn("escape -> ../../.ssh points outside", out)
+        self.assertNotIn("current.css -> ", out)
+        self.assertIn("skipped: ~/.config/editor/fifo", out)
+        self.assertFalse(os.path.exists(self.h(".var")))
+
+    def test_copy(self):
+        rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+        d = self.app_dir() + "/config/editor"
+        self.assertEqual(self.read(d + "/settings.ini"), "[a]\nb=1\n")
+        self.assertEqual(stat.S_IMODE(os.stat(d + "/settings.ini").st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(d + "/run.sh").st_mode), 0o755)
+        self.assertEqual(os.stat(d + "/settings.ini").st_mtime, 1_000_000)
+        # links are links, with their targets unchanged
+        self.assertEqual(os.readlink(d + "/current.css"), "themes/dark.css")
+        self.assertEqual(os.readlink(d + "/abs-link"), "/etc/passwd")
+        self.assertEqual(os.readlink(d + "/themes/escape"), "../../.ssh")
+        self.assertFalse(os.path.lexists(d + "/fifo"))
+        # the per-app directories as flatnix-run makes them
+        for sub in ("", "/config"):
+            self.assertEqual(stat.S_IMODE(os.stat(self.app_dir() + sub).st_mode), 0o755)
+        # the host copy is untouched (copied, not moved)
+        self.assertEqual(self.read(".config/editor/settings.ini"), "[a]\nb=1\n")
+
+    def test_existing_files_need_force(self):
+        self.mk(".var/app/org.example.Editor/config/editor/settings.ini", "app's own")
+        rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("EXISTS: ~/.var/app/org.example.Editor/config/editor/settings.ini", out)
+        self.assertIn("nothing copied", err)
+        d = self.app_dir() + "/config/editor"
+        self.assertEqual(self.read(d + "/settings.ini"), "app's own")
+        self.assertFalse(os.path.exists(d + "/run.sh"), "copied in part")
+        rc, out, _ = self.run_main("-n", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        rc, out, err = self.run_main("-y", "--force", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("replace: ~/.var/app/org.example.Editor/config/editor/settings.ini", out)
+        self.assertEqual(self.read(d + "/settings.ini"), "[a]\nb=1\n")
+
+    def test_directory_in_the_way(self):
+        os.makedirs(self.app_dir() + "/config/editor/settings.ini")
+        rc, out, _ = self.run_main("-y", "--force", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("BLOCKED", out)
+        self.assertFalse(os.path.exists(self.app_dir() + "/config/editor/run.sh"))
+
+    def test_planted_links_in_the_app_directory_are_not_followed(self):
+        victim = self.mk("victim/settings.ini", "host data")
+        os.makedirs(self.app_dir())
+        # a link where a directory of the destination goes
+        os.symlink(self.h("victim"), self.app_dir() + "/config")
+        rc, _, err = self.run_main("-y", "--force", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("not a directory", err)
+        self.assertEqual(self.read(victim), "host data")
+        self.assertEqual(os.listdir(self.h("victim")), ["settings.ini"])
+        # a link where a file goes: replaced by the file (with --force), its
+        # target untouched
+        os.unlink(self.app_dir() + "/config")
+        os.makedirs(self.app_dir() + "/config/editor")
+        os.symlink(victim, self.app_dir() + "/config/editor/settings.ini")
+        rc, out, _ = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("EXISTS", out)
+        rc, out, err = self.run_main("-y", "--force", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.read(victim), "host data")
+        p = self.app_dir() + "/config/editor/settings.ini"
+        self.assertFalse(os.path.islink(p))
+        self.assertEqual(self.read(p), "[a]\nb=1\n")
+        # a link where a directory of the copied tree goes: replaced too
+        os.unlink(self.app_dir() + "/config/editor/settings.ini")
+        shutil.rmtree(self.app_dir() + "/config/editor/themes")
+        os.symlink(self.h("victim"), self.app_dir() + "/config/editor/themes")
+        rc, out, err = self.run_main("-y", "--force", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(os.listdir(self.h("victim")), ["settings.ini"])
+        self.assertFalse(os.path.islink(self.app_dir() + "/config/editor/themes"))
+
+    def test_top_level_link_is_copied_as_a_link(self):
+        os.makedirs(self.h("dotfiles/viewer"))
+        os.symlink(self.h("dotfiles/viewer"), self.h(".config/viewer"))
+        rc, out, err = self.run_main("-y", "viewer", self.h(".config/viewer"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("points outside what is copied", out)
+        p = self.app_dir("org.example.Viewer") + "/config/viewer"
+        self.assertEqual(os.readlink(p), self.h("dotfiles/viewer"))
+        # --to copies what it points to
+        os.unlink(p)
+        self.mk("dotfiles/viewer/v.conf", "v")
+        rc, out, err = self.run_main(
+            "-y", "--to", "config/viewer", "viewer", self.h("dotfiles/viewer")
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.read(p + "/v.conf"), "v")
+
+    def test_several_paths_and_overlaps(self):
+        self.mk(".local/share/editor/db", "db")
+        rc, out, err = self.run_main(
+            "-y", "editor", self.h(".config/editor"), self.h(".local/share/editor")
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.read(self.app_dir() + "/data/editor/db"), "db")
+        rc, _, err = self.run_main(
+            "-n", "editor", self.h(".config/editor"), self.h(".config/editor/themes")
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("overlap", err)
+
+    def test_source_containing_the_app_dir(self):
+        rc, _, err = self.run_main("-n", "--to", "config/x", "editor", self.home)
+        self.assertEqual(rc, 1)
+        self.assertIn("contains or is inside", err)
+
+    def test_missing_source(self):
+        rc, _, err = self.run_main("-n", "editor", self.h(".config/nothing"))
+        self.assertEqual(rc, 1)
+        self.assertIn("does not exist", err)
+
+
+class Cli(Env):
+    """The script as a program: without a terminal it only prints the plan."""
+
+    def cli(self, *args):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env={"HOME": self.home, "PATH": os.environ.get("PATH", "")},
+            check=False,
+        )
+
+    def test_default_is_a_plan(self):
+        self.mk(".config/editor/a", "a")
+        r = self.cli("editor", self.h(".config/editor"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no terminal to ask", r.stdout)
+        self.assertFalse(os.path.exists(self.h(".var")))
+        r = self.cli("--yes", "org.example.Editor", self.h(".config/editor"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/a"), "a")
+
+    def test_usage_errors(self):
+        self.assertEqual(self.cli().returncode, 2)
+        self.assertEqual(self.cli("-n", "-y", "editor", "x").returncode, 2)
+        self.assertEqual(self.cli("--to", "config/x", "editor", "a", "b").returncode, 2)
+        r = self.cli("-n", "nothing", self.h("x"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("flatnix-migrate --list", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

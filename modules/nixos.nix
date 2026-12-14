@@ -16,7 +16,9 @@
 # Nothing here that feeds `apply` reads `environment.systemPackages`,
 # `system.path` or `environment.etc`. `/etc/flatnix/host.json` does read a
 # few `environment.etc` sources, but wrappers never depend on it (they
-# reference the fixed path /etc/flatnix/host.json as a string).
+# reference the fixed path /etc/flatnix/host.json as a string). Likewise
+# `/etc/flatnix/apps.json` (the app index) reads the hooked package lists,
+# and flatnix-migrate names it only as a fixed path.
 {
   config,
   options,
@@ -193,6 +195,20 @@ let
   # HM users with flatnix enabled (possibly while the NixOS side is off):
   # their wrappers point at /etc/flatnix/host.json, so it must exist.
   hmEnabled = lib.any (u: u.security.flatnix.enable or false) (lib.attrValues hmUsers);
+  # The app index (/etc/flatnix/apps.json, modules/app-index.nix): the
+  # system packages for everyone, each user's packages
+  # (users.users.<n>.packages, Home Manager's home.packages) for that user,
+  # keyed by the account name (`users.users.<n>.name`, what getpwuid gives).
+  # Built from the hooked (wrapped) lists; nothing on the apply path reads it.
+  appIndex = import ./app-index.nix { inherit lib pkgs; };
+  appIndexFile = appIndex.index {
+    apps = config.environment.systemPackages;
+    users = lib.zipAttrsWith (_: lib.concatLists) (
+      lib.mapAttrsToList (n: u: {
+        ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
+      }) config.users.users
+    );
+  };
   # Their reports, appended to system.build.flatnixReport (one section per
   # user that loads the flatnix Home Manager module).
   hmReports = lib.mapAttrsToList (n: u: {
@@ -291,6 +307,13 @@ in
 
     (mkIf (cfg.enable || hmEnabled || cliEnabled) {
       environment.etc."flatnix/host.json".source = hostJson;
+    })
+
+    # flatnix-migrate (README.md, "Moving existing app data") and the app
+    # index it reads, for the system's and every user's apps.
+    (mkIf (cfg.enable || hmEnabled) {
+      environment.etc."flatnix/apps.json".source = appIndexFile;
+      environment.systemPackages = [ (appIndex.migrate [ "/etc/flatnix/apps.json" ]) ];
     })
 
     # cli sandboxes: independent of `enable` (which governs GUI wrapping).
