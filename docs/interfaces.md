@@ -250,7 +250,8 @@ of the wrapper's primary output):
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
       },
-      "landlock": "auto"               // effective options.landlock
+      "landlock": "auto",              // effective options.landlock
+      "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -292,12 +293,13 @@ of the wrapper's primary output):
     , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
     , x11 ? null                  # X11 policy of this app (null: options.x11)
     , landlock ? null             # Landlock scoping of this app (null: options.landlock)
+    , dynamicLauncher ? false     # let this app reach the DynamicLauncher portal (architecture.md 6.7)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
-    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; }
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; dynamicLauncher ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
     , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
@@ -368,7 +370,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
-    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; dynamicLauncher; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { … }; };
@@ -486,6 +488,7 @@ names under `security.flatnix`.
 | `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
+| `dynamicLauncher` | bool | `false` | profile `options.dynamicLauncher`: the app may call the DynamicLauncher portal (architecture.md §6.7); on when any entry of the app (pname or app ID key) sets it; the report marks it with a `CHECK` |
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
 enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user

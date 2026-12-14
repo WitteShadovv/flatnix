@@ -1394,12 +1394,44 @@ as in Flatpak. The sockets are `mkstemp` in
 `$XDG_RUNTIME_DIR/.dbus-proxy/{session,system,a11y}-bus-proxy-XXXXXX`. The
 rules are as in FR §4.3, including implicit `--own=<appId>.*`,
 `--own=org.mpris.MediaPlayer2.<appId>.*`, the portal `--call`/`--broadcast`
-pair and the fixed a11y list. Sync uses one `pipe2(O_CLOEXEC)`: the read end
+pair (the call rule narrowed by default, below) and the fixed a11y list. Sync uses one `pipe2(O_CLOEXEC)`: the read end
 goes to the app bwrap's `--sync-fd`, and the write end goes to the proxy as
 `--fd=<w>` (and the same write end to the Wayland security context). The
 launcher blocks until the proxy writes `x` (it is listening), then continues.
 Proxy failure means abort (I1). `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
+
+[+] **DynamicLauncher is not reachable by default** (defence in depth: it
+lets an app place launchers that run outside the sandbox later); an app
+opts in with `options.dynamicLauncher` (module option
+`apps.<name>.dynamicLauncher`, default `false`). xdg-dbus-proxy has no deny
+rule, so the launcher replaces Flatpak's `--call=org.freedesktop.portal.*=*`
+(`launcher/src/run/proxy.rs` `portal_call_rules`) with an allow-list:
+
+* `--call=org.freedesktop.portal.*=<interface>.*` for every interface of
+  the portal API (xdg-desktop-portal 1.22's `org.freedesktop.portal.*`
+  interfaces, which include the document portal's, and the Flatpak
+  portal's `Flatpak` and `Flatpak.UpdateMonitor`) except
+  `org.freedesktop.portal.DynamicLauncher`, and for
+  `org.freedesktop.DBus.Properties`, `.Introspectable` and `.Peer`, on any
+  object path. Version discovery (`Properties.Get`/`GetAll`, also of
+  `DynamicLauncher`'s `version`), introspection, `Request` and `Session`
+  objects keep working;
+* `--call=<name>=*` for the other services of the namespace, which
+  xdg-desktop-portal does not own and which export interfaces outside the
+  portal API: `org.freedesktop.portal.Documents`, `.Flatpak`, `.IBus`,
+  `.Fcitx` and `.Tracker`.
+
+A call to `org.freedesktop.portal.Desktop` on the `DynamicLauncher`
+interface (or without an interface) matches no rule: the proxy answers
+`org.freedesktop.DBus.Error.AccessDenied`. Another service that appears
+under `org.freedesktop.portal.*` later gets the portal interfaces only.
+The broadcast rule is Flatpak's. With `options.dynamicLauncher` the rules
+are Flatpak's (`org.freedesktop.portal.*=*`). Apps with the whole session
+bus (`--socket=session-bus`) have no proxy, and a `talk` grant that covers
+`org.freedesktop.portal.Desktop` allows every call to it: both reach the
+portal whatever the option says. The report marks every app that opts in
+with a `CHECK`.
 
 ### 6.8 Wayland
 
@@ -1796,7 +1828,8 @@ the Background portal's autostart entry
 (`$XDG_CONFIG_HOME/autostart/<appId>.desktop`, unquoted, plus
 `X-XDP-Autostart`/`X-Flatpak`) and for DynamicLauncher entries
 (`$XDG_DATA_HOME/xdg-desktop-portal/applications/<appId>.<x>.desktop`,
-shell-quoted, `--file-forwarding` refused by the portal). The word
+shell-quoted, `--file-forwarding` refused by the portal; only apps with
+`options.dynamicLauncher` reach that portal, §6.7). The word
 `flatpak` is resolved through `PATH` by whoever runs the entry: the
 session, `systemd-xdg-autostart-generator` (at generation time, with the
 user manager's `PATH`, writing the absolute path into the unit), or the
@@ -1964,7 +1997,7 @@ and `vm-background-flatpak` (also a `flatpak` in the user's profile).
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | **exact** | |
 | seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces` (no Flatpak equivalent) |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
-| D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | |
+| D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact**, except the portal call rule | the session bus's portal rule is an allow-list without `org.freedesktop.portal.DynamicLauncher` unless the app opts in (`options.dynamicLauncher`, §6.7) |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
 | X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland` (X11-only clients without Wayland window code keep X11: exact); `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
 | abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |
@@ -1993,7 +2026,7 @@ and `vm-background-flatpak` (also a `flatpak` in the user's profile).
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
-| Background portal autostart, background monitor, dynamic-launcher portal | **exact** through the `flatpak` shim (§6.15) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). **Stricter**: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |
+| Background portal autostart, background monitor, dynamic-launcher portal | **exact** through the `flatpak` shim (§6.15); the dynamic-launcher portal only for apps that opt in (`options.dynamicLauncher`, §6.7) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). **Stricter**: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |
 | Chromium/Electron inner sandbox | see §9.2 | Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
 | host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |

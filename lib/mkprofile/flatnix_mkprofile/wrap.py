@@ -2663,6 +2663,12 @@ class Plan:
             # the group's effective policies (per-app keys over the globals)
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
+            # architecture.md 6.7: the DynamicLauncher portal, opt-in only
+            # (absent when off)
+            if self.dynamic_launcher(g):
+                opts["dynamicLauncher"] = True
+            else:
+                opts.pop("dynamicLauncher", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3362,6 +3368,20 @@ class Plan:
                 default = bool(ent["hostTheming"])
         return default
 
+    def dynamic_launcher(self, g):
+        """`options.dynamicLauncher`: on when an `apps.<key>.dynamicLauncher`
+        of the group (appId- or pname-keyed) or the global option says so."""
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        on = defaults.get("dynamicLauncher")
+        if on not in (None, True, False):
+            raise BuildError(f"options.dynamicLauncher: invalid value {on!r}")
+        for key, ent in self.override_entries(g):
+            v = ent.get("dynamicLauncher")
+            if v not in (None, True, False):
+                raise BuildError(f"apps.{key}.dynamicLauncher: invalid value {v!r}")
+            on = on or v
+        return bool(on)
+
     def group_host_theming(self, g):
         """For the manifest and the report: the profile's value, or (classify
         runs, no profile options) the value it would get."""
@@ -3410,6 +3430,8 @@ class Plan:
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),
                 "landlock": getattr(g, "landlock", None),
+                # profile options.dynamicLauncher (architecture.md 6.7)
+                "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "launcherDefault": g.launcher_default,

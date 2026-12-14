@@ -850,6 +850,21 @@ let
             `security.flatnix.landlock`); `null` uses the global value.
           '';
         };
+        dynamicLauncher = mkOption {
+          type = types.bool;
+          default = false;
+          example = true;
+          description = ''
+            Let the app reach the DynamicLauncher portal
+            (`org.freedesktop.portal.DynamicLauncher`, profile
+            `options.dynamicLauncher`): web apps and launchers that add
+            their own desktop entries (`PrepareInstall`, `Install`,
+            `Launch`). Off by default as defence in depth: the portal lets
+            an app place launchers that run outside the sandbox later. All
+            other portals stay reachable either way. The report marks an
+            app that opts in with a `CHECK`.
+          '';
+        };
       };
     }
   );

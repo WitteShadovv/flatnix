@@ -88,6 +88,8 @@ let
     hostTheming = null;
     x11 = null;
     landlock = null;
+    # opt-in only: any entry that sets it (architecture.md 6.7)
+    dynamicLauncher = false;
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -129,6 +131,7 @@ let
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
+    dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -595,6 +598,7 @@ let
       hostTheming ? null,
       x11 ? null,
       landlock ? null,
+      dynamicLauncher ? false,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -636,6 +640,7 @@ let
           hostTheming
           x11
           landlock
+          dynamicLauncher
           ;
         enable = true;
       };
@@ -669,6 +674,7 @@ let
         hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
+        dynamicLauncher = args.dynamicLauncher or false;
         enable = true;
       };
       spec = mkSpec cfg {

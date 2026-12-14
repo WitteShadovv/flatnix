@@ -15,6 +15,13 @@
 #                                  <appId>.<suffix>.desktop with Exec=<exec>
 #                                  (and more entry lines, `\n`-separated),
 #                                  then DynamicLauncher.Launch
+#   probe                          portal calls through the session-bus proxy
+#                                  (architecture.md 6.7): DynamicLauncher
+#                                  methods, also without an interface, version
+#                                  properties, Introspect, Ping, Settings,
+#                                  Background.SetStatus, OpenURI with an
+#                                  invalid URI, Documents.GetMountPoint; each
+#                                  {"ok": bool, "error": D-Bus error name}
 #
 # The D-Bus calls print one JSON line on stdout.
 
@@ -128,6 +135,135 @@ def png(size=64):
     )
 
 
+def call(bus, dest, path, iface, method, args, reply=None):
+    """One method call: {"ok": True, "value": ...} or {"ok": False,
+    "error": <D-Bus error name>, "message": ...}."""
+    try:
+        r = bus.call_sync(
+            dest,
+            path,
+            iface,
+            method,
+            args,
+            GLib.VariantType(reply) if reply else None,
+            0,
+            TIMEOUT * 1000,
+            None,
+        )
+        return {"ok": True, "value": r.unpack() if r is not None else None}
+    except GLib.Error as e:
+        return {"ok": False, "error": Gio.DBusError.get_remote_error(e), "message": e.message}
+
+
+def call_without_interface(bus, dest, path, method, args):
+    """A method call whose message has no INTERFACE header field (D-Bus
+    allows it), as call() returns it."""
+    msg = Gio.DBusMessage.new_method_call(dest, path, None, method)
+    msg.set_body(args)
+    try:
+        reply, _serial = bus.send_message_with_reply_sync(
+            msg, Gio.DBusSendMessageFlags.NONE, TIMEOUT * 1000, None
+        )
+    except GLib.Error as e:
+        return {"ok": False, "error": Gio.DBusError.get_remote_error(e), "message": e.message}
+    if reply.get_message_type() == Gio.DBusMessageType.ERROR:
+        return {"ok": False, "error": reply.get_error_name(), "message": str(reply.get_body())}
+    return {"ok": True, "value": None}
+
+
+def probe(bus):
+    me = app_id()
+    did = f"{me}.probe.desktop"
+    entry = "[Desktop Entry]\nType=Application\nName=x\nExec=true\n"
+    icon = Gio.BytesIcon.new(GLib.Bytes.new(png())).serialize()
+    dl = "org.freedesktop.portal.DynamicLauncher"
+    props = "org.freedesktop.DBus.Properties"
+    install = GLib.Variant("(sssa{sv})", ("not-a-token", did, entry, {}))
+    out = {
+        "dl_prepare": call(
+            bus,
+            DESKTOP,
+            PATH,
+            dl,
+            "PrepareInstall",
+            GLib.Variant(
+                "(ssva{sv})", ("", "probe", icon, {"handle_token": GLib.Variant("s", "probe")})
+            ),
+        ),
+        "dl_install": call(bus, DESKTOP, PATH, dl, "Install", install),
+        "dl_launch": call(bus, DESKTOP, PATH, dl, "Launch", GLib.Variant("(sa{sv})", (did, {}))),
+        # no interface field: only the member name
+        "dl_install_noiface": call_without_interface(bus, DESKTOP, PATH, "Install", install),
+    }
+    for iface in (dl, "org.freedesktop.portal.Settings", "org.freedesktop.portal.FileChooser"):
+        r = call(bus, DESKTOP, PATH, props, "Get", GLib.Variant("(ss)", (iface, "version")), "(v)")
+        if r["ok"]:
+            r["value"] = r["value"][0]
+        out["version " + iface] = r
+    r = call(bus, DESKTOP, PATH, "org.freedesktop.DBus.Introspectable", "Introspect", None, "(s)")
+    if r["ok"]:
+        xml = r.pop("value")[0]
+        r["interfaces"] = sorted(
+            i
+            for i in (dl, "org.freedesktop.portal.Settings", "org.freedesktop.portal.OpenURI")
+            if f'"{i}"' in xml
+        )
+    out["introspect"] = r
+    out["ping"] = call(bus, DESKTOP, PATH, "org.freedesktop.DBus.Peer", "Ping", None)
+    r = call(
+        bus,
+        DESKTOP,
+        PATH,
+        "org.freedesktop.portal.Settings",
+        "ReadAll",
+        GLib.Variant("(as)", (["org.freedesktop.appearance"],)),
+        "(a{sa{sv}})",
+    )
+    if r["ok"]:
+        r["value"] = sorted(r["value"][0])
+    out["settings"] = r
+    out["set_status"] = call(
+        bus,
+        DESKTOP,
+        PATH,
+        "org.freedesktop.portal.Background",
+        "SetStatus",
+        GLib.Variant("(a{sv})", ({"message": GLib.Variant("s", "flatnix probe")},)),
+    )
+    # an invalid URI: the portal answers through its Request (response 2)
+    try:
+        token = f"flatnixuri{os.getpid()}"
+        r = request(
+            bus,
+            "org.freedesktop.portal.OpenURI",
+            "OpenURI",
+            GLib.Variant(
+                "(ssa{sv})", ("", "not a uri", {"handle_token": GLib.Variant("s", token)})
+            ),
+            token,
+        )
+        out["open_uri"] = {"ok": True, "response": r["response"]}
+    except GLib.Error as e:
+        out["open_uri"] = {
+            "ok": False,
+            "error": Gio.DBusError.get_remote_error(e),
+            "message": e.message,
+        }
+    r = call(
+        bus,
+        "org.freedesktop.portal.Documents",
+        "/org/freedesktop/portal/documents",
+        "org.freedesktop.portal.Documents",
+        "GetMountPoint",
+        None,
+        "(ay)",
+    )
+    if r["ok"]:
+        r["value"] = bytes(r["value"][0]).rstrip(b"\0").decode()
+    out["documents"] = r
+    return out
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else "default"
     if mode == "default":
@@ -137,6 +273,9 @@ def main(argv):
         marker(argv[2])
         return
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if mode == "probe":
+        print(json.dumps(probe(bus)), flush=True)
+        return
     if mode == "hold":
         tag = argv[2]
         marker(tag)

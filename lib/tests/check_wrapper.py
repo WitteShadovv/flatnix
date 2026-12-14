@@ -186,8 +186,10 @@ else:
             if got != val:
                 err(f"{app_id}: x11.{k} = {got}, expected {val}")
         for k, val in ex.get("options", {}).items():
-            if prof["options"][k] != val:
-                err("{}: options.{} = {}, expected {}".format(app_id, k, prof["options"][k], val))
+            # null: the option is absent from the profile
+            got = prof["options"].get(k) if val is None else prof["options"][k]
+            if got != val:
+                err(f"{app_id}: options.{k} = {got}, expected {val}")
         if "dbusExported" in ex and sorted(g["dbusServices"]["exported"]) != sorted(
             ex["dbusExported"]
         ):

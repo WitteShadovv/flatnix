@@ -101,13 +101,25 @@ The first release (v1). Everything below is new.
 - Without a real `flatpak`, the shim answers `flatpak ps` and
   `flatpak kill` for flatnix instances itself (`kill` checks that the
   process is that instance's sandbox).
+- DynamicLauncher is not reachable by default (defence in depth; it lets
+  an app place launchers that run outside the sandbox later); opt in per
+  app with `apps.<name>.dynamicLauncher = true` (profile
+  `options.dynamicLauncher`). The session-bus proxy replaces Flatpak's
+  `--call=org.freedesktop.portal.*=*` with an allow-list of the portal
+  interfaces without `org.freedesktop.portal.DynamicLauncher` (plus the
+  standard `Properties`, `Introspectable` and `Peer` interfaces, so version
+  discovery keeps working) and keeps `*` for the other portal services
+  (documents, Flatpak, input methods, search); calls to that interface
+  get `AccessDenied`. The report marks apps that opt in with a `CHECK`
+  (docs/architecture.md §6.7).
 - Tests: `cargo test` (argv parsing, injection attempts, store-backed
   lookup, pass-through), `eval-flatpak-shim`, `flatpak-shim-index`,
   `vm-background` and `vm-background-flatpak` (RequestBackground,
   systemd-xdg-autostart-generator, the background monitor and its kill,
-  `flatpak ps`/`kill`, DynamicLauncher Install/Launch, planted autostart
-  entries, app-id and `--file-forwarding` injection through both
-  portals).
+  `flatpak ps`/`kill`, DynamicLauncher Install/Launch for an app that opts
+  in and `AccessDenied` for one that does not while its other portal calls
+  work, planted autostart entries, app-id and `--file-forwarding`
+  injection through both portals).
 
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 

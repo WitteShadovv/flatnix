@@ -209,7 +209,7 @@ probe/VM tests cited, not by long field exposure.
 | `flatpak info`, `list` | yes | MISSING | No deploy; `flatnixReport` stands in at build time. | |
 | Background portal (autostart) | writes `Exec=flatpak run ...` | HAVE | Through the `flatpak` shim; next to a system Flatpak only with `flatpakShim.enable = true`. | arch §6.15; vm-background |
 | background monitor | instance list | HAVE | `BackgroundApps`, `SetStatus`, kill without permission. | vm-background |
-| DynamicLauncher portal | `Exec=flatpak run` | HAVE | Through the shim; no `TryExec`. | arch §6.15; vm-background |
+| DynamicLauncher portal | `Exec=flatpak run` | HAVE (opt-in) | Through the shim; no `TryExec`. Not reachable unless `apps.<name>.dynamicLauncher = true` (defence in depth; the proxy refuses it, every other portal stays reachable). | arch §6.7, §6.15; vm-background |
 | Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | MISSING; IN PROGRESS (`feat/spawn-portal`) | Effort L. The design must include the fd checks of Flatpak's CVE-2026-133845 fix. | rm2 §3b; `FP:portal/flatpak-portal.c:650` |
 | `flatpak-spawn --host` | session helper HostCommand | PARTIAL | `flatpak-spawn` is on the sandbox `PATH` (via `flatpak-xdg-utils`). The talk-name is never taken from Flathub. Only the blocked-by-default case is tested. | `lib/wrapPackage.nix:44,236`; `mkp/context.py:963-964`; `helpers.py:649-653,1013` |
 | Chromium/Electron inner sandbox (zypak) | zypak via Spawn | MISSING; IN PROGRESS (`feat/zypak`) | Disabled (`ELECTRON_DISABLE_SANDBOX=1`, `--no-sandbox`) and reported as CHECK. | README Known gaps; `wrap.py:175-186`; vm-electron-inner-sandbox |

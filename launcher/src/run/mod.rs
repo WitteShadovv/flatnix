@@ -1644,7 +1644,23 @@ fn prepare_full(
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
     // [+] cli mode: no session bus unless granted (C2)
     if session_bus {
-        proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"))?;
+        crate::debug(&format!(
+            "DynamicLauncher portal: {}",
+            if opts_p.dynamic_launcher {
+                "allowed"
+            } else {
+                "not reachable"
+            }
+        ));
+        proxy::add_session_dbus_args(
+            &mut bw,
+            &mut px,
+            sockets,
+            &ctx,
+            &app_id,
+            opts_p.dynamic_launcher,
+            log_bus("session"),
+        )?;
     }
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {

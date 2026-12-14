@@ -759,6 +759,53 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "everything").spawn_access(g)
 
+    def test_dynamic_launcher_opt_in(self):
+        # architecture.md 6.7: off unless an apps.<key>.dynamicLauncher of
+        # the group (or the library's global option) turns it on
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default=None):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"dynamicLauncher": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).dynamic_launcher(g))
+        self.assertFalse(
+            P([("org.x.A", {"x11": "deny"}), ("a", {"dynamicLauncher": False})]).dynamic_launcher(g)
+        )
+        # any entry opts in (a default false of the other entry does not undo it)
+        self.assertTrue(
+            P(
+                [("org.x.A", {"dynamicLauncher": False}), ("a", {"dynamicLauncher": True})]
+            ).dynamic_launcher(g)
+        )
+        self.assertTrue(
+            P(
+                [("org.x.A", {"dynamicLauncher": True}), ("a", {"dynamicLauncher": False})]
+            ).dynamic_launcher(g)
+        )
+        self.assertTrue(P([], True).dynamic_launcher(g))
+        with self.assertRaises(BuildError):
+            P([("a", {"dynamicLauncher": "yes"})]).dynamic_launcher(g)
+        with self.assertRaises(BuildError):
+            P([], "yes").dynamic_launcher(g)
+
+    def test_report_dynamic_launcher(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub"}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"dynamicLauncher": True}]}))
+        self.assertIn("CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)", text)
+        for off in (g, g | {"dynamicLauncher": False}, g | {"dynamicLauncher": None}):
+            self.assertNotIn("DynamicLauncher", "\n".join(_row_lines(row | {"groups": [off]})))
+
     def test_report_spawn_off(self):
         # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
         # module has not wired it; nothing when it is on or not asked for.

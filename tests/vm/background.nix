@@ -24,7 +24,12 @@
 #     in org.freedesktop.background.Monitor's BackgroundApps (with its
 #     SetStatus message); `flatpak kill <appId>` ends it; with the
 #     background permission "no" the portal's monitor kills it;
-#   * DynamicLauncher: PrepareInstall + Install write a launcher with a
+#   * DynamicLauncher (architecture.md 6.7): an app without
+#     apps.<name>.dynamicLauncher gets AccessDenied from the proxy for its
+#     methods (also without an interface) while its other portal calls
+#     (version properties, Introspect, Ping, Settings, Background, OpenURI,
+#     the document portal) work; for the app that opts in (CHECK in the
+#     report), PrepareInstall + Install write a launcher with a
 #     `flatpak run` Exec; Launch (from the portal's PATH) and `gio launch`
 #     (from the session's) start the app sandboxed;
 #   * injection: words a sandboxed app puts in front of its own app id in
@@ -141,7 +146,11 @@ in
       services.flatpak.enable = withFlatpak;
       security.flatnix = {
         enable = true;
-        apps.flatnix-vmtest-bg.appId = "org.flatnix.VmBackground";
+        apps.flatnix-vmtest-bg = {
+          appId = "org.flatnix.VmBackground";
+          # the DynamicLauncher checks below; the user's app does not opt in
+          dynamicLauncher = true;
+        };
         apps.flatnix-vmtest-bguser.appId = "org.flatnix.VmBackgroundUser";
       }
       // lib.optionalAttrs withFlatpak {
@@ -176,6 +185,7 @@ in
       {
         inherit preconditionsOnly withFlatpak;
         realFlatpak = "${nodes.machine.services.flatpak.package}/bin/flatpak";
+        report = "${nodes.machine.system.build.flatnixReport}";
       }
       // common.nodeCfg nodes
     )
@@ -340,6 +350,41 @@ in
               machine.wait_until_fails(as_alice(f"{PS} | grep -F {APP}"), timeout=90)
               set_bg_permission("yes")
               sh(f"touch {DATA}/release-bg1 {DATA}/release-bg2")
+
+          with subtest("DynamicLauncher: not reachable without the opt-in, other portals are"):
+              idx = read_json("/etc/flatnix/apps.json")
+              opts = read_json(idx["apps"][APP])["options"]
+              uopts = read_json(idx["users"][CFG["user"]][UAPP])["options"]
+              check(opts.get("dynamicLauncher") is True, f"{APP} options: {opts}")
+              check("dynamicLauncher" not in uopts, f"{UAPP} options: {uopts}")
+              rep = sh(f"cat {CFG['report']}/report.txt")
+              lines = [ln for ln in rep.splitlines() if "DynamicLauncher portal reachable" in ln]
+              check(len(lines) == 1 and APP in lines[0], f"report CHECK lines: {lines}")
+              out = alice_run("flatnix-vmtest-bguser probe", "/tmp/bg-probe.err")
+              res = json.loads(out.strip().splitlines()[-1])
+              machine.log(f"probe ({UAPP}): {json.dumps(res, indent=1)}")
+              denied = "org.freedesktop.DBus.Error.AccessDenied"
+              for k in ("dl_prepare", "dl_install", "dl_launch", "dl_install_noiface"):
+                  check(not res[k]["ok"] and res[k]["error"] == denied, f"{k} not refused by the proxy: {res[k]}")
+              for k in ("version org.freedesktop.portal.DynamicLauncher", "version org.freedesktop.portal.Settings",
+                        "version org.freedesktop.portal.FileChooser"):
+                  check(res[k]["ok"] and isinstance(res[k]["value"], int) and res[k]["value"] >= 1, f"{k}: {res[k]}")
+              check(res["introspect"]["ok"] and len(res["introspect"]["interfaces"]) == 3, f"introspect: {res['introspect']}")
+              for k in ("ping", "settings", "set_status"):
+                  check(res[k]["ok"], f"{k}: {res[k]}")
+              # the portal itself rejected the URI (response 2), after the proxy passed the call
+              check(res["open_uri"] == {"ok": True, "response": 2}, f"open_uri: {res['open_uri']}")
+              check(res["documents"]["ok"] and res["documents"]["value"].startswith("/run/user/"),
+                    f"documents: {res['documents']}")
+              left = sh(f"ls {HOME}/.local/share/xdg-desktop-portal/applications 2>/dev/null | grep -F {UAPP} || true")
+              check(left.strip() == "", f"a launcher of {UAPP} was written: {left}")
+              # the app that opts in reaches the portal (its errors are the portal's own)
+              out = alice_run(f"{BG} probe", "/tmp/bg-probe-optin.err")
+              res = json.loads(out.strip().splitlines()[-1])
+              machine.log(f"probe ({APP}): {json.dumps(res, indent=1)}")
+              for k in ("dl_install", "dl_launch"):
+                  check(not res[k]["ok"] and res[k]["error"] != denied, f"{k} with the opt-in: {res[k]}")
+              check(res["dl_prepare"]["ok"], f"dl_prepare with the opt-in: {res['dl_prepare']}")
 
           with subtest("DynamicLauncher: an installed launcher starts the app sandboxed"):
               clear_marker("dl")

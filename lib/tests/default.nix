@@ -1940,6 +1940,25 @@ let
             options.landlock = "off";
           };
         };
+    # architecture.md 6.7: the DynamicLauncher portal is opt-in per app
+    # (absent from the profile when off)
+    dynamic-launcher-opt-in =
+      check "dynamic-launcher-opt-in"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          dynamicLauncher = true;
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp".options.dynamicLauncher = true;
+        };
+    dynamic-launcher-default-off =
+      check "dynamic-launcher-default-off" (w fakeElectronApp) fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp".options.dynamicLauncher = null;
+        };
     # Wayland/X11 client detection (docs/wayland-only.md 2.6): wayland + x11
     # keeps X11 (profile x11 = "flatpak") only when no program the app runs
     # can open a Wayland window (a complete search through its wrapper

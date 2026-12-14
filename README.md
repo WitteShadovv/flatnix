@@ -290,6 +290,7 @@ entries`, with all their `Exec` lines.
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
 | X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
 | abstract unix sockets, signals | Landlock scopes both to the sandbox (`landlock = "auto"`, Linux 6.12+) | shared with the host netns (`--share=network`); signals only limited by the pid namespace |
+| DynamicLauncher portal | not reachable unless `apps.<name>.dynamicLauncher = true`; every other portal as in Flatpak | reachable by every app |
 
 The strict default profile is `--share=ipc --socket=wayland
 --socket=fallback-x11 --device=dri`: a window and the GPU, but no network,
@@ -692,6 +693,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `desktopComponents` | `"unsandboxed"` | detected desktop components: `unsandboxed`, or `report-only` (sandbox them anyway) |
 | `userLaunchers` | `[ ]` | launcher packages your configuration wrote, trusted like it (Home Manager's `xdg.desktopEntries` are recognised without this) |
 | `apps.<name>` | `{ }` | per-app overrides, see below |
+| `apps.<name>.dynamicLauncher` | `false` | let the app call the DynamicLauncher portal (launchers in the menu, web apps); off: the D-Bus proxy refuses it, every other portal stays reachable ([Background apps, autostart and launchers](#background-apps-autostart-and-launchers)) |
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | `false` | one informational warning listing apps that keep a Flathub home/host filesystem grant |
@@ -788,6 +790,10 @@ security.flatnix.apps = {
   # an app that needs abstract unix sockets of the host or of its own
   # other instances (Flatpak's behaviour)
   legacyapp.landlock = "off";
+
+  # may add launchers to the menu through the DynamicLauncher portal (web
+  # apps, shortcuts); off by default
+  webbrowser.dynamicLauncher = true;
 
   # don't wrap this one at all
   gimp.enable = false;
@@ -1047,6 +1053,12 @@ Two portals let an app arrange to be started later:
   shortcuts): a desktop entry in
   `~/.local/share/xdg-desktop-portal/applications/` with
   `Exec=flatpak run --command=<cmd> '<app id>' <args>`, shown in the menu.
+  **Not reachable by default**: as defence in depth (the portal lets an
+  app place launchers that run outside the sandbox later), only apps with
+  `apps.<name>.dynamicLauncher = true` can call it; for the others the
+  D-Bus proxy answers `AccessDenied`. Every other portal stays reachable,
+  and so does the portal's `version` property. The report marks an app
+  that opts in with a `CHECK`.
 
 Both resolve the word `flatpak` through `PATH`. flatnix installs a `flatpak`
 shim first in `PATH` (on NixOS in the system profile and in a profile of
