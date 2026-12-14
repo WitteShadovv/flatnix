@@ -4,7 +4,7 @@ Date: 2026-12-13.
 
 Versions compared:
 
-- flatnix `development` @ `e343a5a`.
+- flatnix `development` @ `dbcd602`.
 - Flatpak 1.18.6 (installed binary, used for `flatpak --help` and the probe
   runs in [`tests/probe/PARITY.md`](../tests/probe/PARITY.md)). Source line
   numbers refer to a Flatpak 1.19.5-dev checkout (`meson.build:7`, commit
@@ -53,13 +53,20 @@ Abbreviations in the evidence column:
 - `FP:` = a path in the Flatpak source tree
 - `XDP:` = a path in the xdg-desktop-portal source tree
 
-Branch state at the time of writing:
+Branch state at the time of writing: the tables describe `development`.
+Work that is in progress on an unmerged branch is marked IN PROGRESS with
+the branch name; its status column still describes `development`.
 
-- `feat/spawn-portal` and `fix/desktop-components` exist but are at
-  `e343a5a` with no commits of their own.
-- `feat/zypak`, `feat/fhs-env` and `feat/steam` do not exist. The work they
-  were meant to hold is listed as MISSING, not IN PROGRESS.
-- `docs/spawn.md` exists on no branch.
+- `feat/spawn-portal`: `flatnix-spawn`, sandbox-mode sub-instances, the
+  `flatpak-portal` wiring, vm-spawn and `docs/spawn.md`.
+- `feat/zypak`: Chromium's own sandbox through zypak.
+- `feat/fhs-env`: buildFHSEnv packages in FHS mode.
+- `feat/steam` (on top of `feat/fhs-env`): Steam in FHS mode and a Spawn
+  relaunch mode with usr-fd and app-fd.
+- `fix/desktop-components` (PR #8): name-free desktop-component detection.
+- `feat/wayland-only`: an X11 policy and Landlock IPC scoping.
+- `feat/host-theming`: GTK and Qt theming from host profiles.
+- `feat/cli-sandbox` (draft PR #11): opt-in sandboxes for CLI tools.
 
 ## Summary verdict
 
@@ -81,7 +88,8 @@ context, X11 cookie filtering, the instance layout and the portal identity
 - a closure-only `/nix/store`, with `/nix` and the nix-daemon socket hidden
   even under `filesystems=host`;
 - the runtime-dir guard;
-- host-escape grants are never taken from Flathub metadata;
+- named host-escape grants are never taken from Flathub metadata (but see
+  the `home`/`host` caveat in section 2);
 - Flatpak override files can only narrow permissions;
 - unknown apps get a strict profile instead of running unsandboxed.
 
@@ -133,14 +141,14 @@ probe/VM tests cited, not by long field exposure.
 
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
-| user, mount and pid namespaces | `--unshare-user --disable-userns` (setuid bwrap: `--assert-userns-disabled`), `--unshare-pid` | HAVE (PARTIAL in launcher) | Same argv with a non-setuid bwrap. A setuid bwrap is refused by the modules at evaluation. The launcher has no `--assert-userns-disabled` fallback (relevant for direct `wrapPackage` use). | `run/mod.rs:508,667-671`; `opts:355-372`; `modules/wrap.nix:27-36`; `FP:common/flatpak-run.c:2388-2405` |
+| user, mount and pid namespaces | `--unshare-user --disable-userns` with an unprivileged bwrap (`--assert-userns-disabled` only when joining a parent sandbox with `--parent-*`); with a setuid bwrap neither, and seccomp alone blocks nested userns; `--unshare-pid` | HAVE | Same argv with a non-setuid bwrap. A setuid bwrap is refused by the modules at evaluation; direct `wrapPackage` use with a setuid bwrap would rely on seccomp alone, as Flatpak does. | `run/mod.rs:508,667-671`; `opts:355-372`; `modules/wrap.nix:27-36`; `FP:common/flatpak-run.c:2388-2405` |
 | ipc, network namespaces | unshared unless `shared=` | HAVE | Network isolation tested in vm-strict. | `run/mod.rs:898-903`; PARITY:80 |
 | uts, cgroup, time namespaces | not unshared | HAVE (same) | | arch §7; PARITY:82 |
 | NoNewPrivs, capabilities | bwrap | HAVE | All five capability sets empty. | PARITY:83-84 |
 | seccomp filter | `setup_seccomp()` with devel, multiarch, bluetooth and canbus variants, socket allowlist, TIOCSTI/TIOCLINUX | HAVE | Ported generator. The x86_64 filters are byte-identical to 1.18.6 for all 16 variants. A missing filter is a hard error. `personality(PER_LINUX)` is called before exec. | `seccomp/README.md`; `seccomp/tests/compare-with-flatpak.sh`; `run/supervise.rs:199`; `FP:common/flatpak-run.c:1988` |
-| seccomp on other architectures | per app arch, `PER_LINUX32` for 32-bit apps | PARTIAL | Filters exist for the host arch (x86_64, i386, aarch64, arm). There is no per-app-arch filter for 32-bit apps on 64-bit hosts. The byte comparison was done on x86_64 only. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; README Known gaps |
+| seccomp on other architectures, 32-bit apps | filter for the app arch (default action allow), `PER_LINUX32` for 32-bit apps | HAVE (filters); PARTIAL (32-bit compatibility) | Filters are built for the two flake systems, x86_64-linux and aarch64-linux. The x86_64 multiarch filter is the same as Flatpak's and also covers i386 syscalls; without multiarch a foreign-arch syscall hits the bad-arch kill action, so this fails closed. The gap is compatibility: no `PER_LINUX32` personality for 32-bit apps, and they need `features=multiarch`. The byte comparison was done on x86_64 only. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; README Known gaps |
 | devel filter, `run --devel` | `--allow=devel`, `-d` | PARTIAL | `features=devel` selects the devel filter. There is no run-time `--devel`. Debug outputs and tools cannot enter the closure. | `mkp/context.py:34`; arch §6.5; `FP:app/flatpak-builtins-run.c:162` |
-| process-group signals (CVE-2026-97029 class) | `setpgid` before bwrap | HAVE (other design) | Own process group plus a supervising launcher. Tested in vm-process. | `run/supervise.rs`; `FP:common/flatpak-bwrap.c:518-523` |
+| process-group signals (CVE-2026-97029 class) | `setpgid` before bwrap | HAVE (same, plus a supervisor) | The same `setpgid(0, 0)` in the child, plus a supervising launcher. Tested in vm-process. | `run/supervise.rs:195`; `FP:common/flatpak-bwrap.c:518-523` |
 | root filesystem layout | tmpfs root, runtime at `/usr`, app at `/app` | BY DESIGN via Nix | The store closure is bound at its own paths. There is no `/app` and no `/usr/lib`. Only `/bin/sh` and `/usr/bin/env` shims exist. | arch §6.3; PARITY:227-228 |
 | writable root | the root tmpfs stays writable | BETTER | `--remount-ro /` is the last mount. `$HOME` is a tmpfs when not exported. | `run/mod.rs:1240-1242`; `opts:738-747`; vm-basic, vm-strict |
 | `/etc` | the runtime's `/etc` | BY DESIGN | A minimal synthesized set (passwd, group, fonts, CA, timezone, ...). | arch §6.3 B |
@@ -154,7 +162,7 @@ probe/VM tests cited, not by long field exposure.
 | ssh-auth, pcsc, cups, gpg-agent | sockets | HAVE (untested) | | `run/sockets.rs:187-260` |
 | environment | host environment minus an unset list | BETTER | Allowlist. | arch §1 I7, §6.6; PARITY:224 |
 | `persist`, symlink-swap protection (CVE-2024-42472 class) | `--persist` | HAVE | O_PATH and O_NOFOLLOW. | `run/exports.rs:389`; vm-sandbox |
-| filesystem tokens | host, home, xdg-*, host-os, host-etc, `:create`, `host:reset` | HAVE, stricter | Also refuses `/nix`, the store, the daemon socket and the runtime-dir guard dirs. | `run/exports.rs:430-475`; arch §6.11 |
+| filesystem tokens | host, host-root, home, xdg-*, host-os, host-etc, `:create`, `host:reset` | HAVE, stricter | Also refuses `/nix`, the store, the daemon socket and the runtime-dir guard dirs. | `run/exports.rs:430-475`; arch §6.11 |
 | `/.flatpak-info` | `--file`, read-only | HAVE | `--ro-bind-data`. Some keys (app-path, runtime-path, commits, extra-args, sandbox, devel) are omitted. | `run/mod.rs:868-870`; arch §6.2 |
 | network monitor, p11-kit | session helper | HAVE / PARTIAL | Fallback binds for the monitor files. p11-kit only with a running session helper. | `run/mod.rs:755-772` |
 | dconf `[X-DConf]` | dconf binds | MISSING | Written to `.flatpak-info` only. | arch §7; README Known gaps |
@@ -173,7 +181,7 @@ probe/VM tests cited, not by long field exposure.
 | `flatpak override --show/--reset` | yes | MISSING | | `launcher/src/shim.rs:34-38` |
 | per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox`, ...) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The shim prototype refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`; `shim.rs:60-77` |
 | portal permission store | XDP keyed by app ID from `/.flatpak-info` | HAVE (host portal) | Identity is proven by the `Documents.Lookup`/`Add` checks. The camera, location and screencast portals are untested. | `XDP:shared/xdp-app-info-flatpak.c:664-701`; `tests/vm/helpers.py:1027-1035` |
-| host-escape grants from Flathub | applied | BETTER | `org.freedesktop.Flatpak`, `systemd1`, raw buses, container and VM sockets, and writable autostart/systemd/shell paths are stripped and reported as CHECK. | `mkp/context.py:953-1052`; README:87-96 |
+| host-escape grants from Flathub | applied | BETTER (named grants only) | `org.freedesktop.Flatpak`, `systemd1`, raw buses, container and VM sockets, and writable autostart/systemd/shell subpaths are stripped and reported as CHECK. Read-write `home` and `host`, and whole `xdg-config`/`~/.config` or `xdg-data`/`~/.local/share`, allow the same escape (writing autostart entries, user units or shell rc files) and are kept, only reported as broad grants. In the vendored DB, 599 apps have `home` read-write and 375 have `host`. | `mkp/context.py:953-1052`; README:87-96 |
 | unknown apps | n/a (they run unsandboxed on the host) | BETTER | `defaultPolicy = "strict"`. | `opts:634-648`; vm-strict |
 | app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | Heuristics plus a corroborated Flathub match. A package-only ID is refused while a Flatpak with that ID is installed. | `run/mod.rs:459-473`; vm-strict D5; `FP:common/flatpak-dir.c:4667-4690` |
 | effective-permission view | `flatpak info --show-permissions`, `--file-access` | PARTIAL | Build time: `flatnixReport`, `--check-profile`, `jq`. There is no launch-time view with overrides applied and no `--file-access` answer. | `modules/nixos.nix:224`; arch §6.10 |
@@ -188,7 +196,7 @@ probe/VM tests cited, not by long field exposure.
 | desktop-entry key allowlist | `allowed_desktop_entry_keys` (CVE-2026-97027) | MISSING | Only Exec, TryExec, DBusActivatable and X-Flatpak are handled. Other keys pass through. | `wrap.py:1777-1806`; `FP:common/flatpak-dir.c:311-360` |
 | export name filter (app-ID prefix) | yes | PARTIAL (deliberate) | Desktop IDs are kept so favourites keep working. Icons, MIME packages and metainfo are mirrored without a name filter. Every shipped Exec still runs sandboxed. | arch §5.4; `wrap.py:140-151` |
 | MIME package sanitisation | `rewrite_mime_xml` drops `<magic>` and forces glob weight 5 | MISSING | | `FP:common/flatpak-dir.c:8591-8643` |
-| search providers, KRunner plugins | `DefaultDisabled=true` forced | PARTIAL | Exported as is, so a provider is enabled and receives shell search strings. | `FP:common/flatpak-dir.c:8556` |
+| search providers, KRunner plugins | `DefaultDisabled=true` forced for GNOME Shell search providers; KRunner D-Bus plugins filtered by name prefix and a key allowlist | MISSING | Both are exported as is, so a provider is enabled and receives shell search strings. | `FP:common/flatpak-dir.c:400-410,8555-8556` |
 | D-Bus session services | `<appId>`/`<appId>.*` | HAVE (slightly wider) | Also names the context may own. Exec goes through the launcher. | `wrap.py:1627-1656`; vm-sandbox |
 | systemd user units, package autostart | not exported | NOT APPLICABLE (made safe) | Units and autostart are rewritten through the launcher; `.wants` links are dropped. | arch §5.4; vm-basic |
 | shell, plugin and extension code | not exported | HAVE | Swept and listed. | arch §5.4; vm-basic |
@@ -201,16 +209,16 @@ probe/VM tests cited, not by long field exposure.
 | Background portal (autostart) | writes `Exec=flatpak run ...` | MISSING | The written Exec runs real flatpak, which starts a same-ID Flatpak or fails. | rm2 §1; `XDP:desktop-portal/background.c:779` |
 | background monitor | instance list | PARTIAL (untested) | | rm2 §1 |
 | DynamicLauncher portal | `Exec=flatpak run` | MISSING | Needs the shim. | rm2 §2 |
-| Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | IN PROGRESS (`feat/spawn-portal`, design only) | Effort L. The design must include the fd checks of Flatpak's CVE-2026-133845 fix. | rm2 §3b; `FP:portal/flatpak-portal.c:650` |
+| Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | MISSING; IN PROGRESS (`feat/spawn-portal`) | Effort L. The design must include the fd checks of Flatpak's CVE-2026-133845 fix. | rm2 §3b; `FP:portal/flatpak-portal.c:650` |
 | `flatpak-spawn --host` | session helper HostCommand | PARTIAL | `flatpak-spawn` is on the sandbox `PATH` (via `flatpak-xdg-utils`). The talk-name is never taken from Flathub. Only the blocked-by-default case is tested. | `lib/wrapPackage.nix:44,236`; `mkp/context.py:963-964`; `helpers.py:649-653,1013` |
-| Chromium/Electron inner sandbox (zypak) | zypak via Spawn | MISSING | Disabled (`ELECTRON_DISABLE_SANDBOX=1`, `--no-sandbox`) and reported as CHECK. | README Known gaps; `wrap.py:175-186`; vm-electron-inner-sandbox |
-| Steam / pressure-vessel, buildFHSEnv apps | Spawn | MISSING | Built-in excludes, so they run unsandboxed. | `lib/data/excludes.json:10,16,215-217` |
-| desktop components, terminals, IDEs | n/a | PARTIAL; IN PROGRESS (`fix/desktop-components`, no commits) | A marker-file heuristic plus pname excludes; these run unsandboxed. | arch §5.1; `mkp/cli.py:250` |
+| Chromium/Electron inner sandbox (zypak) | zypak via Spawn | MISSING; IN PROGRESS (`feat/zypak`) | Disabled (`ELECTRON_DISABLE_SANDBOX=1`, `--no-sandbox`) and reported as CHECK. | README Known gaps; `wrap.py:175-186`; vm-electron-inner-sandbox |
+| Steam / pressure-vessel, buildFHSEnv apps | Steam: Spawn sub-sandboxes; FHS envs: n/a | MISSING; IN PROGRESS (`feat/fhs-env`, `feat/steam`) | Built-in excludes, so they run unsandboxed. | `lib/data/excludes.json:10,16,215-217` |
+| desktop components, terminals, IDEs | n/a | PARTIAL; IN PROGRESS (`fix/desktop-components`, PR #8) | A marker-file heuristic plus pname excludes; these run unsandboxed. | arch §5.1; `mkp/cli.py:250` |
 | portals in general | identity by `/.flatpak-info` | HAVE (identity proven) | Only Documents and file forwarding are exercised end to end. | vm-sandbox |
 | PipeWire portals (ScreenCast, Camera) | PipeWire tags clients | PARTIAL | The client is tagged `access=flatpak` (vm-sockets). No portal call is tested. | vm-sockets |
 | MPRIS, tray, notifications | bus policy | HAVE (rules; no end-to-end test) | | `run/proxy.rs:96-98`; PARITY:76-90 |
 | window mapping, startup notification | `X-Flatpak`, security context, activation token | HAVE | | vm-wayland, vm-electron |
-| themes | GTK theme extensions | PARTIAL | Icon themes come from Nix profiles. There are no theme extensions; `~/.themes` needs a grant. | README Known gaps |
+| themes | GTK theme extensions | PARTIAL; IN PROGRESS (`feat/host-theming`) | Icon themes come from Nix profiles. There are no theme extensions; `~/.themes` needs a grant. | README Known gaps |
 | fonts, locales, GPU drivers | runtime and extensions | HAVE / BY DESIGN via Nix | Host fonts with a generated fonts.conf, `LOCALE_ARCHIVE`, `/run/opengl-driver`. Only Mesa software rendering is tested. | `run/mod.rs:576,1671-1715`; vm-gpu |
 | 32-bit (multiarch) | feature, GL32 | PARTIAL | The 32-bit driver closure is evaluated only. | README Known gaps |
 
@@ -229,7 +237,7 @@ probe/VM tests cited, not by long field exposure.
 | integrity of the Flathub DB | n/a | PARTIAL | Subsummaries are sha256-checked. `summary.idx.sig` is not GPG-verified. AppStream objects are not checksum-verified (contrary to `db/README.md:29`). A human reviews each refresh PR. | `db/scrape.py:258-328` |
 | freshness | live | PARTIAL | A weekly reviewed snapshot. `dbGenerated` is recorded but not reported, and there is no staleness warning. | `mkp/appid.py:226-228` |
 | EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | PARTIAL | IDs are mapped, but no warning is shown and no data is migrated, so data can seem lost after a DB refresh. | `mkp/appid.py:304-332`; `FP:common/flatpak-run.c:3436-3512` |
-| verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:454-455` |
+| verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:583` |
 | extensions (GL, codecs, locale, Debug, themes) | runtime extensions | PARTIAL | Nix closures cover most. There are no theme or Debug extensions. | arch §7 |
 | software centres, libflatpak | GNOME Software, Discover | MISSING | Flatseal and software centres cannot see flatnix apps. | rm2:400-405 |
 | size reporting, static deltas, bundles | yes | MISSING / Nix-level | `nix path-info -S`, `nix copy`, `nix bundle`. | |
@@ -256,11 +264,11 @@ probe/VM tests cited, not by long field exposure.
 | Mechanism | Flatpak 1.18.6 | flatnix | Verdict |
 |---|---|---|---|
 | namespaces (user, mnt, pid, ipc, net) | yes | yes, same argv | identical |
-| nested user namespaces blocked | `--disable-userns` or `--assert-userns-disabled` | `--disable-userns`; setuid bwrap refused at module eval only | identical in supported setups |
+| nested user namespaces blocked | `--disable-userns` with an unprivileged bwrap; seccomp only with a setuid bwrap | `--disable-userns`; setuid bwrap refused at module eval | identical in supported setups |
 | NoNewPrivs, no capabilities | yes | yes | identical |
-| seccomp | generated per app arch | pre-generated per host arch, byte-identical on x86_64 | identical on x86_64; weaker for 32-bit apps on 64-bit hosts |
+| seccomp | generated per app arch | pre-generated per host arch, byte-identical on x86_64 | identical on x86_64 (fails closed for foreign arches; 32-bit app compatibility is a separate gap) |
 | TIOCSTI/TIOCLINUX, socket families, personality | yes | yes | identical |
-| process-group isolation | `setpgid` | own process group plus supervisor | identical in effect (tested) |
+| process-group isolation | `setpgid` | same `setpgid`, plus supervisor | identical (tested) |
 | root filesystem | writable tmpfs | read-only; `$HOME` tmpfs | flatnix stricter |
 | visible software | runtime + app | the app's store closure only; `/nix` and the daemon socket hidden even under `host` | flatnix stricter |
 | environment | passthrough minus an unset list | allowlist | flatnix stricter |
@@ -271,12 +279,12 @@ probe/VM tests cited, not by long field exposure.
 | symlink-swap protection (persist, exports) | yes | yes | identical |
 | portal identity | `/.flatpak-info` | `/.flatpak-info` (ro-bind-data) | identical |
 | permission metadata | signed with the app | vendored Flathub snapshot for a different build; strict default | different; weaker binding, stricter defaults |
-| host-escape grants in metadata | honoured | stripped, reported as CHECK | flatnix stricter |
+| host-escape grants in metadata | honoured | named grants stripped, reported as CHECK; `home`/`host` and whole xdg-config/xdg-data read-write kept and reported | flatnix stricter for named grants only |
 | override files | grant and restrict | Flatpak's files restrict only; runtime overrides hardened and opt-in | flatnix stricter (but a malformed file fails open) |
 | app identity | bound to a GPG-signed remote | heuristic, with a same-ID refusal | Flatpak stronger |
 | exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Exec rewrites, unit and script sweep; no key allowlist, no MIME rewrite | Flatpak stronger on sanitisation; flatnix also neutralises units, scripts and plugins |
 | sub-sandboxes (Spawn, zypak) | yes | no; Chromium sandbox disabled | Flatpak stronger |
-| game launchers, FHS envs | sandboxed via Spawn | excluded, unsandboxed | Flatpak stronger |
+| game launchers, FHS envs | Flathub builds are ordinary sandboxed apps; Steam games use Spawn sub-sandboxes | excluded, unsandboxed | Flatpak stronger |
 | what is sandboxed | everything installed as a Flatpak | declared packages only; imperative Nix installs bypass | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed DB PR upstream; silent for users | Flatpak stronger for users |
@@ -292,7 +300,11 @@ probe/VM tests cited, not by long field exposure.
   (PARITY:215-221, vm-sandbox).
 - Runtime-dir guard (`.flatpak`, `.flatpak-helper`, `.dbus-proxy`,
   `.flatnix`) refused for exports and masked under `host` (arch §6.3 H).
-- Host-escape grants are never taken from Flathub (`mkp/context.py:953-1052`).
+- Named host-escape grants (host-command and systemd bus names, raw buses,
+  container sockets, autostart/systemd/shell paths) are never taken from
+  Flathub (`mkp/context.py:953-1052`). Read-write `home`/`host` and whole
+  `xdg-config`/`xdg-data` grants allow the same escape and are kept and
+  reported, not stripped.
 - Unknown apps get the strict profile (`opts:634-648`, vm-strict).
 - Flatpak override files can only narrow (`run/mod.rs:1508-1545`, vm-strict).
 - Runtime-override files are checked for owner, mode, type and size, read
@@ -301,8 +313,7 @@ probe/VM tests cited, not by long field exposure.
 - `command` must resolve into the closure (arch §6.11).
 - The seccomp generator rejects unknown `--arch` values
   (`seccomp/README.md:44-48`).
-- Permission updates are reviewed by a human before they land, and they roll
-  back atomically with the system generation.
+- Permission updates roll back atomically with the system generation.
 - Side-effect-free dry run of the sandbox argv (`--print-bwrap-args`).
 
 ## Where Flatpak is stronger
@@ -324,7 +335,8 @@ probe/VM tests cited, not by long field exposure.
 - Permission-change prompt on update; EOL warnings and data migration.
 - Malformed override files abort the launch; flatnix ignores a malformed
   Flatpak override file.
-- seccomp for 32-bit apps on 64-bit hosts (`PER_LINUX32`).
+- Compatibility for 32-bit apps on 64-bit hosts (`PER_LINUX32`, multiarch by
+  app arch). This is not a seccomp weakness.
 - Parental controls (malcontent).
 - A per-run `flatpak run` interface: `--devel`, `--sandbox`, context
   options and the fd and parent options.

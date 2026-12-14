@@ -5,31 +5,29 @@ non-code work a security tool needs. The reasoning and evidence are in
 [`docs/flatpak-comparison.md`](docs/flatpak-comparison.md); design notes
 for several items are in [`docs/roadmap-v2.md`](docs/roadmap-v2.md).
 
-State as of 2026-12-13 (`development` @ `e343a5a`).
+State as of 2026-12-14 (`development` @ `dbcd602`).
 
 - **Priority.** P0 means a security hole in what flatnix claims today; there
   is none at this point. P1 is next, P2 is important, P3 is nice to have.
 - **Effort.** S is days, M is one to two weeks, L is more.
-- **In-progress items** name their branch. Neither branch has commits or an
-  open PR yet.
-- **Planned branches** `feat/zypak`, `feat/steam` and `feat/fhs-env` do not
-  exist yet.
+- **In-progress items** name their branch. The work is not merged into
+  `development` yet; open PRs are named where they exist.
 
 Sections are ordered by the highest priority they contain.
 
 ## Sub-sandboxes and nested sandboxes
 
-- [ ] **Spawn portal** — implement `org.freedesktop.portal.Flatpak` Spawn: same-app instances, a launcher `--sandbox` sub-sandbox mode, fd passing, `--parent-*`, `--instance-id-fd` and the `.flatpak-info` keys `extra-args` and `app-commit`. Never accept `--app-fd`/`--usr-fd`. Include the fd validation of Flatpak's CVE-2026-133845 fix (P1, L) [IN PROGRESS: `feat/spawn-portal`, design only; rm2 §3b]
-- [ ] **Chromium/Electron inner sandbox via zypak** — today `ELECTRON_DISABLE_SANDBOX=1`/`--no-sandbox` turns off renderer isolation for every Electron app and Chromium-family browser. Depends on the Spawn portal (P1, L) [planned `feat/zypak`; README Known gaps; `lib/mkprofile/flatnix_mkprofile/wrap.py:175-186`]
-- [ ] **Steam / pressure-vessel** — sandbox Steam instead of excluding it. Depends on the Spawn portal (P2, L) [planned `feat/steam`; `lib/data/excludes.json:215-217`]
-- [ ] **buildFHSEnv apps** — detect and sandbox FHS-env launchers (Lutris, Bottles, Heroic, appimage-run, ...) instead of excluding them by pname (P2, L) [planned `feat/fhs-env`; `lib/data/excludes.json`]
-- [ ] **Sandboxed mode for terminals and IDEs** — decide whether to offer one. Today they are excluded and run unsandboxed (P3, L) [README Known gaps]
+- [ ] **Spawn portal** — implement `org.freedesktop.portal.Flatpak` Spawn: same-app instances, a launcher `--sandbox` sub-sandbox mode, fd passing, `--parent-*`, `--instance-id-fd` and the `.flatpak-info` keys `extra-args` and `app-commit`. Pass `--assert-userns-disabled` for `--parent-*` sub-instances. Accept `--app-fd`/`--usr-fd` only in a restricted mode for the Steam item below, never for general Spawn callers. Include the fd validation of Flatpak's CVE-2026-133845 fix (P1, L) [IN PROGRESS: `feat/spawn-portal`; rm2 §3b]
+- [ ] **Chromium/Electron inner sandbox via zypak** — today `ELECTRON_DISABLE_SANDBOX=1`/`--no-sandbox` turns off renderer isolation for every Electron app and Chromium-family browser. Depends on the Spawn portal (P1, L) [IN PROGRESS: `feat/zypak`; README Known gaps; `lib/mkprofile/flatnix_mkprofile/wrap.py:175-186`]
+- [ ] **Steam / pressure-vessel** — sandbox Steam instead of excluding it. Depends on the Spawn portal, including a restricted usr-fd/app-fd mode for pressure-vessel's `--usr-path`/`--app-path` sub-sandboxes; that mode must carry the CVE-2026-133845 fd checks (P2, L) [IN PROGRESS: `feat/steam`; `lib/data/excludes.json:215-217`]
+- [ ] **buildFHSEnv apps** — detect and sandbox FHS-env launchers (Lutris, Bottles, Heroic, appimage-run, ...) instead of excluding them by pname (P2, L) [IN PROGRESS: `feat/fhs-env`; `lib/data/excludes.json`]
+- [ ] **Sandboxed mode for terminals and IDEs** — decide whether to offer one. Today they are excluded and run unsandboxed (P3, L) [IN PROGRESS: `feat/cli-sandbox`, draft PR #11; README Known gaps]
 
 ## Export sanitisation (security)
 
-- [ ] **Desktop-entry and D-Bus service key allowlist** — port `allowed_desktop_entry_keys` (Flatpak's CVE-2026-97027 fix). Today all keys other than Exec, TryExec, DBusActivatable and X-Flatpak pass through, and non-Application types are not refused (P1, M) [`wrap.py:1777-1806`; FP `common/flatpak-dir.c:311-360`]
+- [ ] **Desktop-entry and D-Bus service key allowlist** — port `allowed_desktop_entry_keys` (Flatpak's CVE-2026-97027 fix). Today all keys other than Exec, TryExec, DBusActivatable and X-Flatpak pass through, and types other than Application and Service are not refused (P1, M) [`wrap.py:1777-1806`; FP `common/flatpak-dir.c:311-360`]
 - [ ] **MIME package rewriting** — drop `<magic>` and force glob weight 5 in exported `share/mime/packages`, as `rewrite_mime_xml` does, so a package cannot take over file-type detection (P1, S) [`wrap.py:151`; FP `common/flatpak-dir.c:8591-8643`]
-- [ ] **Search providers disabled by default** — force `DefaultDisabled=true` in exported `gnome-shell/search-providers/*.ini`, and review KRunner D-Bus plugins (P1, S) [FP `common/flatpak-dir.c:8556`]
+- [ ] **Search providers disabled by default** — force `DefaultDisabled=true` in exported `gnome-shell/search-providers/*.ini`, and filter KRunner D-Bus plugins by name prefix and key allowlist, as Flatpak does (P1, S) [FP `common/flatpak-dir.c:400-410,8555-8556`]
 - [ ] **Name filter for icons, MIME and metainfo** — consider an app-ID prefix filter for these, while keeping desktop IDs as they are (P3, M) [arch §5.4]
 
 ## `flatpak` shim and portals that write `flatpak run`
@@ -48,7 +46,7 @@ Sections are ordered by the highest priority they contain.
 - [ ] **eol-rebase data migration** — when `eolRebasedFrom` is set and only `~/.var/app/<old>` exists, move it and leave a symlink, as Flatpak does. Otherwise a DB refresh can make an app's data look lost (P1, M) [FP `common/flatpak-run.c:3436-3512`]
 - [ ] **Verify Flathub DB provenance** — GPG-verify `summary.idx.sig`, checksum-verify the AppStream OSTree objects, and correct `db/README.md:29`, which overstates the checking (P2, M) [`db/scrape.py:258-328`]
 - [ ] **EOL notices** — show the `eol` message and `eolRebasedFrom` in the report (P2, S) [`wrap.py:1452-1453`]
-- [ ] **Use the `verified` and FLOSS flags** — show them in the report and offer an optional policy for unverified entries (P2, S) [`db/scrape.py:454-455`]
+- [ ] **Use the `verified` and FLOSS flags** — show them in the report and offer an optional policy for unverified entries (P2, S) [`db/scrape.py:583`]
 - [ ] **Document imperative-install coverage** — `nix profile`, `nix-env`, `nix run`, `nix shell` and raw store paths bypass flatnix. Optionally add a `nix run flatnix#wrap -- <installable>` helper (P2, S) [README:408-414]
 - [ ] **Per-app update and rollback pattern** — document how to pin or overlay one app; optionally add a helper (P2, M)
 - [ ] **App identity binding** — a stronger binding than heuristics plus a corroborated Flathub match (P3, L) [arch §1, §5.2]
@@ -96,12 +94,11 @@ Sections are ordered by the highest priority they contain.
 
 ## Sandbox features and hardening
 
-- [ ] **seccomp for 32-bit apps on 64-bit hosts** — a per-app-arch filter and `PER_LINUX32` (P2, M) [`seccomp/filters.nix:41-61`; `seccomp/README.md`]
+- [ ] **32-bit app compatibility on 64-bit hosts** — `PER_LINUX32` and multiarch selected by app arch. This is compatibility, not a seccomp hole: a foreign arch without multiarch fails closed (P2, M) [`seccomp/filters.nix:41-61`; `seccomp/README.md`]
 - [ ] **Run-time devel/debug mode** — an opt-in variant with gdb, strace, debug outputs and the devel filter. Map shim `--devel` to it and document the workflow (P2, M) [arch §6.5; `lib/wrapPackage.nix:165`]
 - [ ] **dconf `[X-DConf]` binds** (P2, M) [arch §7; README Known gaps]
-- [ ] **Desktop-component detection** — name-free detection, launcher-only entries, CHECK for strict unknowns, and merged HM reports (P2, M) [IN PROGRESS: `fix/desktop-components`, no commits; arch §5.1]
-- [ ] **Launcher fallback `--assert-userns-disabled` for a setuid bwrap** — defence in depth for `wrapPackage` users who bypass the module guard (P3, S) [`launcher/src/run/mod.rs:667-671`; `modules/common-options.nix:355-372`]
-- [ ] **Theme support** — an equivalent of GTK and Kvantum theme extensions, so `~/.themes` needs no manual grant (P3, M) [README Known gaps]
+- [ ] **Desktop-component detection** — name-free detection, launcher-only entries, CHECK for strict unknowns, and merged HM reports (P2, M) [IN PROGRESS: `fix/desktop-components`, PR #8; arch §5.1]
+- [ ] **Theme support** — an equivalent of GTK and Kvantum theme extensions, so `~/.themes` needs no manual grant (P3, M) [IN PROGRESS: `feat/host-theming`; README Known gaps]
 - [ ] **Parental controls** — a malcontent app-filter check at launch, or a documented decision that it does not apply (P3, M) [FP `common/flatpak-run.c:3051`]
 - [ ] **Coredump helper** — an equivalent of `flatpak-coredumpctl` that opens a dump with the app's closure and symbols (P3, S)
 
