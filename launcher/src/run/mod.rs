@@ -631,6 +631,9 @@ fn prepare_full(
     let dry = opts.print.is_some();
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
+    if let Some(r) = &rl {
+        sub::check_pid_mode(&profile, r.pid_mode)?;
+    }
     let mut ctx = Context::from_profile(&profile.permissions).map_err(Error::usage)?;
     let app_id = profile.app_id.clone();
     crate::debug(&format!(
@@ -813,12 +816,14 @@ fn prepare_full(
     let gui = !is_cli
         || sockets & (SOCKET_WAYLAND | SOCKET_X11 | SOCKET_FALLBACK_X11) != 0
         || devices & (DEVICE_DRI | DEVICE_ALL) != 0;
-    let userns = cli_cfg.as_ref().is_some_and(|c| c.user_namespaces);
+    // [+] cli `allowUserNamespaces` or a GUI app's `options.userNamespaces`
+    let userns = profile.user_namespaces();
     let seccomp_path = format!(
         "{}/{}.bpf",
         profile.seccomp.filters_dir,
         seccomp_filter_name_userns(features, userns)
     );
+    crate::debug(&format!("seccomp filter {}", seccomp_path));
     let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
         .map_err(|e| Error::setup(format!("seccomp filter {}: {}", seccomp_path, e)))?;
 
@@ -1113,7 +1118,8 @@ fn prepare_full(
         bw.add(&["--assert-userns-disabled"]);
     } else if bwrap_unprivileged {
         if userns {
-            // [+] cli allowUserNamespaces (I4 exception, docs/cli-sandbox.md 5.10)
+            // [+] cli allowUserNamespaces (I4 exception, docs/cli-sandbox.md 5.10),
+            // or a GUI app's options.userNamespaces (README "Firefox-based browsers")
             bw.add(&["--unshare-user"]);
         } else {
             bw.add(&["--unshare-user", "--disable-userns"]);

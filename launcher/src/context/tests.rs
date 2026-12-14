@@ -278,6 +278,25 @@ fn seccomp_names() {
 }
 
 #[test]
+fn seccomp_names_userns() {
+    // the flatnix-only flag, last in the order (seccomp/filters.nix); off:
+    // exactly Flatpak's name
+    for f in [0, FEATURE_DEVEL, FEATURE_MULTIARCH | FEATURE_CANBUS] {
+        assert_eq!(seccomp_filter_name_userns(f, false), seccomp_filter_name(f));
+    }
+    assert_eq!(seccomp_filter_name_userns(0, true), "userns");
+    assert_eq!(seccomp_filter_name_userns(FEATURE_PER_APP_DEV_SHM, true), "userns");
+    assert_eq!(seccomp_filter_name_userns(FEATURE_DEVEL, true), "devel-userns");
+    assert_eq!(
+        seccomp_filter_name_userns(
+            FEATURE_DEVEL | FEATURE_MULTIARCH | FEATURE_BLUETOOTH | FEATURE_CANBUS,
+            true
+        ),
+        "devel-multiarch-bluetooth-canbus-userns"
+    );
+}
+
+#[test]
 fn app_ids_and_bus_names() {
     assert!(is_valid_app_id("org.gnome.TextEditor"));
     assert!(is_valid_app_id("org.flatnix.my-app"));

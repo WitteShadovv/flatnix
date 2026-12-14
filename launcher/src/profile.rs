@@ -405,6 +405,12 @@ pub struct Options {
     /// Landlock IPC scoping (docs/wayland-only.md 3): auto | require | off.
     #[serde(default = "default_landlock")]
     pub landlock: String,
+    /// [+] Allow user namespaces for a GUI app (`apps.<name>.allowUserNamespaces`,
+    /// README "Firefox-based browsers"): no `--disable-userns`, the
+    /// flatnix-only `userns` seccomp variant, as `cli.userNamespaces` for
+    /// cli profiles. Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_namespaces: bool,
 }
 
 fn default_x11() -> String {
@@ -470,6 +476,14 @@ impl Profile {
     pub fn load(path: &str) -> Result<Profile, String> {
         let data = std::fs::read_to_string(path).map_err(|e| format!("cannot read profile {}: {}", path, e))?;
         Profile::from_json(&data).map_err(|e| format!("{}: {}", path, e))
+    }
+
+    /// Whether the sandbox allows user namespaces: `cli.userNamespaces`
+    /// (cli profiles) or `options.userNamespaces` (GUI apps). Then the
+    /// bwrap argv has no `--disable-userns` and the seccomp file is the
+    /// flatnix-only `userns` variant (invariant I4 exception).
+    pub fn user_namespaces(&self) -> bool {
+        self.options.user_namespaces || self.cli.as_ref().is_some_and(|c| c.user_namespaces)
     }
 
     /// Schema-level and semantic checks that do not touch the filesystem.
@@ -708,6 +722,30 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn user_namespaces_opt_in() {
+        const CLI: &str = include_str!("../../docs/examples/org.flatnix.cli.my-agent.profile.json");
+        // absent (every profile without the opt-in): off, and not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.user_namespaces && !p.user_namespaces());
+        assert!(!serde_json::to_string(&p).unwrap().contains("userNamespaces"));
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["userNamespaces"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.user_namespaces && p.user_namespaces());
+        assert_eq!(Profile::from_json(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        v["options"]["userNamespaces"] = serde_json::json!("yes");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        // cli profiles: cli.userNamespaces, or the GUI option
+        let mut c: serde_json::Value = serde_json::from_str(CLI).unwrap();
+        assert!(!Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        c["cli"]["userNamespaces"] = serde_json::json!(true);
+        assert!(Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        c["cli"]["userNamespaces"] = serde_json::json!(false);
+        c["options"]["userNamespaces"] = serde_json::json!(true);
+        assert!(Profile::from_json(&c.to_string()).unwrap().user_namespaces());
     }
 
     #[test]

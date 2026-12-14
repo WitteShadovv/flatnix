@@ -128,11 +128,30 @@ pub fn add_pidns_args(bw: &mut Bwrap, mode: PidMode, caller_root: &OwnedFd, call
     Ok(())
 }
 
+/// [+] A caller whose profile allows user namespaces
+/// (`options.userNamespaces`, `cli.userNamespaces`) has them enabled in its
+/// own user namespace. A sub-instance that joins that namespace
+/// (`EXPOSE_PIDS`, `SHARE_PIDS`) could not have them disabled: bwrap's
+/// `--assert-userns-disabled` would fail. Such requests are refused here,
+/// with the reason, before anything is set up; sub-instances with their own
+/// user namespace (`--unshare-user --disable-userns`) are unaffected.
+pub fn check_pid_mode(profile: &Profile, mode: PidMode) -> Result<()> {
+    if mode != PidMode::New && profile.user_namespaces() {
+        return Err(Error::usage(format!(
+            "{}: the app allows user namespaces (allowUserNamespaces), so a sub-instance cannot join \
+             its pid namespace (EXPOSE_PIDS/SHARE_PIDS) with user namespaces disabled; refused",
+            profile.app_id
+        )));
+    }
+    Ok(())
+}
+
 /// Build the sub-sandbox. Returns the launch (or a dry run) plus the
 /// record of the new instance (written by the caller of this function
 /// after a real build).
 pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     let dry = s.dry;
+    check_pid_mode(s.profile, s.pid_mode)?;
     let profile = s.profile;
     let app_id = profile.app_id.clone();
     let g = s.grants;
@@ -684,7 +703,8 @@ pub fn app_record(
             .unwrap_or(Access::None),
         allowed: Allowed::from_masks(shares, sockets, devices, features),
         exports,
-        seccomp: seccomp_filter_name(features),
+        // [+] with the flatnix-only `userns` flag of the app's filter
+        seccomp: seccomp_filter_name_userns(features, profile.user_namespaces()),
         home: home.into(),
     }
 }
@@ -692,6 +712,60 @@ pub fn app_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EX1: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+
+    #[test]
+    fn userns_apps_refuse_joined_sub_instances() {
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        for m in [PidMode::New, PidMode::Expose, PidMode::Share] {
+            assert!(check_pid_mode(&p, m).is_ok(), "{:?}", m);
+        }
+        v["options"]["userNamespaces"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(check_pid_mode(&p, PidMode::New).is_ok());
+        for m in [PidMode::Expose, PidMode::Share] {
+            let e = check_pid_mode(&p, m).unwrap_err();
+            assert_eq!(e.code, crate::util::EXIT_USAGE);
+            assert!(e.msg.contains("allowUserNamespaces"), "{}", e.msg);
+        }
+    }
+
+    #[test]
+    fn app_record_names_the_userns_filter() {
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        let r = app_record("1", "org.gnome.TextEditor", "/p", &p, (0, 0, 0, 0), &[], "/h");
+        assert_eq!(r.seccomp, "base");
+        let r = app_record(
+            "1",
+            "org.gnome.TextEditor",
+            "/p",
+            &p,
+            (0, 0, 0, FEATURE_DEVEL),
+            &[],
+            "/h",
+        );
+        assert_eq!(r.seccomp, "devel");
+        v["options"]["userNamespaces"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        let r = app_record("1", "org.gnome.TextEditor", "/p", &p, (0, 0, 0, 0), &[], "/h");
+        assert_eq!(r.seccomp, "userns");
+        let r = app_record(
+            "1",
+            "org.gnome.TextEditor",
+            "/p",
+            &p,
+            (0, 0, 0, FEATURE_DEVEL),
+            &[],
+            "/h",
+        );
+        assert_eq!(r.seccomp, "devel-userns");
+        // a sub-sandbox filter (never userns) is still a subset of it
+        assert!(crate::spawn::policy::seccomp_subset("base", &r.seccomp));
+        assert!(crate::spawn::policy::seccomp_subset("devel", &r.seccomp));
+    }
 
     #[test]
     fn hidden_paths_are_recorded() {
