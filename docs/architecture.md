@@ -928,11 +928,15 @@ never runs the package's script.
   with the host's multiarch triplet, e.g. `aarch64-linux-gnu`, where
   `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
   `multiArch`. `glibcEtc` is found from the files, not from store names:
-  the `PT_INTERP` (dynamic loader) of every ELF file in the root's real
+  the `PT_INTERP` (dynamic loader) of every ELF file in the root's
   `ldSoConf` directories (glibc's `libc.so.6` names its own `ld.so`, 64- and
   32-bit) gives the loader's store path, whose `etc/` that loader reads
   `ld.so.cache` from (nixpkgs' glibc); each such path in the closure with a
-  real `etc/` directory is listed. The manifest group gets
+  real `etc/` directory is listed. A directory that is a link into the store
+  (a `buildEnv` root links a directory only one package provides) is
+  scanned; the root's own aliases (`lib64 -> /usr/lib64`) resolve outside
+  the store and are skipped. An empty result is logged as a warning; more
+  than 8 loaders (the launcher's limit) fail the build. The manifest group gets
   `fhs = { rootfs, multiArch, dropped, check, multiarchFilter }`.
 * **The package's own bwrap options are never applied.** **Deviation
   (security) from `docs/spawn.md` §7.4**, which translates

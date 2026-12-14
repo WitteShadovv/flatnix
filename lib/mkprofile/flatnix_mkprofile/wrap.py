@@ -222,6 +222,8 @@ FHS_LD_SO_CONF = [
 ]
 # files read for their PT_INTERP (fhs_glibc_etc) per FHS root
 FHS_INTERP_SCAN_MAX = 20000
+# most fhs.glibcEtc entries the launcher accepts (launcher/src/profile.rs)
+FHS_GLIBC_ETC_MAX = 8
 FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
 FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 
@@ -2149,12 +2151,16 @@ class Plan:
         closure = set(closure)
         roots = set()
         budget = FHS_INTERP_SCAN_MAX
+        seen = set()
         for d in fhs_ld_so_conf(self.fhs_env):
-            top = rootfs + d
-            # only the root's real directories: its aliases (lib -> /usr/lib)
-            # are absolute links inside the root and name scanned directories
-            if os.path.realpath(top) != top or not os.path.isdir(top):
+            top = os.path.realpath(rootfs + d)
+            # the root's aliases (lib -> /usr/lib) are absolute links inside
+            # the root: they resolve outside the store (and name directories
+            # scanned anyway). A directory linked into the store (buildEnv
+            # links a directory only one package provides) is scanned.
+            if not store_root(top) or top in seen or not os.path.isdir(top):
                 continue
+            seen.add(top)
             for name in sorted(os.listdir(top)):
                 if budget <= 0:
                     break
@@ -2176,6 +2182,11 @@ class Plan:
             etc = os.path.join(r, "etc")
             if os.path.isdir(etc) and not os.path.islink(etc):
                 out.append(etc)
+        if not out:
+            log(
+                f"warning: FHS root {rootfs}: no library names a store loader with an"
+                " etc/ directory; its programs get no ld.so.cache (fhs.glibcEtc is empty)"
+            )
         return out
 
     def fhs_dropped(self):
@@ -2213,11 +2224,18 @@ class Plan:
     def fhs_profile(self, g):
         fe = self.fhs_env
         dropped, _check = self.fhs_dropped()
+        glibc_etc = self.fhs_glibc_etc(fe["rootfs"], g.store_closure)
+        if len(glibc_etc) > FHS_GLIBC_ETC_MAX:
+            # the launcher refuses such a profile at run time: fail the build
+            raise BuildError(
+                f"FHS root {fe['rootfs']}: {len(glibc_etc)} loaders found"
+                f" (at most {FHS_GLIBC_ETC_MAX}): {', '.join(glibc_etc)}"
+            )
         return {
             "rootfs": fe["rootfs"],
             "init": fe["init"],
             "ldSoConf": fhs_ld_so_conf(fe),
-            "glibcEtc": self.fhs_glibc_etc(fe["rootfs"], g.store_closure),
+            "glibcEtc": glibc_etc,
             "multiArch": bool(fe.get("multiArch")),
             "dropped": dropped,
         }

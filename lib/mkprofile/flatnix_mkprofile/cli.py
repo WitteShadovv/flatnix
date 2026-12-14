@@ -14,6 +14,7 @@ import sys
 
 from .context import ContextError, is_valid_app_id, parse_finish_args
 from .wrap import (
+    FHS_GLIBC_ETC_MAX,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
     BuildError,
@@ -166,6 +167,8 @@ def check_profile(path, schema=None):
         errs.append("fhs.rootfs and fhs.init must be given together")
     if fhs.get("rootfs") and fhs["rootfs"] != store_root(fhs["rootfs"]):
         errs.append(f"fhs.rootfs {fhs['rootfs']} is not a store path root")
+    if len(fhs.get("glibcEtc", [])) > FHS_GLIBC_ETC_MAX:
+        errs.append(f"fhs.glibcEtc has more than {FHS_GLIBC_ETC_MAX} entries")
     for e in fhs.get("glibcEtc", []):
         if store_root(e) not in closure or e != store_root(e) + "/etc":
             errs.append(f"fhs.glibcEtc entry {e} is not <closure path>/etc")
