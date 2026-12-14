@@ -4,15 +4,18 @@
 # Spawn (docs/spawn.md 7, 10.4). Offline, x86_64 only. `programs.steam` as a
 # user enables it (unfree Steam from a second nixpkgs instance with
 # allowUnfreePredicate; the VM's own pkgs stay free); the module wraps
-# `steam` as com.valvesoftware.Steam (Flathub permissions) in FHS mode with
-# spawn = all; flatpak-portal is the real one, run by flatnix's own
-# flatnix-flatpak-portal.service (the default mode A). A test-tools package (checker, probes, Spawn client) and a 32-bit test
-# program go into the Steam root through programs.steam.extraPackages, as
-# users add tools there.
+# `steam` as com.valvesoftware.Steam (Flathub permissions) in FHS mode;
+# `apps.steam.spawn = "all"` is the documented user setting for Steam
+# (relaunches for pressure-vessel; the default is sandbox); flatpak-portal
+# is the real one, run by flatnix's own flatnix-flatpak-portal.service
+# (the default mode A). A test-tools package (checker, probes, Spawn
+# client) and a 32-bit test program go into the Steam root through
+# programs.steam.extraPackages, as users add tools there.
 #
 #   * profile: app ID, FHS root, multiarch/devel/bluetooth/per-app-dev-shm,
-#     devices=all, persistent=., spawn=all, Steam's two bwrap options
-#     dropped and reported (CHECK: no option is "known"), multiarch CHECK;
+#     devices=all, persistent=., spawn=all (from apps.steam.spawn),
+#     Steam's two bwrap options dropped and reported (CHECK: no option
+#     is "known"), multiarch CHECK;
 #   * dry run: the invariants with FHS mode's exceptions, no host /etc, no
 #     host directories, /dev bound (devices=all);
 #   * inside Steam's sandbox: /.flatpak-info of com.valvesoftware.Steam, the
@@ -123,6 +126,9 @@ in
       security.flatnix = {
         enable = true;
         apps.steam = {
+          # relaunches (pressure-vessel, steam-runtime-check-requirements):
+          # not derived from the app, set by the user (README, Steam)
+          spawn = "all";
           envPassthrough = common.probeEnv;
           # a path Steam's sandbox hides, below a tree it can see
           permissions = [ "--nofilesystem=~/.var/app/com.valvesoftware.Steam/vmtest-pv/secret" ];
@@ -190,6 +196,7 @@ in
               check(f in ctx["features"], f"feature {f} missing: {ctx['features']}")
           check("all" in ctx["devices"], f"devices {ctx['devices']}")
           check("." in ctx.get("persistent", []), f"persistent {ctx.get('persistent')}")
+          # from apps.steam.spawn (the builder has no per-app-ID value)
           check(prof["options"].get("spawn") == "all", f"options.spawn {prof['options']}")
           closure = sh(f"cat {prof['storeClosure']}").split()
           for name in closure:

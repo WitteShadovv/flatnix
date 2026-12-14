@@ -571,10 +571,12 @@ class EnvAndPaths(unittest.TestCase):
         )
         self.assertEqual(P([], "none").spawn_access(g), "none")
         self.assertIsNone(P([], None).spawn_access(g))
-        # built-in per app ID (Steam: pressure-vessel relaunches), below the
-        # user's apps.<name>.spawn and above the global default
-        self.assertEqual(P([], "none").spawn_access(steam), "all")
-        self.assertEqual(P([("steam", {"spawn": "none"})], "sandbox").spawn_access(steam), "none")
+        # no per-app-ID value (rule 1): an app that relaunches itself
+        # (pressure-vessel) gets the global default like any other until
+        # apps.<name>.spawn says otherwise
+        self.assertEqual(P([], "sandbox").spawn_access(steam), "sandbox")
+        self.assertEqual(P([], "none").spawn_access(steam), "none")
+        self.assertEqual(P([("steam", {"spawn": "all"})], "sandbox").spawn_access(steam), "all")
         with self.assertRaises(BuildError):
             P([("a", {"spawn": "host"})], "none").spawn_access(g)
         with self.assertRaises(BuildError):

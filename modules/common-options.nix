@@ -497,7 +497,13 @@ let
           description = ''
             Which `org.freedesktop.portal.Flatpak` Spawn requests this app may
             make (profile `options.spawn`, docs/spawn.md 5.1): `none`,
-            `sandbox` (sub-sandboxes only, e.g. zypak) or `all`. `null` uses
+            `sandbox` (sub-sandboxes only, each strictly narrower than the
+            app; `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches
+            of the app itself with the same permissions, optionally with its
+            own `/usr`; Flatpak allows this to every app). Launchers that run
+            their games in a container runtime through Spawn need `all`, e.g.
+            Steam (`apps.steam.spawn = "all"`: the Steam Linux Runtime,
+            pressure-vessel, needed by Proton). `null` uses
             `security.flatnix.spawn.defaultAccess`.
           '';
         };
@@ -975,11 +981,14 @@ in
           type = spawnAccessType;
           description = ''
             Profile `options.spawn` for apps without `apps.<name>.spawn`:
-            `none` (default: Spawn requests exit 125), `sandbox` or `all`
-            (Flatpak parity).
+            `none` (Spawn requests exit 125), `sandbox` (default:
+            sub-sandboxes, each strictly narrower than its caller) or `all`
+            (also relaunches; Flatpak parity). Relaunches are not on by
+            default: Flatpak has no permission for them, so nothing tells
+            which app needs them; grant `all` per app (docs/spawn.md 5.1).
           '';
         }
-        // dflt [ "spawn" "defaultAccess" ] "none" null
+        // dflt [ "spawn" "defaultAccess" ] "sandbox" null
       );
       maxInstances = mkOption (
         {

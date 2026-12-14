@@ -27,7 +27,10 @@ The first release (v1). Everything below is new.
   `spawn.enable = false` is chosen (both portals need the same bus name);
   standalone Home Manager checks for a host Flatpak's portal at activation.
 - Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
-  and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
+  and `apps.<name>.spawn`; profile `options.spawn`. `spawn.defaultAccess`
+  is `sandbox`: every app may start sub-sandboxes, each strictly narrower
+  than itself (Flatpak allows Spawn to every app). Relaunches need
+  `apps.<name>.spawn = "all"`; nothing derives them from the app.
 - Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
   CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
   to the spawned process.
@@ -46,8 +49,9 @@ The first release (v1). Everything below is new.
   built-in excludes and runs in FHS mode as `com.valvesoftware.Steam` with
   Flathub's permissions (all devices for controllers, multiarch, devel,
   bluetooth, per-app `/dev/shm`, `persistent=.`), the 32-bit GPU closure,
-  and `spawn = "all"` so that the Steam Linux Runtime (pressure-vessel)
-  can start its containers. Steam's data is in
+  Set `apps.steam.spawn = "all"` so that the Steam Linux Runtime
+  (pressure-vessel) can start its containers and Steam's start-up check
+  passes; flatnix has no built-in per-app Spawn value. Steam's data is in
   `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam).
   `steam-run` stays excluded (sandboxed on request).
 - Test: `vm-steam-fhs` (offline: Steam's bootstrap and runtime setup start

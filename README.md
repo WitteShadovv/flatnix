@@ -209,14 +209,19 @@ the FileChooser and Documents portals.
   because they generate `flatpak run <appid>` command lines or need a
   Flatpak deployment. If a real Flatpak with the same app ID is installed, a
   Background-portal autostart starts *that* Flatpak, not the flatnix app.
-- **`org.freedesktop.portal.Flatpak` Spawn: sub-sandboxes only.** With
-  `spawn.enable` (on by default) an app whose
-  `apps.<name>.spawn` (or `spawn.defaultAccess`) is `sandbox` or `all` can
-  start sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX`
-  flag): each one is strictly narrower than its caller (no home, no app
-  data, no D-Bus, only the display, sound and devices the caller has and
-  asks for). The default is `none`. Relaunches (Spawn without `SANDBOX`,
-  what pressure-vessel uses) are refused for now. flatnix runs its own
+- **`org.freedesktop.portal.Flatpak` Spawn: relaunches only on request.**
+  With `spawn.enable` (on by default) every app may start sub-sandboxes
+  (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX` flag; the default
+  `spawn.defaultAccess = "sandbox"`): each one is strictly narrower than
+  its caller (no home, no app data, no D-Bus, only the display, sound and
+  devices the caller has and asks for). Relaunches (Spawn without
+  `SANDBOX`: the same app with the same permissions, optionally with its
+  own `/usr`, what Steam's pressure-vessel uses) need
+  `apps.<name>.spawn = "all"`. Flatpak allows both to every app; flatnix
+  does not turn relaunches on by default because Flatpak has no permission
+  for them, so nothing in an app's metadata tells whether it needs them. A
+  refused relaunch exits 125 and its error names the option.
+  `apps.<name>.spawn = "none"` turns Spawn off for one app. flatnix runs its own
   copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
   does not touch a Flatpak installation. **With `services.flatpak.enable`
   the build fails until you choose**, because both portals need the same
@@ -290,8 +295,12 @@ the FileChooser and Documents portals.
   `com.valvesoftware.Steam` with Flathub's permissions: all devices
   (controllers; the host still needs `hardware.steam-hardware`, which
   `programs.steam` enables), `/mnt`, `/media`, `/run/media` for extra
-  libraries, network, X11/Wayland/sound, and Spawn relaunches for the Steam
-  Linux Runtime (pressure-vessel, needed by Proton). Its data lives in
+  libraries, network, X11/Wayland/sound. **Set
+  `security.flatnix.apps.steam.spawn = "all";`**: Steam relaunches itself
+  through Spawn for the Steam Linux Runtime (pressure-vessel, needed by
+  Proton) and for its own start-up check, and flatnix allows relaunches
+  only per app (see Spawn above); without it Steam's
+  `steam-runtime-check-requirements` fails. Its data lives in
   `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam of
   the same ID); a library in `~/.local/share/Steam` is not visible until
   you move it there or grant it
@@ -477,7 +486,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
 | `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` set `interceptFlatpakPortal` or turn this off |
 | `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
-| `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
+| `spawn.defaultAccess` | `"sandbox"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` (sub-sandboxes, strictly narrower) or `all` (also relaunches; Steam needs it) |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |
 | `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
@@ -530,8 +539,10 @@ security.flatnix.apps = {
     envPassthrough = [ "MY_TOKENLESS_SETTING" ];
   };
 
-  # may start sub-sandboxes (flatpak-spawn --sandbox, Spawn with SANDBOX)
-  someotherapp.spawn = "sandbox";
+  # may also relaunch itself through Spawn (Steam: pressure-vessel)
+  steam.spawn = "all";
+  # no Spawn at all (the default, spawn.defaultAccess, is "sandbox")
+  someotherapp.spawn = "none";
 
   # don't wrap this one at all
   gimp.enable = false;

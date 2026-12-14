@@ -1483,7 +1483,7 @@ cache, SIGSYS without multiarch, nixpkgs' `steam-run`).
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when `security.flatnix.spawn.enable` (NixOS default) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` |
+| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `sandbox`) when `security.flatnix.spawn.enable` (NixOS default) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
 | Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps need their internal sandbox disabled (no zypak); the wrapper builder detects them, the report marks them `CHECK` (§5.4); Electron apps get `ELECTRON_DISABLE_SANDBOX=1` and Chromium-family browsers `--no-sandbox` (§8.3) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them; GTK themes from `~/.themes` need a `--filesystem` grant |
 | `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
@@ -1605,7 +1605,7 @@ analysis of the clients and the test plan are in
   permissions; no home, no app data, no bus, narrowed seccomp variant) and
   **relaunch** (same app, same profile; optional `usr-fd`/`app-fd` with
   `/run/parent` for pressure-vessel). Per-profile permission
-  `options.spawn = none | sandbox | all`, default `none` (spawn.md §5).
+  `options.spawn = none | sandbox | all`, default `sandbox` (spawn.md §5.1).
 * New invariants (spawn.md §9.2):
 
 | # | invariant |
@@ -1643,7 +1643,8 @@ script never runs, its `extraBwrapArgs` are translated or dropped, and no
 host `/etc` or host top-level directory is bound (spawn.md §7). Steam runs
 as `com.valvesoftware.Steam` with Flathub's permissions (`devices=all`,
 `multiarch`, `bluetooth`, `devel`, `per-app-dev-shm`, `persistent=.`),
-the 32-bit GPU closure, and `spawn = all` so that pressure-vessel can start
-Steam Linux Runtime containers through Spawn with `usr-fd`. Steam has left
+and the 32-bit GPU closure; with the user's `apps.steam.spawn = "all"`
+(not derived from the app, spawn.md §5.1) pressure-vessel can start Steam
+Linux Runtime containers through Spawn with `usr-fd`. Steam has left
 the built-in excludes (spawn.md §7.8, §13); what stays untested offline is
 listed in spawn.md §10.5 and `tests/vm/README.md`.

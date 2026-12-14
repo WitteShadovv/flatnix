@@ -576,7 +576,7 @@ caller's fds already in place.
 
 | field | type | meaning |
 |---|---|---|
-| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1). The builder sets `"all"` for `com.valvesoftware.Steam` unless `apps.<name>.spawn` says otherwise |
+| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (absent: `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1). The builder writes `apps.<name>.spawn`, else `spawn.defaultAccess`; no per-app-ID value |
 | `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/zypak-wrapper"]`) |
 | `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
 
@@ -600,7 +600,7 @@ implementation.
 |---|---|---|---|
 | `spawn.enable` | bool | `true`; HM in NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2); with `services.flatpak.enable` an evaluation error unless `interceptFlatpakPortal` (standalone HM: an activation error if a host Flatpak's portal is found) |
 | `spawn.interceptFlatpakPortal` | bool | `false`; HM in NixOS inherits | opt-in mode B: NixOS: drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`); standalone HM: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`) |
-| `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps the builder does not set it for |
+| `spawn.defaultAccess` | enum `none` `sandbox` `all` | `sandbox` | `options.spawn` for apps without `apps.<name>.spawn` (relaunches need `all` per app, spawn.md §5.1) |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |
 | `spawn.flatpakPortalPackage` | package | `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A (mode B on NixOS uses `services.flatpak.package`) |
 | `spawn.realFlatpak` | nullOr str | `null` (NixOS mode B: `${services.flatpak.package}/bin/flatpak`) | pass-through target for non-flatnix callers; only with `interceptFlatpakPortal` (evaluation error otherwise) |
