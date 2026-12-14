@@ -1191,8 +1191,8 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
    the group's own programs only (profile-schema.md 2). `vm-electron` runs
    nixpkgs' chromium as well; `vm-electron-inner-sandbox` starts its
    wrapper script through `flatnix-run` as an argument of its interpreter
-   (not a group program, so no `--no-sandbox`), which then crashes in
-   Chromium's setuid sandbox host. A bundled
+   (not a group program, so no `--no-sandbox`), which then stops with
+   Chromium's FATAL "SUID sandbox helper" error. A bundled
    `chrome-sandbox` alone counts as Electron, so an unmatched browser
    without a chromium-unwrapped package only gets the harmless variable; the
    report's `CHECK` stays. The manifest's `innerSandboxDisabled` and a
