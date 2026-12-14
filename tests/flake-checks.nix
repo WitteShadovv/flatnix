@@ -1137,6 +1137,22 @@ in
       hmTrue = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = true; } ]; };
       hmFalse = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; };
       hmCheck = (hmActivation hmStub).flatnixFlatpakShim.data or "";
+      # an account whose name is not its attribute name
+      renamed =
+        (enabled.extendModules {
+          modules = [
+            (
+              { pkgs, ... }:
+              {
+                users.users.attrname = {
+                  isNormalUser = true;
+                  name = "account";
+                  packages = [ pkgs.hello ];
+                };
+              }
+            )
+          ];
+        }).config.environment.etc."flatnix/apps.json".source.flatnix.users;
     in
     # NixOS without Flatpak: on, first in PATH, never wrapped, with its index
     assert lib.assertMsg (
@@ -1157,6 +1173,9 @@ in
           hostFlatpak = "dispatch";
         }
     ) "eval-flatpak-shim: wrong configuration without Flatpak: ${on.config}";
+    # the index's user sections are keyed by the account name (getpwuid)
+    assert lib.assertMsg (renamed ? account && !(renamed ? attrname))
+      "eval-flatpak-shim: index user sections keyed by attribute name: ${toString (lib.attrNames renamed)}";
     # services.flatpak.enable, no choice: off with one warning
     assert lib.assertMsg (
       shimOf fpNull.config.environment.systemPackages == null

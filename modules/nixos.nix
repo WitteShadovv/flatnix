@@ -208,11 +208,17 @@ let
   hmEnabled = lib.any (u: u.security.flatnix.enable or false) (lib.attrValues hmUsers);
   # The shim's app index: the system packages for everyone, each user's
   # packages (users.users.<n>.packages, Home Manager's home.packages) for
-  # that user. Built from the hooked (wrapped) lists; nothing on the apply
-  # path reads it.
+  # that user. Keyed by the account name (`users.users.<n>.name`, what the
+  # shim's getpwuid gives), not the attribute name; Home Manager users are
+  # the users.users attributes of the same name. Built from the hooked
+  # (wrapped) lists; nothing on the apply path reads it.
   shimIndex = shimWiring.index {
     apps = config.environment.systemPackages;
-    users = lib.mapAttrs (n: u: u.packages ++ (hmUsers.${n}.home.packages or [ ])) config.users.users;
+    users = lib.zipAttrsWith (_: lib.concatLists) (
+      lib.mapAttrsToList (n: u: {
+        ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
+      }) config.users.users
+    );
   };
   # Their reports, appended to system.build.flatnixReport (one section per
   # user that loads the flatnix Home Manager module).
