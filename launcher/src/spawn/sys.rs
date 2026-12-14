@@ -75,6 +75,18 @@ pub fn fstat(fd: RawFd) -> io::Result<libc::stat> {
     Ok(st)
 }
 
+/// Whether the mount `fd` lies on is read-only (`fstatvfs` `ST_RDONLY`,
+/// from the kernel's statfs flags; works on O_PATH fds).
+pub fn fd_on_readonly_mount(fd: RawFd) -> io::Result<bool> {
+    // SAFETY: zeroed statvfs is a valid out-parameter.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointer.
+    if unsafe { libc::fstatvfs(fd, &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(st.f_flag & libc::ST_RDONLY != 0)
+}
+
 /// Whether `fd` is an open file descriptor.
 pub fn fd_is_open(fd: RawFd) -> bool {
     // SAFETY: plain fcntl query.

@@ -167,8 +167,8 @@ fn utf8(what: &str, v: Vec<u8>) -> Result<String> {
 }
 
 /// Run a flatnix caller's request. Returns the outcome to execute (or the
-/// dry-run output) plus the record of the new instance.
-pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Option<record::Record>)> {
+/// dry-run output); the new instance's record is written before.
+pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
     if rest.first().map(|a| a.as_slice()) != Some(b"run") {
         return Err(Error::usage("expected `run`"));
     }
@@ -206,6 +206,14 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
     if req.parent_share_pids {
         return Err(Error::usage("--parent-share-pids is not accepted for sub-sandboxes"));
     }
+    // Counting the live sub-instances and writing the new one's record is
+    // one step under an exclusive lock, held until `commit` (or an error)
+    // returns: concurrent requests cannot all see the old count.
+    let _count_lock = if dry {
+        None
+    } else {
+        Some(record::lock(&caller.real_rt)?)
+    };
     if !dry {
         // stale instances of killed launchers (as flatnix-run does)
         crate::run::instance::gc(&crate::run::instance::instances_dir(&caller.real_rt));
@@ -248,7 +256,7 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
     let mut exposes = Vec::new();
     for (fds, writable) in [(&req.bind_fds, true), (&req.ro_bind_fds, false)] {
         for fd in fds {
-            exposes.push(expose::check(*fd, writable, &caller.root, rec, uid)?);
+            exposes.push(expose::check(*fd, writable, &caller.root, rec, &caller.mounts, uid)?);
         }
     }
 
@@ -300,13 +308,14 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
     if !dry && !sys::pidfd_alive(&caller.pidfd) {
         return Err(Error::usage("the caller sandbox exited"));
     }
-    sub::prepare_sandbox(SubSandbox {
+    let res = sub::prepare_sandbox(SubSandbox {
         dry,
         profile: &profile,
         caller_id: &caller.id,
         caller_root_id: &rec.root,
         caller_proc_root: &caller.root,
         caller_pid: caller.child_pid,
+        caller_pidfd: &caller.pidfd,
         grants,
         clear_env: req.clear_env,
         env,
@@ -317,7 +326,20 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<(Outcome, Opt
         command,
         args,
         notify_fd,
-    })
+    });
+    commit(res, &caller.real_rt)
+}
+
+/// Write the record of a sub-instance that is about to start (it then
+/// counts for `maxInstances`) and have the supervisor remove it at exit.
+fn commit(res: Result<(Outcome, Option<record::Record>)>, real_rt: &str) -> Result<Outcome> {
+    match res? {
+        (Outcome::Exec(mut l), Some(r)) => {
+            l.cleanup.push(record::write(real_rt, &r)?);
+            Ok(Outcome::Exec(l))
+        }
+        (o, _) => Ok(o),
+    }
 }
 
 /// The whole program; returns an exit code (or does not return).
@@ -355,23 +377,13 @@ pub fn main(args: Vec<OsString>) -> i32 {
         crate::set_debug(true);
     }
     match handle(&cfg, &cli.rest, cli.print) {
-        Ok((Outcome::Printed(d), _)) => {
+        Ok(Outcome::Printed(d)) => {
             for a in &d.bwrap {
                 println!("{}", a);
             }
             0
         }
-        Ok((Outcome::Exec(mut l), rec)) => {
-            if let Some(r) = rec {
-                // SAFETY: plain syscall.
-                let rt = util::realpath(&format!("/run/user/{}", unsafe { libc::getuid() })).unwrap_or_default();
-                match record::write(&rt, &r) {
-                    Ok(p) => l.cleanup.push(p),
-                    Err(e) => return fail(e),
-                }
-            }
-            fail(crate::run::supervise::run(l))
-        }
+        Ok(Outcome::Exec(l)) => fail(crate::run::supervise::run(l)),
         Err(e) => fail(e),
     }
 }

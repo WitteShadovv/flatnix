@@ -132,7 +132,8 @@ Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`: `<id>/{.ref,info,bwrapinfo.json,pi
 `wl/wayland-XXXXXX`. Also `$XDG_RUNTIME_DIR/.dbus-proxy/*-bus-proxy-XXXXXX`,
 `$XDG_RUNTIME_DIR/app/<appId>/`, the instance record
 `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json` (docs/spawn.md 3.2; removed
-at exit, stale ones by the GC),
+at exit, stale ones by the GC) and its lock file `.flatnix/instances/.lock`
+(flatnix-spawn: count of live sub-instances),
 `~/.var/app/<appId>/{data,cache,cache/fontconfig,cache/tmp,config,.local/state}`,
 and the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
 (architecture.md §6.4; dirs 0700, files 0600). Nothing else. The launcher never writes inside `~/.local/share/flatpak` or
