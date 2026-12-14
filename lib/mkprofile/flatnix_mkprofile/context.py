@@ -1054,6 +1054,37 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
     ]
 
 
+# Filesystem grants that reach into the home directory, where unsandboxed
+# programs of the same configuration keep their data too (README.md,
+# "Sharing data with unsandboxed programs"). Which host program reads which
+# path is not known at build time, so every writable one an apps.<name>
+# entry adds is listed (`userHomeGrants`) and the report says CHECK.
+# xdg-run (the runtime directory) and the host-os/host-etc trees are not the
+# home directory.
+HOME_FILESYSTEMS = ("home", "host", "host-root")
+
+
+def home_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling) is, or contains,
+    a location in the home directory."""
+    prefix = fs.split("/", 1)[0]
+    return (
+        fs in HOME_FILESYSTEMS
+        or fs.startswith("~/")
+        or prefix in XDG_USER_DIR_PREFIXES
+        or prefix in XDG_DIR_PREFIXES
+    )
+
+
+def writable_home_grants(ctx):
+    """{filesystem: mode} of the writable home grants of `ctx`."""
+    return {
+        k: m
+        for k, m in ctx.filesystems.items()
+        if m in (MODE_RW, MODE_CREATE) and home_filesystem(k)
+    }
+
+
 # ---------------------------------------------------------------------------
 # X11 policy (docs/wayland-only.md 2): `security.flatnix.x11`.
 

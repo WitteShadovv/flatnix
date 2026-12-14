@@ -104,7 +104,7 @@ jobs:
             ".#checks.$SYSTEM.db-consistency" ".#checks.$SYSTEM.db-units" \
             ".#checks.$SYSTEM.seccomp-behaviour" ".#checks.$SYSTEM.options-doc" \
             ".#checks.$SYSTEM.mkprofile" ".#checks.$SYSTEM.flatnix-migrate" \
-            ".#checks.$SYSTEM.app-index" \
+            ".#checks.$SYSTEM.app-index" ".#checks.$SYSTEM.report-user-home-grants" \
             ".#checks.$SYSTEM.eval-home-manager-nixos" \
             ".#checks.$SYSTEM.eval-home-manager-standalone" \
             ".#checks.$SYSTEM.home-manager-standalone"

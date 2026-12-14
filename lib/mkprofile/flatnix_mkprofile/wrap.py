@@ -34,6 +34,8 @@ from .context import (
     refused_filesystem_reason,
     strict_context,
     strip_escape_grants,
+    unparse_filesystem_flags,
+    writable_home_grants,
     x11_fallback_applies,
     x11_grants,
 )
@@ -428,6 +430,7 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        self.user_home_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -2052,6 +2055,10 @@ class Plan:
             layers.append("nix-chromium:" + why)
         extra_binds = []
         passthrough_env = []
+        # writable home grants the apps.<name> entries add: filesystem ->
+        # the option that added it first; rw extraBinds of home paths
+        user_home = {}
+        user_home_binds = []
         for key, ent in entries:
             perms = ent.get("permissions") or []
             env = ent.get("environment") or {}
@@ -2070,12 +2077,17 @@ class Plan:
                     v = env[k]
                     args.append(f"--unset-env={k}" if v is None else f"--env={k}={v}")
                 try:
-                    ctx.merge(parse_finish_args(args))
+                    layer = parse_finish_args(args)
+                    ctx.merge(layer)
                 except ContextError as e:
                     raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                for fs in writable_home_grants(layer):
+                    user_home.setdefault(fs, f"apps.{key}.permissions")
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
+                if extra_binds[-1]["mode"] == "rw" and extra_binds[-1]["src"].startswith("~/"):
+                    user_home_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
             for n in ent.get("envPassthrough") or []:
                 if not ENV_NAME_RE.match(n):
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
@@ -2093,6 +2105,15 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        # ... and the writable home grants the user added that are still
+        # writable after every layer (README.md, "Sharing data with
+        # unsandboxed programs")
+        still = writable_home_grants(ctx)
+        g.user_home_grants = [
+            {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
+            for fs, opt in user_home.items()
+            if fs in still
+        ] + [{"grant": src, "option": opt} for src, opt in user_home_binds]
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
     def app_option(self, entries, key, allowed, default):
@@ -3406,6 +3427,7 @@ class Plan:
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
                 "broadGrants": list(g.broad_grants),
+                "userHomeGrants": list(g.user_home_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),

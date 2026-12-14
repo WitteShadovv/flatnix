@@ -1114,6 +1114,40 @@ in
       touch $out
     '';
 
+  # A writable home grant from apps.<name>.permissions is a report CHECK
+  # (README.md, "Sharing data with unsandboxed programs"); a read-only one,
+  # one outside the home directory and Flathub's own grants are not.
+  report-user-home-grants =
+    let
+      sys = mkSystem {
+        security.flatnix = {
+          enable = true;
+          apps.swayimg.permissions = [
+            "--filesystem=~/.local/share/example:create"
+            "--filesystem=xdg-pictures:ro"
+            "--filesystem=/srv/example"
+          ];
+        };
+      };
+      r = sys.config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      cat ${r}/report.txt
+      [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: writable home grant added by apps.swayimg.permissions (~/.local/share/example:create)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      python3 -I - ${r}/report.json <<'PY'
+      import json, sys
+      rep = json.load(open(sys.argv[1]))
+      u = rep["userHomeGrants"]
+      assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
+      assert u[0]["grants"] == [
+          {"grant": "~/.local/share/example:create", "option": "apps.swayimg.permissions"}
+      ], u
+      PY
+      touch $out
+    '';
+
   # Default Spawn mode on NixOS, a Flatpak portal from a package without
   # services.flatpak.enable (docs/spawn.md 2.2, 12): the system's build-time
   # check fails with the choices, for a user's packages (built for real:

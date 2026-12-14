@@ -42,6 +42,7 @@ storage therefore work as they do for Flatpak apps.
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
 - [Moving existing app data](#moving-existing-app-data)
+- [Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Theming](#theming)
 - [Debugging](#debugging)
@@ -878,6 +879,38 @@ flatnix-migrate --yes example ~/.config/example ~/.local/share/example
 
 `flatnix-migrate` knows nothing about particular apps: which paths an app
 uses is up to you (its documentation, or what it wrote before).
+
+## Sharing data with unsandboxed programs
+
+A writable filesystem grant lets the sandboxed app change host files that
+other programs, unsandboxed ones included, use as well. If such a program
+trusts what it finds there, the app can change what that program does: a
+script in a directory on your `PATH` (`~/.local/bin`), a plugin,
+extension, theme or configuration that an unsandboxed program loads
+(`~/.local/share/<x>`, `~/.config/<x>`), or a document it opens later. That
+is a way out of the sandbox, under Flatpak as under flatnix.
+
+flatnix leaves out of the Flathub permissions the grants of locations the
+host runs code from by itself (autostart, systemd user units, shell
+start-up files: "Flathub grants that run code on the host" above), but it
+applies every grant you add yourself. Which unsandboxed program uses which
+path is not known when the configuration is built, so the report marks
+every writable grant into your home directory (`home`, `host`,
+`host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`apps.<name>.permissions` or `apps.<name>.extraBinds` add with
+`CHECK: writable home grant added by apps.<name>...`, and lists them under
+"Writable home grants added by this configuration" (`userHomeGrants` in
+`report.json`). Read-only grants, grants revoked by a later entry and
+grants outside the home directory are not marked; an absolute path into
+the home directory (`--filesystem=/home/...`) is not recognised as one.
+For each marked grant:
+
+- prefer a read-only grant (`:ro`) or the file chooser portal (no grant);
+- grant the narrowest directory the app needs, not its parent;
+- do not grant a directory that an unsandboxed program loads code,
+  plugins or settings from, or one on your `PATH`;
+- to exchange files with another program, use a directory that holds only
+  data, and open what the app wrote there with care.
 
 ## Sandboxing CLI tools and coding agents
 
