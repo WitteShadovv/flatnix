@@ -298,7 +298,9 @@ in
                       machine.execute(as_alice(f"test -e {svc} || test -L {svc}"))[0] != 0,
                       "flatnix's D-Bus service file is still there next to the host's",
                   )
-                  check("Chromium-family" not in out, f"warning names wrapping that does not depend on Spawn:\n{out[-4000:]}")
+                  # built with Spawn on: chromiumSandbox is zypak for both kinds,
+                  # and those apps fail without it (docs/spawn.md 2.4, 6.4)
+                  check("in zypak mode" in out, f"warning does not name the apps in zypak mode:\n{out[-4000:]}")
                   check(
                       alice(f"systemctl --user is-active {unit} || true").strip() != "active",
                       "flatnix's portal still runs after the activation gave way",

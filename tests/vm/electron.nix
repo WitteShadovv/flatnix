@@ -114,6 +114,13 @@ in
       virtualisation.cores = lib.mkForce 4;
       security.flatnix = {
         enable = true;
+        # v1 behaviour (docs/spawn.md 6.4 "disabled"): wrapped, Chromium's
+        # own sandbox off. Browsers are not wrapped by default, and zypak
+        # mode has its own test (vm-zypak).
+        chromiumSandbox = {
+          browsers = "disabled";
+          electron = "disabled";
+        };
         apps = lib.mkMerge [
           # raw X11 granted by the user next to Wayland (test fixture,
           # docs/wayland-only.md 2.1): still rewritten to fallback-x11

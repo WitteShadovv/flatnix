@@ -227,6 +227,16 @@ in
               assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
               message = "unreachable";
             }
+            {
+              # docs/spawn.md 6.4: zypak needs Spawn; never a silent downgrade
+              assertion = glue.zypakRequests == [ ] || cfg.spawn.available;
+              message = ''
+                security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
+                Spawn for flatnix apps, which is off: ${cfg.spawn.status}
+                (zypak starts Chromium's child processes through the
+                org.freedesktop.portal.Flatpak Spawn portal; docs/spawn.md 2.4).
+              '';
+            }
           ]
           # tools.* are inherited from NixOS but can be set per user: same
           # setuid guard as the NixOS module.
@@ -332,7 +342,8 @@ in
                     why = ''
                       a host Flatpak provides org.freedesktop.portal.Flatpak
                         (@FOUND@).'';
-                    affects = spawnWiring.offAffectsActivation;
+                    affects =
+                      spawnWiring.offAffectsActivation ++ spawnWiring.offAffectsChromiumActivation glue.zypakRequests;
                     enable = ''
                         security.flatnix.spawn.interceptFlatpakPortal = true;
                         security.flatnix.spawn.realFlatpak = "<the host's flatpak, e.g. /usr/bin/flatpak>";

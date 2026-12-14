@@ -112,22 +112,52 @@ let
       extra = "MimeType=text/x-fake;";
     }
   );
-  # Electron apps (architecture.md 8.3): a bundled chrome-sandbox helper in
-  # the app's own output, or an electron package in its closure.
-  fakeElectronBundled = pkgs.runCommand "fake-electron-bundled-1.0" { } (
-    script "elbundled"
-    + desktop {
+  # Browser engines (docs/spawn.md 6.5) are recognised by the names their
+  # engine code reads, in the .rodata of the programs a group runs, never by
+  # package or program names: these programs (never run) carry those names
+  # and nothing else. Chromium's setuid-sandbox host reads
+  # CHROME_DEVEL_SANDBOX and speaks SBX_CHROME_API_PRV with its helper;
+  # Electron's host also reads ELECTRON_DISABLE_SANDBOX; Gecko programs
+  # resolve XRE_GetBootstrap.
+  engineMain =
+    strings:
+    pkgs.writeText "engine-main.c" (
+      "#include <stdio.h>\nint main(int c, char **v) {\n"
+      + lib.concatMapStrings (x: "  if (c > 99) puts(\"${x}\");\n") strings
+      + "  return 0;\n}\n"
+    );
+  suidHost = [
+    "CHROME_DEVEL_SANDBOX"
+    "SBX_CHROME_API_PRV"
+  ];
+  suidHelper = [ "SBX_CHROME_API_PRV" ];
+  electronHost = suidHost ++ [ "ELECTRON_DISABLE_SANDBOX" ];
+  # Electron apps (architecture.md 8.3): an Electron host in the app's own
+  # output that its script starts by a relative path (vendor builds), with
+  # the setuid helper next to it; a host of at least engine.HOST_MIN bytes
+  # (real ones are > 100 MiB), so the trailing bytes pad it.
+  fakeElectronBundled = pkgs.runCommandCC "fake-electron-bundled-1.0" { } (
+    desktop {
       id = "io.example.ElBundled";
       exec = "elbundled";
     }
     + ''
-      mkdir -p $out/lib/elbundled
-      touch $out/lib/elbundled/chrome-sandbox
+      mkdir -p $out/bin $out/lib/elbundled
+      $CC -o $out/lib/elbundled/elbundled ${engineMain electronHost}
+      truncate -s 17M $out/lib/elbundled/elbundled
+      $CC -o $out/lib/elbundled/chrome-sandbox ${engineMain suidHelper}
+      printf '#!/bin/sh\nexec "$(dirname "$0")/../lib/elbundled/elbundled" "$@"\n' > $out/bin/elbundled
+      chmod +x $out/bin/elbundled
     ''
   );
-  fakeElectronRuntime = pkgs.runCommand "electron-99.0.0" { } ''
-    mkdir -p $out/bin
-    printf '#!/bin/sh\n' > $out/bin/electron
+  # A shared Electron runtime (as nixpkgs' electron) in the closure, behind
+  # its wrapper script.
+  fakeElectronRuntime = pkgs.runCommandCC "fake-runtime-99.0.0" { } ''
+    mkdir -p $out/bin $out/libexec/rt
+    $CC -o $out/libexec/rt/rt ${engineMain electronHost}
+    $CC -o $out/libexec/rt/chrome-sandbox ${engineMain suidHelper}
+    printf '#!/bin/sh\nexec %s/libexec/rt/rt "$@"\n' $out > $out/bin/rt
+    chmod +x $out/bin/rt
   '';
   fakeElectronApp = pkgs.runCommand "fake-electron-app-1.0" { } (
     desktop {
@@ -136,16 +166,21 @@ let
     }
     + ''
       mkdir -p $out/bin
-      printf '#!/bin/sh\nexec ${fakeElectronRuntime}/bin/electron "$@"\n' > $out/bin/elapp
+      printf '#!/bin/sh\nexec ${fakeElectronRuntime}/bin/rt "$@"\n' > $out/bin/elapp
       chmod +x $out/bin/elapp
     ''
   );
-  # Chromium-family browser (architecture.md 8.3): a chromium-unwrapped
-  # package in its closure, as nixpkgs' chromium and ungoogled-chromium.
-  fakeChromiumUnwrapped = pkgs.runCommand "chromium-unwrapped-99.0.0" { } ''
-    mkdir -p $out/libexec/chromium
-    printf '#!/bin/sh\n' > $out/libexec/chromium/chromium
-    chmod +x $out/libexec/chromium/chromium
+  # Chromium-family browser: a Chromium host (no Electron switch) in the
+  # closure, and its setuid helper in another package that the wrapper
+  # names in CHROME_DEVEL_SANDBOX (as nixpkgs' chromium does); the helper's
+  # file name becomes ZYPAK_SANDBOX_FILENAME.
+  fakeBrowserEngine = pkgs.runCommandCC "fake-engine-99.0.0" { } ''
+    mkdir -p $out/libexec/engine
+    $CC -o $out/libexec/engine/engine ${engineMain suidHost}
+  '';
+  fakeBrowserHelper = pkgs.runCommandCC "fake-engine-helper-99.0.0" { } ''
+    mkdir -p $out/bin
+    $CC -o $out/bin/fake-suid-helper ${engineMain suidHelper}
   '';
   fakeChromium = pkgs.runCommand "fake-browser-1.0" { } (
     desktop {
@@ -154,8 +189,55 @@ let
     }
     + ''
       mkdir -p $out/bin
-      printf '#!/bin/sh\nexec ${fakeChromiumUnwrapped}/libexec/chromium/chromium "$@"\n' > $out/bin/fakebrowser
+      printf '#!/bin/sh\nexport CHROME_DEVEL_SANDBOX=${fakeBrowserHelper}/bin/fake-suid-helper\nexec ${fakeBrowserEngine}/libexec/engine/engine "$@"\n' > $out/bin/fakebrowser
       chmod +x $out/bin/fakebrowser
+    ''
+  );
+  # Gecko: wrapped as any app, with a report NOTE (docs/spawn.md 6.4).
+  fakeGecko = pkgs.runCommandCC "fake-gecko-1.0" { } (
+    desktop {
+      id = "io.example.Gecko";
+      exec = "gecko %u";
+    }
+    + ''
+      mkdir -p $out/bin $out/lib/gecko
+      $CC -o $out/lib/gecko/gecko ${engineMain [ "XRE_GetBootstrap" ]}
+      printf '#!/bin/sh\nexec %s/lib/gecko/gecko "$@"\n' $out > $out/bin/gecko
+      chmod +x $out/bin/gecko
+    ''
+  );
+  # Not a Chromium host: the host code in a shared library that the program
+  # links (Qt WebEngine, CEF), and a setuid helper that nothing starts.
+  fakeWebEngine = pkgs.runCommandCC "fake-webengine-1.0" { } (
+    desktop {
+      id = "io.example.WebEngine";
+      exec = "webengine";
+    }
+    + ''
+      mkdir -p $out/bin $out/lib $out/libexec
+      sed 's/int main(int c, char \*\*v)/void engine_strings(int c)/; s/return 0;//' \
+        ${engineMain suidHost} > lib.c
+      $CC -shared -fPIC -o $out/lib/libwebengine.so lib.c
+      echo 'void engine_strings(int c); int main(int c, char **v) { engine_strings(c); return 0; }' > main.c
+      $CC -o $out/bin/webengine main.c -L$out/lib -lwebengine -Wl,-rpath,$out/lib
+      $CC -o $out/libexec/chrome-sandbox ${engineMain suidHelper}
+    ''
+  );
+  # Not a browser either: a wrapper that only names a Chromium host (in an
+  # environment variable, as a test runner's browser path) and execs
+  # something else, and a large Electron host in its own outputs that
+  # nothing it runs names (engine.py: exec targets only).
+  fakeNamesBrowser = pkgs.runCommandCC "fake-names-browser-1.0" { } (
+    desktop {
+      id = "io.example.NamesBrowser";
+      exec = "namesbrowser";
+    }
+    + ''
+      mkdir -p $out/bin $out/lib/unused
+      $CC -o $out/lib/unused/unused ${engineMain electronHost}
+      truncate -s 17M $out/lib/unused/unused
+      printf '#!/bin/sh\nexport BROWSER_PATH=${fakeBrowserEngine}/libexec/engine/engine\nexec ${pkgs.hello}/bin/hello --browser ${fakeBrowserEngine}/libexec/engine/engine "$@"\n' > $out/bin/namesbrowser
+      chmod +x $out/bin/namesbrowser
     ''
   );
   # GUI app that propagates another GUI app and a CLI tool.
@@ -1338,53 +1420,71 @@ let
 
     # The Electron rule adds exactly ELECTRON_DISABLE_SANDBOX=1 as its own
     # layer; unmatched-own-id (no Electron) keeps an empty environment.
-    electron-bundled-helper =
-      check "electron-bundled-helper" (w fakeElectronBundled) fakeElectronBundled
-        {
-          decision = "wrapped";
-          groups."io.example.ElBundled" = {
-            source = "strict";
-            layers = [
-              "strict"
-              "nix-electron:helper"
-            ];
-            context = strictCtx;
-            permissions.environment = electronEnv;
-            extraArgs = [ ];
-            innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
-          };
-        };
-    electron-in-closure = check "electron-in-closure" (w fakeElectronApp) fakeElectronApp {
+    # Detected from the engine signatures in its programs (docs/spawn.md
+    # 6.5): here a host in the app's own output that its script starts by a
+    # relative path.
+    electron-own-output = check "electron-own-output" (w fakeElectronBundled) fakeElectronBundled {
+      decision = "wrapped";
+      groups."io.example.ElBundled" = {
+        source = "strict";
+        layers = [
+          "strict"
+          "nix-electron:program"
+        ];
+        context = strictCtx;
+        permissions.environment = electronEnv;
+        extraArgs = [ ];
+        innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
+      };
+    };
+    # ... and a shared runtime reached through the wrapper chain
+    electron-exec-chain = check "electron-exec-chain" (w fakeElectronApp) fakeElectronApp {
       decision = "wrapped";
       groups."io.example.ElApp" = {
         layers = [
           "strict"
-          "nix-electron:closure"
+          "nix-electron:program"
         ];
         permissions.environment = electronEnv;
         options.x11 = "wayland-preferred";
         options.landlock = "auto";
       };
     };
-    # Chromium-family browsers get --no-sandbox as command.extraArgs (no
-    # environment switch exists), from the closure or the Flathub base app.
-    chromium-in-closure = check "chromium-in-closure" (w fakeChromium) fakeChromium {
-      decision = "wrapped";
-      groups."io.example.Browser" = {
-        layers = [
-          "strict"
-          "nix-chromium:closure"
-        ];
-        permissions.environment = { };
-        extraArgs = [ "--no-sandbox" ];
-        innerSandboxDisabled = [ "--no-sandbox" ];
-      };
+    # Chromium-family browsers (docs/spawn.md 6.4). Default for library
+    # users: not wrapped (chromiumSandbox "unsandboxed-app", reason
+    # chromium-own-sandbox), so Chromium keeps its own sandbox on the host.
+    chromium-default-unsandboxed = check "chromium-default-unsandboxed" (w fakeChromium) fakeChromium {
+      decision = "passthrough";
     };
+    # "disabled": --no-sandbox as command.extraArgs (no environment switch
+    # exists), detected from its programs or the Flathub base app.
+    chromium-exec-chain =
+      check "chromium-exec-chain"
+        (fl.wrapPackage {
+          package = fakeChromium;
+          chromiumSandbox = "disabled";
+        })
+        fakeChromium
+        {
+          decision = "wrapped";
+          groups."io.example.Browser" = {
+            layers = [
+              "strict"
+              "nix-chromium:program"
+            ];
+            permissions.environment = { };
+            extraArgs = [ "--no-sandbox" ];
+            wrapper = [ ];
+            innerSandbox = "disabled";
+            innerSandboxDisabled = [ "--no-sandbox" ];
+          };
+        };
     chromium-base =
       check "chromium-base"
         (fl.wrapPackage {
           package = fakeOwnId;
           appId = "com.brave.Browser";
+          chromiumSandbox = "disabled";
         })
         fakeOwnId
         {
@@ -1408,6 +1508,75 @@ let
             extraArgs = [ "--no-sandbox" ];
           };
         };
+    # "zypak": wrapped with flatnix-zypak-launch in front of the group's
+    # programs, no --no-sandbox, Spawn access "sandbox", zypak in the closure.
+    chromium-zypak =
+      check "chromium-zypak"
+        (fl.wrapPackage {
+          package = fakeChromium;
+          chromiumSandbox = "zypak";
+        })
+        fakeChromium
+        {
+          decision = "wrapped";
+          groups."io.example.Browser" = {
+            layers = [
+              "strict"
+              "nix-zypak:program"
+            ];
+            # the helper's file name, found by its signature (engine.py)
+            permissions.environment.ZYPAK_SANDBOX_FILENAME = "fake-suid-helper";
+            extraArgs = [ ];
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            options.spawn = "sandbox";
+            innerSandbox = "zypak";
+            innerSandboxDisabled = [ ];
+            closureIncludes = [ "${fl.zypak}" ];
+          };
+        };
+    # the global default for browsers, as the module passes it
+    chromium-zypak-global =
+      check "chromium-zypak-global"
+        (fl.wrapPackage {
+          package = fakeChromium;
+          chromiumSandboxDefaults.browsers = "zypak";
+        })
+        fakeChromium
+        {
+          decision = "wrapped";
+          groups."io.example.Browser" = {
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            innerSandbox = "zypak";
+          };
+        };
+    electron-zypak =
+      check "electron-zypak"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          chromiumSandbox = "zypak";
+          spawn = "all";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "strict"
+              "nix-zypak:program"
+            ];
+            # zypak's default helper name (chrome-sandbox): nothing to set
+            permissions.environment = { };
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            # an explicit "all" is kept
+            options.spawn = "all";
+            innerSandbox = "zypak";
+            innerSandboxDisabled = [ ];
+          };
+        };
+    electron-unsandboxed-app = check "electron-unsandboxed-app" (fl.wrapPackage {
+      package = fakeElectronApp;
+      chromiumSandbox = "unsandboxed-app";
+    }) fakeElectronApp { decision = "passthrough"; };
     # Users can still take it out again (module/user layer after the rule).
     electron-user-unset =
       check "electron-user-unset"
@@ -1442,7 +1611,7 @@ let
             source = "empty";
             layers = [
               "empty"
-              "nix-electron:closure"
+              "nix-electron:program"
               "module:apps.fake-electron-app"
             ];
             context.sockets = [ "x11" ];
@@ -1464,7 +1633,7 @@ let
           groups."io.example.ElApp" = {
             layers = [
               "empty"
-              "nix-electron:closure"
+              "nix-electron:program"
               "module:apps.fake-electron-app"
               "policy:x11=deny"
             ];
@@ -1487,7 +1656,7 @@ let
           groups."io.example.ElApp" = {
             layers = [
               "strict"
-              "nix-electron:closure"
+              "nix-electron:program"
               "module:apps.fake-electron-app"
             ];
             context.sockets = [
@@ -1516,6 +1685,55 @@ let
             ];
             context.sockets = [ "wayland" ];
             options.x11 = "deny";
+          };
+        };
+
+    # Gecko: wrapped like any app; the manifest marks it for the report's
+    # NOTE (docs/spawn.md 6.4).
+    gecko = check "gecko" (w fakeGecko) fakeGecko {
+      decision = "wrapped";
+      groups."io.example.Gecko" = {
+        layers = [ "strict" ];
+        innerSandbox = null;
+        chromiumKind = null;
+        gecko = true;
+      };
+    };
+    # Chromium's host code in a library (Qt WebEngine, CEF) and a setuid
+    # helper nothing starts: not a Chromium app, nothing changes.
+    webengine-not-chromium =
+      check "webengine-not-chromium"
+        (fl.wrapPackage {
+          package = fakeWebEngine;
+          chromiumSandbox = "zypak";
+        })
+        fakeWebEngine
+        {
+          decision = "wrapped";
+          groups."io.example.WebEngine" = {
+            layers = [ "strict" ];
+            permissions.environment = { };
+            extraArgs = [ ];
+            wrapper = [ ];
+            innerSandbox = null;
+            chromiumKind = null;
+            gecko = null;
+          };
+        };
+
+    # A host the wrapper only names, and a large host nothing it runs
+    # names: not a Chromium app, so no chromium-own-sandbox passthrough.
+    names-browser-not-chromium =
+      check "names-browser-not-chromium" (w fakeNamesBrowser) fakeNamesBrowser
+        {
+          decision = "wrapped";
+          groups."io.example.NamesBrowser" = {
+            layers = [ "strict" ];
+            extraArgs = [ ];
+            wrapper = [ ];
+            innerSandbox = null;
+            chromiumKind = null;
+            gecko = null;
           };
         };
 
@@ -2571,16 +2789,26 @@ let
           fakeHostCode
           fakeCode
           fakeSession
+          fakeChromium
+          fakeElectronApp
+          fakeGecko
         ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
         grep -q "CHECK: possible Flathub match com.visualstudio.code" ${r}/report.txt
-        grep -q "CHECK: Chromium/Electron app (lib/hostcode/chrome-sandbox); its own sandbox cannot start in flatnix, so it is disabled" ${r}/report.txt
         grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${r}/report.txt
+        # a file named chrome-sandbox is no engine (docs/spawn.md 6.5)
+        jq -e '.packages[5].chromiumSandbox == ["lib/hostcode/chrome-sandbox"] and .packages[5].groups[0].innerSandbox == null and .packages[5].groups[0].chromiumKind == null' ${r}/report.json
+        jq -e '.packages[9].groups[0].innerSandbox == "disabled" and .packages[9].groups[0].chromiumKind == "electron" and (.packages[9].groups[0].engine | test("^Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX in bin/elapp -> .*fake-runtime-99.0.0/libexec/rt/rt [(]another package[)]; setuid helper .*fake-runtime-99.0.0/libexec/rt/chrome-sandbox"))' ${r}/report.json
+        jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
+        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${r}/report.txt
+        # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
+        jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
+        grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${r}/report.txt
         grep -q "CHECK: host-escape grants not applied: org.freedesktop.Flatpak=talk" ${r}/report.txt
         grep -q "CHECK: system component; desktop entries io.example.WmSettings.desktop" ${r}/report.txt
-        jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough"]' ${r}/report.json
+        jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough","passthrough","wrapped","wrapped"]' ${r}/report.json
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .*(CHECK: unknown app sandboxed with the strict profile" ${r}/report.txt

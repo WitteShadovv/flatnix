@@ -772,13 +772,12 @@ let
           description = ''
             Environment variables set in the sandbox, like `--env=K=V`.
             `null` unsets the variable (`--unset-env=K`). These values are
-            not filtered. Electron apps get `ELECTRON_DISABLE_SANDBOX = "1"`
-            from flatnix, because Chromium's own sandbox cannot start inside
-            flatnix (no user namespaces, no setuid helper, no Spawn portal);
-            their renderers are then isolated only by the flatnix sandbox.
-            Setting it to `null` here removes it again, and the app then
-            fails to start. Chromium-family browsers get `--no-sandbox` on
-            their command line instead, which has no option.
+            not filtered. With `chromiumSandbox = "disabled"`, Electron
+            apps get `ELECTRON_DISABLE_SANDBOX = "1"` from flatnix (Chromium's
+            own sandbox cannot start inside flatnix without zypak); setting
+            it to `null` here removes it again, and the app then fails to
+            start. Chromium-family browsers get `--no-sandbox` on their
+            command line instead. See `chromiumSandbox`.
           '';
         };
         envPassthrough = mkOption {
@@ -794,7 +793,19 @@ let
             Which `org.freedesktop.portal.Flatpak` Spawn requests this app may
             make (profile `options.spawn`, docs/spawn.md 5.1): `none`,
             `sandbox` (sub-sandboxes only, e.g. zypak) or `all`. `null` uses
-            `security.flatnix.spawn.defaultAccess`.
+            `security.flatnix.spawn.defaultAccess`. Apps in zypak mode get
+            at least `sandbox`.
+          '';
+        };
+        chromiumSandbox = mkOption {
+          type = types.nullOr chromiumSandboxType;
+          default = null;
+          description = ''
+            What happens to Chromium's own sandbox for this app, if it is a
+            Chromium-family browser or an Electron app (docs/spawn.md 6.4):
+            `zypak`, `disabled` or `unsandboxed-app`; see
+            `security.flatnix.chromiumSandbox`. `null` uses that global
+            setting for the app's kind.
           '';
         };
         hostTheming = mkOption {
@@ -826,6 +837,12 @@ let
       };
     }
   );
+
+  chromiumSandboxType = types.enum [
+    "zypak"
+    "disabled"
+    "unsandboxed-app"
+  ];
 
   spawnAccessType = types.enum [
     "none"
@@ -1419,6 +1436,49 @@ in
         // dflt [ "spawn" "realFlatpak" ] null null
       );
     };
+
+    chromiumSandbox =
+      let
+        modeDoc = ''
+          `zypak`: wrapped, and Chromium's own sandbox is kept through zypak
+          and Spawn sub-sandboxes (needs Spawn, `spawn.available`; an
+          evaluation error otherwise). `disabled`: wrapped, Chromium's own sandbox switched
+          off (`ELECTRON_DISABLE_SANDBOX=1` / `--no-sandbox`); renderers are
+          isolated only by the flatnix sandbox. `unsandboxed-app`: not
+          wrapped at all (build-time passthrough, reason
+          `chromium-own-sandbox`), so Chromium's own sandbox works on the
+          host; the report marks it `CHECK`. `null` (default): automatic,
+          see docs/spawn.md 6.4.
+        '';
+      in
+      {
+        browsers = mkOption (
+          {
+            type = types.nullOr chromiumSandboxType;
+            description = ''
+              Chromium-family browsers (Chromium, Chrome, Brave, Edge,
+              Vivaldi, ...). ${modeDoc} Automatic: `zypak` when
+              `spawn.available`, else `unsandboxed-app` (e.g. with
+              `services.flatpak.enable` and no `spawn.interceptFlatpakPortal`).
+            '';
+          }
+          // dflt [ "chromiumSandbox" "browsers" ] null null
+        );
+        electron = mkOption (
+          {
+            type = types.nullOr chromiumSandboxType;
+            description = ''
+              Electron apps. ${modeDoc} Automatic: `zypak` when
+              `spawn.available`, else `disabled`.
+            '';
+          }
+          // dflt [ "chromiumSandbox" "electron" ] null null
+        );
+      };
+
+    zypakPackage =
+      pkgOpt "zypakPackage" ../zypak/package.nix "flatnix.packages.\${system}.zypak"
+        "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md 6.1).";
 
     hostTheming = mkOption (
       {

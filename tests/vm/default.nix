@@ -108,6 +108,10 @@ in
   # spawn.interceptFlatpakPortal (mode B).
   vm-spawn = mk ./spawn.nix { };
   vm-spawn-intercept = mk ./spawn.nix { intercept = true; };
+  # Chromium/Electron keep their own sandbox through zypak (docs/spawn.md
+  # 10.3), and the negative control with chromiumSandbox = "disabled".
+  vm-zypak = mk ./zypak.nix { mode = "zypak"; };
+  vm-zypak-off = mk ./zypak.nix { mode = "disabled"; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,
