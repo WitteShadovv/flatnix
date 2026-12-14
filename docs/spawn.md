@@ -284,11 +284,13 @@ set explicitly:
   phase chooses its defaults from it; Steam's wrapping does not depend on
   it, §7.8). The report
   (`system.build.flatnixReport`, `home.flatnixReport`) starts with
-  `Spawn: <status>` and marks every app whose profile asks for Spawn
-  (`options.spawn` `sandbox` or `all`) with
-  `CHECK: Spawn access <access> but Spawn is off (…); its Spawn calls fail`;
-  `report.json` has `spawn: { available, status }` and each group's
-  `spawn`;
+  `Spawn: <status>` and marks every app whose `apps.<name>.spawn` asks
+  for Spawn (`sandbox` or `all`, e.g. Steam's `all`) with
+  `CHECK: Spawn access <access> but Spawn is off (…); its Spawn calls fail`
+  (access from `spawn.defaultAccess` alone, which every app has, is
+  covered by the `Spawn:` line); `report.json` has
+  `spawn: { available, status }` and each group's `spawn` and
+  `spawnPerApp`;
 * NixOS adds this to `warnings` (standalone Home Manager prints the same
   text at activation, with the host's file named, the
   `interceptFlatpakPortal` lines adding `spawn.realFlatpak`, and its own
@@ -307,7 +309,8 @@ flatnix's own Spawn service (flatnix-flatpak-portal) is not installed
 and Flatpak is left untouched. What this affects:
   - flatnix apps that start processes through Spawn (flatpak-spawn;
     `apps.<name>.spawn` or `spawn.defaultAccess` "sandbox"/"all") cannot:
-    their Spawn calls fail. The flatnix report marks each such app.
+    their Spawn calls fail. The flatnix report marks each app that sets
+    `apps.<name>.spawn`.
   - Apps that do not use Spawn are unaffected; real Flatpak apps are
     untouched.
 To turn Spawn for flatnix apps on, set

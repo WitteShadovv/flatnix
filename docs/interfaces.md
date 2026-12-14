@@ -502,9 +502,12 @@ module's Spawn availability (`spawn.available`, `spawn.status`;
 spawn.md §2.4) is `report.json`'s top-level `spawn`
 (`{ available, status }`) and `report.txt`'s first line
 (`Spawn: <status>`, e.g. `Spawn: off (Flatpak enabled, see warning)`);
-each group carries its `spawn` access (manifest `spawn`), and while Spawn
-is off every group with `sandbox` or `all` is marked
-`CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
+each group carries its `spawn` access (manifest `spawn`; `spawnPerApp`:
+whether it comes from `apps.<name>.spawn`), and while Spawn is off every
+group whose `apps.<name>.spawn` is `sandbox` or `all` is marked
+`CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`
+(access from `spawn.defaultAccess` alone is not: the `Spawn:` line covers
+every app).
 The NixOS report ends with one section per Home Manager user that loads the flatnix
 module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
 in `report.json`).

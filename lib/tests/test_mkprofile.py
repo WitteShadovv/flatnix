@@ -579,6 +579,12 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(P([], "sandbox").spawn_access(steam), "sandbox")
         self.assertEqual(P([], "none").spawn_access(steam), "none")
         self.assertEqual(P([("steam", {"spawn": "all"})], "sandbox").spawn_access(steam), "all")
+        # the report marks only per-app access while Spawn is off
+        self.assertTrue(P([("steam", {"spawn": "all"})], "sandbox").spawn_access_per_app(steam))
+        pname_none = P([("org.x.A", {"spawn": None}), ("a", {"spawn": "none"})], "all")
+        self.assertTrue(pname_none.spawn_access_per_app(g))
+        self.assertFalse(P([("org.x.A", {"spawn": None})], "sandbox").spawn_access_per_app(g))
+        self.assertFalse(P([], "sandbox").spawn_access_per_app(steam))
         with self.assertRaises(BuildError):
             P([("a", {"spawn": "host"})], "none").spawn_access(g)
         with self.assertRaises(BuildError):
@@ -591,7 +597,7 @@ class EnvAndPaths(unittest.TestCase):
 
         off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
         on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
-        g = {"appId": "org.x.A", "spawn": "sandbox"}
+        g = {"appId": "org.x.A", "spawn": "sandbox", "spawnPerApp": True}
         msg = spawn_off_check(g, off)
         self.assertTrue(msg.startswith("CHECK: Spawn access sandbox"), msg)
         self.assertIn("off (Flatpak enabled, see warning)", msg)
@@ -601,6 +607,9 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(spawn_off_check(g | {"spawn": "none"}, off))
         self.assertIsNone(spawn_off_check(g | {"spawn": None}, off))
         self.assertIsNone(spawn_off_check(g | {"passthrough": "excluded"}, off))
+        # only from spawn.defaultAccess: covered by the Spawn line and warning
+        self.assertIsNone(spawn_off_check(g | {"spawnPerApp": False}, off))
+        self.assertIsNone(spawn_off_check({"appId": "org.x.A", "spawn": "all"}, off))
 
 
 class FhsMode(unittest.TestCase):

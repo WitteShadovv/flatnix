@@ -1817,6 +1817,11 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
 
+    def spawn_access_per_app(self, g):
+        """Whether an apps.<key>.spawn of the group is set (the report marks
+        only these while Spawn is off, docs/spawn.md 2.4)."""
+        return any(ent.get("spawn") is not None for _, ent in self.override_entries(g))
+
     def spawn_access(self, g):
         """Profile options.spawn (docs/spawn.md 5.1): the first apps.<key>.spawn
         that is set (appId key, then pname), else the global default."""
@@ -3253,6 +3258,10 @@ class Plan:
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none
                 "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
+                # whether that access comes from apps.<name>.spawn
+                "spawnPerApp": bool(
+                    g.owners and not g.passthrough and self.spawn_access_per_app(g)
+                ),
             }
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
