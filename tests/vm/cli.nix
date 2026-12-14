@@ -310,6 +310,19 @@ in
               alice(f"rmdir {HOME}/.git")
               status, out = rc_of(f"cd {HOME}/.var && agent ops '[[\"id\"]]'")
               soft(status == 125, f"~/.var as project: {status} {out!r}")
+              # security review: a directory every user can write holds
+              # other programs' sockets (a terminal multiplexer's ran a
+              # command on the host from a sandbox started in /tmp), and so
+              # does a directory that holds one (/var holds /var/tmp)
+              for d in ("/tmp", "/var/tmp"):
+                  status, out = rc_of(f"cd {d} && agent ops '[[\"id\"]]'")
+                  soft(status == 125 and "every user can write" in out, f"{d} as project: {status} {out!r}")
+              for d in ("/tmp", "/var"):
+                  status, out = rc_of(f"flatnix-shell -s agent {d} -- pwd")
+                  soft(status == 125 and "every user can write" in out, f"flatnix-shell {d}: {status} {out!r}")
+              alice("mkdir -p /tmp/vmcli-own")
+              status, out = rc_of("cd /tmp/vmcli-own && agent ops '[[\"id\"]]'")
+              soft(status == 0, f"own directory below /tmp: {status} {out!r}")
 
           with subtest("a planted link cannot choose the next project"):
               # security review: a link the tool plants in its project

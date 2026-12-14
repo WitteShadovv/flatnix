@@ -452,6 +452,9 @@ struct CliState {
     home: String,
     /// The same, relative to the real home.
     home_rel: String,
+    /// The project root, opened once (`cli::open_root`): bound by fd, and
+    /// the directory the `projectReadOnly` sources are opened below.
+    root_fd: OwnedFd,
     /// `projectReadOnly` (step M), below the project root.
     mounts: Vec<cli::Mount>,
     /// `TERMINFO_DIRS` inside (read-only store directories).
@@ -470,7 +473,11 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let pwd = std::env::var("PWD").ok();
     let project = cli::resolve_project(c, opts.project.as_deref(), &cwd, pwd.as_deref()).map_err(Error::usage)?;
     let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
-    if let Some(why) = cli::refuse_root(&project.root, &home_real, &h.real_rt) {
+    // opened once: the checks and bwrap's mount see the same directory
+    let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
+    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt)
+        .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
+    if let Some(why) = refused {
         let hint = if project.root == home_real && !c.project.root_markers.is_empty() {
             " (your home directory has one of the projectRootMarkers: change projectRootMarkers or \
              projectDir, or name the project with flatnix-shell DIR)"
@@ -509,6 +516,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     ));
     Ok(CliState {
         project,
+        root_fd,
         home,
         home_rel,
         mounts,
@@ -1174,8 +1182,18 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     let special = host::user_special_dirs(&h.config_home, &h.home);
     let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
     if let Some(c) = &cli_st {
-        // [+] The project root, read-write at its real path (C1 checked).
-        ex.add_path_expose(FsMode::ReadWrite, &c.project.root)
+        // [+] The project root, read-write at its real path (C1 checked),
+        // bound from the fd the checks ran on.
+        let fd = if dry {
+            None
+        } else {
+            Some(
+                c.root_fd
+                    .try_clone()
+                    .map_err(|e| Error::setup(format!("{}: {}", c.project.root, e)))?,
+            )
+        };
+        ex.add_path_expose_fd(FsMode::ReadWrite, &c.project.root, "project-root", fd)
             .map_err(|e| Error::usage(format!("cannot share the project {}: {}", c.project.root, e.msg())))?;
     }
     // [+] Granted paths that are symlinks into the store (Home Manager's
@@ -1461,18 +1479,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         // Bind sources are fds opened below the project root without
         // following a link, so a link swapped in after the check cannot
         // redirect a bind (security review, low finding).
-        let root_fd = if dry || c.mounts.is_empty() {
-            None
-        } else {
-            Some(
-                util::open_fd(
-                    &c.project.root,
-                    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    0,
-                )
-                .map_err(|e| Error::setup(format!("{}: {}", c.project.root, e)))?,
-            )
-        };
+        let root_fd = if dry { None } else { Some(&c.root_fd) };
         for (i, m) in c.mounts.iter().enumerate() {
             match m {
                 cli::Mount::At { rel, path, ro } => {

@@ -58,7 +58,10 @@ The first release (v1). Everything below is new.
   (the module warns while it is unset: files the host runs by itself,
   such as hooks or `.envrc`, are otherwise writable by the tool),
   and no session bus, display, network, SSH agent or Nix daemon unless
-  granted. `projectRootMarkers` makes the project the nearest directory
+  granted. The project directory is never a system directory, the home
+  directory or one of its ancestors, or a directory every user can write
+  (such as `/tmp`), and it is bound from the directory the launcher
+  checked. `projectRootMarkers` makes the project the nearest directory
   with one of the names you list. `flatnix-shell [-s NAME] [DIR] [-- CMD]` runs a shell or
   command in the same sandbox. Grants: `network`, `portals`,
   `allowSshAgent`, `allowNixDaemon`, `allowUserNamespaces` (with

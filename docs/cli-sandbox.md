@@ -275,7 +275,7 @@ New invariants for cli profiles:
 
 | # | invariant |
 |---|---|
-| C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot` or `/usr`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. The check runs on the realpath; a violation is exit 125 with a message naming the option to use. Nor is it chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125 |
+| C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot` or `/usr`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. Nor is it a directory every user can write (`/tmp`, `/var/tmp`: other programs keep sockets there, and a socket works across the network namespace), or a directory that directly holds one (`/var`). The check runs on the realpath, and on the directory the launcher opened once and binds by fd; a violation is exit 125 with a message naming the option to use. Nor is it chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125 |
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font/icon mount unless the profile grants it (`portals`, `permissions`) |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or cli, that can see the home directory, as `~/.var/app` is |
 | C4 | Each `projectReadOnly` path, or the first component on the way to it that is not a directory, is read-only; a missing one is an empty read-only directory, so the tool cannot create it; the directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125. Only listed paths are covered (§4.3) |
@@ -372,17 +372,32 @@ to name the project. `--project DIR` gets the same check on DIR. A link
 that stays inside its directory (`docs -> real-docs`) and system links
 (owned by root, such as a symlinked `/home`) are accepted. A convenience
 link of your own that leads elsewhere (`~/src -> /data/src`) is refused
-too: use the real path.
+too: use the real path. The check needs `$PWD`: a shell that resolves
+links on `cd` (`set -P`, or zsh's `chase_links`) sets `$PWD` to the real
+path, so a planted link that leads to a directory C1 does not refuse is
+not noticed there. Look where you `cd` in a project a tool has written.
 
 Then:
 
-1. C1 check on the root (§4.5). Typical failure: a home directory that
-   itself has a root marker (a home directory kept in git, with
+1. The root is opened once (`O_PATH`), and the launcher checks that the
+   kernel names the opened directory exactly like the chosen root. Another
+   running sandbox that can write the root's parent (a sandbox started in
+   `~/src/mono` while the next one starts in `~/src/mono/pkg`) could
+   otherwise swap the directory for a link to `$HOME` between the checks
+   and bwrap's mount (security review). A swap is exit 125; a swap after
+   the open changes nothing, because the fd is what is bound.
+2. C1 check on that directory (§4.5). Typical failure: a home directory
+   that itself has a root marker (a home directory kept in git, with
    `projectRootMarkers = [ ".git" ]`) resolves to `$HOME`. The message
    names `projectRootMarkers`, `projectDir` and `flatnix-shell DIR`.
-2. `--bind <root> <root>` (step M, after the home tmpfs and the private
-   home).
-3. `--chdir <realpath(cwd)>` if the cwd is inside the root, else
+   `cd /tmp` and then starting the tool is refused as well: the shared
+   temporary directory holds other programs' sockets (a terminal
+   multiplexer's, an X server's), and a sandbox that can connect to them
+   can run commands on the host (security review). Use a directory of
+   your own below it (`/tmp/scratch`).
+3. `--bind-fd <fd> <root>` (step M, after the home tmpfs and the private
+   home), from the fd of step 1.
+4. `--chdir <realpath(cwd)>` if the cwd is inside the root, else
    `--chdir <root>`. bwrap's implicit "chdir to the old cwd, else `$HOME`"
    is not relied on.
 
@@ -753,6 +768,7 @@ git example: `projectRootMarkers = [ ".git" ]`, `projectReadOnly = [
 | `~/proj-wt` | the main checkout's git directory is not visible (no `.git` file is followed); `git status` fails |
 | `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git` | `EROFS` (`EBUSY` for the rename); host files unchanged |
 | `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | exit 125; a link inside the project is accepted |
+| `cd /tmp`, `cd /var/tmp`, `flatnix-shell /tmp`, `flatnix-shell /var` | exit 125 (a directory every user can write, or one that holds such a directory); a directory of alice's own below `/tmp` is accepted |
 | `~/other-repo`, `~/.ssh`, `~/secret.txt`, `~/.var/app`, other `~/.var/cli/*`, `/etc/nixos` | invisible |
 | writes to the real home path, `/etc`, `/nix/store`, `/` | fail or vanish (tmpfs); host unchanged |
 | `$HOME` | `/home/alice/.var/cli/agent`; `getpwuid` agrees; a config file written by run 1 is read by run 2 |
@@ -791,7 +807,9 @@ terminfo (a test package installs it there) loads that entry through the rewritt
 ### 8.4 Build and evaluation checks
 
 * `launcher` (cargo test): root search (markers, symlinked components,
-  planted links that lead out of their directory), every C1 refusal, the
+  planted links that lead out of their directory), every C1 refusal
+  (shared directories by their mode, a root swapped after it was opened),
+  the root bound from its fd, the
   `projectReadOnly` walk (ancestors, masks, links refused), the
   environment build, terminfo farm walking, `--project` refused for GUI
   profiles, and that the removed options are unknown profile keys.
@@ -891,6 +909,16 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
 * **Planted links** (review finding): the working directory reached
   through a link out of its directory, and `--project` through such a
   link, are refused (§5.3).
+* **Shared directories and the root fd (second security review,
+  2026-12-14).** `cd /tmp` made `/tmp` the project: the sandbox could
+  connect to a terminal multiplexer's socket there and have it run a
+  command on the host, even with `network = false`. C1 now refuses a
+  directory every user can write, and a directory that directly holds
+  one, by the directory's mode, not by a list of paths. A project
+  directory that merely contains sockets (a database's socket in the
+  project) is still accepted: that is the user's own choice of project.
+  The same review found that the root was bound by path after the
+  checks; it is now opened once and bound by fd (§5.3).
 * **`TERMINFO`** outside the store is no longer bound, and the terminal
   allowlist no longer has a variable of one terminal library (§5.6).
 * **Mount points on the host.** Masking a missing `projectReadOnly` path

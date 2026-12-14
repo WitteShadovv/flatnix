@@ -462,8 +462,9 @@ sandbox with:
 - **the project**, read-write at its real path: the working directory
   (`projectDir`: `"cwd"` or a fixed path; `projectRootMarkers` makes it
   the nearest directory at or above that has one of the names you list).
-  Your home directory, its ancestors, `/`, `~/.var` and system
-  directories are refused, and so is a working directory reached through
+  Your home directory, its ancestors, `/`, `~/.var`, system directories
+  and directories every user can write (`/tmp`: other programs' sockets
+  are there) are refused, and so is a working directory reached through
   a symbolic link that leads out of its directory (a sandboxed tool could
   have planted it);
 - **a private home** `~/.var/cli/my-agent` as `$HOME` and XDG directories.

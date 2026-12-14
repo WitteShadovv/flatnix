@@ -12,6 +12,7 @@
 // home must never steer a bind to somewhere else on the host.
 
 use std::collections::BTreeMap;
+use std::os::fd::{AsRawFd, OwnedFd};
 
 use crate::profile::{Cli, CliBind};
 use crate::util;
@@ -203,6 +204,68 @@ pub fn refuse_root(root: &str, home: &str, runtime_dir: &str) -> Option<String> 
         }
     }
     None
+}
+
+/// Open the project root (a realpath) once, as the O_PATH fd that bwrap
+/// binds (docs/cli-sandbox.md 5.3): the checks below run on what this fd
+/// is, so a directory swapped for a link after the root was chosen (by
+/// another sandbox that can write the root's parent) cannot change what is
+/// bound.
+pub fn open_root(root: &str) -> Result<OwnedFd, String> {
+    let fd = util::open_fd(root, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+        .map_err(|e| format!("cannot open the project root {}: {}", root, e))?;
+    opened_as(&fd, root)?;
+    Ok(fd)
+}
+
+/// Whether `fd` is (still) the directory at `path`, as the kernel names it.
+pub fn opened_as(fd: &OwnedFd, path: &str) -> Result<(), String> {
+    match util::readlink(&format!("/proc/self/fd/{}", fd.as_raw_fd())) {
+        Some(p) if p == path => Ok(()),
+        p => Err(format!(
+            "refusing project root {}: it was replaced while flatnix-run was starting (it now opens {})",
+            path,
+            p.as_deref().unwrap_or("an unknown path")
+        )),
+    }
+}
+
+/// C1, the shared directories: why the opened root `root_fd` (at `root`)
+/// cannot be a project root, if it cannot. A directory that every user can
+/// write (the shared temporary directories) holds other programs' sockets
+/// and files, which a sandbox could use to run commands outside it; a root
+/// that directly holds such a directory shares it too.
+pub fn refuse_shared_root(root_fd: &OwnedFd, root: &str) -> Option<String> {
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: root_fd is open, st is a valid out-parameter.
+    if unsafe { libc::fstat(root_fd.as_raw_fd(), &mut st) } != 0 {
+        return Some("a directory flatnix-run cannot inspect".into());
+    }
+    if st.st_mode & libc::S_IWOTH != 0 {
+        return Some("a directory every user can write (such as a shared temporary directory)".into());
+    }
+    let entries = std::fs::read_dir(format!("/proc/self/fd/{}", root_fd.as_raw_fd())).ok()?;
+    let mut shared: Vec<String> = entries
+        .flatten()
+        .filter(|e| {
+            // DirEntry::metadata does not follow a symbolic link
+            e.metadata()
+                .map(|m| {
+                    use std::os::unix::fs::PermissionsExt;
+                    m.is_dir() && m.permissions().mode() & libc::S_IWOTH != 0
+                })
+                .unwrap_or(false)
+        })
+        .map(|e| util::build_filename(root, &e.file_name().to_string_lossy()))
+        .collect();
+    shared.sort();
+    shared.first().map(|d| {
+        format!(
+            "the parent of {}, a directory every user can write (such as a shared temporary directory)",
+            d
+        )
+    })
 }
 
 /// The private home (docs/cli-sandbox.md 5.2), relative to the real home:
@@ -602,6 +665,53 @@ mod tests {
         for ok in ["/home/u/src/p", "/srv/p", "/tmp/p", "/home/u/.variable"] {
             assert_eq!(refuse_root(ok, h, rt), None, "{}", ok);
         }
+    }
+
+    #[test]
+    fn c1_shared_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("shared");
+        let set = |p: &str, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        for sub in ["own/sub", "sticky", "open", "holder/tmp", "linker"] {
+            std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
+        }
+        set(&format!("{}/sticky", d), 0o1777);
+        set(&format!("{}/open", d), 0o777);
+        set(&format!("{}/holder/tmp", d), 0o1777);
+        // a link to a shared directory is not one (only real entries count)
+        std::os::unix::fs::symlink(format!("{}/sticky", d), format!("{}/linker/t", d)).unwrap();
+        let refused = |rel: &str| {
+            let p = format!("{}/{}", d, rel);
+            refuse_shared_root(&open_root(&p).unwrap(), &p)
+        };
+        assert_eq!(refused("own"), None);
+        assert_eq!(refused("linker"), None);
+        assert!(refused("sticky").unwrap().contains("every user can write"));
+        assert!(refused("open").unwrap().contains("every user can write"));
+        let w = refused("holder").unwrap();
+        assert!(w.contains(&format!("{}/holder/tmp", d)), "{}", w);
+        set(&format!("{}/sticky", d), 0o755);
+        set(&format!("{}/open", d), 0o755);
+        set(&format!("{}/holder/tmp", d), 0o755);
+    }
+
+    #[test]
+    fn root_opened_once() {
+        let d = tmp("swap");
+        std::fs::create_dir_all(format!("{}/mono/pkg", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/elsewhere", d)).unwrap();
+        let pkg = format!("{}/mono/pkg", d);
+        let fd = open_root(&pkg).unwrap();
+        opened_as(&fd, &pkg).unwrap();
+        // the directory moved away and a link took its place: the fd still
+        // is the directory that was checked, and it no longer opens as pkg
+        std::fs::rename(&pkg, format!("{}/mono/pkg.old", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/elsewhere", d), &pkg).unwrap();
+        let e = opened_as(&fd, &pkg).unwrap_err();
+        assert!(e.contains("replaced"), "{}", e);
+        // opening the path now leads elsewhere, which is refused
+        assert!(open_root(&pkg).unwrap_err().contains("replaced"));
+        assert!(open_root(&format!("{}/missing", d)).is_err());
     }
 
     #[test]
