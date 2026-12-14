@@ -743,6 +743,8 @@ class EnvAndPaths(unittest.TestCase):
             f(prof([], ["host", "xdg-run:ro", "/run/user/1000/pulse:create", "/runx"])),
             ["host", "xdg-run:ro", "/run/user/1000/pulse:create"],
         )
+        # host-root binds / under /run/host/root, runtime directory included
+        self.assertEqual(f(prof([], ["host-root:ro", "host-os", "host-etc"])), ["host-root:ro"])
         # --nofilesystem: not a grant
         self.assertEqual(f(prof([], ["!xdg-run/pipewire-0"])), [])
 

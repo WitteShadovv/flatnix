@@ -2025,7 +2025,9 @@ class Plan:
         `/proc/<pid>/root/.flatpak-info` (README "Firefox-based browsers"):
         the `pulseaudio` and `wayland` sockets, and granted filesystems that
         may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
-        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`). With
+        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
+        `host-root`, whose bind of `/` under `/run/host/root` carries the
+        runtime directory along, as `host` does). With
         user namespaces a process can chroot to a root without that file, or
         with a forged one. Generic: from the profile, not from the app."""
         ctx = (profile or {}).get("permissions", {}).get("context", {})
@@ -2034,7 +2036,9 @@ class Plan:
             if fs.startswith("!"):
                 continue
             path = re.sub(r":(ro|rw|create)$", "", fs)
-            if path in ("host", "xdg-run", "/run") or path.startswith(("xdg-run/", "/run/")):
+            if path in ("host", "host-root", "xdg-run", "/run") or path.startswith(
+                ("xdg-run/", "/run/")
+            ):
                 out.append(fs)
         return out
 
@@ -2704,8 +2708,8 @@ class Plan:
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
             if g.userns:
-                # [+] no --disable-userns, the flatnix-only `userns` seccomp
-                # variant (launcher; absent = false)
+                # [+] no --disable-userns, the flatnix-only `nsnomount`
+                # seccomp variant (launcher; absent = false)
                 opts["userNamespaces"] = True
             else:
                 opts.pop("userNamespaces", None)
