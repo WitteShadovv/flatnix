@@ -75,8 +75,12 @@ pub struct CliProject {
     /// the nearest ancestor of the working directory that has one is the
     /// root. Empty: the working directory is the root.
     pub root_markers: Vec<String>,
-    /// Project-relative paths made read-only.
+    /// Project-relative paths made read-only; a missing one is masked.
     pub read_only: Vec<String>,
+    /// Project-relative paths made read-only when they exist; a missing
+    /// one is left alone (nothing is created in the project on the host).
+    #[serde(default)]
+    pub read_only_if_present: Vec<String>,
 }
 
 /// A `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
@@ -139,6 +143,11 @@ impl Cli {
         for r in &p.read_only {
             if !is_valid_relative_path(r) {
                 return Err(format!("invalid cli.project.readOnly entry {:?}", r));
+            }
+        }
+        for r in &p.read_only_if_present {
+            if !is_valid_relative_path(r) {
+                return Err(format!("invalid cli.project.readOnlyIfPresent entry {:?}", r));
             }
         }
         if !matches!(self.nix_store.as_str(), "closure" | "all") {
@@ -627,6 +636,9 @@ mod tests {
         assert!(bad(&|v| v["cli"]["project"]["mode"] = serde_json::json!("path")));
         assert!(bad(&|v| v["cli"]["project"]["readOnly"] = serde_json::json!(["../x"])));
         assert!(bad(&|v| v["cli"]["project"]["readOnly"] = serde_json::json!(["/abs"])));
+        assert!(bad(
+            &|v| v["cli"]["project"]["readOnlyIfPresent"] = serde_json::json!(["a/../b"])
+        ));
         assert!(bad(&|v| v["cli"]["project"]["mode"] = serde_json::json!("cwd-git-root")));
         for m in ["", ".", "..", "a/b"] {
             assert!(
@@ -664,6 +676,16 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
         v["cli"]["project"]["rootMarkers"] = serde_json::json!([".git", "flake.nix"]);
         Profile::from_json(&v.to_string()).unwrap();
+        // readOnlyIfPresent is optional (profiles built before it existed)
+        let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
+        v["cli"]["project"].as_object_mut().unwrap().remove("readOnlyIfPresent");
+        assert!(Profile::from_json(&v.to_string())
+            .unwrap()
+            .cli
+            .unwrap()
+            .project
+            .read_only_if_present
+            .is_empty());
     }
 
     #[test]

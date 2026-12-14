@@ -496,7 +496,8 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
     // fail closed: a path the user wants read-only that cannot be protected
     // refuses the launch
-    let mounts = cli::project_read_only(&project.root, &c.project.read_only).map_err(Error::usage)?;
+    let mounts = cli::project_read_only(&project.root, &c.project.read_only, &c.project.read_only_if_present)
+        .map_err(Error::usage)?;
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
         .unwrap_or_default();
@@ -1485,7 +1486,7 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
                 cli::Mount::At { rel, path, ro } => {
                     let fd = match &root_fd {
                         Some(r) => FdSource::Owned(open_beneath(r.as_raw_fd(), rel, !ro).map_err(|e| {
-                            Error::usage(format!("projectReadOnly: {}: {}; refusing to start", path, e))
+                            Error::usage(format!("read-only project path {}: {}; refusing to start", path, e))
                         })?),
                         None => FdSource::Dry,
                     };

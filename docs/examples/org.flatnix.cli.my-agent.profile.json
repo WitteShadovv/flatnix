@@ -80,7 +80,13 @@
   "cli": {
     "name": "my-agent",
     "home": { "perProject": false },
-    "project": { "mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [] },
+    "project": {
+      "mode": "cwd",
+      "path": null,
+      "rootMarkers": [],
+      "readOnly": [],
+      "readOnlyIfPresent": [".git/config", ".git/config.worktree", ".git/hooks", ".hg/hgrc", ".envrc", ".direnv"]
+    },
     "sessionBus": false,
     "nixStore": "closure",
     "nixDaemon": false,

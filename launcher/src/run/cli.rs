@@ -303,39 +303,59 @@ pub enum Mount {
     EmptyRo { path: String },
 }
 
-/// `projectReadOnly` (docs/cli-sandbox.md 5.4): for each project-relative
-/// path, the first component on the way to it that is not a directory (the
-/// path itself, a file in place of a directory, or the first missing
-/// component) is made read-only; a missing one is masked by an empty
-/// read-only directory, so the tool cannot create it. The directories above
-/// it become mount points, so the tool cannot rename them and put a
-/// directory of its own in their place. A symbolic link on the way is an
-/// error: the launch is refused rather than leaving the path writable.
-pub fn project_read_only(root: &str, entries: &[String]) -> Result<Vec<Mount>, String> {
+/// `projectReadOnly` and `protectHostExecuted` (docs/cli-sandbox.md 5.4):
+/// for each project-relative path, the first component on the way to it
+/// that is not a directory (the path itself, a file in place of a
+/// directory, or the first missing component) is made read-only. For an
+/// entry of `entries` a missing one is masked by an empty read-only
+/// directory, so the tool cannot create it; an entry of `if_present` whose
+/// path is missing is left alone (a mask would leave a mount point in the
+/// project on the host). The directories above it become mount points, so
+/// the tool cannot rename them and put a directory of its own in their
+/// place. A symbolic link on the way is an error: the launch is refused
+/// rather than leaving the path writable.
+pub fn project_read_only(root: &str, entries: &[String], if_present: &[String]) -> Result<Vec<Mount>, String> {
     // components -> 0 directory above, 1 read-only, 2 masked
     let mut kinds: BTreeMap<Vec<String>, u8> = BTreeMap::new();
-    for e in entries {
+    let tagged = entries
+        .iter()
+        .map(|e| (e, false))
+        .chain(if_present.iter().map(|e| (e, true)));
+    for (e, optional) in tagged {
         let comps: Vec<&str> = e.split('/').filter(|c| !c.is_empty()).collect();
+        let mut walk: Vec<(Vec<String>, u8)> = Vec::new();
         for i in 0..comps.len() {
             let key: Vec<String> = comps[..=i].iter().map(|s| s.to_string()).collect();
             let p = util::build_filename(root, &key.join("/"));
             let kind = match util::lstat(&p) {
                 None => 2,
                 Some(st) if util::is_type(&st, libc::S_IFLNK) => {
+                    let (opt, what) = if optional {
+                        ("protectHostExecuted", "the entry from protectHostExecuted")
+                    } else {
+                        ("projectReadOnly", "the entry")
+                    };
                     return Err(format!(
-                        "projectReadOnly {}: {} is a symbolic link; refusing to start (the path could not be \
-                         protected). Remove the link, or the entry",
-                        e, p
-                    ))
+                        "{} {}: {} is a symbolic link; refusing to start (the path could not be \
+                         protected). Remove the link, or {}",
+                        opt, e, p, what
+                    ));
                 }
                 Some(st) if util::is_type(&st, libc::S_IFDIR) && i + 1 < comps.len() => 0,
                 Some(_) => 1,
             };
-            let k = kinds.entry(key).or_insert(kind);
-            *k = (*k).max(kind);
+            walk.push((key, kind));
             if kind != 0 {
                 break;
             }
+        }
+        // missing, and only to be protected if present: no mounts at all
+        if optional && walk.last().is_some_and(|(_, k)| *k == 2) {
+            continue;
+        }
+        for (key, kind) in walk {
+            let k = kinds.entry(key).or_insert(kind);
+            *k = (*k).max(kind);
         }
     }
     let mut out = Vec::new();
@@ -604,6 +624,7 @@ mod tests {
                 path: path.map(str::to_string),
                 root_markers: markers.iter().map(|s| s.to_string()).collect(),
                 read_only: vec![],
+                read_only_if_present: vec![],
             },
             session_bus: false,
             nix_store: "closure".into(),
@@ -817,6 +838,7 @@ mod tests {
                 "new/deeper/x",
                 "file/below",
             ]),
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -836,15 +858,47 @@ mod tests {
         );
         // a protected directory covers what is below it; nothing below it
         // is ever bound read-write again
-        let m = project_read_only(&d, &e(&["meta/hooks/x/y", "meta", "meta/config"])).unwrap();
+        let m = project_read_only(&d, &e(&["meta/hooks/x/y", "meta", "meta/config"]), &[]).unwrap();
         assert_eq!(m, vec![at("meta", true)]);
+        // if present: an existing path as above, a missing one (or one
+        // below a missing directory) gets no mount, not even the
+        // directories above it; a path in both lists is masked
+        let m = project_read_only(
+            &d,
+            &e(&["both"]),
+            &e(&[".envrc", "meta/hooks", "meta/missing", "new/x", "file/below", "both"]),
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            vec![
+                at(".envrc", true),
+                empty("both"),
+                at("file", true),
+                at("meta", false),
+                at("meta/hooks", true),
+            ]
+        );
+        assert_eq!(
+            project_read_only(&d, &[], &e(&["meta/missing", "nothing"])).unwrap(),
+            vec![]
+        );
         // a symbolic link on the way refuses the launch
         std::os::unix::fs::symlink("/etc", format!("{}/link", d)).unwrap();
         std::os::unix::fs::symlink("meta", format!("{}/inner", d)).unwrap();
         for bad in ["link", "link/passwd", "inner/config"] {
-            let r = project_read_only(&d, &e(&[bad]));
+            let r = project_read_only(&d, &e(&[bad]), &[]);
             assert!(
                 r.as_ref().is_err_and(|e| e.contains("symbolic link")),
+                "{} {:?}",
+                bad,
+                r
+            );
+            // also when only protected if present: a link exists
+            let r = project_read_only(&d, &[], &e(&[bad]));
+            assert!(
+                r.as_ref()
+                    .is_err_and(|e| e.contains("symbolic link") && e.contains("protectHostExecuted")),
                 "{} {:?}",
                 bad,
                 r

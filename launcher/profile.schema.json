@@ -442,6 +442,12 @@
               "items": { "type": "string", "pattern": "^[^/\\u0000\\n]+$", "not": { "enum": [".", ".."] } }
             },
             "readOnly": {
+              "description": "Project-relative paths made read-only; a missing one is masked by an empty read-only directory.",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
+            },
+            "readOnlyIfPresent": {
+              "description": "Project-relative paths made read-only when they exist; a missing one is left alone (the default list of host-executed files, cli-sandbox.md 5.4).",
               "type": "array",
               "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
             }

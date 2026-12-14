@@ -250,6 +250,7 @@ the object refuses the profile (unknown key), which fails closed. Example:
 | `project.path` | null or absolute path | the root for mode `path` |
 | `project.rootMarkers` | list of file names | mode `cwd`: the nearest ancestor of the working directory with an entry of one of these names is the root; empty = the working directory (cli-sandbox.md §5.3) |
 | `project.readOnly` | list of project-relative paths | made read-only (the path, or the first component that is not a directory); a missing one becomes an empty read-only directory; a symbolic link on the way refuses the launch (cli-sandbox.md §5.4) |
+| `project.readOnlyIfPresent` | list of project-relative paths, optional (default empty) | the same for paths that exist at launch; a missing one gets no mount (the module's `protectHostExecuted`, cli-sandbox.md §5.4) |
 | `sessionBus` | bool | start the session-bus proxy (portals); false = no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (I5 exception) |
 | `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and `/etc/nix`, set `NIX_REMOTE=daemon`; needs `nixStore = "all"` |
