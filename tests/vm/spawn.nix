@@ -14,7 +14,10 @@
 #     there; mode A's program refuses non-flatnix callers (no realFlatpak);
 #     run-environ names the instance;
 #   * a host process (no sandbox, no proxy) cannot use Spawn;
-#   * spawn = none: every request exits 125;
+#   * the default spawn access is none (the second app has no
+#     apps.<name>.spawn): every request exits 125; the caller has
+#     apps.<name>.spawn = "sandbox", which cannot relaunch, and its error
+#     says that relaunches need spawn = "all";
 #   * sandbox mode: /.flatpak-info sandbox=true and an own instance, no
 #     network (NO_NETWORK), empty $HOME, no ~/.var/app, no granted
 #     filesystem, no D-Bus, no sockets unless asked, seccomp applied and
@@ -98,6 +101,8 @@ in
         # the override directory must stay out of reach of sub-sandboxes too
         runtimeOverrides = true;
         spawn.maxInstances = 3;
+        # flatnix-vmtest-nospawn has no apps.<name>.spawn:
+        # spawn.defaultAccess (none) applies
         apps.flatnix-vmtest-spawn = {
           spawn = "sandbox";
           permissions = [
@@ -195,7 +200,7 @@ in
           _r, prof_path, _o = wrapper_script(CLIENT)
           prof = read_json(prof_path)
           APP = prof["appId"]
-          check(prof["options"].get("spawn") == "sandbox", f"options.spawn {prof['options']}")
+          check(prof["options"].get("spawn") == "sandbox", f"apps.<name>.spawn = sandbox not applied: {prof['options']}")
           _r2, nprof_path, _o2 = wrapper_script(NCLIENT)
           check(read_json(nprof_path)["options"].get("spawn") == "none", "default spawn access is not none")
           APPDIR = f"{HOME}/.var/app/{APP}"
@@ -226,10 +231,14 @@ in
               "\"b'/'\" \"[b'/run/current-system/sw/bin/true']\" '{}' '{}' 4 '{}' 2>&1"))
           check(st != 0 and "only works in a flatpak" in out, f"host Spawn: {st} {out}")
 
-      with subtest("spawn = none: refused with 125"):
+      with subtest("spawn = none: refused with 125; spawn = sandbox cannot relaunch"):
           c = one({"argv": [NPROBE, "none", "exit", "0"], "flags": SANDBOX | NO_NETWORK}, NCLIENT)
           check(c["status"] == 125 << 8, f"spawn=none -> {c}")
           check(c["probe"] is None, "payload ran for spawn=none")
+          # relaunch (no SANDBOX) needs spawn = all; this caller has sandbox
+          c = one({"argv": [PROBE, "relaunch", "exit", "0"], "flags": NO_NETWORK})
+          check(c["status"] == 125 << 8 and c["probe"] is None, f"spawn=sandbox relaunch -> {c}")
+          check('spawn = "all"' in (c.get("output") or ""), f"relaunch refusal does not name spawn = all: {c}")
 
       with subtest("sandbox mode: narrower than the caller"):
           c = one({"argv": [PROBE, "m-basic", "exit", "7", f"{APPDIR}", f"{HOME}/spawnrw",
@@ -447,6 +456,21 @@ in
           machine.wait_until_succeeds("! pgrep -f 'm-kil[l]'", timeout=20)
           c = one({"argv": [PROBE, "m-watch", "hold"], "flags": SANDBOX | NO_NETWORK | WATCH_BUS, "timeout": 4})
           machine.wait_until_succeeds("! pgrep -f 'm-watc[h]'", timeout=30)
+
+      with subtest("a sub-sandbox record has spawn = none"):
+          # the caller has sandbox; its sub-sandbox must not inherit it
+          spec = {"argv": [PROBE, "m-rec", "hold"], "flags": SANDBOX | NO_NETWORK, "kill_after": 15, "timeout": 40}
+          machine.succeed(f"cat > /tmp/recspec.json <<'EOF'\n{json.dumps(spec)}\nEOF\nchmod 644 /tmp/recspec.json")
+          alice("rm -f /tmp/rec.out; setsid -f sh -c "
+                f"'{CLIENT} \"$(cat /tmp/recspec.json)\" >/tmp/rec.out 2>&1' </dev/null >/dev/null 2>&1")
+          machine.wait_until_succeeds(f"grep -l '\"sub-sandbox\"' /run/user/{UID}/.flatnix/instances/*.json", timeout=60)
+          subs = [r for r in (read_json(p) for p in
+                              sh(f"grep -l '\"sub-sandbox\"' /run/user/{UID}/.flatnix/instances/*.json").split())
+                  if r["kind"] == "sub-sandbox"]
+          check(subs != [], "no sub-sandbox record found")
+          for r in subs:
+              check(r["spawn"] == "none", f"sub-sandbox record has spawn {r['spawn']}: {r}")
+          machine.wait_until_succeeds("! pgrep -f 'm-re[c]'", timeout=60)
 
       with subtest("limits: maxInstances = 3"):
           rep = spawn({"argv": [PROBE, "m-limit", "hold"], "flags": SANDBOX | NO_NETWORK, "count": 4,

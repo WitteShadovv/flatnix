@@ -212,8 +212,6 @@
     "solaar": "system administration tool: needs host devices, polkit or the system bus",
     "spacefm": "file manager: needs the whole host filesystem and launches other apps",
     "st": "terminal emulator: its children are the user's shells and must not inherit a sandbox",
-    "steam": "FHS environment launcher (buildFHSEnv): FHS mode can build its root, but Steam stays excluded until Spawn (pressure-vessel) and its VM test land (architecture.md 5.10)",
-    "steam-fhsenv": "FHS environment launcher (buildFHSEnv): FHS mode can build its root, but Steam stays excluded until Spawn (pressure-vessel) and its VM test land (architecture.md 5.10)",
     "steam-run": "FHS environment launcher (buildFHSEnv): runs arbitrary host programs; sandboxed in FHS mode only on request (extraPackagesToWrap, architecture.md 5.10)",
     "sublime-text": "editor/IDE used as a CLI or development tool: needs host toolchains and files",
     "sublime4": "editor/IDE used as a CLI or development tool: needs host toolchains and files",

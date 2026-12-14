@@ -11,6 +11,8 @@
 #     "argv": [...], "cwd": "/", "env": {...}, "flags": int,
 #     "sandbox_flags": int, "unset_env": [...],
 #     "expose": [{"path": p, "rw": bool, "opath": bool}],   # sandbox-expose-fd[-ro]
+#     "usr_fd": {"path": p, "opath": bool},   # option usr-fd (relaunch; pressure-vessel)
+#     "app_fd": {"path": p, "opath": bool},   # option app-fd (relaunch)
 #     "count": n,                  # n identical calls
 #     "gap": seconds,              # pause between them
 #     "signal": {"sig": n, "pg": bool, "when": "ready"|"started"},
@@ -86,6 +88,23 @@ def main() -> None:
                 continue
             opened.append(fd)
             (rw_h if e.get("rw") else ro_h).append(fdlist.append(fd))
+        for key in ("usr_fd", "app_fd"):
+            e = spec.get(key)
+            if not e:
+                continue
+            # as pressure-vessel's path_to_handle: O_PATH|O_NOFOLLOW
+            fl = (
+                (os.O_PATH | os.O_NOFOLLOW)
+                if e.get("opath", True)
+                else (os.O_RDONLY | os.O_DIRECTORY)
+            )
+            try:
+                fd = os.open(e["path"], fl)
+            except OSError as ex:
+                expose_errors.append(f"{e['path']}: {ex}")
+                continue
+            opened.append(fd)
+            options[key.replace("_", "-")] = GLib.Variant("h", fdlist.append(fd))
         if rw_h:
             options["sandbox-expose-fd"] = GLib.Variant("ah", rw_h)
         if ro_h:
