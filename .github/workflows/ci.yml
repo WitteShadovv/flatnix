@@ -140,6 +140,7 @@ jobs:
           - vm-dbus-precedence-dbus-daemon
           - vm-electron
           - vm-electron-inner-sandbox
+          - vm-spawn
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]
