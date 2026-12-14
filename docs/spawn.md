@@ -977,7 +977,7 @@ the DB `command` `steam`). Flathub's entry, through the usual layers:
 
 | Flathub | flatnix |
 |---|---|
-| `shared=ipc;network`, `sockets=x11;wayland;pulseaudio` | as is |
+| `shared=ipc;network`, `sockets=x11;wayland;pulseaudio` | as is with the user's `apps.steam.x11 = "flatpak"`; under the default X11 policy (`wayland-preferred`, wayland-only.md §2) `x11` becomes `fallback-x11`, so on a Wayland session the X11-only Steam client gets no `DISPLAY` and its start-up check stops (seen in `vm-steam-fhs`) |
 | `devices=all` | `--dev-bind /dev /dev` (controllers: `hidraw*`, `input/*`, `uinput` need `hardware.steam-hardware.enable`'s udev rules on the host, as for any Steam) |
 | `features=bluetooth;devel;multiarch;per-app-dev-shm` | seccomp `devel-multiarch-bluetooth` (pre-generated); per-app `/dev/shm` (pressure-vessel wants it for the overlay) |
 | `persistent=.` | `~/.var/app/com.valvesoftware.Steam` is the app's home: Steam's library starts there, as with Flathub's Steam |
@@ -987,7 +987,8 @@ the DB `command` `steam`). Flathub's entry, through the usual layers:
 | extensions GL32, Compat.i386, codecs | host `/run/opengl-driver-32` and its closure (needs `hardware.graphics.enable32Bit`; the module warns if a multiarch FHS app is wrapped without it); the FHS root's 32-bit libraries |
 
 Profile additions for Steam: `fhs` section; `spawn = "all"` (pressure-vessel
-relaunches with `usr-fd`) comes from the user's `apps.steam.spawn` (§5.1). `nix-overrides.json` gets no Steam entry
+relaunches with `usr-fd`) comes from the user's `apps.steam.spawn` (§5.1),
+raw `x11` from the user's `apps.steam.x11`. `nix-overrides.json` gets no Steam entry
 unless a test shows one is needed.
 
 Data and coexistence: a Flathub Steam installed next to it shares

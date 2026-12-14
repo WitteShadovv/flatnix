@@ -6,7 +6,9 @@
 # allowUnfreePredicate; the VM's own pkgs stay free); the module wraps
 # `steam` as com.valvesoftware.Steam (Flathub permissions) in FHS mode;
 # `apps.steam.spawn = "all"` is the documented user setting for Steam
-# (relaunches for pressure-vessel; the default is sandbox); flatpak-portal
+# (relaunches for pressure-vessel; the default is sandbox), and so is
+# `apps.steam.x11 = "flatpak"` (the client needs X11; Flathub also grants
+# wayland, so the default X11 policy would withhold it); flatpak-portal
 # is the real one, run by flatnix's own flatnix-flatpak-portal.service
 # (the default mode A). A test-tools package (checker, probes, Spawn
 # client) and a 32-bit test program go into the Steam root through
@@ -129,6 +131,10 @@ in
           # relaunches (pressure-vessel, steam-runtime-check-requirements):
           # not derived from the app, set by the user (README, Steam)
           spawn = "all";
+          # Flathub grants Steam wayland and x11; the default X11 policy
+          # (wayland-preferred) would withhold X11, which the Steam client
+          # needs (README, Steam)
+          x11 = "flatpak";
           envPassthrough = common.probeEnv;
           # a path Steam's sandbox hides, below a tree it can see
           permissions = [ "--nofilesystem=~/.var/app/com.valvesoftware.Steam/vmtest-pv/secret" ];
@@ -189,12 +195,19 @@ in
           check(prof["match"]["source"] == "flathub", f"match {prof['match']}")
           fhs = prof["fhs"]
           check(fhs.get("rootfs", "").endswith("-fhsenv-rootfs") and fhs.get("multiArch") is True, f"fhs {fhs}")
-          check(ORIG == fhs["init"], f"wrapper runs {ORIG}, not the FHS init")
+          # the launcher's script (architecture.md 6.14): source flatnix's
+          # init, then the commands of Steam's own /init
+          check(ORIG in prof["command"]["binaries"].values(), f"wrapper runs {ORIG}, not a launcher script")
+          script = sh(f"cat {ORIG}").splitlines()
+          check(f"source {fhs['init']}" in script and any(ln.startswith("# /init: ") for ln in script),
+                f"{ORIG} does not source the FHS init and run Steam's /init: {script}")
           check(len(fhs.get("dropped", [])) == 2, f"Steam's bwrap options: {fhs.get('dropped')}")
           ctx = prof["permissions"]["context"]
           for f in ("devel", "multiarch", "bluetooth", "per-app-dev-shm"):
               check(f in ctx["features"], f"feature {f} missing: {ctx['features']}")
           check("all" in ctx["devices"], f"devices {ctx['devices']}")
+          # apps.steam.x11 = "flatpak": raw x11 next to wayland
+          check("x11" in ctx["sockets"] and "fallback-x11" not in ctx["sockets"], f"sockets {ctx['sockets']}")
           check("." in ctx.get("persistent", []), f"persistent {ctx.get('persistent')}")
           # from apps.steam.spawn (the builder has no per-app-ID value)
           check(prof["options"].get("spawn") == "all", f"options.spawn {prof['options']}")
@@ -204,6 +217,8 @@ in
               check(not base.startswith("bubblewrap-") and base != "container-init",
                     f"{name} in the closure: the package's own bubblewrap never runs")
           check(store_root(CFG["tools"]) in closure, "extraPackages not in the closure")
+          check(store_root(ORIG) in closure and store_root(fhs["init"]) in closure,
+                "the launcher script or the FHS init outside the closure")
           man = read_json(PROF_PATH.split("/share/flatnix/")[0] + "/nix-support/flatnix-manifest.json")
           check(man["decision"] == "wrapped" and man["groups"][0]["fhs"]["check"] is True and man["groups"][0]["fhs"].get("multiarchFilter") is True, f"manifest {man}")
           sh(f"{RUN} --check-profile {PROF_PATH}")

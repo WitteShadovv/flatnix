@@ -67,7 +67,9 @@ The first release (v1). Everything below is new.
   bluetooth, per-app `/dev/shm`, `persistent=.`), the 32-bit GPU closure.
   Set `apps.steam.spawn = "all"` so that the Steam Linux Runtime
   (pressure-vessel) can start its containers and Steam's start-up check
-  passes; flatnix has no built-in per-app Spawn value. That setting needs
+  passes, and `apps.steam.x11 = "flatpak"` so that the X11 policy keeps
+  the X11 socket the Steam client needs (Flathub also grants `wayland`);
+  flatnix has no built-in per-app value for either. The Spawn setting needs
   Spawn to be available (`spawn.available`; next to
   `services.flatpak.enable`: `spawn.interceptFlatpakPortal = true`).
   Without Spawn Steam stays sandboxed, but pressure-vessel cannot start

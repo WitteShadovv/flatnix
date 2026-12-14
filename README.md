@@ -383,7 +383,14 @@ the FileChooser and Documents portals.
   through Spawn for the Steam Linux Runtime (pressure-vessel, needed by
   Proton) and for its own start-up check, and flatnix allows relaunches
   only per app (see Spawn above); without it Steam's
-  `steam-runtime-check-requirements` fails. Its data lives in
+  `steam-runtime-check-requirements` fails. **Also set
+  `security.flatnix.apps.steam.x11 = "flatpak";`**: Flathub grants Steam
+  both `wayland` and `x11`, so the default X11 policy
+  (`wayland-preferred`, see "X11 policy" above) withholds X11 from it on a
+  Wayland session, but the Steam client is an X11 program; without the
+  setting its start-up check stops with "requires a correctly-configured
+  desktop session, which must provide the DISPLAY environment variable"
+  (the report marks Steam `CHECK: x11 -> fallback-x11`). Its data lives in
   `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam of
   the same ID); a library in `~/.local/share/Steam` is not visible until
   you move it there or grant it
