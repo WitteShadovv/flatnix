@@ -1,5 +1,14 @@
 # flatnix
 
+[![CI](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml?query=branch%3Amain)
+[![Flathub database update](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml/badge.svg)](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg?logo=nixos&logoColor=white)](https://nixos.wiki/wiki/Flakes)
+[![NixOS and Home Manager](https://img.shields.io/badge/NixOS%20%7C%20Home%20Manager-module-5277C3.svg?logo=nixos&logoColor=white)](#quick-start)
+[![Platforms](https://img.shields.io/badge/platforms-x86__64%20%7C%20aarch64-lightgrey.svg)](#development)
+[![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
+[![Built with Nix](https://builtwithnix.org/badge.svg)](https://builtwithnix.org)
+
 Flatpak-equivalent sandboxing for the GUI apps you install with Nix.
 
 ```nix
