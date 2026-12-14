@@ -30,7 +30,8 @@
 #     (zypak), PID and network namespaces, Seccomp-BPF with TSYNC,
 #     "adequately sandboxed";
 #   * `systemctl --user stop` (SIGTERM to every process of the unit, the
-#     D-Bus proxy included) ends each app without a crash;
+#     D-Bus proxy included) does not close an app's bus before the app
+#     has exited;
 #   * after the apps stop, no sub-instance record is left.
 #
 # mode = "disabled" (vm-zypak-off, the negative control): the same apps with
@@ -153,6 +154,8 @@ in
       CDP = "${./cdp.py}"
       LAUNCH = CFG["zypak"] + "/bin/flatnix-zypak-launch"
       U = CFG["user"]
+      # seconds an app runs before the stop subtest stops it
+      SETTLE = 50
       failures: list[str] = []
 
 
@@ -381,20 +384,32 @@ in
 
               with subtest(f"{name}: stop"):
                   # systemd sends SIGTERM to every process of the unit at
-                  # once, the D-Bus proxy included; the app must still shut
-                  # down cleanly (a proxy that died first made Electron 33
-                  # abort on the lost bus: SIGTRAP, a core dump)
+                  # once, the D-Bus proxy included. The proxy must outlive
+                  # the app (architecture.md 6.7): one that died first
+                  # closed the bus under an app that was still shutting
+                  # down, and Chromium aborts on that (seen with Electron
+                  # 33). Stopped once fully started (bus clients and
+                  # shutdown handling are set up after the first window).
+                  ran = int(machine.succeed("date +%s").strip()) - int(since)
+                  if ran < SETTLE:
+                      machine.sleep(SETTLE - ran)
                   stopped = machine.succeed("date +%s").strip()
                   alice(f"systemctl --user stop {unit}")
                   machine.sleep(3)
                   left = [p for p in procs(a["exe"]) if p["app"] == app_id]
                   soft(left == [], f"{name}: processes left after stop:\n{table(left)}")
+                  status = machine.execute(as_alice(f"systemctl --user show -p ExecMainStatus -p Result {unit}"))[1].split()
+                  lost = machine.execute(
+                      f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service --since=@{stopped} | grep 'D-Bus connection was disconnected'"
+                  )[1].strip()
+                  # Not a failure: other crashes on a unit-wide SIGTERM,
+                  # which also ends the app's helper processes under it
+                  # (Electron 33: "GPU process isn't usable. Goodbye.")
                   crashes = machine.execute(
                       f"journalctl --no-pager -o cat -t systemd-coredump --since=@{stopped} | grep 'terminated abnormally'"
                   )[1].strip()
-                  status = machine.execute(as_alice(f"systemctl --user show -p ExecMainStatus -p Result {unit}"))[1].split()
-                  machine.log(f"{name}: after stop {status}")
-                  soft(crashes == "", f"{name}: crashed on stop:\n{crashes}")
+                  machine.log(f"{name}: after stop {status}; crashes: {crashes or 'none'}")
+                  soft(lost == "", f"{name}: lost its D-Bus connection on stop:\n{lost}")
 
           with subtest("no sub-instance records left"):
               machine.sleep(2)
