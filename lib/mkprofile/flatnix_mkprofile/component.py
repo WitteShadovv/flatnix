@@ -142,11 +142,20 @@ DLOPEN_NAME_RE = re.compile(
     rb"(?:/[A-Za-z0-9+._?=@/-]+/)?lib[A-Za-z0-9_+-][A-Za-z0-9_+.-]{0,126}\.so(?:\.[0-9]+){0,4}"
 )
 MAX_DLOPEN = 64  # dlopen() names per file
-MAX_WINDOW_FILES = 4000  # ELF files and scripts per detection
+MAX_WINDOW_FILES = 8000  # ELF files and scripts per detection
 PLUGIN_DEPTH = 4  # lib/<pkg>/plugins/<kind>/x.so
 OWN_DEPTH = 8  # opt/<vendor>/<app>/<program> in an app's own package
-MAX_PLUGINS = 1024  # files searched per package
+MAX_PLUGINS = 4096  # files searched per package (emacs: 1500 native-comp .eln)
 MAX_PLUGIN_ENTRIES = 20000  # directory entries listed per package
+MAX_NAMED_DIRS = 64  # library directories followed out of one wrapper
+# The path components under which a wrapper's named directories hold
+# shared objects (LD_LIBRARY_PATH, QT_PLUGIN_PATH, GIO_EXTRA_MODULES,
+# PYTHONPATH all point under lib/); share/ and bin/ directories are not
+# walked.
+LIB_DIR_NAMES = frozenset(("lib", "lib32", "lib64", "libexec"))
+# makeBinaryWrapper embeds the command that generated its C code; its first
+# argument is the binary wrapper's one exec target.
+CWRAPPER_RE = re.compile(rb"makeCWrapper '(" + PATH_RE.pattern + rb")'")
 # X11-only evidence (docs/wayland-only.md 2.6): the calls of the X11 client
 # libraries that open the connection to an X server. Xlib's and XCB's
 # (toolkits and programs on Xlib or XCB, OpenJDK's libawt_xawt.so) and the
@@ -491,6 +500,10 @@ class ExecScanner:
     def __init__(self, store="/nix/store/"):
         # only files under it are read by wayland_window (tests: a fake store)
         self.store = store
+        # store paths named in a wrapper, under `store`
+        self._path_re = re.compile(
+            PATH_RE.pattern.replace(b"/nix/store/", re.escape(store.encode()), 1)
+        )
         self._hits = {}  # realpath -> frozenset(SEARCHED names found)
         self._elf = {}  # realpath -> parse_elf result
         # realpath -> (window marker found, dlopen names, a bound cut it)
@@ -655,18 +668,22 @@ class ExecScanner:
         dlopen() names, directory depth and entries, files per package).
         Searched, in this order: the programs and the store programs their
         wrapper scripts and binary wrappers exec (exec targets only, the
-        meaning of Hit.exec; a path a wrapper only names, in an environment
-        value or an argument, is not followed), the DT_NEEDED closure of
-        every ELF reached and the libraries their .rodata names for
-        dlopen() that resolve in their RUNPATH (nixpkgs adds the directories
-        of dlopen()ed libraries there); then, per package reached, with
-        their closures: every ELF file of the package of a program reached
-        (the app's own packages: a vendor build starts its real program
-        from a script by a relative path, "$HERE/brave"), and the shared
-        objects under lib/ of the package of a library reached (plugins and
-        backends a toolkit loads from its own package). Positive evidence
-        only: nothing found means "no Wayland window" to the caller, which
-        then keeps the app's X11 as declared."""
+        meaning of Hit.exec; a program a wrapper only names, in an
+        environment value or an argument, is not followed), the DT_NEEDED
+        closure of every ELF reached and the libraries their .rodata names
+        for dlopen() that resolve in their RUNPATH (nixpkgs adds the
+        directories of dlopen()ed libraries there); then, with their
+        closures: every ELF file of the package of a program reached (the
+        app's own packages: a vendor build starts its real program from a
+        script by a relative path, "$HERE/brave"), the shared objects under
+        lib/ of the package of a library reached (plugins and backends a
+        toolkit loads from its own package), and the shared objects a
+        wrapper reached names: a library, or a directory under lib/
+        (LD_LIBRARY_PATH, QT_PLUGIN_PATH: a Qt 5 app's Wayland platform
+        plugin is only in an environment value). Finding the marker only
+        removes X11, so this search may be broader than what the app runs;
+        a toolkit it cannot see is the fail-open case (docs/wayland-only.md
+        2.6)."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
         cut = False
@@ -681,7 +698,7 @@ class ExecScanner:
                 if len(seen) > MAX_WINDOW_FILES or budget <= 0:
                     return None, False
                 chain = via + (real,)
-                elf, has, libs, refs, cost, short = self._window_file(real, follow, budget)
+                elf, has, libs, refs, named, cost, short = self._window_file(real, follow, budget)
                 budget -= cost
                 cut = cut or short
                 if has:
@@ -693,6 +710,15 @@ class ExecScanner:
                     roots.append((key, chain))
                 for lib in libs:
                     queue.append((lib, depth, False, chain))
+                # what a wrapper names: library directories and libraries
+                for p in named:
+                    if SO_NAME_RE.search(p):
+                        queue.append((p, depth, False, chain))
+                        continue
+                    key = (p, False) if p == self._store_root(p) else (p, "dir")
+                    if key not in queued:
+                        queued.add(key)
+                        roots.append((key, chain))
                 if refs and depth >= MAX_CHAIN:
                     cut = True
                 elif follow:
@@ -701,6 +727,8 @@ class ExecScanner:
             if not roots:
                 return None, not cut
             (root, own), chain = roots.pop(0)
+            if own is False and (root, True) in queued:
+                continue  # the whole package is searched already
             files, short = self._package_files(root, own)
             cut = cut or short
             queue = [(p, 0, False, chain) for p in files]
@@ -718,10 +746,11 @@ class ExecScanner:
 
     def _window_file(self, real, follow, budget):
         """(is ELF, has the window marker, libraries to follow (DT_NEEDED and
-        dlopen() names resolved), exec targets, bytes searched, a bound cut
+        dlopen() names resolved), exec targets, library directories and
+        libraries a wrapper names (_named_libs), bytes searched, a bound cut
         what was read from it). A file cut short by the scan's byte budget
         is not cached: that depends on what was searched before it."""
-        none = (False, False, (), (), 0, False)
+        none = (False, False, (), (), (), 0, False)
         try:
             st = os.stat(real)
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
@@ -737,8 +766,10 @@ class ExecScanner:
             with mm:
                 if mm[:4] != b"\x7fELF":
                     if follow and mm[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
-                        refs, many = self._run_targets(mm[:], real, True)
-                        return False, False, (), refs, 0, many
+                        data = mm[:]
+                        refs, many = self._run_targets(data, real, True)
+                        named, more = self._named_libs(data, real)
+                        return False, False, (), refs, named, 0, many or more
                     return none
                 info = self._elf.get(real)
                 if info is None:
@@ -769,11 +800,46 @@ class ExecScanner:
                 libs = self._resolve_needed(
                     real, list(needed) + [n for n in names if n not in needed], runpath, self.store
                 )
-                refs = ()
+                refs, named = (), ()
                 if follow and st.st_size <= SMALL_ELF:
-                    refs, many = self._run_targets(mm[:], real, False)
-                    short = short or many
-                return True, has, libs, refs, cost, short
+                    data = mm[:]
+                    refs, many = self._run_targets(data, real, False)
+                    named, more = self._named_libs(data, real)
+                    short = short or many or more
+                return True, has, libs, refs, named, cost, short
+
+    def _named_libs(self, data, real):
+        """(the store paths a wrapper names that may hold shared objects, a
+        bound cut the list): libraries (SO_NAME_RE) and directories with a
+        LIB_DIR_NAMES component, a bare store root for its lib/; at most
+        MAX_NAMED_DIRS. Its own package is searched anyway. Of an ELF file,
+        only the makeCWrapper command a binary wrapper embeds is read: the
+        RUNPATH of an ordinary program (a JRE's `java` lists GTK 3 for a
+        look and feel it may dlopen()) is not what a wrapper sets."""
+        own = self._store_root(real)
+        out = []
+        if data[:4] == b"\x7fELF":
+            start = data.find(b"makeCWrapper '")
+            if start < 0:
+                return out, False
+            end = data.find(b"\0", start)
+            data = data[start : end if end >= 0 else len(data)]
+        for m in dict.fromkeys(self._path_re.findall(data)):
+            p = m.decode("ascii", "replace")
+            if not p.startswith(self.store) or self._store_root(p) == own:
+                continue
+            parts = p[len(self.store) :].split("/")[1:]
+            if SO_NAME_RE.search(p):
+                if not os.path.isfile(p):
+                    continue
+            elif parts and not LIB_DIR_NAMES & set(parts):
+                continue
+            elif not os.path.isdir(p if parts else p + "/lib"):
+                continue
+            if len(out) >= MAX_NAMED_DIRS:
+                return out, True
+            out.append(p)
+        return out, False
 
     # -- X11-only evidence (docs/wayland-only.md 2.6) ----------------------
 
@@ -868,37 +934,47 @@ class ExecScanner:
 
     def _package_files(self, root, own):
         """(files, cut): the files of the package `root` to search, sorted,
-        at most MAX_PLUGINS. `own` (the package of a program the app runs):
-        every ELF file in it, OWN_DEPTH directories down. Otherwise (the
-        package of a library): the shared objects under its lib/,
-        PLUGIN_DEPTH directories down. Links are followed into the store (a
-        wrapper package links its program's files next to its own copy of
-        the program). `cut` is True when a bound left directories or files
-        out."""
+        at most MAX_PLUGINS. `own` True (the package of a program the app
+        runs): its shared objects and every ELF file in it, OWN_DEPTH
+        directories down. False (the package of a library): the shared
+        objects under its lib/, PLUGIN_DEPTH directories down. "dir" (a
+        directory a wrapper names): the shared objects in it, PLUGIN_DEPTH
+        directories down. Links are followed into the store (a wrapper
+        package links its program's files next to its own copy of the
+        program). `cut` is True when a bound left a file to search out:
+        more than MAX_PLUGINS, more than MAX_PLUGIN_ENTRIES directory
+        entries listed, or such a file deeper than the depth bound (the
+        walk goes on below it, without searching, only to find out; a deep
+        tree of data files is no cut)."""
         hit = self._plugin_cache.get((root, own))
         if hit is not None:
             return hit
         found, have, entries, cut = [], set(), 0, False
-        top = root if own else os.path.join(root, "lib")
-        limit = OWN_DEPTH if own else PLUGIN_DEPTH
+        top = root if own is True else os.path.join(root, "lib") if own is False else root
+
+        def wanted(fn, p):
+            if SO_NAME_RE.search(fn) and os.path.isfile(p):
+                return True
+            return own is True and _is_elf_file(p)
+
+        limit = OWN_DEPTH if own is True else PLUGIN_DEPTH
         for dirpath, dirnames, filenames in os.walk(top):
-            if dirpath[len(top) :].count("/") >= limit:
-                cut = cut or bool(dirnames)
-                dirnames[:] = []
             dirnames.sort()
             entries += len(dirnames) + len(filenames)
+            if entries > MAX_PLUGIN_ENTRIES:
+                cut = True
+                break
+            deep = dirpath[len(top) :].count("/") > limit
             for fn in sorted(filenames):
                 p = os.path.realpath(os.path.join(dirpath, fn))
-                if p in have or not p.startswith(self.store):
+                if p in have or not p.startswith(self.store) or not wanted(fn, p):
                     continue
-                if (SO_NAME_RE.search(fn) and os.path.isfile(p)) or (own and _is_elf_file(p)):
-                    if len(found) >= MAX_PLUGINS:
-                        cut = True
-                        break
-                    have.add(p)
-                    found.append(p)
-            if entries > MAX_PLUGIN_ENTRIES or (cut and len(found) >= MAX_PLUGINS):
-                cut = True
+                if deep or len(found) >= MAX_PLUGINS:
+                    cut = True
+                    break
+                have.add(p)
+                found.append(p)
+            if cut:
                 break
         self._plugin_cache[(root, own)] = (found, cut)
         return found, cut
@@ -907,13 +983,17 @@ class ExecScanner:
     def _exec_targets(data, script):
         """The store paths a wrapper runs, as opposed to paths it only
         names. Script: a path in command position (SCRIPT_CMD_RE).
-        Binary wrapper: a path that is a C string of its own (the execv
-        target of makeBinaryWrapper's code), not the value in a
+        Binary wrapper: the first argument of the makeCWrapper command it
+        embeds (CWRAPPER_RE), its one execv target. Without that command:
+        a path that is a C string of its own, not the value in a
         `NAME=value` or `--flag=value` string; the values it passes to
-        setenv() are strings of their own as well, so a binary wrapper's
-        exec targets are a superset (docs/spawn.md 6.5)."""
+        setenv() are strings of their own as well, so these exec targets
+        are a superset (docs/spawn.md 6.5)."""
         if script:
             return {m.group(1) for m in SCRIPT_CMD_RE.finditer(data)}
+        m = CWRAPPER_RE.search(data)
+        if m:
+            return {m.group(1)}
         return {
             m.group(0) for m in PATH_RE.finditer(data) if m.start() == 0 or data[m.start() - 1] == 0
         }

@@ -253,7 +253,8 @@ def x11_flags(g):
         x11 = (x.get("detection") or {}).get("x11") or {}
         out.append(
             "CHECK: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
-            " code: the app declared X11 next to Wayland and keeps X11 ({}),"
+            " code: the app declared X11 next to Wayland and keeps X11"
+            ' (its profile gets x11 = "flatpak" instead of {}),'
             " which can read input of other X11 apps; if it has a Wayland"
             ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
                 x11.get("program") or "a program", x11.get("symbol") or "?", mode

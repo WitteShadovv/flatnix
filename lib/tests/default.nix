@@ -784,9 +784,10 @@ let
       exec = "fake-x11named";
     }
   );
-  # an X11 client whose package is deeper than the search goes
-  # (component.OWN_DEPTH): the search is incomplete, X11-only evidence does
-  # not count
+  # an X11 client with an ELF file deeper in its package than the search
+  # goes (component.OWN_DEPTH): the search is incomplete, X11-only evidence
+  # does not count. A deep tree of data files alone is no cut (review of
+  # 5d3d40f): fakeX11DeepData keeps X11.
   fakeX11Deep = smallProg {
     pname = "fake-x11deep";
     id = "io.example.X11Deep";
@@ -794,10 +795,55 @@ let
     ccArgs = "-lX11";
     install = ''
       mkdir -p $out/share/d/d/d/d/d/d/d/d/d
-      touch $out/share/d/d/d/d/d/d/d/d/d/data
+      cp $out/bin/fake-x11deep $out/share/d/d/d/d/d/d/d/d/d/prog
     '';
     extra.buildInputs = [ pkgs.libx11 ];
   };
+  fakeX11DeepData = smallProg {
+    pname = "fake-x11deepdata";
+    id = "io.example.X11DeepData";
+    src = x11ClientSrc;
+    ccArgs = "-lX11";
+    install = ''
+      mkdir -p $out/share/d/d/d/d/d/d/d/d/d
+      echo data > $out/share/d/d/d/d/d/d/d/d/d/data.py
+    '';
+    extra.buildInputs = [ pkgs.libx11 ];
+  };
+  # review of 5d3d40f, finding 1: an X11 client whose wrapper puts a
+  # directory with a Wayland backend on a search path (a Qt 5 app's
+  # qtwayland plugins on QT_PLUGIN_PATH; the variable's name says nothing
+  # to the search): Wayland window code, X11 removed
+  fakeX11PluginPath =
+    pkgs.runCommand "fake-x11pluginpath-1.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+      (
+        ''
+          mkdir -p $out/bin
+          makeWrapper ${fakeX11Client}/bin/fake-x11client $out/bin/fake-x11pluginpath \
+            --prefix FAKE_PLUGIN_PATH : ${fakePluginWin}/lib/fake-pluginwin
+        ''
+        + desktop {
+          id = "io.example.X11PluginPath";
+          exec = "fake-x11pluginpath";
+        }
+      );
+  # finding 2: a binary wrapper that runs a plain program and only names
+  # the X11 client in --set-default (a string of its own for setenv()):
+  # its exec target is the first argument of the makeCWrapper command it
+  # embeds, so the X11 client is no evidence
+  fakeX11BinNamed =
+    pkgs.runCommand "fake-x11binnamed-1.0" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; }
+      (
+        ''
+          mkdir -p $out/bin
+          makeWrapper ${fakePlain}/bin/fake-plain $out/bin/fake-x11binnamed \
+            --set-default FAKE_HELPER ${fakeX11Client}/bin/fake-x11client
+        ''
+        + desktop {
+          id = "io.example.X11BinNamed";
+          exec = "fake-x11binnamed";
+        }
+      );
   fakeDlopenWin = smallProg {
     pname = "fake-dlopenwin";
     id = "io.example.DlopenWin";
@@ -2069,6 +2115,71 @@ let
       };
     };
     # ... an X11 client whose search a bound cut short (incomplete) ...
+    # ... a deep tree of data files is no cut: complete, X11 kept ...
+    x11-detect-deep-data = check "x11-detect-deep-data" (wxWrap fakeX11DeepData { }) fakeX11DeepData {
+      decision = "wrapped";
+      groups."io.example.X11DeepData" = {
+        context.sockets = [
+          "wayland"
+          "x11"
+        ];
+        options.x11 = "flatpak";
+        x11 = {
+          action = "kept-x11-client";
+          detection = {
+            found = false;
+            complete = true;
+            x11 = {
+              evidence = "bin/fake-x11deepdata";
+              program = "bin/fake-x11deepdata";
+              symbol = "XOpenDisplay";
+            };
+          };
+        };
+      };
+    };
+    # ... a wrapper that names a directory with Wayland window code on a
+    # search path (review of 5d3d40f, finding 1) ...
+    x11-detect-plugin-path =
+      check "x11-detect-plugin-path" (wxWrap fakeX11PluginPath { }) fakeX11PluginPath
+        {
+          decision = "wrapped";
+          groups."io.example.X11PluginPath" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                evidence = "fake-x11pluginpath-1.0/bin/fake-x11pluginpath -> fake-pluginwin-1.0/lib/fake-pluginwin/backends/libwl.so";
+                x11 = null;
+              };
+            };
+          };
+        };
+    # ... a binary wrapper that only names the X11 client in --set-default
+    # (finding 2) ...
+    x11-detect-binwrapper-named =
+      check "x11-detect-binwrapper-named" (wxWrap fakeX11BinNamed { }) fakeX11BinNamed
+        {
+          decision = "wrapped";
+          groups."io.example.X11BinNamed" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = false;
+                complete = true;
+                x11 = null;
+              };
+            };
+          };
+        };
     x11-detect-incomplete = check "x11-detect-incomplete" (wxWrap fakeX11Deep { }) fakeX11Deep {
       decision = "wrapped";
       groups."io.example.X11Deep" = {

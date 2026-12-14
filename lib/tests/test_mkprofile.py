@@ -1440,6 +1440,8 @@ class DisplayPolicyLayer(unittest.TestCase):
             line,
         )
         self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
+        # the effective policy, not only the mode (review of 5d3d40f, 4)
+        self.assertIn('its profile gets x11 = "flatpak" instead of wayland-preferred', line)
         # ... and removed without it (fail-closed)
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
         line = flags("fallback", detection=w)[0]
@@ -1942,6 +1944,73 @@ class WaylandClientDetection(unittest.TestCase):
         s = D.ExecScanner(store=self.store)
         self.assertEqual(s._package_files(root, False), ([ok], True))
 
+    def test_depth_cut_only_hides_candidates(self):
+        """Review of 5d3d40f: a tree deeper than the depth bound with no
+        file the search would read (Python sources, javadoc) is no cut;
+        one with such a file is."""
+        s = D.ExecScanner(store=self.store)
+        prog = self.put("d-app/bin/app", _elf64(rodata=b"\0"))
+        deep = "d-app/" + "d/" * (D.OWN_DEPTH + 2)
+        self.put(deep + "x.py", b"print()\n", 0o644)
+        self.put("d-lib/lib/" + "d/" * (D.PLUGIN_DEPTH + 2) + "x.txt", b"", 0o644)
+        self.assertEqual(s._package_files(self.store + "d-app", True), ([prog], False))
+        self.assertEqual(s._package_files(self.store + "d-lib", False), ([], False))
+        self.assertEqual(s.wayland_window([prog]), (None, True))
+        self.put(deep + "x", _elf64(rodata=b"\0"))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s._package_files(self.store + "d-app", True), ([prog], True))
+
+    def test_named_library_dirs(self):
+        """Review of 5d3d40f, finding 1: a Qt 5 app's Wayland platform
+        plugin is only on QT_PLUGIN_PATH, in its wrapper. The shared
+        objects under a lib/ directory a wrapper names, and a library it
+        names, are searched; a share/ directory is not, nor the RUNPATH
+        strings of an ELF file that is no binary wrapper."""
+        h = "a" * 16 + "b" * 16  # a store hash
+        plug = self.put(
+            h + "-qtwl/lib/qt/plugins/shell/libxdg-shell.so",
+            _elf64(rodata=b"\0xdg_wm_base\0"),
+            0o644,
+        )
+        plugdir = self.store + h + "-qtwl/lib/qt/plugins"
+        prog = self.put(h[::-1] + "-app/bin/.app-wrapped", _elf64(rodata=b"\0"))
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport QT_PLUGIN_PATH={plugdir}\nexec {prog}\n".encode(),
+        )
+        self.assertEqual(self.scan(script), ([script, plug], True))
+        # a share/ directory is not walked
+        self.put(h + "-data/share/x/libxdg.so", _elf64(rodata=b"xdg_wm_base\0"), 0o644)
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport XDG_DATA_DIRS={self.store}{h}-data/share\n".encode(),
+        )
+        self.assertEqual(self.scan(script), (None, True))
+        # a library a wrapper names (LD_PRELOAD)
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport LD_PRELOAD={plug}\n".encode(),
+        )
+        self.assertEqual(self.scan(script), ([script, plug], True))
+        # a binary wrapper: the makeCWrapper command it embeds
+        cmd = f"makeCWrapper '{prog}' --prefix 'QT_PLUGIN_PATH' ':' '{plugdir}'"
+        bw = self.put(h[::-1] + "-app/bin/bw", _elf64(rodata=cmd.encode() + b"\0"))
+        self.assertEqual(self.scan(bw), ([bw, plug], True))
+        # an ELF file without it: its RUNPATH-like strings name nothing
+        other = self.put(h[::-1] + "-app/bin/other", _elf64(rodata=plugdir.encode() + b"\0"))
+        self.assertEqual(self.scan(other), (None, True))
+        # a bound on the named directories makes the search incomplete
+        dirs = []
+        for i in range(D.MAX_NAMED_DIRS + 1):
+            d = self.store + f"{i:032d}-x/lib"
+            os.makedirs(d, exist_ok=True)
+            dirs.append(d)
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            ("#!/bin/sh\nexport LD_LIBRARY_PATH=" + ":".join(dirs) + "\n").encode(),
+        )
+        self.assertEqual(self.scan(script), (None, False))
+
     def test_outside_the_store_and_missing(self):
         outside = os.path.join(self.tmp.name, "app")
         with open(outside, "wb") as f:
@@ -2205,8 +2274,13 @@ class EngineSignals(unittest.TestCase):
             f"exec {Q} --browser={P}\n",
         ):
             self.assertNotIn(P.encode(), T(text.encode(), True), text)
-        # binary wrappers: C strings of their own, not NAME=value
-        img = f"\0{P}\0X={Q}\0--b={Q}\0makeCWrapper '{Q}'".encode()
+        # binary wrappers without the makeCWrapper command: C strings of
+        # their own, not NAME=value (a superset)
+        img = f"\0{P}\0X={Q}\0--b={Q}\0".encode()
+        self.assertEqual(T(img, False), {P.encode()})
+        # with it (review of 5d3d40f, finding 2): its first argument only,
+        # not a --set-default value that setenv() gets as a string of its own
+        img = f"\0{P}\0{Q}\0\nmakeCWrapper '{P}' \\\n    --set-default 'H' '{Q}'\n".encode()
         self.assertEqual(T(img, False), {P.encode()})
 
     def test_large_program_must_be_named(self):
