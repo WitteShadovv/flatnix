@@ -154,8 +154,10 @@ must serve both real Flatpak callers and flatnix callers:
   implements `WATCH_BUS`. It execs `$FLATPAK` (`flatpak-portal.c:970`) with
   the caller's options rendered as a `flatpak run` command line. flatnix
   only has to implement that command line for its own callers.
-* Real Flatpak apps keep their upstream portal; the only change for them
-  is one `execv` through `flatnix-spawn` (§4.1), covered by a test.
+* Real Flatpak apps keep their upstream portal. In the default mode (A,
+  §2.2) nothing changes for them; with the opt-in
+  `interceptFlatpakPortal` (mode B) the only change is one `execv`
+  through `flatnix-spawn` (§4.1), covered by a test.
 * flatnix needs no D-Bus server, no fd-passing D-Bus code and no
   GLib. Upstream fixes to the portal (CVE-2021-21261 and later) apply to
   flatnix callers too.
@@ -170,7 +172,7 @@ Flatpak's portal starts `flatnix-spawn`) is an opt-in,
 
 | setup | what the module does |
 |---|---|
-| **NixOS, default** (mode A, no `services.flatpak.enable`) | runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`): user unit `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<script>`) and a D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) through `services.dbus.packages`. The script has no real flatpak (`realFlatpak` null): non-flatnix callers are refused with 125. |
+| **NixOS, default** (mode A, no `services.flatpak.enable`) | runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`): user unit `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<script>`) and a D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) through `services.dbus.packages`. The script has no real flatpak (`realFlatpak` null): non-flatnix callers are refused with 125. The build fails if a system or user package brings another `org.freedesktop.portal.Flatpak.service` (§12). |
 | **NixOS, `services.flatpak.enable`, default** | nothing is wired, and evaluation fails with a message that names the two choices below: the system's flatpak-portal already owns `org.freedesktop.portal.Flatpak` (§2.4). |
 | **NixOS, `services.flatpak.enable` + `interceptFlatpakPortal = true`** (mode B, opt-in) | drop-in for the existing user unit: `systemd.user.services.flatpak-portal.environment.FLATPAK = <flatnix-spawn config script>`. The real flatpak path baked into the script is `spawn.realFlatpak`, by default `${config.services.flatpak.package}/bin/flatpak`. No unit or D-Bus file of flatnix's own. `interceptFlatpakPortal` without `services.flatpak.enable` fails evaluation (there is no unit to intercept). |
 | **NixOS, `services.flatpak.enable` + `spawn.enable = false`** | nothing; Flatpak untouched, no Spawn for flatnix apps. |
@@ -208,8 +210,9 @@ A running portal keeps its old `FLATPAK` until it exits. flatpak-portal
 exits by itself when it has no children and no update monitors
 (`idle_timeout_cb`), and D-Bus activation then starts it with the current
 unit; the README also tells users to run `systemctl --user restart
-flatnix-flatpak-portal` (mode B: `flatpak-portal`) once after a switch that
-changes the script.
+flatnix-flatpak-portal` (NixOS mode B: `flatpak-portal`; standalone Home
+Manager uses `flatnix-flatpak-portal` in both modes) once after a switch
+that changes the script.
 
 Assertions: flatpak-portal ≥ 1.18.6 (1.19.x: ≥ 1.19.4), which covers
 portal `version` ≥ 6 (flatpak ≥ 1.12), the CVE-2021-21261 fix and the
@@ -1222,9 +1225,17 @@ Where P1 differs from, or narrows, the design above:
   unit (not flatpak's portal), unless the test enables
   `services.flatpak`. `eval-spawn-modes` checks the wiring of every row of
   §2.2's table.
-* A NixOS system that installs the `flatpak` package without
-  `services.flatpak.enable` (e.g. in `environment.systemPackages`) gets
-  flatpak's `org.freedesktop.portal.Flatpak.service` next to flatnix's, and
-  which one the bus activates is not defined. The module does not detect
-  that (it would have to look into packages); use `services.flatpak.enable`
-  with one of the two choices instead.
+* A NixOS system that installs a package with its own
+  `org.freedesktop.portal.Flatpak.service` (e.g. `flatpak`) without
+  `services.flatpak.enable` would get it next to flatnix's, and which one
+  the bus activates is not defined. In mode A the module adds a
+  `system.checks` derivation (`spawnWiring.portalConflictCheck`) that looks
+  in `share/dbus-1/services` of every `services.dbus.packages` entry (which
+  includes `system.path`) and every `users.users.*.packages` entry (Home
+  Manager inside NixOS with `useUserPackages`) for that file with a
+  `SystemdService=` other than `flatnix-flatpak-portal.service`, and fails
+  the build with the choices (remove the package, or
+  `services.flatpak.enable` plus `interceptFlatpakPortal`, or
+  `spawn.enable = false`). Checked by `spawn-portal-conflict`. Not seen: a
+  flatpak in `~/.nix-profile` (`nix profile`, Home Manager without
+  `useUserPackages`), which the system build cannot see.

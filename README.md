@@ -222,10 +222,15 @@ the FileChooser and Documents portals.
   bus name: `spawn.interceptFlatpakPortal = true` (opt-in: the system's
   flatpak-portal starts `flatnix-spawn`, which passes real Flatpak apps'
   Spawn calls to the real `flatpak` unchanged) or `spawn.enable = false`.
-  Standalone Home Manager makes the same check when it activates. After a
-  switch that changes the Spawn configuration, run `systemctl --user
-  restart flatnix-flatpak-portal` (`flatpak-portal` with
-  `interceptFlatpakPortal`), or wait until the portal exits by itself. See
+  Standalone Home Manager makes the same check when it activates. A
+  package that brings its own `org.freedesktop.portal.Flatpak` service
+  without `services.flatpak.enable` (e.g. `flatpak` in
+  `environment.systemPackages` or a user's packages) fails the NixOS build
+  with the same choices. After a switch that changes the Spawn
+  configuration, run `systemctl --user restart flatnix-flatpak-portal`
+  (on NixOS with `interceptFlatpakPortal`: `flatpak-portal`; standalone
+  Home Manager always uses `flatnix-flatpak-portal`), or wait until the
+  portal exits by itself. See
   [`docs/spawn.md`](docs/spawn.md) §2.2.
 - **Chromium- and Electron-based apps run without Chromium's own
   sandbox.** Inside flatnix they cannot create user namespaces and there is

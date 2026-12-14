@@ -26,6 +26,9 @@ The first release (v1). Everything below is new.
   `services.flatpak.enable` the build fails until this or
   `spawn.enable = false` is chosen (both portals need the same bus name);
   standalone Home Manager checks for a host Flatpak's portal at activation.
+  On NixOS a system or user package that brings its own
+  `org.freedesktop.portal.Flatpak` service without
+  `services.flatpak.enable` fails the build (`system.checks`).
 - Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`
   and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
 - Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the

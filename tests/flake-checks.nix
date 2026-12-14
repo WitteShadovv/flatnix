@@ -578,6 +578,63 @@ in
     )) "eval-spawn-modes: interceptFlatpakPortal without services.flatpak.enable is accepted";
     evalCheck "eval-spawn-modes" fpIntercept.config.systemd.user.services.flatpak-portal.environment.FLATPAK;
 
+  # Default Spawn mode on NixOS, a Flatpak portal from a package without
+  # services.flatpak.enable (docs/spawn.md 2.2, 12): the system's build-time
+  # check fails with the choices, for a user's packages (built for real:
+  # same system path as `consumer`) and for environment.systemPackages
+  # (system.path is one of the checked packages); flatnix's own service file
+  # and a system without such a package pass.
+  spawn-portal-conflict =
+    let
+      checkOf =
+        sys:
+        lib.findFirst (c: lib.getName c == "flatnix-spawn-portal-conflict") null sys.config.system.checks;
+      userFlatpak = mkSystem (
+        { pkgs, ... }:
+        {
+          security.flatnix.enable = true;
+          users.users.alice = {
+            isNormalUser = true;
+            packages = [ pkgs.flatpak ];
+          };
+        }
+      );
+      sysFlatpak = mkSystem (
+        { pkgs, ... }:
+        {
+          security.flatnix.enable = true;
+          environment.systemPackages = [ pkgs.flatpak ];
+        }
+      );
+      fpIntercept = mkSystem {
+        services.flatpak.enable = true;
+        security.flatnix = {
+          enable = true;
+          spawn.interceptFlatpakPortal = true;
+        };
+      };
+      userFailure = pkgs.testers.testBuildFailure (checkOf userFlatpak);
+    in
+    assert lib.assertMsg (checkOf enabled != null) "spawn-portal-conflict: no check in default mode";
+    assert lib.assertMsg (
+      checkOf fpIntercept == null
+    ) "spawn-portal-conflict: check also runs with interceptFlatpakPortal";
+    assert lib.assertMsg (lib.elem (toString sysFlatpak.config.system.path) (checkOf sysFlatpak)
+    .packages) "spawn-portal-conflict: system.path is not checked";
+    assert lib.assertMsg (lib.elem (toString pkgs.flatpak) (checkOf userFlatpak)
+    .packages) "spawn-portal-conflict: users.users.*.packages are not checked";
+    pkgs.runCommand "flatnix-spawn-portal-conflict-test"
+      {
+        passing = checkOf enabled;
+      }
+      ''
+        grep -q 'org.freedesktop.portal.Flatpak.service' ${userFailure}/testBuildFailure.log
+        grep -q 'interceptFlatpakPortal = true' ${userFailure}/testBuildFailure.log
+        grep -q 'spawn.enable = false' ${userFailure}/testBuildFailure.log
+        [ "$(cat ${userFailure}/testBuildFailure.exit)" = 1 ]
+        touch $out
+      '';
+
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.
   consumer = enabled.config.system.build.toplevel;
