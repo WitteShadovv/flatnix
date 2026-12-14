@@ -93,6 +93,25 @@ fn shim(cfg: &str, args: &[&str]) -> std::process::Output {
         .arg("--")
         .args(args)
         .env("PATH", "")
+        .env_remove("GIO_LAUNCHED_DESKTOP_FILE")
+        .env_remove("GIO_LAUNCHED_DESKTOP_FILE_PID")
+        .output()
+        .unwrap()
+}
+
+/// The shim as GLib launches a desktop entry: GIO_LAUNCHED_DESKTOP_FILE,
+/// and GIO_LAUNCHED_DESKTOP_FILE_PID = the shim's pid (`same_pid`) or not.
+fn shim_from_entry(cfg: &str, entry: &Path, same_pid: bool, args: &[&str]) -> std::process::Output {
+    let pid = if same_pid { "$$" } else { "1" };
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("GIO_LAUNCHED_DESKTOP_FILE_PID={} exec \"$0\" \"$@\"", pid))
+        .arg(BIN)
+        .arg(format!("--flatnix-config={}", cfg))
+        .arg("--")
+        .args(args)
+        .env("PATH", "")
+        .env("GIO_LAUNCHED_DESKTOP_FILE", entry)
         .output()
         .unwrap()
 }
@@ -167,6 +186,16 @@ fn refused_runs_start_nothing() {
         &["run", "--command=../../bin/sh", "org.example.App"],
         &["run", "--command=-c", "org.example.App"],
         &["run", "--arch=notanarch", "org.example.App"],
+        // what an app can inject into its portal-written line
+        &[
+            "run",
+            "--command=x",
+            "--file-forwarding",
+            "org.example.App",
+            "@@",
+            "/etc/shadow",
+            "@@",
+        ],
     ] {
         let o = shim(&cfg, args);
         assert_eq!(o.status.code(), Some(125), "{:?}: {:?}", args, o);
@@ -231,4 +260,46 @@ fn needs_its_configuration() {
         let o = Command::new(BIN).args(args).output().unwrap();
         assert_eq!(o.status.code(), Some(125), "{:?}: {:?}", args, o);
     }
+}
+
+#[test]
+fn the_launching_entry_must_be_for_the_app() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("origin");
+    let real = stub(&d.0, "flatpak");
+    let (cfg, prof) = setup(&d.0, Some(&real), "dispatch");
+    // a DynamicLauncher entry of another app whose %c expanded to
+    // `x org.example.App`: the request names org.example.App
+    let other = d.0.join("org.other.App.l.desktop");
+    std::fs::write(
+        &other,
+        "[Desktop Entry]\nName=l\nExec=flatpak run --command='%c' 'org.other.App'\nX-Flatpak=org.other.App\n",
+    )
+    .unwrap();
+    let args = ["run", "--command=x", "org.example.App", "a", "org.other.App"];
+    let o = shim_from_entry(&cfg, &other, true, &args);
+    assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("org.other.App"), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
+    assert!(lines(&d.0.join("flatpak.argv")).is_none());
+    // the variables of an ancestor's launch (another pid) bind nothing
+    let o = shim_from_entry(&cfg, &other, false, &args);
+    assert!(o.status.success(), "{:?}", o);
+    assert_eq!(
+        lines(&d.0.join("flatnix-run.argv")).unwrap(),
+        ["--profile", &prof, "--", "x", "a", "org.other.App"]
+    );
+    // the app's own entry runs it; a missing entry is refused
+    let _ = std::fs::remove_file(d.0.join("flatnix-run.argv"));
+    let own = d.0.join("org.example.App.l.desktop");
+    std::fs::write(&own, "[Desktop Entry]\nName=l\nX-Flatpak=org.example.App\n").unwrap();
+    let o = shim_from_entry(&cfg, &own, true, &args);
+    assert!(o.status.success(), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_some());
+    let _ = std::fs::remove_file(d.0.join("flatnix-run.argv"));
+    let o = shim_from_entry(&cfg, &d.0.join("gone.desktop"), true, &args);
+    assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
 }

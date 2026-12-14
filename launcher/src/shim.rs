@@ -15,11 +15,20 @@
 // Trust: the app id is the only thing that selects a profile, and it is
 // looked up in store-backed indexes named by the shim's own configuration
 // (a store file baked into the wrapper). A profile whose realpath is not in
-// the store is refused; nothing is ever read from a writable directory.
-// Everything after the app id is the sandboxed command's argv, after
-// flatnix-run's `--`, so the Exec line's arguments can choose neither
-// another app, another profile nor a host program; `--command` must name a
-// program in the app's closure (flatnix-run's command acceptance rule).
+// the store is refused; no index or profile is ever read from a writable
+// directory. Everything after the app id is the sandboxed command's argv,
+// after flatnix-run's `--`; `--command` must name a program in the app's
+// closure (flatnix-run's command acceptance rule).
+//
+// The portals do not keep an app's words in their place: the Background
+// portal joins the autostart command line with spaces and no quoting, and
+// GLib expands a DynamicLauncher entry's `%c` (its translated Name, which
+// the app chooses) inside the portal's quotes. Either way a sandboxed app
+// can put words of its choice in front of its own app id: another app id,
+// or `--file-forwarding` with host paths. So `--file-forwarding` is refused
+// for flatnix apps (no portal writes it), and when the process was started
+// from a desktop entry (`launch_origins`) whose `X-Flatpak` or
+// `X-XDP-Autostart` names an app, the requested app id must be that one.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -203,7 +212,6 @@ pub fn classify(argv: &[OsString]) -> Invocation {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RunOptions {
     pub command: Option<String>,
-    pub file_forwarding: bool,
 }
 
 /// `--command` must be a program name or an absolute path without `.`/`..`
@@ -231,7 +239,7 @@ pub fn check_command(c: &str) -> Result<(), String> {
 /// dropped (dropping `--sandbox` or `--nofilesystem=` would widen the
 /// sandbox, dropping `--filesystem=` would surprise the caller):
 ///
-/// * `--command=CMD`, `--file-forwarding`;
+/// * `--command=CMD`;
 /// * `--arch=ARCH` (and the arch of `APP/ARCH/BRANCH`) only if it is the
 ///   arch the app was built for;
 /// * `--branch=BRANCH`, `--user`, `--system`, `--installation=NAME`,
@@ -240,6 +248,10 @@ pub fn check_command(c: &str) -> Result<(), String> {
 ///   that installed it, so they select nothing;
 /// * `--no-a11y-bus`, `--a11y-bus`, `--no-documents-portal`: only when the
 ///   profile already says the same (a no-op), else refused.
+///
+/// `--file-forwarding` is refused: no portal writes it, and an app can put
+/// it into its own portal-written line (see the top of this file), which
+/// would export host files of its choice to it through the document portal.
 pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptions, String> {
     let mut o = RunOptions::default();
     let arch = &profile.flatpak_info.arch;
@@ -254,7 +266,13 @@ pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptio
             .ok_or_else(|| format!("option {:?} is not valid UTF-8", raw))?;
         match a {
             "--" => {}
-            "--file-forwarding" => o.file_forwarding = true,
+            "--file-forwarding" => {
+                return Err(format!(
+                    "--file-forwarding is refused for flatnix app {} (an app can inject it into the command lines \
+                     portals write for it; use the app's own desktop entry to open files)",
+                    req.app_id
+                ));
+            }
             "--user" | "-u" | "--system" | "--verbose" | "--ostree-verbose" => {}
             "--no-a11y-bus" if !profile.options.a11y_bus => {}
             "--a11y-bus" if profile.options.a11y_bus => {}
@@ -293,11 +311,7 @@ pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptio
 /// to `command.default` (Flatpak: to the app's `command`); with neither,
 /// flatnix-run runs `command.default` itself.
 pub fn flatnix_run_argv(profile_path: &str, opts: &RunOptions, args: &[OsString], profile: &Profile) -> Vec<OsString> {
-    let mut v: Vec<OsString> = vec!["--profile".into(), profile_path.into()];
-    if opts.file_forwarding {
-        v.push("--file-forwarding".into());
-    }
-    v.push("--".into());
+    let mut v: Vec<OsString> = vec!["--profile".into(), profile_path.into(), "--".into()];
     match &opts.command {
         Some(c) => v.push(c.into()),
         None if args.is_empty() => {}
@@ -447,6 +461,132 @@ pub fn user_name() -> Option<String> {
     // SAFETY: pw_name points into buf, NUL-terminated.
     let name = unsafe { std::ffi::CStr::from_ptr(pw.pw_name) };
     name.to_str().ok().map(str::to_string)
+}
+
+// ---------------------------------------------------------------------------
+// the desktop entry that started this process
+
+const MAX_ENTRY_SIZE: u64 = 1024 * 1024;
+
+/// The desktop entry GLib started this process from: `GIO_LAUNCHED_DESKTOP_FILE`,
+/// only if `GIO_LAUNCHED_DESKTOP_FILE_PID` is this process (GLib sets both
+/// for the launched process; its descendants inherit them).
+pub fn gio_origin(file: Option<&OsStr>, file_pid: Option<&OsStr>, pid: u32) -> Option<String> {
+    let f = file?.to_str()?;
+    let p = file_pid?.to_str()?.trim().parse::<u32>().ok()?;
+    (p == pid && f.starts_with('/')).then(|| f.to_string())
+}
+
+/// systemd's unit-name unescaping (`\xNN`).
+fn unit_unescape(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' {
+            if b.get(i + 1) != Some(&b'x') || i + 4 > b.len() {
+                return None;
+            }
+            let h = std::str::from_utf8(&b[i + 2..i + 4]).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The desktop file id (without `.desktop`) of the
+/// systemd-xdg-autostart-generator unit (`app-<escaped id>@autostart.service`)
+/// this process runs in, from the text of `/proc/self/cgroup`.
+pub fn autostart_unit_id(cgroup: &str) -> Option<String> {
+    cgroup.lines().find_map(|l| {
+        let path = l.splitn(3, ':').nth(2)?;
+        let unit = path.rsplit('/').next()?;
+        let esc = unit.strip_prefix("app-")?.strip_suffix("@autostart.service")?;
+        let id = unit_unescape(esc)?;
+        (!id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\0'])).then_some(id)
+    })
+}
+
+/// The autostart entry `<id>.desktop` the generator made the unit from: the
+/// first that exists in `<config home>/autostart`, then `<dir>/autostart`
+/// for each of the config dirs (the generator's order).
+pub fn autostart_entry(id: &str, config_home: Option<&str>, config_dirs: &[String]) -> Option<String> {
+    config_home
+        .into_iter()
+        .chain(config_dirs.iter().map(String::as_str))
+        .filter(|d| d.starts_with('/'))
+        .map(|d| format!("{}/autostart/{}.desktop", d.trim_end_matches('/'), id))
+        .find(|p| util::lstat(p).is_some())
+}
+
+/// The desktop entries this process was started from (GLib's launch, an
+/// autostart unit), from the process's environment and cgroup.
+pub fn launch_origins() -> Vec<String> {
+    let mut v = vec![];
+    if let Some(f) = gio_origin(
+        std::env::var_os("GIO_LAUNCHED_DESKTOP_FILE").as_deref(),
+        std::env::var_os("GIO_LAUNCHED_DESKTOP_FILE_PID").as_deref(),
+        std::process::id(),
+    ) {
+        v.push(f);
+    }
+    let cgroup = read_small("/proc/self/cgroup", MAX_INFO_SIZE).unwrap_or_default();
+    if let Some(id) = autostart_unit_id(&cgroup) {
+        let abs = |k: &str| std::env::var(k).ok().filter(|d| d.starts_with('/'));
+        let home = abs("XDG_CONFIG_HOME").or_else(|| abs("HOME").map(|h| format!("{}/.config", h)));
+        let dirs: Vec<String> = std::env::var("XDG_CONFIG_DIRS")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "/etc/xdg".into())
+            .split(':')
+            .map(str::to_string)
+            .collect();
+        // a unit whose entry cannot be found: the entry is checked as
+        // missing (refused), not skipped
+        v.push(autostart_entry(&id, home.as_deref(), &dirs).unwrap_or_else(|| {
+            format!(
+                "{}/autostart/{}.desktop",
+                home.as_deref().unwrap_or("$XDG_CONFIG_HOME"),
+                id
+            )
+        }));
+    }
+    v
+}
+
+/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`) must be
+/// `app_id`; an entry that names no app binds nothing. An entry that cannot
+/// be read is refused.
+pub fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
+    let data = match std::fs::metadata(entry) {
+        Ok(m) if m.is_file() && m.len() <= MAX_ENTRY_SIZE => std::fs::read(entry).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        format!(
+            "started from the desktop entry {}, which cannot be read; refusing to start {}",
+            entry, app_id
+        )
+    })?;
+    let kf = KeyFile::parse(&String::from_utf8_lossy(&data));
+    for key in ["X-Flatpak", "X-XDP-Autostart"] {
+        if let Some(v) = kf.get_string("Desktop Entry", key) {
+            if v.trim() != app_id {
+                return Err(format!(
+                    "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
+                    entry,
+                    v.trim(),
+                    key,
+                    app_id
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -766,14 +906,18 @@ mod tests {
         let refs = format!("org.example.App/{}/stable", arch);
         let br = "--branch=stable".to_string();
         let ar = format!("--arch={}", arch);
-        let r = run(&["run", &br, &ar, "--file-forwarding", &refs, "@@", "a b", "@@"]);
+        let r = run(&["run", &br, &ar, &refs, "a b"]);
         assert_eq!(r.ref_arch.as_deref(), Some(arch.as_str()));
         let o = parse_run_options(&r, &p).unwrap();
-        assert!(o.file_forwarding);
-        let mut want = os(&["--profile", "/p.json", "--file-forwarding", "--"]);
+        let mut want = os(&["--profile", "/p.json", "--"]);
         want.extend(p.command.default.iter().map(OsString::from));
-        want.extend(os(&["@@", "a b", "@@"]));
+        want.extend(os(&["a b"]));
         assert_eq!(flatnix_run_argv("/p.json", &o, &r.args, &p), want);
+        // --file-forwarding (Flatpak's own exports) is refused: no portal
+        // writes it, and an app can inject it into its portal-written line
+        let r = run(&["run", &br, &ar, "--file-forwarding", &refs, "@@", "a b", "@@"]);
+        let e = parse_run_options(&r, &p).unwrap_err();
+        assert!(e.contains("--file-forwarding"), "{}", e);
         // no args, no --command: flatnix-run runs command.default itself
         let r = run(&["run", "org.example.App"]);
         let o = parse_run_options(&r, &p).unwrap();
@@ -799,7 +943,7 @@ mod tests {
         ]);
         assert!(r.options.is_empty());
         let o = parse_run_options(&r, &profile()).unwrap();
-        assert!(o.command.is_none() && !o.file_forwarding);
+        assert!(o.command.is_none());
         let v = flatnix_run_argv("/p.json", &o, &r.args, &profile());
         let dd = v.iter().position(|a| a == "--").unwrap();
         assert_eq!(&v[..dd], &os(&["--profile", "/p.json"])[..]);
@@ -835,6 +979,7 @@ mod tests {
             "--unknown",
             "--command",
             "--arch=i386x",
+            "--file-forwarding",
         ] {
             let r = run(&["run", opt, "org.example.App"]);
             assert!(parse_run_options(&r, &p).is_err(), "{} accepted", opt);
@@ -920,6 +1065,158 @@ mod tests {
         assert_eq!(classify(&os(&["--user", "run", "org.example.App"])), Invocation::Other);
         assert_eq!(classify(&os(&[])), Invocation::Other);
         assert_eq!(run(&["--verbose", "run", "org.example.App"]).app_id, "org.example.App");
+    }
+
+    /// The Background portal's autostart Exec (`rewrite_commandline` with
+    /// quote_escape = FALSE, joined with spaces) as the desktop-entry
+    /// consumers split it (whitespace; quotes honoured).
+    fn portal_autostart_argv(app_id: &str, cmdline: &[&str]) -> Vec<OsString> {
+        let mut line = format!("run --command={} {}", cmdline[0], app_id);
+        for a in &cmdline[1..] {
+            line.push(' ');
+            line.push_str(a);
+        }
+        let mut out = vec![];
+        let (mut cur, mut have, mut q) = (String::new(), false, None);
+        for c in line.chars() {
+            match (q, c) {
+                (None, '"' | '\'') => {
+                    q = Some(c);
+                    have = true;
+                }
+                (Some(x), c) if c == x => q = None,
+                (None, c) if c.is_whitespace() => {
+                    if have {
+                        out.push(OsString::from(std::mem::take(&mut cur)));
+                        have = false;
+                    }
+                }
+                (_, c) => {
+                    cur.push(c);
+                    have = true;
+                }
+            }
+        }
+        if have {
+            out.push(OsString::from(cur));
+        }
+        out
+    }
+
+    #[test]
+    fn portal_injection_into_autostart_lines() {
+        // a space in commandline[0] puts words in front of the app id
+        let a = portal_autostart_argv(
+            "org.evil.App",
+            &["evil --file-forwarding", "@@", "/home/u/secret", "@@"],
+        );
+        let r = run(&a.iter().map(|s| s.to_str().unwrap()).collect::<Vec<_>>());
+        assert_eq!(r.app_id, "org.evil.App");
+        assert!(parse_run_options(&r, &profile()).is_err(), "--file-forwarding accepted");
+        // ... or another app's id: the request names the victim, so only
+        // the entry the line came from can tell (check_origin)
+        let a = portal_autostart_argv("org.evil.App", &[r#"sh org.victim.App -c "x""#]);
+        let r = run(&a.iter().map(|s| s.to_str().unwrap()).collect::<Vec<_>>());
+        assert_eq!(r.app_id, "org.victim.App");
+        let t = tmp("inject");
+        let entry = t.0.join("org.evil.App.desktop");
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=x\nX-XDP-Autostart=org.evil.App\n\
+             Exec=flatpak run --command=sh org.victim.App -c \"x\" org.evil.App\nX-Flatpak=org.evil.App\n",
+        )
+        .unwrap();
+        let e = entry.to_str().unwrap();
+        assert!(check_origin(e, "org.victim.App").is_err());
+        assert!(check_origin(e, "org.evil.App").is_ok());
+    }
+
+    #[test]
+    fn launch_origin_signals() {
+        let some = |s: &str| Some(OsString::from(s));
+        // GLib's variables only for the launched process itself
+        assert_eq!(
+            gio_origin(some("/h/a.desktop").as_deref(), some("42").as_deref(), 42).as_deref(),
+            Some("/h/a.desktop")
+        );
+        assert_eq!(
+            gio_origin(some("/h/a.desktop").as_deref(), some("41").as_deref(), 42),
+            None
+        );
+        assert_eq!(gio_origin(some("/h/a.desktop").as_deref(), None, 42), None);
+        assert_eq!(
+            gio_origin(some("a.desktop").as_deref(), some("42").as_deref(), 42),
+            None
+        );
+        assert_eq!(gio_origin(None, some("42").as_deref(), 42), None);
+        // systemd-xdg-autostart-generator units (cgroup v2 and v1 lines)
+        let u = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.flatnix.Vm@autostart.service\n";
+        assert_eq!(autostart_unit_id(u).as_deref(), Some("org.flatnix.Vm"));
+        let v1 = "12:pids:/user.slice\n1:name=systemd:/user.slice/user@1000.service/app.slice/app-my\\x2dapp@autostart.service\n";
+        assert_eq!(autostart_unit_id(v1).as_deref(), Some("my-app"));
+        for not in [
+            "0::/user.slice/user@1000.service/app.slice/app-gnome-org.x.App-123.scope\n",
+            "0::/user.slice/user@1000.service/app.slice/app-x@other.service\n",
+            "0::/system.slice/sshd.service\n",
+            "0::/x/app-@autostart.service\n",
+            "0::/x/app-\\x2e\\x2e@autostart.service\n",
+            "0::/x/app-a\\x2fb@autostart.service\n",
+            "0::/x/app-a\\x2@autostart.service\n",
+            "",
+        ] {
+            assert_eq!(autostart_unit_id(not), None, "{:?}", not);
+        }
+        // the generator's order: config home, then the config dirs
+        let t = tmp("autostart");
+        let home = t.0.join("home");
+        let sys = t.0.join("sys");
+        std::fs::create_dir_all(home.join("autostart")).unwrap();
+        std::fs::create_dir_all(sys.join("autostart")).unwrap();
+        std::fs::write(sys.join("autostart/a.b.C.desktop"), "").unwrap();
+        let (h, d) = (home.to_str().unwrap(), vec![sys.to_str().unwrap().to_string()]);
+        let want_sys = format!("{}/autostart/a.b.C.desktop", d[0]);
+        assert_eq!(autostart_entry("a.b.C", Some(h), &d), Some(want_sys));
+        std::fs::write(home.join("autostart/a.b.C.desktop"), "").unwrap();
+        let want_home = format!("{}/autostart/a.b.C.desktop", h);
+        assert_eq!(autostart_entry("a.b.C", Some(h), &d), Some(want_home));
+        assert_eq!(autostart_entry("x.y.Z", Some(h), &d), None);
+    }
+
+    #[test]
+    fn origin_entries() {
+        let t = tmp("origin");
+        let w = |name: &str, body: &str| {
+            let p = t.0.join(name);
+            std::fs::write(&p, body).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        // a DynamicLauncher entry (X-Flatpak) of the same app
+        let dl = w(
+            "org.a.App.l1.desktop",
+            "[Desktop Entry]\nName=l\nName[en_US]=x org.b.App\nExec=flatpak run --command='%c' 'org.a.App'\nX-Flatpak=org.a.App\n",
+        );
+        assert!(check_origin(&dl, "org.a.App").is_ok());
+        let e = check_origin(&dl, "org.b.App").unwrap_err();
+        assert!(e.contains("org.a.App") && e.contains("org.b.App"), "{}", e);
+        // X-XDP-Autostart alone binds as well
+        let au = w("au.desktop", "[Desktop Entry]\nX-XDP-Autostart=org.a.App\n");
+        assert!(check_origin(&au, "org.b.App").is_err());
+        // keys of other groups do not count; an entry naming no app binds nothing
+        let other = w(
+            "other.desktop",
+            "[Desktop Entry]\nExec=flatpak run org.b.App\n\n[Desktop Action x]\nX-Flatpak=org.a.App\n",
+        );
+        assert!(check_origin(&other, "org.b.App").is_ok());
+        // through a symlink (~/.local/share/applications -> the portal's dir)
+        let link = t.0.join("link.desktop");
+        std::os::unix::fs::symlink(&dl, &link).unwrap();
+        assert!(check_origin(link.to_str().unwrap(), "org.b.App").is_err());
+        assert!(check_origin(link.to_str().unwrap(), "org.a.App").is_ok());
+        // missing, a directory, too large: refused
+        assert!(check_origin(t.0.join("missing.desktop").to_str().unwrap(), "org.a.App").is_err());
+        assert!(check_origin(t.0.to_str().unwrap(), "org.a.App").is_err());
+        let big = w("big.desktop", &"#".repeat(MAX_ENTRY_SIZE as usize + 1));
+        assert!(check_origin(&big, "org.a.App").is_err());
     }
 
     fn cfg(store: &str, indexes: Vec<String>) -> Config {

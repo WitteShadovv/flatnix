@@ -5,8 +5,10 @@
 //
 //   flatpak-shim --flatnix-config=<store json> -- <the caller's argv>
 //
-// `flatpak run <flatnix app id>` execs flatnix-run with that app's profile;
-// everything else execs the real flatpak with the caller's argv unchanged.
+// `flatpak run <flatnix app id>` execs flatnix-run with that app's profile
+// (if the desktop entry the process was started from, if any, is for that
+// app); everything else execs the real flatpak with the caller's argv
+// unchanged.
 // Without a real flatpak, `ps` and `kill` of flatnix instances are answered
 // here and the rest exits 127.
 
@@ -83,6 +85,14 @@ fn main() {
                         Ok(o) => o,
                         Err(e) => die(EXIT_REFUSED, &e),
                     };
+                    // a portal-written line may carry another app's id in
+                    // front of the caller's: the entry it came from decides
+                    for entry in shim::launch_origins() {
+                        flatnix::debug(&format!("shim: started from {}", entry));
+                        if let Err(e) = shim::check_origin(&entry, &req.app_id) {
+                            die(EXIT_REFUSED, &e);
+                        }
+                    }
                     let args = shim::flatnix_run_argv(&path, &opts, &req.args, &profile);
                     flatnix::debug(&format!("shim: {} -> {} {:?}", req.app_id, cfg.flatnix_run, args));
                     exec(&cfg.flatnix_run, &args);
