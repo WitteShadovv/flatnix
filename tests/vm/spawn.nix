@@ -19,6 +19,12 @@
 #     caller has (Wayland, sound), D-Bus requests are refused;
 #   * exposes: ro/rw fds where the caller has them; rw outside an rw grant,
 #     FIFOs and non-O_PATH fds are refused or dropped;
+#   * exposes show the caller's view, never the host's: a directory with a
+#     hidden path (--nofilesystem) or a :ro sub-grant below it is refused,
+#     so a sub-sandbox cannot read what the caller cannot, write what the
+#     caller has read-only, or reach the runtime override directory and
+#     the Flatpak user directory through an xdg-data expose (security
+#     review: bwrap mounts --bind-fd by path, recursively);
 #   * env: caller variables (LD_PRELOAD, BASH_ENV, FLATNIX_INSTANCE_ID,
 #     XDG_RUNTIME_DIR, FLATPAK_ID) reach only the payload, fixed variables
 #     win, nothing runs on the host;
@@ -31,7 +37,8 @@
 #   * lifetime: SpawnStarted's relative pid, SpawnSignal (SIGTERM reaches
 #     the payload; SIGKILL leaves no process), WATCH_BUS ends the
 #     sub-instance when the caller goes, SpawnExited carries the status;
-#   * limits: maxInstances live sub-instances, the next one exits 125;
+#   * limits: maxInstances live sub-instances, the next one exits 125, also
+#     for a burst of back-to-back requests (count and record are one step);
 #     records and instance directories are removed;
 #   * pass-through: a non-flatnix call reaches the real flatpak (a recording
 #     stub) with argv and environment unchanged.
@@ -81,6 +88,8 @@ in
       services.flatpak.enable = true;
       security.flatnix = {
         enable = true;
+        # the override directory must stay out of reach of sub-sandboxes too
+        runtimeOverrides = true;
         spawn.maxInstances = 3;
         apps.flatnix-vmtest-spawn = {
           spawn = "sandbox";
@@ -90,6 +99,9 @@ in
             "--allow=devel"
             "--filesystem=~/spawnrw"
             "--filesystem=~/spawnshared:ro"
+            "--nofilesystem=~/spawnrw/secret"
+            "--filesystem=~/spawnrw/keep:ro"
+            "--filesystem=xdg-data"
           ];
         };
       };
@@ -114,6 +126,7 @@ in
     )
     + ''
       import shlex as _shlex
+      import textwrap as _tw
 
       SANDBOX, NO_NETWORK, WATCH_BUS, EXPOSE_PIDS, NOTIFY_START = 4, 8, 16, 32, 64
       SHARE_DISPLAY, SHARE_SOUND, SHARE_GPU, ALLOW_DBUS = 1, 2, 4, 8
@@ -159,6 +172,16 @@ in
           APPDIR = f"{HOME}/.var/app/{APP}"
           alice(f"mkdir -p {HOME}/spawnrw {HOME}/spawnshared && echo SHARED > {HOME}/spawnrw/shared.txt "
                 f"&& echo RW > {HOME}/spawnrw/rw.txt && echo RO > {HOME}/spawnshared/file")
+          # nested grants (hidden and :ro below rw) and the paths flatnix hides
+          # from every sandbox
+          alice(f"mkdir -p {HOME}/spawnrw/secret {HOME}/spawnrw/keep {HOME}/spawnrw/okdir "
+                f"{HOME}/.local/share/flatpak/overrides {HOME}/.local/share/flatnix/overrides "
+                f"&& echo TOPSECRET > {HOME}/spawnrw/secret/key.txt && echo KEEP > {HOME}/spawnrw/keep/file "
+                f"&& echo HOSTSECRET > {HOME}/hostsecret.txt "
+                f"&& printf '[Context]\\nfilesystems=host;\\n' > {HOME}/.local/share/flatpak/overrides/global")
+          # the app's own python3 (in its closure) runs the hostile payloads
+          PY = sh(f"sed -n 's|^exec \\(/nix/store/[^ ]*/bin/python3\\) .*|\\1|p' {PROBE}").strip()
+          check(PY.startswith("/nix/store/"), f"python3 of the probe not found: {PY!r}")
 
       with subtest("the caller itself (reference)"):
           caller = json.loads(alice(f"{CPROBE} caller exit 0 /dev/snd").strip().splitlines()[0])
@@ -254,6 +277,67 @@ in
           soft(c["status"] == 0 and not c["probe"]["exists"][f"{HOME}/spawnrw/shared.txt"],
                f"non-O_PATH expose fd: {c}")
 
+      with subtest("exposes show the caller's view: hidden and :ro paths below a directory"):
+          secret, keep = f"{HOME}/spawnrw/secret/key.txt", f"{HOME}/spawnrw/keep/file"
+          ovr = f"{HOME}/.local/share/flatnix/overrides/{APP}"
+          fglobal = f"{HOME}/.local/share/flatpak/overrides/global"
+          ref = json.loads(alice(f"{CPROBE} ref exit 0 {secret} {keep} {fglobal}").strip().splitlines()[0])
+          check(not ref["readable"][secret].startswith("TOPSECRET"), "the caller reads its hidden path")
+          check(not ref["writable"][keep], "the caller writes its :ro sub-grant")
+          check(not ref["exists"][fglobal], "the caller sees the Flatpak user dir")
+          hostile = _tw.dedent(r"""
+              import json, os, sys
+              h, app = sys.argv[1], sys.argv[2]
+              r = {}
+              def attempt(k, f):
+                  try:
+                      r[k] = f()
+                  except Exception as e:
+                      r[k] = "ERR " + type(e).__name__
+              attempt("secret", lambda: open(h + "/spawnrw/secret/key.txt").read())
+              attempt("keep", lambda: open(h + "/spawnrw/keep/file", "w").write("PWNED\n"))
+              d = h + "/.local/share/flatnix/overrides"
+              attempt("override", lambda: open(d + "/" + app, "w").write("[Context]\nfilesystems=home;\n"))
+              attempt("flatpak", lambda: open(h + "/.local/share/flatpak/overrides/global").read())
+              print(json.dumps(r), flush=True)
+          """)
+
+          def hostile_expose(path: str, rw: bool) -> dict:
+              return one({"argv": [PY, "-c", hostile, HOME, APP], "flags": SANDBOX | NO_NETWORK,
+                          "expose": [{"path": path, "rw": rw}]})
+
+          # A: the directory above a hidden path and a :ro sub-grant
+          for rw in (True, False):
+              c = hostile_expose(f"{HOME}/spawnrw", rw)
+              soft(c["status"] == 125 << 8 and c["probe"] is None, f"expose of ~/spawnrw (rw={rw}) accepted: {c}")
+          # B: xdg-data, above the Flatpak user dir and the override dir
+          for rw in (True, False):
+              c = hostile_expose(f"{HOME}/.local/share", rw)
+              soft(c["status"] == 125 << 8 and c["probe"] is None,
+                   f"expose of ~/.local/share (rw={rw}) accepted: {c}")
+          # a :ro sub-grant stays read-only; a hidden path stays hidden
+          c = hostile_expose(f"{HOME}/spawnrw/keep", True)
+          soft(c["status"] == 125 << 8 or (c["probe"] or {}).get("keep", "").startswith("ERR"),
+               f"rw expose of a :ro sub-grant: {c}")
+          c = hostile_expose(f"{HOME}/spawnrw/secret", False)
+          soft(not str((c["probe"] or {}).get("secret", "")).startswith("TOPSECRET"), f"expose of a hidden path: {c}")
+          machine.succeed(f"grep -qx KEEP {keep}")
+          machine.succeed(f"test ! -e {ovr}")
+          # the same with nothing hidden below: works, read-write
+          okfile = f"{HOME}/spawnrw/okdir/new"
+          c = one({"argv": [PROBE, "m-okdir", "exit", "0", okfile], "flags": SANDBOX | NO_NETWORK,
+                   "expose": [{"path": f"{HOME}/spawnrw/okdir", "rw": True}]})
+          soft(c["status"] == 0 and c["probe"] is not None and c["probe"]["writable"][okfile],
+               f"rw expose of a plain directory: {c}")
+          machine.succeed(f"test -e {okfile}")
+          c = one({"argv": [PROBE, "m-keep-ro", "exit", "0", keep], "flags": SANDBOX | NO_NETWORK,
+                   "expose": [{"path": f"{HOME}/spawnrw/keep"}]})
+          soft(c["status"] == 0 and c["probe"] is not None and c["probe"]["readable"][keep].startswith("KEEP")
+               and not c["probe"]["writable"][keep], f"ro expose of a :ro sub-grant: {c}")
+          # the next launch of the caller did not gain anything
+          after = json.loads(alice(f"{CPROBE} after exit 0 {HOME}/hostsecret.txt").strip().splitlines()[0])
+          soft(not after["exists"][f"{HOME}/hostsecret.txt"], "the caller gained ~/hostsecret.txt")
+
       with subtest("env: caller variables reach only the payload"):
           sh("rm -f /tmp/flatnix-spawn-host-canary")
           alice(f"printf 'echo pwned > /tmp/flatnix-spawn-host-canary\\n' > {HOME}/spawnrw/canary.sh")
@@ -344,6 +428,14 @@ in
           sts = [c["status"] for c in rep["calls"]]
           soft(sts.count(125 << 8) == 1 and sts[-1] == 125 << 8, f"statuses {sts}")
           machine.wait_until_succeeds("! pgrep -f 'm-limi[t]'", timeout=20)
+          # back-to-back requests: each one counts the records of the earlier
+          # ones (count and record under one lock), so exactly 3 run
+          rep = spawn({"argv": [PROBE, "m-burst", "hold"], "flags": SANDBOX | NO_NETWORK, "count": 8,
+                       "kill_after": 12, "timeout": 40})
+          sts = [c["status"] for c in rep["calls"]]
+          ran = sum(1 for c in rep["calls"] if "READY" in (c.get("output") or ""))
+          soft(sts.count(125 << 8) == 5 and ran == 3, f"burst of 8 with maxInstances 3: statuses {sts}, ran {ran}")
+          machine.wait_until_succeeds("! pgrep -f 'm-burs[t]'", timeout=20)
           # SIGKILLed launchers leave their records and instance dirs to the
           # GC of the next launch (as Flatpak's instance dirs)
           machine.sleep(4)

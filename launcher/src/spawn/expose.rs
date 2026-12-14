@@ -10,16 +10,24 @@
 //   2. its path D (readlink of the fd) is absolute and normalised;
 //   3. D resolves in the caller's root (RESOLVE_IN_ROOT, no links) to the
 //      same (st_dev, st_ino);
-//   4. read-write only below an export the caller has read-write, or below
-//      the caller's own ~/.var/app/<appId>;
-//   5. D is not a reserved destination.
+//   4. read-write only where the most specific entry of the caller's record
+//      covering D is read-write (or below the caller's own
+//      ~/.var/app/<appId>), and not on a read-only mount;
+//   5. D is not a reserved destination;
+//   6. for a directory: the caller's view below D is the host's. bwrap
+//      mounts `--bind-fd` by the path of the fd and recursively, so the
+//      sub-instance gets the host's tree below D, not the caller's. D is
+//      refused when the caller's record has a hidden path below it (or,
+//      for read-write, a path that is not read-write), and when any mount
+//      of the caller's mount namespace lies below it (a tmpfs hiding a
+//      path, a read-only sub-grant, any bind).
 //
 // Accepted fds are mounted object-based (bwrap --bind-fd/--ro-bind-fd of the
 // verified fd) at D.
 
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
-use super::record::Record;
+use super::record::{Record, MODE_HIDDEN, MODE_RW};
 use super::sys;
 use crate::util::{self, Error, Result};
 
@@ -83,20 +91,101 @@ pub fn reserved_destination(d: &str, home: &str, uid: u32) -> Option<String> {
         .find(|r| util::has_path_prefix(r, d))
 }
 
-/// Rule 4: may `d` be exposed read-write for this caller?
-pub fn rw_allowed(d: &str, rec: &Record) -> bool {
-    let own = format!("{}/.var/app/{}", rec.home.trim_end_matches('/'), rec.app_id);
-    if util::has_path_prefix(d, &own) {
-        return true;
-    }
-    rec.exports
-        .iter()
-        .any(|e| e.mode == "rw" && util::has_path_prefix(d, &e.path))
+/// The caller's own data directory, `~/.var/app/<appId>`.
+fn own_dir(rec: &Record) -> String {
+    format!("{}/.var/app/{}", rec.home.trim_end_matches('/'), rec.app_id)
 }
 
-/// Check one expose fd against the caller (root fd of its sandbox and its
-/// record). `fd` is the number the portal passed; we keep a CLOEXEC dup.
-pub fn check(fd: RawFd, writable: bool, caller_root: &OwnedFd, rec: &Record, uid: u32) -> Result<Exposed> {
+/// The mode of the most specific record entry at or above `d` (the caller's
+/// own data directory counts as a read-write entry); None if no entry
+/// covers `d`.
+pub fn mode_at<'a>(d: &str, rec: &'a Record) -> Option<&'a str> {
+    let own = own_dir(rec);
+    let mut best: Option<(usize, &str)> = None;
+    if util::has_path_prefix(d, &own) {
+        best = Some((own.len(), MODE_RW));
+    }
+    for e in &rec.exports {
+        if util::has_path_prefix(d, &e.path) && best.map_or(true, |(l, _)| e.path.len() >= l) {
+            best = Some((e.path.len(), e.mode.as_str()));
+        }
+    }
+    best.map(|(_, m)| m)
+}
+
+/// Rule 4 (record part): may `d` be exposed read-write for this caller?
+/// Decided by the most specific entry, so a `:ro` or hidden path below an
+/// rw grant stays what it is.
+pub fn rw_allowed(d: &str, rec: &Record) -> bool {
+    mode_at(d, rec) == Some(MODE_RW)
+}
+
+/// Rule 6 (record part): an entry strictly below `d` that the sub-instance
+/// would see differently from the caller if `d` were mounted from the host
+/// recursively: a hidden path, or (for read-write) any path that is not
+/// read-write.
+pub fn differs_below<'a>(d: &str, writable: bool, rec: &'a Record) -> Option<&'a str> {
+    rec.exports
+        .iter()
+        .find(|e| {
+            e.path != d
+                && util::has_path_prefix(&e.path, d)
+                && (e.mode == MODE_HIDDEN || (writable && e.mode != MODE_RW))
+        })
+        .map(|e| e.path.as_str())
+}
+
+/// Rule 6 (mount part): a mount point of the caller strictly below `d`.
+pub fn mount_below<'a>(d: &str, mounts: &'a [String]) -> Option<&'a str> {
+    mounts
+        .iter()
+        .find(|m| m.as_str() != d && util::has_path_prefix(m, d))
+        .map(|m| m.as_str())
+}
+
+/// Mount points of a `/proc/<pid>/mountinfo` (field 5, relative to that
+/// process's root; octal escapes decoded). Malformed lines are an error.
+pub fn parse_mountinfo(data: &[u8]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for line in data.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let f = line
+            .split(|b| *b == b' ')
+            .nth(4)
+            .ok_or_else(|| refuse("caller mountinfo: malformed line"))?;
+        let mut p = Vec::with_capacity(f.len());
+        let mut i = 0;
+        while i < f.len() {
+            if f[i] == b'\\' {
+                let oct = f
+                    .get(i + 1..i + 4)
+                    .and_then(|o| std::str::from_utf8(o).ok())
+                    .and_then(|o| u8::from_str_radix(o, 8).ok())
+                    .ok_or_else(|| refuse("caller mountinfo: bad escape"))?;
+                p.push(oct);
+                i += 4;
+            } else {
+                p.push(f[i]);
+                i += 1;
+            }
+        }
+        // Non-UTF-8 mount points cannot equal a UTF-8 D, but one could lie
+        // below it: keep a lossy form (prefix checks stay meaningful).
+        out.push(String::from_utf8_lossy(&p).into_owned());
+    }
+    Ok(out)
+}
+
+/// Check one expose fd against the caller (root fd of its sandbox, its
+/// record and the mount points of its mount namespace). `fd` is the number
+/// the portal passed; we keep a CLOEXEC dup.
+pub fn check(
+    fd: RawFd,
+    writable: bool,
+    caller_root: &OwnedFd,
+    rec: &Record,
+    mounts: &[String],
+    uid: u32,
+) -> Result<Exposed> {
     let fl = sys::fd_status_flags(fd).map_err(|e| refuse(format!("expose fd {}: {}", fd, e)))?;
     if fl & libc::O_PATH != libc::O_PATH {
         return Err(refuse(format!("expose fd {} is not O_PATH", fd)));
@@ -129,11 +218,29 @@ pub fn check(fd: RawFd, writable: bool, caller_root: &OwnedFd, rec: &Record, uid
     if st2.st_dev != st.st_dev || st2.st_ino != st.st_ino {
         return Err(refuse(format!("expose {}: a different object in the caller", d)));
     }
+    if mode_at(&d, rec) == Some(MODE_HIDDEN) {
+        return Err(refuse(format!("expose {}: hidden from the caller", d)));
+    }
     if writable && !rw_allowed(&d, rec) {
         return Err(refuse(format!(
             "expose {}: read-write outside the caller's read-write exports",
             d
         )));
+    }
+    if writable && sys::fd_on_readonly_mount(fd).map_err(|e| refuse(format!("expose {}: {}", d, e)))? {
+        return Err(refuse(format!("expose {}: read-write of a read-only mount", d)));
+    }
+    // 6: below a directory, the caller must see exactly the host's tree
+    if t == libc::S_IFDIR {
+        if let Some(p) = differs_below(&d, writable, rec) {
+            return Err(refuse(format!(
+                "expose {}: the caller sees {} below it differently (hidden or read-only)",
+                d, p
+            )));
+        }
+        if let Some(m) = mount_below(&d, mounts) {
+            return Err(refuse(format!("expose {}: the caller has a mount below it ({})", d, m)));
+        }
     }
     let dup = sys::dup_cloexec(fd).map_err(|e| refuse(e.to_string()))?;
     Ok(Exposed {
@@ -261,6 +368,126 @@ mod tests {
         assert!(!rw_allowed("/home/u/Downloadsx", &r));
     }
 
+    fn ex(path: &str, mode: &str) -> Export {
+        Export {
+            path: path.into(),
+            mode: mode.into(),
+        }
+    }
+
+    /// The most specific entry decides (a `:ro` or hidden path below an rw
+    /// grant), and a directory with a hidden or (for rw) non-rw entry below
+    /// it is refused (security review: exposes showed the host's tree).
+    #[test]
+    fn nested_entries() {
+        let r = rec(
+            "/home/u",
+            vec![
+                ex("/home/u/proj", "rw"),
+                ex("/home/u/proj/secret", "hidden"),
+                ex("/home/u/proj/keep", "ro"),
+                ex("/home/u/.local/share", "rw"),
+                ex("/home/u/.local/share/flatpak", "hidden"),
+                ex("/home/u/.var/app", "hidden"),
+                ex("/home/u/.var/app/org.example.App", "rw"),
+            ],
+        );
+        assert_eq!(mode_at("/home/u/proj/x", &r), Some("rw"));
+        assert_eq!(mode_at("/home/u/proj/keep/f", &r), Some("ro"));
+        assert_eq!(mode_at("/home/u/proj/secret/k", &r), Some("hidden"));
+        assert_eq!(mode_at("/home/u/.var/app/org.example.Other", &r), Some("hidden"));
+        assert_eq!(mode_at("/elsewhere", &r), None);
+        assert!(rw_allowed("/home/u/proj/x", &r));
+        assert!(!rw_allowed("/home/u/proj/keep", &r));
+        assert!(!rw_allowed("/home/u/proj/keep/f", &r));
+        assert!(!rw_allowed("/home/u/proj/secret/k", &r));
+        assert!(rw_allowed("/home/u/.var/app/org.example.App/x", &r));
+        // below a directory
+        assert_eq!(differs_below("/home/u/proj", false, &r), Some("/home/u/proj/secret"));
+        assert!(differs_below("/home/u/proj", true, &r).is_some());
+        assert_eq!(differs_below("/home/u/proj/keep", false, &r), None);
+        assert_eq!(differs_below("/home/u/proj/x", true, &r), None);
+        assert_eq!(
+            differs_below("/home/u/.local/share", true, &r),
+            Some("/home/u/.local/share/flatpak")
+        );
+        assert_eq!(differs_below("/home/u/.local/share/Steam", true, &r), None);
+        // an rw entry below an ro expose is narrowed, not hidden
+        let r2 = rec("/home/u", vec![ex("/data", "ro"), ex("/data/w", "rw")]);
+        assert_eq!(differs_below("/data", false, &r2), None);
+        assert_eq!(differs_below("/data", true, &r2), None);
+        let r3 = rec("/home/u", vec![ex("/data", "rw"), ex("/data/r", "ro")]);
+        assert_eq!(differs_below("/data", false, &r3), None);
+        assert_eq!(differs_below("/data", true, &r3), Some("/data/r"));
+    }
+
+    #[test]
+    fn mounts_below() {
+        let m: Vec<String> = ["/", "/home/u/proj", "/home/u/proj/secret", "/home/u/projx"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(mount_below("/home/u/proj", &m), Some("/home/u/proj/secret"));
+        assert_eq!(mount_below("/home/u/proj/secret", &m), None);
+        assert_eq!(mount_below("/home/u/proj/other", &m), None);
+        assert_eq!(mount_below("/home/u/pro", &m), None);
+        assert_eq!(mount_below("/home", &m), Some("/home/u/proj"));
+    }
+
+    #[test]
+    fn mountinfo_parsing() {
+        let data = b"22 1 0:20 / / rw,relatime - tmpfs tmpfs rw\n\
+23 22 0:21 /home/u/proj /home/u/proj rw - ext4 /dev/x rw\n\
+24 23 0:22 / /home/u/proj/with\\040space\\134x rw - tmpfs tmpfs rw\n";
+        assert_eq!(
+            parse_mountinfo(data).unwrap(),
+            vec!["/", "/home/u/proj", "/home/u/proj/with space\\x"]
+        );
+        assert!(parse_mountinfo(b"1 2 3\n").is_err());
+        assert!(parse_mountinfo(b"1 2 0:1 / /a\\04 rw - t t rw\n").is_err());
+        // our own mountinfo parses
+        let own = std::fs::read("/proc/self/mountinfo").unwrap();
+        assert!(parse_mountinfo(&own).unwrap().iter().any(|m| m == "/"));
+    }
+
+    /// Rule 6 with a fake root: a directory with a mount (or a record entry)
+    /// below it is refused, a file or a directory without is accepted.
+    #[test]
+    fn directory_with_something_below() {
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let base = std::env::temp_dir().join(format!("flatnix-expose6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("d/sub")).unwrap();
+        std::fs::write(base.join("d/f"), b"x").unwrap();
+        let base = base.canonicalize().unwrap().to_str().unwrap().to_string();
+        let root = util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
+        let o = |p: &str| util::open_fd(p, libc::O_PATH | libc::O_CLOEXEC, 0).unwrap();
+        let d = format!("{}/d", base);
+        let r = rec("/nonexistent-home", vec![ex(&base, "rw")]);
+        let none: Vec<String> = vec![];
+        let below = vec![format!("{}/sub", d)];
+        assert!(check(o(&d).as_raw_fd(), true, &root, &r, &none, uid).is_ok());
+        assert!(check(o(&d).as_raw_fd(), false, &root, &r, &below, uid).is_err());
+        assert!(check(o(&d).as_raw_fd(), true, &root, &r, &below, uid).is_err());
+        // a file: nothing can be below it
+        assert!(check(o(&format!("{}/f", d)).as_raw_fd(), true, &root, &r, &below, uid).is_ok());
+        let rh = rec(
+            "/nonexistent-home",
+            vec![ex(&base, "rw"), ex(&format!("{}/sub", d), "hidden")],
+        );
+        assert!(check(o(&d).as_raw_fd(), false, &root, &rh, &none, uid).is_err());
+        assert!(check(o(&format!("{}/sub", d)).as_raw_fd(), false, &root, &rh, &none, uid).is_err());
+        assert!(check(o(&format!("{}/f", d)).as_raw_fd(), true, &root, &rh, &none, uid).is_ok());
+        let ro = rec(
+            "/nonexistent-home",
+            vec![ex(&base, "rw"), ex(&format!("{}/sub", d), "ro")],
+        );
+        assert!(check(o(&d).as_raw_fd(), false, &root, &ro, &none, uid).is_ok());
+        assert!(check(o(&d).as_raw_fd(), true, &root, &ro, &none, uid).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The fd checks against a fake caller root (a directory standing in for
     /// /proc/<pid>/root): only O_PATH dirs/files visible at the same path
     /// in that root pass.
@@ -281,13 +508,14 @@ mod tests {
         std::os::unix::fs::symlink("/etc/passwd", format!("{}/link", base)).unwrap();
         let o = |p: &str, fl: i32| util::open_fd(p, fl | libc::O_CLOEXEC, 0).unwrap();
         let f = o(&format!("{}/file", base), libc::O_PATH);
-        let e = check(f.as_raw_fd(), false, &root, &r, uid).unwrap();
+        let e = check(f.as_raw_fd(), false, &root, &r, &[], uid).unwrap();
         assert_eq!(e.dest, format!("{}/file", base));
         assert!(check(
             o(&format!("{}/dir", base), libc::O_PATH).as_raw_fd(),
             false,
             &root,
             &r,
+            &[],
             uid
         )
         .is_ok());
@@ -297,12 +525,13 @@ mod tests {
             false,
             &root,
             &r,
+            &[],
             uid
         )
         .is_err());
         // a symlink itself (O_PATH|O_NOFOLLOW)
         let l = o(&format!("{}/link", base), libc::O_PATH | libc::O_NOFOLLOW);
-        assert!(check(l.as_raw_fd(), false, &root, &r, uid).is_err());
+        assert!(check(l.as_raw_fd(), false, &root, &r, &[], uid).is_err());
         // a FIFO
         let fifo = util::cstr(&format!("{}/fifo", base)).unwrap();
         // SAFETY: valid path.
@@ -312,11 +541,12 @@ mod tests {
             false,
             &root,
             &r,
+            &[],
             uid
         )
         .is_err());
         // rw without an rw export
-        assert!(check(f.as_raw_fd(), true, &root, &r, uid).is_err());
+        assert!(check(f.as_raw_fd(), true, &root, &r, &[], uid).is_err());
         let r_rw = rec(
             "/nonexistent-home",
             vec![Export {
@@ -324,19 +554,19 @@ mod tests {
                 mode: "rw".into(),
             }],
         );
-        assert!(check(f.as_raw_fd(), true, &root, &r_rw, uid).is_ok());
+        assert!(check(f.as_raw_fd(), true, &root, &r_rw, &[], uid).is_ok());
         // not visible in a narrower caller root
         let narrow = o(&format!("{}/dir", base), libc::O_PATH | libc::O_DIRECTORY);
-        assert!(check(f.as_raw_fd(), false, &narrow, &r, uid).is_err());
+        assert!(check(f.as_raw_fd(), false, &narrow, &r, &[], uid).is_err());
         // reserved: /etc, /proc
-        assert!(check(o("/etc", libc::O_PATH).as_raw_fd(), false, &root, &r, uid).is_err());
-        assert!(check(o("/proc/self", libc::O_PATH).as_raw_fd(), false, &root, &r, uid).is_err());
+        assert!(check(o("/etc", libc::O_PATH).as_raw_fd(), false, &root, &r, &[], uid).is_err());
+        assert!(check(o("/proc/self", libc::O_PATH).as_raw_fd(), false, &root, &r, &[], uid).is_err());
         // a deleted file has a "(deleted)" path that is not visible
         let gone = format!("{}/gone", base);
         std::fs::write(&gone, b"x").unwrap();
         let g = o(&gone, libc::O_PATH);
         std::fs::remove_file(&gone).unwrap();
-        assert!(check(g.as_raw_fd(), false, &root, &r, uid).is_err());
+        assert!(check(g.as_raw_fd(), false, &root, &r, &[], uid).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

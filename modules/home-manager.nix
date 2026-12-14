@@ -230,7 +230,7 @@ in
         assertions = [
           {
             assertion = spawnWiring.portalVersionOk;
-            message = "security.flatnix.spawn: flatpakPortalPackage must be flatpak >= 1.12.";
+            message = spawnWiring.portalVersionMessage (lib.getVersion cfg.spawn.flatpakPortalPackage);
           }
         ];
       })

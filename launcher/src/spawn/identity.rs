@@ -24,6 +24,8 @@ use crate::keyfile::KeyFile;
 use crate::util::{self, Error, Result};
 
 const MAX_INFO: usize = 1 << 20;
+/// A sandbox has a few thousand mounts at most (one per store path).
+const MAX_MOUNTINFO: usize = 16 << 20;
 
 pub struct Caller {
     pub id: String,
@@ -36,6 +38,9 @@ pub struct Caller {
     pub pidfd: OwnedFd,
     /// O_PATH directory fd of `/proc/<child_pid>/root`.
     pub root: OwnedFd,
+    /// Mount points of the caller's mount namespace (relative to its root),
+    /// read before the final pidfd check.
+    pub mounts: Vec<String>,
 }
 
 fn refuse(msg: impl Into<String>) -> Error {
@@ -197,6 +202,17 @@ pub fn identify(req: &Request, env_id: Option<&str>, env_rt: Option<&str>) -> Re
     {
         return Err(refuse("the caller sandbox's /.flatpak-info names another instance"));
     }
+    // The caller's mounts (expose rule 6). A sandbox cannot change its mount
+    // table (no capabilities, the mount syscalls are filtered).
+    let mi = util::open_fd(
+        &format!("/proc/{}/mountinfo", child_pid),
+        libc::O_RDONLY | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|e| refuse(format!("/proc/{}/mountinfo: {}", child_pid, e)))?;
+    let mi_data =
+        sys::read_bounded(mi.as_raw_fd(), MAX_MOUNTINFO).map_err(|e| refuse(format!("caller mountinfo: {}", e)))?;
+    let mounts = super::expose::parse_mountinfo(&mi_data)?;
     if !sys::pidfd_alive(&pidfd) {
         return Err(refuse("the caller sandbox exited during the checks"));
     }
@@ -208,6 +224,7 @@ pub fn identify(req: &Request, env_id: Option<&str>, env_rt: Option<&str>) -> Re
         child_pid,
         pidfd,
         root,
+        mounts,
     })
 }
 
