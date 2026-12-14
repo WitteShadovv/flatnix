@@ -8,7 +8,8 @@
 // `flatpak run <flatnix app id>` execs flatnix-run with that app's profile
 // (if the desktop entry the process was started from, if any, is for that
 // app); everything else execs the real flatpak with the caller's argv
-// unchanged.
+// unchanged. An invocation started from a desktop entry that names an app
+// may only be `run` of that app, whoever would handle it.
 // Without a real flatpak, `ps` and `kill` of flatnix instances are answered
 // here and the rest exits 127.
 
@@ -16,6 +17,7 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flatnix::shim::{self, Config, Invocation, Lookup, EXIT_NOT_FOUND, EXIT_REFUSED};
 
@@ -26,8 +28,44 @@ fn die(code: i32, msg: &str) -> ! {
     std::process::exit(code);
 }
 
-fn exec(prog: &str, args: &[OsString]) -> ! {
-    let e = Command::new(prog).args(args).exec();
+// Whether SIGPIPE was ignored when the process started: recorded before
+// Rust's runtime (which ignores it for itself) runs main, and restored for
+// the program the shim execs (Command resets it to the default), so that a
+// caller's SIG_IGN (systemd units have IgnoreSIGPIPE=yes) reaches it as it
+// would without the shim.
+static SIGPIPE_IGNORED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn record_sigpipe() {
+    // SAFETY: sigaction(2) only reads the current disposition.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut old) == 0 {
+            SIGPIPE_IGNORED.store(old.sa_sigaction == libc::SIG_IGN, Ordering::Relaxed);
+        }
+    }
+}
+
+#[used]
+#[link_section = ".init_array"]
+static RECORD_SIGPIPE: extern "C" fn() = record_sigpipe;
+
+/// Exec `prog` with `args` (and `arg0` as argv[0] instead of `prog`).
+fn exec(prog: &str, arg0: Option<&str>, args: &[OsString]) -> ! {
+    let mut cmd = Command::new(prog);
+    if let Some(a) = arg0 {
+        cmd.arg0(a);
+    }
+    cmd.args(args);
+    if SIGPIPE_IGNORED.load(Ordering::Relaxed) {
+        // SAFETY: signal(2) is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+    let e = cmd.exec();
     die(EXIT_NOT_FOUND, &format!("cannot execute {}: {}", prog, e));
 }
 
@@ -67,15 +105,27 @@ fn main() {
     flatnix::debug(&format!("shim: real flatpak {:?}", real));
     let pass = |why: &str| -> ! {
         match &real {
-            Some(r) => exec(r, argv),
+            // argv[0] as callers of flatpak give it (the shim's own is the
+            // flatpak-shim binary its wrapper runs)
+            Some(r) => exec(r, Some("flatpak"), argv),
             None => die(EXIT_NOT_FOUND, &format!("{}, and no real flatpak is installed", why)),
         }
     };
+    let inv = shim::classify(argv);
+    // a portal-written line may carry other words in front of the caller's
+    // app id: the entry it came from decides, before anything is run
+    let origins = shim::launch_origins();
+    for entry in &origins {
+        flatnix::debug(&format!("shim: started from {}", entry));
+    }
+    if let Err(e) = shim::check_launch(&origins, &inv) {
+        die(EXIT_REFUSED, &e);
+    }
     if cfg.host_flatpak == "yield" && real.is_some() {
         flatnix::debug("shim: hostFlatpak = yield and a real flatpak exists: passing everything through");
         pass("unreachable");
     }
-    match shim::classify(argv) {
+    match inv {
         Invocation::Run(req) => {
             let user = shim::user_name();
             let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
@@ -85,17 +135,9 @@ fn main() {
                         Ok(o) => o,
                         Err(e) => die(EXIT_REFUSED, &e),
                     };
-                    // a portal-written line may carry another app's id in
-                    // front of the caller's: the entry it came from decides
-                    for entry in shim::launch_origins() {
-                        flatnix::debug(&format!("shim: started from {}", entry));
-                        if let Err(e) = shim::check_origin(&entry, &req.app_id) {
-                            die(EXIT_REFUSED, &e);
-                        }
-                    }
                     let args = shim::flatnix_run_argv(&path, &opts, &req.args, &profile);
                     flatnix::debug(&format!("shim: {} -> {} {:?}", req.app_id, cfg.flatnix_run, args));
-                    exec(&cfg.flatnix_run, &args);
+                    exec(&cfg.flatnix_run, None, &args);
                 }
                 Lookup::Refused(e) => die(EXIT_REFUSED, &e),
                 Lookup::NotFlatnix => pass(&format!("{} is not an installed flatnix app", req.app_id)),
@@ -108,7 +150,8 @@ fn main() {
             }
         }
         Invocation::Kill(args) if real.is_none() => {
-            if let Err(e) = shim::kill(&args, &runtime_dir()) {
+            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+            if let Err(e) = shim::kill(&args, &runtime_dir(), &mut warn) {
                 die(1, &e);
             }
         }

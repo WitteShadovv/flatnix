@@ -31,8 +31,10 @@
 #     its portal-written lines (a space in the autostart commandline[0],
 #     a DynamicLauncher `Exec=%c` with a translated Name) neither start
 #     another flatnix app (also not a shell in it) nor forward host files
-#     (`--file-forwarding`): the launching entry's X-Flatpak must be the
-#     requested app, and --file-forwarding is refused;
+#     (`--file-forwarding`), also with Terminal=true in the launcher (the
+#     terminal runs the line in its child), and do not reach the real
+#     flatpak with another app's id: the launching entry's X-Flatpak must
+#     be the requested app, and --file-forwarding is refused;
 #   * planted autostart entries (an unknown or path-like app id,
 #     --command outside the closure or with `..`, a sandbox option) run
 #     nothing on the host; one with a bare in-closure --command runs inside
@@ -81,6 +83,16 @@ let
       EOF
     '';
   bgApp = mkBgApp "flatnix-vmtest-bg";
+
+  # A terminal for entries with Terminal=true (GLib puts `xterm -e` in
+  # front when it finds no other): like every terminal, it runs the command
+  # in a child process and passes its environment on.
+  terminal = pkgs.writeShellScriptBin "xterm" ''
+    echo "$$ $*" >> /tmp/vmtest-terminal.log
+    [ "$1" = -e ] && shift
+    "$@"
+    exit $?
+  '';
   userApp = mkBgApp "flatnix-vmtest-bguser";
 
   backend =
@@ -127,6 +139,7 @@ in
       environment.systemPackages = [
         bgApp
         pkgs.glib.bin # gio launch
+        terminal
       ];
       users.users.${common.user}.packages = [ userApp ];
       xdg.portal = {
@@ -360,10 +373,12 @@ in
               return ex
 
 
-          def dl_inject(name: str, suffix: str, injected: str, expect: str) -> None:
+          def dl_inject(name: str, suffix: str, injected: str, expect: str, lines: tuple[str, ...] = ()) -> None:
               """APP installs a launcher with `Exec=%c` whose translated
-              Names are `injected`, and the portal launches it."""
-              extra = "\\n".join(f"Name[{lang}]={injected}" for lang in ("en_US.UTF-8", "en_US", "en", "C"))
+              Names are `injected` (and more `lines`), and the portal
+              launches it."""
+              names = [f"Name[{lang}]={injected}" for lang in ("en_US.UTF-8", "en_US", "en", "C")]
+              extra = "\\n".join(names + list(lines))
               since = sh("date +%s").strip()
               out = alice_run(f"{BG} dl-install {suffix} %c {_shlex.quote(extra)}", f"/tmp/inject-{name}.err")
               res = json.loads(out.strip().splitlines()[-1])
@@ -393,7 +408,8 @@ in
 
           with subtest("injection: an app cannot start another flatnix app or forward host files"):
               sh(f"echo TOPSECRET-host-only > {SECRET} && chown {CFG['user']} {SECRET} && chmod 600 {SECRET}")
-              for tag, app in (("swapped", UAPP), ("sh", UAPP), ("ff", APP), ("dlswap", UAPP), ("dlff", APP)):
+              for tag, app in (("swapped", UAPP), ("sh", UAPP), ("ff", APP), ("dlswap", UAPP), ("dlff", APP),
+                               ("dlterm", UAPP)):
                   clear_marker(tag, app)
               # another app's id after a space in commandline[0]
               ex = autostart_inject("swap", [f"{UBG} {UAPP} marker swapped"], f"not of {UAPP}")
@@ -415,6 +431,26 @@ in
                   "dlff", "inject2", f"{BG} --file-forwarding {APP} marker dlff @@ {SECRET} @@", "--file-forwarding is refused"
               )
               no_marker("dlff", APP)
+              # Terminal=true (kept by the portal): GLib puts a terminal in
+              # front, which runs the line in its child, so the shim is not
+              # the process GIO_LAUNCHED_DESKTOP_FILE_PID names
+              sh("rm -f /tmp/vmtest-terminal.log")
+              dl_inject("dlterm", "inject3", f"{UBG} {UAPP} marker dlterm", "@DID@ of " + APP, ("Terminal=true",))
+              no_marker("dlterm", UAPP)
+              did = f"{APP}.inject3.desktop"
+              entry = parse_keyfile(sh(f"cat {HOME}/.local/share/xdg-desktop-portal/applications/{did}"))
+              check(entry["Desktop Entry"].get("Terminal") == "true", f"Terminal=true not kept: {entry}")
+              term = sh("cat /tmp/vmtest-terminal.log")
+              check(term.count("flatpak run") >= 2, f"the launches did not go through the terminal: {term}")
+              # another app's id, not a flatnix app: not passed on to the
+              # real flatpak (which would run a shell in it with
+              # --filesystem=host), nor answered with 127 without one
+              autostart_inject(
+                  "other",
+                  ['sh --filesystem=host org.example.NotInstalled -c "touch /tmp/vmtest-inject-other"'],
+                  "not of org.example.NotInstalled",
+              )
+              check(sh("ls /tmp | grep -c vmtest-inject-other || true").strip() == "0", "the injected line ran")
               # nothing of the host file reached a sandbox
               st, out = machine.execute(f"grep -rl TOPSECRET {HOME}/.var/app")
               check(st != 0, f"the host file reached a sandbox: {out}")

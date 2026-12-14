@@ -148,8 +148,8 @@ autostart and launchers". Decisions that differ from the design above:
   app id: another app's id, or `--file-forwarding` with host paths. The
   shim refuses `--file-forwarding` and requires the app id to match the
   `X-Flatpak`/`X-XDP-Autostart` of the entry it was started from (GLib's
-  `GIO_LAUNCHED_DESKTOP_FILE` with a matching pid, an `@autostart.service`
-  unit); architecture.md §6.15.
+  `GIO_LAUNCHED_DESKTOP_FILE`, also inherited, an `@autostart.service`
+  unit), for every invocation; architecture.md §6.15.
 
 ---------------------------------------------------------------------------
 ## 1. Background portal / autostart

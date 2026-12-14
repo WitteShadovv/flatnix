@@ -1828,25 +1828,32 @@ arguments, under its own permissions). The shim therefore:
 * refuses `--file-forwarding` for flatnix apps (125). No portal writes it
   (DynamicLauncher rejects it in the app's `Exec`, Background never adds
   it); flatnix's own desktop entries call flatnix-run directly.
-* binds the app id to the desktop entry the process was started from, if
-  it can tell: GLib's `GIO_LAUNCHED_DESKTOP_FILE` when
-  `GIO_LAUNCHED_DESKTOP_FILE_PID` is the shim's own pid (the portal's
-  `Launch`, `gio launch`, GLib-based shells), and a
+* binds the invocation to the desktop entry the process was started from,
+  if it can tell: GLib's `GIO_LAUNCHED_DESKTOP_FILE` (the portal's
+  `Launch`, `gio launch`, GLib-based shells), whatever
+  `GIO_LAUNCHED_DESKTOP_FILE_PID` says (an entry with `Terminal=true`,
+  which the portal keeps, runs the line in the terminal's child; flatnix-run
+  unsets both variables in its sandboxes), and a
   systemd-xdg-autostart-generator unit (`app-<id>@autostart.service` in
   `/proc/self/cgroup`; `<id>.desktop` is read from `$XDG_CONFIG_HOME`,
   then `$XDG_CONFIG_DIRS`, `autostart/`, the generator's order). If that
-  entry has `X-Flatpak` or `X-XDP-Autostart` (the portals write both), it
-  must name the requested app, else 125; an entry that cannot be read is
-  refused. Entries without either key (the user's own) bind nothing.
+  entry has `X-Flatpak` or `X-XDP-Autostart` (the portals write both), the
+  invocation must be `flatpak run` of that app, else 125, before anything
+  else is decided: also when the requested app is not a flatnix app (the
+  real flatpak would run a shell in an installed Flatpak app with options
+  of the caller's choice), for other subcommands and with
+  `hostFlatpak = "yield"`. An entry that cannot be read, or whose keys
+  name two apps, is refused. Entries without either key (the user's own, a
+  terminal's) bind nothing.
 
 Words injected in front of the caller's own id then gain nothing that its
 own `--command` (inside its closure) and arguments do not already give,
 as with Flatpak. Remaining gap: a launcher that sets neither signal (an
 autostart implementation other than the systemd generator, a non-GLib
-launcher that expands `%c` the same way) still lets an app start another
-flatnix app with arguments of its choice. With a real Flatpak the same
-injection reaches `flatpak run` options of apps the shim passes through
-(upstream). Covered by `cargo test` (`shim::tests`,
+launcher that expands `%c` the same way, a terminal that does not pass its
+environment on to the command) still lets an app start another app with
+arguments of its choice. A real Flatpak app's own lines reach the real
+flatpak with the options injected in front of its own id (upstream). Covered by `cargo test` (`shim::tests`,
 `tests/shim_cli.rs`), `eval-flatpak-shim`, `flatpak-shim-index`,
 `vm-background` (also the injections through both portals) and
 `vm-background-flatpak`.

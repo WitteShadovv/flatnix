@@ -74,8 +74,11 @@ The first release (v1). Everything below is new.
   put words in front of its own app id in its autostart entry or its
   launchers. The shim refuses `--file-forwarding` (host files) and, when it
   was started from a desktop entry it can identify (GLib's launch, a
-  systemd-xdg-autostart-generator unit), requires the app id to be the
-  entry's `X-Flatpak`/`X-XDP-Autostart` (no other flatnix app).
+  systemd-xdg-autostart-generator unit, also through a `Terminal=true`
+  entry's terminal), requires the invocation to be `flatpak run` of the
+  entry's `X-Flatpak`/`X-XDP-Autostart` app (no other flatnix or Flatpak
+  app, no other subcommand). Pass-through keeps the caller's SIGPIPE
+  disposition and gives the real flatpak `flatpak` as argv[0].
 - On by default without a system Flatpak; with `services.flatpak.enable`
   it is opt-in (`flatpakShim.enable = true` puts it in front of the
   system's `flatpak`), with a warning naming what does not work without it.

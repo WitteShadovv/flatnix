@@ -468,13 +468,16 @@ pub fn user_name() -> Option<String> {
 
 const MAX_ENTRY_SIZE: u64 = 1024 * 1024;
 
-/// The desktop entry GLib started this process from: `GIO_LAUNCHED_DESKTOP_FILE`,
-/// only if `GIO_LAUNCHED_DESKTOP_FILE_PID` is this process (GLib sets both
-/// for the launched process; its descendants inherit them).
-pub fn gio_origin(file: Option<&OsStr>, file_pid: Option<&OsStr>, pid: u32) -> Option<String> {
+/// The desktop entry GLib started this process or one of its ancestors
+/// from: `GIO_LAUNCHED_DESKTOP_FILE`, if absolute. GLib sets it with
+/// `GIO_LAUNCHED_DESKTOP_FILE_PID` for the process it launches, and the
+/// descendants inherit both; the pid is not required to be this process
+/// (an entry with `Terminal=true` puts a terminal in front, which runs the
+/// command in a child). An inherited entry that names no app binds nothing,
+/// and flatnix-run unsets both variables in its sandboxes.
+pub fn gio_origin(file: Option<&OsStr>) -> Option<String> {
     let f = file?.to_str()?;
-    let p = file_pid?.to_str()?.trim().parse::<u32>().ok()?;
-    (p == pid && f.starts_with('/')).then(|| f.to_string())
+    f.starts_with('/').then(|| f.to_string())
 }
 
 /// systemd's unit-name unescaping (`\xNN`).
@@ -527,11 +530,7 @@ pub fn autostart_entry(id: &str, config_home: Option<&str>, config_dirs: &[Strin
 /// autostart unit), from the process's environment and cgroup.
 pub fn launch_origins() -> Vec<String> {
     let mut v = vec![];
-    if let Some(f) = gio_origin(
-        std::env::var_os("GIO_LAUNCHED_DESKTOP_FILE").as_deref(),
-        std::env::var_os("GIO_LAUNCHED_DESKTOP_FILE_PID").as_deref(),
-        std::process::id(),
-    ) {
+    if let Some(f) = gio_origin(std::env::var_os("GIO_LAUNCHED_DESKTOP_FILE").as_deref()) {
         v.push(f);
     }
     let cgroup = read_small("/proc/self/cgroup", MAX_INFO_SIZE).unwrap_or_default();
@@ -558,31 +557,69 @@ pub fn launch_origins() -> Vec<String> {
     v
 }
 
-/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`) must be
-/// `app_id`; an entry that names no app binds nothing. An entry that cannot
-/// be read is refused.
-pub fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
+/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`), with
+/// the key that names it; None for an entry that names no app. An entry
+/// that cannot be read, or whose keys name different apps, is an error.
+pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String> {
     let data = match std::fs::metadata(entry) {
         Ok(m) if m.is_file() && m.len() <= MAX_ENTRY_SIZE => std::fs::read(entry).ok(),
         _ => None,
     }
     .ok_or_else(|| {
         format!(
-            "started from the desktop entry {}, which cannot be read; refusing to start {}",
-            entry, app_id
+            "started from the desktop entry {}, which cannot be read; refused",
+            entry
         )
     })?;
     let kf = KeyFile::parse(&String::from_utf8_lossy(&data));
+    let mut app: Option<(String, &'static str)> = None;
     for key in ["X-Flatpak", "X-XDP-Autostart"] {
         if let Some(v) = kf.get_string("Desktop Entry", key) {
-            if v.trim() != app_id {
-                return Err(format!(
-                    "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
-                    entry,
-                    v.trim(),
-                    key,
-                    app_id
-                ));
+            let v = v.trim().to_string();
+            match &app {
+                Some((a, k)) if *a != v => {
+                    return Err(format!(
+                        "started from the desktop entry {}, which names two apps ({} {}, {} {}); refused",
+                        entry, k, a, key, v
+                    ))
+                }
+                Some(_) => {}
+                None => app = Some((v, key)),
+            }
+        }
+    }
+    Ok(app)
+}
+
+/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`) must be
+/// `app_id`; an entry that names no app binds nothing. An entry that cannot
+/// be read is refused.
+pub fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
+    match origin_app(entry)? {
+        Some((a, key)) if a != app_id => Err(format!(
+            "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
+            entry, a, key, app_id
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// An invocation started from desktop entries (`launch_origins`): each
+/// entry that names an app allows only `run` of that app, whatever the
+/// shim would do with it next (a flatnix app, the real flatpak, another
+/// subcommand, `hostFlatpak = "yield"`). A portal-written line can carry
+/// other words in front of the app's own id.
+pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<(), String> {
+    for entry in origins {
+        match inv {
+            Invocation::Run(req) => check_origin(entry, &req.app_id)?,
+            _ => {
+                if let Some((a, key)) = origin_app(entry)? {
+                    return Err(format!(
+                        "started from the desktop entry {} of {} ({}), but its command line is not `flatpak run {}`; refused",
+                        entry, a, key, a
+                    ));
+                }
             }
         }
     }
@@ -799,7 +836,7 @@ pub fn verify_child(child_pid: i32, id: &str, app: &str) -> bool {
 /// `flatpak kill <instance|app>`: SIGKILL the sandbox of every matching
 /// running flatnix instance (Flatpak kills the child pid the same way).
 /// Returns the instance ids that were killed.
-pub fn kill(args: &[OsString], runtime_dir: &str) -> Result<Vec<String>, String> {
+pub fn kill(args: &[OsString], runtime_dir: &str, warn: &mut dyn FnMut(String)) -> Result<Vec<String>, String> {
     let mut target: Option<String> = None;
     for a in args {
         if is_global_flag(a) {
@@ -825,7 +862,7 @@ pub fn kill(args: &[OsString], runtime_dir: &str) -> Result<Vec<String>, String>
     let mut killed = vec![];
     for inst in matches {
         if !verify_child(inst.child_pid, &inst.id, &inst.app) {
-            crate::warn(&format!(
+            warn(format!(
                 "instance {}: pid {} is not that instance's sandbox; not killed",
                 inst.id, inst.child_pid
             ));
@@ -1134,21 +1171,15 @@ mod tests {
     #[test]
     fn launch_origin_signals() {
         let some = |s: &str| Some(OsString::from(s));
-        // GLib's variables only for the launched process itself
+        // GLib's entry, also inherited (whatever GIO_LAUNCHED_DESKTOP_FILE_PID
+        // says: a Terminal=true entry runs the line in the terminal's child)
         assert_eq!(
-            gio_origin(some("/h/a.desktop").as_deref(), some("42").as_deref(), 42).as_deref(),
+            gio_origin(some("/h/a.desktop").as_deref()).as_deref(),
             Some("/h/a.desktop")
         );
-        assert_eq!(
-            gio_origin(some("/h/a.desktop").as_deref(), some("41").as_deref(), 42),
-            None
-        );
-        assert_eq!(gio_origin(some("/h/a.desktop").as_deref(), None, 42), None);
-        assert_eq!(
-            gio_origin(some("a.desktop").as_deref(), some("42").as_deref(), 42),
-            None
-        );
-        assert_eq!(gio_origin(None, some("42").as_deref(), 42), None);
+        assert_eq!(gio_origin(some("a.desktop").as_deref()), None);
+        assert_eq!(gio_origin(some("").as_deref()), None);
+        assert_eq!(gio_origin(None), None);
         // systemd-xdg-autostart-generator units (cgroup v2 and v1 lines)
         let u = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.flatnix.Vm@autostart.service\n";
         assert_eq!(autostart_unit_id(u).as_deref(), Some("org.flatnix.Vm"));
@@ -1217,6 +1248,70 @@ mod tests {
         assert!(check_origin(t.0.to_str().unwrap(), "org.a.App").is_err());
         let big = w("big.desktop", &"#".repeat(MAX_ENTRY_SIZE as usize + 1));
         assert!(check_origin(&big, "org.a.App").is_err());
+    }
+
+    #[test]
+    fn launch_checks() {
+        let t = tmp("launch");
+        let w = |name: &str, body: &str| {
+            let p = t.0.join(name);
+            std::fs::write(&p, body).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        let own = w(
+            "evil.desktop",
+            "[Desktop Entry]\nX-XDP-Autostart=org.evil.App\nX-Flatpak=org.evil.App\n",
+        );
+        let term = w("term.desktop", "[Desktop Entry]\nExec=xterm\nTerminal=false\n");
+        let inv = |a: &[&str]| classify(&os(a));
+        let ok =
+            |o: &[&String], a: &[&str]| check_launch(&o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &inv(a));
+        // no origin, or one naming no app: anything
+        for a in [&["run", "org.victim.App"][..], &["install", "x"], &["ps"]] {
+            assert!(ok(&[], a).is_ok());
+            assert!(ok(&[&term], a).is_ok());
+        }
+        // the app's own run
+        assert_eq!(check_origin(&own, "org.evil.App"), Ok(()));
+        assert!(ok(&[&own], &["run", "--command=x", "org.evil.App", "a"]).is_ok());
+        assert!(ok(&[&term, &own], &["run", "org.evil.App"]).is_ok());
+        // words in front of its id: another app, flatnix or not, or what is
+        // not a run at all
+        for a in [
+            &["run", "--command=sh", "org.victim.App", "-c", "x", "org.evil.App"][..],
+            &[
+                "run",
+                "--command=sh",
+                "--filesystem=host",
+                "org.flathub.Some",
+                "-c",
+                "x",
+                "org.evil.App",
+            ],
+            &["run", "--command=sh", "org.victim.App/x86_64/stable/x", "org.evil.App"],
+            &["install", "org.evil.App"],
+            &["ps"],
+            &["kill", "org.evil.App"],
+        ] {
+            let e = ok(&[&own], a).unwrap_err();
+            assert!(e.contains("org.evil.App") && e.contains("refused"), "{:?}: {}", a, e);
+            assert!(ok(&[&term, &own], a).is_err(), "{:?}", a);
+        }
+        // an entry naming two apps, or one that cannot be read
+        let two = w(
+            "two.desktop",
+            "[Desktop Entry]\nX-XDP-Autostart=org.evil.App\nX-Flatpak=org.victim.App\n",
+        );
+        assert!(origin_app(&two).is_err());
+        assert!(ok(&[&two], &["run", "org.evil.App"]).is_err());
+        assert!(ok(&[&two], &["run", "org.victim.App"]).is_err());
+        let gone = t.0.join("gone.desktop").to_str().unwrap().to_string();
+        assert!(ok(&[&gone], &["ps"]).is_err());
+        assert_eq!(
+            origin_app(&own).unwrap(),
+            Some(("org.evil.App".to_string(), "X-Flatpak"))
+        );
+        assert_eq!(origin_app(&term).unwrap(), None);
     }
 
     fn cfg(store: &str, indexes: Vec<String>) -> Config {
@@ -1423,10 +1518,10 @@ mod tests {
         assert_eq!(out, format!("17\torg.example.App\t{}\n", pid));
         assert!(ps(&os(&["--columns=instance,bogus"]), rt, false).is_err());
         // a forged instance naming a non-sandbox process is not killed
-        assert!(kill(&os(&["org.example.App"]), rt).is_err());
+        assert!(kill(&os(&["org.example.App"]), rt, &mut |_| {}).is_err());
         assert!(alive(pid));
-        assert!(kill(&os(&["org.example.Nope"]), rt).is_err());
-        assert!(kill(&os(&[]), rt).is_err());
+        assert!(kill(&os(&["org.example.Nope"]), rt, &mut |_| {}).is_err());
+        assert!(kill(&os(&[]), rt, &mut |_| {}).is_err());
         let _ = child.kill();
         let _ = child.wait();
     }

@@ -100,7 +100,8 @@ fn shim(cfg: &str, args: &[&str]) -> std::process::Output {
 }
 
 /// The shim as GLib launches a desktop entry: GIO_LAUNCHED_DESKTOP_FILE,
-/// and GIO_LAUNCHED_DESKTOP_FILE_PID = the shim's pid (`same_pid`) or not.
+/// and GIO_LAUNCHED_DESKTOP_FILE_PID = the shim's pid (`same_pid`) or an
+/// ancestor's (a descendant of the launched process, e.g. a terminal's).
 fn shim_from_entry(cfg: &str, entry: &Path, same_pid: bool, args: &[&str]) -> std::process::Output {
     let pid = if same_pid { "$$" } else { "1" };
     Command::new("/bin/sh")
@@ -284,8 +285,17 @@ fn the_launching_entry_must_be_for_the_app() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("org.other.App"), "{:?}", o);
     assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
     assert!(lines(&d.0.join("flatpak.argv")).is_none());
-    // the variables of an ancestor's launch (another pid) bind nothing
+    // GLib's variables bind in a descendant of the launched process too
+    // (an entry with Terminal=true: the terminal runs the line in a child)
     let o = shim_from_entry(&cfg, &other, false, &args);
+    assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("org.other.App"), "{:?}", o);
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
+    // ... while an inherited entry that names no app (a terminal's own)
+    // binds nothing
+    let term = d.0.join("terminal.desktop");
+    std::fs::write(&term, "[Desktop Entry]\nName=t\nExec=xterm\n").unwrap();
+    let o = shim_from_entry(&cfg, &term, false, &args);
     assert!(o.status.success(), "{:?}", o);
     assert_eq!(
         lines(&d.0.join("flatnix-run.argv")).unwrap(),
@@ -302,4 +312,142 @@ fn the_launching_entry_must_be_for_the_app() {
     let o = shim_from_entry(&cfg, &d.0.join("gone.desktop"), true, &args);
     assert_eq!(o.status.code(), Some(125), "{:?}", o);
     assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
+}
+
+#[test]
+fn the_launching_entry_binds_every_invocation() {
+    if !have_sh() {
+        return;
+    }
+    // org.example.App's autostart entry; its line is what the app asked
+    // for, with words in front of its own id
+    for (real, mode) in [(true, "dispatch"), (true, "yield"), (false, "dispatch")] {
+        let d = tmp(&format!("bind-{}-{}", real, mode));
+        let real = real.then(|| stub(&d.0, "flatpak"));
+        let (cfg, _) = setup(&d.0, real.as_deref(), mode);
+        let own = d.0.join("org.example.App.desktop");
+        std::fs::write(
+            &own,
+            "[Desktop Entry]\nName=a\nX-XDP-Autostart=org.example.App\nX-Flatpak=org.example.App\n",
+        )
+        .unwrap();
+        for args in [
+            // a non-flatnix app id: the real flatpak would run a shell in it
+            &[
+                "run",
+                "--command=sh",
+                "--filesystem=host",
+                "org.other.App",
+                "-c",
+                "x",
+                "org.example.App",
+            ][..],
+            &[
+                "run",
+                "--command=sh",
+                "--file-forwarding",
+                "org.other.App",
+                "@@",
+                "/etc/shadow",
+                "@@",
+                "org.example.App",
+            ],
+            // what the shim leaves to the real flatpak as not a run
+            &[
+                "run",
+                "--command=sh",
+                "org.other.App/x86_64/stable/x",
+                "org.example.App",
+            ],
+            &["install", "--user", "x", "org.example.App"],
+            &["ps"],
+            &["kill", "org.example.App"],
+        ] {
+            for same_pid in [true, false] {
+                let o = shim_from_entry(&cfg, &own, same_pid, args);
+                assert_eq!(o.status.code(), Some(125), "{} {:?}: {:?}", mode, args, o);
+                assert!(
+                    String::from_utf8_lossy(&o.stderr).contains("org.example.App"),
+                    "{:?}",
+                    o
+                );
+                assert!(lines(&d.0.join("flatpak.argv")).is_none(), "{} {:?}", mode, args);
+                assert!(lines(&d.0.join("flatnix-run.argv")).is_none(), "{} {:?}", mode, args);
+            }
+        }
+        // the app's own line still runs (in yield mode: by the real flatpak)
+        let o = shim_from_entry(&cfg, &own, false, &["run", "--command=x", "org.example.App", "a"]);
+        assert!(o.status.success(), "{} {:?}", mode, o);
+        let ran = if mode == "yield" {
+            "flatpak.argv"
+        } else {
+            "flatnix-run.argv"
+        };
+        assert!(lines(&d.0.join(ran)).is_some(), "{}", mode);
+        // an entry naming two apps is refused
+        let two = d.0.join("two.desktop");
+        std::fs::write(
+            &two,
+            "[Desktop Entry]\nX-XDP-Autostart=org.example.App\nX-Flatpak=org.other.App\n",
+        )
+        .unwrap();
+        let o = shim_from_entry(&cfg, &two, true, &["run", "org.example.App"]);
+        assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    }
+}
+
+/// A real flatpak that is bash (from PATH; /bin/sh may be a multi-call
+/// binary that dispatches on argv[0]): `flatpak -c <script>` runs the
+/// script with $0 = the argv[0] it was given.
+fn sh_as_real_flatpak(d: &Path) -> Option<String> {
+    let bash = std::env::var_os("PATH")?
+        .to_str()?
+        .split(':')
+        .map(|p| Path::new(p).join("bash"))
+        .find(|p| p.is_file())?;
+    let link = d.join("flatpak");
+    std::os::unix::fs::symlink(std::fs::canonicalize(bash).ok()?, &link).ok()?;
+    Some(link.to_str()?.to_string())
+}
+
+#[test]
+fn pass_through_keeps_argv0_and_sigpipe() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("fidelity");
+    let Some(real) = sh_as_real_flatpak(&d.0) else {
+        return;
+    };
+    let (cfg, _) = setup(&d.0, Some(&real), "dispatch");
+    let out = d.0.join("out");
+    let script = format!(
+        "printf '%s\\n' \"$0\" > {o}; while read -r k v; do [ \"$k\" = SigIgn: ] && echo \"$v\"; done < /proc/$$/status >> {o}; true",
+        o = out.display()
+    );
+    let sigpipe_ignored = |ignore: bool| -> (String, bool) {
+        let mut c = Command::new(BIN);
+        c.arg(format!("--flatnix-config={}", cfg))
+            .args(["--", "-c", &script])
+            .env("PATH", "")
+            .env_remove("GIO_LAUNCHED_DESKTOP_FILE");
+        if ignore {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: signal(2) is async-signal-safe.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                    Ok(())
+                });
+            }
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{:?}", o);
+        let l = lines(&out).unwrap();
+        let mask = u64::from_str_radix(l[1].trim(), 16).unwrap();
+        (l[0].clone(), mask & (1 << (libc::SIGPIPE - 1)) != 0)
+    };
+    // a caller's SIG_IGN reaches the real flatpak, and so does SIG_DFL
+    assert_eq!(sigpipe_ignored(true), ("flatpak".to_string(), true));
+    assert_eq!(sigpipe_ignored(false), ("flatpak".to_string(), false));
 }

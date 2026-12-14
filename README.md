@@ -1054,11 +1054,13 @@ What the shim honours for a flatnix app:
   autostart or launcher line to get host files of its choice. flatnix's own
   desktop entries open files without it.
 - When the shim was started from a desktop entry it can identify (GLib's
-  launch, including the portal's `Launch` and `gio launch`, or a
-  systemd-xdg-autostart-generator unit) and that entry names an app
-  (`X-Flatpak`, `X-XDP-Autostart`, which the portals write), the app ID
-  must be that app: an app cannot use its autostart entry or its launchers
-  to start another flatnix app. Launchers that give neither signal (other
+  launch, including the portal's `Launch`, `gio launch` and entries with
+  `Terminal=true`, or a systemd-xdg-autostart-generator unit) and that
+  entry names an app (`X-Flatpak`, `X-XDP-Autostart`, which the portals
+  write), the invocation must be `flatpak run` of that app, whether or not
+  it is a flatnix app: an app cannot use its autostart entry or its
+  launchers to start another app, flatnix or Flatpak, or to reach the real
+  `flatpak` otherwise. Launchers that give neither signal (other
   autostart implementations) are not checked; see
   [architecture.md §6.15](docs/architecture.md).
 - `--arch` (and `<id>/<arch>/<branch>`) must be the app's arch. `--branch`,
