@@ -486,7 +486,7 @@ names under `security.flatnix`.
 | `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
-| `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `userns` seccomp variant (README "Firefox-based browsers"); never set by flatnix; a build error with `chromiumSandbox = "zypak"`; report `CHECK` |
+| `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; README "Firefox-based browsers"); never set by flatnix; a build error with `chromiumSandbox = "zypak"`; report `CHECK` |
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
 enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user

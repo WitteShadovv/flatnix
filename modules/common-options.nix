@@ -854,28 +854,44 @@ let
           type = types.bool;
           default = false;
           description = ''
-            Let the app create user namespaces (and, in them, mount, pid,
-            network and IPC namespaces and `chroot`), for apps that build
-            their own sandbox from them, e.g. Gecko-based browsers (Firefox,
-            LibreWolf, Thunderbird): their content processes then get their
-            own namespaces and chroot inside flatnix's sandbox. Drops
-            `--disable-userns` and uses the flatnix-only `nsnomount`
-            seccomp variant of the app's filter: `unshare`, `chroot` and
-            `clone(CLONE_NEWUSER)` are allowed, the mount syscalls
-            (`mount`, `umount2`, `pivot_root`) stay blocked, unlike the
-            cli sandbox's `allowUserNamespaces`. Everything else of the
-            sandbox is unchanged. Never set automatically. The cost: the
-            kernel's user-namespace attack surface for this app, and
-            services that identify a directly connected client by its
-            `/proc/<pid>/root/.flatpak-info` (PipeWire and its PulseAudio
-            server, a compositor without the Wayland security context) can
-            be shown a chrooted process without that file or with a forged
-            one, so the app can pass for a host app or another app; portals
-            and D-Bus are not affected. Spawn requests that join
-            the app's pid namespace (zypak, `--share-pids`) are refused, and
-            together with `chromiumSandbox = "zypak"` it is a build error.
-            See the README section "Firefox-based browsers". The report
-            marks the app with a `CHECK`.
+            Let the app create user namespaces and `chroot`, for apps that
+            build their own sandbox from them: Gecko-based browsers and
+            mail clients (Firefox, LibreWolf, Thunderbird, ...). Without it
+            (the default, as on Flathub) Gecko keeps its seccomp-bpf filter
+            and file broker, but its content processes share the browser's
+            namespaces and root directory. With it they also get their own
+            user, network and IPC namespaces and a `chroot` into an empty
+            directory.
+
+            What changes: bwrap gets no `--disable-userns`, and the filter
+            is the flatnix-only `nsnomount` variant of the app's filter.
+            `clone(CLONE_NEWUSER)`, `unshare` and `chroot` are allowed;
+            `mount`, `umount`, `umount2`, `pivot_root`, `setns`, `clone3`
+            and the new mount API stay blocked (the cli sandbox's
+            `allowUserNamespaces` also allows the mount calls). Everything
+            else of the sandbox is unchanged.
+
+            What it costs: (1) more kernel attack surface: the app reaches
+            the kernel's user-namespace code, as the browser does without
+            any sandbox. (2) With `chroot` a compromised app can hide or
+            forge its `/.flatpak-info` towards services that identify a
+            directly connected client by `/proc/<pid>/root/.flatpak-info`:
+            PipeWire (`xdg-run/pipewire-0`: a hidden identity gets a host
+            app's unrestricted access to cameras, microphones and
+            screen-cast streams), PipeWire's PulseAudio server, and Wayland
+            compositors without the security context. Portals, D-Bus,
+            Spawn and compositors with the security context are not
+            affected. Flatpak forbids user namespaces for this class of
+            problem. (3) Spawn requests that would join the app's pid
+            namespace (zypak, `--share-pids`) are refused, and together
+            with `chromiumSandbox = "zypak"` it is a build error.
+
+            Never set automatically. Recommended with
+            `permissions = [ "--nofilesystem=xdg-run/pipewire-0" ]`:
+            camera and screen sharing still work through the portals. The
+            report marks the app with a `CHECK`. See the README section
+            "Firefox-based browsers" for the evidence, a decision table and
+            how to read the `CHECK`.
           '';
         };
       };
