@@ -41,6 +41,8 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
+- [Theming](#theming)
 - [Debugging](#debugging)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
 - [Using the library directly](#using-the-library-directly)
@@ -90,6 +92,53 @@ Flatpak. The guarantee is no stronger than the permissions involved: an app
 that Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, just as it can under Flatpak.
 
+Two defaults are stricter than Flatpak
+([`docs/wayland-only.md`](docs/wayland-only.md)):
+
+- **X11 policy** (`x11 = "wayland-preferred"`): an app that declares
+  Wayland (`--socket=wayland`, also conditionally) never gets X11 while the
+  session has a Wayland display. Its `x11` grant becomes `fallback-x11`, so
+  on a session without Wayland it still gets X11, as Flatpak's
+  `fallback-x11` does. Apps without Wayland keep X11, and the report marks
+  them `CHECK: X11 app`. The policy only takes grants away: it never adds
+  `wayland` to an app that did not ask for it, and it sets no
+  toolkit-specific variables or arguments (an x11-only app gets Wayland
+  only through `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the
+  4197 Flathub apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
+  at most 907 do (the `x11`-only apps), with `x11 = "deny"` none, provided
+  Landlock is in effect for the apps that share the network (below).
+  **This breaks apps that need X11 although they declare Wayland too**
+  (Flatpak's meaning of `wayland` + `x11` without `fallback-x11`), see
+  Known gaps; the report marks every rewritten app
+  `CHECK: x11 -> fallback-x11`.
+- **Landlock IPC scoping** (`landlock = "auto"`, Linux 6.12+): the sandbox
+  cannot connect to abstract unix sockets created outside it nor signal
+  processes outside it. Under Flatpak an app with `--share=network` shares
+  the host's network namespace and with it every abstract socket on the
+  host: the X server's `@/tmp/.X11-unix/X0` (so taking the X11 socket away
+  would not stop such an app from talking to the X server), legacy abstract
+  D-Bus/IBus sockets, other sandboxes' sockets. 2593 Flathub apps share the
+  network. Path sockets (Wayland, PipeWire/PulseAudio, the D-Bus proxy,
+  ssh/gpg agents, Chromium's singleton socket) are not affected. One
+  exception: an app that is granted a local X11 display *and* the network
+  gets only the signal scope, because libxcb does not fall back from a
+  refused abstract X socket to the path one; the report says so.
+
+  **Without Landlock** (an older kernel, Landlock not in `lsm=`, or
+  `landlock = "off"`) the X11 policy still removes the X11 socket and
+  `DISPLAY`, but an app with `--share=network` can still reach the X
+  server's abstract socket, as under Flatpak; X servers that accept local
+  clients without a cookie (wlroots' Xwayland) then give it full X11
+  access. The launcher prints a warning on every such launch when `DISPLAY`
+  names a local display, and the report has a `CHECK` for
+  `landlock = "off"`. Under `x11 = "deny"` an app with the network fails
+  closed instead: `landlock = "auto"` then acts like `"require"` and refuses
+  to start (exit 126) without Landlock; on a kernel older than 6.12 that is
+  every network app under `x11 = "deny"`. `apps.<name>.landlock = "off"`
+  accepts the risk for one app (the error says so); the default
+  `wayland-preferred` never refuses, it warns. `landlock = "require"`
+  refuses for every app.
+
 **What a sandboxed package ships is untrusted too.** Flatpak ties an app ID
 to the remote that signed the app; a Nix package names its own desktop and
 metainfo IDs. So flatnix:
@@ -112,6 +161,20 @@ metainfo IDs. So flatnix:
 
 `filesystems=home`/`host` with write access stays as powerful as under
 Flatpak: such an app can edit your shell start-up files.
+
+**Host theming is read-only exposure Flatpak does not do.** With
+`hostTheming` (the default) every app can read your GTK themes, KDE colour
+schemes, the icon and cursor themes in your home directory and your toolkit
+configuration (`~/.config/gtk-3.0`, `gtk-4.0`, `kdeglobals`, and the
+configuration and theme directories named like the selected Qt plugins),
+but not GTK's `bookmarks`. A Qt app also
+gets the Qt platform-theme and style plugins your environment selects, as
+code from your Nix profiles' store paths (never from a writable directory).
+A symlink in those directories is followed only into the store or into your
+theme directories, never to another host path. An app that can *write* any
+of them (a `home` or `xdg-config` grant) can already change what your
+unsandboxed GTK and Qt apps load. `hostTheming = false` gives Flatpak's
+behaviour (see [Theming](#theming)).
 
 **Some decisions rest on what a package declares.** A package that is part
 of the desktop session cannot work sandboxed: a system component (it ships a
@@ -167,7 +230,8 @@ entries`, with all their `Exec` lines.
 
 - The namespace setup: user namespace with `--disable-userns`, pid, ipc,
   net. The mount order is the same and the root is a tmpfs.
-- The seccomp filters: the 16 variants, byte-identical. This was checked
+- The seccomp filters: the 16 variants, byte-identical (the flatnix-only
+  `userns` variants exist only for cli sandboxes with `allowUserNamespaces`). This was checked
   against the BPF that `flatpak run` passes to bwrap on x86_64.
 - `/.flatpak-info`, the instance directories, the `.ref` locks,
   `bwrapinfo.json`, the per-app `tmp`/`xdg-run` directories and Flatpak's
@@ -192,11 +256,14 @@ entries`, with all their `Exec` lines.
 | host environment | an **allowlist** of variables | everything except an unset list |
 | root filesystem | remounted read-only, with `$HOME` as a tmpfs (`hardening.readOnlyRoot`) | writable tmpfs |
 | GPU, fonts, icons | host `/run/opengl-driver` and NixOS fontconfig; the icon themes from your profiles | GL extensions, runtime fonts |
+| themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-dir guard | extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | — |
 | app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
 | Flathub grants that run code on the host | not applied unless you grant them per app | applied |
 | `flatpak override` / Flatseal files | their restrictions apply, their grants do not | both apply |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
+| X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
+| abstract unix sockets, signals | Landlock scopes both to the sandbox (`landlock = "auto"`, Linux 6.12+) | shared with the host netns (`--share=network`); signals only limited by the pid namespace |
 
 The strict default profile is `--share=ipc --socket=wayland
 --socket=fallback-x11 --device=dri`: a window and the GPU, but no network,
@@ -224,15 +291,23 @@ the FileChooser and Documents portals.
   `apps.<name>.spawn = "none"` turns Spawn off for one app. flatnix runs its own
   copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
   does not touch a Flatpak installation. **With `services.flatpak.enable`
-  the build fails until you choose**, because both portals need the same
-  bus name: `spawn.interceptFlatpakPortal = true` (opt-in: the system's
-  flatpak-portal starts `flatnix-spawn`, which passes real Flatpak apps'
-  Spawn calls to the real `flatpak` unchanged) or `spawn.enable = false`.
-  Standalone Home Manager makes the same check when it activates. A
-  package that brings its own `org.freedesktop.portal.Flatpak` service
-  without `services.flatpak.enable` (e.g. `flatpak` in
+  Spawn for flatnix apps is off, with a warning**, because both portals
+  need the same bus name and flatnix gives way: its own service is not
+  installed and Flatpak is untouched. Then flatnix apps that start
+  processes through Spawn cannot (their Spawn calls fail); other apps and
+  real Flatpak apps are unaffected. The report says
+  `Spawn: off (Flatpak enabled, see warning)` and marks apps that ask for
+  Spawn. Set `spawn.interceptFlatpakPortal = true` to get Spawn anyway
+  (opt-in: the system's flatpak-portal starts `flatnix-spawn`, which
+  passes real Flatpak apps' Spawn calls to the real `flatpak` unchanged),
+  or `spawn.enable = false` to silence the warning. Standalone Home
+  Manager does the same when activation finds a host Flatpak's portal
+  (the activation prints the warning and succeeds). An explicit
+  `spawn.enable = true` next to Flatpak, without the interception, is an
+  error. A package that brings its own `org.freedesktop.portal.Flatpak`
+  service without `services.flatpak.enable` (e.g. `flatpak` in
   `environment.systemPackages` or a user's packages) fails the NixOS build
-  with the same choices. After a switch that changes the Spawn
+  with the choices. After a switch that changes the Spawn
   configuration, run `systemctl --user restart flatnix-flatpak-portal`
   (on NixOS with `interceptFlatpakPortal`: `flatpak-portal`; standalone
   Home Manager always uses `flatnix-flatpak-portal`), or wait until the
@@ -261,10 +336,12 @@ the FileChooser and Documents portals.
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
 - **No theme extensions.** Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
-  extensions have no equivalent. Icon themes from your Nix profiles are
-  mounted; GTK themes in `~/.themes` need a `--filesystem=~/.themes:ro`
-  grant; `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed through, but
-  the plugins they name work only if the app's closure has them.
+  extensions have no equivalent; host theming mounts the host's themes and
+  Qt theme plugins instead ([Theming](#theming)). A Qt plugin is only used
+  when it was linked against the very qtbase build the app runs; with apps from
+  another nixpkgs than your profiles' plugins, qt5ct, qt6ct, Kvantum and
+  KDE's platform theme do not apply (the `gtk3` and `xdgdesktopportal`
+  platform themes are part of qtbase and always work).
 - **Document portal checks the installed Flatpak.** For FileChooser
   exports the portal asks the *installed Flatpak* with the same app ID for
   its file access, not flatnix. With a broader Flathub copy installed it may
@@ -291,9 +368,10 @@ the FileChooser and Documents portals.
   package's own bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`)
   are **not applied**: a package does not pick its own sandbox grants;
   the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or
-  `permissions` grant what is needed. A package with two different
-  bubblewrap scripts is refused (one init, one `runScript`). The other game launchers stay in the built-in excludes until
-  each has its own VM test; `extraPackagesToWrap` sandboxes one anyway.
+  `permissions` grant what is needed. Each launcher of a package runs its
+  own `runScript`; one whose program cannot be told apart fails the build.
+  The other game launchers stay in the built-in excludes until each has
+  its own VM test; `extraPackagesToWrap` sandboxes one anyway.
   `fhs.enable = false` passes every FHS package through unsandboxed
   instead.
 - **Steam** (`programs.steam.enable`) runs sandboxed as
@@ -310,11 +388,21 @@ the FileChooser and Documents portals.
   the same ID); a library in `~/.local/share/Steam` is not visible until
   you move it there or grant it
   (`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ]`).
-  The Spawn service must be on (`security.flatnix.spawn.enable`, the NixOS
-  default); after enabling it run `systemctl --user restart flatpak-portal`
-  (or `flatnix-flatpak-portal`) once. Offline only Steam's bootstrap is
-  tested; see the manual checklist in `tests/vm/README.md` before relying
-  on it. `exclude = [ "steam" ]` restores the unsandboxed Steam.
+  `apps.steam.spawn = "all"` needs Spawn to be available
+  (`security.flatnix.spawn.available`, shown as `Spawn:` at the top of the
+  report). It is by default, but not next to `services.flatpak.enable`:
+  there set `security.flatnix.spawn.interceptFlatpakPortal = true;`
+  (standalone Home Manager with a host Flatpak: also `spawn.realFlatpak`).
+  Without Spawn, Steam is still sandboxed (flatnix never unwraps it for
+  that), but every Spawn call of Steam fails: pressure-vessel cannot start
+  games on the Steam Linux Runtime (every Proton game), and Steam's
+  start-up check fails as without `spawn = "all"` (expected to stop Steam
+  with its error message before the client starts; [unverified]). The
+  report marks Steam with a `CHECK`. After turning Spawn on run
+  `systemctl --user restart flatpak-portal` (or `flatnix-flatpak-portal`)
+  once. Offline only Steam's bootstrap is tested; see the manual
+  checklist in `tests/vm/README.md` before relying on it.
+  `exclude = [ "steam" ]` restores the unsandboxed Steam.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
   A component that uses only one privileged Wayland protocol (a launcher or
@@ -336,9 +424,49 @@ the FileChooser and Documents portals.
   per-app runtime directories. This is intended: they have the same
   identity. An app ID that only the package claims (no corroborated Flathub
   match, no `appId` override) is refused while such a Flatpak is installed.
-- **Not yet exercised in tests:** pcsc, cups, gpg-agent forwarding,
+- **X11 policy: apps that declare Wayland but need X11.** Under Flatpak,
+  `wayland` + `x11` without `fallback-x11` means "X11 even on Wayland", and
+  `wayland-preferred` (the default) rewrites exactly that. Apps whose
+  toolkit has no Wayland backend, or that pick an X11 backend themselves,
+  then have no display on a Wayland session: Java AWT/Swing apps exit
+  ("No X11 DISPLAY") or run headless without a window, SDL apps that select
+  SDL's x11 video driver fail to initialise, apps run through Wine's X11
+  driver or an X11-only game client have no window, and apps that force a
+  toolkit backend in their own environment (for example `GDK_BACKEND=x11`)
+  fail the same way. GTK 3/4, Qt 5/6 and current Electron/Chromium apps
+  (Electron 38 and Chromium 140 and later default to
+  `--ozone-platform=auto`) work natively on Wayland; flatnix sets no
+  toolkit-specific variables, so an older Electron app that only uses
+  Wayland when told to needs that variable or argument in its own
+  `apps.<name>.environment` or `apps.<name>.permissions`. Closure contents cannot tell these apart (a JVM or SDL closure
+  contains libwayland too), and flatnix ships no per-app list: the report
+  marks every rewritten app `CHECK: x11 -> fallback-x11`, and
+  `apps.<name>.x11 = "flatpak"` gives such an app its X11 back (or unset
+  the variable with `apps.<name>.environment`). `x11 = "flatpak"` restores
+  Flatpak's behaviour for all apps.
+- **X11 policy: TCP X displays.** The policy and Landlock keep an app off
+  the local X server's unix sockets (path and abstract), not off TCP. An X
+  server that listens on TCP (Xorg or Xwayland with `-listen tcp`,
+  `ssh -X`/`-Y` forwarding on `localhost:60<n>`, a remote display) stays
+  reachable for every app with `--share=network`, under `x11 = "deny"` as
+  well; Landlock cannot reasonably filter TCP ports here. The X server
+  still asks for its cookie, so this is full X11 access only for an app
+  that can also read the X authority file: one with
+  `--filesystem=home` or `host` (`~/.Xauthority`, or wherever `$XAUTHORITY`
+  points below the home directory), or an X server that accepts clients
+  without a cookie (`xhost +`, `-ac`). The report marks such apps
+  `CHECK: X11 withheld, but network + home access`. On a host that must
+  not expose X11, do not let the X server listen on TCP (the default of
+  current Xorg and Xwayland) and do not forward X11 over ssh; otherwise
+  narrow the app's home access or its network.
+- **Two instances of one network app** cannot reach each other's abstract
+  sockets (each launch is its own Landlock domain). Path sockets, which
+  apps normally use for single-instance handling, work.
+  `apps.<name>.landlock = "off"` restores Flatpak's behaviour for an app.
+- **Not yet exercised in tests:** pcsc, cups,
   `per-app-dev-shm`, an X11 session on a real Xorg server (X11 is tested
-  under Xwayland), remote and TCP X11 displays, PulseAudio itself (sound is
+  under Xwayland), remote X11 displays (a local TCP X display is covered
+  by `vm-landlock`), PulseAudio itself (sound is
   tested with PipeWire's pulse server), real GPU hardware and its drivers
   (the GPU path is tested with Mesa's software renderers; the 32-bit driver
   closure is only evaluated), Home Manager setups other than the tested
@@ -435,7 +563,16 @@ not adopted, Flathub grants that were not applied, D-Bus services a wrapper
 removed, a system component whose launcher entries stay unsandboxed, a
 launcher script that starts an app by store path, or a Chromium/Electron
 app (with "Chromium's own sandbox is DISABLED" when flatnix turned it off,
-see Known gaps). The sections `Unsandboxed: desktop components` and
+see Known gaps), an X11 app (`CHECK: X11 app`: it can read the input of
+other X11 apps), an app that `x11 = "deny"` leaves without a display, an app
+with X11 and the network that keeps the host's abstract sockets
+(`CHECK: X11 + network`), an app whose X11 grant the policy rewrote
+(`CHECK: x11 -> fallback-x11`: it has no X11 on a Wayland session and may
+need it, see Known gaps) or an app the policy withholds X11 from although
+`landlock = "off"` leaves the X server's abstract socket reachable
+(`CHECK: X11 withheld, but landlock = off`) or although it has the network
+and the home directory, so that an X server on TCP stays usable to it
+(`CHECK: X11 withheld, but network + home access`, see Known gaps). The sections `Unsandboxed: desktop components` and
 `Unsandboxed: launcher entries` at the end list what stays unsandboxed
 because of what a package declares, with the evidence. Lines marked `NOTE` (and the
 `broadGrants` list at the end) are apps that keep a
@@ -485,15 +622,19 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `fhs.enable` | `true` | sandbox `buildFHSEnv` packages in FHS mode (`false`: pass them through) |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
 | `wayland.securityContext` | `"auto"` | `auto`, `require` or `off` |
+| `x11` | `"wayland-preferred"` | X11 policy: `flatpak` (as declared), `wayland-preferred` (no X11 for apps that declare Wayland while Wayland is available; breaks apps that need X11 anyway, see Known gaps), `deny` (no X11 at all; apps with the network need Landlock) |
+| `landlock` | `"auto"` | Landlock scoping of abstract unix sockets and signals: `auto`, `require` or `off` |
 | `systemdScope` | `true` | one transient scope per app instance |
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
-| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` set `interceptFlatpakPortal` or turn this off |
-| `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
+| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes, relaunches) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
+| `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report. `apps.<name>.spawn` (e.g. Steam's `"all"`) only works when this is `true` |
+| `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
 | `spawn.defaultAccess` | `"sandbox"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` (sub-sandboxes, strictly narrower) or `all` (also relaunches; Steam needs it) |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |
 | `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |
+| `hostTheming` | `true` | show the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and selected Qt theme plugins to apps, read-only ([Theming](#theming)); per app: `apps.<name>.hostTheming` |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
 | `wrapSystemdPackages` (NixOS) | `true` | also wrap `systemd.packages` |
@@ -501,6 +642,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `extraHostClosureRoots` (NixOS) | `[ ]` | extra roots for `/etc/flatnix/host.json` |
 | `package`, `database`, `seccompFilters` | from this repo | launcher, Flathub DB, BPF filters |
 | `wrapPackage` (read-only) | | the configured wrap function, for packages set elsewhere |
+| `cli.<name>` | `{ }` | opt-in sandboxes for command-line tools, see [below](#sandboxing-cli-tools-and-coding-agents) |
+| `cliShell.default` | `null` | the `cli` entry `flatnix-shell` uses without `-s` |
 
 Escape hatches:
 
@@ -549,6 +692,18 @@ security.flatnix.apps = {
   # no Spawn at all (the default, spawn.defaultAccess, is "sandbox")
   someotherapp.spawn = "none";
 
+  # Flatpak's behaviour: none of the host's themes or toolkit configuration
+  someotherapp.hostTheming = false;
+
+  # raw X11 next to Wayland for one app (any x11 grant in `permissions`
+  # is rewritten by the X11 policy), or no X11 at all for another
+  x11app.x11 = "flatpak";
+  anotherapp.x11 = "deny";
+
+  # an app that needs abstract unix sockets of the host or of its own
+  # other instances (Flatpak's behaviour)
+  legacyapp.landlock = "off";
+
   # don't wrap this one at all
   gimp.enable = false;
 };
@@ -592,6 +747,293 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Sandboxing CLI tools and coding agents
+
+Terminal programs are not sandboxed by `enable`: a compiler or `grep` must
+see your files. For tools that act on their own, such as coding agents
+that read a project, run commands and talk to a remote service, you can
+opt in per tool (independent of `enable`):
+
+```nix
+security.flatnix.cli.my-agent = {
+  package = pkgs.some-agent;      # any package with programs in bin/
+  network = true;
+  extraPackages = [ pkgs.git pkgs.ripgrep ];   # what it may run
+};
+```
+
+> **Warning: the tool can plant code that your host runs by itself.** The
+> project is writable, and some programs on your host run or obey files
+> in it without asking: a version-control tool's hooks and repository
+> configuration, a `.envrc` that direnv loads on `cd`, a shell prompt
+> that calls such tools on every `cd`. Whatever the tool writes there
+> runs **outside the sandbox**. By default flatnix makes the well-known
+> ones read-only at the project root (`protectHostExecuted`, below), but
+> no list covers files the tool **adds**, nor repositories below the
+> project root (see "What the tool still has").
+
+The programs in the package's `bin/` are then wrappers. Each starts in a
+sandbox with:
+
+- **the project**, read-write at its real path: the working directory
+  (`projectDir`: `"cwd"` or a fixed path; `projectRootMarkers` makes it
+  the nearest directory at or above that has one of the names you list).
+  Your home directory, its ancestors, `/`, `~/.var`, system directories
+  and directories every user can write (`/tmp`: other programs' sockets
+  are there) are refused, and so is a working directory reached through
+  a symbolic link that leads out of its directory (a sandboxed tool could
+  have planted it);
+- **a private home** `~/.var/cli/my-agent` as `$HOME` and XDG directories.
+  The tool keeps its configuration, state and login there, wherever it
+  puts them: log in once inside the sandbox. flatnix knows nothing about
+  any tool, nor about any project format; `homePerProject = true` gives
+  each project its own home;
+- nothing else of your home, no session bus, display, sound or GPU, no
+  SSH agent, no Nix daemon, and only loopback networking unless granted;
+- an allowlisted environment (`envPassthrough` adds names, e.g. an API
+  key variable; `env` sets values);
+- Landlock IPC scoping as for apps (`security.flatnix.landlock`, Linux
+  6.12+): the host's abstract Unix sockets and processes outside the
+  sandbox are out of reach, also with `network`;
+- Flatpak's seccomp filter, and a terminal that works as usual (TUIs,
+  ^C, ^Z, window size, exit status).
+
+`flatnix-shell [-s NAME] [DIR] [-- CMD...]` starts a shell (the entry's
+`shell`) or CMD in the same sandbox, limited to DIR: a lightweight dev
+container. An entry without `package` is a shell-only sandbox:
+
+```nix
+security.flatnix.cli.dev = { network = true; allowNixDaemon = true; };
+# flatnix-shell -s dev ~/src/project -- nix develop
+```
+
+Generic grants, all off by default: `network`, `allowSshAgent` (your
+agent's keys can be used, not read), `portals` (a session bus filtered to
+the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
+"~/.ssh/known_hosts"; }`: `~` is your home in `src`, the private home in
+`dest`), `inheritPath` (run what a `nix shell` put on `PATH`),
+`allowNixDaemon`, `allowUserNamespaces` and Flatpak finish-args in
+`permissions`.
+
+### Files your host runs by itself (`protectHostExecuted`)
+
+One list of project files is built in, as a deliberate exception to
+flatnix's rule of no per-tool knowledge: files that widespread host
+programs run or obey **by themselves**, so that a tool which writes them
+gets code run outside its sandbox the next time you `cd` into the
+project or run git there. They are conventions of security-critical host
+tools, not configuration of the sandboxed tool. The default:
+
+| path | why |
+|---|---|
+| `.git/config`, `.git/config.worktree` | every git command obeys it, including the one your prompt runs: `core.fsmonitor`, `core.pager`, `core.hooksPath`, aliases, filter and diff drivers run commands (`config.worktree` with `extensions.worktreeConfig`) |
+| `.git/hooks` | run by commit, merge, checkout, push |
+| `.envrc` | direnv runs it on `cd` (once allowed, or at once under a trusted prefix) |
+| `.direnv` | direnv's directory: environments that extensions such as nix-direnv load from cache without a new `direnv allow`, and `bin` directories that `layout` puts on `PATH` |
+
+Each path that **exists** when the sandbox starts is read-only inside
+(the directories above it cannot be renamed, and a symbolic link in the
+way refuses the launch). When `.git` is a file (a linked worktree or a
+submodule checkout), that file is read-only, so the tool cannot point it
+at a git directory of its own. Commits still work: objects, refs and the
+index stay writable; commands that change the repository's
+configuration (`git config`, `git remote add`, setting an upstream
+branch) fail inside. Setting an upstream fails quietly: `git switch
+<remote-branch>`, `git checkout -b x origin/main` and `git push -u` print
+"could not write config file" but exit 0, and `git switch` still says
+"set up to track", although no upstream was recorded. A path that does **not** exist is left alone, and
+the tool can create it: blocking it would need a mount point in your
+project on the host (an empty `.git` or `.envrc` directory there), which
+changes how git and direnv see the project. direnv still asks before it
+runs a new `.envrc`, unless you trust the directory by prefix.
+
+The paths are relative to the **project root** only. Repositories below
+it are not protected: if you start the tool in a directory of checkouts
+(`cd ~/src`), a workspace with vendored clones, or a repository that
+holds another one (not a submodule), the tool can change
+`repo/.git/config` and `repo/.git/hooks` of each of them. The launcher
+prints a notice when the root has none of the paths but a directory
+right below it does; start the tool inside the repository you work on.
+
+If a symbolic link sits at one of the paths, the launch is refused: the
+path cannot be protected, and a sandboxed tool may have planted the
+link. Check where it points and remove it.
+
+Mercurial is not on the list: hg reads several files that the tool can
+add next to `.hg/hgrc` (`hgrc-not-shared`, a `sharedpath` with `shared`
+in `requires`), and `hg init` creates no hgrc at all, so a read-only
+hgrc would protect almost nothing. For a Mercurial project list
+`.hg/hgrc`, `.hg/hgrc-not-shared` and `.hg/requires` in
+`projectReadOnly` (docs/cli-sandbox.md §11).
+
+```nix
+security.flatnix.cli.my-agent.protectHostExecuted = [ ".git/config" ".git/hooks" ]; # fewer
+security.flatnix.cli.my-agent.protectHostExecuted = [ ];  # off (the report flags it)
+```
+
+### Describing your projects
+
+Everything else about your projects is generic options. For git
+checkouts, for example:
+
+```nix
+security.flatnix.cli.my-agent = {
+  # …
+  projectRootMarkers = [ ".git" ];                  # the checkout, not the subdirectory
+  projectReadOnly = [ ".envrc" "scripts/hooks" ];   # more paths, also when missing
+  binds = [ { src = "~/.gitconfig"; optional = true; } ];  # your identity, read-only
+};
+```
+
+`projectReadOnly` adds paths of your own (add every file that something
+on your host runs or loads from your projects, for example a `mise.toml`
+your shell trusts, or the directory `core.hooksPath` names). It works like
+`protectHostExecuted`, except that a missing path, or its first missing
+parent, is masked by an empty read-only directory, so the tool cannot
+create it; bubblewrap leaves that directory in the project on the host.
+Both protect only what they name: a file the tool **adds** elsewhere is
+not covered, and for git several new files redirect it (see below). A
+bound configuration file is readable by the tool, with any token in it.
+The project is only what the root is: a linked worktree's or submodule's
+git directory outside it is not visible unless you bind it, and then
+nothing protects its configuration.
+
+**What the tool still has, by design:**
+
+- **The project and its auth token.** It can read every file in the
+  project (including untracked secrets such as `.env`), rewrite or delete
+  it, including git history: keep a remote or a backup. With `network` it
+  **can send the project and its token anywhere**; the sandbox does not
+  filter destinations. With the host network namespace it also reaches
+  services on your loopback, and abstract Unix sockets of the host where
+  Landlock is not used (`security.flatnix.landlock`, below).
+- **Code you run later, and code that runs by itself.** Whatever the
+  tool writes, you may run on the host: build files, scripts, `.envrc`,
+  a flake's `shellHook`, the code itself. Some host tools also run files
+  from the project **without you asking**, as soon as you or your shell
+  prompt use them there. Git is the common case: its repository
+  configuration and hooks run commands (`core.fsmonitor`, hooks, filters,
+  pagers); `protectHostExecuted` keeps the tool from changing them, but
+  it can still add new files that git obeys, and change some it already
+  has: a `commondir` or `config.worktree` file in the git directory (and
+  the existing `.git/worktrees/<name>/commondir` of each linked worktree,
+  so that **your other worktrees**, outside the project and invisible to
+  the tool, run a configuration it planted on their next `git status`), a nested
+  repository that it records as a submodule (git then runs that
+  repository's configuration from a plain `git status` in **your**
+  checkout), a repository in a subdirectory (it runs as soon as a
+  git-aware prompt shows that directory), or a half-finished rebase whose
+  todo list runs on `git rebase --continue`. A repository that has
+  submodules keeps their git directories (`.git/modules`) writable, and
+  each submodule's `.git` file inside the project is not protected
+  either. `protectHostExecuted` and `projectReadOnly` are defence in
+  depth, not a boundary: after a session, run git on the
+  project inside `flatnix-shell`, or inspect `.git` and new nested
+  repositories before you run git on the host. Review the diff before
+  you run anything the tool wrote.
+- **Your terminal.** It can write escape sequences (titles, hyperlinks,
+  clipboard writes on terminals that allow OSC 52); injecting input
+  (`TIOCSTI`) is blocked.
+- **`allowNixDaemon`** lets it build and realise arbitrary derivations,
+  see the whole `/nix/store` and download through the daemon even without
+  `network`. If your user is in `nix.settings.trusted-users`, it is
+  equivalent to root. The module warns.
+- **Tools with their own bubblewrap sandbox** (for the commands they
+  run) fail inside flatnix by default ("No permissions to create a new
+  namespace"): turn the tool's own sandbox off in its configuration,
+  since flatnix already sandboxes it, or set `allowUserNamespaces`.
+  That grant exposes the kernel's user-namespace attack surface and uses
+  a flatnix-only seccomp variant. Tools whose own sandbox uses Landlock
+  and seccomp nest without it.
+
+`system.build.flatnixCliReport` lists the entries and their grants. Design,
+threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).
+
+## Theming
+
+A Flatpak app sees the host's dark-mode preference, accent colour and
+font settings through the Settings portal, but none of the host's theme
+files or toolkit configuration. With `security.flatnix.hostTheming` (on by
+default) flatnix also shows the sandbox, read-only, at every launch:
+
+| host | in the sandbox | read by |
+|---|---|---|
+| GTK themes, KDE colour schemes and the theme directories of the selected Qt plugins of the system profile, `/etc/profiles/per-user/$USER` and `~/.nix-profile` (`share/{themes,color-schemes,<plugin key>}/<name>`) | `/run/host/share/<dir>/<name>`, `/run/host/profile-share/<n>/<dir>/<name>` | `gtk-theme-name`, `GTK_THEME`, KDE, Qt styles that search `$XDG_DATA_DIRS/<key>` |
+| `$XDG_DATA_HOME/{themes,color-schemes,<plugin key>}/<name>` | `/run/host/user-share/<dir>/<name>` | GTK, KDE, Qt styles |
+| `~/.themes/<name>`, `~/.icons/<name>` | `/run/host/user-home-share/{themes,icons}/<name>` | GTK, cursor themes (`~/.icons/default`) |
+| `$XDG_CONFIG_HOME/gtk-3.0`, `gtk-4.0` (without `bookmarks` and `servers`) | the app's `$XDG_CONFIG_HOME/gtk-3.0`, `gtk-4.0` | `settings.ini`, `gtk.css` (libadwaita colours) |
+| `$XDG_CONFIG_HOME/kdeglobals` | `/run/host/user-config/kdeglobals`, first in `XDG_CONFIG_DIRS` | KDE Frameworks (colour scheme) |
+| `$XDG_CONFIG_HOME/<key>` for each key of the selected Qt plugins (case ignored) | the app's `$XDG_CONFIG_HOME/<key>` (absolute file paths in its top-level files rewritten to where the files are inside) | the selected platform theme / style |
+| Qt platform-theme and style plugins the host selects, from `lib/qt-*/plugins` of the system profile, `/etc/profiles/per-user/$USER`, `~/.nix-profile` (and store entries of the host's `QT_PLUGIN_PATH`) | `/run/host/qt-plugins/<5\|6>/{platformthemes,styles}/<file>` (links to the plugin's store path, bound with its closure), last on `QT_PLUGIN_PATH` | Qt 5 / Qt 6 apps |
+
+`XDG_DATA_DIRS` lists the new directories, and `XCURSOR_PATH` lists every
+`icons` directory of `XDG_DATA_DIRS`, for clients that load cursor themes
+themselves (GTK 3.24.50+ and GTK 4 ask the compositor through
+`cursor-shape-v1` where it is supported).
+
+What this means in practice:
+
+- **GTK 3 themes** follow the host. On Wayland GTK 3 takes the theme name
+  from the Settings portal, i.e. from dconf
+  (`org.gnome.desktop.interface gtk-theme`; Home Manager's `gtk.theme` sets
+  it as well as `settings.ini`); the theme itself must be installed in one of
+  the places above, e.g. `home.packages = [ pkgs.adw-gtk3 ];`.
+- **libadwaita / GTK 4** apps ignore GTK themes. Custom colours come from
+  `~/.config/gtk-4.0/gtk.css`; libadwaita 1.6 and later read CSS variables:
+  ```css
+  :root { --headerbar-bg-color: #303030; --window-bg-color: #242424; }
+  ```
+  (the older `@define-color headerbar_bg_color …` names work with libadwaita
+  before 1.6). Dark mode and the accent colour come from the Settings portal
+  either way.
+- **Qt** apps follow what the host's environment selects:
+  `QT_QPA_PLATFORMTHEME` and `QT_STYLE_OVERRIDE` as the host sets them (an
+  app's own `[Environment]` can only narrow that, never add a key), and the
+  style the platform theme's configuration names (a value in its `~/.config/<key>` files or in
+  `kdeglobals` that is the key of a style plugin you have). The launcher
+  knows no plugin by name: it finds the plugin with that key (from the plugin's own Qt metadata, as Qt
+  does) in your Nix profiles, takes the variant for the app's Qt major
+  version (by the app's closure), binds its store path and closure
+  read-only and links it into `/run/host/qt-plugins/<major>`, which comes
+  last on `QT_PLUGIN_PATH` (the app's own plugins first). Plugins of the
+  same package come along (a platform theme's own style plugin). A plugin's
+  settings and themes are found by the keys in the chosen plugins' metadata:
+  `~/.config/<key>` and `share/<key>` (case ignored), e.g. `~/.config/qt6ct`
+  for the `qt6ct` platform theme; apps without Qt get none of them. Paths in
+  a plugin's settings are rewritten to resolve inside; a path to a store
+  file is bound with its closure, unless it belongs to a Nix profile, the
+  system or `/etc`. A
+  plugin is skipped (debug log) unless it was linked against the qtbase
+  build in the app's closure: theme plugins use Qt's private API, so a mismatch could
+  crash the app; with a mismatch Qt falls back to its default theme. NixOS's
+  `qt.platformTheme`/`qt.style` and Home Manager's `qt` module install the
+  plugins into these profiles. `gtk3` and `xdgdesktopportal` are part of
+  qtbase and need nothing. Without a platform theme a Qt 6 app inside a
+  sandbox uses `xdgdesktopportal` and follows the Settings portal's dark
+  mode (Qt ≥ 6.5).
+- **Links are resolved on the host.** Home Manager's links (also two hops
+  through `home-manager-files`) are bound from their final store target; a
+  link to a theme in `~/.themes`, `$XDG_DATA_HOME/themes` or `~/.icons` is
+  followed too. A link anywhere else (for example a dotfile manager's link
+  to `~/dotfiles/gtk-4.0`) is refused with a warning: grant that directory
+  with `--filesystem=xdg-config/gtk-4.0:ro` instead. Entries outside the
+  store are opened when they are checked, without following links, and
+  bound by fd (`--ro-bind-fd`), so swapping one for a link afterwards
+  mounts nothing; nothing from `$XDG_RUNTIME_DIR` is ever mounted.
+- **The app's own `~/.var/app/<id>/config/gtk-3.0` and `gtk-4.0`** are
+  hidden while host theming is on (read-only host files win; GTK's file
+  chooser cannot save bookmarks there) and come back when it is off. They
+  are never modified: the only write on the host is an empty mount-point
+  directory when the app's directory has none (as Flatpak's
+  `--filesystem=xdg-config/gtk-4.0:ro` grant creates). A directory that the
+  app's permissions already grant (`xdg-config/gtk-3.0`) is left to the
+  grant.
+
+`hostTheming = false` (globally, or `apps.<name>.hostTheming` per app) gives
+Flatpak's behaviour: `QT_QPA_PLATFORMTHEME`/`QT_STYLE_OVERRIDE` are still
+passed through, but only plugins in the app's own closure can answer them. `flatnixReport` lists the apps with host theming on and
+off at the end of `report.txt`.
 
 ## Debugging
 
@@ -709,6 +1151,8 @@ Checks:
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
+| `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
+| `vm-theming-qt` | host theming for Qt: sandboxed Qt 5 and Qt 6 (PyQt) apps take the host's qt5ct/qt6ct colour schemes and a Kvantum theme from the host profiles' plugins (pixels), skip a plugin built for another Qt, use the default palette with `hostTheming = false` and follow the portal's dark mode without a platform theme |
 | `options-doc`, `probe` | rendered option docs; the static probe |
 
 Flakes only see files that git tracks. Before evaluating a checkout that

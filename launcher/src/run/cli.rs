@@ -1,0 +1,1074 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// cli mode (docs/cli-sandbox.md): the project root, the private home, the
+// read-only project paths, the terminal database and the user's binds.
+// Everything here is generic: the launcher knows the layout of no tool and
+// of no project format. The only project paths it treats specially are the
+// ones the user lists (`projectRootMarkers`, `projectReadOnly`).
+//
+// Every path handed to bwrap from here is a checked realpath, or (the
+// read-only project paths) is opened component by component without
+// following symbolic links: a symlink the tool planted in the project or its
+// home must never steer a bind to somewhere else on the host.
+
+use std::collections::BTreeMap;
+use std::os::fd::{AsRawFd, OwnedFd};
+
+use crate::profile::{Cli, CliBind};
+use crate::util;
+
+/// Terminal capability variables a TUI reads (in addition to the host
+/// allowlist of env.rs, which has `TERM` and `COLORTERM`). Conventions that
+/// many terminals set, none specific to one terminal or library.
+pub const TERMINAL_ENV: &[&str] = &[
+    "COLUMNS",
+    "LINES",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "COLORFGBG",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+];
+
+/// Host directories a project root may never be in (C1).
+const SYSTEM_DIRS: &[&str] = &[
+    "/nix", "/proc", "/sys", "/dev", "/run", "/etc", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64",
+    "/efi", "/root",
+];
+
+/// The project of one launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// realpath of the project root.
+    pub root: String,
+    /// The sandbox's working directory: realpath(cwd) when inside the root,
+    /// else the root.
+    pub chdir: String,
+    /// A one-line notice for stderr (root markers set, none found).
+    pub notice: Option<String>,
+}
+
+/// The nearest ancestor of `start` (itself included) that has an entry
+/// (of any type, by `lstat` only) named like one of `markers`.
+pub fn find_marked_root(start: &str, markers: &[String]) -> Option<String> {
+    let mut d = util::canonicalize_filename(start);
+    loop {
+        if markers
+            .iter()
+            .any(|m| util::lstat(&util::build_filename(&d, m)).is_some())
+        {
+            return Some(d);
+        }
+        if d == "/" {
+            return None;
+        }
+        d = util::dirname(&d);
+    }
+}
+
+/// The first symbolic link on the way to `path` (absolute) that leads out
+/// of the directory that holds it, as (link, target). The components are
+/// walked as written, `..` included, so that `notes/..` is checked as the
+/// kernel resolves it. Links owned by root (system links such as a
+/// symlinked `/home`) are not considered: a sandboxed tool runs as the user
+/// and cannot create one. A link that stays inside its directory
+/// (`docs -> real-docs`) is fine.
+pub fn escaping_link(path: &str) -> Option<(String, String)> {
+    let mut cur = String::new();
+    for c in path.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        cur.push('/');
+        cur.push_str(c);
+        if c == ".." {
+            continue;
+        }
+        let st = util::lstat(&cur)?;
+        if util::is_type(&st, libc::S_IFLNK) && st.st_uid != 0 {
+            let parent = util::realpath(&util::dirname(&cur))?;
+            let target = util::realpath(&cur)?;
+            if !util::has_path_prefix(&target, &parent) {
+                return Some((cur, target));
+            }
+        }
+    }
+    None
+}
+
+fn same_file(a: &str, b: &str) -> bool {
+    match (util::stat(a), util::stat(b)) {
+        (Some(x), Some(y)) => x.st_dev == y.st_dev && x.st_ino == y.st_ino,
+        _ => false,
+    }
+}
+
+/// Select the project root (docs/cli-sandbox.md 5.3). `override_dir` is
+/// `--project DIR`; `cwd` the caller's working directory (physical, from
+/// `getcwd`); `logical_cwd` the caller's `$PWD`, which tells whether the
+/// working directory was reached through a symbolic link.
+pub fn resolve_project(
+    cli: &Cli,
+    override_dir: Option<&str>,
+    cwd: &str,
+    logical_cwd: Option<&str>,
+) -> Result<Project, String> {
+    let cwd_real = util::realpath(cwd).ok_or_else(|| format!("cannot resolve the working directory {}", cwd))?;
+    let (root, notice) = if let Some(d) = override_dir {
+        let abs = if d.starts_with('/') {
+            d.to_string()
+        } else {
+            util::build_filename(&cwd_real, d)
+        };
+        if let Some((link, target)) = escaping_link(&abs) {
+            return Err(format!(
+                "project directory {}: {} is a symbolic link to {}, outside the directory that holds it; \
+                 name the real path if that is the project you mean",
+                d, link, target
+            ));
+        }
+        (
+            util::realpath(&abs).ok_or_else(|| format!("project directory {} does not exist", d))?,
+            None,
+        )
+    } else if cli.project.mode == "path" {
+        let p = cli.project.path.as_deref().unwrap_or("/");
+        (
+            util::realpath(p).ok_or_else(|| format!("project directory {} does not exist", p))?,
+            None,
+        )
+    } else {
+        // "cwd": the working directory, or the nearest ancestor with a
+        // root marker. A link planted in a project (by a sandboxed tool) must
+        // not make another directory the next project.
+        if let Some(pwd) = logical_cwd.filter(|p| p.starts_with('/') && *p != cwd_real && same_file(p, &cwd_real)) {
+            if let Some((link, target)) = escaping_link(pwd) {
+                return Err(format!(
+                    "the working directory {} was reached through the symbolic link {} to {}, which leads out \
+                     of the directory that holds it; a sandboxed tool can plant such a link in a project. \
+                     cd to {} or name the project explicitly (flatnix-shell DIR)",
+                    pwd, link, target, cwd_real
+                ));
+            }
+        }
+        let markers = &cli.project.root_markers;
+        if markers.is_empty() {
+            (cwd_real.clone(), None)
+        } else {
+            match find_marked_root(&cwd_real, markers) {
+                Some(r) => (r, None),
+                None => (
+                    cwd_real.clone(),
+                    Some(format!(
+                        "no {} at or above {}; the project is that directory",
+                        markers.join(", "),
+                        cwd_real
+                    )),
+                ),
+            }
+        }
+    };
+    if !util::is_dir(&root) {
+        return Err(format!("project root {} is not a directory", root));
+    }
+    let chdir = if util::has_path_prefix(&cwd_real, &root) {
+        cwd_real
+    } else {
+        root.clone()
+    };
+    Ok(Project { root, chdir, notice })
+}
+
+/// C1: why `root` (a realpath) cannot be a project root, if it cannot.
+/// `home` and `runtime_dir` are realpaths.
+pub fn refuse_root(root: &str, home: &str, runtime_dir: &str) -> Option<String> {
+    if root == "/" {
+        return Some("the root directory".into());
+    }
+    if util::has_path_prefix(home, root) {
+        return Some(if root == home {
+            "your home directory".into()
+        } else {
+            format!("an ancestor of your home directory {}", home)
+        });
+    }
+    let var = util::build_filename(home, ".var");
+    if util::has_path_prefix(root, &var) {
+        return Some(format!("inside {} (sandbox data)", var));
+    }
+    if util::has_path_prefix(root, runtime_dir) {
+        return Some(format!("inside the runtime directory {}", runtime_dir));
+    }
+    for d in SYSTEM_DIRS {
+        if util::has_path_prefix(root, d) {
+            return Some(format!("inside the system directory {}", d));
+        }
+    }
+    None
+}
+
+/// Open the project root (a realpath) once, as the O_PATH fd that bwrap
+/// binds (docs/cli-sandbox.md 5.3): the checks below run on what this fd
+/// is, so a directory swapped for a link after the root was chosen (by
+/// another sandbox that can write the root's parent) cannot change what is
+/// bound.
+pub fn open_root(root: &str) -> Result<OwnedFd, String> {
+    let fd = util::open_fd(root, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+        .map_err(|e| format!("cannot open the project root {}: {}", root, e))?;
+    opened_as(&fd, root)?;
+    Ok(fd)
+}
+
+/// Whether `fd` is (still) the directory at `path`, as the kernel names it.
+pub fn opened_as(fd: &OwnedFd, path: &str) -> Result<(), String> {
+    match util::readlink(&format!("/proc/self/fd/{}", fd.as_raw_fd())) {
+        Some(p) if p == path => Ok(()),
+        p => Err(format!(
+            "refusing project root {}: it was replaced while flatnix-run was starting (it now opens {})",
+            path,
+            p.as_deref().unwrap_or("an unknown path")
+        )),
+    }
+}
+
+/// C1, the shared directories: why the opened root `root_fd` (at `root`)
+/// cannot be a project root, if it cannot. A directory that every user can
+/// write (the shared temporary directories) holds other programs' sockets
+/// and files, which a sandbox could use to run commands outside it; a root
+/// that directly holds such a directory shares it too.
+pub fn refuse_shared_root(root_fd: &OwnedFd, root: &str) -> Option<String> {
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: root_fd is open, st is a valid out-parameter.
+    if unsafe { libc::fstat(root_fd.as_raw_fd(), &mut st) } != 0 {
+        return Some("a directory flatnix-run cannot inspect".into());
+    }
+    if st.st_mode & libc::S_IWOTH != 0 {
+        return Some("a directory every user can write (such as a shared temporary directory)".into());
+    }
+    let entries = std::fs::read_dir(format!("/proc/self/fd/{}", root_fd.as_raw_fd())).ok()?;
+    let mut shared: Vec<String> = entries
+        .flatten()
+        .filter(|e| {
+            // DirEntry::metadata does not follow a symbolic link
+            e.metadata()
+                .map(|m| {
+                    use std::os::unix::fs::PermissionsExt;
+                    m.is_dir() && m.permissions().mode() & libc::S_IWOTH != 0
+                })
+                .unwrap_or(false)
+        })
+        .map(|e| util::build_filename(root, &e.file_name().to_string_lossy()))
+        .collect();
+    shared.sort();
+    shared.first().map(|d| {
+        format!(
+            "the parent of {}, a directory every user can write (such as a shared temporary directory)",
+            d
+        )
+    })
+}
+
+/// The private home (docs/cli-sandbox.md 5.2), relative to the real home:
+/// `.var/cli/<name>` or `.var/cli/<name>/by-project/<16 hex>-<basename>`.
+pub fn private_home_rel(name: &str, per_project: bool, root: &str) -> String {
+    if !per_project {
+        return format!(".var/cli/{}", name);
+    }
+    let digest = sha256(root.as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{:02x}", b)).collect();
+    let base: String = util::basename(root)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let base = base.trim_start_matches('.');
+    format!(".var/cli/{}/by-project/{}-{}", name, hex, base)
+}
+
+/// A mount below the project root for `projectReadOnly`, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mount {
+    /// `<root>/<rel>` bound at itself from an fd that the launcher opens
+    /// below the root without following a symbolic link: read-only, or
+    /// (a directory above a read-only path) read-write, only to make it a
+    /// mount point that cannot be renamed or replaced.
+    At { rel: String, path: String, ro: bool },
+    /// An empty read-only directory at `path` (`--tmpfs` + `--remount-ro`).
+    EmptyRo { path: String },
+}
+
+/// `projectReadOnly` and `protectHostExecuted` (docs/cli-sandbox.md 5.4):
+/// for each project-relative path, the first component on the way to it
+/// that is not a directory (the path itself, a file in place of a
+/// directory, or the first missing component) is made read-only. For an
+/// entry of `entries` a missing one is masked by an empty read-only
+/// directory, so the tool cannot create it; an entry of `if_present` whose
+/// path is missing is left alone (a mask would leave a mount point in the
+/// project on the host). The directories above it become mount points, so
+/// the tool cannot rename them and put a directory of its own in their
+/// place. A symbolic link on the way is an error: the launch is refused
+/// rather than leaving the path writable.
+pub fn project_read_only(root: &str, entries: &[String], if_present: &[String]) -> Result<Vec<Mount>, String> {
+    // components -> 0 directory above, 1 read-only, 2 masked
+    let mut kinds: BTreeMap<Vec<String>, u8> = BTreeMap::new();
+    let tagged = entries
+        .iter()
+        .map(|e| (e, false))
+        .chain(if_present.iter().map(|e| (e, true)));
+    for (e, optional) in tagged {
+        let comps: Vec<&str> = e.split('/').filter(|c| !c.is_empty()).collect();
+        let mut walk: Vec<(Vec<String>, u8)> = Vec::new();
+        for i in 0..comps.len() {
+            let key: Vec<String> = comps[..=i].iter().map(|s| s.to_string()).collect();
+            let p = util::build_filename(root, &key.join("/"));
+            let kind = match util::lstat(&p) {
+                None => 2,
+                Some(st) if util::is_type(&st, libc::S_IFLNK) => {
+                    // protectHostExecuted: the link may be one a sandboxed
+                    // tool planted, so the way out is never to drop the
+                    // protection
+                    let (opt, what) = if optional {
+                        (
+                            "protectHostExecuted",
+                            "a tool run in this project (possibly a sandboxed one) may have \
+                             planted it: check where it points, and remove it",
+                        )
+                    } else {
+                        ("projectReadOnly", "remove the link, or the entry")
+                    };
+                    return Err(format!(
+                        "{} {}: {} is a symbolic link; refusing to start (the path could not be \
+                         protected). {}",
+                        opt, e, p, what
+                    ));
+                }
+                Some(st) if util::is_type(&st, libc::S_IFDIR) && i + 1 < comps.len() => 0,
+                Some(_) => 1,
+            };
+            walk.push((key, kind));
+            if kind != 0 {
+                break;
+            }
+        }
+        // missing, and only to be protected if present: no mounts at all
+        if optional && walk.last().is_some_and(|(_, k)| *k == 2) {
+            continue;
+        }
+        for (key, kind) in walk {
+            let k = kinds.entry(key).or_insert(kind);
+            *k = (*k).max(kind);
+        }
+    }
+    let mut out = Vec::new();
+    let mut covered: Vec<Vec<String>> = Vec::new();
+    // component order: every directory comes before what is below it
+    for (k, kind) in &kinds {
+        if covered.iter().any(|c| k.len() > c.len() && k[..c.len()] == c[..]) {
+            continue;
+        }
+        let rel = k.join("/");
+        let path = util::build_filename(root, &rel);
+        match kind {
+            0 => out.push(Mount::At { rel, path, ro: false }),
+            1 => {
+                covered.push(k.clone());
+                out.push(Mount::At { rel, path, ro: true });
+            }
+            _ => {
+                covered.push(k.clone());
+                out.push(Mount::EmptyRo { path });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A notice when `protectHostExecuted` protects nothing at the project root
+/// although directories directly below it would have something to protect
+/// (docs/cli-sandbox.md 5.4): the root is then most likely a directory of
+/// checkouts, whose repositories stay writable. Only the first component of
+/// each entry is looked at, one `readdir` of the root, no names known here.
+pub fn unprotected_below(root: &str, if_present: &[String]) -> Option<String> {
+    let mut firsts: Vec<&str> = if_present
+        .iter()
+        .filter_map(|e| e.split('/').find(|c| !c.is_empty()))
+        .collect();
+    firsts.dedup();
+    if firsts.is_empty()
+        || firsts
+            .iter()
+            .any(|f| util::lstat(&util::build_filename(root, f)).is_some())
+    {
+        return None;
+    }
+    let mut hits: Vec<String> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        // DirEntry::file_type does not follow a symbolic link
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|d| {
+            let name = d.file_name().to_string_lossy().into_owned();
+            let sub = util::build_filename(root, &name);
+            firsts
+                .iter()
+                .any(|f| util::lstat(&util::build_filename(&sub, f)).is_some())
+                .then_some(name)
+        })
+        .collect();
+    if hits.is_empty() {
+        return None;
+    }
+    hits.sort();
+    let more = hits.len().saturating_sub(3);
+    hits.truncate(3);
+    Some(format!(
+        "protectHostExecuted only protects the project root {}; {}{} below it {} not protected \
+         (start the tool inside {} to protect {})",
+        root,
+        hits.join(", "),
+        if more > 0 {
+            format!(" and {} more", more)
+        } else {
+            String::new()
+        },
+        if hits.len() + more == 1 { "is" } else { "are" },
+        if hits.len() + more == 1 { "it" } else { "one" },
+        if hits.len() + more == 1 { "it" } else { "that one" },
+    ))
+}
+
+/// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
+/// sandbox home. Returns (bwrap option, src, dest) or why it is refused.
+/// `None` in the Ok case: an optional source that does not exist.
+pub fn user_bind(
+    b: &CliBind,
+    home: &str,
+    sandbox_home: &str,
+    runtime_dir: &str,
+) -> Result<Option<(String, String, String)>, String> {
+    let exp = |s: &str, h: &str| match s.strip_prefix("~/") {
+        Some(r) => util::build_filename(h, r),
+        None => s.to_string(),
+    };
+    let src = exp(&b.src, home);
+    let dest = util::canonicalize_filename(&exp(b.dest.as_deref().unwrap_or(&b.src), sandbox_home));
+    if b.create && util::lstat(&src).is_none() {
+        let _ = util::mkdir_p(&src, 0o700);
+    }
+    let Some(real) = util::realpath(&src) else {
+        if b.optional {
+            return Ok(None);
+        }
+        return Err(format!("binds: source {} does not exist", b.src));
+    };
+    let home_real = util::realpath(home).unwrap_or_else(|| home.to_string());
+    if util::has_path_prefix(&home_real, &real) {
+        return Err(format!("binds: source {} is your home directory or above it", b.src));
+    }
+    for (bad, what) in [
+        (util::build_filename(&home_real, ".var"), "sandbox data"),
+        ("/nix/var".to_string(), "Nix state"),
+        (runtime_dir.to_string(), "the runtime directory"),
+        ("/proc".to_string(), "/proc"),
+    ] {
+        if util::has_path_prefix(&real, &bad) {
+            return Err(format!("binds: source {} is in {} ({})", b.src, bad, what));
+        }
+    }
+    for f in [
+        "/",
+        "/.flatpak-info",
+        "/proc",
+        "/run/flatpak",
+        "/run/host",
+        "/nix",
+        "/dev",
+        "/etc",
+        "/usr",
+    ] {
+        if dest == f || (f != "/" && util::has_path_prefix(&dest, f)) {
+            return Err(format!("binds: destination {} is reserved", dest));
+        }
+    }
+    let opt = match (b.mode.as_str(), b.optional) {
+        ("rw", false) => "--bind",
+        ("rw", true) => "--bind-try",
+        (_, false) => "--ro-bind",
+        (_, true) => "--ro-bind-try",
+    };
+    Ok(Some((opt.to_string(), real, dest)))
+}
+
+/// The terminal database (docs/cli-sandbox.md 5.6): the `share/terminfo`
+/// directories of the packages that `TERMINFO_DIRS` (typically a profile's
+/// `share/terminfo`, a farm of links into the store) points at. Only those
+/// directories are bound, never a profile. Returns the directories in
+/// order.
+pub fn terminfo_dirs(terminfo_dirs: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let add = |d: String, out: &mut Vec<String>| {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    };
+    let mut budget = 20000usize;
+    for entry in terminfo_dirs.split(':').filter(|e| e.starts_with('/')) {
+        let Some(real) = util::realpath(entry).filter(|r| util::is_dir(r)) else {
+            continue;
+        };
+        // The directory itself (a package's share/terminfo, or a profile's
+        // farm of links into packages): links at depth 1 (letter
+        // directories) or 2 (entries) lead to the packages; a regular entry
+        // means the directory holds entries of its own (in the store only).
+        let own = package_terminfo(&real);
+        let Ok(rd) = std::fs::read_dir(&real) else { continue };
+        let mut subs: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.path().to_str().map(str::to_string))
+            .collect();
+        subs.sort();
+        for s in subs {
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                return out;
+            }
+            if let Some(d) = link_target_terminfo(&s) {
+                add(d, &mut out);
+                continue;
+            }
+            let Ok(rd2) = std::fs::read_dir(&s) else { continue };
+            for e in rd2.flatten() {
+                budget = budget.saturating_sub(1);
+                if budget == 0 {
+                    return out;
+                }
+                let Some(ep) = e.path().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if let Some(d) = link_target_terminfo(&ep) {
+                    add(d, &mut out);
+                } else if let Some(d) = own.as_ref().filter(|_| util::is_regular(&ep)) {
+                    if real == *d {
+                        add(d.clone(), &mut out);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `<store root>/share/terminfo` if `real` is (inside) one.
+fn package_terminfo(real: &str) -> Option<String> {
+    let root = util::store_root(real)?;
+    let d = format!("{}/share/terminfo", root);
+    util::has_path_prefix(real, &d).then_some(d)
+}
+
+fn link_target_terminfo(p: &str) -> Option<String> {
+    let st = util::lstat(p)?;
+    if !util::is_type(&st, libc::S_IFLNK) {
+        return None;
+    }
+    let real = util::realpath(p)?;
+    package_terminfo(&real).filter(|d| util::is_dir(d))
+}
+
+/// The caller's `PATH` entries that are store directories themselves
+/// (`inheritPath`): a `nix shell`/`nix develop` environment, never a
+/// profile such as /run/current-system/sw/bin.
+pub fn inherited_path(path: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for e in path.split(':') {
+        if util::store_root(e).is_none() || e.contains("/../") || e.ends_with("/..") {
+            continue;
+        }
+        if util::realpath(e).as_deref() == Some(e) && util::is_dir(e) && !v.iter().any(|x| x == e) {
+            v.push(e.to_string());
+        }
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// SHA-256 (FIPS 180-4), for the per-project home name.
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut a = h;
+        for i in 0..64 {
+            let s1 = a[4].rotate_right(6) ^ a[4].rotate_right(11) ^ a[4].rotate_right(25);
+            let ch = (a[4] & a[5]) ^ (!a[4] & a[6]);
+            let t1 = a[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a[0].rotate_right(2) ^ a[0].rotate_right(13) ^ a[0].rotate_right(22);
+            let maj = (a[0] & a[1]) ^ (a[0] & a[2]) ^ (a[1] & a[2]);
+            let t2 = s0.wrapping_add(maj);
+            a = [
+                t1.wrapping_add(t2),
+                a[0],
+                a[1],
+                a[2],
+                a[3].wrapping_add(t1),
+                a[4],
+                a[5],
+                a[6],
+            ];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(a[i]);
+        }
+    }
+    let mut out = [0u8; 32];
+    for i in 0..8 {
+        out[4 * i..4 * i + 4].copy_from_slice(&h[i].to_be_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{CliHome, CliProject};
+
+    fn tmp(tag: &str) -> String {
+        let d = std::env::temp_dir().join(format!("flatnix-cli-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        util::realpath(d.to_str().unwrap()).unwrap()
+    }
+
+    fn cli(mode: &str, path: Option<&str>, markers: &[&str]) -> Cli {
+        Cli {
+            name: "t".into(),
+            home: CliHome::default(),
+            project: CliProject {
+                mode: mode.into(),
+                path: path.map(str::to_string),
+                root_markers: markers.iter().map(|s| s.to_string()).collect(),
+                read_only: vec![],
+                read_only_if_present: vec![],
+            },
+            session_bus: false,
+            nix_store: "closure".into(),
+            nix_daemon: false,
+            user_namespaces: false,
+            inherit_path: false,
+            shell: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-bash/bin/bash".into(), // pragma: allowlist secret
+            binds: vec![],
+        }
+    }
+
+    #[test]
+    fn sha256_vectors() {
+        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+        assert_eq!(
+            hex(sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" // pragma: allowlist secret
+        );
+        assert_eq!(
+            hex(sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // pragma: allowlist secret
+        );
+        assert_eq!(
+            hex(sha256(&[b'a'; 1000])),
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3" // pragma: allowlist secret
+        );
+    }
+
+    #[test]
+    fn private_home_names() {
+        assert_eq!(private_home_rel("agent", false, "/home/u/p"), ".var/cli/agent");
+        let p = private_home_rel("agent", true, "/home/u/my proj");
+        assert!(p.starts_with(".var/cli/agent/by-project/"), "{}", p);
+        assert!(p.ends_with("-my_proj"), "{}", p);
+        assert_eq!(p.len(), ".var/cli/agent/by-project/".len() + 16 + 1 + 7);
+        assert_ne!(p, private_home_rel("agent", true, "/home/v/my proj"));
+        // a dot-only basename cannot climb out
+        assert!(!private_home_rel("a", true, "/x/..").contains("/.."));
+    }
+
+    #[test]
+    fn c1_refusals() {
+        let (h, rt) = ("/home/u", "/run/user/1000");
+        for bad in [
+            "/",
+            "/home",
+            "/home/u",
+            "/home/u/.var",
+            "/home/u/.var/cli/agent",
+            "/home/u/.var/app/x/y",
+            "/nix/store/abc",
+            "/etc/nixos",
+            "/run/user/1000/x",
+            "/proc/1",
+            "/usr/src",
+        ] {
+            assert!(refuse_root(bad, h, rt).is_some(), "{}", bad);
+        }
+        for ok in ["/home/u/src/p", "/srv/p", "/tmp/p", "/home/u/.variable"] {
+            assert_eq!(refuse_root(ok, h, rt), None, "{}", ok);
+        }
+    }
+
+    #[test]
+    fn c1_shared_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("shared");
+        let set = |p: &str, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        for sub in ["own/sub", "sticky", "open", "holder/tmp", "linker"] {
+            std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
+        }
+        set(&format!("{}/sticky", d), 0o1777);
+        set(&format!("{}/open", d), 0o777);
+        set(&format!("{}/holder/tmp", d), 0o1777);
+        // a link to a shared directory is not one (only real entries count)
+        std::os::unix::fs::symlink(format!("{}/sticky", d), format!("{}/linker/t", d)).unwrap();
+        let refused = |rel: &str| {
+            let p = format!("{}/{}", d, rel);
+            refuse_shared_root(&open_root(&p).unwrap(), &p)
+        };
+        assert_eq!(refused("own"), None);
+        assert_eq!(refused("linker"), None);
+        assert!(refused("sticky").unwrap().contains("every user can write"));
+        assert!(refused("open").unwrap().contains("every user can write"));
+        let w = refused("holder").unwrap();
+        assert!(w.contains(&format!("{}/holder/tmp", d)), "{}", w);
+        set(&format!("{}/sticky", d), 0o755);
+        set(&format!("{}/open", d), 0o755);
+        set(&format!("{}/holder/tmp", d), 0o755);
+    }
+
+    #[test]
+    fn root_opened_once() {
+        let d = tmp("swap");
+        std::fs::create_dir_all(format!("{}/mono/pkg", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/elsewhere", d)).unwrap();
+        let pkg = format!("{}/mono/pkg", d);
+        let fd = open_root(&pkg).unwrap();
+        opened_as(&fd, &pkg).unwrap();
+        // the directory moved away and a link took its place: the fd still
+        // is the directory that was checked, and it no longer opens as pkg
+        std::fs::rename(&pkg, format!("{}/mono/pkg.old", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/elsewhere", d), &pkg).unwrap();
+        let e = opened_as(&fd, &pkg).unwrap_err();
+        assert!(e.contains("replaced"), "{}", e);
+        // opening the path now leads elsewhere, which is refused
+        assert!(open_root(&pkg).unwrap_err().contains("replaced"));
+        assert!(open_root(&format!("{}/missing", d)).is_err());
+    }
+
+    #[test]
+    fn project_root_search() {
+        let d = tmp("root");
+        std::fs::create_dir_all(format!("{}/repo/.marker", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/repo/sub/deep", d)).unwrap();
+        std::fs::write(format!("{}/repo2-file-marker", d), "").unwrap();
+        std::fs::create_dir_all(format!("{}/plain/x", d)).unwrap();
+        // default: the working directory, whatever is above it
+        let c = cli("cwd", None, &[]);
+        let p = resolve_project(&c, None, &format!("{}/repo/sub/deep", d), None).unwrap();
+        assert_eq!(p.root, format!("{}/repo/sub/deep", d));
+        assert!(p.notice.is_none());
+        // root markers the user set: the nearest ancestor that has one
+        let c = cli("cwd", None, &["nothing", ".marker"]);
+        let p = resolve_project(&c, None, &format!("{}/repo/sub/deep", d), None).unwrap();
+        assert_eq!(p.root, format!("{}/repo", d));
+        assert_eq!(p.chdir, format!("{}/repo/sub/deep", d));
+        assert!(p.notice.is_none());
+        // no marker: the cwd, with a notice (the temp dir has none above)
+        let p = resolve_project(&c, None, &format!("{}/plain/x", d), None).unwrap();
+        if find_marked_root(&d, &c.project.root_markers).is_none() {
+            assert_eq!(p.root, format!("{}/plain/x", d));
+            assert!(p.notice.as_deref().unwrap().contains(".marker"), "{:?}", p.notice);
+        }
+        // fixed path: chdir to it when the cwd is elsewhere
+        let pp = format!("{}/repo", d);
+        let p = resolve_project(&cli("path", Some(&pp), &[]), None, &format!("{}/plain", d), None).unwrap();
+        assert_eq!((p.root.as_str(), p.chdir.as_str()), (pp.as_str(), pp.as_str()));
+        // --project wins, relative to the cwd
+        let p = resolve_project(&c, Some("plain"), &d, None).unwrap();
+        assert_eq!(p.root, format!("{}/plain", d));
+        assert!(resolve_project(&c, Some("missing"), &d, None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn planted_links_cannot_choose_the_project() {
+        // security review: a link the tool plants in its project
+        // (`notes -> ~/.ssh`) must not make ~/.ssh the next project when
+        // the user later works in `notes`
+        let d = tmp("link");
+        std::fs::create_dir_all(format!("{}/secret", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/proj/real-docs", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/secret", d), format!("{}/proj/notes", d)).unwrap();
+        std::os::unix::fs::symlink("real-docs", format!("{}/proj/docs", d)).unwrap();
+        let notes = format!("{}/proj/notes", d);
+        let secret = format!("{}/secret", d);
+        assert_eq!(escaping_link(&notes), Some((notes.clone(), secret.clone())));
+        assert_eq!(escaping_link(&format!("{}/proj/docs", d)), None);
+        assert_eq!(escaping_link(&format!("{}/proj", d)), None);
+        for c in [cli("cwd", None, &[]), cli("cwd", None, &[".marker"])] {
+            // getcwd() is the target, $PWD the link
+            let e = resolve_project(&c, None, &secret, Some(&notes)).unwrap_err();
+            assert!(e.contains("symbolic link"), "{}", e);
+            // the real path itself, or a stale $PWD, is fine
+            assert_eq!(resolve_project(&c, None, &secret, Some(&secret)).unwrap().root, secret);
+            assert_eq!(resolve_project(&c, None, &secret, Some("/")).unwrap().root, secret);
+            assert_eq!(resolve_project(&c, None, &secret, None).unwrap().root, secret);
+            // a link that stays in its directory
+            let p = resolve_project(
+                &c,
+                None,
+                &format!("{}/proj/real-docs", d),
+                Some(&format!("{}/proj/docs", d)),
+            );
+            assert!(p.is_ok(), "{:?}", p);
+            // --project / flatnix-shell DIR through the link
+            assert!(resolve_project(&c, Some(&notes), &d, None).is_err());
+            assert!(resolve_project(&c, Some("proj/notes"), &d, None).is_err());
+            // `..` after the link is resolved by the kernel, not lexically
+            assert!(resolve_project(&c, Some("proj/notes/../secret"), &d, None).is_err());
+            assert!(resolve_project(&c, Some("./proj/../secret"), &d, None).is_ok());
+            assert_eq!(resolve_project(&c, Some(&secret), &d, None).unwrap().root, secret);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn read_only_project_paths() {
+        let d = tmp("ro");
+        std::fs::write(format!("{}/.envrc", d), "x").unwrap();
+        std::fs::create_dir_all(format!("{}/meta/hooks", d)).unwrap();
+        std::fs::write(format!("{}/meta/config", d), "x").unwrap();
+        std::fs::write(format!("{}/file", d), "x").unwrap();
+        let at = |rel: &str, ro: bool| Mount::At {
+            rel: rel.into(),
+            path: format!("{}/{}", d, rel),
+            ro,
+        };
+        let empty = |rel: &str| Mount::EmptyRo {
+            path: format!("{}/{}", d, rel),
+        };
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = project_read_only(
+            &d,
+            &e(&[
+                ".envrc",
+                "meta/config",
+                "meta/hooks",
+                "meta/missing",
+                "new/deeper/x",
+                "file/below",
+            ]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            vec![
+                at(".envrc", true),
+                // a file where a directory is expected: the file
+                at("file", true),
+                // the directory above protected paths: a mount point
+                at("meta", false),
+                at("meta/config", true),
+                at("meta/hooks", true),
+                empty("meta/missing"),
+                // the first missing component is masked
+                empty("new"),
+            ]
+        );
+        // a protected directory covers what is below it; nothing below it
+        // is ever bound read-write again
+        let m = project_read_only(&d, &e(&["meta/hooks/x/y", "meta", "meta/config"]), &[]).unwrap();
+        assert_eq!(m, vec![at("meta", true)]);
+        // if present: an existing path as above, a missing one (or one
+        // below a missing directory) gets no mount, not even the
+        // directories above it; a path in both lists is masked
+        let m = project_read_only(
+            &d,
+            &e(&["both"]),
+            &e(&[".envrc", "meta/hooks", "meta/missing", "new/x", "file/below", "both"]),
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            vec![
+                at(".envrc", true),
+                empty("both"),
+                at("file", true),
+                at("meta", false),
+                at("meta/hooks", true),
+            ]
+        );
+        assert_eq!(
+            project_read_only(&d, &[], &e(&["meta/missing", "nothing"])).unwrap(),
+            vec![]
+        );
+        // a symbolic link on the way refuses the launch
+        std::os::unix::fs::symlink("/etc", format!("{}/link", d)).unwrap();
+        std::os::unix::fs::symlink("meta", format!("{}/inner", d)).unwrap();
+        for bad in ["link", "link/passwd", "inner/config"] {
+            let r = project_read_only(&d, &e(&[bad]), &[]);
+            assert!(
+                r.as_ref().is_err_and(|e| e.contains("symbolic link")),
+                "{} {:?}",
+                bad,
+                r
+            );
+            // also when only protected if present: a link exists. The
+            // tool may have planted it, so the message never suggests
+            // dropping the protection
+            let r = project_read_only(&d, &[], &e(&[bad]));
+            assert!(
+                r.as_ref().is_err_and(|e| e.contains("symbolic link")
+                    && e.contains("protectHostExecuted")
+                    && e.contains("planted")
+                    && !e.contains("the entry")),
+                "{} {:?}",
+                bad,
+                r
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unprotected_below_notice() {
+        let d = std::env::temp_dir()
+            .join(format!("flatnix-below-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["a/.meta", "b", "c/.meta"] {
+            std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
+        }
+        std::fs::write(format!("{}/b/.rc", d), "x").unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".meta/config", ".meta/hooks", ".rc"]);
+        // the root has none, three directories below it have one
+        let n = unprotected_below(&d, &list).unwrap();
+        assert!(
+            n.contains("a, b, c") && n.contains(&d) && n.contains("are not"),
+            "{}",
+            n
+        );
+        // nothing to protect, or no directory below has anything
+        assert_eq!(unprotected_below(&d, &[]), None);
+        assert_eq!(unprotected_below(&d, &e(&[".other"])), None);
+        // one hit
+        let n = unprotected_below(&d, &e(&[".rc"])).unwrap();
+        assert!(n.contains("; b below it is not"), "{}", n);
+        // a link below the root is not followed
+        std::os::unix::fs::symlink(format!("{}/a", d), format!("{}/link", d)).unwrap();
+        assert!(!unprotected_below(&d, &list).unwrap().contains("link"));
+        // the root has one: it is protected, no notice
+        std::fs::create_dir(format!("{}/.meta", d)).unwrap();
+        assert_eq!(unprotected_below(&d, &list), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn user_binds() {
+        let d = tmp("ub");
+        let home = format!("{}/home", d);
+        std::fs::create_dir_all(format!("{}/.ssh", home)).unwrap();
+        std::fs::create_dir_all(format!("{}/.var/cli/x", home)).unwrap();
+        std::fs::write(format!("{}/.ssh/known_hosts", home), "").unwrap();
+        let sh = format!("{}/.var/cli/x", home);
+        let b = |src: &str, dest: Option<&str>, mode: &str, optional: bool| CliBind {
+            src: src.into(),
+            dest: dest.map(str::to_string),
+            mode: mode.into(),
+            optional,
+            create: false,
+        };
+        let r = user_bind(
+            &b("~/.ssh/known_hosts", Some("~/.ssh/known_hosts"), "ro", false),
+            &home,
+            &sh,
+            "/run/user/1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            r,
+            (
+                "--ro-bind".into(),
+                format!("{}/.ssh/known_hosts", home),
+                format!("{}/.ssh/known_hosts", sh)
+            )
+        );
+        assert_eq!(
+            user_bind(&b("~/missing", None, "ro", true), &home, &sh, "/run/user/1").unwrap(),
+            None
+        );
+        assert!(user_bind(&b("~/missing", None, "ro", false), &home, &sh, "/run/user/1").is_err());
+        for bad in ["~/.var/cli/x", "/", &home.clone(), &d.clone()] {
+            assert!(
+                user_bind(&b(bad, Some("/x"), "rw", false), &home, &sh, "/run/user/1").is_err(),
+                "{}",
+                bad
+            );
+        }
+        assert!(user_bind(&b("~/.ssh", Some("/etc/ssh"), "ro", false), &home, &sh, "/run/user/1").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn terminfo_farm() {
+        // a farm whose links lead into store-like paths: without a real
+        // /nix/store only the walking logic (no output) is exercised
+        let d = tmp("ti");
+        std::fs::create_dir_all(format!("{}/farm/x", d)).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", format!("{}/farm/x/xterm-test", d)).unwrap();
+        assert!(terminfo_dirs(&format!("{}/farm::relative", d)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn inherited_path_keeps_store_dirs_only() {
+        // entries that are not store directories never survive
+        assert!(inherited_path("/run/current-system/sw/bin:/usr/bin:relative::/home/u/bin").is_empty());
+        assert!(inherited_path("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-x/../y/bin").is_empty());
+    }
+}

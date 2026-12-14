@@ -10,17 +10,21 @@
 // docs/architecture.md 6.3 (sections A-P below).
 
 pub mod bwrap;
+pub mod cli;
 pub mod env;
 pub mod exports;
 pub mod fhs;
 pub mod host;
 pub mod instance;
+pub mod landlock;
 pub mod portal;
 pub mod proxy;
+pub mod qttheme;
 pub mod relaunch;
 pub mod sockets;
 pub mod sub;
 pub mod supervise;
+pub mod theming;
 pub mod wayland;
 pub mod x11;
 
@@ -50,6 +54,8 @@ pub struct Options {
     pub file_forwarding: bool,
     pub print: Option<PrintFormat>,
     pub with_proxy: bool,
+    /// `--project DIR` (cli profiles only, docs/cli-sandbox.md 6.3).
+    pub project: Option<String>,
     /// Command and arguments as raw bytes (arguments need not be UTF-8).
     pub command: Vec<OsString>,
 }
@@ -217,6 +223,41 @@ fn mkdir_open_beneath(dirfd: i32, rel: &str, mode: u32) -> std::result::Result<O
         cur = Some(fd);
     }
     Ok(cur.unwrap())
+}
+
+/// Open `rel` below `dirfd` without following a symbolic link in any
+/// component (O_PATH). `want_dir`: the last component must be a directory
+/// too. Used for the bind sources of `projectReadOnly`.
+fn open_beneath(dirfd: i32, rel: &str, want_dir: bool) -> std::result::Result<OwnedFd, String> {
+    let comps: Vec<&str> = rel.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
+    if comps.is_empty() || comps.contains(&"..") {
+        return Err(format!("invalid path {:?}", rel));
+    }
+    let mut cur: Option<OwnedFd> = None;
+    for (i, c) in comps.iter().enumerate() {
+        let last = i + 1 == comps.len();
+        let base = cur.as_ref().map(|f| f.as_raw_fd()).unwrap_or(dirfd);
+        let mut flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        if !last || want_dir {
+            flags |= libc::O_DIRECTORY;
+        }
+        let fd = util::openat_fd(base, c, flags, 0).map_err(|e| {
+            if util::lstat_at_is_symlink(base, c) {
+                format!("{} is a symbolic link", c)
+            } else {
+                format!("{}: {}", c, e)
+            }
+        })?;
+        // O_PATH|O_NOFOLLOW opens a link itself instead of failing
+        // SAFETY: zeroed stat is a valid out-parameter.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is open, st is a valid out-parameter.
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 || util::is_type(&st, libc::S_IFLNK) {
+            return Err(format!("{} is a symbolic link", c));
+        }
+        cur = Some(fd);
+    }
+    cur.ok_or_else(|| "empty path".to_string())
 }
 
 /// `flatpak_get_timezone`.
@@ -416,6 +457,90 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
+/// What cli mode computed before the sandbox is assembled.
+struct CliState {
+    project: cli::Project,
+    /// The private home (`$HOME` inside), below the real home path.
+    home: String,
+    /// The same, relative to the real home.
+    home_rel: String,
+    /// The project root, opened once (`cli::open_root`): bound by fd, and
+    /// the directory the `projectReadOnly` sources are opened below.
+    root_fd: OwnedFd,
+    /// `projectReadOnly` (step M), below the project root.
+    mounts: Vec<cli::Mount>,
+    /// `TERMINFO_DIRS` inside (read-only store directories).
+    terminfo: Vec<String>,
+    /// `TERMINFO` inside (a store directory, bound read-only).
+    terminfo_dir: Option<String>,
+}
+
+/// cli mode, part 1 (docs/cli-sandbox.md 5.2-5.6): project root and C1,
+/// private home, read-only project paths. Notices go to stderr.
+fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliState> {
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .ok_or_else(|| Error::usage("cannot determine the working directory"))?;
+    let pwd = std::env::var("PWD").ok();
+    let project = cli::resolve_project(c, opts.project.as_deref(), &cwd, pwd.as_deref()).map_err(Error::usage)?;
+    let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
+    // opened once: the checks and bwrap's mount see the same directory
+    let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
+    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt)
+        .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
+    if let Some(why) = refused {
+        let hint = if project.root == home_real && !c.project.root_markers.is_empty() {
+            " (your home directory has one of the projectRootMarkers: change projectRootMarkers or \
+             projectDir, or name the project with flatnix-shell DIR)"
+        } else {
+            " (choose another directory, or set projectDir)"
+        };
+        return Err(Error::usage(format!(
+            "refusing project root {}: it is {}{}",
+            project.root, why, hint
+        )));
+    }
+    if let Some(n) = &project.notice {
+        eprintln!("flatnix-run: {}", n);
+    }
+    let home_rel = cli::private_home_rel(&c.name, c.home.per_project, &project.root);
+    let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
+    // fail closed: a path the user wants read-only that cannot be protected
+    // refuses the launch
+    let mounts = cli::project_read_only(&project.root, &c.project.read_only, &c.project.read_only_if_present)
+        .map_err(Error::usage)?;
+    if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
+        eprintln!("flatnix-run: {}", n);
+    }
+    let terminfo = std::env::var("TERMINFO_DIRS")
+        .map(|v| cli::terminfo_dirs(&v))
+        .unwrap_or_default();
+    // only a directory in the store: the caller's TERMINFO is the
+    // environment's, but a directory elsewhere could be one the tool writes
+    let terminfo_dir = std::env::var("TERMINFO")
+        .ok()
+        .filter(|t| t.starts_with('/'))
+        .and_then(|t| util::realpath(&t))
+        .filter(|r| util::is_dir(r) && util::store_root(r).is_some());
+    crate::debug(&format!(
+        "cli: project {} (chdir {}), home {}, {} read-only project mounts",
+        project.root,
+        project.chdir,
+        home,
+        mounts.len()
+    ));
+    Ok(CliState {
+        project,
+        root_fd,
+        home,
+        home_rel,
+        mounts,
+        terminfo,
+        terminfo_dir,
+    })
+}
+
 pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
@@ -430,6 +555,8 @@ pub struct Launch {
     /// Forward signals to the sandbox's processes but not to the outer
     /// bwrap (sub-instances, which run with --die-with-parent).
     pub spare_outer: bool,
+    /// Landlock ruleset the child applies before it execs bwrap.
+    pub landlock: Option<landlock::Ruleset>,
 }
 
 /// Output of a dry run.
@@ -437,6 +564,8 @@ pub struct DryRun {
     pub bwrap: Vec<String>,
     pub proxy: Option<Vec<String>>,
     pub env: BTreeMap<String, String>,
+    /// What a real launch would apply (None: no Landlock).
+    pub landlock: Option<landlock::Plan>,
 }
 
 pub enum Outcome {
@@ -484,7 +613,17 @@ fn prepare_full(
             "refusing to run inside a Flatpak/flatnix sandbox (/.flatpak-info exists)",
         ));
     }
+    let cli_cfg = profile.cli.clone();
+    if cli_cfg.is_none() && opts.project.is_some() {
+        return Err(Error::usage("--project is only accepted for cli profiles"));
+    }
     let h = host_info()?;
+    // [+] cli mode (docs/cli-sandbox.md): project root (C1), private home.
+    let cli_st = match &cli_cfg {
+        Some(c) => Some(prepare_cli(c, opts, &h)?),
+        None => None,
+    };
+    let is_cli = cli_st.is_some();
     // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
     // `flatpak override` (admin, then user; global, then app) when the
     // profile enables them. A bad override file aborts the launch. The
@@ -520,6 +659,16 @@ fn prepare_full(
             "Flatpak overrides for {} restrict: {}",
             app_id,
             notes.join(", ")
+        ));
+    }
+
+    // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
+    // against it when it was loaded; runtime overrides (which can grant)
+    // must not bring X11 back either.
+    if ctx.apply_x11_policy(&profile.options.x11) {
+        crate::debug(&format!(
+            "x11 policy {}: rewrote the X11 grant of the permission overrides",
+            profile.options.x11
         ));
     }
 
@@ -580,20 +729,89 @@ fn prepare_full(
         "allowed shares={:#x} sockets={:#x} devices={:#x} features={:#x}",
         shares, sockets, devices, features
     ));
+    crate::debug(&format!(
+        "x11: policy={} has-wayland={} allowed={}",
+        profile.options.x11,
+        wayland::has_wayland(&h.real_rt),
+        sockets & SOCKET_X11 != 0
+    ));
 
-    let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_filter_name(features));
+    // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
+    // anything is set up so that `require` refuses cleanly.
+    let display_local = std::env::var("DISPLAY")
+        .ok()
+        .and_then(|d| x11::parse_display(&d).ok())
+        .is_some_and(|pd| pd.x11_socket.is_some());
+    let x11_allowed = sockets & SOCKET_X11 != 0;
+    let network = shares & SHARED_NETWORK != 0;
+    let (landlock_plan, why) = landlock::decide(&landlock::Facts {
+        mode: &profile.options.landlock,
+        abi: landlock::abi_version(),
+        bwrap_setuid: !bwrap_unprivileged,
+        local_x11: x11_allowed && display_local,
+        network,
+        x11_deny: profile.options.x11 == "deny",
+        debug: crate::debug_enabled(),
+    })
+    .map_err(Error::setup)?;
+    match &landlock_plan {
+        Some(p) => crate::debug(&format!(
+            "landlock: ABI {}, scoped {} ({})",
+            p.abi,
+            landlock::scope_names(p.scoped).join(","),
+            why
+        )),
+        None if !bwrap_unprivileged => crate::warn(&format!("not using Landlock: {}", why)),
+        None => crate::debug(&format!("landlock: not used ({})", why)),
+    }
+    if landlock::x11_withheld_but_reachable(
+        &profile.options.x11,
+        x11_allowed,
+        display_local,
+        network,
+        landlock_plan.as_ref(),
+    ) {
+        crate::warn(&format!(
+            "x11 = {} withholds X11, but the sandbox shares the host network and Landlock is not used ({}): \
+             the X server's abstract socket stays reachable",
+            profile.options.x11, why
+        ));
+    }
+
+    // [+] Desktop integration (fonts, icons, GPU host closures) only for
+    // GUI apps, or for a cli profile that is granted a display or the GPU.
+    let gui = !is_cli
+        || sockets & (SOCKET_WAYLAND | SOCKET_X11 | SOCKET_FALLBACK_X11) != 0
+        || devices & (DEVICE_DRI | DEVICE_ALL) != 0;
+    let userns = cli_cfg.as_ref().is_some_and(|c| c.user_namespaces);
+    let seccomp_path = format!(
+        "{}/{}.bpf",
+        profile.seccomp.filters_dir,
+        seccomp_filter_name_userns(features, userns)
+    );
     let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
         .map_err(|e| Error::setup(format!("seccomp filter {}: {}", seccomp_path, e)))?;
 
-    let app_id_dir = format!("{}/.var/app/{}", h.home, app_id);
+    let app_id_dir = match &cli_st {
+        Some(c) => c.home.clone(),
+        None => format!("{}/.var/app/{}", h.home, app_id),
+    };
     let base = instance::instances_dir(&h.real_rt);
     let opts_p = &profile.options;
+    // [+] A cli sandbox never sees the host's toolkit configuration or
+    // theme directories (docs/cli-sandbox.md), whatever the profile says.
+    let host_theming = opts_p.host_theming && !is_cli;
+    crate::debug(&format!("host theming: {}", if host_theming { "on" } else { "off" }));
 
     // ---- environment (architecture.md 6.6) ----
     let mut bw = Bwrap::new(dry);
     let clear_env = rl.as_ref().map(|r| r.clear_env).unwrap_or(false);
     if !clear_env {
-        bw.env = env::filter_host_env(&env::host_env(), &opts_p.extra_env_passthrough, probe.is_some());
+        let mut passthrough = opts_p.extra_env_passthrough.clone();
+        if is_cli {
+            passthrough.extend(cli::TERMINAL_ENV.iter().map(|s| s.to_string()));
+        }
+        bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
     }
     if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
         match env::sandbox_locale_archive(&la, util::realpath) {
@@ -606,19 +824,64 @@ fn prepare_full(
         }
     }
     // 2. Flatpak defaults (adapted)
-    bw.set_env("PATH", &profile.command.path.join(":"));
-    let mut xcd = profile.command.xdg_config_dirs.clone();
+    let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
+        (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
+        _ => Vec::new(),
+    };
+    let mut sandbox_path = profile.command.path.clone();
+    sandbox_path.extend(inherited_path.iter().cloned());
+    bw.set_env("PATH", &sandbox_path.join(":"));
+    // [+] Host theming (architecture.md 6.13): only host reads here; the
+    // mounts follow in step K and after the exports.
+    // The Qt plugins first: their keys name more theme data directories.
+    let mut theming_plan = HostThemingPlan::default();
+    if host_theming {
+        // The host's values (bw.env is the filtered host environment), only
+        // narrowed by the app's own (security review F2).
+        let var = |k: &str| bw.env.get(k).map(String::as_str);
+        let app = |k: &str| ctx.env.get(k).map(Option::as_deref);
+        let sel = qttheme::Selection::from_host(
+            var("QT_QPA_PLATFORMTHEME"),
+            var("QT_STYLE_OVERRIDE"),
+            app("QT_QPA_PLATFORMTHEME"),
+            app("QT_STYLE_OVERRIDE"),
+        );
+        theming_plan.qt = host_qt(&h, sel, &closure);
+    }
+    let user_profiles = user_profile_share_dirs(&h, host_theming, &theming_plan.qt.keys);
+    let data_dirs = theme_data_dirs(&h, &user_profiles, &theming_plan.qt.keys);
+    let themes = if host_theming {
+        host_themes(&h, &user_profiles, &data_dirs)
+    } else {
+        HostThemes::default()
+    };
+    let mut xcd = Vec::new();
+    if themes.user_config {
+        xcd.push(USER_CONFIG.to_string());
+    }
+    xcd.extend(profile.command.xdg_config_dirs.iter().cloned());
     xcd.push("/etc/xdg".into());
     bw.set_env("XDG_CONFIG_DIRS", &xcd.join(":"));
-    let user_profiles = user_profile_icon_dirs(&h);
     let mut xdd = profile.command.xdg_data_dirs.clone();
     xdd.push("/run/host/user-share".into());
+    if themes.home_share {
+        xdd.push(USER_HOME_SHARE.into());
+    }
     for (i, _) in user_profiles.iter().enumerate() {
         xdd.push(format!("/run/host/profile-share/{}", i));
     }
     xdd.push("/run/host/share".into());
     bw.set_env("XDG_DATA_DIRS", &xdd.join(":"));
-    bw.set_env("SHELL", "/bin/sh");
+    if host_theming {
+        // libXcursor / libwayland-cursor do not search $XDG_DATA_DIRS (clients
+        // without cursor-shape-v1 load the cursor theme themselves).
+        let xcp: Vec<String> = xdd.iter().map(|d| format!("{}/icons", d)).collect();
+        bw.set_env("XCURSOR_PATH", &xcp.join(":"));
+    }
+    match &cli_cfg {
+        Some(c) => bw.set_env("SHELL", &c.shell),
+        None => bw.set_env("SHELL", "/bin/sh"),
+    }
     // 3. context [Environment]
     for (k, v) in &ctx.env {
         match v {
@@ -633,11 +896,40 @@ fn prepare_full(
     // 4. FLATPAK_ID, PS1, FLATPAK_SANDBOX_DIR
     bw.set_env("FLATPAK_ID", &app_id);
     bw.set_env_if_unset("PS1", env::PS1);
-    bw.set_env("FLATPAK_SANDBOX_DIR", &format!("{}/sandbox", app_id_dir));
-    bw.set_env("FONTCONFIG_FILE", "/run/flatnix/fonts.conf");
+    if !is_cli {
+        bw.set_env("FLATPAK_SANDBOX_DIR", &format!("{}/sandbox", app_id_dir));
+    }
+    if gui {
+        bw.set_env("FONTCONFIG_FILE", "/run/flatnix/fonts.conf");
+    }
+    if let Some(c) = &cli_st {
+        bw.set_env("HOME", &c.home);
+        bw.unset_env("TERMINFO_DIRS");
+        bw.unset_env("TERMINFO");
+        if !c.terminfo.is_empty() {
+            bw.set_env("TERMINFO_DIRS", &c.terminfo.join(":"));
+        }
+        if let Some(t) = &c.terminfo_dir {
+            bw.set_env("TERMINFO", t);
+        }
+    }
 
     // Data dir (flatpak_ensure_data_dir).
     let app_dir_fd = if dry {
+        None
+    } else if let Some(c) = &cli_st {
+        // [+] The private home: created below the real home without
+        // following a symlink in any component (~/.var/cli/<name>[/...]).
+        let home_fd = util::open_fd(&h.home, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+            .map_err(|e| Error::setup(format!("{}: {}", h.home, e)))?;
+        let fd = mkdir_open_beneath(home_fd.as_raw_fd(), &c.home_rel, 0o700)
+            .map_err(|e| Error::setup(format!("{}: {}", c.home, e)))?;
+        for sub in [".config", ".local/share", ".cache", ".local/state"] {
+            mkdir_open_beneath(fd.as_raw_fd(), sub, 0o700)
+                .map_err(|e| Error::setup(format!("{}/{}: {}", c.home, sub, e)))?;
+        }
+        // Only the launcher creates it; the GUI path below binds /var/*.
+        drop(fd);
         None
     } else {
         util::mkdir_p(&app_id_dir, 0o755).map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
@@ -656,6 +948,14 @@ fn prepare_full(
         }
         Some(fd)
     };
+
+    // [+] Host theming (architecture.md 6.13): the toolkit configuration
+    // and the Qt plugins the host selects; mounted below.
+    if host_theming {
+        let (config, roots) = plan_host_config(&h, &ctx, &app_id_dir, &theming_plan.qt.keys, &data_dirs);
+        theming_plan.config = config;
+        theming_plan.store_roots = roots;
+    }
 
     // ---- A: store closure, host closures, FHS shims ----
     bw.add(&["--clearenv"]);
@@ -684,6 +984,9 @@ fn prepare_full(
         if host_path == "/etc/asound.conf" && !want_alsa {
             continue;
         }
+        if !gui && host_path != "/etc/asound.conf" {
+            continue;
+        }
         if let Some(root) = HostClosures::root_of(host_path) {
             binds.extend(hc.closure_of(&root));
             if is_gpu {
@@ -706,7 +1009,7 @@ fn prepare_full(
         }
     }
     let sys_icons = "/run/current-system/sw/share/icons";
-    let sys_icons_real = util::realpath(sys_icons).filter(|r| util::is_dir(r));
+    let sys_icons_real = util::realpath(sys_icons).filter(|r| gui && util::is_dir(r));
     if sys_icons_real.is_some() {
         binds.extend(hc.farm_dirs(sys_icons));
     }
@@ -717,8 +1020,35 @@ fn prepare_full(
     // /nix/store (and in mountinfo). Only their icon themes are mounted, at
     // /run/host/profile-share/<n>/icons/<theme> (step K).
     let user_icons = format!("{}/icons", h.data_home);
-    for p in &binds {
-        add_store_bind(&mut bw, p, &binds);
+    // [+] cli inheritPath: closures of the caller's store PATH entries.
+    for e in &inherited_path {
+        if let Some(root) = util::store_root(e) {
+            binds.extend(hc.closure_of(&root));
+        }
+    }
+    // [+] Host theming: Qt plugins with their closures (a plugin whose
+    // closure is unknown is not used: it would fail to load), and the store
+    // files the toolkit configuration names.
+    theming_plan.qt.plugins.retain(|p| {
+        let c = hc.closure_of(&p.root);
+        if !dry && c.len() < 2 {
+            crate::debug(&format!("host theming: Qt plugin {} skipped: closure unknown", p.real));
+            return false;
+        }
+        binds.extend(c);
+        true
+    });
+    for root in &theming_plan.store_roots {
+        binds.extend(hc.closure_of(root));
+    }
+    let whole_store = cli_cfg.as_ref().is_some_and(|c| c.nix_store == "all");
+    if whole_store {
+        // [+] cli nixStore = "all" (I5 exception, docs/cli-sandbox.md 5.8)
+        bw.add(&["--ro-bind", "/nix/store", "/nix/store"]);
+    } else {
+        for p in &binds {
+            add_store_bind(&mut bw, p, &binds);
+        }
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     let fhs_mode = profile.fhs.rootfs.is_some();
@@ -729,7 +1059,7 @@ fn prepare_full(
         // caller's root at /run/parent (docs/spawn.md 5.3)
         relaunch::add_usr_args(&mut bw, usr, fhs_mode.then_some(&profile.fhs), &closure, &gpu)?;
     } else if fhs_mode {
-        // FHS mode (architecture.md 6.13): the package's FHS root instead of
+        // FHS mode (architecture.md 6.14): the package's FHS root instead of
         // the two shims; it has its own /bin/sh and /usr/bin/env.
         fhs::add_root_args(&mut bw, &profile.fhs, &closure)?;
         if let Some(r) = &rl {
@@ -752,7 +1082,12 @@ fn prepare_full(
         // user namespaces disabled
         bw.add(&["--assert-userns-disabled"]);
     } else if bwrap_unprivileged {
-        bw.add(&["--unshare-user", "--disable-userns"]);
+        if userns {
+            // [+] cli allowUserNamespaces (I4 exception, docs/cli-sandbox.md 5.10)
+            bw.add(&["--unshare-user"]);
+        } else {
+            bw.add(&["--unshare-user", "--disable-userns"]);
+        }
     }
     let run_dir = format!("/run/user/{}", h.uid);
     bw.add(&["--proc", "/proc"]);
@@ -788,9 +1123,10 @@ fn prepare_full(
             bw.add(&["--ro-bind", d, d]);
         }
     }
+    let passwd_home = cli_st.as_ref().map(|c| c.home.as_str()).unwrap_or(&h.home);
     let passwd = format!(
         "{}:x:{}:{}:{}:{}:{}\nnfsnobody:x:65534:65534:Unmapped user:/:/sbin/nologin\n",
-        h.user, h.uid, h.gid, h.real_name, h.home, DEFAULT_SHELL
+        h.user, h.uid, h.gid, h.real_name, passwd_home, DEFAULT_SHELL
     );
     let mut group = String::new();
     if let Some(g) = group_name(h.gid) {
@@ -807,7 +1143,7 @@ fn prepare_full(
     }
     // flatnix /etc set (replaces the runtime's /etc)
     bw.add_data("nsswitch", NSSWITCH.as_bytes(), "/etc/nsswitch.conf");
-    if let Some(r) = util::realpath("/etc/fonts").filter(|r| util::is_dir(r)) {
+    if let Some(r) = util::realpath("/etc/fonts").filter(|r| gui && util::is_dir(r)) {
         bw.add(&["--ro-bind", &r, "/etc/fonts"]);
     }
     for f in CA_BUNDLES {
@@ -828,6 +1164,10 @@ fn prepare_full(
         ("config", "/var/config"),
         ("cache/tmp", "/var/tmp"),
     ] {
+        if is_cli {
+            // Flatpak app conventions; a cli sandbox has its private home only
+            break;
+        }
         let role = format!("var-{}", util::basename(dst));
         let fd = match &app_dir_fd {
             Some(dfd) => FdSource::Owned(
@@ -906,7 +1246,8 @@ fn prepare_full(
     kf.set_string("Instance", "branch", &profile.flatpak_info.branch);
     kf.set_string("Instance", "arch", &profile.flatpak_info.arch);
     kf.set_string("Instance", "flatpak-version", &profile.flatpak_info.flatpak_version);
-    if sockets & SOCKET_SESSION_BUS == 0 {
+    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus);
+    if sockets & SOCKET_SESSION_BUS == 0 && session_bus {
         kf.set_boolean("Instance", "session-bus-proxy", true);
     }
     if sockets & SOCKET_SYSTEM_BUS == 0 {
@@ -1079,7 +1420,22 @@ fn prepare_full(
         .collect();
     let mut ex = Exports::new(guard);
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, !dry);
+    let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
+    if let Some(c) = &cli_st {
+        // [+] The project root, read-write at its real path (C1 checked),
+        // bound from the fd the checks ran on.
+        let fd = if dry {
+            None
+        } else {
+            Some(
+                c.root_fd
+                    .try_clone()
+                    .map_err(|e| Error::setup(format!("{}: {}", c.project.root, e)))?,
+            )
+        };
+        ex.add_path_expose_fd(FsMode::ReadWrite, &c.project.root, "project-root", fd)
+            .map_err(|e| Error::usage(format!("cannot share the project {}: {}", c.project.root, e.msg())))?;
+    }
     // [+] Granted paths that are symlinks into the store (Home Manager's
     // dotfiles): Flatpak exports the target; flatnix binds the target's store
     // closure read-only (never the whole store) and recreates the link.
@@ -1088,7 +1444,7 @@ fn prepare_full(
         extra_store.extend(hc.closure_of(root).into_iter().filter(|p| !binds.contains(p)));
     }
     let all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
-    for p in &extra_store {
+    for p in extra_store.iter().filter(|_| !whole_store) {
         add_store_bind(&mut bw, p, &all_store);
     }
 
@@ -1103,16 +1459,28 @@ fn prepare_full(
     }
 
     // flatpak_context_append_bwrap_filesystem
-    for (k, sub) in [
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_STATE_HOME", ".local/state"),
-    ] {
+    // [+] cli mode: the XDG defaults below the private home (a fresh
+    // home), and no HOST_XDG_* (they name the real home).
+    let xdg_subs: [(&str, &str); 4] = if is_cli {
+        [
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_CACHE_HOME", ".cache"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ]
+    } else {
+        [
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ]
+    };
+    for (k, sub) in xdg_subs {
         bw.set_env(k, &format!("{}/{}", app_id_dir, sub));
     }
     for k in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
-        if let Ok(v) = std::env::var(k) {
+        if let Some(v) = std::env::var(k).ok().filter(|_| !is_cli) {
             bw.set_env(&format!("HOST_{}", k), &v);
         }
     }
@@ -1127,7 +1495,7 @@ fn prepare_full(
     } else {
         None
     };
-    if !home_access {
+    if !home_access && !is_cli {
         for persist in &ctx.persistent {
             let dest = util::build_filename(&h.home, persist);
             let src = match &app_dir_fd {
@@ -1169,10 +1537,13 @@ fn prepare_full(
         let Some((prefix, rest)) = xdg_user_dir_prefix(fs) else {
             continue;
         };
-        let (base_dir, where_) = match prefix {
-            "xdg-data" => (&h.data_home, "data"),
-            "xdg-cache" => (&h.cache_home, "cache"),
-            "xdg-config" => (&h.config_home, "config"),
+        let (base_dir, where_) = match (prefix, is_cli) {
+            ("xdg-data", false) => (&h.data_home, "data"),
+            ("xdg-cache", false) => (&h.cache_home, "cache"),
+            ("xdg-config", false) => (&h.config_home, "config"),
+            ("xdg-data", true) => (&h.data_home, ".local/share"),
+            ("xdg-cache", true) => (&h.cache_home, ".cache"),
+            ("xdg-config", true) => (&h.config_home, ".config"),
             _ => continue,
         };
         if rest.is_empty() || *mode < FsMode::ReadOnly {
@@ -1189,6 +1560,7 @@ fn prepare_full(
             add_bind_arg(&mut bw, opt, &xdg_path, &in_app);
         }
     }
+    let config_sub = if is_cli { ".config" } else { "config" };
     if home_access {
         let src = format!("{}/user-dirs.dirs", h.config_home);
         if util::exists(&src) {
@@ -1196,16 +1568,26 @@ fn prepare_full(
                 &mut bw,
                 "--ro-bind",
                 &src,
-                &format!("{}/config/user-dirs.dirs", app_id_dir),
+                &format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub),
             );
         }
     } else if !xdg_dirs_conf.is_empty() {
         bw.add_data(
             "user-dirs",
             xdg_dirs_conf.as_bytes(),
-            &format!("{}/config/user-dirs.dirs", app_id_dir),
+            &format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub),
         );
     }
+    // [+] Host theming: the host's toolkit configuration directories over
+    // the app's own, read-only (architecture.md 6.13).
+    let mut theme_binds = ThemeBinds::new(vec![h.real_rt.clone(), h.runtime_dir.clone()]);
+    add_host_config_args(
+        &mut bw,
+        &mut theme_binds,
+        &theming_plan.config,
+        &app_id_dir,
+        app_dir_fd.as_ref(),
+    );
 
     // sockets
     wayland::add_wayland_args(
@@ -1230,9 +1612,12 @@ fn prepare_full(
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
-    proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"))?;
+    // [+] cli mode: no session bus unless granted (C2)
+    if session_bus {
+        proxy::add_session_dbus_args(&mut bw, &mut px, sockets, &ctx, &app_id, log_bus("session"))?;
+    }
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
-    if opts_p.a11y_bus {
+    if opts_p.a11y_bus && !is_cli {
         let addr = portal::a11y_address(&mut session);
         proxy::add_a11y_dbus_args(&mut bw, &mut px, &ctx, &app_id, addr, log_bus("a11y"))?;
     }
@@ -1296,14 +1681,16 @@ fn prepare_full(
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);
 
     // ---- K: fonts, icons, GPU ----
-    add_font_args(&mut bw, &h);
+    if gui {
+        add_font_args(&mut bw, &h);
+    }
     if let Some(r) = &sys_icons_real {
         bw.add(&["--ro-bind", r, "/run/host/share/icons"]);
     }
-    if util::exists(&user_icons) {
+    if gui && util::exists(&user_icons) {
         bw.add(&["--ro-bind", &user_icons, "/run/host/user-share/icons"]);
     }
-    for (i, d) in user_profiles.iter().enumerate() {
+    for (i, d) in user_profiles.iter().enumerate().filter(|_| gui) {
         for (name, real) in profile_icon_themes(d) {
             bw.add(&[
                 "--ro-bind",
@@ -1312,6 +1699,10 @@ fn prepare_full(
             ]);
         }
     }
+    for (real, dest) in &themes.binds {
+        theme_binds.bind(&mut bw, real, dest);
+    }
+    add_host_qt_args(&mut bw, &theming_plan.qt.plugins);
     for (host_path, real) in &gpu {
         bw.add(&["--symlink", real, host_path]);
     }
@@ -1364,6 +1755,60 @@ fn prepare_full(
             let src = if dry { FdSource::Dry } else { FdSource::Owned(e.fd) };
             bw.add_fd_arg(opt, &format!("expose:{}", i), src, Some(&e.dest));
         }
+    }
+    // [+] cli mode: read-only project paths, the user's binds, the Nix
+    // daemon, the terminal database, and the working directory
+    // (docs/cli-sandbox.md 5.3-5.9).
+    if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
+        // Bind sources are fds opened below the project root without
+        // following a link, so a link swapped in after the check cannot
+        // redirect a bind (security review, low finding).
+        let root_fd = if dry { None } else { Some(&c.root_fd) };
+        for (i, m) in c.mounts.iter().enumerate() {
+            match m {
+                cli::Mount::At { rel, path, ro } => {
+                    let fd = match &root_fd {
+                        Some(r) => FdSource::Owned(open_beneath(r.as_raw_fd(), rel, !ro).map_err(|e| {
+                            Error::usage(format!("read-only project path {}: {}; refusing to start", path, e))
+                        })?),
+                        None => FdSource::Dry,
+                    };
+                    let opt = if *ro { "--ro-bind-fd" } else { "--bind-fd" };
+                    bw.add_fd_arg(opt, &format!("project-ro-{}", i), fd, Some(path));
+                }
+                cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
+            }
+        }
+        for b in &cfg.binds {
+            match cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? {
+                Some((opt, src, dest)) => {
+                    check_extra_bind(&src, &dest, if opt.contains("ro") { "ro" } else { "rw" }, &h, &closure)?;
+                    bw.add(&[&opt, &src, &dest]);
+                }
+                None => crate::debug(&format!("optional bind {} does not exist", b.src)),
+            }
+        }
+        if cfg.nix_daemon {
+            let sock_dir = "/nix/var/nix/daemon-socket";
+            if util::is_dir(sock_dir) {
+                bw.add(&["--ro-bind", sock_dir, sock_dir]);
+                bw.set_env("NIX_REMOTE", "daemon");
+            } else {
+                crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
+            }
+            if let Some(r) = util::realpath("/etc/nix").filter(|r| util::is_dir(r)) {
+                bw.add(&["--ro-bind", &r, "/etc/nix"]);
+            }
+        }
+        if !whole_store {
+            for d in &c.terminfo {
+                bw.add(&["--ro-bind", d, d]);
+            }
+        }
+        if let Some(t) = &c.terminfo_dir {
+            bw.add(&["--ro-bind", t, t]);
+        }
+        bw.add(&["--chdir", &c.project.chdir]);
     }
 
     // ---- N: runtime dir members (on the host, in the shared xdg-run) ----
@@ -1466,11 +1911,22 @@ fn prepare_full(
                 bwrap: v,
                 proxy: proxy_dry,
                 env: env_snapshot,
+                landlock: landlock_plan,
             }),
             None,
         ));
     }
 
+    // The ruleset is created here; the child restricts itself with it
+    // right before it execs bwrap (supervise.rs).
+    let landlock = match &landlock_plan {
+        Some(p) => Some(landlock::Ruleset {
+            fd: landlock::create_ruleset(p.scoped)
+                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
+            flags: p.flags,
+        }),
+        None => None,
+    };
     let mut noinherit_extra = Vec::new();
     if let Some(pa) = per_app {
         noinherit_extra.push(pa.lock);
@@ -1522,6 +1978,10 @@ fn prepare_full(
                 notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
                 cleanup: Vec::new(),
                 spare_outer: true,
+                // flatnix-spawn runs outside the caller's Landlock domain:
+                // the relaunch gets the profile's own decision, as a normal
+                // launch of it would (sub.rs does the same)
+                landlock,
             }),
             Some(rec),
         ));
@@ -1550,6 +2010,7 @@ fn prepare_full(
             notify: None,
             cleanup,
             spare_outer: false,
+            landlock,
         }),
         None,
     ))
@@ -1654,11 +2115,12 @@ fn path_to_file_uri(p: &[u8]) -> String {
     s
 }
 
-/// Other Nix profiles whose `share/icons` are exposed under
-/// /run/host/profile-share/<n> (architecture.md 6.3 K). Returned as real
-/// paths, and only when those are in the store: `~/.nix-profile` is a
-/// user-writable link and must not steer a host directory into sandboxes.
-fn user_profile_icon_dirs(h: &Host) -> Vec<String> {
+/// Other Nix profiles whose `share/icons` (and, with host theming,
+/// `share/themes`) are exposed under /run/host/profile-share/<n>
+/// (architecture.md 6.3 K). Returned as real paths, and only when those are
+/// in the store: `~/.nix-profile` is a user-writable link and must not steer
+/// a host directory into sandboxes.
+fn user_profile_share_dirs(h: &Host, themes: bool, keys: &BTreeSet<String>) -> Vec<String> {
     let mut v = Vec::new();
     for p in [
         format!("/etc/profiles/per-user/{}/share", h.user),
@@ -1669,11 +2131,596 @@ fn user_profile_icon_dirs(h: &Host) -> Vec<String> {
             crate::debug(&format!("{} does not resolve into the store; ignored", p));
             continue;
         }
-        if util::is_dir(&format!("{}/icons", r)) && !v.contains(&r) {
+        let used = util::is_dir(&format!("{}/icons", r))
+            || (themes
+                && (theming::THEME_DATA_DIRS
+                    .iter()
+                    .any(|(sub, _)| util::is_dir(&format!("{}/{}", r, sub)))
+                    || !qttheme::key_named_entries(&r, keys).is_empty()));
+        if used && !v.contains(&r) {
             v.push(r);
         }
     }
     v
+}
+
+/// [+] XDG_DATA_DIRS entry for `~/.themes` and `~/.icons` (host theming).
+const USER_HOME_SHARE: &str = "/run/host/user-home-share";
+/// [+] XDG_CONFIG_DIRS entry for single host configuration files (host theming).
+const USER_CONFIG: &str = "/run/host/user-config";
+
+/// [+] What host theming mounts outside the app's `$XDG_CONFIG_HOME`
+/// (architecture.md 6.13).
+#[derive(Default)]
+struct HostThemes {
+    /// `(realpath, sandbox path)`, each `--ro-bind` in step K.
+    binds: Vec<(String, String)>,
+    /// Something is mounted below `USER_HOME_SHARE`.
+    home_share: bool,
+    /// Something is mounted below `USER_CONFIG`.
+    user_config: bool,
+}
+
+/// Real paths of the user's theme directories: symlinks in theme and
+/// configuration directories may lead there (or into the store), nowhere
+/// else.
+fn theme_roots(h: &Host, data_dirs: &[String]) -> Vec<String> {
+    theming::THEME_DATA_DIRS
+        .iter()
+        .map(|(sub, _)| format!("{}/{}", h.data_home, sub))
+        .chain(data_dirs.iter().map(|sub| format!("{}/{}", h.data_home, sub)))
+        .chain([
+            format!("{}/.themes", h.home),
+            format!("{}/icons", h.data_home),
+            format!("{}/.icons", h.home),
+        ])
+        .collect::<Vec<_>>()
+        .iter()
+        .filter_map(|p| util::realpath(p))
+        .filter(|r| util::is_dir(r))
+        .collect()
+}
+
+/// [+] Theme data directories of the selected Qt plugins: subdirectories
+/// of the system profile's, the user's profiles' and `$XDG_DATA_HOME`'s
+/// share directories named like one of the plugins' keys (a style that
+/// searches `$XDG_DATA_DIRS/<key>` for its themes). Names, sorted; none
+/// that `theming::THEME_DATA_DIRS` already has.
+fn theme_data_dirs(h: &Host, user_profiles: &[String], keys: &BTreeSet<String>) -> Vec<String> {
+    let mut v: BTreeSet<String> = BTreeSet::new();
+    let shares = util::realpath("/run/current-system/sw/share")
+        .into_iter()
+        .chain(user_profiles.iter().cloned())
+        .chain([h.data_home.clone()]);
+    for d in shares {
+        v.extend(qttheme::key_named_entries(&d, keys));
+    }
+    v.retain(|n| n != "icons" && !theming::THEME_DATA_DIRS.iter().any(|(s, _)| s == n));
+    v.into_iter().collect()
+}
+
+/// [+] Theme data (`theming::THEME_DATA_DIRS`: GTK themes, KDE colour
+/// schemes; `data_dirs`: those of the selected Qt plugins) of the system
+/// profile and the user's profiles (one package directory or file each,
+/// never the profile) and of `$XDG_DATA_HOME`, `~/.themes` and `~/.icons`
+/// entry by entry (links resolved and checked), and the
+/// single configuration files of `theming::CONFIG_FILES`.
+fn host_themes(h: &Host, user_profiles: &[String], data_dirs: &[String]) -> HostThemes {
+    use theming::LinkPolicy;
+    let mut t = HostThemes::default();
+    let store_only = LinkPolicy::new(Vec::new());
+    let subs: Vec<(&str, theming::Entry)> = theming::THEME_DATA_DIRS
+        .iter()
+        .map(|(s, k)| (*s, *k))
+        .chain(data_dirs.iter().map(|s| (s.as_str(), theming::Entry::Dir)))
+        .collect();
+    for (sub, kind) in &subs {
+        let want = |name: &str, real: &str| kind.matches(name, real);
+        if let Some(share) = util::realpath("/run/current-system/sw/share") {
+            for (name, real) in theming::profile_entries(&share, sub, &store_only, want) {
+                t.binds.push((real, format!("/run/host/share/{}/{}", sub, name)));
+            }
+        }
+        for (i, d) in user_profiles.iter().enumerate() {
+            for (name, real) in theming::profile_entries(d, sub, &store_only, want) {
+                t.binds
+                    .push((real, format!("/run/host/profile-share/{}/{}/{}", i, sub, name)));
+            }
+        }
+    }
+    let home_pol = LinkPolicy::new(theme_roots(h, data_dirs));
+    for (sub, kind) in &subs {
+        for (name, real) in theming::home_entries(&format!("{}/{}", h.data_home, sub), &home_pol, *kind) {
+            t.binds.push((real, format!("/run/host/user-share/{}/{}", sub, name)));
+        }
+    }
+    for (src, sub) in [(".themes", "themes"), (".icons", "icons")] {
+        for (name, real) in theming::home_entries(&format!("{}/{}", h.home, src), &home_pol, theming::Entry::Dir) {
+            t.binds.push((real, format!("{}/{}/{}", USER_HOME_SHARE, sub, name)));
+            t.home_share = true;
+        }
+    }
+    let cfg_pol = LinkPolicy::new(util::realpath(&h.config_home).into_iter().collect());
+    for f in theming::CONFIG_FILES {
+        if let Some(real) = theming::config_file(&format!("{}/{}", h.config_home, f), &cfg_pol) {
+            t.binds.push((real, format!("{}/{}", USER_CONFIG, f)));
+            t.user_config = true;
+        }
+    }
+    for (real, dest) in &t.binds {
+        crate::debug(&format!("host theming: {} -> {}", real, dest));
+    }
+    t
+}
+
+/// [+] One host configuration directory shown at the app's
+/// `$XDG_CONFIG_HOME/<name>` (host theming).
+struct ConfigMount {
+    name: String,
+    /// Sandbox path (the app's real `config/<name>`).
+    dest: String,
+    ops: Vec<theming::Op>,
+    /// Files replaced in the sandbox (`--ro-bind-data` over the bound file):
+    /// a plugin's configuration file with its paths rewritten.
+    data: Vec<(String, Vec<u8>)>,
+}
+
+/// [+] Host theming for Qt: what the host selects and the plugins exposed
+/// at `qttheme::QT_PLUGINS` (architecture.md 6.13).
+#[derive(Default)]
+struct HostQt {
+    /// Every key of the chosen plugins (from their metadata in the store):
+    /// their configuration and data directories are found by these.
+    keys: BTreeSet<String>,
+    plugins: Vec<qttheme::Plugin>,
+}
+
+/// [+] Everything host theming decides before the mounts: the toolkit
+/// configuration directories and the Qt plugins, with the store roots they
+/// need (bound with their closures in step A).
+#[derive(Default)]
+struct HostThemingPlan {
+    config: Vec<ConfigMount>,
+    qt: HostQt,
+    /// Store roots named by the configuration (e.g. a colour scheme in
+    /// the store).
+    store_roots: BTreeSet<String>,
+}
+
+/// [+] The host's Nix profiles (real paths in the store): system, per-user,
+/// `~/.nix-profile`. Qt plugins are only taken from these (and from store
+/// entries of the host's `QT_PLUGIN_PATH`).
+fn host_profile_roots(h: &Host) -> Vec<String> {
+    let mut v = Vec::new();
+    for p in [
+        "/run/current-system/sw".to_string(),
+        format!("/etc/profiles/per-user/{}", h.user),
+        format!("{}/.nix-profile", h.home),
+    ] {
+        match util::realpath(&p) {
+            Some(r) if util::store_root(&r).is_some() => {
+                if !v.contains(&r) {
+                    v.push(r);
+                }
+            }
+            Some(_) => crate::debug(&format!("{} does not resolve into the store; ignored", p)),
+            None => {}
+        }
+    }
+    v
+}
+
+/// [+] Store paths that a toolkit configuration may not bring into a
+/// sandbox (security review F3): those of the host's Nix profiles (every
+/// generation link in the profile directories, the system's, the user's),
+/// of the running and booted system and of its /etc tree (`/etc/static`),
+/// and any store path that is a profile (has a profile manifest). Their
+/// closures list the host's packages and configuration.
+fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
+    let state_home = std::env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| format!("{}/.local/state", h.home));
+    let mut links = vec![
+        "/run/current-system".to_string(),
+        "/run/current-system/sw".to_string(),
+        "/run/booted-system".to_string(),
+        "/etc/static".to_string(),
+        format!("/etc/profiles/per-user/{}", h.user),
+        format!("{}/.nix-profile", h.home),
+    ];
+    for dir in [
+        "/nix/var/nix/profiles".to_string(),
+        format!("/nix/var/nix/profiles/per-user/{}", h.user),
+        format!("{}/nix/profiles", state_home),
+    ] {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten().take(4096) {
+            if e.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+                links.push(e.path().to_string_lossy().into_owned());
+            }
+        }
+    }
+    links
+        .iter()
+        .filter_map(|l| util::realpath(l))
+        .filter_map(|r| util::store_root(&r))
+        .collect()
+}
+
+/// [+] A store path that is a Nix profile: a `buildEnv` with a manifest.
+fn is_profile_store_path(root: &str) -> bool {
+    ["manifest.json", "manifest.nix"]
+        .iter()
+        .any(|m| util::lstat(&format!("{}/{}", root, m)).is_some())
+}
+
+/// [+] Files of a plugin's configuration read for the style it selects.
+const MAX_QT_CONF_FILES: usize = 64;
+
+/// [+] The values of the configuration a platform theme reads: the
+/// top-level files of the `$XDG_CONFIG_HOME/<key>` directories of its keys
+/// and the toolkit's single configuration files (`theming::CONFIG_FILES`).
+fn qt_config_values(h: &Host, keys: &BTreeSet<String>) -> Vec<String> {
+    let cfg_pol = theming::LinkPolicy::new(util::realpath(&h.config_home).into_iter().collect());
+    let mut files: Vec<String> = theming::CONFIG_FILES
+        .iter()
+        .map(|f| format!("{}/{}", h.config_home, f))
+        .collect();
+    for name in qttheme::key_named_entries(&h.config_home, keys) {
+        let dir = format!("{}/{}", h.config_home, name);
+        let Some(real) = util::realpath(&dir).filter(|r| util::is_dir(r)) else {
+            continue;
+        };
+        if !cfg_pol.allows(&real) {
+            continue;
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&real)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| theming::valid_name(n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        files.extend(names.into_iter().map(|n| format!("{}/{}", dir, n)));
+    }
+    let pol = cfg_pol;
+    let mut values = Vec::new();
+    for f in files.iter().take(MAX_QT_CONF_FILES) {
+        let real = util::realpath(f).filter(|r| util::is_regular(r) && pol.allows(r));
+        if let Some(text) = real.and_then(|r| qttheme::read_conf(&r)) {
+            values.extend(qttheme::ini_values(&text));
+        }
+    }
+    values
+}
+
+/// [+] The platform-theme and style plugins the host selects that the
+/// host's profiles (and store entries of its `QT_PLUGIN_PATH`) have and
+/// that fit the app's Qt (by its store closure). The selection `sel` is the
+/// host's `QT_QPA_PLATFORMTHEME` / `QT_STYLE_OVERRIDE`, narrowed by the
+/// app's own environment (`qttheme::Selection::from_host`); when a
+/// platform theme is used, a value of its
+/// configuration that is the key of a style plugin on the host selects that
+/// style too (the platform theme applies it).
+fn host_qt(h: &Host, mut sel: qttheme::Selection, closure: &BTreeSet<String>) -> HostQt {
+    let app = qttheme::app_qtbase(closure);
+    if sel.is_empty() || app.is_empty() {
+        return HostQt::default();
+    }
+    let profiles = host_profile_roots(h);
+    let farms: Vec<String> = profiles.iter().filter_map(|p| util::store_root(p)).collect();
+    let mut dirs: Vec<String> = Vec::new();
+    if let Ok(qpp) = std::env::var("QT_PLUGIN_PATH") {
+        dirs.extend(qpp.split(':').filter(|d| d.starts_with('/')).map(String::from));
+    }
+    for p in &profiles {
+        dirs.extend(qttheme::profile_plugin_dirs(p));
+    }
+    let policy = theming::LinkPolicy::new(Vec::new());
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for d in dirs {
+        let Some(r) = util::realpath(&d) else { continue };
+        if seen.insert(r.clone()) {
+            found.extend(qttheme::scan_plugin_dir(&r, &farms, &policy));
+        }
+    }
+    let mut plugins = qttheme::choose(&found, &sel, &app);
+    if plugins.iter().any(|p| p.meta.kind == qttheme::Kind::PlatformTheme) {
+        let style_keys: BTreeSet<&String> = found
+            .iter()
+            .filter(|p| p.meta.kind == qttheme::Kind::Style)
+            .flat_map(|p| p.meta.keys.iter())
+            .collect();
+        let keys = qttheme::plugin_keys(&plugins);
+        let before = sel.styles.len();
+        for v in qt_config_values(h, &keys) {
+            for k in qttheme::keys_of(&v) {
+                if style_keys.contains(&k) {
+                    sel.add_style(&k);
+                }
+            }
+        }
+        if sel.styles.len() != before {
+            plugins = qttheme::choose(&found, &sel, &app);
+        }
+    }
+    crate::debug(&format!(
+        "host theming: Qt selection {:?}, app Qt {:?}, {} plugin(s) found, {} used",
+        sel,
+        app.values().flatten().map(|v| util::basename(v)).collect::<Vec<_>>(),
+        found.len(),
+        plugins.len()
+    ));
+    HostQt {
+        keys: qttheme::plugin_keys(&plugins),
+        plugins,
+    }
+}
+
+/// [+] Host theming: the host's `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` and
+/// the directories `$XDG_CONFIG_HOME/<key>` of the selected Qt plugins'
+/// keys (`qttheme::key_named_entries`) shown read-only at the app's
+/// `$XDG_CONFIG_HOME/<name>`, hiding the app's own copy for as long as host
+/// theming is on. A directory that an `xdg-config/<name>` grant already
+/// brings in is left to the grant. Absolute paths in the top-level files of
+/// a plugin's directory are rewritten to where the same files are in the
+/// sandbox (store targets resolved, nothing else).
+fn plan_host_config(
+    h: &Host,
+    ctx: &Context,
+    app_id_dir: &str,
+    keys: &BTreeSet<String>,
+    data_dirs: &[String],
+) -> (Vec<ConfigMount>, BTreeSet<String>) {
+    use theming::LinkPolicy;
+    let roots = theme_roots(h, data_dirs);
+    let config_real = util::realpath(&h.config_home);
+    let dir_policy = LinkPolicy::new(config_real.iter().cloned().chain(roots.clone()).collect());
+    let entry_policy = LinkPolicy::new(roots);
+    let grants: Vec<(String, bool)> = ctx
+        .filesystems
+        .iter()
+        .map(|(f, m)| (f.clone(), *m != FsMode::None))
+        .collect();
+    let config = format!("{}/config", app_id_dir);
+    let base = util::realpath(&config).unwrap_or(config);
+    let mut mounts = Vec::new();
+    let mut store_roots = BTreeSet::new();
+    let store_policy = LinkPolicy::new(Vec::new());
+    // read once, and only when a configuration names a store path
+    let mut deny: Option<BTreeSet<String>> = None;
+    let plugin_dirs: Vec<String> = qttheme::key_named_entries(&h.config_home, keys)
+        .into_iter()
+        .filter(|n| !theming::GTK_CONFIG_DIRS.contains(&n.as_str()))
+        .collect();
+    let names = theming::GTK_CONFIG_DIRS.iter().map(|n| (n.to_string(), false));
+    for (name, rewrite) in names.chain(plugin_dirs.into_iter().map(|n| (n, true))) {
+        let name = name.as_str();
+        if theming::granted_config_dir(&grants, name) {
+            crate::debug(&format!("host theming: config/{} comes from a filesystem grant", name));
+            continue;
+        }
+        let dest = format!("{}/{}", base, name);
+        let host_dir = format!("{}/{}", h.config_home, name);
+        let ops = match theming::config_dir_ops(&host_dir, &dest, &dir_policy, &entry_policy) {
+            Ok(ops) if ops.is_empty() => continue,
+            Ok(ops) => ops,
+            Err(e) => {
+                crate::warn(&format!("host theming: not mounting {}: {}", name, e));
+                continue;
+            }
+        };
+        let mut data = Vec::new();
+        let real_dir = util::realpath(&host_dir);
+        let files: Vec<String> = match (rewrite, &real_dir) {
+            (true, Some(r)) => {
+                let mut v: Vec<String> = std::fs::read_dir(r)
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter_map(|e| e.file_name().into_string().ok())
+                            .filter(|n| theming::valid_name(n))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                v.sort();
+                v.truncate(MAX_QT_CONF_FILES);
+                v
+            }
+            _ => Vec::new(),
+        };
+        for f in files {
+            let file = format!("{}/{}", dest, f);
+            // A source in the store may be a link (within the store, which
+            // is immutable); any other was checked as it is and is read
+            // without following links.
+            let src = theming::source_of(&ops, &file).and_then(|src| match util::store_root(&src) {
+                Some(_) => util::realpath(&src).filter(|r| util::store_root(r).is_some()),
+                None => Some(src),
+            });
+            let Some(text) = src.and_then(|src| qttheme::read_conf(&src)) else {
+                continue;
+            };
+            let mut resolve = |p: &str| -> Option<String> {
+                let deny = deny.get_or_insert_with(|| nix_profile_store_roots(h));
+                match theming::store_file(p, &store_policy, &|root: &str| {
+                    deny.contains(root) || is_profile_store_path(root)
+                }) {
+                    Some((root, r)) => {
+                        store_roots.insert(root);
+                        Some(r)
+                    }
+                    None => {
+                        crate::debug(&format!(
+                            "host theming: {}/{} names {}, which is not a file in the store (outside the host's \
+                             profiles and system) or in {}; left as is",
+                            host_dir, f, p, host_dir
+                        ));
+                        None
+                    }
+                }
+            };
+            // the configuration may name the directory by any of its paths
+            let mut cur = text.clone();
+            let mut host_dirs = vec![host_dir.clone()];
+            host_dirs.extend(config_real.as_ref().map(|c| format!("{}/{}", c, name)));
+            host_dirs.extend(real_dir.iter().cloned());
+            host_dirs.dedup();
+            for hd in &host_dirs {
+                if let Some(t) = qttheme::rewrite_conf_paths(&cur, hd, &dest, &mut resolve) {
+                    cur = t;
+                }
+            }
+            if cur != text {
+                data.push((file, cur.into_bytes()));
+            }
+        }
+        mounts.push(ConfigMount {
+            name: name.to_string(),
+            dest,
+            ops,
+            data,
+        });
+    }
+    (mounts, store_roots)
+}
+
+/// [+] Most host-theming mounts from outside the store (theme and
+/// configuration entries) in one sandbox: each takes one fd until exec.
+const MAX_THEME_FDS: usize = 512;
+
+/// [+] Host theming's read-only binds (architecture.md 6.13). A store path
+/// is bound by path (the store is immutable). Anything else lies in a
+/// directory of the user's that an app may be allowed to write: it is
+/// opened now, without following symlinks (`theming::open_source`), and
+/// bound with `--ro-bind-fd`, so bwrap mounts the checked file and not
+/// whatever the path leads to later. Nothing in, below or above the
+/// runtime directory is ever mounted.
+struct ThemeBinds {
+    guard: Vec<String>,
+    fds_left: usize,
+}
+
+impl ThemeBinds {
+    /// `guard`: the runtime directory, as given and its realpath.
+    fn new(guard: Vec<String>) -> Self {
+        ThemeBinds {
+            guard: guard.into_iter().filter(|g| g.starts_with('/') && g != "/").collect(),
+            fds_left: MAX_THEME_FDS,
+        }
+    }
+
+    /// Returns whether the bind was added.
+    fn bind(&mut self, bw: &mut Bwrap, src: &str, dest: &str) -> bool {
+        if util::store_root(src).is_some() && store_dir_is_real() {
+            bw.add(&["--ro-bind", src, dest]);
+            return true;
+        }
+        if theming::guarded(src, &self.guard) {
+            crate::warn(&format!(
+                "host theming: not mounting {}: it is in or above the runtime directory",
+                src
+            ));
+            return false;
+        }
+        if self.fds_left == 0 {
+            crate::warn(&format!(
+                "host theming: more than {} mounts from outside the store; not mounting {}",
+                MAX_THEME_FDS, src
+            ));
+            return false;
+        }
+        match theming::open_source(src) {
+            Ok(fd) => {
+                self.fds_left -= 1;
+                bw.add_fd_arg(
+                    "--ro-bind-fd",
+                    &format!("theme:{}", src),
+                    FdSource::Owned(fd),
+                    Some(dest),
+                );
+                true
+            }
+            Err(e) => {
+                crate::warn(&format!("host theming: not mounting {}: {}", dest, e));
+                false
+            }
+        }
+    }
+}
+
+/// [+] Emit the planned configuration mounts. Only inside the sandbox: the
+/// one host-side effect is the empty mount point
+/// `~/.var/app/<id>/config/<name>`, created (without following symlinks)
+/// when the host has something to show there.
+fn add_host_config_args(
+    bw: &mut Bwrap,
+    binds: &mut ThemeBinds,
+    mounts: &[ConfigMount],
+    app_id_dir: &str,
+    app_dir_fd: Option<&OwnedFd>,
+) {
+    use theming::Op;
+    for m in mounts {
+        if let Some(fd) = app_dir_fd {
+            if let Err(e) = mkdir_open_beneath(fd.as_raw_fd(), &format!("config/{}", m.name), 0o755) {
+                crate::warn(&format!(
+                    "host theming: not mounting {}: {}/config/{}: {}",
+                    m.name, app_id_dir, m.name, e
+                ));
+                continue;
+            }
+        }
+        for op in &m.ops {
+            match op {
+                Op::Dir(d) => bw.add(&["--dir", d]),
+                Op::Tmpfs(d) => bw.add(&["--tmpfs", d]),
+                Op::Bind(s, d) => {
+                    binds.bind(bw, s, d);
+                }
+                Op::RemountRo(d) => bw.add(&["--remount-ro", d]),
+            }
+        }
+        for (dest, data) in &m.data {
+            bw.add_data(&format!("host-theming:{}", m.name), data, dest);
+        }
+        crate::debug(&format!("host theming: config/{} -> {}", m.name, m.dest));
+    }
+}
+
+/// [+] Expose the chosen Qt plugins at `<QT_PLUGINS>/<major>/<kind>/<file>`
+/// (symlinks to the plugin files, whose closures step A binds) and put
+/// those directories on `QT_PLUGIN_PATH`, after anything the profile sets
+/// (the app's Qt wrapper prepends its own).
+fn add_host_qt_args(bw: &mut Bwrap, plugins: &[qttheme::Plugin]) {
+    let mut dirs: BTreeSet<String> = BTreeSet::new();
+    let mut majors: Vec<u32> = Vec::new();
+    for p in plugins {
+        let base = format!("{}/{}", qttheme::QT_PLUGINS, p.meta.major);
+        let dir = format!("{}/{}", base, p.meta.kind.subdir());
+        if dirs.insert(dir.clone()) {
+            bw.add(&["--dir", &dir]);
+        }
+        bw.add(&["--symlink", &p.real, &format!("{}/{}", dir, p.name)]);
+        if !majors.contains(&p.meta.major) {
+            majors.push(p.meta.major);
+        }
+        crate::debug(&format!("host theming: Qt plugin {} -> {}/{}", p.real, dir, p.name));
+    }
+    if majors.is_empty() {
+        return;
+    }
+    majors.sort_unstable_by(|a, b| b.cmp(a));
+    let mut path: Vec<String> = bw
+        .env
+        .get("QT_PLUGIN_PATH")
+        .map(|v| v.split(':').filter(|s| !s.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
+    path.extend(majors.iter().map(|m| format!("{}/{}", qttheme::QT_PLUGINS, m)));
+    bw.set_env("QT_PLUGIN_PATH", &path.join(":"));
 }
 
 /// Flatpak installation directories: the user's (`$FLATPAK_USER_DIR` or
@@ -1754,29 +2801,9 @@ fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> Vec<String> {
 /// installed with Home Manager or `nix profile` apply in the sandbox without
 /// exposing the profile's package list (parity review D1 / probe F1).
 fn profile_icon_themes(d: &str) -> Vec<(String, String)> {
-    let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir(format!("{}/icons", d)) else {
-        return v;
-    };
-    let profile_root = util::store_root(d);
-    let mut names: Vec<String> = rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-    names.sort();
-    for name in names {
-        if name.starts_with('.') || name == "hicolor" || name == "locolor" {
-            continue;
-        }
-        let Some(real) = util::realpath(&format!("{}/icons/{}", d, name)) else {
-            continue;
-        };
-        let root = util::store_root(&real);
-        if root.is_none() || root == profile_root || !util::is_dir(&real) {
-            continue;
-        }
-        if util::is_regular(&format!("{}/index.theme", real)) {
-            v.push((name, real));
-        }
-    }
-    v
+    theming::profile_entries(d, "icons", &theming::LinkPolicy::new(Vec::new()), |name, real| {
+        name != "hicolor" && name != "locolor" && util::is_regular(&format!("{}/index.theme", real))
+    })
 }
 
 /// [+] Bind one store path at itself without following a symlink into the
@@ -1960,6 +2987,7 @@ fn export_context(
     h: &Host,
     special: &BTreeMap<String, String>,
     app_id_dir: &str,
+    is_cli: bool,
     do_create: bool,
 ) -> (String, bool) {
     let mut home_access = false;
@@ -2121,9 +3149,23 @@ fn export_context(
         }
     }
     // app_id_dir: hide ~/.var/app, expose ours
-    let apps_dir = util::dirname(app_id_dir);
-    if let Err(e) = ex.add_path_tmpfs(&apps_dir) {
-        log(FsMode::None, &apps_dir, &e);
+    // [+] ~/.var/cli (the private homes of cli sandboxes, C3) is hidden in
+    // every sandbox that can see it; in a cli sandbox it is hidden always,
+    // and ~/.var/app whenever it is visible.
+    let apps_dir = format!("{}/.var/app", h.home);
+    let cli_dir = format!("{}/.var/cli", h.home);
+    let (always, if_visible) = if is_cli {
+        (&cli_dir, &apps_dir)
+    } else {
+        (&apps_dir, &cli_dir)
+    };
+    if let Err(e) = ex.add_path_tmpfs(always) {
+        log(FsMode::None, always, &e);
+    }
+    if ex.path_is_visible(if_visible) {
+        if let Err(e) = ex.add_path_tmpfs(if_visible) {
+            log(FsMode::None, if_visible, &e);
+        }
     }
     if !do_create && !util::exists(app_id_dir) {
         // dry run: the real launch creates it before exporting
@@ -2160,6 +3202,57 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security review F1: a theme entry checked as a real directory and
+    /// swapped for a symlink (to the runtime directory) before the mount is
+    /// not mounted; the checked one is bound by fd, never by path.
+    #[test]
+    fn theme_binds_survive_a_swapped_entry() {
+        let d = std::env::temp_dir().join(format!("flatnix-tbind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let themes = format!("{}/home/.themes", d);
+        let rt = format!("{}/run/user/1000", d);
+        std::fs::create_dir_all(format!("{}/X/gtk-3.0", themes)).unwrap();
+        std::fs::create_dir_all(format!("{}/Y", themes)).unwrap();
+        std::fs::create_dir_all(format!("{}/systemd", rt)).unwrap();
+        let pol = theming::LinkPolicy::new(vec![themes.clone()]);
+        let planned = theming::home_entries(&themes, &pol, theming::Entry::Dir);
+        assert_eq!(planned.len(), 2);
+        // the app swaps X for a link to the runtime directory after the check
+        std::fs::rename(format!("{}/X", themes), format!("{}/X.old", themes)).unwrap();
+        std::os::unix::fs::symlink(&rt, format!("{}/X", themes)).unwrap();
+        let mut bw = Bwrap::new(true);
+        let mut binds = ThemeBinds::new(vec![rt.clone()]);
+        let added: Vec<bool> = planned
+            .iter()
+            .map(|(name, real)| binds.bind(&mut bw, real, &format!("/run/host/user-home-share/themes/{}", name)))
+            .collect();
+        assert_eq!(added, vec![false, true]);
+        let args = bw.render_dry();
+        assert_eq!(
+            args,
+            vec![
+                "--ro-bind-fd".to_string(),
+                format!("{{fd:theme:{}/Y}}", themes),
+                "/run/host/user-home-share/themes/Y".into(),
+            ]
+        );
+        assert!(!args.iter().any(|a| a == "--ro-bind" || a.contains("/run/user")));
+        // a source in, below or above the runtime directory: never
+        let mut bw = Bwrap::new(true);
+        assert!(!binds.bind(&mut bw, &format!("{}/systemd", rt), "/x"));
+        assert!(!binds.bind(&mut bw, &format!("{}/run", d), "/x"));
+        assert!(bw.is_empty());
+        // the store is bound by path
+        let store = format!("/nix/store/{}-theme", "0123456789abcdfghijklmnpqrsvwxyz"); // pragma: allowlist secret
+        if store_dir_is_real() {
+            assert!(binds.bind(&mut bw, &store, "/y"));
+            assert_eq!(bw.render_dry(), vec!["--ro-bind".to_string(), store, "/y".into()]);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn realpath_existing_prefix_resolves_missing_tails() {

@@ -2,17 +2,21 @@
 #
 # flatnix-mkprofile CLI (interfaces.md 3):
 #   wrap                               builder of the wrapper derivation ($NIX_ATTRS_JSON_FILE)
+#   wrap-cli                           builder of a cli sandbox wrapper (docs/cli-sandbox.md 6.4)
 #   classify --attrs <attrs.json>      classification JSON on stdout, nothing written
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+#   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
+#                                      FHS mode: one init script per launcher (fhs.py)
 
 import json
 import os
 import re
 import sys
 
-from .context import ContextError, is_valid_app_id, parse_finish_args
+from . import fhs as fhs_mod
+from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
     STORE_PATH_RE,
@@ -75,6 +79,19 @@ def cmd_wrap(argv):
                 (" passthrough=" + g["passthrough"]) if g.get("passthrough") else "",
             )
         )
+    return 0
+
+
+def cmd_wrap_cli(argv):
+    from .wrapcli import cmd_wrap_cli as run
+
+    r = run(_attrs())
+    m = r["manifest"]
+    sys.stderr.write(
+        "flatnix-mkprofile: cli {}: programs={} grants={}\n".format(
+            m["appId"], ",".join(m["programs"]) or "-", ",".join(m["grants"]) or "-"
+        )
+    )
     return 0
 
 
@@ -172,6 +189,12 @@ def check_profile(path, schema=None):
     for e in fhs.get("glibcEtc", []):
         if store_root(e) not in closure or e != store_root(e) + "/etc":
             errs.append(f"fhs.glibcEtc entry {e} is not <closure path>/etc")
+    cli = prof.get("cli")
+    if cli is not None:
+        if prof.get("appId") != "org.flatnix.cli." + str(cli.get("name")):
+            errs.append("appId of a cli profile must be org.flatnix.cli.<cli.name>")
+        if store_root(cli.get("shell") or "") not in closure:
+            errs.append(f"cli.shell {cli.get('shell')} is not in storeClosure")
     fd = (prof.get("seccomp") or {}).get("filtersDir")
     if fd and not os.path.isfile(os.path.join(fd, "base.bpf")):
         errs.append(f"seccomp.filtersDir {fd} has no base.bpf")
@@ -181,6 +204,15 @@ def check_profile(path, schema=None):
             r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
         ):
             errs.append(f"refused filesystem {f}")
+    try:
+        why = x11_policy_conflict(
+            prof.get("permissions", {}).get("context", {}).get("sockets", []),
+            (prof.get("options") or {}).get("x11", "flatpak"),
+        )
+    except ContextError as e:
+        why = f"permissions.context.sockets: {e}"
+    if why:
+        errs.append(why)
     return errs
 
 
@@ -201,6 +233,55 @@ def cmd_check_profile(argv):
     return 1 if bad else 0
 
 
+def x11_flags(g):
+    """Report lines of the X11 policy and Landlock scoping
+    (docs/wayland-only.md 2.5, 3.3)."""
+    x = g.get("x11") or {}
+    mode, action = x.get("mode"), x.get("action")
+    out = []
+    if action == "kept-x11-only":
+        out.append(
+            "CHECK: X11 app: can read input of other X11 apps; consider a"
+            ' Wayland-capable alternative or x11 = "deny"'
+        )
+    elif action == "no-display" and mode == "deny":
+        out.append("CHECK: X11 denied and no Wayland socket: the app will not start")
+    elif action == "no-display":
+        out.append("CHECK: fallback-x11 without wayland: no display on a Wayland session")
+    elif action == "fallback":
+        # The app declared X11 next to Wayland, which in Flatpak terms means
+        # it needs X11 even on Wayland; a toolkit without a Wayland backend
+        # then finds no display (or runs headless) on a Wayland session.
+        out.append(
+            "CHECK: x11 -> fallback-x11 ({}): the app declared X11 next to"
+            " Wayland and gets no X11 while Wayland is available; if it shows"
+            ' no window, set apps.<name>.x11 = "flatpak"{}'.format(
+                mode,
+                "; this includes the x11 granted in apps.<name>.permissions"
+                if x.get("userGranted")
+                else "",
+            )
+        )
+    elif action == "denied":
+        out.append("NOTE: X11 denied (x11 = deny)")
+    if x.get("withNetwork") and g.get("landlock") != "off":
+        out.append(
+            "CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)"
+        )
+    if x.get("withheldWithNetwork") and g.get("landlock") == "off":
+        out.append(
+            "CHECK: X11 withheld, but landlock = off with the network: the X"
+            " server's abstract socket stays reachable"
+        )
+    if x.get("tcpWithHome"):
+        out.append(
+            "CHECK: X11 withheld, but network + home access: an X server that"
+            " listens on TCP (-listen tcp, ssh -X) stays reachable and the app"
+            " can read the X authority cookie"
+        )
+    return out
+
+
 GROUP_KEYS = (
     "appId",
     "method",
@@ -212,6 +293,9 @@ GROUP_KEYS = (
     "broadGrants",
     "innerSandboxDisabled",
     "fhs",
+    "hostTheming",
+    "x11",
+    "landlock",
     "layers",
     "launcher",
     "launcherDefault",
@@ -219,6 +303,7 @@ GROUP_KEYS = (
     "launcherTargets",
     "evidence",
     "pname",
+    "spawn",
 )
 
 
@@ -260,8 +345,22 @@ def unknown_app(g):
     )
 
 
-def _row_lines(r):
-    """The report.txt lines of one package."""
+def spawn_off_check(g, spawn):
+    """The CHECK of a group whose profile asks for Spawn (options.spawn
+    "sandbox" or "all") while the module has not wired it (docs/spawn.md
+    2.4), or None."""
+    if not spawn or spawn.get("available", True):
+        return None
+    if g.get("passthrough") or g.get("spawn") not in ("sandbox", "all"):
+        return None
+    return "CHECK: Spawn access {} but Spawn is {}; its Spawn calls fail".format(
+        g["spawn"], spawn.get("status") or "off"
+    )
+
+
+def _row_lines(r, spawn=None):
+    """The report.txt lines of one package. `spawn`: the module's Spawn
+    availability ({available, status}) or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
     if r["reason"] == "home-manager-path":
         out.append(
@@ -374,6 +473,10 @@ def _row_lines(r):
                 "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
                 " isolated only by the flatnix sandbox".format(" ".join(g["innerSandboxDisabled"]))
             )
+        off = spawn_off_check(g, spawn)
+        if off:
+            flags.append(off)
+        flags += x11_flags(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied
@@ -413,6 +516,8 @@ def cmd_report(argv):
     attrs = _attrs()
     entries = attrs["flatnix"]["report"]
     sections = attrs["flatnix"].get("sections") or []
+    # the module's Spawn availability (docs/spawn.md 2.4), or None
+    spawn = attrs["flatnix"].get("spawn")
     out = attrs["outputs"]["out"]
     rows = [_report_row(e) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
@@ -477,6 +582,7 @@ def cmd_report(argv):
         json.dump(
             {
                 "schemaVersion": 1,
+                "spawn": spawn,
                 "packages": rows,
                 "broadGrants": broad,
                 "unsandboxedComponents": components,
@@ -487,8 +593,28 @@ def cmd_report(argv):
             indent=2,
         )
     with open(os.path.join(out, "report.txt"), "w") as f:
+        if spawn is not None:
+            f.write(
+                "Spawn: {}\n\n".format(
+                    spawn.get("status") or ("on" if spawn["available"] else "off")
+                )
+            )
         for r in rows:
-            f.write("".join(x + "\n" for x in _row_lines(r)))
+            f.write("".join(x + "\n" for x in _row_lines(r, spawn)))
+        # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):
+        # one summary instead of a column, since it is on for nearly every app.
+        theming = {True: [], False: []}
+        for r in rows:
+            if r["decision"] != "wrapped":
+                continue
+            for g in r["groups"]:
+                if not g.get("passthrough") and g.get("hostTheming") is not None:
+                    theming[bool(g["hostTheming"])].append(g["appId"])
+        if theming[True] or theming[False]:
+            f.write("\nHost theming (read-only host GTK/Qt themes and configuration):\n")
+            for on, label in ((True, "on"), (False, "off")):
+                if theming[on]:
+                    f.write("    {:<4}{}\n".format(label + ":", " ".join(sorted(set(theming[on])))))
         if broad:
             f.write(
                 "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"
@@ -537,12 +663,34 @@ def cmd_report(argv):
     return 0
 
 
+def cmd_fhs_launchers(argv):
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="flatnix-mkprofile fhs-launchers")
+    for a in ("--rootfs", "--init", "--shell", "--out"):
+        ap.add_argument(a, required=True)
+    ap.add_argument("--given-init")
+    ap.add_argument("outputs", nargs="+")
+    a = ap.parse_args(argv)
+    res = fhs_mod.write_launchers(a.out, a.outputs, a.rootfs, a.init, a.shell, a.given_init)
+    for e in res["errors"]:
+        # wrap.py fails the wrapper build with these
+        sys.stderr.write(
+            "flatnix-mkprofile: FHS launcher {} ({}): {}\n".format(
+                " ".join(e["entries"]), e["path"], e["reason"]
+            )
+        )
+    return 0
+
+
 COMMANDS = {
     "wrap": cmd_wrap,
+    "wrap-cli": cmd_wrap_cli,
     "classify": cmd_classify,
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,
     "report": cmd_report,
+    "fhs-launchers": cmd_fhs_launchers,
 }
 
 

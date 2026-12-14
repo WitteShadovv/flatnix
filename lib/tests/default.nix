@@ -450,18 +450,52 @@ let
         > $out/share/applications/io.example.FakeFhsPlain.desktop
     '';
   };
-  # Two distinct bubblewrap scripts for one root: flatnix's one init script
-  # runs the package's one runScript, so wrapping must refuse.
-  fakeFhsTwo = pkgs.symlinkJoin {
+  # Two launchers (bubblewrap scripts) that share one FHS root but run
+  # different programs (runScripts): each must run its own (review F4).
+  fakeFhsTwoB = pkgs.buildFHSEnv {
     name = "fake-fhs-two";
+    executableName = "fake-fhs-two-b";
+    runScript = pkgs.writeShellScript "fake-fhs-two-run-b" "echo two-b";
+  };
+  fakeFhsTwo = pkgs.buildFHSEnv {
+    name = "fake-fhs-two";
+    executableName = "fake-fhs-two-a";
+    runScript = pkgs.writeShellScript "fake-fhs-two-run-a" "echo two-a";
+    extraInstallCommands = ''
+      ln -s ${fakeFhsTwoB}/bin/fake-fhs-two-b $out/bin/fake-fhs-two-b
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=two\nExec=fake-fhs-two-a %%U\n' \
+        > $out/share/applications/io.example.FakeFhsTwo.desktop
+    '';
+  };
+  fakeFhsTwoSpec = (w fakeFhsTwo).flatnixSpec.fhsEnv;
+  # A second launcher of the root whose program cannot be found (its
+  # bubblewrap command mounts no /init): wrapping must fail the build.
+  fakeFhsAmbiguous = pkgs.symlinkJoin {
+    name = "fake-fhs-ambiguous";
     paths = [
       fakeFhsPlain
-      (pkgs.writeShellScriptBin "fake-fhs-two-other" ''
+      (pkgs.writeShellScriptBin "fake-fhs-ambiguous-other" ''
         exec bwrap --ro-bind ${fakeFhsPlain.fhsenv}/usr /usr -- /other-run "$@"
       '')
     ];
     passthru = { inherit (fakeFhsPlain) fhsenv args; };
   };
+  # testers.testBuildFailure for a wrapper (a plain `derivation`, no
+  # overrideAttrs): its builder is flatnix-mkprofile
+  expectBuildFailure =
+    wrapped:
+    let
+      a = wrapped.drvAttrs;
+    in
+    pkgs.testers.testBuildFailure {
+      overrideAttrs =
+        f:
+        let
+          r = f (a // { realBuilder = a.builder; });
+        in
+        derivation (a // r // { builder = lib.getExe r.builder; });
+    };
   fhsMulti = pkgs.stdenv.hostPlatform.isx86_64;
   # --- desktop components (architecture.md 5.1.1) -------------------------
   # Minimal Wayland clients (never run) with the client code of the given
@@ -909,6 +943,12 @@ let
     extraPackagesToWrap = [ pkgs.alacritty ];
   };
 
+  # Electron apps: the inner-sandbox switch is the only variable; the X11
+  # policy adds no per-toolkit settings (docs/wayland-only.md 0)
+  electronEnv = {
+    ELECTRON_DISABLE_SANDBOX = "1";
+  };
+
   strictCtx = {
     shared = [ "ipc" ];
     sockets = [
@@ -1103,7 +1143,7 @@ let
           "fake-fhs"
           "fake-fhs-other"
         ];
-        defaultCommand = [ fakeFhsSpec.init ];
+        defaultCommand = [ "${fakeFhsSpec.launchers}/bin/fake-fhs" ];
         fhs = {
           inherit (fakeFhsSpec) rootfs init;
           multiArch = fhsMulti;
@@ -1119,7 +1159,7 @@ let
         fhsMultiarchFilter = fhsMulti;
         closureExcludes = [ "${pkgs.bubblewrap}" ];
       };
-      fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.init} \"$@\"";
+      fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.launchers}/bin/fake-fhs \"$@\"";
       fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
     };
 
@@ -1143,13 +1183,14 @@ let
 
     # FHS report: the dropped-options CHECK (F1), the multiarch CHECK only
     # while the root's grant is in effect (F2; a user --disallow=multiarch
-    # removes it), and a refusal for two distinct launchers (F4).
+    # removes it), and a refusal for a launcher whose program cannot be
+    # told apart (F4).
     fhs-report =
       let
         r = fl.report { } [
           fakeFhs
           fakeFhsPlain
-          fakeFhsTwo
+          fakeFhsAmbiguous
         ];
         rOff = fl.report { overrides.fake-fhs.permissions = [ "--disallow=multiarch" ]; } [ fakeFhs ];
         multi = "CHECK: FHS multi-arch root; the multiarch seccomp filter is on";
@@ -1157,7 +1198,7 @@ let
       pkgs.runCommand "flatnix-lib-fhs-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rOff}/report.txt
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped","error"]' ${r}/report.json
-        jq -e '.packages[2].reason | contains("2 distinct bubblewrap scripts")' ${r}/report.json
+        jq -e '.packages[2].reason | contains("cannot tell which program these launchers")' ${r}/report.json
         jq -e '.packages[1].groups[0].fhs.check == true and .packages[1].groups[0].fhs.multiarchFilter == false' ${r}/report.json
         grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -q "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
         if grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -qF "${multi}"; then
@@ -1172,6 +1213,68 @@ let
         if grep -qF "${multi}" ${rOff}/report.txt; then
           echo "multiarch CHECK although the user removed the filter" >&2; exit 1
         fi
+        touch $out
+      '';
+
+    # F4: two launchers of one root, each with its own runScript: each
+    # entry runs a script that sources the init and runs its own /init (its program).
+    fhs-two-launchers = check "fhs-two-launchers" (w fakeFhsTwo) fakeFhsTwo {
+      decision = "wrapped";
+      groups."io.example.FakeFhsTwo" = {
+        method = "own-id";
+        bins = [
+          "fake-fhs-two-a"
+          "fake-fhs-two-b"
+        ];
+        defaultCommand = [ "${fakeFhsTwoSpec.launchers}/bin/fake-fhs-two-a" ];
+        closureExcludes = [ "${pkgs.bubblewrap}" ];
+      };
+      fileContains."bin/fake-fhs-two-a" = "-- ${fakeFhsTwoSpec.launchers}/bin/fake-fhs-two-a \"$@\"";
+      fileContains."bin/fake-fhs-two-b" = "-- ${fakeFhsTwoSpec.launchers}/bin/fake-fhs-two-b \"$@\"";
+    };
+    fhs-two-launchers-run =
+      let
+        wr = w fakeFhsTwo;
+        l = fakeFhsTwoSpec.launchers;
+      in
+      pkgs.runCommand "flatnix-lib-fhs-two-launchers-run" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        prof=${wr}/share/flatnix/io.example.FakeFhsTwo.profile.json
+        closure=${wr}/share/flatnix/io.example.FakeFhsTwo.closure
+        for x in a b; do
+          bin=$(jq -r --arg n fake-fhs-two-$x '.command.binaries[$n]' "$prof")
+          [ "$bin" = "${l}/bin/fake-fhs-two-$x" ] || { echo "fake-fhs-two-$x runs $bin" >&2; exit 1; }
+          # source <init>, then the launcher's /init; that /init is in the closure and
+          # runs the launcher's own runScript
+          pinit=$(sed -n 's|^# /init: \(/nix/store/[^ ]*\)$|\1|p' "$bin")
+          [ -n "$pinit" ] || { cat "$bin" >&2; exit 1; }
+          grep -qx "source ${fakeFhsTwoSpec.init}" "$bin"
+          grep -qx 'PATH=''${PATH#/run/wrappers/bin:}' "$bin"
+          grep -q "^exec .*fake-fhs-two-run-$x" "$bin"
+          grep -qx "$pinit" "$closure"
+          grep -q "fake-fhs-two-run-$x" "$pinit"
+          # outside a sandbox: no /etc/ld.so.conf or root profile, the
+          # runScript still prints its own name
+          got=$("$bin" 2>/dev/null)
+          [ "$got" = "two-$x" ] || { echo "fake-fhs-two-$x printed '$got'" >&2; exit 1; }
+        done
+        jq -e '.launchers | length == 2' ${l}/launchers.json
+        jq -e '.errors == []' ${l}/launchers.json
+        touch $out
+      '';
+
+    # F4: a launcher whose program cannot be found fails the build, naming
+    # the package, the launcher and what to do
+    fhs-ambiguous =
+      let
+        f = expectBuildFailure (w fakeFhsAmbiguous);
+      in
+      pkgs.runCommand "flatnix-lib-fhs-ambiguous" { } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF "FHS mode: fake-fhs-ambiguous: cannot tell which program these launchers" "$log"
+        grep -qF "bin/fake-fhs-ambiguous-other (/nix/store/" "$log"
+        grep -qF "mounts no \`--symlink <store path> /init\`" "$log"
+        grep -qF "apps.fake-fhs-ambiguous.enable = false" "$log"
         touch $out
       '';
 
@@ -1246,7 +1349,7 @@ let
               "nix-electron:helper"
             ];
             context = strictCtx;
-            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+            permissions.environment = electronEnv;
             extraArgs = [ ];
             innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
           };
@@ -1258,7 +1361,9 @@ let
           "strict"
           "nix-electron:closure"
         ];
-        permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+        permissions.environment = electronEnv;
+        options.x11 = "wayland-preferred";
+        options.landlock = "auto";
       };
     };
     # Chromium-family browsers get --no-sandbox as command.extraArgs (no
@@ -1287,9 +1392,18 @@ let
           groups."com.brave.Browser" = {
             method = "override";
             source = "flathub";
+            # wayland + x11 on Flathub: x11 becomes fallback-x11
             layers = [
               "flathub:com.brave.Browser"
               "nix-chromium:base"
+              "policy:x11=wayland-preferred"
+            ];
+            context.sockets = [
+              "cups"
+              "fallback-x11"
+              "pcsc"
+              "pulseaudio"
+              "wayland"
             ];
             extraArgs = [ "--no-sandbox" ];
           };
@@ -1305,8 +1419,103 @@ let
         {
           decision = "wrapped";
           groups."io.example.ElApp" = {
-            permissions.environment.ELECTRON_DISABLE_SANDBOX = null;
+            permissions.environment = electronEnv // {
+              ELECTRON_DISABLE_SANDBOX = null;
+            };
             innerSandboxDisabled = [ ];
+          };
+        };
+    # X11 policy (docs/wayland-only.md 2): an x11-only app keeps X11 under
+    # wayland-preferred, also when it is detected as Electron (nothing adds
+    # wayland the app did not ask for, and no Ozone variables are set)
+    electron-x11-only =
+      check "electron-x11-only"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          replacePermissions = true;
+          permissions = [ "--socket=x11" ];
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            source = "empty";
+            layers = [
+              "empty"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+            ];
+            context.sockets = [ "x11" ];
+            permissions.environment = electronEnv;
+          };
+        };
+    # ... and has no display under deny
+    electron-x11-only-deny =
+      check "electron-x11-only-deny"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          replacePermissions = true;
+          permissions = [ "--socket=x11" ];
+          x11 = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "empty"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+              "policy:x11=deny"
+            ];
+            context.sockets = [ ];
+            permissions.environment = electronEnv;
+          };
+        };
+    # apps.<name>.x11 = "flatpak" keeps raw X11 next to Wayland
+    x11-flatpak-per-app =
+      check "x11-flatpak-per-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          permissions = [ "--socket=x11" ];
+          x11 = "flatpak";
+          landlock = "off";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "strict"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+            ];
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+            options.x11 = "flatpak";
+            options.landlock = "off";
+          };
+        };
+    # the global option (library `options`): deny
+    x11-deny =
+      check "x11-deny"
+        (fl.wrapPackage {
+          package = fakeOwnId;
+          options.x11 = "deny";
+        })
+        fakeOwnId
+        {
+          decision = "wrapped";
+          groups."io.example.FakeApp" = {
+            layers = [
+              "strict"
+              "policy:x11=deny"
+            ];
+            context.sockets = [ "wayland" ];
+            options.x11 = "deny";
           };
         };
 
@@ -1831,6 +2040,108 @@ let
         jq -e '.context.shared == ["network"] and .context.devices == ["if:all:!has-input-device"] and .context.filesystems == ["~/Music:ro"]' ${r}
         touch $out
       '';
+
+    # cli sandboxes (docs/cli-sandbox.md 6.4): profile valid, programs
+    # selection, only bin/ exported, no lib/data or DB in the spec, the
+    # generic Electron runtime detection, and the shell-only entry.
+    cli =
+      let
+        tool = pkgs.runCommand "fake-tool-1.0" { } (
+          script "tool"
+          + script "tool-helper"
+          + ''
+            mkdir -p $out/share/man/man1 $out/share/bash-completion/completions $out/share/applications
+            echo man > $out/share/man/man1/tool.1
+            echo complete > $out/share/bash-completion/completions/tool
+            printf '[Desktop Entry]\nType=Application\nName=t\nExec=tool\n' > $out/share/applications/tool.desktop
+          ''
+        );
+        all = fl.wrapCli {
+          name = "tool";
+          package = tool;
+          network = true;
+          allowSshAgent = true;
+          env.FOO = "bar";
+          envPassthrough = [ "MY_KEY" ];
+          projectReadOnly = [ ".envrc" ];
+          projectRootMarkers = [ "flake.nix" ];
+          binds = [
+            {
+              src = "~/.ssh/known_hosts";
+              dest = "~/.ssh/known_hosts";
+              optional = true;
+            }
+          ];
+        };
+        one = fl.wrapCli {
+          name = "one";
+          package = tool;
+          programs = [ "tool" ];
+          allowNixDaemon = true;
+          nixPackage = pkgs.nix;
+        };
+        electron = fl.wrapCli {
+          name = "el";
+          package = fakeElectronApp;
+        };
+        electronUserns = fl.wrapCli {
+          name = "el2";
+          package = fakeElectronApp;
+          allowUserNamespaces = true;
+        };
+        shellOnly = fl.wrapCli {
+          name = "sh-only";
+          protectHostExecuted = [ ".hg/hgrc" ];
+        };
+        # the default of protectHostExecuted (the one documented exception
+        # to the no-per-tool-knowledge rule) reaches the profile as data
+        hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
+        sh = fl.mkCliShell {
+          entries = {
+            inherit all one;
+          };
+        };
+        prof = w: "${w}/share/flatnix/${w.flatnixCli.appId}.profile.json";
+      in
+      assert lib.assertMsg (all.flatnixWrapped && all.meta.priority < 5) "cli: not a hiPrio wrapper";
+      assert lib.assertMsg (
+        !(lib.hasInfix "flathub" (builtins.toJSON all.drvAttrs.flatnix or ""))
+      ) "cli: the spec names the Flathub database";
+      pkgs.runCommand "flatnix-lib-cli"
+        {
+          nativeBuildInputs = [
+            py
+            pkgs.jq
+          ];
+        }
+        ''
+          set -x
+          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly}; do
+            PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
+              ${mkprofileLib} check-profile --schema ${schema} "$p"
+          done
+          ls ${all}/bin | sort | tr '\n' ' ' | grep -qx 'tool tool-helper '
+          ls ${one}/bin | tr '\n' ' ' | grep -qx 'tool '
+          test ! -e ${all}/share/man && test ! -e ${all}/share/applications && test ! -e ${all}/share/bash-completion
+          grep -q -- '--profile ${prof all} -- ${tool}/bin/tool "$@"' ${all}/bin/tool
+          jq -e '.appId == "org.flatnix.cli.tool" and .match.source == "cli"' ${prof all}
+          jq -e '.permissions.context.shared == ["network"] and .permissions.context.sockets == ["ssh-auth"]' ${prof all}
+          jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
+          jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
+          jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
+          jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [], "readOnlyIfPresent": ${hostExecutedJSON}}' ${prof one}
+          jq -e '.cli.project.readOnlyIfPresent == [".hg/hgrc"]' ${prof shellOnly}
+          jq -e '.cli.nixDaemon and .cli.nixStore == "all" and (.command.path | map(test("-nix-")) | any)' ${prof one}
+          jq -e '.permissions.environment.ELECTRON_DISABLE_SANDBOX == "1"' ${prof electron}
+          jq -e '.permissions.environment | has("ELECTRON_DISABLE_SANDBOX") | not' ${prof electronUserns}
+          jq -e '.cli.userNamespaces' ${prof electronUserns}
+          jq -e '.command.default == [.cli.shell] and .command.binaries == {}' ${prof shellOnly}
+          test ! -e ${shellOnly}/bin
+          jq -e '.decision == "wrapped-cli"' ${all}/nix-support/flatnix-manifest.json
+          grep -q "profile=${prof one}" ${sh}/bin/flatnix-shell
+          touch $out
+        '';
 
     # --- desktop components (architecture.md 5.1.1) -----------------------
     # Detected: left unsandboxed as a whole (passthrough symlinks).

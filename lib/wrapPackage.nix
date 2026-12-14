@@ -62,6 +62,9 @@ let
     documentPortal = true;
     a11yBus = true;
     runtimeOverrides = false;
+    hostTheming = true;
+    x11 = "wayland-preferred";
+    landlock = "auto";
     extraEnvPassthrough = [ ];
   };
 
@@ -79,6 +82,10 @@ let
     environment = { };
     envPassthrough = [ ];
     spawn = null;
+    # null: the global options.hostTheming
+    hostTheming = null;
+    x11 = null;
+    landlock = null;
   };
 
   # Normalize one apps.<name> entry (module submodule or plain attrset).
@@ -109,6 +116,9 @@ let
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
     spawn = if b.spawn != null then b.spawn else a.spawn;
+    hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
+    x11 = if b.x11 != null then b.x11 else a.x11;
+    landlock = if b.landlock != null then b.landlock else a.landlock;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -212,24 +222,31 @@ let
     if builtins.isList h then (if h == [ ] then null else builtins.head h) else h;
 
   # ---------------------------------------------------------------------
-  # FHS mode (architecture.md 5.10, 6.13). A buildFHSEnv package
+  # FHS mode (architecture.md 5.10, 6.14). A buildFHSEnv package
   # (nixpkgs build-fhsenv-bubblewrap: passthru `fhsenv` and `args`) is a
   # script that execs its own bubblewrap, which cannot run inside flatnix
   # (no user namespaces). flatnix builds the FHS root in its own single
-  # bwrap instead and starts this init script, which replaces nixpkgs'
-  # container-init and `/init`. `passthru.flatnixFhs` (same attribute set
-  # as `fhsInfo` returns, minus `init`) lets other FHS builders opt in.
-  # Evaluation only reads attributes (no IFD).
+  # bwrap instead. Each launcher (bubblewrap script) of the package becomes
+  # a script that sources flatnix's init (replaces nixpkgs' container-init)
+  # and then runs the launcher's own /init (from its bubblewrap command:
+  # source the root's /etc/profile, exec that launcher's runScript).
+  # Which launcher runs which /init is found at build time by
+  # `mkFhsLaunchers` (flatnix-mkprofile fhs-launchers, mkprofile/fhs.py).
+  # `passthru.flatnixFhs` (rootfs, runScript, multiArch, extraBwrapArgs)
+  # lets other FHS builders opt in: their one runScript applies while the
+  # package has one bubblewrap script. Evaluation only reads attributes
+  # (no IFD).
   isFhsPackage =
     p:
     (p ? flatnixFhs)
     || (p ? fhsenv && p ? args && lib.isDerivation p.fhsenv && builtins.isAttrs p.args);
 
   mkFhsInit =
-    name: runScript:
+    name:
     pkgs.writeShellScript "${name}-flatnix-fhs-init" ''
-      # flatnix FHS mode (architecture.md 6.13): runs inside the flatnix sandbox
-      # in place of the package's bubblewrap script and container-init.
+      # flatnix FHS mode (architecture.md 6.14): sourced first by each launcher
+      # script (mkprofile/fhs.py) inside the flatnix sandbox, in place of
+      # nixpkgs' container-init.
       # ld.so.cache for the FHS library directories (/etc/ld.so.conf), on the
       # sandbox's writable /run/flatnix/fhs. The FHS root's ldconfig is the
       # 32-bit one for multi-arch roots (as in nixpkgs); without the multiarch
@@ -237,10 +254,25 @@ let
       { /bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache ||
         ${pkgs.glibc.bin}/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache
       } >/dev/null 2>&1 </dev/null
+    '';
+
+  # passthru.flatnixFhs: the /init nixpkgs would build for its runScript
+  mkFhsGivenInit =
+    name: runScript:
+    pkgs.writeShellScript "${name}-flatnix-fhs-run" ''
       source /etc/profile
-      # setuid wrappers never exist in a sandbox (NoNewPrivs)
-      PATH=''${PATH#/run/wrappers/bin:}
       exec ${runScript} "$@"
+    '';
+
+  # One init script per launcher of `p` and launchers.json (mkprofile/fhs.py).
+  # Unidentifiable launchers are listed there; the wrapper build fails.
+  mkFhsLaunchers =
+    p: rootfs: init: givenInit:
+    pkgs.runCommand "${p.name}-flatnix-fhs-launchers" { preferLocalBuild = true; } ''
+      ${mkprofile}/bin/flatnix-mkprofile fhs-launchers \
+        --rootfs ${rootfs} --init ${init} --shell ${pkgs.runtimeShell} --out "$out" \
+        ${lib.optionalString (givenInit != null) "--given-init ${givenInit}"} \
+        -- ${lib.escapeShellArgs (map (o: "${p.${o}}") (outputsToInstallOf p))}
     '';
 
   fhsInfo =
@@ -253,13 +285,15 @@ let
       let
         given = p.flatnixFhs or null;
         a = p.args or { };
-        runScript = if given != null then given.runScript else toString (a.runScript or "bash");
         rootfs = if given != null then given.rootfs else "${p.fhsenv}";
+        init = mkFhsInit p.name;
+        givenInit = if given != null then mkFhsGivenInit p.name given.runScript else null;
       in
       {
         disabled = false;
         inherit rootfs;
-        init = "${mkFhsInit p.name runScript}";
+        init = "${init}";
+        launchers = "${mkFhsLaunchers p rootfs init givenInit}";
         multiArch =
           if given != null then given.multiArch or false else p.fhsenv.isMultiBuild or (a.multiArch or false);
         # translated or dropped by the builder, never applied verbatim
@@ -278,7 +312,9 @@ let
           "${pl.cpu.name}-${pl.kernel.name}-${pl.abi.name}";
       };
 
-  # Extra exportReferencesGraph roots of an FHS package: the root and the init.
+  # Extra exportReferencesGraph roots of an FHS package: the root, the init
+  # and the launchers' init scripts (and through them each launcher's /init
+  # and runScript).
   fhsRoots =
     cfg: p:
     let
@@ -290,6 +326,7 @@ let
       [
         f.rootfs
         f.init
+        f.launchers
       ];
 
   # ---------------------------------------------------------------------
@@ -526,6 +563,9 @@ let
       environment ? { },
       envPassthrough ? [ ],
       spawn ? null,
+      hostTheming ? null,
+      x11 ? null,
+      landlock ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -561,6 +601,9 @@ let
           environment
           envPassthrough
           spawn
+          hostTheming
+          x11
+          landlock
           ;
         enable = true;
       };
@@ -589,6 +632,9 @@ let
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
         spawn = args.spawn or null;
+        hostTheming = args.hostTheming or null;
+        x11 = args.x11 or null;
+        landlock = args.landlock or null;
         enable = true;
       };
     in
@@ -681,11 +727,15 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
-      flatnix.report = map entry packages;
-      flatnix.sections = map (s: {
-        inherit (s) label;
-        path = "${s.report}";
-      }) sections;
+      flatnix = {
+        report = map entry packages;
+        # { available; status; } of the module (docs/spawn.md 2.4), or null
+        spawn = cfg.spawn or null;
+        sections = map (s: {
+          inherit (s) label;
+          path = "${s.report}";
+        }) sections;
+      };
     };
   report = cfg: packages: reportWithSections cfg packages [ ];
 in
@@ -703,4 +753,17 @@ in
     mkSpec
     ;
   wrapPackages = cfg: map (mkWrapFn cfg);
+  # Shared with ./wrapCli.nix (cli sandboxes).
+  cliShared = {
+    inherit
+      defaultTools
+      defaultHostClosures
+      defaultOptions
+      closureRoots
+      flatpakArch
+      bash
+      coreutils
+      xdgUtils
+      ;
+  };
 }

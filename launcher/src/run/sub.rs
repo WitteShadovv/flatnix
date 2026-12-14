@@ -155,6 +155,35 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     let base = instance::instances_dir(&h.real_rt);
     let run_dir = format!("/run/user/{}", h.uid);
 
+    // [+] Landlock IPC scoping (docs/wayland-only.md 3). flatnix-spawn
+    // starts the sub-sandbox outside its caller's Landlock domain, so it
+    // gets its own, decided like a normal launch of the caller's profile
+    // for the sub-sandbox's grants (`require` and `x11 = deny` with the
+    // network refuse it the same way).
+    let display_local = std::env::var("DISPLAY")
+        .ok()
+        .and_then(|d| x11::parse_display(&d).ok())
+        .is_some_and(|pd| pd.x11_socket.is_some());
+    let (landlock_plan, why) = landlock::decide(&landlock::Facts {
+        mode: &profile.options.landlock,
+        abi: landlock::abi_version(),
+        bwrap_setuid: false,
+        local_x11: sockets & SUB_SOCKET_MASK & SOCKET_X11 != 0 && display_local,
+        network: shares & SHARED_NETWORK != 0,
+        x11_deny: profile.options.x11 == "deny",
+        debug: crate::debug_enabled(),
+    })
+    .map_err(Error::setup)?;
+    match &landlock_plan {
+        Some(p) => crate::debug(&format!(
+            "landlock: ABI {}, scoped {} ({})",
+            p.abi,
+            landlock::scope_names(p.scoped).join(","),
+            why
+        )),
+        None => crate::debug(&format!("landlock: not used ({})", why)),
+    }
+
     // ---- environment (docs/spawn.md 5.6) ----
     let mut bw = Bwrap::new(dry);
     if !s.clear_env {
@@ -562,10 +591,19 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
                 bwrap: v,
                 proxy: None,
                 env: env_snapshot,
+                landlock: landlock_plan,
             }),
             None,
         ));
     }
+    let landlock = match &landlock_plan {
+        Some(p) => Some(landlock::Ruleset {
+            fd: landlock::create_ruleset(p.scoped)
+                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
+            flags: p.flags,
+        }),
+        None => None,
+    };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -587,6 +625,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
             notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),
             cleanup: Vec::new(),
             spare_outer: true,
+            landlock,
         }),
         Some(rec),
     ))

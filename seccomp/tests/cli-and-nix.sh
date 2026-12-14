@@ -49,6 +49,11 @@ echo "# Nix pathFor"
 F="($P.callPackage $seccomp/filters.nix {})"
 got=$(nix eval --impure --raw --expr "$F.pathFor { devel = true; canbus = true; }")
 if [[ $got == "$filters/devel-canbus.bpf" ]]; then ok "pathFor {devel,canbus} -> devel-canbus.bpf"; else bad "pathFor gave $got"; fi
+got=$(nix eval --impure --raw --expr "$F.pathFor { devel = true; userns = true; }")
+if [[ $got == "$filters/devel-userns.bpf" ]]; then ok "pathFor {devel,userns} -> devel-userns.bpf"; else bad "pathFor gave $got"; fi
+"$gen" --userns -o "$tmp/u.bpf"
+if cmp -s "$tmp/u.bpf" "$filters/userns.bpf"; then ok "--userns output == userns.bpf"; else bad "--userns output != userns.bpf"; fi
+if cmp -s "$tmp/u.bpf" "$filters/base.bpf"; then bad "--userns changes nothing"; else ok "--userns differs from base.bpf"; fi
 got=$(nix eval --impure --raw --expr "$F.pathFor { }")
 if [[ $got == "$filters/base.bpf" ]]; then ok "pathFor {} -> base.bpf"; else bad "pathFor {} gave $got"; fi
 if nix eval --impure --raw --expr "$F.pathFor { bluetoth = true; }" >/dev/null 2>"$tmp/err"; then
@@ -74,7 +79,7 @@ if [[ ${FLATNIX_CROSS_CHECK:-} == 1 ]]; then
       # shellcheck disable=SC2046
       $runner "$xgen" $(flagsof "$n") -o "$tmp/x.bpf" && cmp -s "$tmp/x.bpf" "$f" && same=$((same + 1))
     done
-    if [[ $same == 16 ]]; then ok "$plat: cross-generated == native-generated for 16/16"; else bad "$plat: only $same/16 identical"; fi
+    if [[ $same == 32 ]]; then ok "$plat: cross-generated == native-generated for 32/32"; else bad "$plat: only $same/32 identical"; fi
   done
 fi
 

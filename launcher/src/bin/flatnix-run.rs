@@ -10,7 +10,7 @@ use flatnix::run::{self, Options, Outcome, PrintFormat};
 use flatnix::util::{Error, EXIT_USAGE};
 
 const USAGE: &str = "usage:
-  flatnix-run --profile <profile.json> [--file-forwarding] [--] [<cmd> [<arg>...]]
+  flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
   flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
   flatnix-run --check-profile <profile.json>...
   flatnix-run --version | --help
@@ -78,6 +78,13 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
                 o.profile = utf8(args.get(i).ok_or_else(|| Error::usage("--profile needs an argument"))?)?;
                 have_profile = true;
             }
+            "--project" => {
+                i += 1;
+                o.project = Some(utf8(
+                    args.get(i).ok_or_else(|| Error::usage("--project needs an argument"))?,
+                )?);
+            }
+            s if s.starts_with("--project=") => o.project = Some(s["--project=".len()..].to_string()),
             s if s.starts_with("--profile=") => {
                 o.profile = s["--profile=".len()..].to_string();
                 have_profile = true;
@@ -138,10 +145,18 @@ fn main() {
                         .iter()
                         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
                         .collect();
+                    let landlock = match &d.landlock {
+                        Some(p) => serde_json::json!({
+                            "abi": p.abi,
+                            "scoped": run::landlock::scope_names(p.scoped),
+                        }),
+                        None => serde_json::Value::Null,
+                    };
                     let j = serde_json::json!({
                         "bwrap": json_str(&d.bwrap),
                         "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
                         "env": env,
+                        "landlock": landlock,
                     });
                     println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
                 }

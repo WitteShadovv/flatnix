@@ -18,9 +18,12 @@ from . import component as comp_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
+    LANDLOCK_MODES,
     MODE_NONE,
+    X11_MODES,
     Context,
     ContextError,
+    apply_x11_policy,
     broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
@@ -30,6 +33,7 @@ from .context import (
     refused_filesystem_reason,
     strict_context,
     strip_escape_grants,
+    x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
@@ -193,6 +197,12 @@ ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
+# Filesystem grants that expose the user's X authority file (~/.Xauthority
+# or wherever $XAUTHORITY points below the home directory).
+X11_COOKIE_FILESYSTEMS = ("home", "host")
+# Library defaults of the global options (lib/wrapPackage.nix sets them too).
+DEFAULT_X11 = "wayland-preferred"
+DEFAULT_LANDLOCK = "auto"
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -480,6 +490,7 @@ class Plan:
         self.fhs_env = fe if fe and not fe.get("disabled") else None
         self.fhs_disabled = bool(fe and fe.get("disabled"))
         self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
+        self.fhs_inits = {}  # real path of a bwrap script -> the init script it becomes
         # desktop components (architecture.md 5.1.1)
         self.component_mode = spec.get("desktopComponents") or "unsandboxed"
         if self.component_mode not in ("unsandboxed", "report-only"):
@@ -538,41 +549,36 @@ class Plan:
         return False
 
     def find_fhs_launchers(self):
-        """FHS mode: the package's bin/ entries that are its bubblewrap
-        script (a small text file naming the FHS root). They are the
-        package's own programs (owner SELF), are replaced by the init
-        script, and stay out of the closure (architecture.md 5.10)."""
+        """FHS mode: the package's launchers (bin/ entries that are its
+        bubblewrap scripts) and the init script each one runs instead,
+        from fhsEnv.launchers (fhs.py, built by its own derivation). The
+        bubblewrap scripts are the package's own programs (owner SELF) and
+        stay out of the closure (architecture.md 5.10). A launcher whose
+        program cannot be told apart fails the build."""
         if not self.fhs_env:
             return
-        rootfs = self.fhs_env["rootfs"]
-        for o in self.oti:
-            for bd in ("bin", "sbin"):
-                d = os.path.join(self.orig[o], bd)
-                for fn in self._listdir(d):
-                    real = os.path.realpath(os.path.join(d, fn))
-                    root = store_root(real)
-                    if root is None or root in self.self_roots:
-                        continue
-                    try:
-                        if os.path.getsize(real) > SWEEP_MAX:
-                            continue
-                        with open(real, "rb") as f:
-                            data = f.read()
-                    except OSError:
-                        continue
-                    if b"\0" not in data and rootfs.encode() in data and b"bwrap" in data:
-                        self.fhs_launchers.add(root)
-        if len(self.fhs_launchers) > 1:
-            # every launcher is replaced by the one init script, which runs
-            # the package's one runScript: with two distinct bubblewrap
-            # scripts one of them would silently start the wrong program
+        with open(os.path.join(self.fhs_env["launchers"], "launchers.json"), encoding="utf-8") as f:
+            res = json.load(f)
+        if res["errors"]:
+            # the `apps.<name>` / `exclude` key (lib.getName), as group_pname
+            pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
-                "FHS mode: {} distinct bubblewrap scripts for the root {} ({}); flatnix"
-                " runs one runScript per package; wrap each launcher as its own"
-                " package, or set fhs.enable = false or exclude the package".format(
-                    len(self.fhs_launchers), rootfs, ", ".join(sorted(self.fhs_launchers))
+                "FHS mode: {}: cannot tell which program these launchers of the FHS root"
+                " {} run: {}. flatnix runs each launcher's own /init (its runScript);"
+                " leave the package unsandboxed: apps.{}.enable = false, exclude ="
+                ' [ "{}" ], or fhs.enable = false (every FHS package)'.format(
+                    self.pkg["name"],
+                    self.fhs_env["rootfs"],
+                    "; ".join(
+                        "{} ({}): {}".format(" ".join(e["entries"]), e["path"], e["reason"])
+                        for e in res["errors"]
+                    ),
+                    pname,
+                    pname,
                 )
             )
+        self.fhs_inits = {ln["path"]: ln["init"] for ln in res["launchers"]}
+        self.fhs_launchers = {store_root(p) for p in self.fhs_inits}
         self.self_roots |= self.fhs_launchers
 
     def scan(self):
@@ -2033,6 +2039,9 @@ class Plan:
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+        # X11 policy: last layer, over the user's (the profile, the report
+        # and /.flatpak-info all come from this context)
+        self.apply_display_policy(g, ctx, entries, layers)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
         for fs in list(ctx.filesystems):
             r = refused_filesystem_reason(fs)
@@ -2043,6 +2052,62 @@ class Plan:
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def app_option(self, entries, key, allowed, default):
+        """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,
+        then package name), else the global option, else `default`."""
+        val = ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(key) or default
+        for name, ent in entries:
+            if ent.get(key) is not None:
+                val = ent[key]
+                where = f"apps.{name}.{key}"
+                break
+        else:
+            where = key
+        if val not in allowed:
+            raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
+        return val
+
+    def apply_display_policy(self, g, ctx, entries, layers):
+        """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
+        the app's own X11 grants; it never adds `wayland` or per-toolkit
+        settings (docs/wayland-only.md 0)."""
+        mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
+        g.landlock = self.app_option(
+            list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
+        )
+        user_x11 = False
+        for _k, ent in entries:
+            for a in ent.get("permissions") or []:
+                if a in ("--socket=x11", "--socket=fallback-x11") or a.startswith(
+                    "--socket-if=x11:"
+                ):
+                    user_x11 = True
+        action = apply_x11_policy(ctx, mode)
+        if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
+            layers.append(f"policy:x11={mode}")
+        _wayland, x11, fallback = x11_grants(ctx)
+        network = ctx.shares.allows_unconditionally("network")
+        x11_kept = x11 == "always" and not fallback
+        withheld_net = mode != "flatpak" and network and not x11_kept
+        g.x11 = {
+            "mode": mode,
+            "action": action,
+            "userGranted": user_x11 and action in ("fallback", "denied"),
+            # X11 reachable on a Wayland session together with the host
+            # network: the launcher then scopes signals only (wayland-only.md 3.3)
+            "withNetwork": x11_kept and network,
+            # the policy withholds X11 (at least on a Wayland session) from an
+            # app with the host network: only Landlock's abstract-socket scope
+            # keeps it off the X server's @/tmp/.X11-unix/X<n> (3.3)
+            "withheldWithNetwork": withheld_net,
+            # ... and nothing keeps it off an X server that listens on TCP
+            # (`-listen tcp`, `ssh -X` forwarding on localhost:60<n>): with
+            # the home directory it can also read the X authority cookie
+            # (wayland-only.md 8, "TCP X displays")
+            "tcpWithHome": withheld_net
+            and bool(broad_filesystem_grants(ctx, X11_COOKIE_FILESYSTEMS)),
+        }
 
     def inner_sandbox_reason(self, g):
         """(kind, reason) when the group is an Electron app (kind
@@ -2269,10 +2334,10 @@ class Plan:
         paths += sorted(o for o in g.owners if o != SELF)
         return paths
 
-    def closure(self, roots, skip_first_hop=()):
+    def closure(self, roots, skip_first_hop=(), exclude=()):
         """Closure of `roots`. Direct references of `roots` listed in
         `skip_first_hop` are not followed (they are still included when
-        reachable some other way)."""
+        reachable some other way); paths in `exclude` are never followed."""
         seen = set()
         stack = []
         for r in roots:
@@ -2282,7 +2347,7 @@ class Plan:
             stack.extend(x for x in self.graph[r] if x not in skip_first_hop or x in roots)
         while stack:
             p = stack.pop()
-            if p in seen:
+            if p in seen or (p in exclude and p not in roots):
                 continue
             if p not in self.graph:
                 raise BuildError(f"store path {p} is not in the exported reference graph")
@@ -2329,15 +2394,17 @@ class Plan:
                 continue
             # the closure first: build_permissions looks for Electron in it
             fhs_roots = (
-                [self.fhs_env["rootfs"], self.fhs_env["init"]] if self.is_fhs_group(g) else []
+                [self.fhs_env["rootfs"], self.fhs_env["init"], self.fhs_env["launchers"]]
+                if self.is_fhs_group(g)
+                else []
             )
             skip = set(self.other_group_owners(g)) if SELF in g.owners else set()
-            if self.is_fhs_group(g):
-                # the package's own bubblewrap script (and through it
-                # bubblewrap and container-init) never runs in FHS mode
-                skip |= self.fhs_launchers
+            # the package's bubblewrap scripts (and through them bubblewrap
+            # and container-init) never run in FHS mode, wherever they are
+            # referenced from (another package's bin/ link, launchers.json)
+            exclude = self.fhs_launchers if self.is_fhs_group(g) else set()
             g.store_closure = (
-                self.closure(self.owner_paths(g) + extra_roots + fhs_roots, skip)
+                self.closure(self.owner_paths(g) + extra_roots + fhs_roots, skip, exclude)
                 if self.graph
                 else []
             )
@@ -2371,12 +2438,12 @@ class Plan:
                 conf_dirs.append(os.path.join(p, "etc/xdg"))
             path += spec.get("extraPath") or []
 
-            # bins: original path inside the group closure; in FHS mode the
-            # package's bubblewrap script is replaced by the init script
+            # bins: original path inside the group closure; in FHS mode each
+            # of the package's bubblewrap scripts is replaced by its own init
             binaries = {}
             for it in g.bins:
-                if fhs_group and store_root(it.real) in self.fhs_launchers:
-                    binaries[it.name] = self.fhs_env["init"]
+                if fhs_group and it.real in self.fhs_inits:
+                    binaries[it.name] = self.fhs_inits[it.real]
                 else:
                     binaries[it.name] = self.orig_bin_path(it, closure_set)
             g.binaries = binaries
@@ -2437,8 +2504,13 @@ class Plan:
                 ("systemdScope", True),
                 ("documentPortal", True),
                 ("a11yBus", True),
+                ("hostTheming", True),
             ):
                 opts.setdefault(k, v)
+            opts["hostTheming"] = self.host_theming(g, opts["hostTheming"])
+            # the group's effective policies (per-app keys over the globals)
+            opts["x11"] = g.x11["mode"]
+            opts["landlock"] = g.landlock
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3115,6 +3187,23 @@ class Plan:
 
     # -- manifest ----------------------------------------------------------
 
+    def host_theming(self, g, default):
+        """`options.hostTheming`: the last `apps.<key>.hostTheming` that is
+        set (appId-keyed, then pname-keyed entry), else `default`."""
+        for _key, ent in self.override_entries(g):
+            if ent.get("hostTheming") is not None:
+                default = bool(ent["hostTheming"])
+        return default
+
+    def group_host_theming(self, g):
+        """For the manifest and the report: the profile's value, or (classify
+        runs, no profile options) the value it would get."""
+        opts = (g.profile or {}).get("options")
+        if opts is not None and "hostTheming" in opts:
+            return opts["hostTheming"]
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        return self.host_theming(g, defaults.get("hostTheming", True))
+
     @staticmethod
     def inner_sandbox_disabled(g):
         """How the final profile switches Chromium's own sandbox off (after
@@ -3151,6 +3240,9 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+                "hostTheming": None if g.passthrough else self.group_host_theming(g),
+                "x11": getattr(g, "x11", None),
+                "landlock": getattr(g, "landlock", None),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "launcherDefault": g.launcher_default,
@@ -3159,6 +3251,8 @@ class Plan:
                 "evidence": list(g.evidence),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
+                # profile options.spawn (docs/spawn.md 5.1); null: none
+                "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
             }
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
