@@ -42,6 +42,7 @@ storage therefore work as they do for Flatpak apps.
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
+- [Background apps, autostart and launchers](#background-apps-autostart-and-launchers)
 - [Theming](#theming)
 - [Debugging](#debugging)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
@@ -272,10 +273,17 @@ the FileChooser and Documents portals.
 
 ### Known gaps
 
-- **Background portal, dynamic-launcher portal.** These are not supported,
-  because they generate `flatpak run <appid>` command lines or need a
-  Flatpak deployment. If a real Flatpak with the same app ID is installed, a
-  Background-portal autostart starts *that* Flatpak, not the flatnix app.
+- **Background portal, dynamic-launcher portal next to Flatpak.** They write
+  `flatpak run <app id>` command lines, which flatnix's `flatpak` shim
+  serves ([Background apps, autostart and
+  launchers](#background-apps-autostart-and-launchers)). With
+  `services.flatpak.enable` (standalone Home Manager: a host `flatpak`)
+  the shim is off unless you set `flatpakShim.enable = true`, with a
+  warning: the autostart entries and app-installed launchers of flatnix
+  apps then reach the real Flatpak and fail (or start a real Flatpak app
+  of the same ID). Launchers installed through the DynamicLauncher portal
+  get no `TryExec`, so they stay in the menu after the app is removed
+  (starting one then fails).
 - **`org.freedesktop.portal.Flatpak` Spawn: sub-sandboxes only.** With
   `spawn.enable` (on by default) an app whose
   `apps.<name>.spawn` (or `spawn.defaultAccess`) is `sandbox` or `all` can
@@ -615,6 +623,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
+| `flatpakShim.enable` | `null` = on, unless `services.flatpak.enable` (standalone HM: a host `flatpak` takes every call) | the `flatpak` shim for portal-written `flatpak run` lines (autostart, app-installed launchers); `true`: also next to Flatpak, `false`: off without a warning ([Background apps, autostart and launchers](#background-apps-autostart-and-launchers)) |
+| `flatpakShim.active` | read-only | whether the shim serves flatnix apps |
 | `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
 | `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report |
 | `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
@@ -941,6 +951,74 @@ nothing protects its configuration.
 `system.build.flatnixCliReport` lists the entries and their grants. Design,
 threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).
 
+## Background apps, autostart and launchers
+
+Two portals let an app arrange to be started later:
+
+- **Background** (`RequestBackground` with `autostart`): xdg-desktop-portal
+  writes `~/.config/autostart/<app id>.desktop` with
+  `Exec=flatpak run --command=<cmd> <app id> <args>`. At the next login the
+  session (or `systemd-xdg-autostart-generator`) runs it.
+- **DynamicLauncher** (`PrepareInstall`/`Install`, used for web apps and
+  shortcuts): a desktop entry in
+  `~/.local/share/xdg-desktop-portal/applications/` with
+  `Exec=flatpak run --command=<cmd> '<app id>' <args>`, shown in the menu.
+
+Both resolve the word `flatpak` through `PATH`. flatnix installs a `flatpak`
+shim first in `PATH` (in the system profile on NixOS, so the login shell, the
+systemd user manager and xdg-desktop-portal all find it): `flatpak run` of
+the app ID of an installed flatnix app starts that app in its flatnix
+sandbox; every other call (`flatpak install`, `flatpak run` of a real
+Flatpak app, ...) goes to the real `flatpak` with its arguments unchanged.
+
+| | no Flatpak (default) | `services.flatpak.enable` |
+|---|---|---|
+| `flatpakShim.enable = null` | on | off, with a warning |
+| `flatpakShim.enable = true` | on | on, in front of the system's `flatpak` |
+| `flatpakShim.enable = false` | off | off |
+
+Standalone Home Manager installs the shim in `home.packages`; with the
+default `null`, a host `flatpak` found at run time (in `PATH`,
+`/run/current-system/sw/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`) takes
+every call and activation prints the warning (activation looks in those
+directories, and in its own `PATH`); `true` serves flatnix apps next to it. The shim is
+then in `~/.nix-profile/bin`, so it is used only where that directory is
+in `PATH` before any other `flatpak`: the login shell (Nix's profile
+script) usually has it; on many distributions the systemd user manager
+(which `systemd-xdg-autostart-generator` and xdg-desktop-portal use) does
+not, which `systemctl --user show-environment` shows. Inside NixOS the
+NixOS setting decides, and the system's index includes each user's Home
+Manager packages.
+
+What the shim honours for a flatnix app:
+
+- The app ID selects the app, and nothing else does. It is looked up in an
+  index built from the installed packages (`/etc/flatnix/apps.json` on
+  NixOS: system packages for everyone, `users.users.<name>.packages` and
+  Home Manager packages for that user; standalone Home Manager: an index in
+  the store). The index and every profile must resolve into `/nix/store`;
+  an app ID that two packages provide is refused.
+- `--command=<cmd>` must be a program name or an absolute path (no `.` or
+  `..`), and it must be in the app's own closure, as for any flatnix launch.
+  The arguments after the app ID are only the sandboxed command's
+  arguments: they cannot choose another app, another profile or a host
+  program. `--file-forwarding` with `@@`/`@@u` works as with Flatpak.
+- `--arch` (and `<id>/<arch>/<branch>`) must be the app's arch. `--branch`,
+  `--user`, `--system` and `--installation` are accepted and ignored: a
+  flatnix app has one build, from the configuration that installed it.
+- `--no-a11y-bus`, `--a11y-bus` and `--no-documents-portal` are accepted
+  only when the profile already says the same. Every other option
+  (`--sandbox`, `--filesystem=`, `--devel`, `--env=`, `--cwd=`, ...) is
+  refused with exit status 125, never ignored.
+
+Without a real `flatpak` the shim answers `flatpak ps` and
+`flatpak kill <app id|instance>` for flatnix instances itself (`kill`
+checks that the process really is that instance's sandbox), and every other
+call exits 127 with a message. With a real one, `ps`, `kill` and the
+portal's background monitor see flatnix instances directly. The monitor
+works in both cases: an app in the background without the permission is
+killed, and its `SetStatus` message is shown.
+
 ## Theming
 
 A Flatpak app sees the host's dark-mode preference, accent colour and
@@ -1055,8 +1133,12 @@ flatnix-run --check-profile "$P"
 # Inspect the permissions and why they were chosen
 jq '.match, .permissions' "$P"
 
-# Running instances (flatnix instances are listed like Flatpak ones)
+# Running instances (flatnix instances are listed like Flatpak ones; the
+# shim answers this itself when there is no real flatpak)
 flatpak ps
+
+# What the `flatpak` shim does with a command line (FLATNIX_DEBUG logs it)
+FLATNIX_DEBUG=1 flatpak run --command=gnome-text-editor org.gnome.TextEditor
 ```
 
 Launcher exit codes: `125` for a bad profile, command line or refused

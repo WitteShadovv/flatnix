@@ -113,8 +113,8 @@ context, X11 cookie filtering, the instance layout and the portal identity
 
 **Missing features:**
 
-- Background and DynamicLauncher portals (the `flatpak` shim exists only as
-  an uninstalled prototype);
+- Background and DynamicLauncher portals next to a system Flatpak unless
+  the `flatpak` shim is enabled there (`flatpakShim.enable = true`);
 - `flatpak run` per-launch options and `--devel`;
 - a runtime view of effective permissions;
 - permission-change prompts on update;
@@ -179,7 +179,7 @@ probe/VM tests cited, not by long field exposure.
 | Flatpak override files, Flatseal | grants and restrictions, merged at every run | BETTER, with one gap | Read for every flatnix app ID; only restrictions apply. A malformed file is ignored with a warning, so the restriction is silently lost; Flatpak aborts the launch. | `run/mod.rs:474-482,1508-1545`; `tests/vm/strict.nix:135-145` |
 | flatnix runtime overrides | n/a | PARTIAL (experimental, default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`. Hardened file checks, fail-closed, the directory is masked in every sandbox. There is no writer CLI. | `launcher/src/overrides.rs`; `opts:790-803`; rm2 §5 |
 | `flatpak override --show/--reset` | yes | MISSING | | `launcher/src/shim.rs:34-38` |
-| per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox`, ...) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The shim prototype refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`; `shim.rs:60-77` |
+| per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox`, ...) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The `flatpak` shim refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`; `shim.rs` `parse_run_options` |
 | portal permission store | XDP keyed by app ID from `/.flatpak-info` | HAVE (host portal) | Identity is proven by the `Documents.Lookup`/`Add` checks. The camera, location and screencast portals are untested. | `XDP:shared/xdp-app-info-flatpak.c:664-701`; `tests/vm/helpers.py:1027-1035` |
 | host-escape grants from Flathub | applied | BETTER (named grants only) | `org.freedesktop.Flatpak`, `systemd1`, raw buses, container and VM sockets, and writable autostart/systemd/shell subpaths are stripped and reported as CHECK. Read-write `home` and `host`, and whole `xdg-config`/`~/.config` or `xdg-data`/`~/.local/share`, allow the same escape (writing autostart entries, user units or shell rc files) and are kept, only reported as broad grants. In the vendored DB, 599 apps have `home` read-write and 375 have `host`. | `mkp/context.py:953-1052`; README:87-96 |
 | unknown apps | n/a (they run unsandboxed on the host) | BETTER | `defaultPolicy = "strict"`. | `opts:634-648`; vm-strict |
@@ -200,15 +200,16 @@ probe/VM tests cited, not by long field exposure.
 | D-Bus session services | `<appId>`/`<appId>.*` | HAVE (slightly wider) | Also names the context may own. Exec goes through the launcher. | `wrap.py:1627-1656`; vm-sandbox |
 | systemd user units, package autostart | not exported | NOT APPLICABLE (made safe) | Units and autostart are rewritten through the launcher; `.wants` links are dropped. | arch §5.4; vm-basic |
 | shell, plugin and extension code | not exported | HAVE | Swept and listed. | arch §5.4; vm-basic |
-| `flatpak run <id>`, `--command` | yes | PARTIAL | Wrapped `bin/*` scripts. The `flatpak` shim prototype is not installed. | `wrap.py:1609-1612`; `shim.rs`; rm2 §0 |
+| `flatpak run <id>`, `--command` | yes | HAVE | Wrapped `bin/*` scripts, and the `flatpak` shim (`--command` in the app's closure, `--file-forwarding`). Next to a system Flatpak only with `flatpakShim.enable = true`. | `shim.rs`; arch §6.15; vm-background |
 | run options `--cwd`, `--die-with-parent`, `--parent-*`, `--instance-id-fd`, `--app-path`, `--usr-path`, fd binds | yes | MISSING | The env allowlist acts like a permanent `--clear-env`. | `flatnix-run.rs:38-95`; `FP:app/flatpak-builtins-run.c:160-186` |
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`; `FLATNIX_LOG_DBUS`. | `opts:774-788` |
-| `flatpak ps` | instance dirs | HAVE (needs a real flatpak) | Tested in vm-sandbox. | `tests/vm/helpers.py:1191-1201` |
-| `flatpak kill`, `enter` | yes | PARTIAL (untested) | `/run/.userns` is bound. | `run/mod.rs:688`; rm2 §4 |
+| `flatpak ps` | instance dirs | HAVE | With a real flatpak (vm-sandbox, vm-background-flatpak) and natively in the shim without one (vm-background). | `shim.rs` `ps`; `tests/vm/helpers.py` |
+| `flatpak kill` | yes | HAVE | Real flatpak or the shim's own (which checks the sandbox's `/.flatpak-info` first); vm-background(-flatpak). | `shim.rs` `kill` |
+| `flatpak enter` | yes | PARTIAL (untested) | `/run/.userns` is bound. | `run/mod.rs:688`; rm2 §4 |
 | `flatpak info`, `list` | yes | MISSING | No deploy; `flatnixReport` stands in at build time. | |
-| Background portal (autostart) | writes `Exec=flatpak run ...` | MISSING | The written Exec runs real flatpak, which starts a same-ID Flatpak or fails. | rm2 §1; `XDP:desktop-portal/background.c:779` |
-| background monitor | instance list | PARTIAL (untested) | | rm2 §1 |
-| DynamicLauncher portal | `Exec=flatpak run` | MISSING | Needs the shim. | rm2 §2 |
+| Background portal (autostart) | writes `Exec=flatpak run ...` | HAVE | Through the `flatpak` shim; next to a system Flatpak only with `flatpakShim.enable = true`. | arch §6.15; vm-background |
+| background monitor | instance list | HAVE | `BackgroundApps`, `SetStatus`, kill without permission. | vm-background |
+| DynamicLauncher portal | `Exec=flatpak run` | HAVE | Through the shim; no `TryExec`. | arch §6.15; vm-background |
 | Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | MISSING; IN PROGRESS (`feat/spawn-portal`) | Effort L. The design must include the fd checks of Flatpak's CVE-2026-133845 fix. | rm2 §3b; `FP:portal/flatpak-portal.c:650` |
 | `flatpak-spawn --host` | session helper HostCommand | PARTIAL | `flatpak-spawn` is on the sandbox `PATH` (via `flatpak-xdg-utils`). The talk-name is never taken from Flathub. Only the blocked-by-default case is tested. | `lib/wrapPackage.nix:44,236`; `mkp/context.py:963-964`; `helpers.py:649-653,1013` |
 | Chromium/Electron inner sandbox (zypak) | zypak via Spawn | MISSING; IN PROGRESS (`feat/zypak`) | Disabled (`ELECTRON_DISABLE_SANDBOX=1`, `--no-sandbox`) and reported as CHECK. | README Known gaps; `wrap.py:175-186`; vm-electron-inner-sandbox |

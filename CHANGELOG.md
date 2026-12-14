@@ -51,6 +51,37 @@ The first release (v1). Everything below is new.
   (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
   `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
 
+### Background portal, autostart and DynamicLauncher (v2)
+
+- A `flatpak` shim (`security.flatnix.flatpakShim.enable`,
+  docs/architecture.md §6.15) first in `PATH`: the `flatpak run` command
+  lines that xdg-desktop-portal writes for the Background portal
+  (autostart at login) and the DynamicLauncher portal (app-installed
+  launchers) start flatnix apps in their sandbox; every other `flatpak`
+  call reaches the real `flatpak` with its arguments unchanged.
+- Profiles come only from store-backed app indexes
+  (`/etc/flatnix/apps.json` on NixOS, with per-user sections for
+  `users.users.<name>.packages` and Home Manager; a store index in
+  standalone Home Manager); an index or profile outside `/nix/store` is
+  refused, as is an app id two packages provide. The Exec line's arguments
+  are only the sandboxed command's arguments; `--command` must be in the
+  app's closure; options flatnix cannot honour (`--sandbox`,
+  `--filesystem=`, ...) exit 125 instead of being ignored.
+- On by default without a system Flatpak; with `services.flatpak.enable`
+  it is opt-in (`flatpakShim.enable = true` puts it in front of the
+  system's `flatpak`), with a warning naming what does not work without it.
+  Standalone Home Manager installs it but lets a host `flatpak` take every
+  call unless `flatpakShim.enable = true`; activation warns.
+- Without a real `flatpak`, the shim answers `flatpak ps` and
+  `flatpak kill` for flatnix instances itself (`kill` checks that the
+  process is that instance's sandbox).
+- Tests: `cargo test` (argv parsing, injection attempts, store-backed
+  lookup, pass-through), `eval-flatpak-shim`, `flatpak-shim-index`,
+  `vm-background` and `vm-background-flatpak` (RequestBackground,
+  systemd-xdg-autostart-generator, the background monitor and its kill,
+  `flatpak ps`/`kill`, DynamicLauncher Install/Launch, planted autostart
+  entries).
+
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 
 - `security.flatnix.chromiumSandbox.{browsers,electron}` and
@@ -262,12 +293,6 @@ The first release (v1). Everything below is new.
   Chromium apps.
 - Supported on `x86_64-linux` and `aarch64-linux`; the VM tests run on
   x86_64 only.
-
-### Prototypes (not wired into the modules)
-
-- `flatpak-shim`, a `flatpak run <app-id>` dispatcher for flatnix apps
-  (`docs/roadmap-v2.md` section 0). It is built with the launcher but not
-  installed as `flatpak`.
 
 ### Licence
 

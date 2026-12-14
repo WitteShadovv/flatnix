@@ -1745,6 +1745,76 @@ Covered by `vm-fhs-env` (a 32-bit program without RPATH found through the
 cache, SIGSYS without multiarch, nixpkgs' `steam-run`, two launchers of one
 root that each run their own `runScript`).
 
+### 6.15 The `flatpak` shim (`launcher/src/shim.rs`, `modules/flatpak-shim.nix`)
+
+xdg-desktop-portal writes command lines that other programs run later:
+`rewrite_commandline()` (`src/xdp-app-info-flatpak.c`) turns an app's
+command line into `flatpak run [--command=<argv0>] <appId> [argv1…]`, for
+the Background portal's autostart entry
+(`$XDG_CONFIG_HOME/autostart/<appId>.desktop`, unquoted, plus
+`X-XDP-Autostart`/`X-Flatpak`) and for DynamicLauncher entries
+(`$XDG_DATA_HOME/xdg-desktop-portal/applications/<appId>.<x>.desktop`,
+shell-quoted, `--file-forwarding` refused by the portal). The word
+`flatpak` is resolved through `PATH` by whoever runs the entry: the
+session, `systemd-xdg-autostart-generator` (at generation time, with the
+user manager's `PATH`, writing the absolute path into the unit), or the
+portal itself (`DynamicLauncher.Launch`, with its own `PATH`).
+
+The modules install `flatpak-shim` as `bin/flatpak` (a compiled wrapper
+adding `--flatnix-config=<store file> --`) with `meta.priority = -10`, so it
+wins over a real flatpak in the same profile. On NixOS it is in the system
+profile, which is on the `PATH` of all three (the user manager's comes from
+`/etc/pam/environment`). Standalone Home Manager adds it to `home.packages`.
+
+Decision per invocation (argv without argv[0]):
+
+1. Leading `-v`/`--verbose`/`--ostree-verbose`, then the subcommand. For
+   `run`, as in `flatpak_builtin_run`, the first argument not starting
+   with `-` is the ref `APP[/ARCH[/BRANCH]]`; everything after it is the
+   app's. A ref whose ID is not a valid app ID (`xdp_is_valid_app_id`), or
+   with more than three parts, is not a flatnix app.
+2. Lookup in the indexes the configuration names, in order: the calling
+   user's section (`getpwuid(getuid())`), then `apps`. An index or profile
+   whose realpath is not in the store is not used (the index is ignored
+   with a warning; a profile is refused, exit 125). `null` (two packages
+   claim the ID), a profile of another app ID or a cli profile: 125. Nothing
+   in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
+3. A flatnix app: the options are checked (README, "Background apps,
+   autostart and launchers"; anything not honoured exactly is 125), then
+   `exec flatnix-run --profile <realpath> [--file-forwarding] -- <cmd>
+   <args…>`, where `<cmd>` is `--command` (a program name or an absolute
+   path without `.`/`..`; flatnix-run's acceptance rule then requires it in
+   the closure, §2 of profile-schema.md), else `command.default` when
+   there are arguments; with neither, flatnix-run runs `command.default`.
+4. Anything else: `exec` the real flatpak with the argv unchanged (the
+   configured one, else the first `flatpak` in `PATH`, then
+   `/run/current-system/sw/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`,
+   that is not a flatnix shim: a
+   package with `share/flatnix-shim/config.json`). Without one, `ps` and
+   `kill` are answered from the instance directories (§6.1; only instances
+   whose `info` has `[Instance] flatnix-version`; `kill` sends SIGKILL to
+   `child-pid` only if `/proc/<pid>/root/.flatpak-info` names that instance
+   and app, so a forged instance directory cannot name another process),
+   and the rest exits 127. `hostFlatpak = "yield"` (standalone Home
+   Manager's default) hands everything to a real flatpak if one exists.
+
+The index (`modules/flatpak-shim-index.py`, built from the installed
+packages' `share/flatnix/<appId>.profile.json`): NixOS writes
+`/etc/flatnix/apps.json` with `apps` (`environment.systemPackages`) and
+`users.<name>` (`users.users.<name>.packages` plus Home Manager's
+`home.packages`); standalone Home Manager indexes the packages before the
+shim inside the `home.packages` `apply` (no self-reference) and puts
+`/etc/flatnix/apps.json` second.
+
+Security: the shim runs with the caller's rights and only chooses between
+flatnix-run with a store profile and the real flatpak. An app that can
+write `~/.config/autostart` can already run any host command there; what a
+portal-written line can do is start the same app with its own profile.
+The app chooses only its command (inside its closure) and its arguments,
+as with Flatpak. Covered by `cargo test` (`shim::tests`,
+`tests/shim_cli.rs`), `eval-flatpak-shim`, `flatpak-shim-index`,
+`vm-background` and `vm-background-flatpak`.
+
 ---------------------------------------------------------------------------
 ## 7. Parity table: what is exact and what is different
 
@@ -1782,10 +1852,12 @@ root that each run their own `runScript`).
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
-| Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
+| Background portal autostart, background monitor, dynamic-launcher portal | **exact** through the `flatpak` shim (§6.15) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). |
+| Chromium/Electron inner sandbox | see §9.2 | Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
 | host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
-| `flatpak run --command`, `--devel`, `--sandbox` (sub-sandbox) from the command line | **unsupported** (`--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
+| `flatpak run --command`, `--file-forwarding` for a flatnix app | **exact** through the `flatpak` shim (§6.15) | the command must be in the app's closure |
+| `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | **unsupported** (refused by the shim, 125; `--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
 ---------------------------------------------------------------------------
 ## 8. Open risks / verification items for builders
