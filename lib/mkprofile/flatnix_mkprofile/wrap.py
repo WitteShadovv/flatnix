@@ -18,9 +18,12 @@ from . import component as comp_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
+    LANDLOCK_MODES,
     MODE_NONE,
+    X11_MODES,
     Context,
     ContextError,
+    apply_x11_policy,
     broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
@@ -30,6 +33,7 @@ from .context import (
     refused_filesystem_reason,
     strict_context,
     strip_escape_grants,
+    x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
@@ -187,6 +191,12 @@ ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
+# Filesystem grants that expose the user's X authority file (~/.Xauthority
+# or wherever $XAUTHORITY points below the home directory).
+X11_COOKIE_FILESYSTEMS = ("home", "host")
+# Library defaults of the global options (lib/wrapPackage.nix sets them too).
+DEFAULT_X11 = "wayland-preferred"
+DEFAULT_LANDLOCK = "auto"
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -1930,6 +1940,9 @@ class Plan:
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+        # X11 policy: last layer, over the user's (the profile, the report
+        # and /.flatpak-info all come from this context)
+        self.apply_display_policy(g, ctx, entries, layers)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
         for fs in list(ctx.filesystems):
             r = refused_filesystem_reason(fs)
@@ -1940,6 +1953,62 @@ class Plan:
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def app_option(self, entries, key, allowed, default):
+        """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,
+        then package name), else the global option, else `default`."""
+        val = ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(key) or default
+        for name, ent in entries:
+            if ent.get(key) is not None:
+                val = ent[key]
+                where = f"apps.{name}.{key}"
+                break
+        else:
+            where = key
+        if val not in allowed:
+            raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
+        return val
+
+    def apply_display_policy(self, g, ctx, entries, layers):
+        """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
+        the app's own X11 grants; it never adds `wayland` or per-toolkit
+        settings (docs/wayland-only.md 0)."""
+        mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
+        g.landlock = self.app_option(
+            list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
+        )
+        user_x11 = False
+        for _k, ent in entries:
+            for a in ent.get("permissions") or []:
+                if a in ("--socket=x11", "--socket=fallback-x11") or a.startswith(
+                    "--socket-if=x11:"
+                ):
+                    user_x11 = True
+        action = apply_x11_policy(ctx, mode)
+        if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
+            layers.append(f"policy:x11={mode}")
+        _wayland, x11, fallback = x11_grants(ctx)
+        network = ctx.shares.allows_unconditionally("network")
+        x11_kept = x11 == "always" and not fallback
+        withheld_net = mode != "flatpak" and network and not x11_kept
+        g.x11 = {
+            "mode": mode,
+            "action": action,
+            "userGranted": user_x11 and action in ("fallback", "denied"),
+            # X11 reachable on a Wayland session together with the host
+            # network: the launcher then scopes signals only (wayland-only.md 3.3)
+            "withNetwork": x11_kept and network,
+            # the policy withholds X11 (at least on a Wayland session) from an
+            # app with the host network: only Landlock's abstract-socket scope
+            # keeps it off the X server's @/tmp/.X11-unix/X<n> (3.3)
+            "withheldWithNetwork": withheld_net,
+            # ... and nothing keeps it off an X server that listens on TCP
+            # (`-listen tcp`, `ssh -X` forwarding on localhost:60<n>): with
+            # the home directory it can also read the X authority cookie
+            # (wayland-only.md 8, "TCP X displays")
+            "tcpWithHome": withheld_net
+            and bool(broad_filesystem_grants(ctx, X11_COOKIE_FILESYSTEMS)),
+        }
 
     def inner_sandbox_reason(self, g):
         """(kind, reason) when the group is an Electron app (kind
@@ -2213,6 +2282,9 @@ class Plan:
                 ("a11yBus", True),
             ):
                 opts.setdefault(k, v)
+            # the group's effective policies (per-app keys over the globals)
+            opts["x11"] = g.x11["mode"]
+            opts["landlock"] = g.landlock
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -2920,6 +2992,8 @@ class Plan:
                 ],
                 "broadGrants": list(g.broad_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
+                "x11": getattr(g, "x11", None),
+                "landlock": getattr(g, "landlock", None),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "launcherDefault": g.launcher_default,

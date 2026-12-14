@@ -126,6 +126,9 @@
               # shared=network: host netns is shared (control for vm-strict)
               check(res["host_tcp"] == "OK", f"host listener unreachable with shared=network: {res['host_tcp']}")
               check(probe["network"]["host_tcp_listener"]["reachable"] is True, "probe: host listener unreachable")
+              # ... but not its abstract sockets: Landlock scopes them (stricter than Flatpak)
+              ab = probe["network"]["host_abstract_unix"]
+              check(ab["result"] == "EPERM", f"probe: host abstract socket with shared=network: {ab}")
 
           with subtest("desktop entry Exec= with file forwarding"):
               fwd = f"{HOME}/Documents/forwarded.txt"
