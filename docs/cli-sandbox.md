@@ -62,9 +62,10 @@ sandbox, and flatnix never needs to know where any tool keeps its files.
 > version-control hooks and configuration, a `.envrc` that direnv loads
 > on `cd`. A tool that writes them gets code run **outside the sandbox**.
 > By default the well-known ones are read-only (`protectHostExecuted`,
-> §5.4: a repository's configuration and hooks, `.hg/hgrc`, `.envrc`,
-> `.direnv`), the one built-in list and a deliberate exception to §2.
-> Files the tool **adds** are not covered by any list (§4.3).
+> §5.4: a repository's configuration and hooks, `.envrc`, `.direnv`, at
+> the project root), the one built-in list and a deliberate exception to
+> §2. Files the tool **adds**, and repositories below the project root,
+> are not covered (§4.3).
 
 A second front end, `flatnix-shell [dir]`, starts a shell (or a given
 command) in the same kind of sandbox: a lightweight dev container limited to
@@ -108,8 +109,8 @@ follows.
   accepted a single built-in list (§10): the default of
   `protectHostExecuted` (`lib/cli-host-executed.nix`), project-relative
   paths that widespread host programs run or obey without being asked
-  (`.git/config`, `.git/config.worktree`, `.git/hooks`, `.hg/hgrc`,
-  `.envrc`, `.direnv`). The justification is that these are
+  (`.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`,
+  `.direnv`). The justification is that these are
   security-critical conventions of tools on the **host**, which the
   sandbox exists to protect, not configuration of the sandboxed tool.
   The list is data in one Nix file: the launcher and the builder only
@@ -246,7 +247,11 @@ tool can close it:
   list of paths cannot cover (masking a missing `commondir` breaks git
   on the host, which then fails to read it):
   a `commondir` file (git then loads the configuration and hooks of a
-  directory the tool made), a `config.worktree` file (with
+  directory the tool made; the existing `commondir` of a linked worktree,
+  `.git/worktrees/<name>/commondir`, is writable too, so a worktree
+  **outside** the project, which the tool cannot see, runs the
+  configuration of a directory the tool made inside it on its next
+  `git status`), a `config.worktree` file (with
   `extensions.worktreeConfig`), a nested repository recorded as a
   gitlink in the index (a plain `git status` in the user's checkout runs
   `git status` in it, with its configuration), a repository in a
@@ -256,7 +261,15 @@ tool can close it:
   directories (`.git/modules/*`, with their `config` and `hooks`) and the
   submodules' `.git` files stay writable, and `git status` in the
   superproject runs `git status` in each submodule; the default does not
-  follow them (a gitlink reaches the same trigger anyway). A missing
+  follow them (a gitlink reaches the same trigger anyway). Repositories
+  that **already exist** below the project root are not protected
+  either: every path is relative to the root, so when the root is a
+  directory of checkouts (`cd ~/src` and start the tool), a workspace
+  with vendored clones or a repository with a nested one that is not a
+  submodule, each `sub/.git/config` and `sub/.git/hooks` stays writable
+  (`projectRootMarkers` does not help when the root has no marker). The
+  launcher prints a notice when the root has none of the entries but a
+  directory directly below it does (§5.4). A missing
   default path (no `.envrc`, no `.git` yet) can be created (§5.4). Git's
   own `diff.ignoreSubmodules = dirty` stops the `git status` trigger of
   the gitlink case, not `git diff` (`all` stopped `status`, `diff`,
@@ -431,8 +444,8 @@ Two options name project-relative paths that are made read-only:
 
 * `protectHostExecuted` (default: the list in `lib/cli-host-executed.nix`,
   §2) names files that host programs run or obey by themselves:
-  `.git/config`, `.git/config.worktree`, `.git/hooks`, `.hg/hgrc`,
-  `.envrc`, `.direnv`. Only paths that **exist** at launch are
+  `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`,
+  `.direnv`. Only paths that **exist** at launch are
   protected; a missing one gets no mount. The user can shorten the list
   or set `[ ]`; the report then flags the entry
   (`CHECK: host-executed paths writable: …`). No warning: the default
@@ -462,7 +475,10 @@ walks the path from the root (C4):
   rename it (`EBUSY`) and put a directory of its own in its place;
 * a symbolic link on the way refuses the launch (exit 125), for both
   options: the path cannot be protected, and a launch that silently left
-  it writable would fail open;
+  it writable would fail open. For a `protectHostExecuted` entry the
+  message says that a tool (possibly a sandboxed one) may have planted
+  the link and asks to check and remove it; it does not suggest dropping
+  the entry;
 * bind sources are passed as file descriptors (`--ro-bind-fd`,
   `--bind-fd`) that the launcher opens below the project root,
   component by component with `O_NOFOLLOW`, so a link swapped in after
@@ -486,8 +502,17 @@ allow` (unless the directory is trusted by prefix); a new repository is
 like any repository the tool creates (§4.3). A user who wants a missing
 path blocked lists it in `projectReadOnly` and accepts the mount point.
 
+Every entry is relative to the project root: a repository below it (the
+root is a directory of checkouts, or a repository holds another one) is
+not protected. When the root has none of the first components of the
+`protectHostExecuted` entries (`.git`, `.envrc`, `.direnv` by default)
+but a directory directly below it has one, the launcher prints a notice
+naming those directories (one `readdir` of the root; no name is known to
+the launcher, it only compares the entries' first components). Starting
+the tool inside such a repository makes it the project.
+
 §4.3 lists what this does **not** cover: files the tool adds, such as a
-`commondir` file or a nested repository.
+`commondir` file or a nested repository, and repositories below the root.
 
 ### 5.5 Base context, sockets and buses
 
@@ -704,7 +729,7 @@ which only governs GUI wrapping):
 | `shell` | package | `pkgs.bashInteractive` | `flatnix-shell`'s default command (`meta.mainProgram` or `bin/<pname>`) |
 | `projectDir` | either (enum `"cwd"`) path | `"cwd"` | §5.3 |
 | `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
-| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.hg/hgrc` `.envrc` `.direnv` | project-relative paths host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
+| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.envrc` `.direnv` | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
 | `projectReadOnly` | listOf str | `[ ]` | further project-relative paths made read-only, masked when missing (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
@@ -744,7 +769,7 @@ Library: `wrapCli { package ? null; name; programs ? null; ... }` in
                "rootMarkers": [],             // file names, set by the user
                "readOnly": [],                // masked when missing
                "readOnlyIfPresent": [ ".git/config", ".git/config.worktree", ".git/hooks",
-                                      ".hg/hgrc", ".envrc", ".direnv" ] },  // protectHostExecuted
+                                      ".envrc", ".direnv" ] },  // protectHostExecuted
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,
@@ -817,7 +842,7 @@ Setup for alice: `~/proj` (a git repository with a commit, `sub/`, a
 of `~/proj`), `~/other-repo/.git`, `~/.ssh/id_test`, `~/secret.txt`,
 `~/.gitconfig` (`user.name = Alice Test`), a session bus with
 `org.flatnix.HostSecret`, the nix-daemon, a running `ssh-agent` with a key.
-`~/proj` also has `.envrc`, `.direnv/profile.rc` and `.hg/hgrc`.
+`~/proj` also has `.envrc` and `.direnv/profile.rc`.
 Entries: `agent` (`package = agent; network = true;` plus the README's
 git example: `projectRootMarkers = [ ".git" ]`, a bind of
 `~/.gitconfig`; `protectHostExecuted` at its default),
@@ -829,10 +854,12 @@ git example: `projectRootMarkers = [ ".git" ]`, a bind of
 | run from `~/proj/sub` | project root `~/proj` (marker); cwd inside is `~/proj/sub`; reads `~/proj/README`; a file written in `~/proj` appears on the host |
 | `agent-offline` (defaults) from `~/proj/sub` | the project is `~/proj/sub`; `~/proj/.git` and a git configuration are not visible |
 | `~/proj-wt` | the main checkout's git directory is not visible (no `.git` file is followed); `git status` fails |
-| `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git`, `.envrc`, `mv .envrc`, `.direnv/profile.rc`, a new file in `.direnv`, `.hg/hgrc` (default `protectHostExecuted`) | `EROFS` (`EBUSY` for the renames); host files unchanged; `git add` and `git commit` work |
+| `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git`, `.envrc`, `mv .envrc`, `.direnv/profile.rc`, a new file in `.direnv` (default `protectHostExecuted`) | `EROFS` (`EBUSY` for the renames); host files unchanged; `git add` and `git commit` work |
 | `~/proj-wt` and a submodule checkout `~/proj/mod` as the project | their `.git` file is `EROFS` and cannot be moved; `.git/config` below it fails |
 | a linked worktree `~/proj/wt-in` inside the project | `git config` there fails (common configuration read-only), `git commit` there works |
 | `~/proj5` without any of the paths | nothing appears in it on the host after a launch; the tool can create `.envrc` (§5.4) |
+| a link `~/proj5/.direnv -> /tmp` | exit 125; the message says the link may have been planted and does not suggest dropping the entry |
+| `~/ws` (no `.git`) with the repository `~/ws/repo1` | a notice that `repo1` below the root is not protected; from `~/ws/repo1` no notice, and its `.git/config` is `EROFS` |
 | `agent-open` (`protectHostExecuted = [ ]`) | a new hook, `.envrc` and `git config --local` are written to the host |
 | `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | exit 125; a link inside the project is accepted |
 | `cd /tmp`, `cd /var/tmp`, `flatnix-shell /tmp`, `flatnix-shell /var` | exit 125 (a directory every user can write, or one that holds such a directory); a directory of alice's own below `/tmp` is accepted |
@@ -1005,7 +1032,22 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   (editors ask before they trust a workspace), nor `.tool-versions`
   (versions, not commands), nor the files of less common tools that run
   project configuration (mise, other version-control systems): the user
-  adds them to `projectReadOnly`. The module no longer warns; the report
+  adds them to `projectReadOnly`. Mercurial's `.hg/hgrc` was on the list
+  and was dropped after an adversarial review: `hg init` creates no
+  hgrc (the entry is then skipped and the tool writes one), and in any
+  repository hg also reads `.hg/hgrc-not-shared` and, with `shared` in
+  `.hg/requires`, the hgrc of the repository `.hg/sharedpath` names, all
+  files the tool can add (each ran a hook on the next `hg status` with
+  Mercurial 7.2.2). Covering it would need masks for missing paths
+  whose parent exists, a second kind of entry that git's
+  `config.worktree` must not get (a directory there breaks git on the
+  host once `extensions.worktreeConfig` is on); a read-only hgrc alone
+  would suggest a protection that is not there. For a Mercurial project
+  the user can list `.hg/hgrc`, `.hg/hgrc-not-shared` and `.hg/requires`
+  in `projectReadOnly` (masked when missing; hg 7.2.2 accepts an empty
+  directory in place of either hgrc, but in a project without `.hg` the
+  mask is an empty `.hg` directory, so only for entries whose projects
+  all use Mercurial). The module no longer warns; the report
   flags dropped defaults.
 * **Mount points on the host.** Masking a missing `projectReadOnly` path
   makes bwrap create an empty directory at that path in the project on

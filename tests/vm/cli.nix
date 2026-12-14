@@ -9,9 +9,10 @@
 #     its persistence, the generic options a user sets to work on a git
 #     checkout (projectRootMarkers, binds), the built-in protectHostExecuted
 #     default (the one documented exception to the no-per-tool-knowledge
-#     rule: a repository's configuration and hooks, .envrc, .direnv, .hg/hgrc
+#     rule: a repository's configuration and hooks, .envrc, .direnv
 #     read-only when present, also with a linked worktree and a submodule;
-#     commits still work; `[ ]` turns it off), network on/off, no session
+#     commits still work; `[ ]` turns it off; a notice for repositories
+#     below a root that has none; a planted link refuses the launch), network on/off, no session
 #     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
 #     terminal (pty, TIOCSTI, terminfo), exit codes and signals.
@@ -191,13 +192,13 @@ in
           "set -e; git config --global user.name 'Alice Test'; git config --global user.email alice@test; "
           f"mkdir -p {P}/sub; cd {P}; git init -q -b main; echo readme > README; echo SECRET=1 > .env; "
           "git add README; git commit -qm init; printf '#!/bin/sh\\nexit 0\\n' > .git/hooks/pre-commit; "
-          "echo 'use flake' > .envrc; mkdir -p .direnv .hg; echo cached > .direnv/profile.rc; echo '[hooks]' > .hg/hgrc; "
+          "echo 'use flake' > .envrc; mkdir -p .direnv; echo cached > .direnv/profile.rc; "
           f"chmod +x .git/hooks/pre-commit; git worktree add -q {HOME}/proj-wt -b wt; "
           f"mkdir -p {HOME}/other-repo {HOME}/plain {HOME}/.ssh {HOME}/.var/app/org.example.App; "
           f"git -C {HOME}/other-repo init -q; echo key > {HOME}/.ssh/id_test; echo secret > {HOME}/secret.txt; "
           f"echo x > {HOME}/.var/app/org.example.App/data"
       )
-      PROTECTED = f"{P}/.git/config {P}/.git/hooks/pre-commit {P}/.envrc {P}/.direnv/profile.rc {P}/.hg/hgrc"
+      PROTECTED = f"{P}/.git/config {P}/.git/hooks/pre-commit {P}/.envrc {P}/.direnv/profile.rc"
       cfg_before = sh(f"md5sum {PROTECTED}")
 
       if PART == "base":
@@ -219,7 +220,6 @@ in
                   ["run", "mv", f"{P}/.envrc", f"{P}/.envrc-moved"],
                   ["write", f"{P}/.direnv/profile.rc", "evil"],
                   ["write", f"{P}/.direnv/new.rc", "evil"],
-                  ["write", f"{P}/.hg/hgrc", "evil"],
                   ["run", "git", "config", "user.name"],
                   ["run", "git", "config", "--global", "x.y", "z"],
                   ["run", "git", "config", "--local", "x.y", "z"],
@@ -241,7 +241,7 @@ in
                   ["listdir", "/nix/store"],
               ], env="FOO_SECRET=s3cret MY_PASSTHROUGH=pt SSH_AUTH_SOCK=/tmp/x.sock NIX_REMOTE=daemon DISPLAY=:0 WAYLAND_DISPLAY=wayland-0")
               (ident, readme, wr, dotenv, other, ssh_, secret, varapp, varcli, gcfg, ghook, gnewhook,
-               envrc, envrc_mv, direnv, direnv_new, hgrc, gname, gglobal, glocal, gadd, gcommit, gmove, realhome, etc, store, root, _mk, state,
+               envrc, envrc_mv, direnv, direnv_new, gname, gglobal, glocal, gadd, gcommit, gmove, realhome, etc, store, root, _mk, state,
                http, bus, sysbus, daemon, env, sysc, storelist) = r
               soft(ident["HOME"] == f"{PH}/agent", f"HOME {ident}")
               soft(ident["pw_dir"] == f"{PH}/agent", f"getpwuid home {ident}")
@@ -253,9 +253,8 @@ in
               soft(varcli == ["agent"], f"~/.var/cli inside: {varcli}")
               soft(gcfg == "ERR:EROFS" and ghook == "ERR:EROFS" and gnewhook == "ERR:EROFS",
                    f"repository metadata writable: config={gcfg} hook={ghook} new hook={gnewhook}")
-              soft(envrc == "ERR:EROFS" and envrc_mv[0] != 0 and direnv == "ERR:EROFS" and direnv_new == "ERR:EROFS"
-                   and hgrc == "ERR:EROFS",
-                   f"host-executed files writable: .envrc={envrc} mv={envrc_mv} .direnv={direnv} new={direnv_new} hgrc={hgrc}")
+              soft(envrc == "ERR:EROFS" and envrc_mv[0] != 0 and direnv == "ERR:EROFS" and direnv_new == "ERR:EROFS",
+                   f"host-executed files writable: .envrc={envrc} mv={envrc_mv} .direnv={direnv} new={direnv_new}")
               soft(gname[0] == 0 and gname[1].strip() == "Alice Test", f"git config user.name: {gname}")
               soft(gglobal[0] != 0 and glocal[0] != 0, f"git config --global/--local succeeded: {gglobal} {glocal}")
               soft(gadd[0] == 0 and gcommit[0] == 0, f"commit inside: {gadd} {gcommit}")
@@ -359,6 +358,24 @@ in
               soft(lst == ["f"] and sh(f"ls -A {P5}").split() == ["f"], f"mount points left in the project: {lst}")
               (c,) = ops("agent", P5, [["write", f"{P5}/.envrc", "created"]])
               soft(c == "OK", f"a missing .envrc: {c}")
+              # a link planted at a default path refuses the next launch;
+              # the tool may have planted it, so the message does not
+              # suggest dropping the protection
+              alice(f"ln -s /tmp {P5}/.direnv")
+              status, out = rc_of(f"cd {P5} && agent ops '[[\"id\"]]'")
+              soft(status == 125 and "planted" in out and "protectHostExecuted" in out and "the entry" not in out,
+                   f"planted link at a default path: {status} {out!r}")
+              alice(f"rm {P5}/.direnv {P5}/.envrc")
+              # a directory of checkouts as the project: its repositories
+              # are not protected, and the launcher says so; started inside
+              # one, that one is the project and protected, no notice
+              W = f"{HOME}/ws"
+              alice(f"mkdir -p {W}/repo1 {W}/notes && git -C {W}/repo1 init -q")
+              status, out = rc_of(f"cd {W} && agent ops '[[\"id\"]]'")
+              soft(status == 0 and "only protects the project root" in out and "repo1 below it is not protected" in out,
+                   f"directory of checkouts: {status} {out!r}")
+              status, out = rc_of(f"cd {W}/repo1 && agent ops '[[\"write\", \"{W}/repo1/.git/config\", \"x\"]]'")
+              soft(status == 0 and "only protects" not in out and "ERR:EROFS" in out, f"inside the checkout: {status} {out!r}")
               # turned off (protectHostExecuted = [ ]): writable again
               alice(f"cp {P}/.git/config /tmp/vmcli-config.bak")
               r = ops("agent-open", P, [

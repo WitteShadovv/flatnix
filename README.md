@@ -539,8 +539,9 @@ security.flatnix.cli.my-agent = {
 > configuration, a `.envrc` that direnv loads on `cd`, a shell prompt
 > that calls such tools on every `cd`. Whatever the tool writes there
 > runs **outside the sandbox**. By default flatnix makes the well-known
-> ones read-only (`protectHostExecuted`, below), but no list covers
-> files the tool **adds** (see "What the tool still has").
+> ones read-only at the project root (`protectHostExecuted`, below), but
+> no list covers files the tool **adds**, nor repositories below the
+> project root (see "What the tool still has").
 
 The programs in the package's `bin/` are then wrappers. Each starts in a
 sandbox with:
@@ -595,7 +596,6 @@ tools, not configuration of the sandboxed tool. The default:
 |---|---|
 | `.git/config`, `.git/config.worktree` | every git command obeys it, including the one your prompt runs: `core.fsmonitor`, `core.pager`, `core.hooksPath`, aliases, filter and diff drivers run commands (`config.worktree` with `extensions.worktreeConfig`) |
 | `.git/hooks` | run by commit, merge, checkout, push |
-| `.hg/hgrc` | Mercurial hooks and extensions (Python loaded by every hg command) |
 | `.envrc` | direnv runs it on `cd` (once allowed, or at once under a trusted prefix) |
 | `.direnv` | direnv's directory: environments that extensions such as nix-direnv load from cache without a new `direnv allow`, and `bin` directories that `layout` puts on `PATH` |
 
@@ -606,11 +606,33 @@ submodule checkout), that file is read-only, so the tool cannot point it
 at a git directory of its own. Commits still work: objects, refs and the
 index stay writable; commands that change the repository's
 configuration (`git config`, `git remote add`, setting an upstream
-branch) fail inside. A path that does **not** exist is left alone, and
+branch) fail inside. Setting an upstream fails quietly: `git switch
+<remote-branch>`, `git checkout -b x origin/main` and `git push -u` print
+"could not write config file" but exit 0, and `git switch` still says
+"set up to track", although no upstream was recorded. A path that does **not** exist is left alone, and
 the tool can create it: blocking it would need a mount point in your
 project on the host (an empty `.git` or `.envrc` directory there), which
 changes how git and direnv see the project. direnv still asks before it
 runs a new `.envrc`, unless you trust the directory by prefix.
+
+The paths are relative to the **project root** only. Repositories below
+it are not protected: if you start the tool in a directory of checkouts
+(`cd ~/src`), a workspace with vendored clones, or a repository that
+holds another one (not a submodule), the tool can change
+`repo/.git/config` and `repo/.git/hooks` of each of them. The launcher
+prints a notice when the root has none of the paths but a directory
+right below it does; start the tool inside the repository you work on.
+
+If a symbolic link sits at one of the paths, the launch is refused: the
+path cannot be protected, and a sandboxed tool may have planted the
+link. Check where it points and remove it.
+
+Mercurial is not on the list: hg reads several files that the tool can
+add next to `.hg/hgrc` (`hgrc-not-shared`, a `sharedpath` with `shared`
+in `requires`), and `hg init` creates no hgrc at all, so a read-only
+hgrc would protect almost nothing. For a Mercurial project list
+`.hg/hgrc`, `.hg/hgrc-not-shared` and `.hg/requires` in
+`projectReadOnly` (docs/cli-sandbox.md §11).
 
 ```nix
 security.flatnix.cli.my-agent.protectHostExecuted = [ ".git/config" ".git/hooks" ]; # fewer
@@ -659,8 +681,11 @@ nothing protects its configuration.
   prompt use them there. Git is the common case: its repository
   configuration and hooks run commands (`core.fsmonitor`, hooks, filters,
   pagers); `protectHostExecuted` keeps the tool from changing them, but
-  it can still add new files that git obeys: a
-  `commondir` or `config.worktree` file in the git directory, a nested
+  it can still add new files that git obeys, and change some it already
+  has: a `commondir` or `config.worktree` file in the git directory (and
+  the existing `.git/worktrees/<name>/commondir` of each linked worktree,
+  so that **your other worktrees**, outside the project and invisible to
+  the tool, run a configuration it planted on their next `git status`), a nested
   repository that it records as a submodule (git then runs that
   repository's configuration from a plain `git status` in **your**
   checkout), a repository in a subdirectory (it runs as soon as a

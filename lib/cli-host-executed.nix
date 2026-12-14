@@ -15,7 +15,12 @@
 #
 # Each path is made read-only inside the sandbox when it exists at launch. A
 # missing one is not created or masked (that would leave a mount point in
-# the user's project on the host), so the tool can create it (§4.3).
+# the user's project on the host), so the tool can create it (§4.3). Only
+# paths at the project root are covered, not repositories below it (§5.4).
+#
+# Not on the list: Mercurial. `hg init` creates no `.hg/hgrc`, and hg also
+# reads `.hg/hgrc-not-shared` and follows `.hg/sharedpath`, all files the
+# tool can add; a read-only hgrc would protect almost nothing (§11).
 [
   # git: the repository configuration (core.fsmonitor, core.pager,
   # core.sshCommand, core.hooksPath, aliases, filter and diff drivers) is
@@ -26,9 +31,6 @@
   ".git/config"
   ".git/config.worktree"
   ".git/hooks"
-  # Mercurial: the repository's hgrc can name hooks and extensions (Python
-  # loaded by every hg command).
-  ".hg/hgrc"
   # direnv: runs .envrc on `cd` (once allowed, or at once under a
   # whitelisted prefix); .direnv holds environments that direnv extensions
   # load from cache without a new `direnv allow`, and the bin directories

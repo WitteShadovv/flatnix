@@ -566,7 +566,9 @@ let
             built-in list is the one deliberate exception to flatnix's rule
             of no per-tool knowledge (docs/cli-sandbox.md §2, §5.4). A
             missing path is left alone: the tool can create it (list it in
-            `projectReadOnly` to mask it). A symbolic link on the way
+            `projectReadOnly` to mask it). Paths are relative to the project
+            root: repositories below it are not protected (the launcher
+            prints a notice when it sees some). A symbolic link on the way
             refuses the launch. Set a shorter list to drop entries, or `[ ]`
             to turn the protection off (the report then flags the entry).
             Not a boundary: §4.3 lists what no list of paths covers.

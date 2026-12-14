@@ -78,8 +78,10 @@ The first release (v1). Everything below is new.
   per project format), files that host programs run by themselves
   read-only when present (`protectHostExecuted`, by default a
   repository's `.git/config`, `.git/config.worktree` and `.git/hooks`,
-  `.hg/hgrc`, `.envrc` and `.direnv`: the one built-in list, a
-  documented exception to the no-per-tool-knowledge rule), the paths you
+  `.envrc` and `.direnv` at the project root: the one built-in list, a
+  documented exception to the no-per-tool-knowledge rule; the launcher
+  says when the root is a directory of repositories it does not cover,
+  and refuses to start when a link was planted at one of the paths), the paths you
   list in `projectReadOnly` read-only, and no session bus, display, network, SSH agent or Nix daemon unless
   granted. The project directory is never a system directory, the home
   directory or one of its ancestors, or a directory every user can write
