@@ -707,16 +707,20 @@ name).
    `fallback-x11` (X11 only `if:!has-wayland`, evaluated at launch) and
    keeps X11 for apps without `wayland`; `deny` removes `x11`
    and `fallback-x11`. Under a `wayland-preferred` that no per-app key
-   sets, the rewrite needs Wayland client support: a program of the group
-   (bins and entry Exec targets, through the programs their wrappers
-   exec), a library in its `DT_NEEDED` closure or named for `dlopen()`
-   and found in a `RUNPATH`, an ELF file of the package of such a
-   program, or a shared object under `lib/` of the package of such a
-   library carries
+   sets, an app keeps its X11 as declared only on X11-only evidence
+   (docs/wayland-only.md §2.6, fail-closed): no program of the group (bins
+   and entry Exec targets, through the programs their wrappers exec), no
+   library in its `DT_NEEDED` closure or named for `dlopen()` and found
+   in a `RUNPATH`, no ELF file of the package of such a program and no
+   shared object under `lib/` of the package of such a library carries
    xdg-shell client code (`xdg_wm_base` in `.rodata`;
-   `component.ExecScanner.wayland_window`, docs/wayland-only.md §2.6).
-   Without it the app keeps its X11 as declared, the profile's
-   `options.x11` becomes `flatpak` and the report has a `CHECK`. The layer only takes grants away: it never adds
+   `component.ExecScanner.wayland_window`), that search was complete, and
+   a program of the group, an ELF file of its package or a library
+   directly in its `DT_NEEDED` list imports an X11 connection call
+   (`XOpenDisplay`, `xcb_connect`, the X Toolkit's; undefined in `.dynsym`;
+   `ExecScanner.x11_client`). Then the profile's `options.x11` becomes
+   `flatpak` and the report has a `CHECK: X11 kept`; every other case is
+   rewritten. The layer only takes grants away: it never adds
    `wayland` and sets no toolkit-specific variables or arguments (an
    x11-only app gets Wayland only from `apps.<name>.permissions`). It runs
    after the user layer, so an explicit `--socket=x11` is rewritten too;
@@ -1765,7 +1769,7 @@ root that each run their own `runScript`).
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
-| X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland` whose programs can open a Wayland window (others keep X11: exact); `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
+| X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland` (X11-only clients without Wayland window code keep X11: exact); `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
 | abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |
 | devices: dri (incl. nvidia nodes), input, usb, kvm, shm, all; /dev/ntsync | **exact** | |
 | filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | **exact** | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths |

@@ -232,13 +232,16 @@ of the wrapper's primary output):
       },
       "x11": {                         // the X11 policy of this group (docs/wayland-only.md 2.5)
         "mode": "wayland-preferred",   // the configured policy (apps.<name>.x11, else the global x11)
-        "effective": "wayland-preferred", // options.x11 of the profile: "flatpak" when X11 was kept (2.6)
-        "action": "fallback",          // none | fallback | kept-x11-only | kept-no-wayland-client | denied | no-display
-        "waylandClient": {             // only when the Wayland client detection ran (docs/wayland-only.md 2.6)
-          "found": true,               // a program can open a Wayland window (xdg_wm_base)
+        "effective": "wayland-preferred", // options.x11 of the profile: "flatpak" when 2.6 kept X11
+        "action": "fallback",          // none | fallback | kept-x11-only | kept-x11-client | denied | no-display
+        "detection": {                 // only when the X11 client detection ran (docs/wayland-only.md 2.6)
+          "found": true,               // Wayland window code (xdg_wm_base) in what the app runs
           "evidence": "gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped -> gtk4-4.24.1/lib/libgtk-4.so.1.2400.1",
           "programs": ["bin/gnome-text-editor"],  // what was searched
-          "complete": true             // false: any bound of the search left something out
+          "complete": true,            // false: a bound of the Wayland search left something out (X11 removed)
+          "x11": null                  // X11-only evidence (action kept-x11-client), searched only after a complete
+                                       // search found no Wayland window code: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
+                                       //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication"}
         },
         "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)

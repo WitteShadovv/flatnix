@@ -120,24 +120,32 @@ The first release (v1). Everything below is new.
   the cookie), and
   `flatpak` keeps the declared permissions. The report marks X11 apps and
   every rewritten app `CHECK`. This changes what Flathub-matched apps with
-  `wayland` and `x11` get on a Wayland session (234 Flathub apps), but only
-  for apps whose programs can open a Wayland window: the build looks for
-  xdg-shell code (`xdg_wm_base`) in the programs an app runs (exec
-  targets of its wrappers only), the libraries they link or `dlopen()`
-  through their `RUNPATH`, every ELF file of the app's own packages (vendor
-  builds such as Brave that start their program by a relative path) and the
-  shared objects under `lib/` of the packages of those libraries
-  (docs/wayland-only.md 2.6, with measurements). The detection never adds
-  X11 but is not a security boundary: a package keeps the X11 it declared
-  by carrying no static xdg-shell code; `x11.waylandClient.complete` is
-  `false` whenever a bound cut the search short.
-  An app that declares Wayland but shows no Wayland client support (the
-  Steam client, Java AWT/Swing apps) keeps its X11 as declared, with a
-  report `CHECK: X11 kept: no Wayland client support found in <program>`;
-  an explicit `apps.<name>.x11` overrides the detection. Apps that have a
-  Wayland backend but force X11 themselves (`GDK_BACKEND=x11`, SDL's x11
-  driver) have no window on a Wayland session until
-  `apps.<name>.x11 = "flatpak"` is set.
+  `wayland` and `x11` get on a Wayland session (234 Flathub apps): those
+  that need X11 anyway have no window there until
+  `apps.<name>.x11 = "flatpak"` is set, except X11-only clients, which keep
+  their X11. The build keeps it only on positive evidence and removes it
+  in every unclear case (fail-closed): no Wayland window code (xdg-shell,
+  `xdg_wm_base`) in the programs the app runs (exec targets of its wrappers
+  only), the libraries they link or `dlopen()` through their `RUNPATH`, the
+  ELF files of the app's own packages and the shared objects under `lib/`
+  of the packages of those libraries; that search complete (no bound cut
+  it short); and a program the app runs, an ELF file of its package or a
+  library directly in its `DT_NEEDED` list imports an X11 connection call
+  (`XOpenDisplay`, `xcb_connect`, the X Toolkit's `XtOpenApplication` and
+  kin) as an undefined dynamic symbol, which linking libX11 alone does not
+  do (docs/wayland-only.md 2.6, with measurements: xterm, xeyes, st, feh,
+  mupdf-x11 and a Java app on Temurin keep X11; GTK, Qt 6, SDL,
+  Electron/Chromium, Firefox, Wine, Python, Eclipse and Nyxt apps lose it,
+  and so do apps that need X11 but that the detection cannot see through:
+  Java apps on nixpkgs' OpenJDK, which links GTK 3, the Steam client, VLC 3).
+  The report says `CHECK: X11 kept: <program> uses X11 (imports <symbol>)
+  and has no Wayland client code` or `CHECK: X11 removed
+  (wayland-preferred): no Wayland window code found, but no X11-only
+  evidence either`; the manifest's `x11.detection` has the evidence. An
+  explicit `apps.<name>.x11` overrides the detection, and it never adds
+  X11. Apps that have a Wayland backend but force X11 themselves
+  (`GDK_BACKEND=x11`, SDL's x11 driver) need `apps.<name>.x11 = "flatpak"`
+  as well.
 - Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
   6.12+): the sandbox cannot connect to abstract unix sockets created
   outside it (with `--share=network`: the X server's, other sandboxes',

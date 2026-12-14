@@ -99,38 +99,39 @@ Two defaults are stricter than Flatpak
   Wayland (`--socket=wayland`, also conditionally) never gets X11 while the
   session has a Wayland display. Its `x11` grant becomes `fallback-x11`, so
   on a session without Wayland it still gets X11, as Flatpak's
-  `fallback-x11` does. This only happens when one of the app's programs can
-  actually open a Wayland window: the build looks for xdg-shell client code
-  in the programs the app runs, the libraries they link or `dlopen()`, every
-  program of the app's own packages and the plugins of its toolkits'
-  packages (GTK, Qt 6, SDL, Electron and Chromium-based browsers including
-  vendor builds such as Brave, mpv, Firefox, LibreOffice and Wine are
-  found; the Steam client, Java AWT/Swing apps and xterm are not, nor,
-  as false negatives, Python apps (PyQt, PyGObject), Qt 5 apps and
-  toolkits loaded at run time through an FFI, see
-  [`docs/wayland-only.md` 2.6](docs/wayland-only.md#26-wayland-client-detection-owner-decision-2026-12-14)
-  for the measurements). An app that declares Wayland but shows no Wayland
-  client support keeps its X11 as declared (`CHECK: X11 kept: no Wayland
-  client support found in <program>`): when in doubt the detection keeps
-  X11, which is Flatpak's behaviour and its risk (the app can read and
-  inject the input of other X11 apps), rather than leave the app without
-  a window. This is not a security boundary: a package
-  keeps the X11 it declared simply by carrying no static xdg-shell code,
-  so to enforce the rule set `apps.<name>.x11 = "wayland-preferred"` or
-  `x11 = "deny"`. Apps without Wayland keep X11, and the report marks
-  them `CHECK: X11 app`. The policy only takes grants away: it never adds
-  `wayland` to an app that did not ask for it, and it sets no
-  toolkit-specific variables or arguments (an x11-only app gets Wayland
-  only through `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the
-  4197 Flathub apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
-  907 do (the `x11`-only apps) plus those of the 234 `wayland` + `x11`
-  apps whose packages show no Wayland client support, with `x11 = "deny"`
-  none, provided
+  `fallback-x11` does. The only exception is an app whose programs are
+  X11-only clients: the build keeps its X11 when nothing the app runs
+  carries Wayland window code (xdg-shell client code in the programs, the
+  libraries they link or `dlopen()`, the app's own packages and its
+  toolkits' plugins), that search was complete, and a program it runs, a
+  file of that program's package or a library it links directly imports an
+  X11 connection call (`XOpenDisplay`, `xcb_connect`, the X Toolkit's
+  `XtOpenApplication` and kin): xterm, xeyes, st, feh, mupdf-x11, a Java app
+  on an X11-only JRE (`CHECK: X11 kept: <program> uses X11 (imports
+  <symbol>) and has no Wayland client code`). Every unclear case loses
+  X11 (fail-closed): Python apps, toolkits loaded at run time, an
+  incomplete search, nixpkgs' OpenJDK (it links GTK 3 into every JVM), the
+  Steam client (`CHECK: X11 removed (wayland-preferred): no Wayland window
+  code found, but no X11-only evidence either`); see
+  [`docs/wayland-only.md` 2.6](docs/wayland-only.md#26-x11-client-detection-owner-decision-2026-12-14)
+  for the rule and the measurements. The detection never adds X11; a
+  package that declares X11 and carries an X11-only client keeps it, as
+  under Flatpak, so to enforce the rule for an app set
+  `apps.<name>.x11 = "wayland-preferred"` or `x11 = "deny"`. Apps without
+  Wayland keep X11, and the report marks them `CHECK: X11 app`. The policy
+  only takes grants away: it never adds `wayland` to an app that did not
+  ask for it, and it sets no toolkit-specific variables or arguments (an
+  x11-only app gets Wayland only through
+  `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the 4197 Flathub
+  apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
+  907 do (the `x11`-only apps) plus those of the 234 `wayland` + `x11` apps
+  whose packages are X11-only clients, with `x11 = "deny"` none, provided
   Landlock is in effect for the apps that share the network (below).
-  **This can still break apps that need X11 although they declare Wayland
-  and their toolkit has a Wayland backend** (they force X11 themselves),
-  see Known gaps; the report marks every rewritten app
-  `CHECK: x11 -> fallback-x11`.
+  **This breaks apps that need X11 although they declare Wayland**
+  (Flatpak's meaning of `wayland` + `x11` without `fallback-x11`) whenever
+  the detection cannot prove it, see Known gaps; the report marks every
+  rewritten app `CHECK`, and `apps.<name>.x11 = "flatpak"` gives it its X11
+  back.
 - **Landlock IPC scoping** (`landlock = "auto"`, Linux 6.12+): the sandbox
   cannot connect to abstract unix sockets created outside it nor signal
   processes outside it. Under Flatpak an app with `--share=network` shares
@@ -434,31 +435,32 @@ the FileChooser and Documents portals.
   match, no `appId` override) is refused while such a Flatpak is installed.
 - **X11 policy: apps that declare Wayland but need X11.** Under Flatpak,
   `wayland` + `x11` without `fallback-x11` means "X11 even on Wayland", and
-  `wayland-preferred` (the default) rewrites exactly that, for apps whose
-  programs can open a Wayland window
-  ([`docs/wayland-only.md` 2.6](docs/wayland-only.md#26-wayland-client-detection-owner-decision-2026-12-14)).
-  Apps whose toolkit has no Wayland backend (Java AWT/Swing, the Steam
-  client, X11-only clients) keep their X11. Two cases are not caught.
-  *False positives*: an app whose toolkit has a Wayland backend but that
-  picks X11 itself (in code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`
-  or `SDL_VIDEODRIVER=x11` in its own environment or Exec line), or that
-  links a library whose package ships a Wayland window backend it does
-  not use, is still rewritten and has no window on a Wayland session;
+  `wayland-preferred` (the default) rewrites exactly that. Only an app the
+  build can show to be an X11-only client keeps its X11
+  ([`docs/wayland-only.md` 2.6](docs/wayland-only.md#26-x11-client-detection-owner-decision-2026-12-14)):
+  X11-only programs (xterm, st, feh) and Java apps on an X11-only JRE. The
+  others that need X11 have no window on a Wayland session until
+  `apps.<name>.x11 = "flatpak"` is set:
+  apps whose X11 use the detection cannot see (Python apps with Tk or an
+  X11-only toolkit, a JDK reached only through `JAVA_HOME`, the Steam
+  client, which an FHS script starts by name, and Java apps on nixpkgs'
+  OpenJDK, which links GTK 3 and with it GTK's Wayland code into every
+  JVM), apps whose search a bound cut short (VLC 3, Octave), and apps whose
+  toolkit has a Wayland backend that they do not use (they pick X11 in
+  code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
+  `SDL_VIDEODRIVER=x11` in their own environment or Exec line, or link a
+  library whose package ships a Wayland window backend they do not use).
+  Each is a report `CHECK` (`x11 -> fallback-x11` or `X11 removed`), and
   `apps.<name>.x11 = "flatpak"` gives it its X11 back (or unset the
   variable with `apps.<name>.environment`). flatnix sets no
   toolkit-specific variables, so an older Electron app that only uses
   Wayland when told to needs that variable or argument in its own
   `apps.<name>.environment` or `apps.<name>.permissions` (Electron 38 and
-  Chromium 140 and later default to `--ozone-platform=auto`).
-  *False negatives*: a toolkit whose Wayland backend is a separate package
-  named only in a wrapper's environment (Qt 5 with `qtwayland`, Python
-  apps with PyQt or PyGObject) or that is loaded at run time through an
-  FFI (Common Lisp, Go's puregotk, Java's SWT) is not seen, so such an app
-  keeps X11 next to Wayland, as under Flatpak. A package can keep the X11
-  it declared this way on purpose, so the detection is no security
-  boundary; `apps.<name>.x11 =
-  "wayland-preferred"` takes it away. `x11 = "flatpak"` restores Flatpak's
-  behaviour for all apps.
+  Chromium 140 and later default to `--ozone-platform=auto`). The kept
+  case is not a security boundary: a package that declares X11 and ships a
+  program importing `XOpenDisplay` without xdg-shell code keeps the X11 it
+  declared, as under Flatpak; `apps.<name>.x11 = "wayland-preferred"` takes
+  it away. `x11 = "flatpak"` restores Flatpak's behaviour for all apps.
 - **X11 policy: TCP X displays.** The policy and Landlock keep an app off
   the local X server's unix sockets (path and abstract), not off TCP. An X
   server that listens on TCP (Xorg or Xwayland with `-listen tcp`,
@@ -581,10 +583,12 @@ or "NOT sandboxed by flatnix" for a browser left unwrapped, see Known gaps), an 
 other X11 apps), an app that `x11 = "deny"` leaves without a display, an app
 with X11 and the network that keeps the host's abstract sockets
 (`CHECK: X11 + network`), an app whose X11 grant the policy rewrote
-(`CHECK: x11 -> fallback-x11`: it has no X11 on a Wayland session and may
-need it, see Known gaps), an app that declares Wayland but keeps X11
-because none of its programs can open a Wayland window
-(`CHECK: X11 kept: no Wayland client support found in <program>`) or an app the policy withholds X11 from although
+(`CHECK: x11 -> fallback-x11`, or `CHECK: X11 removed` when the build
+found neither Wayland window code nor X11-only evidence: it has no X11 on
+a Wayland session and may need it, see Known gaps), an app that declares
+Wayland but keeps X11 because it is an X11-only client
+(`CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no
+Wayland client code`) or an app the policy withholds X11 from although
 `landlock = "off"` leaves the X server's abstract socket reachable
 (`CHECK: X11 withheld, but landlock = off`) or although it has the network
 and the home directory, so that an X server on TCP stays usable to it
@@ -638,7 +642,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `fhs.enable` | `true` | sandbox `buildFHSEnv` packages in FHS mode (`false`: pass them through) |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
 | `wayland.securityContext` | `"auto"` | `auto`, `require` or `off` |
-| `x11` | `"wayland-preferred"` | X11 policy: `flatpak` (as declared), `wayland-preferred` (no X11 for apps that declare Wayland while Wayland is available, if one of their programs can open a Wayland window; others keep X11; see Known gaps), `deny` (no X11 at all; apps with the network need Landlock) |
+| `x11` | `"wayland-preferred"` | X11 policy: `flatpak` (as declared), `wayland-preferred` (no X11 for apps that declare Wayland while Wayland is available, unless the build shows them to be X11-only clients; breaks other apps that need X11, see Known gaps), `deny` (no X11 at all; apps with the network need Landlock) |
 | `landlock` | `"auto"` | Landlock scoping of abstract unix sockets and signals: `auto`, `require` or `off` |
 | `systemdScope` | `true` | one transient scope per app instance |
 | `documentPortal` | `true` | document portal mount and file forwarding |
