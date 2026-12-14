@@ -186,7 +186,7 @@ in
                   machine.log(f"{name}: layers {layers} environment {env} command.wrapper {cmd.get('wrapper')} extraArgs {cmd.get('extraArgs')} spawn {prof['options'].get('spawn')}")
                   closure = set(sh(f"cat {prof['storeClosure']}").split())
                   # docs/spawn.md 6.5: the engine by its signatures
-                  manifest = read_json(store_root(prof_path) + "/share/flatnix/manifest.json")
+                  manifest = read_json(store_root(prof_path) + "/nix-support/flatnix-manifest.json")
                   grp = next(g for g in manifest["groups"] if g["appId"] == app_id)
                   engine = grp.get("engine") or ""
                   machine.log(f"{name}: engine {engine}")
