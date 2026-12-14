@@ -312,6 +312,28 @@ pub fn render_dry(pw: &Bwrap, bwrap_path: &str, proxy_path: &str, px: &ProxyArgs
     v
 }
 
+/// Every open fd of this process (listed before a fork).
+fn open_fds() -> Vec<RawFd> {
+    let mut v: Vec<RawFd> = std::fs::read_dir("/proc/self/fd")
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().to_str().and_then(|s| s.parse().ok()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The fds above 2 that are not to be inherited (the listing's own fd is
+/// already closed; closing it again in the child is harmless).
+fn fds_to_close(open: &[RawFd], inherit: &[RawFd]) -> Vec<RawFd> {
+    open.iter()
+        .copied()
+        .filter(|fd| *fd > 2 && !inherit.contains(fd))
+        .collect()
+}
+
 /// Spawn `bwrap --args N -- xdg-dbus-proxy --args=M` detached (double
 /// fork like g_spawn_async without DO_NOT_REAP_CHILD), then wait until the
 /// proxy writes one byte to the sync pipe.
@@ -345,6 +367,13 @@ pub fn start(
     let mut inherit: Vec<RawFd> = fin.inherit.iter().map(|f| f.as_raw_fd()).collect();
     inherit.push(args_fd.as_raw_fd());
     inherit.push(sync_write.as_raw_fd());
+    // As g_spawn_async (Flatpak's start_dbus_proxy): stdin is /dev/null and
+    // no other fd of ours reaches the proxy. flatnix-spawn holds a caller's
+    // Spawn fds (inheritable, for the payload) while it starts a
+    // relaunch's proxy; they must not stay open in a host process.
+    let devnull = util::open_fd("/dev/null", libc::O_RDONLY | libc::O_CLOEXEC, 0)
+        .map_err(|e| Error::setup(format!("/dev/null: {}", e)))?;
+    let close = fds_to_close(&open_fds(), &inherit);
 
     extern "C" {
         static environ: *const *const libc::c_char;
@@ -369,6 +398,12 @@ pub fn start(
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            if libc::dup2(devnull.as_raw_fd(), 0) < 0 {
+                libc::_exit(127);
+            }
+            for fd in &close {
+                libc::close(*fd);
+            }
             for fd in &inherit {
                 libc::lseek(*fd, 0, libc::SEEK_SET);
                 let fl = libc::fcntl(*fd, libc::F_GETFD);
@@ -381,6 +416,7 @@ pub fn start(
     let mut status = 0;
     // SAFETY: reap the intermediate child.
     unsafe { libc::waitpid(pid, &mut status, 0) };
+    drop(devnull);
     drop(fin);
     drop(args_fd);
     // Close our copy of the write end, otherwise the read below would hang
@@ -403,6 +439,14 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_gets_only_its_fds() {
+        assert_eq!(fds_to_close(&[0, 1, 2, 3, 5, 7, 9], &[5, 9]), vec![3, 7]);
+        let fd = util::open_fd("/dev/null", libc::O_RDONLY, 0).unwrap();
+        assert!(fds_to_close(&open_fds(), &[]).contains(&fd.as_raw_fd()));
+        assert!(!fds_to_close(&open_fds(), &[fd.as_raw_fd()]).contains(&fd.as_raw_fd()));
+    }
 
     /// A runtime dir whose `.dbus-proxy/<template>` path is exactly `len` bytes.
     fn rt_for_len(template: &str, len: usize) -> String {

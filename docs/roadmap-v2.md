@@ -22,7 +22,7 @@ The full list of gaps compared with Flatpak, with priorities, is in
 | 1 | Background portal / autostart | broken (the written Exec runs real flatpak or fails) | shim; nothing in the portal | S after 0 | do |
 | 2 | Dynamic-launcher portal | same | shim | S after 0 | do |
 | 3a | `flatpak-spawn --host` (session helper) | probably works, untested | a test, `flatpak-spawn` in the closure | S | document, add a VM test |
-| 3b | portal `Spawn` (same-app instance and `--sandbox` sub-sandbox; zypak, Steam pressure-vessel) | unsupported | portal service wired to the shim, launcher sub-sandbox mode, fd passing, more `.flatpak-info` keys | L (2-4 weeks) | defer; do only if Electron/Steam demand justifies it |
+| 3b | portal `Spawn` (same-app instance and `--sandbox` sub-sandbox; zypak, Steam pressure-vessel) | `--sandbox` sub-sandboxes implemented (spawn.md); relaunch, zypak, Steam pending | portal service wired to the shim, launcher sub-sandbox mode, fd passing, more `.flatpak-info` keys | L (2-4 weeks) | defer; do only if Electron/Steam demand justifies it |
 | 4 | `flatpak ps/kill/enter` | `ps` tested; `kill`/`enter` should work | tests; native fallback when no real flatpak | S | add tests; shim-native `ps`/`kill` optional |
 | 5 | per-user overrides (`flatpak override`, Flatseal) | build-time only | launcher reads override files | S (prototype exists) | do; keep flatnix's own directory, optional flatpak compatibility |
 
@@ -218,6 +218,18 @@ permission and show it in `flatnixReport`.
 **Effort S** (package + VM test with the session helper). **Do.**
 
 ### 3b. Portal `Spawn` (sub-sandboxes, zypak, Steam)
+
+**Decided (2026-12-13):** implement it. The binding design is
+[`docs/spawn.md`](spawn.md) (summary in architecture.md §9). It follows
+option 1 below (upstream flatpak-portal with `FLATPAK` pointing at flatnix)
+but with a dedicated binary, `flatnix-spawn`, instead of the shim, and with
+`--usr-fd`/`--app-fd` supported for same-app relaunches (pressure-vessel
+needs them). The study below is kept for its source references.
+**Decided (2026-12-14):** Spawn is on by default through flatnix's own
+portal unit; routing the system Flatpak's portal through `flatnix-spawn` is
+an opt-in (`spawn.interceptFlatpakPortal`, spawn.md D2a, §2.2).
+**Status:** sandbox-mode sub-sandboxes are implemented (P1, spawn.md §12);
+relaunches, zypak and FHS mode are next.
 
 **Contract** (`portal/flatpak-portal.c`, handler near line 650): the service
 `org.freedesktop.portal.Flatpak` (from the flatpak package, started as

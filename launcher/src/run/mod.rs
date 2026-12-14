@@ -21,6 +21,7 @@ pub mod portal;
 pub mod proxy;
 pub mod qttheme;
 pub mod sockets;
+pub mod sub;
 pub mod supervise;
 pub mod theming;
 pub mod wayland;
@@ -544,6 +545,15 @@ pub struct Launch {
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
     pub pid_file: Option<String>,
+    /// `--instance-id-fd` (Spawn's NOTIFY_START): the instance id is
+    /// written to this fd, which is then closed, right after the pid file
+    /// (Flatpak's finalize_instance_dir).
+    pub notify: Option<(OwnedFd, String)>,
+    /// Files removed when the launcher exits (the instance record).
+    pub cleanup: Vec<String>,
+    /// Forward signals to the sandbox's processes but not to the outer
+    /// bwrap (sub-instances, which run with --die-with-parent).
+    pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
 }
@@ -1139,6 +1149,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
 
     // ---- D: flatpak_run_add_app_info_args ----
     let inst = if dry { None } else { Some(instance::allocate(&base)?) };
+    if !dry {
+        crate::spawn::record::gc(&h.real_rt);
+    }
     let instance_id = inst
         .as_ref()
         .map(|i| i.id.clone())
@@ -1193,14 +1206,22 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
             libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
         )?;
         // run-environ (flatpak_run_save_environ)
+        // [+] FLATNIX_INSTANCE_ID names this instance to flatnix-spawn,
+        // which flatpak-portal starts with this file as its environment
+        // (docs/spawn.md 3.1); an inherited value is dropped first.
         let mut environ = Vec::new();
         for (k, v) in std::env::vars_os() {
             use std::os::unix::ffi::OsStrExt;
+            if k == "FLATNIX_INSTANCE_ID" {
+                continue;
+            }
             environ.extend_from_slice(k.as_bytes());
             environ.push(b'=');
             environ.extend_from_slice(v.as_bytes());
             environ.push(0);
         }
+        environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", i.id).as_bytes());
+        environ.push(0);
         let re = format!("{}/run-environ", i.private_dir);
         let fd = util::open_fd(
             &re,
@@ -1810,6 +1831,26 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     if let Some(fd) = app_dir_fd {
         drop(fd);
     }
+    // [+] The instance record (docs/spawn.md 3.2), read by flatnix-spawn.
+    // A launch does not fail without it; Spawn then refuses the instance.
+    let profile_path = util::realpath(&opts.profile).unwrap_or_else(|| opts.profile.clone());
+    let rec = sub::app_record(
+        &instance_id,
+        &app_id,
+        &profile_path,
+        &profile,
+        (shares, sockets, devices, features),
+        &ex.entries(),
+        &h.home,
+    );
+    let mut cleanup = Vec::new();
+    match crate::spawn::record::write(&h.real_rt, &rec) {
+        Ok(p) => cleanup.push(p),
+        Err(e) => crate::warn(&format!(
+            "instance record not written (Spawn will refuse this instance): {}",
+            e
+        )),
+    }
     crate::debug(&format!(
         "exec {}",
         argv.iter()
@@ -1822,6 +1863,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         inherit: fin.inherit,
         noinherit,
         pid_file: Some(format!("{}/pid", instance_dir)),
+        notify: None,
+        cleanup,
+        spare_outer: false,
         landlock,
     }))
 }

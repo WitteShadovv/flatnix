@@ -547,6 +547,53 @@ class EnvAndPaths(unittest.TestCase):
             self.assertIsNotNone(C.refused_filesystem_reason(fs), fs)
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
 
+    def test_spawn_access(self):
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"spawn": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        # appId entry first, then pname; the first non-null wins
+        self.assertEqual(
+            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(None),
+            "all",
+        )
+        self.assertEqual(
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(
+                None
+            ),
+            "sandbox",
+        )
+        self.assertEqual(P([], "none").spawn_access(None), "none")
+        self.assertIsNone(P([], None).spawn_access(None))
+        with self.assertRaises(BuildError):
+            P([("a", {"spawn": "host"})], "none").spawn_access(None)
+        with self.assertRaises(BuildError):
+            P([], "everything").spawn_access(None)
+
+    def test_report_spawn_off(self):
+        # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
+        # module has not wired it; nothing when it is on or not asked for.
+        from flatnix_mkprofile.cli import spawn_off_check
+
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        g = {"appId": "org.x.A", "spawn": "sandbox"}
+        msg = spawn_off_check(g, off)
+        self.assertTrue(msg.startswith("CHECK: Spawn access sandbox"), msg)
+        self.assertIn("off (Flatpak enabled, see warning)", msg)
+        self.assertIsNotNone(spawn_off_check(g | {"spawn": "all"}, off))
+        self.assertIsNone(spawn_off_check(g, on))
+        self.assertIsNone(spawn_off_check(g, None))
+        self.assertIsNone(spawn_off_check(g | {"spawn": "none"}, off))
+        self.assertIsNone(spawn_off_check(g | {"spawn": None}, off))
+        self.assertIsNone(spawn_off_check(g | {"passthrough": "excluded"}, off))
+
 
 class FhsMode(unittest.TestCase):
     """architecture.md 5.10 (review of feat/fhs-env: F1, F2, F4)."""

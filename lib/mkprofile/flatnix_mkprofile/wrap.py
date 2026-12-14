@@ -37,6 +37,9 @@ from .context import (
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
+# Profile options.spawn values (docs/spawn.md 5.1).
+SPAWN_ACCESS = ("none", "sandbox", "all")
+
 STORE = "/nix/store"
 SELF = "SELF"
 SYNTH = "SYNTH"
@@ -1811,6 +1814,20 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
 
+    def spawn_access(self, g):
+        """Profile options.spawn (docs/spawn.md 5.1): the first apps.<key>.spawn
+        that is set (appId key, then pname), else the global default."""
+        for key, ent in self.override_entries(g):
+            v = ent.get("spawn")
+            if v is not None:
+                if v not in SPAWN_ACCESS:
+                    raise BuildError(f"apps.{key}.spawn: invalid value {v!r}")
+                return v
+        v = (self.spec["profileDefaults"].get("options") or {}).get("spawn")
+        if v is not None and v not in SPAWN_ACCESS:
+            raise BuildError(f"options.spawn: invalid value {v!r}")
+        return v
+
     def override_entries(self, g):
         """[(key, entry)] in application order: appId-keyed, then pname-keyed."""
         out = []
@@ -2494,6 +2511,11 @@ class Plan:
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
+            spawn = self.spawn_access(g)
+            if spawn is not None:
+                opts["spawn"] = spawn
+            else:
+                opts.pop("spawn", None)
             g.profile = {
                 "schemaVersion": 1,
                 "appId": g.app_id,
@@ -3226,6 +3248,8 @@ class Plan:
                 "evidence": list(g.evidence),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
+                # profile options.spawn (docs/spawn.md 5.1); null: none
+                "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
             }
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)

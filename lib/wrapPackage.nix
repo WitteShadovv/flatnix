@@ -81,6 +81,7 @@ let
     extraBinds = [ ];
     environment = { };
     envPassthrough = [ ];
+    spawn = null;
     # null: the global options.hostTheming
     hostTheming = null;
     x11 = null;
@@ -114,6 +115,7 @@ let
     extraBinds = a.extraBinds ++ b.extraBinds;
     environment = a.environment // b.environment;
     envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
+    spawn = if b.spawn != null then b.spawn else a.spawn;
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
@@ -560,6 +562,7 @@ let
       extraBinds ? [ ],
       environment ? { },
       envPassthrough ? [ ],
+      spawn ? null,
       hostTheming ? null,
       x11 ? null,
       landlock ? null,
@@ -597,6 +600,7 @@ let
           extraBinds
           environment
           envPassthrough
+          spawn
           hostTheming
           x11
           landlock
@@ -627,6 +631,7 @@ let
         extraBinds = args.extraBinds or [ ];
         environment = args.environment or { };
         envPassthrough = args.envPassthrough or [ ];
+        spawn = args.spawn or null;
         hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
@@ -722,11 +727,15 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
-      flatnix.report = map entry packages;
-      flatnix.sections = map (s: {
-        inherit (s) label;
-        path = "${s.report}";
-      }) sections;
+      flatnix = {
+        report = map entry packages;
+        # { available; status; } of the module (docs/spawn.md 2.4), or null
+        spawn = cfg.spawn or null;
+        sections = map (s: {
+          inherit (s) label;
+          path = "${s.report}";
+        }) sections;
+      };
     };
   report = cfg: packages: reportWithSections cfg packages [ ];
 in

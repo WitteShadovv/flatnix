@@ -9,6 +9,48 @@ git history has the details.
 
 The first release (v1). Everything below is new.
 
+### Spawn (v2, phase P1)
+
+- `org.freedesktop.portal.Flatpak` Spawn for flatnix apps, on by default:
+  sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with `SANDBOX`). Upstream
+  flatpak-portal stays the D-Bus front end; its `FLATPAK` program is the new
+  `flatnix-spawn`, which builds sub-sandboxes for flatnix apps that are
+  strictly narrower than the caller (docs/spawn.md). By default flatnix
+  runs its own portal (`flatnix-flatpak-portal.service`) for flatnix apps
+  and leaves Flatpak alone. Every launch writes an instance record
+  (`$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`) and
+  `FLATNIX_INSTANCE_ID` into `run-environ`.
+- Opt-in `spawn.interceptFlatpakPortal`: the system Flatpak's
+  `flatpak-portal.service` starts `flatnix-spawn`, which passes real Flatpak
+  apps' Spawn calls to the real `flatpak` unchanged.
+- With `services.flatpak.enable` and no choice, flatnix gives way (both
+  portals need the same bus name; docs/spawn.md §2.4): no error, its own
+  Spawn service is not installed, Flatpak is untouched, Spawn for flatnix
+  apps is off, and a warning says what that affects (flatnix apps that
+  use Spawn) and names `spawn.interceptFlatpakPortal = true` and
+  `spawn.enable = false` (silences it). Standalone Home Manager does the
+  same when activation finds a host Flatpak's portal: it prints the
+  warning, succeeds, takes flatnix's D-Bus service file out again and
+  stops flatnix's portal if it is running. An explicit
+  `spawn.enable = true` there is an error. `interceptFlatpakPortal`
+  without `services.flatpak.enable` (standalone Home Manager: without
+  `spawn.realFlatpak`) and `spawn.realFlatpak` where it is not used are
+  ignored with a warning, not an error. Read-only `spawn.available`
+  and `spawn.status` give the effective state; the report starts with
+  `Spawn: <status>` and marks apps that ask for Spawn while it is off.
+  On NixOS a system or user package that brings its own
+  `org.freedesktop.portal.Flatpak` service without
+  `services.flatpak.enable` fails the build (`system.checks`).
+- Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`,
+  read-only `spawn.{available,status}`,
+  and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
+- Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
+  CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
+  to the spawned process.
+- Tests: Spawn unit and CLI tests (check `spawn-units`), `vm-spawn`
+  (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
+  `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
+
 ### Sandboxing
 
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
