@@ -236,6 +236,11 @@ else:
                     app_id, g.get("innerSandbox"), ex["innerSandbox"]
                 )
             )
+        # manifest group fields of the engine detection (docs/spawn.md 6.5);
+        # null in the expectation: absent
+        for k in ("chromiumKind", "gecko"):
+            if k in ex and g.get(k) != ex[k]:
+                err(f"{app_id}: manifest {k} {g.get(k)} != {ex[k]}")
         for want in ex.get("closureIncludes", []):
             if want not in closure:
                 err(f"{app_id}: {want} not in storeClosure")

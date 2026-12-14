@@ -14,6 +14,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(
@@ -31,6 +32,7 @@ FIXDB = (
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
+from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 
 
@@ -807,6 +809,95 @@ class DesktopComponentSignals(unittest.TestCase):
         self.assertIsNone(D.parse_elf(b"#!/bin/sh\nexec foo\n" + b"\0" * 64))
         # truncated headers: parsed as far as possible, whole file searched
         self.assertEqual(D.parse_elf(b"\x7fELF\x02\x01" + b"\xff" * 58), ([], [], None))
+
+
+class EngineSignals(unittest.TestCase):
+    """Browser engines by the names their engine code reads (engine.py,
+    docs/spawn.md 6.5), never by program or package names."""
+
+    HOST = frozenset({G.SUID_HOST, G.SUID_API})
+    HELPER = frozenset({G.SUID_API})
+
+    class Scanner:
+        def __init__(self, hits, sigs=None):
+            self.hits, self.sigs = hits, sigs or {}
+
+        def scan(self, entries, libraries=True):
+            return self.hits if entries else []
+
+        def signatures(self, path):
+            return self.sigs.get(path, frozenset())
+
+    def hit(self, path, sigs, program=True):
+        return D.Hit(path, frozenset(), program, ["/nix/store/w/bin/app", path], None, sigs)
+
+    def detect(self, hits):
+        return G.detect(["/nix/store/w/bin/app"], [], self.Scanner(hits))
+
+    def test_found_in_rodata_only(self):
+        names = b"\0CHROME_DEVEL_SANDBOX\0SBX_CHROME_API_PRV\0ELECTRON_DISABLE_SANDBOX\0"
+        img = _elf64(rodata=names)
+        found = D.ExecScanner._find(img, D.parse_elf(img)[2])
+        self.assertEqual(found & set(G.NEEDLES), set(G.NEEDLES) - {G.GECKO_BOOTSTRAP})
+        # engine names are not Wayland protocols
+        self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset())
+        img = _elf64(other=names)
+        self.assertEqual(D.ExecScanner._find(img, D.parse_elf(img)[2]), frozenset())
+
+    def test_kinds(self):
+        e = self.detect([self.hit("/nix/store/c/libexec/c/c", self.HOST)])
+        self.assertEqual((e.kind, e.helper), ("chromium", None))
+        e = self.detect([self.hit("/nix/store/e/e", self.HOST | {G.ELECTRON_SWITCH})])
+        self.assertEqual(e.kind, "electron")
+        e = self.detect([self.hit("/nix/store/f/lib/f/f", frozenset({G.GECKO_BOOTSTRAP}))])
+        self.assertEqual(e.kind, "gecko")
+        # one group, one engine: a Chromium host wins
+        e = self.detect(
+            [
+                self.hit("/nix/store/f/f", frozenset({G.GECKO_BOOTSTRAP})),
+                self.hit("/nix/store/c/c", self.HOST),
+            ]
+        )
+        self.assertEqual(e.kind, "chromium")
+        self.assertIsNone(self.detect([]))
+
+    def test_libraries_and_helpers_alone_do_not_count(self):
+        # Qt WebEngine / CEF: the host code in a library the program links
+        self.assertIsNone(self.detect([self.hit("/nix/store/q/lib/libq.so", self.HOST, False)]))
+        # a setuid helper without a host (never started): nothing to keep
+        self.assertIsNone(self.detect([self.hit("/nix/store/h/bin/h", self.HELPER)]))
+
+    def test_helper(self):
+        # named by the wrapper (CHROME_DEVEL_SANDBOX): reached in the chain
+        e = self.detect(
+            [
+                self.hit("/nix/store/c/libexec/c/c", self.HOST),
+                self.hit("/nix/store/s/bin/any-name-sandbox", self.HELPER),
+            ]
+        )
+        self.assertEqual(e.helper, "/nix/store/s/bin/any-name-sandbox")
+        # otherwise next to the host
+        with tempfile.TemporaryDirectory() as d:
+            host = os.path.join(d, "host")
+            for n in ("host", "a-helper", "data"):
+                with open(os.path.join(d, n), "wb") as f:
+                    f.write(b"x")
+                os.chmod(os.path.join(d, n), 0o755)
+            sc = self.Scanner(
+                [self.hit(host, self.HOST)],
+                {os.path.join(d, "a-helper"): self.HELPER, host: self.HOST},
+            )
+            e = G.detect(["/nix/store/w/bin/app"], [], sc)
+            self.assertEqual(e.helper, os.path.join(d, "a-helper"))
+
+    def test_is_program(self):
+        with tempfile.TemporaryDirectory() as d:
+            lib = os.path.join(d, "lib.so")
+            with open(lib, "wb") as f:
+                f.write(_elf64(rodata=b"CHROME_DEVEL_SANDBOX\0"))
+            self.assertFalse(G.is_program(lib))  # no PT_INTERP
+            self.assertEqual(G.large_programs([d]), [])
+            self.assertTrue(G.is_program(os.path.realpath(sys.executable)))
 
 
 if __name__ == "__main__":

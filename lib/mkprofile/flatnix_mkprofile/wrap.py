@@ -15,6 +15,7 @@ import sys
 
 from . import appid as appid_mod
 from . import component as comp_mod
+from . import engine as engine_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
@@ -172,23 +173,20 @@ SWEEP_JSON_PATH_RE = re.compile(r'"path"\s*:\s*"(/nix/store/[^"]+)"')
 # Electron apps (architecture.md 8.3): the sandbox has no user namespaces
 # (--disable-userns + seccomp) and no setuid helper (NoNewPrivs), so
 # Chromium's own sandbox cannot start ("No usable sandbox!") and the app
-# dies. Flathub uses zypak, which needs the org.freedesktop.portal.Flatpak
-# Spawn/--sandbox sub-sandboxes that flatnix does not implement. Until then
-# the inner sandbox is switched off; the outer bwrap sandbox is unchanged.
-# Detected from the Flathub base app, an electron package in the group
-# closure, or a bundled chrome-sandbox helper in the group's own outputs.
+# dies unless zypak stands in for the helper (docs/spawn.md 6) or the
+# inner sandbox is switched off; the outer bwrap sandbox is unchanged.
+# Detected from the Flathub base app, or from the engine signatures in the
+# programs the group runs (engine.py, docs/spawn.md 6.5): a Chromium
+# setuid-sandbox host that reads ELECTRON_DISABLE_SANDBOX.
 ELECTRON_BASE_PREFIX = "app/org.electronjs.Electron2.BaseApp/"
-ELECTRON_NAME_RE = re.compile(r"^electron(?:-unwrapped)?(?:-bin)?-[0-9]")
-ELECTRON_HELPER = "chrome-sandbox"
 ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
-# Chromium-family browsers (Chromium, Brave, Chrome, Edge, Vivaldi,
-# ungoogled-chromium, ...) have no environment switch for that: they need
-# --no-sandbox on the command line, which goes to the profile's
-# command.extraArgs (the launcher inserts it after the group's own programs
-# only). Detected from the Flathub base app or a chromium-unwrapped package
-# in the group closure (nixpkgs' chromium and ungoogled-chromium).
+# Other Chromium hosts (browsers: Chromium, Brave, Chrome, Edge, Vivaldi,
+# ...) have no environment switch for that: they need --no-sandbox on the
+# command line, which goes to the profile's command.extraArgs (the launcher
+# inserts it after the group's own programs only). Detected from the
+# Flathub base app or a Chromium setuid-sandbox host without Electron's
+# switch.
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
-CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
 # What happens to Chromium's own sandbox (docs/spawn.md 6.4):
 #   zypak            flatnix sandbox + Chromium's sandbox through zypak and the
@@ -200,18 +198,12 @@ CHROMIUM_SANDBOX_MODES = ("zypak", "disabled", "unsandboxed-app")
 # Defaults when the spec does not say (lib users without the module); the
 # module sets spec.chromiumSandbox itself.
 CHROMIUM_SANDBOX_DEFAULTS = {"browsers": "unsandboxed-app", "electron": "disabled"}
-# Sandbox helpers of Chromium-family browsers (docs/spawn.md 6.5); the name
-# found becomes ZYPAK_SANDBOX_FILENAME unless it is zypak's default.
-BROWSER_HELPERS = ("__chromium-suid-sandbox", "msedge-sandbox", "vivaldi-sandbox")
-BROWSER_ELF_NAMES = ("chrome", "chromium", "brave", "google-chrome", "thorium")
+# The file name of the setuid helper found (engine.py) becomes
+# ZYPAK_SANDBOX_FILENAME unless it is zypak's own default (its
+# kDefaultSandboxFilename, docs/spawn.md 6.2). Gecko apps (engine.py) keep
+# their own seccomp-bpf sandbox and file broker inside flatnix (report NOTE
+# only, docs/spawn.md 6.4).
 ZYPAK_DEFAULT_HELPER = "chrome-sandbox"
-# Gecko (Firefox, Thunderbird, ...): their own sandbox keeps seccomp-bpf and
-# the file broker inside flatnix (report NOTE only).
-GECKO_NAME_RE = re.compile(
-    r"^(?:firefox|firefox-esr|firefox-bin|thunderbird|thunderbird-bin|librewolf|floorp|"
-    r"zen-browser|waterfox|mullvad-browser|tor-browser)(?:-unwrapped)?-[0-9]"
-)
-GECKO_APP_IDS = ("org.mozilla.firefox", "org.mozilla.Thunderbird", "io.gitlab.librewolf-community")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -399,6 +391,7 @@ class Group:
         # (kind, why, helper, mode) or None; docs/spawn.md 6.4
         self.inner = None
         self.gecko = False
+        self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
         self.launcher = False  # entries of a launcher-only package (5.1.2)
         # entries of a launcher-only package that follow no app: their own
@@ -1950,7 +1943,7 @@ class Plan:
             # docs/spawn.md 6.2: zypak in front of the group's own programs;
             # no ELECTRON_DISABLE_SANDBOX / --no-sandbox
             g.wrapper = [self.zypak()["launch"]]
-            if helper and helper != ZYPAK_DEFAULT_HELPER and helper in BROWSER_HELPERS[1:]:
+            if helper and helper != ZYPAK_DEFAULT_HELPER:
                 ctx.merge(parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"]))
             layers.append("nix-zypak:" + why)
         elif kind == "electron":
@@ -2001,70 +1994,47 @@ class Plan:
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
-    def group_closure(self, g):
-        """The group's store closure (cached; empty without a reference graph,
-        e.g. in classify/report mode). The zypak package is added for groups
-        in zypak mode."""
-        if getattr(g, "store_closure", None) is not None:
-            return g.store_closure
-        roots = self.owner_paths(g) + (self.spec.get("closureRoots") or [])
-        if g.inner and g.inner[3] == "zypak":
-            roots = roots + [self.zypak()["package"]]
-        g.store_closure = (
-            self.closure(roots, self.other_group_owners(g) if SELF in g.owners else ())
-            if self.graph
-            else []
-        )
-        return g.store_closure
+    def group_engine(self, g):
+        """The browser engine the group's programs run (engine.py, cached):
+        its executables and the Exec targets of its entries, through their
+        wrapper chains, then the large programs of its own outputs."""
+        if g.engine is False:
+            progs = [it.real for it in g.bins]
+            progs += [it.exec_path for it in g.desktops if it.exec_path]
+            g.engine = engine_mod.detect(progs, self.owner_paths(g), self.scanner)
+        return g.engine
 
-    def _bin_ref_names(self, g):
-        """Names of the store paths the group's own (text) programs refer to:
-        nixpkgs' wrapper scripts name the unwrapped Chromium/Electron. Works
-        without a reference graph."""
-        names = set()
-        for it in g.bins:
-            try:
-                if os.path.getsize(it.real) > SWEEP_MAX:
-                    continue
-                with open(it.real, "rb") as f:
-                    data = f.read()
-            except OSError:
-                continue
-            if b"\0" in data:
-                continue
-            for ref in store_refs(data.decode("utf-8", "replace")):
-                names.add(store_name(ref))
-        return names
+    def engine_evidence(self, g):
+        e = self.group_engine(g)
+        if e is None:
+            return None
+        sig = {
+            "chromium": "Chromium setuid-sandbox host",
+            "electron": "Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX",
+            "gecko": "Gecko XRE_GetBootstrap",
+        }[e.kind]
+        own = set(self.owner_paths(g))
+        text = f"{sig} in {comp_mod.chain_text(e.chain, own)}"
+        if e.helper:
+            text += f"; setuid helper {comp_mod.chain_text([e.helper], own)}"
+        return text
 
     def inner_sandbox_kind(self, g):
         """(kind, reason, helper) when the group is a Chromium-family browser
         (kind "chromium") or an Electron app (kind "electron"), else
-        (None, None, None). docs/spawn.md 6.5. `helper` is the name of the
-        sandbox helper found next to the binary, if any."""
+        (None, None, None). docs/spawn.md 6.5. `helper` is the file name of
+        the setuid helper found, if any. Reason "base": the Flathub base
+        app; "program": the engine signatures in its programs."""
+        e = self.group_engine(g)
+        helper = os.path.basename(e.helper) if e and e.helper else None
         if g.res and g.res["matched"]:
             base = entry_for_arch(self.db.entry(g.app_id), self.db.arch).get("base") or ""
             if base.startswith(ELECTRON_BASE_PREFIX):
-                return "electron", "base", None
+                return "electron", "base", helper
             if base.startswith(CHROMIUM_BASE_PREFIX):
-                return "chromium", "base", None
-        # the group's own outputs: helpers name the family
-        for root in self.owner_paths(g):
-            for dirpath, dirnames, files in os.walk(root):
-                rel = os.path.relpath(dirpath, root)
-                if rel.count("/") > 4 or rel.startswith(("share", "include")):
-                    dirnames[:] = []
-                for h in BROWSER_HELPERS:
-                    if h in files:
-                        return "chromium", "helper", h
-                if ELECTRON_HELPER in files:
-                    if any(n in files for n in BROWSER_ELF_NAMES):
-                        return "chromium", "helper", ELECTRON_HELPER
-                    return "electron", "helper", ELECTRON_HELPER
-        names = set(store_name(p) for p in self.group_closure(g)) | self._bin_ref_names(g)
-        if any(ELECTRON_NAME_RE.match(n) for n in names):
-            return "electron", "closure", None
-        if any(CHROMIUM_NAME_RE.match(n) for n in names):
-            return "chromium", "closure", None
+                return "chromium", "base", helper
+        if e and e.kind in ("chromium", "electron"):
+            return e.kind, "program", helper
         return None, None, None
 
     def inner_sandbox_policy(self, g):
@@ -2090,7 +2060,6 @@ class Plan:
                 raise BuildError(f"chromiumSandbox: invalid value {mode!r}")
         if mode == "zypak" and self.mode != "classify":
             self.zypak()  # fails the build early without the package
-            g.store_closure = None  # recomputed with the zypak package
         return kind, why, helper, mode
 
     def zypak(self):
@@ -2103,11 +2072,8 @@ class Plan:
         return z
 
     def is_gecko(self, g):
-        if g.app_id in GECKO_APP_IDS:
-            return True
-        names = set(store_name(p) for p in self.group_closure(g)) | self._bin_ref_names(g)
-        names |= {store_name(p) for p in self.owner_paths(g)}
-        return any(GECKO_NAME_RE.match(n) for n in names)
+        e = self.group_engine(g)
+        return e is not None and e.kind == "gecko"
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
     # compared after canonicalization (canonical_bind_path)
@@ -2260,12 +2226,19 @@ class Plan:
             or self.out.get(self.primary)
             or ("/nix/store/" + "0" * 32 + "-placeholder")
         )
+        extra_roots = spec.get("closureRoots") or []
         for g in self.groups:
             if g.passthrough:
                 continue
-            # the closure first (cached by check_group_policy, which looks for
-            # Chromium/Electron in it; zypak groups include the zypak package)
-            self.group_closure(g)
+            # the closure first; zypak groups include the zypak package
+            roots = self.owner_paths(g) + extra_roots
+            if g.inner and g.inner[3] == "zypak":
+                roots.append(self.zypak()["package"])
+            g.store_closure = (
+                self.closure(roots, self.other_group_owners(g) if SELF in g.owners else ())
+                if self.graph
+                else []
+            )
             source, layers, perms, env_pass, ctx = self.build_permissions(g)
             g.ctx = ctx
             base = "share/flatnix/" if self.mode == "wrap" else ""
@@ -3090,6 +3063,8 @@ class Plan:
                 d["innerSandbox"] = "zypak" if g.inner[3] == "zypak" else "disabled"
             if g.inner:
                 d["chromiumKind"] = g.inner[0]
+            if g.engine:
+                d["engine"] = self.engine_evidence(g)
             if g.gecko and not g.passthrough:
                 d["gecko"] = True
             if g.passthrough:

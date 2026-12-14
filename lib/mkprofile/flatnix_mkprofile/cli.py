@@ -201,6 +201,7 @@ GROUP_KEYS = (
     "innerSandbox",
     "chromiumKind",
     "gecko",
+    "engine",
     "layers",
     "launcher",
     "launcherDefault",
