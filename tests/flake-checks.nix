@@ -644,7 +644,7 @@ in
       .config.security.flatnix.spawn.available
     ) "eval-home-manager-stub: spawn.available is wrong";
     assert lib.assertMsg (
-      (hmIntercept "/usr/bin/flatpak").config.home.activation == { }
+      lib.attrNames (hmIntercept "/usr/bin/flatpak").config.home.activation == [ "flatnixFlatpakShim" ]
     ) "eval-home-manager-stub: host-portal check with interceptFlatpakPortal";
     assert lib.assertMsg (
       lib.filter (a: !a.assertion) (hmIntercept "/usr/bin/flatpak").config.assertions == [ ]
@@ -1103,6 +1103,211 @@ in
         [ "$(cat ${userFailure}/testBuildFailure.exit)" = 1 ]
         touch $out
       '';
+
+  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
+  # default without a system Flatpak (no warning); with
+  # services.flatpak.enable off unless chosen, with one warning that names
+  # what it costs and both settings; `true` puts it in front of the
+  # system's flatpak (meta.priority) with that flatpak as its real one;
+  # `false` is silent. Standalone Home Manager: installed, yielding to a
+  # host flatpak with an activation warning (`null`), dispatching (`true`)
+  # or not at all (`false`); inside NixOS it is the NixOS module's.
+  eval-flatpak-shim =
+    let
+      flatpakSys =
+        shim:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            spawn.enable = false;
+          }
+          // lib.optionalAttrs (shim != null) { flatpakShim.enable = shim; };
+          services.flatpak.enable = true;
+        };
+      shimOf = ps: lib.findFirst (x: lib.getName x == "flatnix-flatpak-shim") null ps;
+      configOf = s: builtins.fromJSON (builtins.unsafeDiscardStringContext s.config);
+      shimWarnings =
+        sys: lib.filter (lib.hasInfix "`flatpak` shim for flatnix apps is OFF") sys.config.warnings;
+      on = shimOf enabled.config.environment.systemPackages;
+      fpNull = flatpakSys null;
+      fpTrue = flatpakSys true;
+      fpFalse = flatpakSys false;
+      fpShim = shimOf fpTrue.config.environment.systemPackages;
+      hmShim = hm: shimOf hm.config.home.packages;
+      hmTrue = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = true; } ]; };
+      hmFalse = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; };
+      hmCheck = (hmActivation hmStub).flatnixFlatpakShim.data or "";
+    in
+    # NixOS without Flatpak: on, first in PATH, never wrapped, with its index
+    assert lib.assertMsg (
+      on != null
+      && on.meta.priority < 5
+      && on.flatnixSkip
+      && enabled.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: no shim with priority in a system without Flatpak";
+    assert lib.assertMsg (
+      enabled.config.environment.etc ? "flatnix/apps.json"
+      &&
+        configOf on == {
+          schemaVersion = 1;
+          flatnixRun = "${enabled.config.security.flatnix.package}/bin/flatnix-run";
+          realFlatpak = null;
+          indexes = [ "/etc/flatnix/apps.json" ];
+          inherit (builtins) storeDir;
+          hostFlatpak = "dispatch";
+        }
+    ) "eval-flatpak-shim: wrong configuration without Flatpak: ${on.config}";
+    # services.flatpak.enable, no choice: off with one warning
+    assert lib.assertMsg (
+      shimOf fpNull.config.environment.systemPackages == null
+      && !(fpNull.config.environment.etc ? "flatnix/apps.json")
+      && !fpNull.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: the shim is on next to Flatpak without a choice";
+    assert lib.assertMsg (
+      builtins.length (shimWarnings fpNull) == 1
+      && lib.all (t: lib.hasInfix t (builtins.head (shimWarnings fpNull))) [
+        "services.flatpak.enable is on"
+        "Background portal"
+        "DynamicLauncher portal"
+        "security.flatnix.flatpakShim.enable = true;"
+        "security.flatnix.flatpakShim.enable = false;"
+      ]
+    ) "eval-flatpak-shim: no (or a wrong) warning next to Flatpak: ${toString fpNull.config.warnings}";
+    # opt-in: in front of the system's flatpak, which gets every other call
+    assert lib.assertMsg (
+      fpShim != null
+      &&
+        fpShim.meta.priority
+        < (lib.findFirst (x: lib.getName x == "flatpak") null fpTrue.config.environment.systemPackages)
+        .meta.priority or 5
+      && (configOf fpShim).realFlatpak == "${fpTrue.config.services.flatpak.package}/bin/flatpak"
+      && shimWarnings fpTrue == [ ]
+      && fpTrue.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: flatpakShim.enable = true next to Flatpak is not wired";
+    assert lib.assertMsg (
+      shimOf fpFalse.config.environment.systemPackages == null && shimWarnings fpFalse == [ ]
+    ) "eval-flatpak-shim: flatpakShim.enable = false";
+    # standalone Home Manager
+    assert lib.assertMsg (
+      hmShim hmStub != null
+      && (configOf (hmShim hmStub)).hostFlatpak == "yield"
+      && (configOf (hmShim hmStub)).realFlatpak == null
+      && lib.hasPrefix builtins.storeDir (builtins.head (configOf (hmShim hmStub)).indexes)
+      && lib.all (t: lib.hasInfix t hmCheck) [
+        "share/flatnix-shim/config.json"
+        "warnEcho"
+        "a host flatpak is installed"
+        "security.flatnix.flatpakShim.enable = true;"
+      ]
+    ) "eval-flatpak-shim: standalone Home Manager default";
+    assert lib.assertMsg (
+      (configOf (hmShim hmTrue)).hostFlatpak == "dispatch"
+      && !((hmActivation hmTrue) ? flatnixFlatpakShim)
+    ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = true";
+    assert lib.assertMsg (
+      hmShim hmFalse == null && !hmFalse.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = false";
+    evalCheck "eval-flatpak-shim" (
+      on.drvPath
+      + " "
+      + fpShim.drvPath
+      + " "
+      + (hmShim hmStub).drvPath
+      + " "
+      + fpTrue.config.system.build.toplevel.drvPath
+    );
+
+  # The shim's app index, built: store profiles are indexed by app id (a
+  # system and a per-user section), an app id two packages claim is null
+  # (refused), and profiles of command-line sandboxes, with a wrong appId,
+  # an invalid name or outside the store are not indexed. The shim runs
+  # against it: the duplicate is refused, an unknown id reaches the real
+  # flatpak (none here: 127), nothing runs flatnix-run.
+  flatpak-shim-index =
+    let
+      wiring = import ../modules/flatpak-shim.nix {
+        inherit lib pkgs;
+        cfg.package = p.flatnix-run;
+      };
+      example = lib.importJSON ../docs/examples/org.gnome.TextEditor.profile.json;
+      mkApp =
+        name: profiles:
+        pkgs.runCommand name { } (
+          ''
+            mkdir -p $out/share/flatnix
+          ''
+          + lib.concatStrings (
+            lib.mapAttrsToList (file: v: ''
+              cat > $out/share/flatnix/${file}.profile.json <<'EOF'
+              ${builtins.toJSON v}
+              EOF
+            '') profiles
+          )
+        );
+      a = mkApp "flatnix-index-a" {
+        "org.example.A" = example // {
+          appId = "org.example.A";
+        };
+        "org.example.Dup" = example // {
+          appId = "org.example.Dup";
+        };
+        "org.example.Wrong" = example // {
+          appId = "org.example.Other";
+        };
+        "not-an-id" = example // {
+          appId = "not-an-id";
+        };
+        "org.flatnix.cli.x" = example // {
+          appId = "org.flatnix.cli.x";
+          cli = { };
+        };
+      };
+      b = mkApp "flatnix-index-b" {
+        "org.example.Dup" = example // {
+          appId = "org.example.Dup";
+          storeClosure = "${builtins.storeDir}/00000000000000000000000000000000-other";
+        };
+        "org.example.B" = example // {
+          appId = "org.example.B";
+        };
+      };
+      outside = pkgs.runCommand "flatnix-index-outside" { } ''
+        mkdir -p $out/share/flatnix
+        ln -s /tmp/planted.profile.json $out/share/flatnix/org.example.Planted.profile.json
+      '';
+      index = wiring.index {
+        apps = [
+          a
+          b
+          outside
+        ];
+        users.alice = [ b ];
+      };
+      shim = wiring.package {
+        realFlatpak = null;
+        indexes = [ "${index}" ];
+      };
+    in
+    pkgs.runCommand "flatnix-flatpak-shim-index" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      set -euo pipefail
+      cat ${index}
+      jq -e '.apps == {
+        "org.example.A": "${a}/share/flatnix/org.example.A.profile.json",
+        "org.example.B": "${b}/share/flatnix/org.example.B.profile.json",
+        "org.example.Dup": null
+      }' ${index}
+      jq -e '.users == { "alice": {
+        "org.example.B": "${b}/share/flatnix/org.example.B.profile.json",
+        "org.example.Dup": "${b}/share/flatnix/org.example.Dup.profile.json"
+      } }' ${index}
+      rc=0; PATH=/nonexistent ${shim}/bin/flatpak run org.example.Dup 2>err || rc=$?
+      [ "$rc" = 125 ] && grep -q 'more than one' err || { cat err; echo "duplicate not refused ($rc)"; exit 1; }
+      rc=0; PATH=/nonexistent ${shim}/bin/flatpak run org.example.Nope 2>err || rc=$?
+      [ "$rc" = 127 ] && grep -q 'no real flatpak' err || { cat err; echo "unknown id ($rc)"; exit 1; }
+      rc=0; PATH=/nonexistent ${shim}/bin/flatpak run --filesystem=host org.example.A 2>err || rc=$?
+      [ "$rc" = 125 ] || { cat err; echo "--filesystem accepted ($rc)"; exit 1; }
+      touch $out
+    '';
 
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.

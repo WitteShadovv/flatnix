@@ -28,7 +28,9 @@
 #   (in $XDG_DATA_DIRS) activation succeeds with a warning, takes
 #   flatnix's own service file out and stops flatnix's running portal,
 #   which then cannot be started (ConditionPathExists); without the host
-#   file the file is linked again.
+#   file the file is linked again. The `flatpak` shim (architecture.md
+#   6.15) in ~/.nix-profile starts the app; with a host `flatpak` in PATH
+#   activation warns and the shim hands every call to it.
 {
   pkgs,
   flatnixModule,
@@ -315,5 +317,40 @@ in
                   out = alice(f"{CFG['activation']}/activate 2>&1")
                   check("Spawn for flatnix apps is OFF" not in out, f"warning without a host portal:\n{out[-4000:]}")
                   check(own in alice(f"cat {svc}"), "flatnix's D-Bus service file is not linked back")
+
+              with subtest("the flatpak shim (docs/architecture.md 6.15)"):
+                  # in home.packages, with a store index of them; no host
+                  # flatpak here, so `flatpak run <app id>` starts the app
+                  fp = alice("command -v flatpak").strip()
+                  real = sh(f"readlink -f {fp}").strip()
+                  check(fp.startswith(HOME) and real.startswith("/nix/store/"), f"flatpak is {fp} -> {real}")
+                  conf = json.loads(sh(f"cat {real.rsplit('/', 2)[0]}/share/flatnix-shim/config.json"))
+                  check(conf["hostFlatpak"] == "yield" and conf["indexes"][0].startswith("/nix/store/"), f"{conf}")
+                  out = alice(f"flatpak run --command=flatnix-vmtest-strict-check {APP} --quick-info")
+                  got = parse_keyfile(json.loads(out.strip().splitlines()[-1])["flatpak_info"])
+                  check(got["Application"]["name"] == APP, f"flatpak run started {got['Application']}")
+                  # a host flatpak (a distribution's /usr/bin/flatpak, not in
+                  # the session's PATH here): activation warns, and the shim
+                  # hands it every call
+                  host_fp = "/usr/bin/flatpak"
+                  sh(
+                      f"printf '#!/bin/sh\\necho host-flatpak \"$@\"\\n' > {host_fp}"
+                      f" && chmod 0755 {host_fp}"
+                  )
+                  status, out = machine.execute(as_alice(f"{CFG['activation']}/activate 2>&1"))
+                  machine.log(out)
+                  check(status == 0, f"activation with a host flatpak failed ({status}):\n{out[-4000:]}")
+                  for t in (
+                      "`flatpak` shim for flatnix apps is OFF",
+                      host_fp,
+                      "security.flatnix.flatpakShim.enable = true;",
+                      "security.flatnix.flatpakShim.enable = false;",
+                  ):
+                      check(t in out, f"activation output lacks {t!r}:\n{out[-4000:]}")
+                  out = alice(f"flatpak run {APP} x").strip()
+                  check(out == f"host-flatpak run {APP} x", f"the shim did not yield to the host flatpak: {out!r}")
+                  sh(f"rm {host_fp}")
+                  out = alice(f"{CFG['activation']}/activate 2>&1")
+                  check("shim for flatnix apps is OFF" not in out, f"warning without a host flatpak:\n{out[-4000:]}")
     '';
 }

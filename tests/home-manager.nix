@@ -213,6 +213,19 @@ in
       in
       !s.available && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
     ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM";
+    # The `flatpak` shim (docs/architecture.md 6.15): the NixOS module
+    # installs it and indexes home.packages under the user's name; the HM
+    # module adds none of its own and reports the NixOS state.
+    assert lib.assertMsg (
+      let
+        shimIn = list: lib.any (x: lib.getName x == "flatnix-flatpak-shim") list;
+        users = cfg.environment.etc."flatnix/apps.json".source.flatnix.users;
+      in
+      shimIn cfg.environment.systemPackages
+      && !(shimIn hm.home.packages)
+      && hm.security.flatnix.flatpakShim.active
+      && builtins.elem "${byName hm.home.packages "gnome-calculator"}" (users.alice or [ ])
+    ) "eval-home-manager-nixos: the shim or its index of home.packages is wrong";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;
 
   eval-home-manager-standalone =
@@ -226,6 +239,12 @@ in
     assert lib.assertMsg (
       failed cfg == [ ]
     ) "eval-home-manager-standalone: failed assertions: ${toString (failed cfg)}";
+    # standalone: the shim is in home.packages (yielding to a host flatpak
+    # by default) and activation looks for one
+    assert lib.assertMsg (
+      lib.any (x: lib.getName x == "flatnix-flatpak-shim") cfg.home.packages
+      && cfg.home.activation ? flatnixFlatpakShim
+    ) "eval-home-manager-standalone: no flatpak shim";
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
 
   home-manager-standalone = standalone.activationPackage;

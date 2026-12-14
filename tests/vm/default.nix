@@ -112,6 +112,11 @@ in
   # 10.3), and the negative control with chromiumSandbox = "disabled".
   vm-zypak = mk ./zypak.nix { mode = "zypak"; };
   vm-zypak-off = mk ./zypak.nix { mode = "disabled"; };
+  # The `flatpak` shim with the Background (autostart, monitor, kill) and
+  # DynamicLauncher portals (docs/architecture.md 6.15): without a system
+  # Flatpak (shim on by default) and next to one (opt-in).
+  vm-background = mk ./background.nix { };
+  vm-background-flatpak = mk ./background.nix { withFlatpak = true; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,
