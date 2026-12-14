@@ -460,6 +460,26 @@ let
         default = false;
         description = "Create `src` (a directory, mode 0700) before binding.";
       };
+      readOnly = mkOption {
+        type = types.listOf relPathType;
+        default = [ ];
+        example = [
+          "hooks"
+          "settings.json"
+        ];
+        description = ''
+          Paths relative to `src` (a directory bound with `mode = "rw"`)
+          that stay read-only, for files inside a writable directory that
+          a program on your host later runs or loads (hooks, plugins, a
+          settings file that defines commands). They are protected like
+          `projectReadOnly`: a missing path is masked by an empty
+          read-only directory, so the tool cannot create it (bubblewrap
+          leaves that directory in `src` on the host; create a file there
+          first if a host program expects a file), the directories above
+          it cannot be renamed, and a symbolic link on the way refuses the
+          launch.
+        '';
+      };
     };
   };
 
@@ -604,11 +624,17 @@ let
         binds = mkOption {
           type = types.listOf cliBindType;
           default = [ ];
-          example = literalExpression ''[ { src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; } ]'';
+          example = literalExpression ''
+            [
+              { src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }
+              { src = "~/.config/some-tool"; mode = "rw"; readOnly = [ "hooks" "settings.json" ]; }
+            ]
+          '';
           description = ''
             Further host paths. `~/` in `src` is your real home, in `dest`
             the private home. Your home directory itself, `~/.var` and
-            `/nix/var` are refused.
+            `/nix/var` are refused. `readOnly` keeps paths inside a
+            read-write bind read-only.
           '';
         };
         env = mkOption {
@@ -650,8 +676,11 @@ let
           type = types.bool;
           default = false;
           description = ''
-            Bind the Nix daemon socket, `/etc/nix` and the whole store, and
-            put Nix on `PATH`: `nix build` and `nix develop` work inside.
+            Bind the Nix daemon socket, the host's Nix configuration (the
+            files in `/etc/nix` that every user can read, at their resolved
+            targets; a `netrc` only you or root can read stays out) and the
+            whole store, and put Nix on `PATH`: `nix build` and
+            `nix develop` work inside, with the host's settings.
             The tool can then build and realise arbitrary derivations, the
             daemon fetches from the network even when `network` is false,
             and if you are in `nix.settings.trusted-users` this grant is

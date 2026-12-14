@@ -1870,6 +1870,25 @@ class CliWrapper(unittest.TestCase):
             with self.assertRaises(W.BuildError):
                 WC.plan(*self.full_spec(projectDir=bad))
 
+    def test_bind_read_only(self):
+        # binds.*.readOnly (docs/cli-sandbox.md 5.5): paths below a
+        # read-write bind, as the user lists them; no default
+        b = {"src": "~/.config/tool", "mode": "rw"}
+        cli = WC.plan(*self.full_spec(binds=[b]))["profile"]["cli"]
+        self.assertEqual(
+            cli["binds"],
+            [{"src": "~/.config/tool", "mode": "rw", "optional": False, "create": False}],
+        )
+        cli = WC.plan(*self.full_spec(binds=[dict(b, readOnly=["hooks", "a/settings.json"])]))
+        self.assertEqual(
+            cli["profile"]["cli"]["binds"][0]["readOnly"], ["hooks", "a/settings.json"]
+        )
+        for bad in ("/abs", "a/../b", "", "."):
+            with self.assertRaises(W.BuildError):
+                WC.plan(*self.full_spec(binds=[dict(b, readOnly=[bad])]))
+        with self.assertRaises(W.BuildError):
+            WC.plan(*self.full_spec(binds=[dict(b, mode="ro", readOnly=["hooks"])]))
+
 
 def _elf64(rodata=b"", other=b"", dynsym=None):
     """A minimal little-endian ELF64 image with section headers: [null,

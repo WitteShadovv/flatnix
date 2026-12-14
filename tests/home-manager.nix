@@ -14,7 +14,8 @@
 #                                 assertions, nix-store tool set.
 #   home-manager-standalone       the standalone activationPackage builds.
 #   report-home-manager-nixos     system.build.flatnixReport has a section
-#                                 with the user's own report.
+#                                 with the user's own report, which lists the
+#                                 user's cli sandboxes with their grants.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -40,6 +41,20 @@ let
   ];
 
   hmUser = {
+    # a cli sandbox (docs/cli-sandbox.md): listed with its grants in
+    # home.flatnixReport
+    security.flatnix.cli.hm-tool = {
+      package = pkgs.writeShellScriptBin "flatnix-hm-tool" "echo tool";
+      network = true;
+      binds = [
+        {
+          src = "~/.config/hm-tool";
+          mode = "rw";
+          create = true;
+          readOnly = [ "hooks" ];
+        }
+      ];
+    };
     home = {
       stateVersion = "26.05";
       # nixpkgs and Home Manager are locked independently (both follow their
@@ -245,6 +260,11 @@ in
       lib.any (x: lib.getName x == "flatnix-flatpak-shim") cfg.home.packages
       && cfg.home.activation ? flatnixFlatpakShim
     ) "eval-home-manager-standalone: no flatpak shim";
+    assert lib.assertMsg (
+      map (s: s.label) cfg.home.flatnixReport.flatnix.sections == [
+        "cli sandboxes (security.flatnix.cli)"
+      ]
+    ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
 
   home-manager-standalone = standalone.activationPackage;
@@ -261,6 +281,9 @@ in
       sed -n '/^=== Home Manager user alice/,$p' ${r}/report.txt > hm.txt
       grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
       grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
+      # the user's cli sandboxes and their grants (docs/cli-sandbox.md 6.1)
+      grep -q "^=== cli sandboxes (security.flatnix.cli) ===$" hm.txt
+      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool$" hm.txt
       touch $out
     '';
 }

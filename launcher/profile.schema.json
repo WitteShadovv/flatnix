@@ -435,7 +435,12 @@
         "dest": { "description": "Sandbox path; ~/ is the private home. Default: src.", "type": "string", "pattern": "^(/|~/)[^\\u0000\\n]*$" },
         "mode": { "enum": ["ro", "rw"] },
         "optional": { "type": "boolean" },
-        "create": { "type": "boolean" }
+        "create": { "type": "boolean" },
+        "readOnly": {
+          "description": "Paths relative to src (a directory; mode rw only) made read-only; a missing one is masked by an empty read-only directory (cli-sandbox.md 5.5).",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^/\\u0000\\n][^\\u0000\\n]*$" }
+        }
       }
     },
     "cli": {

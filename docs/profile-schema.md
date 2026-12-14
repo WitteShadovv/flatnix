@@ -267,11 +267,11 @@ the object refuses the profile (unknown key), which fails closed. Example:
 | `project.readOnlyIfPresent` | list of project-relative paths, optional (default empty) | the same for paths that exist at launch; a missing one gets no mount (the module's `protectHostExecuted`, cli-sandbox.md §5.4) |
 | `sessionBus` | bool | start the session-bus proxy (portals); false = no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (I5 exception) |
-| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and `/etc/nix`, set `NIX_REMOTE=daemon`; needs `nixStore = "all"` |
+| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), set `NIX_REMOTE=daemon`; needs `nixStore = "all"` (cli-sandbox.md §5.9) |
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (I4 exception) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside |
-| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create? }` | `~/` in `src` is the real home, in `dest` the private home |
+| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create?, readOnly? }` | `~/` in `src` is the real home, in `dest` the private home; `readOnly` (mode `rw`, a directory): paths relative to `src` kept read-only like `project.readOnly` (cli-sandbox.md §5.5) |
 
 ## 11. `fhs`
 

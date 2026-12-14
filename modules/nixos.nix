@@ -310,8 +310,8 @@ in
     {
       # Always available (also with enable = false, as a preview): every
       # candidate package, its decision, reason, app ID, method and source,
-      # followed by each Home Manager user's report.
-      system.build.flatnixReport = glue.reportWith candidates hmReports;
+      # followed by the cli sandboxes and each Home Manager user's report.
+      system.build.flatnixReport = glue.reportWith candidates (cliGlue.reportSections ++ hmReports);
       # The cli sandboxes and their grants (CHECK lines need a look).
       system.build.flatnixCliReport = cliGlue.report;
     }

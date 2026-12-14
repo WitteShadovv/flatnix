@@ -208,7 +208,9 @@ in
     # Hook: only `apply` (wrapping, plus the standalone `flatpak` shim).
     home.packages = mkOption { apply = applyPackages; };
 
-    home.flatnixReport = common.hmReportOption (glue.report (glue.unwrapped config.home.packages));
+    home.flatnixReport = common.hmReportOption (
+      glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections
+    );
   };
 
   config = lib.mkMerge [

@@ -904,8 +904,29 @@ agent's keys can be used, not read), `portals` (a session bus filtered to
 the desktop portals), `binds` (`{ src = "~/.ssh/known_hosts"; dest =
 "~/.ssh/known_hosts"; }`: `~` is your home in `src`, the private home in
 `dest`), `inheritPath` (run what a `nix shell` put on `PATH`),
-`allowNixDaemon`, `allowUserNamespaces` and Flatpak finish-args in
+`allowNixDaemon` (the daemon, the whole store and the host's Nix
+configuration, so `nix` inside uses your substituters and experimental
+features), `allowUserNamespaces` and Flatpak finish-args in
 `permissions`.
+
+A bind can be writable with some paths inside it kept read-only, for a
+tool's own state directory in which some files are run or loaded later by
+programs on your host (hooks, plugins, a settings file that defines
+commands):
+
+```nix
+binds = [ {
+  src = "~/.config/some-tool";
+  mode = "rw";
+  readOnly = [ "hooks" "plugins" "settings.json" ];
+} ];
+```
+
+They are protected like `projectReadOnly` (below): a missing path is
+masked so the tool cannot create it (bubblewrap leaves an empty directory
+there on the host; create the file first if a host program expects a
+file), and a symbolic link on the way refuses the launch. Nothing is
+read-only by default: flatnix does not know any tool's layout.
 
 ### Files your host runs by itself (`protectHostExecuted`)
 
@@ -1038,7 +1059,9 @@ nothing protects its configuration.
   a flatnix-only seccomp variant. Tools whose own sandbox uses Landlock
   and seccomp nest without it.
 
-`system.build.flatnixCliReport` lists the entries and their grants. Design,
+`system.build.flatnixReport` (NixOS) and `home.flatnixReport` (Home
+Manager) list the entries and their grants in a section `cli sandboxes`;
+`system.build.flatnixCliReport` is that section alone. Design,
 threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).
 
 ## Background apps, autostart and launchers

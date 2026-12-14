@@ -535,6 +535,7 @@ in
         ];
       };
       hmNames = map lib.getName hmCli.config.home.packages;
+      cliLabel = "cli sandboxes (security.flatnix.cli)";
     in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
@@ -560,6 +561,19 @@ in
     assert lib.assertMsg (
       builtins.elem "flatnix-cli-tool" hmNames && builtins.elem "flatnix-shell" hmNames
     ) "eval-cli: Home Manager module does not install the cli wrapper (${toString hmNames})";
+    # docs/cli-sandbox.md 6.1: the report lists every cli entry with its
+    # grants, in the NixOS and in the Home Manager report
+    assert lib.assertMsg (
+      map (s: s.label) c.system.build.flatnixReport.flatnix.sections == [ cliLabel ]
+      && lib.hasPrefix "/nix/store/" (builtins.head c.system.build.flatnixReport.flatnix.sections).path
+    ) "eval-cli: the NixOS report has no cli section";
+    assert lib.assertMsg (
+      map (s: s.label) hmCli.config.home.flatnixReport.flatnix.sections == [ cliLabel ]
+    ) "eval-cli: the Home Manager report has no cli section";
+    assert lib.assertMsg (
+      (mkSystem { security.flatnix.enable = true; }).config.system.build.flatnixReport.flatnix.sections
+      == [ ]
+    ) "eval-cli: a cli section without cli entries";
     evalCheck "eval-cli" (
       wrapper.drvPath + " " + shell.drvPath + " " + c.system.build.flatnixCliReport.drvPath
     );
