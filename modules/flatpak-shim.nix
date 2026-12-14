@@ -98,50 +98,104 @@ rec {
   # choice was made. `why` ends the first sentence.
   offWarning = why: ''
     security.flatnix: the `flatpak` shim for flatnix apps is OFF: ${why}
-    Portals write `flatpak run <app id>` command lines for apps; without the
-    shim they reach the real Flatpak, which does not have flatnix apps, so
-    they fail:
+    Portals write `flatpak run --command=<cmd> <app id> <args>` command lines
+    for apps; without the shim they reach the real Flatpak, which does not
+    have flatnix apps:
       - Background portal: flatnix apps that ask to be started at login
         (RequestBackground with autostart) are not started;
       - DynamicLauncher portal: launchers that flatnix apps install (web
         apps, shortcuts) do not start;
-      - `flatpak run <flatnix app id>` in scripts and desktop entries.
+      - `flatpak run <flatnix app id>` in scripts;
+      - an installed Flatpak app or runtime runs instead: the portals do
+        not quote an app's words in these lines, so a flatnix app can put
+        another app id and `flatpak run` options in front of its own
+        (for example `--filesystem=home`), and the real Flatpak then runs
+        that app with them at the next login, outside the flatnix sandbox.
+        Real Flatpak apps can do the same with their own lines.
     `flatpak ps`, `flatpak kill` and the portal's background monitor are
     unaffected (the real flatpak sees flatnix instances).
     To turn the shim on, set
       security.flatnix.flatpakShim.enable = true;
     It then comes first in PATH as `flatpak`: `flatpak run` of a flatnix
-    app id starts the flatnix app, every other call reaches the real
+    app id starts the flatnix app, a line the portals wrote runs only for
+    the app it was written for, and every other call reaches the real
     flatpak with its arguments unchanged.
     To keep it off and silence this warning, set
       security.flatnix.flatpakShim.enable = false;
     See README.md, "Background apps, autostart and launchers".
   '';
 
-  # Standalone Home Manager, `flatpakShim.enable = null`: the shim is
-  # installed in "yield" mode; before writeBoundary, look for a host
-  # flatpak the way the shim does at run time (PATH, then the shim's
-  # fallback directories; flatnix shims skipped) and warn if there is one.
-  # Home Manager's activation PATH is usually not the session's, so the
-  # fallback directories are what finds a distribution's flatpak.
-  hostFlatpakCheck = warning: ''
-    flatnixHostFlatpak=
-    IFS=: read -r -a flatnixDirs <<< "''${PATH:-}"
-    for d in "''${flatnixDirs[@]}" /run/current-system/sw/bin /usr/local/bin /usr/bin /bin; do
-      case "$d" in /*) ;; *) continue ;; esac
-      f="$d/flatpak"
-      if [ -f "$f" ] && [ -x "$f" ]; then
-        r=$(${pkgs.coreutils}/bin/readlink -f "$f") || continue
-        if [ -e "$(${pkgs.coreutils}/bin/dirname "$r")/../share/flatnix-shim/config.json" ]; then
-          continue
+  # Standalone Home Manager, after installPackages (the shim is then in the
+  # profile). `yieldWarning` (`flatpakShim.enable = null`, the shim in
+  # "yield" mode): look for a host flatpak the way the shim does at run
+  # time (PATH, then the shim's fallback directories; flatnix shims
+  # skipped) and warn if there is one. Home Manager's activation PATH is
+  # usually not the session's, so the fallback directories are what finds
+  # a distribution's flatpak. Unless the shim yields, the `flatpak` that
+  # the systemd user manager's PATH finds (systemd-xdg-autostart-generator
+  # and xdg-desktop-portal resolve the portal-written lines with it) must
+  # be a shim; with a real flatpak there, a flatnix app can make it run an
+  # installed Flatpak app with options of its choice.
+  hmActivationCheck =
+    {
+      yieldWarning ? null,
+    }:
+    ''
+      flatnixIsShim() {
+        local r
+        r=$(${pkgs.coreutils}/bin/readlink -f "$1") || return 1
+        [ -e "$(${pkgs.coreutils}/bin/dirname "$r")/../share/flatnix-shim/config.json" ]
+      }
+      flatnixHostFlatpak=
+    ''
+    + lib.optionalString (yieldWarning != null) ''
+      IFS=: read -r -a flatnixDirs <<< "''${PATH:-}"
+      for d in "''${flatnixDirs[@]}" /run/current-system/sw/bin /usr/local/bin /usr/bin /bin; do
+        case "$d" in /*) ;; *) continue ;; esac
+        f="$d/flatpak"
+        if [ -f "$f" ] && [ -x "$f" ]; then
+          if flatnixIsShim "$f"; then
+            continue
+          fi
+          flatnixHostFlatpak=$f
+          break
         fi
-        flatnixHostFlatpak=$f
-        break
+      done
+      if [ -n "$flatnixHostFlatpak" ]; then
+        flatnixWarning=${lib.escapeShellArg yieldWarning}
+        warnEcho "''${flatnixWarning//@FOUND@/"$flatnixHostFlatpak"}"
       fi
-    done
-    if [ -n "$flatnixHostFlatpak" ]; then
-      flatnixWarning=${lib.escapeShellArg warning}
-      warnEcho "''${flatnixWarning//@FOUND@/"$flatnixHostFlatpak"}"
-    fi
-  '';
+    ''
+    + ''
+      if [ -z "$flatnixHostFlatpak" ] && command -v systemctl >/dev/null \
+        && flatnixMgrPath=$(systemctl --user show-environment 2>/dev/null | ${pkgs.gnused}/bin/sed -n 's/^PATH=//p') \
+        && [ -n "$flatnixMgrPath" ]; then
+        flatnixMgrFlatpak=
+        IFS=: read -r -a flatnixDirs <<< "$flatnixMgrPath"
+        for d in "''${flatnixDirs[@]}"; do
+          case "$d" in /*) ;; *) continue ;; esac
+          if [ -f "$d/flatpak" ] && [ -x "$d/flatpak" ]; then
+            flatnixMgrFlatpak=$d/flatpak
+            break
+          fi
+        done
+        if [ -z "$flatnixMgrFlatpak" ]; then
+          warnEcho "security.flatnix: the systemd user manager's PATH ($flatnixMgrPath) has no \`flatpak\`: \
+      the autostart entries and app-installed launchers of flatnix apps (\`flatpak run\` lines, which \
+      systemd-xdg-autostart-generator and xdg-desktop-portal resolve with that PATH) do not start. \
+      Put the Home Manager profile's bin directory in it, for example in \
+      ~/.config/environment.d/50-nix-profile.conf: PATH=$HOME/.nix-profile/bin:\$PATH (then log in again)."
+        elif ! flatnixIsShim "$flatnixMgrFlatpak"; then
+          warnEcho "security.flatnix: the systemd user manager's PATH finds $flatnixMgrFlatpak as \`flatpak\`, \
+      not flatnix's shim: the autostart entries and app-installed launchers of flatnix apps (\`flatpak run\` \
+      lines, which systemd-xdg-autostart-generator and xdg-desktop-portal resolve with that PATH) reach it. \
+      They do not start, and a flatnix app can put another app id and options in front of its own id in \
+      these lines, so that flatpak may run an installed Flatpak app with options of its choice (for \
+      example --filesystem=home), outside the flatnix sandbox. Put the Home Manager profile's bin \
+      directory first, for example in ~/.config/environment.d/50-nix-profile.conf: \
+      PATH=$HOME/.nix-profile/bin:\$PATH (then log in again), or set \
+      security.flatnix.flatpakShim.enable = false to not install the shim."
+        fi
+      fi
+    '';
 }

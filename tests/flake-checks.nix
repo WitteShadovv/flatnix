@@ -1190,8 +1190,21 @@ in
         "DynamicLauncher portal"
         "security.flatnix.flatpakShim.enable = true;"
         "security.flatnix.flatpakShim.enable = false;"
+        "outside the flatnix sandbox"
       ]
     ) "eval-flatpak-shim: no (or a wrong) warning next to Flatpak: ${toString fpNull.config.warnings}";
+    # ahead of every profile in PATH (a flatpak in a user's profile must
+    # not come first), only when on
+    assert lib.assertMsg
+      (
+        builtins.head enabled.config.environment.profiles == "${on}"
+        && builtins.head fpTrue.config.environment.profiles == "${fpShim}"
+        &&
+          lib.hasPrefix "PATH=\"/run/wrappers/bin:${on}/bin:"
+            enabled.config.environment.etc."environment.d/50-systemd-path.conf".text
+        && !(lib.any (lib.hasInfix "flatnix-flatpak-shim") fpNull.config.environment.profiles)
+      )
+      "eval-flatpak-shim: the shim's profile is not first: ${toString enabled.config.environment.profiles}";
     # opt-in: in front of the system's flatpak, which gets every other call
     assert lib.assertMsg (
       fpShim != null
@@ -1217,11 +1230,13 @@ in
         "warnEcho"
         "a host flatpak is installed"
         "security.flatnix.flatpakShim.enable = true;"
+        "systemd user manager's PATH"
       ]
     ) "eval-flatpak-shim: standalone Home Manager default";
     assert lib.assertMsg (
       (configOf (hmShim hmTrue)).hostFlatpak == "dispatch"
-      && !((hmActivation hmTrue) ? flatnixFlatpakShim)
+      && lib.hasInfix "systemd user manager's PATH" (hmActivation hmTrue).flatnixFlatpakShim.data
+      && !(lib.hasInfix "a host flatpak is installed" (hmActivation hmTrue).flatnixFlatpakShim.data)
     ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = true";
     assert lib.assertMsg (
       hmShim hmFalse == null && !hmFalse.config.security.flatnix.flatpakShim.active

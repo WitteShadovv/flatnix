@@ -1327,8 +1327,10 @@ in
                 on, unless `services.flatpak.enable` is set: next to a system
                 Flatpak it is off and a warning says what that costs
                 (autostart and app-installed launchers of flatnix apps do
-                not start). `true` puts it in front of the system's
-                flatpak, `false` turns it off without a warning.''
+                not start, and through their unquoted words a flatnix app
+                can make the real Flatpak start an installed Flatpak app
+                with options of its choice). `true` puts it in front of the
+                system's flatpak, `false` turns it off without a warning.''
             else
               ''
                 inside NixOS the NixOS setting decides (the system installs
@@ -1339,7 +1341,9 @@ in
                 passes every call to it unchanged and activation prints a
                 warning saying what that costs. `true`: the shim also
                 serves flatnix apps next to a host Flatpak; `false`: not
-                installed.''
+                installed. When it serves flatnix apps, activation also
+                warns if the systemd user manager's `PATH` does not find it
+                first.''
           }
         '';
       }

@@ -559,15 +559,25 @@ in
     ]))
 
     # The `flatpak` shim (docs/architecture.md 6.15): ahead of the system's
-    # flatpak in the system profile (meta.priority), so the session, the
-    # systemd user manager (systemd-xdg-autostart-generator) and
-    # xdg-desktop-portal resolve `flatpak` to it.
+    # flatpak in the system profile (meta.priority), and its own profile
+    # ahead of all others, so the session, the systemd user manager
+    # (systemd-xdg-autostart-generator) and xdg-desktop-portal resolve
+    # `flatpak` to it.
     {
       security.flatnix.flatpakShim.active = shimOn;
     }
     (mkIf shimOn {
-      environment.systemPackages = [ shimPackage ];
-      environment.etc."flatnix/apps.json".source = shimIndex;
+      environment = {
+        systemPackages = [ shimPackage ];
+        # also ahead of every profile in PATH (the login shell's, and the
+        # systemd user manager's through /etc/pam/environment and
+        # environment.d): a `flatpak` in a user's profile
+        # (users.users.*.packages, Home Manager, `nix profile install`)
+        # would otherwise come first, and the portal-written lines would
+        # reach it unbound
+        profiles = lib.mkBefore [ "${shimPackage}" ];
+        etc."flatnix/apps.json".source = shimIndex;
+      };
     })
     (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {
       warnings = [ (shimWiring.offWarning "services.flatpak.enable is on.") ];

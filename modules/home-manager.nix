@@ -175,7 +175,9 @@ let
   # it is added to home.packages by the `apply` below, with an index of the
   # (wrapped) packages before it, so nothing refers to itself. `null`: it
   # yields to a host flatpak found at run time (owner decision: opt-in next
-  # to Flatpak), and activation warns when there is one.
+  # to Flatpak), and activation warns when there is one; when it serves
+  # flatnix apps, activation warns if the systemd user manager's PATH does
+  # not find it first.
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
@@ -246,15 +248,19 @@ in
       security.flatnix.flatpakShim.active =
         if insideNixOS then osCfg.flatpakShim.active or false else shimOn;
     }
-    (lib.mkIf (shimOn && shimAsked == null) {
+    (lib.mkIf shimOn {
       home.activation.flatnixFlatpakShim = {
-        after = [ ];
-        before = [ "writeBoundary" ];
-        data = shimWiring.hostFlatpakCheck (
-          shimWiring.offWarning ''
-            a host flatpak is installed
-              (@FOUND@).''
-        );
+        after = [ "installPackages" ];
+        before = [ ];
+        data = shimWiring.hmActivationCheck {
+          yieldWarning =
+            if shimAsked == null then
+              shimWiring.offWarning ''
+                a host flatpak is installed
+                  (@FOUND@).''
+            else
+              null;
+        };
       };
     })
     (lib.mkIf cfg.enable (
