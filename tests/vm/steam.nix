@@ -32,7 +32,9 @@
 #     same app ID with its own instance, same pid namespace; a plain
 #     relaunch equals a fresh launch, NO_NETWORK removes network; caller
 #     variables reach only the payload; bad usr-fds (non-O_PATH, a file,
-#     reserved /usr) exit 125.
+#     reserved /usr) exit 125, and so do a usr-fd and an app-fd of a tree
+#     with a path below it that Steam's sandbox hides (bwrap would mount
+#     the host's tree there; security review).
 #
 # Not covered (needs the network or real hardware; tests/vm/README.md):
 # the Steam client after its first update, steamwebhelper, login, games,
@@ -121,7 +123,11 @@ in
       };
       security.flatnix = {
         enable = true;
-        apps.steam.envPassthrough = common.probeEnv;
+        apps.steam = {
+          envPassthrough = common.probeEnv;
+          # a path Steam's sandbox hides, below a tree it can see
+          permissions = [ "--nofilesystem=~/.var/app/com.valvesoftware.Steam/vmtest-pv/secret" ];
+        };
       };
       # a fake controller-style device node source: uinput (steam-hardware)
       boot.kernelModules = [ "uinput" ];
@@ -342,6 +348,21 @@ in
               spec = {"argv": [bad], "flags": 0}
               c = json.loads(inside(f"{T}-spawnclient {_shlex.quote(json.dumps(spec))}").strip().splitlines()[-1])["calls"][0]
               soft(c["status"] == 125 << 8, f"relaunch argv[0] {bad!r}: {c}")
+          # a tree with a path below it that the caller has hidden: bwrap
+          # would mount the host's tree, so the relaunch would see it
+          PV = f"{DATA}/vmtest-pv"
+          alice(f"mkdir -p {PV}/secret {PV}/bin && echo TOPSECRET > {PV}/secret/key.txt")
+          seen = json.loads(inside(f"{T}-spawnprobe ref exit 0 {PV}/secret/key.txt").splitlines()[0])
+          check(not seen["readable"][f"{PV}/secret/key.txt"].startswith("TOPSECRET"),
+                "Steam's sandbox reads its hidden path itself")
+          for what, extra, probe in [
+              ("usr-fd above a hidden path", {"usr_fd": {"path": PV}}, "/usr/secret/key.txt"),
+              ("app-fd above a hidden path", {"app_fd": {"path": PV}}, "/app/secret/key.txt"),
+          ]:
+              spec = {"argv": [f"{T}-spawnprobe", "hidden", "exit", "0", probe], "flags": 0, **extra}
+              c = json.loads(inside(f"{T}-spawnclient {_shlex.quote(json.dumps(spec))}").strip().splitlines()[-1])["calls"][0]
+              leaked = str(((c["probe"] or {}).get("readable") or {}).get(probe, "")).startswith("TOPSECRET")
+              soft(not leaked and (c["status"] == 125 << 8 or c["error"] is not None), f"{what}: {c}")
           left = sh(f"ls /run/user/{UID}/.flatnix/instances || true").split()
           machine.log(f"records after the relaunches: {left}")
 

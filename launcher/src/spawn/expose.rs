@@ -250,15 +250,23 @@ pub fn check(
     })
 }
 
-/// `--usr-fd`/`--app-fd` of a relaunch (docs/spawn.md 5.3, 5.7): rules 1-3
-/// and 5 of `check`, with a directory required; always mounted read-only.
-/// Returns the verified fd and the caller-side path.
-pub fn check_tree(fd: RawFd, what: &str, caller_root: &OwnedFd, rec: &Record, uid: u32) -> Result<Exposed> {
+/// `--usr-fd`/`--app-fd` of a relaunch (docs/spawn.md 5.3, 5.7): rules 1-3,
+/// 5 and 6 of `check`, with a directory required; always mounted
+/// read-only (`<usr>/etc` lies below the checked tree). Returns the
+/// verified fd and the caller-side path.
+pub fn check_tree(
+    fd: RawFd,
+    what: &str,
+    caller_root: &OwnedFd,
+    rec: &Record,
+    mounts: &[String],
+    uid: u32,
+) -> Result<Exposed> {
     let st = sys::fstat(fd).map_err(|e| refuse(format!("{} fd {}: {}", what, fd, e)))?;
     if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
         return Err(refuse(format!("{} fd {} is not a directory", what, fd)));
     }
-    let e = check(fd, false, caller_root, rec, uid).map_err(|e| refuse(format!("{}: {}", what, e.msg)))?;
+    let e = check(fd, false, caller_root, rec, mounts, uid).map_err(|e| refuse(format!("{}: {}", what, e.msg)))?;
     Ok(e)
 }
 

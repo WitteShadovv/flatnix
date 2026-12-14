@@ -71,6 +71,8 @@ pub struct Relaunch<'a> {
     /// O_PATH dir fd of the caller's /proc/<pid>/root, and that pid.
     pub caller_proc_root: &'a OwnedFd,
     pub caller_pid: libc::pid_t,
+    /// pidfd of `caller_pid` (checked again after the namespace fds).
+    pub caller_pidfd: &'a OwnedFd,
     pub clear_env: bool,
     pub env: Vec<(String, String)>,
     pub unset_env: Vec<String>,

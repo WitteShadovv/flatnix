@@ -1285,6 +1285,11 @@ fn prepare_full(
     // [+] relaunch: pid namespace of / below the caller (docs/spawn.md 5.8)
     if let Some(r) = &rl {
         relaunch::add_pidns_args(&mut bw, pid_mode, r.caller_proc_root, r.caller_pid)?;
+        // the namespace fds were opened by pid: the caller must still be the
+        // process its pidfd refers to
+        if !dry && !crate::spawn::sys::pidfd_alive(r.caller_pidfd) {
+            return Err(Error::usage("the caller sandbox exited"));
+        }
     }
 
     // ---- J: late sockets ----

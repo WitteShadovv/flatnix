@@ -226,7 +226,7 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
     }
 
     if req.is_relaunch() {
-        return handle_relaunch(&req, &caller, dry);
+        return commit(handle_relaunch(&req, &caller, dry), &caller.real_rt);
     }
 
     // permissions
@@ -383,15 +383,29 @@ fn handle_relaunch(
     let mut exposes = Vec::new();
     for (fds, writable) in [(&req.bind_fds, true), (&req.ro_bind_fds, false)] {
         for fd in fds {
-            exposes.push(expose::check(*fd, writable, &caller.root, rec, uid)?);
+            exposes.push(expose::check(*fd, writable, &caller.root, rec, &caller.mounts, uid)?);
         }
     }
     let usr = match req.usr_fd {
-        Some(fd) => Some(expose::check_tree(fd, "usr-fd", &caller.root, rec, uid)?),
+        Some(fd) => Some(expose::check_tree(
+            fd,
+            "usr-fd",
+            &caller.root,
+            rec,
+            &caller.mounts,
+            uid,
+        )?),
         None => None,
     };
     let app = match (req.app_fd, req.empty_app) {
-        (Some(fd), _) => crate::run::relaunch::App::Tree(expose::check_tree(fd, "app-fd", &caller.root, rec, uid)?),
+        (Some(fd), _) => crate::run::relaunch::App::Tree(expose::check_tree(
+            fd,
+            "app-fd",
+            &caller.root,
+            rec,
+            &caller.mounts,
+            uid,
+        )?),
         (None, true) => crate::run::relaunch::App::Empty,
         (None, false) => crate::run::relaunch::App::None,
     };
@@ -429,6 +443,7 @@ fn handle_relaunch(
             caller_root_id: &rec.root,
             caller_proc_root: &caller.root,
             caller_pid: caller.child_pid,
+            caller_pidfd: &caller.pidfd,
             clear_env: req.clear_env,
             env,
             unset_env: req.unset_env.clone(),
