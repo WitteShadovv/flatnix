@@ -25,6 +25,19 @@
 # EMPTY_APP|SHARE_PIDS as `steam-runtime-launch-client --app-path=
 # --share-pids`). Each must find libXtst.so.6 with both calls.
 #
+# Then a pressure-vessel-shaped relaunch (usr-fd, EMPTY_APP|SHARE_PIDS)
+# from Steam's sandbox, as Steam's steamrt64 client re-execs into the
+# SteamRT runtime: /usr is a runtime tree with a library only in
+# usr/lib/x86_64-linux-gnu and its own etc/ld.so.cache (ldconfig -r), and
+# its /lib64/ld-linux-x86-64.so.2 is the FHS root's Nix glibc loader (as
+# pressure-vessel takes glibc over from the graphics provider, the FHS
+# root at /run/parent). That loader reads <glibc>/etc/ld.so.cache, which
+# must lead to the running /etc/ld.so.cache: once a plain file in the
+# tree, once pressure-vessel's Flatpak-mode chain (etc/ld.so.cache ->
+# $XDG_RUNTIME_DIR/pressure-vessel/ldso/ld.so.cache -> runtime-ld.so.cache
+# -> /etc/runtime-ld.so.cache). The probe must find the library with
+# dlopen and dlmopen, and <glibc>/etc must be read-only.
+#
 # Not covered (needs the network): the Steam client after its update
 # (steamrt64/steam loading steamrt64/steamui.so), see tests/vm/README.md.
 {
@@ -122,6 +135,20 @@ let
     desktopId = "flatnix-vmtest-libtools";
   };
 
+  # A runtime /usr as pressure-vessel passes with usr-fd: a 64-bit library
+  # that only this tree has, in the Debian multiarch directory, and the
+  # tree's own etc/ld.so.conf and etc/ld.so.cache (built for the tree's
+  # paths as seen at /usr, as a Steam Linux Runtime ships one).
+  rtLib = "libflatnixrt.so.1";
+  rtTree = pkgs.runCommandCC "flatnix-vmtest-runtime-tree" { } ''
+    mkdir -p $out/usr/lib/x86_64-linux-gnu $out/usr/etc
+    echo 'int flatnix_rt(void) { return 42; }' > rt.c
+    $CC -shared -fPIC -Wl,-soname,${rtLib} -o $out/usr/lib/x86_64-linux-gnu/${rtLib} rt.c
+    echo /usr/lib/x86_64-linux-gnu > $out/usr/etc/ld.so.conf
+    ${pkgs.glibc.bin}/bin/ldconfig -X -r $out -f /usr/etc/ld.so.conf -C /usr/etc/ld.so.cache
+    ${pkgs.glibc.bin}/bin/ldconfig -r $out -C /usr/etc/ld.so.cache -p | grep -F ${rtLib}
+  '';
+
   mkEnv =
     name: multiArch:
     pkgs.buildFHSEnv {
@@ -177,6 +204,8 @@ in
         singleEnv = "${singleEnv}";
         steamRun = "${nodes.machine.programs.steam.package.run}";
         tools = "${tools}";
+        rtTree = "${rtTree}";
+        inherit rtLib;
       }
       // common.nodeCfg nodes
     )
@@ -253,5 +282,61 @@ in
           bad = [f"{label}: {call} {p[call]['error']}" for label, p in results.items()
                  for call in ("dlopen", "dlmopen") if not p[call]["ok"]]
           check(bad == [], "libXtst.so.6 not found:\n" + "\n".join(bad))
+
+      with subtest("pressure-vessel-shaped relaunch (usr-fd): Nix glibc reads the running /etc/ld.so.cache"):
+          LIB = CFG["rtLib"]
+          XRD = f"/run/user/{UID}"
+          RTBASE = f"{HOME}/.var/app/com.valvesoftware.Steam/vmtest-fhs-rt"
+          # the FHS root's 64-bit glibc (fhs.glibcEtc lists 64- and 32-bit)
+          glibcs = [g[: -len("/etc")] for g in prof["fhs"]["glibcEtc"]]
+          g64 = [g for g in glibcs if sh(f"test -e {g}/lib/ld-linux-x86-64.so.2 && echo y || true").strip() == "y"]
+          check(g64 != [], f"no 64-bit glibc in fhs.glibcEtc {prof['fhs']['glibcEtc']}")
+          G = g64[0]
+          rt_results: dict = {}
+          for variant in ("runtime cache", "pressure-vessel ldso links"):
+              rt = f"{RTBASE}/{variant.split()[0]}"
+              setup = (f"rm -rf {rt} && mkdir -p {rt} && cp -r --no-preserve=mode,ownership {CFG['rtTree']}/usr {rt}/ "
+                       f"&& mkdir -p {rt}/usr/lib64 && ln -s {G}/lib/ld-linux-x86-64.so.2 {rt}/usr/lib64/ld-linux-x86-64.so.2")
+              inner = ""
+              if variant.startswith("pressure-vessel"):
+                  # pressure-vessel/runtime.c bind_runtime_ld_so (Flatpak mode):
+                  # the runtime's files renamed, links into the per-app
+                  # $XDG_RUNTIME_DIR that the relaunch shares
+                  for f in ("ld.so.cache", "ld.so.conf"):
+                      setup += (f" && mv {rt}/usr/etc/{f} {rt}/usr/etc/runtime-{f}"
+                                f" && ln -s {XRD}/pressure-vessel/ldso/{f} {rt}/usr/etc/{f}")
+                  inner = ("mkdir -p $XDG_RUNTIME_DIR/pressure-vessel/ldso && cd $XDG_RUNTIME_DIR/pressure-vessel/ldso "
+                           "&& for f in ld.so.cache ld.so.conf; do ln -sfn /etc/runtime-$f runtime-$f && ln -sfn runtime-$f $f; done "
+                           "&& cd && ")
+              alice(setup)
+              script = (
+                  "export PATH=/run/parent/usr/bin; "
+                  f"echo '== <glibc>/etc'; ls -la {G}/etc; readlink {G}/etc/ld.so.cache {G}/etc/ld.so.conf /etc/ld.so.cache; "
+                  f"readlink -f {G}/etc/ld.so.cache; cat {G}/etc/ld.so.conf; "
+                  f"( : > {G}/etc/flatnix-write-test ) 2>/dev/null && echo glibc-etc-writable; "
+                  f"echo '== LD_DEBUG=libs'; LD_DEBUG=libs /run/parent/usr/bin/flatnix-vmtest-dlprobe {LIB} 2>&1 | grep -v '^{{' | head -n 40; "
+                  f"exec /run/parent/usr/bin/flatnix-vmtest-dlprobe {LIB}"
+              )
+              spec = {"argv": ["/run/parent/usr/bin/bash", "-c", script], "cwd": HOME,
+                      "flags": EMPTY_APP | SHARE_PIDS | NOTIFY_START,
+                      "unset_env": ["LD_LIBRARY_PATH", "LD_PRELOAD"],
+                      "usr_fd": {"path": f"{rt}/usr"}}
+              status, out = machine.execute(as_alice(
+                  f"{run} --profile {prof_path} -- bash -c "
+                  + shlex.quote(f"source {init}; source /etc/profile; PATH=''${{PATH#/run/wrappers/bin:}}; "
+                                f"{inner}exec {client} {shlex.quote(json.dumps(spec))}") + " 2>&1"))
+              rep = json.loads([ln for ln in out.splitlines() if ln.startswith("{")][-1])
+              c = rep["calls"][0]
+              machine.log(f"===== {variant} (exit {status}, call status {c['status']}, error {c['error']}) =====\n{c['output']}")
+              check(c["error"] is None, f"{variant}: Spawn failed: {c['error']}\n{out}")
+              check("glibc-etc-writable" not in c["output"], f"{variant}: {G}/etc is writable in the relaunch")
+              rt_results[variant] = probe_line(c["output"])
+          machine.log(json.dumps(rt_results, indent=1))
+          bad = [f"{label}: {call} {p[call]['error']}" for label, p in rt_results.items()
+                 for call in ("dlopen", "dlmopen") if not p[call]["ok"]]
+          check(bad == [], f"{LIB} (runtime /usr) not found by the FHS root's glibc:\n" + "\n".join(bad))
+          for label, p in rt_results.items():
+              for call in ("dlopen", "dlmopen"):
+                  check(p[call]["path"] == f"/usr/lib/x86_64-linux-gnu/{LIB}", f"{label}: {call} {p[call]}")
     '';
 }
