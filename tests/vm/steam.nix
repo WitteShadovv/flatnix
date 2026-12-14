@@ -5,8 +5,8 @@
 # user enables it (unfree Steam from a second nixpkgs instance with
 # allowUnfreePredicate; the VM's own pkgs stay free); the module wraps
 # `steam` as com.valvesoftware.Steam (Flathub permissions) in FHS mode with
-# spawn = all; flatpak-portal is the real one (services.flatpak.enable, mode
-# B). A test-tools package (checker, probes, Spawn client) and a 32-bit test
+# spawn = all; flatpak-portal is the real one, run by flatnix's own
+# flatnix-flatpak-portal.service (the default mode A). A test-tools package (checker, probes, Spawn client) and a 32-bit test
 # program go into the Steam root through programs.steam.extraPackages, as
 # users add tools there.
 #
@@ -112,7 +112,6 @@ in
         common.sessionModule
       ];
       virtualisation.memorySize = lib.mkForce 3072;
-      services.flatpak.enable = true;
       programs.steam = {
         enable = true;
         package = pkgsSteam.steam;

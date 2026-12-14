@@ -2,13 +2,14 @@
 
 Status: **P1 sandbox mode implemented** (2026-12-13): instance records,
 `FLATNIX_INSTANCE_ID`, `flatnix-spawn` with pass-through, identity checks,
-sandbox-mode sub-instances and the module wiring (both modes), tested by
-unit tests and `vm-spawn`. **P3 implemented** (2026-12-13): FHS mode
-(architecture.md §6.13), relaunch mode with `usr-fd`/`app-fd`/`EMPTY_APP`/
-`SHARE_PIDS` and `/run/parent`, Steam as `com.valvesoftware.Steam` with
-`spawn = all`, Steam out of the built-in excludes; tested by unit tests and
-`vm-steam-fhs` (offline). Not implemented yet: zypak (P2). §12 and §13 list
-where the code differs from this design. This document is binding
+sandbox-mode sub-instances and the module wiring (both modes: flatnix's
+own portal by default, the Flatpak interception as an opt-in), tested by
+unit tests, `vm-spawn` and `vm-spawn-intercept`. **P3 implemented**
+(2026-12-13): FHS mode (architecture.md §6.13), relaunch mode with
+`usr-fd`/`app-fd`/`EMPTY_APP`/`SHARE_PIDS` and `/run/parent`, Steam out of
+the built-in excludes; tested by unit tests and `vm-steam-fhs` (offline).
+Not implemented yet: zypak (P2). §12 and §13 list where the code differs
+from this design. This document is binding
 for the implementation of `org.freedesktop.portal.Flatpak` Spawn support,
 Chromium/Electron sandboxing through zypak, and FHS-environment apps such
 as Steam. `docs/architecture.md` §9 and `docs/interfaces.md` §6 summarise
@@ -35,6 +36,7 @@ program and need a test before anybody builds on them.
 |---|---|---|
 | D1 | Who owns `org.freedesktop.portal.Flatpak`? | **Upstream `flatpak-portal`**, always. flatnix does not own any portal bus name. |
 | D2 | How does flatnix plug in? | flatpak-portal runs `$FLATPAK run …` for every Spawn. flatnix sets `FLATPAK` to its own Rust binary **`flatnix-spawn`**. For flatnix callers it starts the sub-sandbox itself; for every other caller it `execv`s the real `flatpak` with argv, envp and fds unchanged (§2). |
+| D2a | Whose flatpak-portal? (owner decision, 2026-12-14) | **By default flatnix's own** (`flatnix-flatpak-portal.service`, mode A): Spawn is on for flatnix apps and the system's Flatpak is not touched. Routing the system Flatpak's `flatpak-portal.service` through `flatnix-spawn` (mode B) is an **opt-in**, `security.flatnix.spawn.interceptFlatpakPortal`. The two cannot share the bus name, so with `services.flatpak.enable` and neither choice made, evaluation fails with a message naming both (§2.2). |
 | D3 | Rust D-Bus service `flatnix-portal`? | **Rejected** (§2.3). Its role is split between flatpak-portal (D-Bus, caller lookup, fd validation, signals) and `flatnix-spawn` (policy and sandbox construction). |
 | D4 | Caller identity | flatpak-portal's lookup (proxy pid → `/.flatpak-info`, the I2 model) plus flatnix's own checks: instance record, `.ref` lock, bwrapinfo child pid, pidfd and that process's `/.flatpak-info` (§3). |
 | D5 | Sub-sandbox construction | in-process library entry `flatnix::spawn` of the launcher crate, the same code as `flatnix-run`. No new user-facing `flatnix-run` flag and no CLI re-serialisation of caller data (§5). |
@@ -163,12 +165,34 @@ must serve both real Flatpak callers and flatnix callers:
 
 ### 2.2 Wiring (modules)
 
+Spawn for flatnix apps is on by default (`spawn.enable`). The default is
+**mode A**: flatnix runs its own copy of flatpak-portal for flatnix apps
+and leaves any Flatpak installation alone. **Mode B** (the system
+Flatpak's portal starts `flatnix-spawn`) is an opt-in,
+`spawn.interceptFlatpakPortal` (owner decision D2a).
+
 | setup | what the module does |
 |---|---|
-| **NixOS, `services.flatpak.enable = true`** (mode B) | drop-in for the existing user unit: `systemd.user.services.flatpak-portal.environment.FLATPAK = <flatnix-spawn config script>`. The real flatpak path baked into the script is `${config.services.flatpak.package}/bin/flatpak`. |
-| **NixOS without Flatpak** (mode A) | runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`): user unit `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<script>`) and a D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) through `services.dbus.packages`. The script has no real flatpak: non-flatnix callers are refused (there are none). |
+| **NixOS, default** (mode A, no `services.flatpak.enable`) | runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`): user unit `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<script>`) and a D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) through `services.dbus.packages`. The script has no real flatpak (`realFlatpak` null): non-flatnix callers are refused with 125. |
+| **NixOS, `services.flatpak.enable`, default** | nothing is wired, and evaluation fails with a message that names the two choices below: the system's flatpak-portal already owns `org.freedesktop.portal.Flatpak` (§2.4). |
+| **NixOS, `services.flatpak.enable` + `interceptFlatpakPortal = true`** (mode B, opt-in) | drop-in for the existing user unit: `systemd.user.services.flatpak-portal.environment.FLATPAK = <flatnix-spawn config script>`. The real flatpak path baked into the script is `spawn.realFlatpak`, by default `${config.services.flatpak.package}/bin/flatpak`. No unit or D-Bus file of flatnix's own. `interceptFlatpakPortal` without `services.flatpak.enable` fails evaluation (there is no unit to intercept). |
+| **NixOS, `services.flatpak.enable` + `spawn.enable = false`** | nothing; Flatpak untouched, no Spawn for flatnix apps. |
 | **Home Manager inside NixOS** | nothing extra; the NixOS module did it. |
-| **Home Manager standalone** | `spawn.enable` defaults to `false`, because HM cannot see whether a system Flatpak exists. With `spawn.enable = true` the user sets `spawn.realFlatpak` (path or `null`); HM writes the unit to `~/.config/systemd/user/` and the service file to `$XDG_DATA_HOME/dbus-1/services/` (mode A, which then also serves real Flatpak apps through `realFlatpak`). |
+| **Home Manager standalone** | mode A as above: HM writes the unit to `~/.config/systemd/user/` and the service file to `$XDG_DATA_HOME/dbus-1/services/`. HM cannot see a host Flatpak at evaluation time, so an activation step (before `writeBoundary`) looks for another `org.freedesktop.portal.Flatpak.service` (the `<servicedir>`s of `/etc/dbus-1/session.conf` and `/usr/share/dbus-1/session.conf`, `$XDG_DATA_DIRS`, `/usr/local/share`, `/usr/share`, `/run/current-system/sw/share`; flatnix's own files are skipped) and fails with the same two choices if it finds one, since flatnix's file in `$XDG_DATA_HOME` would shadow it. With `interceptFlatpakPortal = true` (requires `spawn.realFlatpak`) the check is skipped and flatnix's portal also serves real Flatpak apps through `realFlatpak`. `realFlatpak` without `interceptFlatpakPortal` is an evaluation error on both platforms. |
+
+How a flatnix app reaches the service in mode A: zypak, pressure-vessel
+and `flatpak-spawn` call the well-known name
+`org.freedesktop.portal.Flatpak` on the session bus. Inside the sandbox
+that bus is the instance's xdg-dbus-proxy, which allows
+`--call=org.freedesktop.portal.*=*` and
+`--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*`
+(`launcher/src/run/proxy.rs`, as Flatpak), so the call reaches the host
+bus. There D-Bus activation finds flatnix's service file and starts
+`flatnix-flatpak-portal.service`; `SpawnStarted`/`SpawnExited` are
+unicast signals to the caller's connection, which the proxy passes. The
+portal identifies the caller through the proxy's pid exactly as in mode B
+(§3.1). Nothing in the client or the proxy rules differs between the two
+modes; only which unit owns the name does.
 
 Why a store program: flatpak-portal starts `$FLATPAK` with **the caller
 instance's `run-environ` as envp**, not with its own environment
@@ -187,7 +211,7 @@ A running portal keeps its old `FLATPAK` until it exits. flatpak-portal
 exits by itself when it has no children and no update monitors
 (`idle_timeout_cb`), and D-Bus activation then starts it with the current
 unit; the README also tells users to run `systemctl --user restart
-flatpak-portal` (mode A: `flatnix-flatpak-portal`) once after a switch that
+flatnix-flatpak-portal` (mode B: `flatpak-portal`) once after a switch that
 changes the script.
 
 Assertions: flatpak-portal ≥ 1.18.6 (1.19.x: ≥ 1.19.4), which covers
@@ -220,6 +244,31 @@ bwrap of the portal package not setuid (else `supports` lacks
 
 Revisit 1 only if flatpak-portal's command-line grammar becomes a
 maintenance problem, or to drop the `pkgs.flatpak` dependency in mode A.
+
+### 2.4 Mode A next to a system Flatpak
+
+With `services.flatpak.enable`, mode A and the system's flatpak-portal
+would both own `org.freedesktop.portal.Flatpak`. Ways to run both were
+looked at; none keeps real Flatpak apps untouched and gives flatnix apps
+Spawn:
+
+* **Both service files installed.** A session bus has one owner per name;
+  which file D-Bus activates depends on the order of its service
+  directories, so one side silently loses Spawn (flatnix apps would reach
+  the real `flatpak run`, which knows no `org.flatnix.Platform`).
+* **flatnix's portal owns the name and passes other callers on.** That
+  routes real Flatpak apps through `flatnix-spawn` too: mode B under
+  another unit name, which the owner wants opt-in.
+* **flatnix apps use another name.** zypak and pressure-vessel hard-code
+  the name, pressure-vessel is downloaded by Steam, and xdg-dbus-proxy
+  cannot rename (§2.3, 2 and 3).
+* **A second bus for flatnix sandboxes.** The sandbox's session bus is its
+  one proxy socket, which also carries every other portal (§2.3, 4).
+
+So the module makes the user choose (D2a): the build fails with a message
+naming `spawn.interceptFlatpakPortal = true` (mode B) and
+`spawn.enable = false`. Standalone Home Manager makes the same check at
+activation time (§2.2).
 
 ---------------------------------------------------------------------------
 ## 3. Caller identification and authentication
@@ -877,7 +926,7 @@ Until then the module's warning about excluded launchers stays.
   `command.wrapper`, `fhs`.
 * manifest: `innerSandbox` per group, `fhs` (dropped args), reason
   `chromium-own-sandbox`.
-* module: `security.flatnix.spawn.{enable,defaultAccess,maxInstances,flatpakPortalPackage,realFlatpak}`,
+* module: `security.flatnix.spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,flatpakPortalPackage,realFlatpak}`,
   `security.flatnix.chromiumSandbox.{browsers,electron}`,
   `apps.<name>.{spawn,chromiumSandbox}`, `security.flatnix.fhs.enable`.
 * flake: `packages.<system>.zypak`; checks `spawn-units`, `vm-spawn`,
@@ -969,7 +1018,9 @@ the test enables `allowUnfreePredicate` for it).
 
 ### 10.2 `vm-spawn` (Spawn integration and hostile callers)
 
-Real flatpak-portal (mode A, then mode B with `services.flatpak.enable`),
+Real flatpak-portal, in mode A (`vm-spawn`, the default wiring) and in
+mode B (`vm-spawn-intercept`: `services.flatpak.enable` and
+`interceptFlatpakPortal`; the same checks),
 test apps with `spawn = none|sandbox|all`, a Python Gio client
 (`tests/vm/spawnclient.py`) that issues raw `Spawn` calls with fd lists and
 options, and the existing probe and checker in caller and sub-instance.
@@ -1017,7 +1068,7 @@ options, and the existing probe and checker in caller and sub-instance.
     FHS tree in the caller's data dir, `EMPTY_APP`, `SHARE_PIDS`: `/usr` is
     that tree, `/run/parent/usr` the caller's, same pid namespace, same app
     ID; `spawn = sandbox` caller asking for a relaunch → 125.
-11. Pass-through (mode B): `flatnix-spawn` invoked as flatpak-portal would
+11. Pass-through (both modes): `flatnix-spawn` invoked as flatpak-portal would
     for a non-flatnix caller, with `realFlatpak` pointing at a recording
     stub: argv, environ and open fds are identical to the input. (Real
     Flathub apps cannot be installed offline; no real Flatpak app of the
@@ -1169,9 +1220,18 @@ Where P1 differs from, or narrows, the design above:
 * `flatnix-spawn --print-bwrap-args` prints the sub-sandbox's argv after the
   full identity checks (debugging aid; `vm-spawn` uses it for the
   hostile-identity cases).
-* Mode A (no `services.flatpak.enable`) is evaluated by the flake checks but
-  `vm-spawn` runs mode B only: the VM session module installs flatpak's own
-  D-Bus service file, which mode A's would duplicate.
+* Mode A is the default and what `vm-spawn` runs; mode B
+  (`interceptFlatpakPortal`) runs as `vm-spawn-intercept`. The VM session
+  module installs only flatpak-session-helper's D-Bus service file and
+  unit (not flatpak's portal), unless the test enables
+  `services.flatpak`. `eval-spawn-modes` checks the wiring of every row of
+  §2.2's table.
+* A NixOS system that installs the `flatpak` package without
+  `services.flatpak.enable` (e.g. in `environment.systemPackages`) gets
+  flatpak's `org.freedesktop.portal.Flatpak.service` next to flatnix's, and
+  which one the bus activates is not defined. The module does not detect
+  that (it would have to look into packages); use `services.flatpak.enable`
+  with one of the two choices instead.
 
 ---------------------------------------------------------------------------
 ## 13. Implementation notes (P3: relaunch mode, Steam)

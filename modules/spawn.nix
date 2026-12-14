@@ -34,6 +34,7 @@ let
       '';
 
   portalPackage = cfg.spawn.flatpakPortalPackage;
+  unitName = "flatnix-flatpak-portal";
 
   portalVersionSafe =
     v: (lib.versionAtLeast v "1.18.6" && lib.versionOlder v "1.19") || lib.versionAtLeast v "1.19.4";
@@ -44,22 +45,86 @@ in
   # The value of FLATPAK for flatpak-portal.
   flatpakProgram = "${program}/bin/flatnix-spawn-program";
 
-  # Mode A (no system Flatpak): flatnix runs the portal itself.
-  unitName = "flatnix-flatpak-portal";
+  # Mode A (the default): flatnix runs the portal itself, for flatnix apps.
+  inherit unitName;
   execStart = "${portalPackage}/libexec/flatpak-portal";
 
   dbusService = pkgs.writeTextDir "share/dbus-1/services/org.freedesktop.portal.Flatpak.service" ''
     [D-BUS Service]
     Name=org.freedesktop.portal.Flatpak
     Exec=${portalPackage}/libexec/flatpak-portal
-    SystemdService=flatnix-flatpak-portal.service
+    SystemdService=${unitName}.service
   '';
 
   dbusServiceText = ''
     [D-BUS Service]
     Name=org.freedesktop.portal.Flatpak
     Exec=${portalPackage}/libexec/flatpak-portal
-    SystemdService=flatnix-flatpak-portal.service
+    SystemdService=${unitName}.service
+  '';
+
+  # Default mode with a system Flatpak (docs/spawn.md 2.2): both would own
+  # org.freedesktop.portal.Flatpak, the name every Spawn client (zypak,
+  # pressure-vessel, flatpak-spawn) hard-codes and xdg-dbus-proxy cannot
+  # rename. One of the two must give way, and that is the user's choice.
+  conflictMessage = ''
+    security.flatnix.spawn: services.flatpak.enable is on, so the system's
+    flatpak-portal owns org.freedesktop.portal.Flatpak. flatnix's own Spawn
+    service needs the same bus name (every Spawn client, e.g. zypak and
+    Steam's pressure-vessel, hard-codes it), and a session bus has only one
+    owner per name. Choose one:
+
+      security.flatnix.spawn.interceptFlatpakPortal = true;
+        The system's flatpak-portal starts flatnix-spawn (a drop-in on
+        flatpak-portal.service). flatnix apps get Spawn; Spawn calls of real
+        Flatpak apps are passed to the real flatpak with argv, environment
+        and fds unchanged.
+
+      security.flatnix.spawn.enable = false;
+        Flatpak stays untouched; flatnix apps get no Spawn (no zypak, no
+        flatpak-spawn --sandbox).
+
+    See docs/spawn.md section 2.2.
+  '';
+
+  # Standalone Home Manager cannot see a host Flatpak at evaluation time.
+  # Before the service file is linked, fail if any session service directory
+  # other than $XDG_DATA_HOME already has org.freedesktop.portal.Flatpak
+  # that is not flatnix's own: ours (in $XDG_DATA_HOME, searched first)
+  # would shadow it and refuse its real Flatpak apps.
+  hostPortalCheck = ''
+    flatnixServiceDirs() {
+      local conf d
+      for conf in /etc/dbus-1/session.conf /usr/share/dbus-1/session.conf; do
+        if [ -r "$conf" ]; then
+          ${pkgs.gnugrep}/bin/grep -o '<servicedir>[^<]*' "$conf" | ${pkgs.gnused}/bin/sed 's|^<servicedir>||' || true
+        fi
+      done
+      local IFS=:
+      for d in ''${XDG_DATA_DIRS:-/usr/local/share:/usr/share} /usr/local/share /usr/share /run/current-system/sw/share; do
+        if [ -n "$d" ]; then printf '%s/dbus-1/services\n' "$d"; fi
+      done
+    }
+    flatnixForeignPortal=
+    while IFS= read -r dir; do
+      f="$dir/org.freedesktop.portal.Flatpak.service"
+      if [ -e "$f" ] && ! ${pkgs.gnugrep}/bin/grep -qx 'SystemdService=${unitName}.service' "$f"; then
+        flatnixForeignPortal=$f
+        break
+      fi
+    done < <(flatnixServiceDirs)
+    if [ -n "$flatnixForeignPortal" ]; then
+      echo "security.flatnix.spawn: a host Flatpak provides org.freedesktop.portal.Flatpak:" >&2
+      echo "  $flatnixForeignPortal" >&2
+      echo "  flatnix's own Spawn service would shadow it and refuse the Spawn calls of" >&2
+      echo "  real Flatpak apps. Set one of:" >&2
+      echo "    security.flatnix.spawn.interceptFlatpakPortal = true; plus spawn.realFlatpak" >&2
+      echo "      (flatnix's portal then also serves real Flatpak apps, passing their calls" >&2
+      echo "      to that flatpak unchanged)" >&2
+      echo "    security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)" >&2
+      echo "  See docs/spawn.md section 2.2." >&2
+      exit 1
+    fi
   '';
 
   # Whether a flatpak-portal version may front flatnix-spawn: Spawn version

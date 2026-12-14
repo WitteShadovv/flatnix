@@ -157,8 +157,17 @@ let
     exec ${pkgs.dbus}/bin/dbus-update-activation-environment --systemd WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
   '';
 
+  # flatpak-session-helper alone (its D-Bus service file and user unit):
+  # without flatpak's own org.freedesktop.portal.Flatpak, which would compete
+  # with flatnix's portal (spawn.enable, docs/spawn.md 2.2) for the name.
+  flatpakSessionHelper = pkgs.runCommand "vmtest-flatpak-session-helper" { } ''
+    mkdir -p $out/share/dbus-1/services $out/lib/systemd/user
+    ln -s ${pkgs.flatpak}/share/dbus-1/services/org.freedesktop.Flatpak.service $out/share/dbus-1/services/
+    ln -s ${pkgs.flatpak}/lib/systemd/user/flatpak-session-helper.service $out/lib/systemd/user/
+  '';
+
   sessionModule =
-    { lib, ... }:
+    { config, lib, ... }:
     {
       users.users.${user} = {
         isNormalUser = true;
@@ -177,16 +186,16 @@ let
 
       # flatpak-session-helper (org.freedesktop.Flatpak, the name behind
       # `flatpak-spawn --host`) is activatable on the session bus, so the
-      # sandbox's failure to reach it is a real check. flatpak has no desktop
-      # entry, so flatnix leaves it unwrapped.
-      services.dbus.packages = [ pkgs.flatpak ];
+      # sandbox's failure to reach it is a real check. With
+      # services.flatpak.enable the whole flatpak package provides it.
+      services.dbus.packages = lib.mkIf (!config.services.flatpak.enable) [ flatpakSessionHelper ];
 
       # Not in systemPackages on purpose: present in the store, absent from
       # every test app's closure (negative /nix/store check).
       system.extraDependencies = [ pkgs.hello ];
 
       systemd = {
-        packages = [ pkgs.flatpak ];
+        packages = lib.mkIf (!config.services.flatpak.enable) [ flatpakSessionHelper ];
 
         # xdg-desktop-portal.service is Requisite= graphical-session.target,
         # which refuses manual start; a session target that binds it is the

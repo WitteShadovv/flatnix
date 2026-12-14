@@ -1587,10 +1587,14 @@ analysis of the clients and the test plan are in
   sub-instance in-process for flatnix callers and `execv`s the real
   `flatpak` unchanged for every other caller (spawn.md §2, §4.1). No own
   D-Bus service (rejected alternatives: spawn.md §2.3).
-* Wiring: with `services.flatpak.enable`, a drop-in on the existing
-  `flatpak-portal.service`; without, flatnix runs flatpak-portal from
-  `pkgs.flatpak` as `flatnix-flatpak-portal.service` with a D-Bus service
-  file. Standalone Home Manager: off by default (spawn.md §2.2).
+* Wiring: by default flatnix runs flatpak-portal from `pkgs.flatpak` as
+  `flatnix-flatpak-portal.service` with a D-Bus service file, for flatnix
+  apps only; a Flatpak installation is not touched. Opt-in
+  (`spawn.interceptFlatpakPortal`, needs `services.flatpak.enable`): a
+  drop-in on the system's `flatpak-portal.service` instead. With
+  `services.flatpak.enable` and no choice, evaluation fails (one bus name;
+  spawn.md §2.2, §2.4). Standalone Home Manager checks for a host Flatpak's
+  portal at activation.
 * Caller identity: the portal's proxy-pid → `/.flatpak-info` lookup (the
   I2 model), then `FLATNIX_INSTANCE_ID` from the caller instance's
   `run-environ`, the `.ref` lock, `info`, a new per-instance record

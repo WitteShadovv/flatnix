@@ -114,13 +114,20 @@ let
         { lib, ... }:
         {
           options = {
-            home.packages = lib.mkOption {
-              type = lib.types.listOf lib.types.package;
-              default = [ ];
-            };
-            home.file = lib.mkOption {
-              type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
-              default = { };
+            home = {
+              packages = lib.mkOption {
+                type = lib.types.listOf lib.types.package;
+                default = [ ];
+              };
+              file = lib.mkOption {
+                type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+                default = { };
+              };
+              # the host-portal check of the default Spawn mode
+              activation = lib.mkOption {
+                type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+                default = { };
+              };
             };
             assertions = lib.mkOption {
               type = lib.types.listOf lib.types.unspecified;
@@ -130,7 +137,7 @@ let
               type = lib.types.listOf lib.types.str;
               default = [ ];
             };
-            # spawn.enable (standalone mode A wiring)
+            # Spawn (standalone mode A wiring)
             systemd.user.services = lib.mkOption {
               type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
               default = { };
@@ -142,7 +149,6 @@ let
           };
           config = {
             security.flatnix.enable = true;
-            security.flatnix.spawn.enable = true;
             home.packages = [
               pkgs.gnome-calculator
               pkgs.ripgrep
@@ -154,6 +160,19 @@ let
   };
   hmPkgs = hmStub.config.home.packages;
   hmFailed = lib.filter (a: !a.assertion) hmStub.config.assertions;
+  # the opt-in: flatnix's portal also serves real Flatpak apps
+  hmIntercept =
+    realFlatpak:
+    hmStub.extendModules {
+      modules = [
+        {
+          security.flatnix.spawn = {
+            interceptFlatpakPortal = true;
+            inherit realFlatpak;
+          };
+        }
+      ];
+    };
 
 in
 {
@@ -472,8 +491,92 @@ in
     assert lib.assertMsg (lib.hasSuffix "/bin/flatnix-spawn-program" (
       lib.findFirst (lib.hasPrefix "FLATPAK=") ""
         hmStub.config.systemd.user.services.flatnix-flatpak-portal.Service.Environment
-    )) "eval-home-manager-stub: spawn.enable does not wire flatpak-portal to flatnix-spawn";
+    )) "eval-home-manager-stub: Spawn (on by default) does not wire flatpak-portal to flatnix-spawn";
+    # default: flatnix apps only, and activation refuses to shadow a host
+    # Flatpak's portal
+    assert lib.assertMsg (lib.hasInfix "org.freedesktop.portal.Flatpak.service" (
+      hmStub.config.home.activation.flatnixSpawnHostPortal.data or ""
+    )) "eval-home-manager-stub: no host-portal check in the default Spawn mode";
+    assert lib.assertMsg (
+      (hmIntercept "/usr/bin/flatpak").config.home.activation == { }
+    ) "eval-home-manager-stub: host-portal check with interceptFlatpakPortal";
+    assert lib.assertMsg (
+      lib.filter (a: !a.assertion) (hmIntercept "/usr/bin/flatpak").config.assertions == [ ]
+    ) "eval-home-manager-stub: interceptFlatpakPortal with realFlatpak fails an assertion";
+    assert lib.assertMsg (lib.any (a: !a.assertion && lib.hasInfix "needs" a.message)
+      (hmIntercept null).config.assertions
+    ) "eval-home-manager-stub: interceptFlatpakPortal without realFlatpak is accepted";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
+
+  # Spawn modes (docs/spawn.md 2.2). Default: flatnix's own portal unit,
+  # the system Flatpak's flatpak-portal.service gets no drop-in, and with
+  # services.flatpak.enable evaluation fails with a message that names the
+  # two choices. interceptFlatpakPortal (needs services.flatpak.enable):
+  # the drop-in, no own unit.
+  eval-spawn-modes =
+    let
+      svcs = sys: sys.config.systemd.user.services;
+      failed = sys: lib.filter (a: !a.assertion) sys.config.assertions;
+      flatpakFLATPAK = sys: (svcs sys).flatpak-portal.environment.FLATPAK or null;
+      ownUnit = sys: (svcs sys) ? flatnix-flatpak-portal;
+      ownDbus =
+        sys:
+        lib.any (
+          p: lib.hasPrefix "org.freedesktop.portal.Flatpak.service" (p.name or "")
+        ) sys.config.services.dbus.packages;
+      withFlatpak = extra: mkSystem (lib.recursiveUpdate { services.flatpak.enable = true; } extra);
+      fpDefault = withFlatpak { security.flatnix.enable = true; };
+      fpIntercept = withFlatpak {
+        security.flatnix = {
+          enable = true;
+          spawn.interceptFlatpakPortal = true;
+        };
+      };
+      fpOff = withFlatpak {
+        security.flatnix = {
+          enable = true;
+          spawn.enable = false;
+        };
+      };
+      noFpIntercept = mkSystem {
+        security.flatnix = {
+          enable = true;
+          spawn.interceptFlatpakPortal = true;
+        };
+      };
+    in
+    assert lib.assertMsg (
+      ownUnit enabled && ownDbus enabled
+    ) "eval-spawn-modes: default without Flatpak has no flatnix-flatpak-portal unit or D-Bus file";
+    assert lib.assertMsg
+      (lib.hasSuffix "/bin/flatnix-spawn-program" enabled.config.systemd.user.services.flatnix-flatpak-portal.environment.FLATPAK)
+      "eval-spawn-modes: flatnix-flatpak-portal does not run flatnix-spawn";
+    assert lib.assertMsg (
+      flatpakFLATPAK enabled == null && flatpakFLATPAK fpDefault == null
+    ) "eval-spawn-modes: default mode adds a drop-in to flatpak-portal.service";
+    assert lib.assertMsg (
+      !(ownUnit fpDefault) && !(ownDbus fpDefault)
+    ) "eval-spawn-modes: default mode with Flatpak adds a competing portal";
+    assert lib.assertMsg (lib.any (a: lib.hasInfix "interceptFlatpakPortal = true" a.message) (
+      failed fpDefault
+    )) "eval-spawn-modes: default mode with services.flatpak.enable evaluates";
+    assert lib.assertMsg (failed fpIntercept == [ ] && failed fpOff == [ ])
+      "eval-spawn-modes: a valid choice fails: ${
+        toString (map (a: a.message) (failed fpIntercept ++ failed fpOff))
+      }";
+    assert lib.assertMsg (lib.hasSuffix "/bin/flatnix-spawn-program" (
+      toString (flatpakFLATPAK fpIntercept)
+    )) "eval-spawn-modes: interceptFlatpakPortal adds no drop-in";
+    assert lib.assertMsg (
+      !(ownUnit fpIntercept) && !(ownDbus fpIntercept)
+    ) "eval-spawn-modes: interceptFlatpakPortal also adds flatnix's own portal";
+    assert lib.assertMsg (
+      flatpakFLATPAK fpOff == null && !(ownUnit fpOff)
+    ) "eval-spawn-modes: spawn.enable = false still wires a portal";
+    assert lib.assertMsg (lib.any (a: lib.hasInfix "services.flatpak.enable: it changes" a.message) (
+      failed noFpIntercept
+    )) "eval-spawn-modes: interceptFlatpakPortal without services.flatpak.enable is accepted";
+    evalCheck "eval-spawn-modes" fpIntercept.config.systemd.user.services.flatpak-portal.environment.FLATPAK;
 
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.
