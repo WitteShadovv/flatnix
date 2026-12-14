@@ -203,6 +203,9 @@ of the wrapper's primary output):
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
       "launcher": false,               // entries of a launcher-only package (architecture.md 5.1.2)
+      "launcherDefault": false,        // launcher entries that follow no app (the package's own identity)
+      "launcherTrusted": null,         // launcher entries left alone: true if the configuration wrote them
+      "launcherTargets": [],           // launcher entries left alone: store names of the packages they start
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
       "pname": "gnome-text-editor"     // the `apps.<pname>` key that applies to the group
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
@@ -260,7 +263,9 @@ of the wrapper's primary output):
     { overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", exclude ? [ ]
     , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { … }
     , tools ? { }
-    , userLaunchers ? { paths = [ /* store paths */ ]; desktopEntryNames = [ /* "<key>.desktop" */ ]; } }:
+    , userLaunchers ? { paths = [ /* store paths */ ];
+                        # Home Manager: what each xdg.desktopEntries.<key> says (architecture.md 5.1.2)
+                        desktopEntries = { "<key>.desktop" = { exec; name; icon; path; actions = { "<action>" = exec; }; }; }; } }:
     pkg: <pkg or wrapper>;
 
   wrapPackages = cfg: map (mkWrapFn cfg);
@@ -299,7 +304,8 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     package = { name; pname; version; mainProgram; homepage; outputs = { out = "/nix/store/…"; … };
                 outputsToInstall = [ "out" ];
                 # a launcher the configuration wrote, or null (architecture.md 5.1.2):
-                # { desktopIds = null (all) | [ "<key>.desktop" ]; via = "security.flatnix.userLaunchers" | "xdg.desktopEntries.<key>"; }
+                # { desktopIds = null (all) | [ "<key>.desktop" ]; via = "security.flatnix.userLaunchers" | "xdg.desktopEntries.<key>";
+                #   expect = null | { exec; name; icon; path; actions; } (Home Manager: what the entry must say) }
                 userLauncher = null; };
     db = { permissions = "${database}/share/flatnix/flathub-permissions.json";
            runtimes = "…/flathub-runtimes.json"; desktopIndex = "…/desktop-id-index.json"; meta = "…/flathub-permissions.meta.json"; };
@@ -417,14 +423,18 @@ source. `report.json` also has a top-level `broadGrants` list
 (`[{ package, pname, appId, filesystems }]`): the groups of wrapped packages
 whose manifest `broadGrants` is not empty; `report.txt` marks those groups
 `NOTE` and repeats the list at the end. `unsandboxedComponents`
-(`[{ package, owner, evidence }]`) and `unsandboxedLaunchers`
+(`[{ package, owner, evidence, desktopFiles? }]`; `desktopFiles` for a
+component started by launcher entries of another package) and
+`unsandboxedLaunchers`
 (`[{ package, desktopFiles, reason, evidence }]`) list what stays
 unsandboxed because of a package-level signal or a launcher entry
 (architecture.md §5.1.1, §5.1.2; entries that start an already wrapped
 program are not listed); `report.txt` repeats them in sections
 `Unsandboxed: desktop components` and `Unsandboxed: launcher entries`. Groups on the strict
 profile with an `own-id` or `synthesized` app ID and no `apps.*` layer are
-marked `CHECK: unknown app sandboxed with the strict profile …`. The NixOS
+marked `CHECK: unknown app sandboxed with the strict profile …` (for
+launcher entries, with a pointer to `userLaunchers`). Launcher entries left
+alone that the configuration did not write are marked `CHECK`. The NixOS
 report ends with one section per Home Manager user that loads the flatnix
 module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
 in `report.json`).

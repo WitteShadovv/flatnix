@@ -58,11 +58,14 @@ The first release (v1). Everything below is new.
   `xdg.desktopEntries`) follow the program they start: an entry that runs
   only an app's own commands gets that app's identity and permissions (or
   stays unsandboxed like an excluded target's own entry). Entries the
-  configuration wrote (`xdg.desktopEntries`, the new
-  `security.flatnix.userLaunchers`) are trusted like it: any arguments,
-  and glue (a script or small helper) stays unsandboxed. Every other entry
-  is sandboxed as an unknown app. The report lists the entries left alone
-  with all their `Exec` lines.
+  configuration wrote (`xdg.desktopEntries`, recognised by name and by
+  saying what is configured; the new `security.flatnix.userLaunchers`) are
+  trusted like it: any arguments, and glue (a script or small helper)
+  stays unsandboxed. Every other entry is sandboxed as an unknown app. An
+  entry for a desktop component without desktop entries of its own (a
+  shell its runtime starts) stays unsandboxed. The report lists the
+  entries left alone with all their `Exec` lines, marking `CHECK` those
+  the configuration did not write.
 - The launcher supervises the sandbox: exit status, signals (`timeout`,
   `kill`, ^C, ^Z) and the controlling terminal behave as for an
   unsandboxed program.
@@ -75,7 +78,7 @@ The first release (v1). Everything below is new.
   `envPassthrough` and `enable`. Invalid permissions and unsafe binds are
   rejected at evaluation or build time; unknown package-name keys get a
   "did you mean" warning.
-- `defaultPolicy`, `desktopComponents`, `exclude`, `useBuiltinExcludes`,
+- `defaultPolicy`, `desktopComponents`, `userLaunchers`, `exclude`, `useBuiltinExcludes`,
   `extraPackagesToWrap`, `hardening.readOnlyRoot`, `wayland.securityContext`,
   `systemdScope`, `documentPortal`, `a11yBus`, `hostClosureFallback`, and on NixOS
   `wrapServicePackages`, `wrapSystemdPackages`, `homeManager.enable` and
@@ -87,7 +90,8 @@ The first release (v1). Everything below is new.
   `$XDG_DATA_HOME/flatnix/overrides` at launch.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
-  the modules.
+  the modules. The lib functions take `desktopComponents` and
+  `userLauncher`; `reportWithSections` appends other reports.
 - `system.build.flatnixReport` and `home.flatnixReport`: what happened to
   each package, its app ID, how it was matched and where its permissions
   came from. Unknown apps on the strict profile are marked `CHECK`; the

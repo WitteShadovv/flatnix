@@ -94,10 +94,13 @@ command it runs (main `Exec` and every action) is one of that target
 package's own entries' commands, so it can do nothing the target's own
 entries cannot. Anything more is trusted only when the user's configuration
 vouches for the launcher: Home Manager's `xdg.desktopEntries` (matched by
-name, and only for a local-only `makeDesktopItem` output) or
-`security.flatnix.userLaunchers` (matched by store path). `preferLocalBuild`
-and `allowSubstitutes` are package-declared and say nothing about who wrote
-a package.
+name, only for a local-only `makeDesktopItem` output, and only if the entry
+says what the configuration wrote: its commands, `Name`, `Icon` and
+`Path`) or `security.flatnix.userLaunchers` (matched by store path).
+`preferLocalBuild`, `allowSubstitutes` and the derivation name are
+package-declared and say nothing about who wrote a package. Entries left
+alone on package-level facts alone (not the configuration's) are marked
+`CHECK` in the report.
 
 Security invariants. Every component must keep these. Tests check them.
 
@@ -453,7 +456,11 @@ own files count:
   or the unit is the `SystemdService=` of one of its activation files. Such
   a unit is an app's D-Bus-activated or single-instance service (a file
   manager's `FileManager1` unit, a terminal's `app-<id>.service`), started
-  on demand. A unit present in several unit directories is listed once.
+  on demand. Nor is a service started by a socket of its own (the owner
+  ships `<name>.socket`, or the unit `Requires=`/`BindsTo=`/`Requisite=`
+  `%N.socket` or `<name>.socket`): an app's on-demand server mode (a
+  terminal's server), even when its `[Install]` names the session. A unit
+  present in several unit directories is listed once.
 * **Session-infrastructure D-Bus services.** A session D-Bus service for
   `org.freedesktop.Notifications`, `org.kde.StatusNotifierWatcher`,
   `org.freedesktop.ScreenSaver`, `org.a11y.Bus` or
@@ -464,7 +471,11 @@ own files count:
 
 A component package passes through (reason `desktop-component`; its
 qualifying entries are listed as staying unsandboxed). In an aggregate, a
-component owner is excluded like an excluded package (§5.1 rule 4). The
+component owner is excluded like an excluded package (§5.1 rule 4); an
+aggregate whose entries all belong to components passes through with
+reason `desktop-component` too. When several files contribute, the Wayland
+evidence states the families once, then, per file, the families that file
+added. The
 manifest's `desktopComponents` records the mode and, per detected owner,
 the evidence and whether it ended up sandboxed; the report lists every
 unsandboxed one in its own section, with the evidence.
@@ -479,29 +490,48 @@ a foreign `Exec` target's signals as the launcher's. Each
 `Type=Application` entry is classified by the program its `Exec` starts,
 and the target's package is classified as if it were installed itself
 (with the user's `apps.<pname>` entry of that package, which the spec
-carries as `launcherOverrides` for local-only packages).
+carries as `launcherOverrides` for local-only packages and user
+launchers).
 
 An entry **repeats the target's own commands** when every `Exec` line of
 it, the main one and every `[Desktop Action]`, starts without an `env`
 prefix the very program (same `realpath`) of one of the target package's
-own desktop entries or actions, with the same arguments apart from field
-codes (`%f %F %u %U %i %c %k`). Such an entry can do nothing the target's
-own entries cannot.
+own desktop entries or actions, with the same arguments apart from the
+file field codes `%f %F %u %U`. A line with any other field code never
+matches: the desktop expands `%c` to the entry's `Name`, `%i` to
+`--icon <Icon>` and `%k` to the entry's path, all chosen by the launcher,
+and the deprecated codes are desktop-specific. Such an entry can do
+nothing the target's own entries cannot.
 
 An entry is **written by the configuration** (`spec.package.userLauncher`)
 when the module vouches for it: the package is in
 `security.flatnix.userLaunchers` (compared by store path), or, in the Home
 Manager module, it is a local-only derivation named `<key>.desktop` for a
 key of `xdg.desktopEntries` (Home Manager builds each with
-`makeDesktopItem { name = <key>; }`) and the entry's desktop ID is
-`<key>.desktop`. Package attributes such as `preferLocalBuild` and
-`allowSubstitutes` are never trust: any flake or overlay package built
-with a trivial builder has them.
+`makeDesktopItem { name = <key>; }`), the entry's desktop ID is
+`<key>.desktop`, and the entry says what that key configures
+(`spec.package.userLauncher.expect`): the `Exec` of the entry and of each
+action exactly (no other action has an `Exec`), and its `Name`, `Icon`
+and `Path` (`settings` override the options, as in `makeDesktopItem`). Its
+commands may use no field code but `%f %F %u %U %c %i`, and with `%c` or
+`%i` it may have no translated `Name`/`Icon`. A package that only takes
+the name thus runs nothing but the configuration's commands. Package
+attributes such as `preferLocalBuild`, `allowSubstitutes` and the
+derivation name are never trust: any flake or overlay package built with a
+trivial builder has them. An entry named like one but saying something
+else is classified as any other (rule 5), and the report says why.
 
 1. The target is excluded, a system or desktop component, disabled, or
    unmatched under `defaultPolicy = "unsandboxed"`: the entry is left alone
    (reason `launcher:<reason of the target>`) if it repeats the target's
-   own commands or the configuration wrote it.
+   own commands or the configuration wrote it. A target without desktop
+   entries of its own that has desktop-component signals (§5.1.1; a shell
+   or bar its runtime starts) is a desktop component too: the entry is
+   left alone (`launcher:desktop-component`) if the configuration wrote it
+   or every command starts one of the target's own programs with no
+   arguments but `%f %F %u %U`. Under `desktopComponents = "report-only"`
+   it is not, and the report says the component is sandboxed. The report
+   lists components left alone this way under the desktop components too.
 2. The target is already a flatnix wrapper: left alone
    (`launcher:already-wrapped`) if every command starts one of the
    wrapper's programs (they sandbox themselves), or the configuration

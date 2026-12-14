@@ -136,12 +136,18 @@ What a launcher package declares about itself is never trusted:
   program (a terminal, an editor) stays as unsandboxed as that program's
   own entry.
 - An entry your configuration wrote is trusted like the configuration
-  itself: Home Manager's `xdg.desktopEntries`, or a package you list in
-  `security.flatnix.userLaunchers`. It gets the identity of the app it
+  itself: Home Manager's `xdg.desktopEntries` (only if the installed entry
+  says what you configured: a package of the same name with other commands
+  is not yours), or a package you list in `security.flatnix.userLaunchers`. It gets the identity of the app it
   starts whatever its arguments, and when it starts a script or small
   helper of yours (no app identity) or a program from `PATH`, it stays
   unsandboxed.
-- Every other entry (its own action, other arguments, an `env` prefix, a
+- An entry that starts a desktop component without desktop entries of
+  its own (a shell or bar its runtime starts) stays unsandboxed like the
+  component if your configuration wrote it or it starts the component's
+  program without arguments.
+- Every other entry (its own action, other arguments, field codes such as
+  `%c` or `%i` that pass the entry's own name or icon, an `env` prefix, a
   shell) is sandboxed as an unknown app with the strict profile.
 
 The report lists the entries left alone under `Unsandboxed: launcher
