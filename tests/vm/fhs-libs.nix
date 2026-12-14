@@ -1,0 +1,257 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# vm-fhs-libs: 64-bit libraries of an FHS root (architecture.md 5.10,
+# 6.14) found through its ld.so.cache with dlopen() and with
+# dlmopen(LM_ID_NEWLM), as Steam's 64-bit client loads steamui.so, whose
+# dependency libXtst.so.6 is a 64-bit-only package of Steam's root
+# (targetPkgs). Offline, x86_64 only.
+#
+#   * flatnix-vmtest-fhslibs: a multi-arch buildFHSEnv with libxtst in
+#     targetPkgs (64-bit only) and a 64-bit test program (dlprobe.c,
+#     interpreter /lib64/ld-linux-x86-64.so.2, no RPATH, no store
+#     references), runScript `exec "$@"`, a desktop entry;
+#   * flatnix-vmtest-fhslibs-single: the same without multiArch (the 64-bit
+#     ldconfig builds the cache);
+#   * Steam (`programs.steam`, unfree, as vm-steam-fhs) with the same test
+#     program and a diagnostics script in programs.steam.extraPackages,
+#     `apps.steam.spawn = "all"`, `apps.steam.x11 = "flatpak"`.
+#
+# For each root the diagnostics script (dlopen/dlmopen of libXtst.so.6,
+# `ldconfig -p`, /etc/ld.so.cache, /etc/ld.so.conf, the loader's own
+# <glibc>/etc, LD_DEBUG=libs) runs once in the plain buildFHSEnv (nixpkgs'
+# own bubblewrap, outside flatnix; for Steam its `steam-run` with the same
+# packages), once inside the flatnix sandbox after the launcher's init and,
+# for Steam, in two Spawn relaunches from inside its sandbox (plain, and
+# EMPTY_APP|SHARE_PIDS as `steam-runtime-launch-client --app-path=
+# --share-pids`). Each must find libXtst.so.6 with both calls.
+#
+# Not covered (needs the network): the Steam client after its update
+# (steamrt64/steam loading steamrt64/steamui.so), see tests/vm/README.md.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  inherit (pkgs) lib;
+
+  # Steam is unfree; only it gets the exception, in its own instance.
+  pkgsSteam = import pkgs.path {
+    inherit (pkgs.stdenv.hostPlatform) system;
+    config.allowUnfreePredicate =
+      p:
+      builtins.elem (lib.getName p) [
+        "steam"
+        "steam-unwrapped"
+        "steam-run"
+      ];
+  };
+
+  # 64-bit, no RPATH, interpreter /lib64/ld-linux-x86-64.so.2: it finds
+  # libc, libdl and the library it loads only through an FHS root.
+  dlprobe = pkgs.stdenv.mkDerivation {
+    name = "flatnix-vmtest-dlprobe";
+    src = ./dlprobe.c;
+    dontUnpack = true;
+    nativeBuildInputs = [
+      pkgs.buildPackages.patchelf
+      pkgs.buildPackages.removeReferencesTo
+    ];
+    buildPhase = "$CC -O2 -o dlprobe $src";
+    installPhase = "install -Dm755 dlprobe $out/bin/flatnix-vmtest-dlprobe";
+    dontPatchELF = true;
+    postFixup = ''
+      patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 --remove-rpath $out/bin/flatnix-vmtest-dlprobe
+      remove-references-to -t ${pkgs.stdenv.cc.libc} -t ${pkgs.stdenv.cc.cc.lib} -t $out \
+        $out/bin/flatnix-vmtest-dlprobe
+    '';
+    allowedReferences = [ ];
+  };
+
+  # Runs inside the FHS root (its bash, coreutils, grep and ldconfig).
+  diag = pkgs.writeShellScriptBin "flatnix-vmtest-libdiag" ''
+    lib=''${1:-libXtst.so.6}
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
+    echo "== probe"
+    flatnix-vmtest-dlprobe "$lib"
+    echo "probe-exit=$?"
+    echo "== /etc/ld.so.cache"
+    ls -l /etc/ld.so.cache /run/flatnix/fhs 2>&1
+    ls -lL /etc/ld.so.cache 2>&1
+    echo "== /etc/ld.so.conf"
+    cat /etc/ld.so.conf 2>&1
+    echo "== ldconfig -p"
+    ldconfig -p 2>&1 | head -n 1
+    ldconfig -p 2>&1 | grep -iE 'xtst|libz\.so\.1|libc\.so\.6'
+    echo "== ldconfig (which)"
+    ls -l "$(command -v ldconfig)" /bin/ldconfig /sbin/ldconfig 2>&1
+    head -c 400 "$(command -v ldconfig)" 2>/dev/null | grep -a ldconfig
+    echo "== loader"
+    for l in /lib64/ld-linux-x86-64.so.2 /lib/ld-linux.so.2; do
+      r=$(readlink -f "$l")
+      echo "$l -> $r"
+      for c in $(grep -aoE '/nix/store/[a-z0-9]{32}-[^/[:space:]]+/etc/ld\.so\.cache' "$r" | sort -u); do
+        echo "cache path compiled in: $c"
+        ls -la "$(dirname "$c")" 2>&1
+        ls -lL "$c" 2>&1
+      done
+    done
+    echo "== mounts"
+    grep -E '/etc |/run/flatnix/fhs ' /proc/self/mountinfo
+    echo "== $lib in the root"
+    ls -l /usr/lib64/"$lib" /usr/lib/"$lib" /lib64/"$lib" /usr/lib32/"$lib" 2>&1
+    readlink -f /usr/lib64/"$lib"
+    test -r "$(readlink -f /usr/lib64/"$lib")" && echo "target-readable"
+    echo "== LD_DEBUG=libs"
+    LD_DEBUG=libs flatnix-vmtest-dlprobe "$lib" 2>&1 | grep -vE '^\{' | head -n 60
+    exit 0
+  '';
+
+  testPkgs = [
+    dlprobe
+    diag
+  ];
+
+  # Spawn client (relaunches from inside Steam's sandbox, as Steam's
+  # steam-runtime-launch-client and pressure-vessel do)
+  tools = common.mkTestApp {
+    pname = "flatnix-vmtest-libtools";
+    desktopId = "flatnix-vmtest-libtools";
+  };
+
+  mkEnv =
+    name: multiArch:
+    pkgs.buildFHSEnv {
+      inherit name multiArch;
+      # 64-bit only, as libxtst in Steam's root
+      targetPkgs = p: [ p.libxtst ] ++ testPkgs;
+      multiPkgs = p: [ p.zlib ];
+      runScript = pkgs.writeShellScript "${name}-run" ''exec "$@"'';
+      extraInstallCommands = ''
+        mkdir -p $out/share/applications
+        printf '[Desktop Entry]\nType=Application\nName=${name}\nExec=${name} %%F\n' \
+          > $out/share/applications/${name}.desktop
+      '';
+    };
+  multiEnv = mkEnv "flatnix-vmtest-fhslibs" true;
+  singleEnv = mkEnv "flatnix-vmtest-fhslibs-single" false;
+in
+{
+  name = "flatnix-fhs-libs";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      virtualisation.memorySize = lib.mkForce 3072;
+      programs.steam = {
+        enable = true;
+        package = pkgsSteam.steam;
+        extraPackages = testPkgs ++ [ tools ];
+      };
+      security.flatnix = {
+        enable = true;
+        apps.steam = {
+          spawn = "all";
+          x11 = "flatpak";
+        };
+      };
+      environment.systemPackages = [
+        multiEnv
+        singleEnv
+      ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        multiEnv = "${multiEnv}";
+        singleEnv = "${singleEnv}";
+        steamRun = "${nodes.machine.programs.steam.package.run}";
+        tools = "${tools}";
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      SW = "/run/current-system/sw/bin"
+      DIAG = "flatnix-vmtest-libdiag"
+      results: dict = {}
+
+
+      def probe_line(out: str) -> dict:
+          lines = [ln for ln in out.splitlines() if ln.startswith("{")]
+          check(lines != [], f"no output from the 64-bit probe:\n{out}")
+          return json.loads(lines[0])
+
+
+      def run_diag(label: str, cmd: str) -> dict:
+          status, out = machine.execute(as_alice(f"{cmd} 2>&1"))
+          machine.log(f"===== {label} (exit {status}) =====\n{out}")
+          p = probe_line(out)
+          results[label] = p
+          return p
+
+
+      def wrapped(bin_path: str) -> tuple:
+          run, prof_path, orig = wrapper_script(bin_path)
+          prof = read_json(prof_path)
+          machine.log(f"{bin_path}: fhs {json.dumps(prof['fhs'], indent=1)}")
+          machine.log(f"{bin_path}: launcher script {orig}:\n" + sh(f"cat {orig}"))
+          return run, prof_path, prof
+
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+          if CFG["preconditionsOnly"]:
+              raise SystemExit(0)
+
+      with subtest("synthetic roots: plain buildFHSEnv and flatnix FHS mode"):
+          for name, env in (("fhslibs", CFG["multiEnv"]), ("fhslibs-single", CFG["singleEnv"])):
+              # nixpkgs' own bubblewrap and container-init, outside flatnix
+              run_diag(f"{name} plain", f"{env}/bin/flatnix-vmtest-{name} {DIAG}")
+              wrapped(f"{SW}/flatnix-vmtest-{name}")
+              # the wrapped launcher: flatnix's init, the root's /init, `exec "$@"`
+              run_diag(f"{name} flatnix", f"{SW}/flatnix-vmtest-{name} {DIAG}")
+
+      with subtest("Steam's root: plain steam-run and flatnix FHS mode"):
+          run_diag("steam plain", f"{CFG['steamRun']}/bin/steam-run {DIAG}")
+          run, prof_path, prof = wrapped(f"{SW}/steam")
+          init = prof["fhs"]["init"]
+          # Steam's launcher runs Steam itself; run what it runs first
+          # (flatnix's init, then the root's /etc/profile) and then the
+          # diagnostics instead of Steam
+          run_diag(
+              "steam flatnix",
+              f"{run} --profile {prof_path} -- bash -c "
+              + shlex.quote(f"source {init}; source /etc/profile; PATH=''${{PATH#/run/wrappers/bin:}}; exec {DIAG}"),
+          )
+
+      with subtest("Steam's root: Spawn relaunches (spawn = all) from after the init"):
+          SHARE_PIDS, EMPTY_APP, NOTIFY_START = 128, 256, 64
+          client = CFG["tools"] + "/bin/flatnix-vmtest-libtools-spawnclient"
+          for label, flags in (("relaunch", NOTIFY_START), ("relaunch empty-app share-pids", EMPTY_APP | SHARE_PIDS | NOTIFY_START)):
+              spec = {"argv": [DIAG], "cwd": HOME, "flags": flags}
+              status, out = machine.execute(as_alice(
+                  f"{run} --profile {prof_path} -- bash -c "
+                  + shlex.quote(f"source {init}; source /etc/profile; PATH=''${{PATH#/run/wrappers/bin:}}; "
+                                f"exec {client} {shlex.quote(json.dumps(spec))}") + " 2>&1"))
+              rep = json.loads([ln for ln in out.splitlines() if ln.startswith("{")][-1])
+              c = rep["calls"][0]
+              machine.log(f"===== steam {label} (exit {status}, call status {c['status']}, error {c['error']}) =====\n{c['output']}")
+              results[f"steam {label}"] = probe_line(c["output"])
+
+      with subtest("libXtst.so.6 found by dlopen and dlmopen everywhere"):
+          machine.log(json.dumps(results, indent=1))
+          bad = [f"{label}: {call} {p[call]['error']}" for label, p in results.items()
+                 for call in ("dlopen", "dlmopen") if not p[call]["ok"]]
+          check(bad == [], "libXtst.so.6 not found:\n" + "\n".join(bad))
+    '';
+}
