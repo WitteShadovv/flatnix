@@ -336,10 +336,12 @@ in
               check("host theming: on" in err, "no host theming debug line")
               check("not mounting" in err and "secret.txt" in err and ".ssh" in err, f"refusals not reported:\n{err[-3000:]}")
 
-          with subtest("qt5ct configuration with QT_QPA_PLATFORMTHEME=qt5ct"):
+          with subtest("no Qt configuration for an app without Qt, whatever QT_QPA_PLATFORMTHEME says"):
+              # directories are named by the keys of the Qt plugins chosen for
+              # the app, never by a variable alone (security review F2)
               res = themecheck(f"QT_QPA_PLATFORMTHEME=qt5ct {CHECK_BIN}", "qt")
               qt = res["config"]["qt5ct"]
-              check(qt["exists"] and qt["entries"] == ["qt5ct.conf"], f"qt5ct inside: {qt}")
+              check(not qt["exists"], f"qt5ct mounted for an app without Qt: {qt}")
 
           with subtest("the host's ~/.var/app is unchanged (only empty mount points)"):
               check(sh(f"cat {app_dir}/config/gtk-3.0/settings.ini").strip() == "app-own", "the app's own settings.ini changed")
@@ -377,6 +379,21 @@ in
                   f"gtk.css not bound from its final store target: {cfg4}",
               )
               check(not any(CFG["hmFiles"] in x for _, a in ops for x in a), "the home-manager-files tree is bound")
+              # security review F1: theme and configuration entries from the
+              # home are bound by fd (opened without following links), never
+              # by a path bwrap would resolve again
+              def theming_dest(d: str) -> bool:
+                  return (
+                      d.startswith(("/run/host/user-home-share/", "/run/host/user-config/", f"{app_dir}/config/gtk-"))
+                      or re.fullmatch(r"/run/host/user-share/(?!icons$)[^/]+/.+", d) is not None
+                  )
+              by_path = [a for o, a in ops if o == "--ro-bind" and theming_dest(a[1]) and not a[0].startswith("/nix/store/")]
+              check(by_path == [], f"theming entries bound by path: {by_path}")
+              home_theme = f"{HOME}/.themes/FlatnixHomeTheme"
+              check(
+                  ("--ro-bind-fd", [f"{{fd:theme:{home_theme}}}", "/run/host/user-home-share/themes/FlatnixHomeTheme"]) in ops,
+                  f"~/.themes entry not bound by fd: {[(o, a) for o, a in ops if o == '--ro-bind-fd']}",
+              )
               argv_off = alice(f"{run} --profile {variant(prof_path, 'gtk3-off', False)} --print-bwrap-args").splitlines()[1:]
               ops_off, _ = parse_bwrap_argv(argv_off)
               bad = [(o, a) for o, a in ops_off if any("/themes/" in x or "/config/gtk-" in x or "user-config" in x for x in a)]

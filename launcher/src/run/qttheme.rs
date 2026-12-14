@@ -14,7 +14,7 @@
 // is not, so a profile is never bound. Qt reads a plugin's keys and Qt
 // version from its metadata (an ELF note `qt-project!` in Qt 6, the
 // `QTMETADATA !` blob in Qt 5); so does this module. A plugin is only used
-// when it was built against the app's Qt version: theme plugins use Qt's
+// when it was linked against the qtbase build the app runs: theme plugins use Qt's
 // private API, which has no binary compatibility promise, so a mismatch is
 // skipped (debug log) rather than risking a crash.
 
@@ -75,12 +75,12 @@ pub fn qtbase_version(store_path: &str) -> Option<QtVer> {
     parse_version(base[33..].strip_prefix("qtbase-")?)
 }
 
-/// The app's Qt versions, by major version, from its store closure.
-pub fn app_qt_versions<'a>(closure: impl IntoIterator<Item = &'a String>) -> BTreeMap<u32, BTreeSet<QtVer>> {
-    let mut m: BTreeMap<u32, BTreeSet<QtVer>> = BTreeMap::new();
+/// The qtbase store paths of the app's store closure, by Qt major version.
+pub fn app_qtbase<'a>(closure: impl IntoIterator<Item = &'a String>) -> BTreeMap<u32, BTreeSet<String>> {
+    let mut m: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
     for p in closure {
         if let Some(v) = qtbase_version(p) {
-            m.entry(v.0).or_default().insert(v);
+            m.entry(v.0).or_default().insert(p.clone());
         }
     }
     m
@@ -108,9 +108,9 @@ fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
     v
 }
 
-/// The qtbase versions a binary was linked against: store paths
-/// `<store>/<hash>-qtbase-<version>` in its strings (RUNPATH).
-pub fn linked_qtbase_versions(data: &[u8], store: &str) -> BTreeSet<QtVer> {
+/// The qtbase store paths a binary was linked against: the store paths
+/// `<store>/<hash>-qtbase-<version>[-<output>]` in its strings (RUNPATH).
+pub fn linked_qtbase(data: &[u8], store: &str) -> BTreeSet<String> {
     let mut s = BTreeSet::new();
     let prefix_len = store.len() + 1 + 32;
     for pos in find_all(data, b"-qtbase-") {
@@ -127,16 +127,21 @@ pub fn linked_qtbase_versions(data: &[u8], store: &str) -> BTreeSet<QtVer> {
         if !util::is_store_basename(&format!("{}-x", hash)) {
             continue;
         }
-        let tail = &data[pos + 8..data.len().min(pos + 8 + 24)];
+        let tail = &data[pos..data.len().min(pos + 8 + 48)];
         let n = tail
             .iter()
-            .position(|b| !(b.is_ascii_digit() || *b == b'.'))
+            .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+')))
             .unwrap_or(tail.len());
-        let ok_end = n == tail.len() || matches!(tail[n], b'/' | b'-' | b':' | 0);
-        if let (true, Ok(t)) = (ok_end, std::str::from_utf8(&tail[..n])) {
-            if let Some(v) = parse_version(t) {
-                s.insert(v);
-            }
+        if n < tail.len() && !matches!(tail[n], b'/' | b':' | 0) {
+            continue;
+        }
+        let Ok(t) = std::str::from_utf8(&tail[..n]) else {
+            continue;
+        };
+        let root = format!("{}/{}{}", store, hash, t);
+        let base = format!("{}{}", hash, t);
+        if util::is_store_basename(&base) && parse_version(&t[8..]).is_some() {
+            s.insert(root);
         }
     }
     s
@@ -390,6 +395,37 @@ impl Selection {
         }
     }
 
+    /// What the host selects (`host_*`: the host's values of
+    /// `QT_QPA_PLATFORMTHEME` and `QT_STYLE_OVERRIDE`) as far as the app's
+    /// own environment (`app_*`: its `[Environment]`, from its metadata or
+    /// the user's options; `None` = left alone, `Some(None)` = unset) keeps
+    /// it: all of the host's keys when the app leaves a variable alone,
+    /// those the app names too when it sets its own value, none when it
+    /// unsets it. The app's environment only narrows the host's selection:
+    /// a key only the app names never selects a plugin, nor a directory.
+    pub fn from_host(
+        host_platform: Option<&str>,
+        host_style: Option<&str>,
+        app_platform: Option<Option<&str>>,
+        app_style: Option<Option<&str>>,
+    ) -> Self {
+        let narrowed = |host: Option<&str>, app: Option<Option<&str>>| -> Vec<String> {
+            let keys = host.map(keys_of).unwrap_or_default();
+            match app {
+                None => keys,
+                Some(None) => Vec::new(),
+                Some(Some(v)) => {
+                    let own = keys_of(v);
+                    keys.into_iter().filter(|k| own.contains(k)).collect()
+                }
+            }
+        };
+        Selection {
+            platform: narrowed(host_platform, app_platform),
+            styles: narrowed(host_style, app_style),
+        }
+    }
+
     pub fn add_style(&mut self, s: &str) {
         for k in keys_of(s) {
             if !self.styles.contains(&k) {
@@ -430,12 +466,12 @@ pub fn key_named_entries<'a>(dir: &str, keys: impl IntoIterator<Item = &'a Strin
     names
 }
 
-/// The selected keys and every key of the `chosen` plugins (lower case).
-pub fn plugin_keys(chosen: &[Plugin], sel: &Selection) -> BTreeSet<String> {
-    sel.keys()
-        .cloned()
-        .chain(chosen.iter().flat_map(|p| p.meta.keys.iter().cloned()))
-        .collect()
+/// Every key of the `chosen` plugins (lower case, from their metadata in
+/// the store): the names of the configuration and data directories host
+/// theming mounts for them. A selected key that no chosen plugin has names
+/// nothing, so an environment variable alone never brings a directory in.
+pub fn plugin_keys(chosen: &[Plugin]) -> BTreeSet<String> {
+    chosen.iter().flat_map(|p| p.meta.keys.iter().cloned()).collect()
 }
 
 /// Every value of an INI file (QSettings), unquoted: a platform theme's
@@ -457,13 +493,27 @@ fn unquote(v: &str) -> String {
         .to_string()
 }
 
-/// Read a configuration file (bounded).
+/// Read a configuration file (bounded). `path` is a realpath: it is opened
+/// without following any symlink and without blocking, and must be a
+/// regular file, so a file swapped for a link or a FIFO after it was
+/// checked is not read (security review F5).
 pub fn read_conf(path: &str) -> Option<String> {
-    let st = util::stat(path)?;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let fd = util::open_no_symlinks(path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY).ok()?;
+    let st = util::fstat(fd.as_raw_fd())?;
     if !util::is_type(&st, libc::S_IFREG) || st.st_size as u64 > MAX_CONF_SIZE {
         return None;
     }
-    util::read_to_string(path)
+    let mut buf = Vec::new();
+    std::fs::File::from(fd)
+        .take(MAX_CONF_SIZE + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_CONF_SIZE {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// Rewrite the file paths in a plugin's configuration file (INI) so they
@@ -534,8 +584,8 @@ pub struct Plugin {
     /// File name in the sandbox's plugin directory.
     pub name: String,
     pub meta: PluginMeta,
-    /// qtbase versions it was linked against.
-    pub linked: BTreeSet<QtVer>,
+    /// qtbase store paths it was linked against.
+    pub linked: BTreeSet<String>,
 }
 
 /// `<profile>/lib/qt-*/plugins` of a Nix profile (real paths).
@@ -603,7 +653,7 @@ pub fn scan_plugin_dir(dir: &str, farms: &[String], policy: &LinkPolicy) -> Vec<
                 continue;
             }
             v.push(Plugin {
-                linked: linked_qtbase_versions(&data, &policy.store),
+                linked: linked_qtbase(&data, &policy.store),
                 real,
                 root,
                 name,
@@ -615,25 +665,56 @@ pub fn scan_plugin_dir(dir: &str, farms: &[String], policy: &LinkPolicy) -> Vec<
 }
 
 /// Why a plugin cannot be used by the app, if it cannot: `None` = usable.
-pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<QtVer>>) -> Option<String> {
-    let Some(vers) = app.get(&p.meta.major) else {
-        return Some(format!(
-            "a Qt {} plugin; the app has no Qt {}",
-            p.meta.major, p.meta.major
-        ));
+///
+/// `app` holds the qtbase store paths of the app's closure. The plugin must
+/// be linked against the very qtbase build the app runs, which is only
+/// known when the closure has a single build of each of qtbase's outputs
+/// for the plugin's major version: same version, same store path (a
+/// rebuild with other patches has another one).
+pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<String>>) -> Option<String> {
+    let major = p.meta.major;
+    let Some(roots) = app.get(&major) else {
+        return Some(format!("a Qt {} plugin; the app has no Qt {}", major, major));
     };
-    let list = || vers.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
-    if !vers.iter().any(|v| v.1 == p.meta.minor) {
+    let names = |set: &mut dyn Iterator<Item = &String>| set.map(|r| util::basename(r)).collect::<Vec<_>>().join(", ");
+    let vers: BTreeSet<QtVer> = roots.iter().filter_map(|r| qtbase_version(r)).collect();
+    let mut outputs = BTreeSet::new();
+    let unique = roots
+        .iter()
+        .all(|r| outputs.insert(util::basename(r).get(33..).map(String::from)));
+    if vers.len() != 1 || !unique {
         return Some(format!(
-            "built for Qt {}.{}; the app uses Qt {}",
-            p.meta.major,
-            p.meta.minor,
-            list()
+            "the app's closure has several Qt {} builds ({}); which one it runs is unknown",
+            major,
+            names(&mut roots.iter())
         ));
     }
-    let linked: Vec<&QtVer> = p.linked.iter().filter(|v| v.0 == p.meta.major).collect();
-    if let Some(bad) = linked.iter().find(|v| !vers.contains(v)) {
-        return Some(format!("linked against Qt {}; the app uses Qt {}", bad, list()));
+    let v = *vers.iter().next()?;
+    if v.1 != p.meta.minor {
+        return Some(format!(
+            "built for Qt {}.{}; the app uses Qt {}",
+            major, p.meta.minor, v
+        ));
+    }
+    let linked: Vec<&String> = p
+        .linked
+        .iter()
+        .filter(|l| qtbase_version(l).map(|lv| lv.0) == Some(major))
+        .collect();
+    if let Some(bad) = linked.iter().find(|l| qtbase_version(l) != Some(v)) {
+        return Some(format!("linked against {}; the app uses Qt {}", util::basename(bad), v));
+    }
+    if !linked.iter().any(|l| roots.contains(*l)) {
+        return Some(format!(
+            "linked against {}, not the app's Qt {} ({})",
+            if linked.is_empty() {
+                format!("no Qt {} build", major)
+            } else {
+                names(&mut linked.iter().copied())
+            },
+            v,
+            names(&mut roots.iter())
+        ));
     }
     None
 }
@@ -642,7 +723,7 @@ pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<QtVer>>) -> Opti
 /// first plugin found that has it and fits the app's Qt, plus the other
 /// fitting plugins of the same package (qt5ct's style plugin next to its
 /// platform theme). One file name per directory.
-pub fn choose(found: &[Plugin], sel: &Selection, app: &BTreeMap<u32, BTreeSet<QtVer>>) -> Vec<Plugin> {
+pub fn choose(found: &[Plugin], sel: &Selection, app: &BTreeMap<u32, BTreeSet<String>>) -> Vec<Plugin> {
     let mut chosen: Vec<Plugin> = Vec::new();
     let mut served: BTreeSet<(u32, Kind, String)> = BTreeSet::new();
     let mut names: BTreeSet<(u32, Kind, String)> = BTreeSet::new();
@@ -695,6 +776,7 @@ pub fn choose(found: &[Plugin], sel: &Selection, app: &BTreeMap<u32, BTreeSet<Qt
 }
 
 #[cfg(test)]
+#[allow(clippy::cloned_ref_to_slice_refs)] // plugin fixtures take owned qtbase paths
 mod tests {
     use super::*;
 
@@ -753,9 +835,9 @@ mod tests {
             format!("/nix/store/{}-glibc-2.40", H),
         ]
         .into();
-        let m = app_qt_versions(&closure);
+        let m = app_qtbase(&closure);
         assert_eq!(m.len(), 1);
-        assert!(m[&6].contains(&QtVer(6, 12, 0)));
+        assert_eq!(m[&6], [format!("/nix/store/{}-qtbase-6.12.0", H)].into());
     }
 
     #[test]
@@ -764,13 +846,15 @@ mod tests {
         let m = parse_plugin_meta(&d).unwrap();
         assert_eq!((m.major, m.minor, m.kind), (6, 12, Kind::PlatformTheme));
         assert_eq!(m.keys, vec!["qt6ct", "qt5ct"]);
-        assert_eq!(linked_qtbase_versions(&d, "/nix/store"), [QtVer(6, 12, 0)].into());
+        assert_eq!(linked_qtbase(&d, "/nix/store"), [qb(H, "qtbase-6.12.0")].into());
 
         let d = plugin_bytes(5, 15, STYLE_IID, &["kvantum", "Kvantum-Dark"], "qtbase-5.15.19");
         let m = parse_plugin_meta(&d).unwrap();
         assert_eq!((m.major, m.minor, m.kind), (5, 15, Kind::Style));
         assert_eq!(m.keys, vec!["kvantum", "kvantum-dark"]);
-        assert_eq!(linked_qtbase_versions(&d, "/nix/store"), [QtVer(5, 15, 19)].into());
+        assert_eq!(linked_qtbase(&d, "/nix/store"), [qb(H, "qtbase-5.15.19")].into());
+        let d = plugin_bytes(5, 15, STYLE_IID, &["kvantum"], "qtbase-5.15.19-bin");
+        assert_eq!(linked_qtbase(&d, "/nix/store"), [qb(H, "qtbase-5.15.19-bin")].into());
 
         // other plugin types, garbage, truncation
         assert!(parse_plugin_meta(&plugin_bytes(
@@ -867,7 +951,12 @@ mod tests {
         );
     }
 
-    fn plugin(major: u32, minor: u32, kind: Kind, keys: &[&str], name: &str, root: &str, linked: &[QtVer]) -> Plugin {
+    /// A qtbase store path.
+    fn qb(hash: &str, name: &str) -> String {
+        format!("/nix/store/{}-{}", hash, name)
+    }
+
+    fn plugin(major: u32, minor: u32, kind: Kind, keys: &[&str], name: &str, root: &str, linked: &[String]) -> Plugin {
         Plugin {
             real: format!("/nix/store/{}-{}/lib/qt/plugins/{}/{}", H, root, kind.subdir(), name),
             root: format!("/nix/store/{}-{}", H, root),
@@ -878,14 +967,15 @@ mod tests {
                 kind,
                 keys: keys.iter().map(|s| s.to_string()).collect(),
             },
-            linked: linked.iter().copied().collect(),
+            linked: linked.iter().cloned().collect(),
         }
     }
 
     #[test]
     fn choose_matches_keys_and_versions() {
-        let v6 = QtVer(6, 12, 0);
-        let v5 = QtVer(5, 15, 19);
+        let v6 = qb(H, "qtbase-6.12.0");
+        let v5 = qb(H, "qtbase-5.15.19");
+        let (v6, v5) = (&v6, &v5);
         let found = vec![
             // a qt6ct built against another Qt 6 minor (another nixpkgs)
             plugin(
@@ -895,7 +985,7 @@ mod tests {
                 &["qt6ct", "qt5ct"],
                 "libqt6ct.so",
                 "qt6ct-old",
-                &[QtVer(6, 11, 2)],
+                &[qb(H, "qtbase-6.11.2")],
             ),
             // same minor, other patch release
             plugin(
@@ -905,7 +995,7 @@ mod tests {
                 &["qt6ct", "qt5ct"],
                 "libqt6ct.so",
                 "qt6ct-patch",
-                &[QtVer(6, 12, 1)],
+                &[qb(H, "qtbase-6.12.1")],
             ),
             plugin(
                 6,
@@ -914,7 +1004,7 @@ mod tests {
                 &["qt6ct", "qt5ct"],
                 "libqt6ct.so",
                 "qt6ct",
-                &[v6],
+                &[v6.clone()],
             ),
             plugin(
                 6,
@@ -923,7 +1013,7 @@ mod tests {
                 &["qt6ct-style", "qt5ct-style"],
                 "libqt6ct-style.so",
                 "qt6ct",
-                &[v6],
+                &[v6.clone()],
             ),
             plugin(
                 5,
@@ -932,7 +1022,7 @@ mod tests {
                 &["qt5ct", "qt6ct"],
                 "libqt5ct.so",
                 "qt5ct",
-                &[v5],
+                &[v5.clone()],
             ),
             plugin(
                 5,
@@ -941,7 +1031,7 @@ mod tests {
                 &["qt5ct-style"],
                 "libqt5ct-style.so",
                 "qt5ct",
-                &[v5],
+                &[v5.clone()],
             ),
             plugin(
                 6,
@@ -950,13 +1040,21 @@ mod tests {
                 &["kvantum", "kvantum-dark"],
                 "libkvantum.so",
                 "kvantum",
-                &[v6],
+                &[v6.clone()],
             ),
-            plugin(6, 12, Kind::Style, &["breeze"], "breeze6.so", "breeze", &[v6]),
+            plugin(6, 12, Kind::Style, &["breeze"], "breeze6.so", "breeze", &[v6.clone()]),
             // a second qt6ct of the right version: the first one wins
-            plugin(6, 12, Kind::PlatformTheme, &["qt6ct"], "libqt6ct.so", "qt6ct-2", &[v6]),
+            plugin(
+                6,
+                12,
+                Kind::PlatformTheme,
+                &["qt6ct"],
+                "libqt6ct.so",
+                "qt6ct-2",
+                &[v6.clone()],
+            ),
         ];
-        let app6: BTreeMap<u32, BTreeSet<QtVer>> = [(6, [v6].into())].into();
+        let app6: BTreeMap<u32, BTreeSet<String>> = [(6, [v6.clone()].into())].into();
         let mut sel = Selection::from_env(Some("qt5ct"), None);
         let c = choose(&found, &sel, &app6);
         let got: Vec<(&str, String)> = c
@@ -975,24 +1073,131 @@ mod tests {
         assert!(c.iter().any(|p| p.name == "libkvantum.so"));
         assert!(!c.iter().any(|p| p.name == "breeze6.so"));
         // a Qt 5 app gets the Qt 5 variants
-        let app5: BTreeMap<u32, BTreeSet<QtVer>> = [(5, [v5].into())].into();
+        let app5: BTreeMap<u32, BTreeSet<String>> = [(5, [v5.clone()].into())].into();
         let c = choose(&found, &Selection::from_env(Some("qt5ct"), None), &app5);
         assert_eq!(
             c.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             vec!["libqt5ct.so", "libqt5ct-style.so"]
         );
         // Qt 6.11 app: only the 6.11 build fits
-        let app611: BTreeMap<u32, BTreeSet<QtVer>> = [(6, [QtVer(6, 11, 2)].into())].into();
+        let app611: BTreeMap<u32, BTreeSet<String>> = [(6, [qb(H, "qtbase-6.11.2")].into())].into();
         let c = choose(&found, &Selection::from_env(Some("qt6ct"), None), &app611);
         assert_eq!(c.len(), 1);
         assert!(c[0].root.ends_with("-qt6ct-old"));
         // nothing fits: nothing chosen
-        let app610: BTreeMap<u32, BTreeSet<QtVer>> = [(6, [QtVer(6, 10, 0)].into())].into();
+        let app610: BTreeMap<u32, BTreeSet<String>> = [(6, [qb(H, "qtbase-6.10.0")].into())].into();
         assert!(choose(&found, &Selection::from_env(Some("qt6ct"), None), &app610).is_empty());
         // not a Qt app
         assert!(choose(&found, &Selection::from_env(Some("qt6ct"), None), &BTreeMap::new()).is_empty());
         assert!(incompatibility(&found[1], &app6).unwrap().contains("6.12.1"));
         assert!(incompatibility(&found[0], &app6).unwrap().contains("6.11"));
+    }
+
+    /// Security review F4: the plugin must be linked against the qtbase
+    /// build the app runs, not just one of the same version.
+    #[test]
+    fn plugin_needs_the_apps_qtbase_build() {
+        const H2: &str = "1123456789abcdfghijklmnpqrsvwxyz"; // pragma: allowlist secret (a store hash)
+        let ours = qb(H, "qtbase-6.12.0");
+        let theirs = qb(H2, "qtbase-6.12.0");
+        let p = plugin(
+            6,
+            12,
+            Kind::Style,
+            &["fancy"],
+            "libfancy.so",
+            "fancy",
+            &[theirs.clone()],
+        );
+        let app: BTreeMap<u32, BTreeSet<String>> = [(6, [ours.clone()].into())].into();
+        // same version, another build (other patches): refused
+        assert!(incompatibility(&p, &app).unwrap().contains("not the app's"));
+        // the very build: fine
+        let p_ok = plugin(6, 12, Kind::Style, &["fancy"], "libfancy.so", "fancy", &[ours.clone()]);
+        assert_eq!(incompatibility(&p_ok, &app), None);
+        // no qtbase found in the plugin: cannot tell, refused
+        let p_none = plugin(6, 12, Kind::Style, &["fancy"], "libfancy.so", "fancy", &[]);
+        assert!(incompatibility(&p_none, &app).is_some());
+        // two Qt 6 versions, or two builds of one output, in the app's
+        // closure: which one runs is unknown, refused
+        let two: BTreeMap<u32, BTreeSet<String>> = [(6, [ours.clone(), qb(H, "qtbase-6.11.2")].into())].into();
+        assert!(incompatibility(&p_ok, &two).unwrap().contains("several"));
+        let twice: BTreeMap<u32, BTreeSet<String>> = [(6, [ours.clone(), theirs.clone()].into())].into();
+        assert!(incompatibility(&p_ok, &twice).unwrap().contains("several"));
+        // the outputs of one build are one build
+        let out5 = qb(H, "qtbase-5.15.19");
+        let split: BTreeMap<u32, BTreeSet<String>> = [(
+            5,
+            [out5.clone(), qb(H2, "qtbase-5.15.19-bin"), qb(H2, "qtbase-5.15.19-dev")].into(),
+        )]
+        .into();
+        let p5 = plugin(5, 15, Kind::Style, &["fancy"], "libfancy.so", "fancy", &[out5]);
+        assert_eq!(incompatibility(&p5, &split), None);
+    }
+
+    /// Security review F2: only the host selects; the app's environment
+    /// narrows that, never widens it, and a key no chosen plugin has names
+    /// no directory.
+    #[test]
+    fn app_env_only_narrows_the_host_selection() {
+        let s = Selection::from_host(Some("mytheme"), Some("fancy"), None, None);
+        assert_eq!(
+            (s.platform.clone(), s.styles.clone()),
+            (vec!["mytheme".into()], vec!["fancy".into()])
+        );
+        // the app's metadata names other keys: they select nothing
+        let s = Selection::from_host(None, None, Some(Some("gh;rclone")), Some(Some("signal")));
+        assert!(s.is_empty());
+        let s = Selection::from_host(
+            Some("mytheme"),
+            Some("fancy"),
+            Some(Some("gh;mytheme")),
+            Some(Some("other")),
+        );
+        assert_eq!(
+            (s.platform, s.styles),
+            (vec!["mytheme".to_string()], Vec::<String>::new())
+        );
+        // unset by the app: nothing
+        assert!(Selection::from_host(Some("mytheme"), None, Some(None), None).is_empty());
+        // directory keys are the chosen plugins' metadata keys only
+        let p = plugin(
+            6,
+            12,
+            Kind::Style,
+            &["fancy", "fancy-dark"],
+            "libfancy.so",
+            "fancy",
+            &[],
+        );
+        assert_eq!(
+            plugin_keys(&[p]),
+            ["fancy".to_string(), "fancy-dark".to_string()].into()
+        );
+        assert!(plugin_keys(&[]).is_empty());
+    }
+
+    /// Security review F5: a configuration file swapped for a FIFO or a
+    /// symlink is not read (and never blocks the launcher).
+    #[test]
+    fn read_conf_refuses_fifos_and_links() {
+        let t = std::env::temp_dir().join(format!("flatnix-qtconf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(&t).unwrap();
+        let t = t.canonicalize().unwrap().to_str().unwrap().to_string();
+        std::fs::write(format!("{}/a.conf", t), "[A]\nx=1\n").unwrap();
+        let fifo = std::ffi::CString::new(format!("{}/fifo.conf", t)).unwrap();
+        // SAFETY: valid C string.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink(format!("{}/a.conf", t), format!("{}/link.conf", t)).unwrap();
+        std::fs::create_dir_all(format!("{}/real", t)).unwrap();
+        std::fs::write(format!("{}/real/b.conf", t), "[B]\n").unwrap();
+        std::os::unix::fs::symlink(format!("{}/real", t), format!("{}/dirlink", t)).unwrap();
+        assert_eq!(read_conf(&format!("{}/a.conf", t)).as_deref(), Some("[A]\nx=1\n"));
+        assert_eq!(read_conf(&format!("{}/fifo.conf", t)), None);
+        assert_eq!(read_conf(&format!("{}/link.conf", t)), None);
+        assert_eq!(read_conf(&format!("{}/dirlink/b.conf", t)), None);
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

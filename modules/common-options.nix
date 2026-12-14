@@ -823,12 +823,15 @@ in
           (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`) over
           the app's own `~/.var/app/<id>/config/gtk-{3,4}.0` inside the
           sandbox; `$XDG_CONFIG_HOME/kdeglobals`; and, for Qt apps, the Qt
-          platform-theme and style plugins that `QT_QPA_PLATFORMTHEME`,
-          `QT_STYLE_OVERRIDE` and the platform theme's configuration select
-          (with the `$XDG_CONFIG_HOME/<key>` and `share/<key>` directories
-          named like their keys), taken from the
-          store paths behind the host's Nix profiles (with their closures)
-          and only when built against the app's exact Qt version.
+          platform-theme and style plugins that the host's
+          `QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE` and the platform
+          theme's configuration select (an app's own environment only
+          narrows that), with the `$XDG_CONFIG_HOME/<key>` and
+          `share/<key>` directories named like the chosen plugins' keys,
+          taken from the store paths behind the host's Nix profiles (with
+          their closures) and only when linked against the qtbase build in
+          the app's closure. Entries outside the store are bound by fd,
+          opened without following symlinks.
           `XCURSOR_PATH` covers the mounted icon directories. The only
           write on the host is an empty mount point
           `~/.var/app/<id>/config/<dir>`. `false` gives Flatpak's

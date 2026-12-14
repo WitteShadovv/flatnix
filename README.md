@@ -198,7 +198,7 @@ the FileChooser and Documents portals.
 - **No theme extensions.** Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
   extensions have no equivalent; host theming mounts the host's themes and
   Qt theme plugins instead ([Theming](#theming)). A Qt plugin is only used
-  when it was built against the app's exact Qt version; with apps from
+  when it was linked against the very qtbase build the app runs; with apps from
   another nixpkgs than your profiles' plugins, qt5ct, qt6ct, Kvantum and
   KDE's platform theme do not apply (the `gtk3` and `xdgdesktopportal`
   platform themes are part of qtbase and always work).
@@ -494,8 +494,9 @@ What this means in practice:
   before 1.6). Dark mode and the accent colour come from the Settings portal
   either way.
 - **Qt** apps follow what the host's environment selects:
-  `QT_QPA_PLATFORMTHEME` and `QT_STYLE_OVERRIDE`, and the style the platform
-  theme's configuration names (a value in its `~/.config/<key>` files or in
+  `QT_QPA_PLATFORMTHEME` and `QT_STYLE_OVERRIDE` as the host sets them (an
+  app's own `[Environment]` can only narrow that, never add a key), and the
+  style the platform theme's configuration names (a value in its `~/.config/<key>` files or in
   `kdeglobals` that is the key of a style plugin you have). The launcher
   knows no plugin by name: it finds the plugin with that key (from the plugin's own Qt metadata, as Qt
   does) in your Nix profiles, takes the variant for the app's Qt major
@@ -503,11 +504,14 @@ What this means in practice:
   read-only and links it into `/run/host/qt-plugins/<major>`, which comes
   last on `QT_PLUGIN_PATH` (the app's own plugins first). Plugins of the
   same package come along (a platform theme's own style plugin). A plugin's
-  settings and themes are found by its keys: `~/.config/<key>` and
-  `share/<key>` (case ignored), e.g. `~/.config/qt6ct` for the `qt6ct`
-  platform theme. A
-  plugin is skipped (debug log) unless it was built against the app's
-  exact Qt version: theme plugins use Qt's private API, so a mismatch could
+  settings and themes are found by the keys in the chosen plugins' metadata:
+  `~/.config/<key>` and `share/<key>` (case ignored), e.g. `~/.config/qt6ct`
+  for the `qt6ct` platform theme; apps without Qt get none of them. Paths in
+  a plugin's settings are rewritten to resolve inside; a path to a store
+  file is bound with its closure, unless it belongs to a Nix profile, the
+  system or `/etc`. A
+  plugin is skipped (debug log) unless it was linked against the qtbase
+  build in the app's closure: theme plugins use Qt's private API, so a mismatch could
   crash the app; with a mismatch Qt falls back to its default theme. NixOS's
   `qt.platformTheme`/`qt.style` and Home Manager's `qt` module install the
   plugins into these profiles. `gtk3` and `xdgdesktopportal` are part of
@@ -519,7 +523,10 @@ What this means in practice:
   link to a theme in `~/.themes`, `$XDG_DATA_HOME/themes` or `~/.icons` is
   followed too. A link anywhere else (for example a dotfile manager's link
   to `~/dotfiles/gtk-4.0`) is refused with a warning: grant that directory
-  with `--filesystem=xdg-config/gtk-4.0:ro` instead.
+  with `--filesystem=xdg-config/gtk-4.0:ro` instead. Entries outside the
+  store are opened when they are checked, without following links, and
+  bound by fd (`--ro-bind-fd`), so swapping one for a link afterwards
+  mounts nothing; nothing from `$XDG_RUNTIME_DIR` is ever mounted.
 - **The app's own `~/.var/app/<id>/config/gtk-3.0` and `gtk-4.0`** are
   hidden while host theming is on (read-only host files win; GTK's file
   chooser cannot save bookmarks there) and come back when it is off. They

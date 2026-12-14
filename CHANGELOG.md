@@ -78,10 +78,13 @@ The first release (v1). Everything below is new.
   platform-theme and style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
   `QT_STYLE_OVERRIDE`, a style key in the platform theme's configuration)
   from the store paths behind the host's Nix profiles, with their closures,
-  for the app's Qt major version and only when built against its exact Qt
-  version; absolute paths in the plugins' configuration are rewritten to
-  resolve inside. No plugin is known by name: everything follows from the
-  plugins' metadata keys. More permissive than Flatpak; `false` gives Flatpak's behaviour.
+  for the app's Qt major version and only when linked against the qtbase
+  build in the app's closure; absolute paths in the plugins' configuration
+  are rewritten to resolve inside (store files only, never of a profile,
+  the system or `/etc`). No plugin is known by name: everything follows
+  from the chosen plugins' metadata keys, and an app's own environment can
+  only narrow the host's selection. Entries outside the store are bound by
+  fd, opened without following links, so a swapped symlink mounts nothing. More permissive than Flatpak; `false` gives Flatpak's behaviour.
 - `wrapPackage` (read-only) for packages installed through other options,
   and `flatnix.lib.wrapPackage` / `flatnix.lib.mkFlatnix` for use without
   the modules.

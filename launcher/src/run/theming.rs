@@ -334,6 +334,52 @@ pub fn config_file(host: &str, policy: &LinkPolicy) -> Option<String> {
     Some(real)
 }
 
+/// True if `src` is one of `guard` (e.g. the runtime directory), below one
+/// or above one: host theming never mounts anything from there, whatever a
+/// theme directory's links say (the exports' runtime-dir guard, for theming).
+pub fn guarded(src: &str, guard: &[String]) -> bool {
+    guard
+        .iter()
+        .any(|g| util::has_path_prefix(src, g) || util::has_path_prefix(g, src))
+}
+
+/// Open a checked mount source outside the store (a realpath below one of
+/// the user's theme or configuration directories) for `--ro-bind-fd`.
+///
+/// A path bind would be resolved again by bwrap, later: an app that may
+/// write one of these directories could swap an entry for a symlink to any
+/// host path (the session bus socket's directory) between the check and the
+/// mount. The fd is opened without following any symlink, so it is the
+/// file at the checked path or nothing; it must be a directory or a regular
+/// file. bwrap mounts that very file and checks it did.
+pub fn open_source(src: &str) -> Result<std::os::fd::OwnedFd, String> {
+    use std::os::fd::AsRawFd;
+    let fd = util::open_no_symlinks(src, libc::O_PATH).map_err(|e| format!("{}: {}", src, e))?;
+    let st = util::fstat(fd.as_raw_fd()).ok_or_else(|| format!("{}: fstat failed", src))?;
+    if util::is_type(&st, libc::S_IFDIR) || util::is_type(&st, libc::S_IFREG) {
+        Ok(fd)
+    } else {
+        Err(format!("{} is no longer a directory or regular file", src))
+    }
+}
+
+/// A store file named by a toolkit configuration (a colour scheme, a style
+/// sheet): `(store root, realpath)` if `p` resolves to a regular file in a
+/// store path that `deny` does not refuse. `deny` refuses the store paths
+/// of the host's Nix profiles and of the system and its /etc tree: their
+/// closures list the host's packages and configuration (which can hold
+/// secrets), and a profile is never bound (architecture.md 6.4).
+/// Directories are never taken: a directory a profile merged lies in the
+/// profile's own store path.
+pub fn store_file(p: &str, policy: &LinkPolicy, deny: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
+    let real = util::realpath(p)?;
+    let root = policy.store_root(&real)?;
+    if deny(&root) || !util::is_regular(&real) {
+        return None;
+    }
+    Some((root, real))
+}
+
 /// Where the file `path` (below a mount of `ops`) comes from on the host:
 /// the source of the bind at `path` or of a bind of a directory above it.
 pub fn source_of(ops: &[Op], path: &str) -> Option<String> {
@@ -563,6 +609,82 @@ mod tests {
         mkdir(&elsewhere);
         symlink(&elsewhere, format!("{}/.config/gtk-3.0", home)).unwrap();
         assert!(config_dir_ops(&format!("{}/.config/gtk-3.0", home), "/s/gtk-3.0", &cfg, &ent).is_err());
+    }
+
+    /// Security review F1: a checked source is opened without following
+    /// any symlink, and only as a directory or a regular file.
+    #[test]
+    fn open_source_follows_no_links() {
+        use std::os::unix::net::UnixListener;
+        let t = tmp("open");
+        mkdir(&format!("{}/themes/X", t.0));
+        write(&format!("{}/themes/f.colors", t.0), "x");
+        mkdir(&format!("{}/secret", t.0));
+        assert!(open_source(&format!("{}/themes/X", t.0)).is_ok());
+        assert!(open_source(&format!("{}/themes/f.colors", t.0)).is_ok());
+        // the entry, or a directory above it, swapped for a link
+        symlink(format!("{}/secret", t.0), format!("{}/themes/L", t.0)).unwrap();
+        assert!(open_source(&format!("{}/themes/L", t.0)).is_err());
+        symlink(format!("{}/themes", t.0), format!("{}/link", t.0)).unwrap();
+        assert!(open_source(&format!("{}/link/X", t.0)).is_err());
+        // a socket, a relative or unnormalised path
+        let _l = UnixListener::bind(format!("{}/themes/bus", t.0)).unwrap();
+        assert!(open_source(&format!("{}/themes/bus", t.0)).is_err());
+        assert!(open_source("themes/X").is_err());
+        assert!(open_source(&format!("{}/themes/../secret", t.0)).is_err());
+        // the runtime-dir guard: in, below or above
+        let g = vec!["/run/user/1000".to_string()];
+        assert!(guarded("/run/user/1000", &g) && guarded("/run/user/1000/systemd", &g) && guarded("/run", &g));
+        assert!(!guarded("/run/user/10000", &g) && !guarded("/home/u/.themes/X", &g));
+    }
+
+    /// Security review F3: a path in a configuration brings in a regular
+    /// file of a store path, never a profile, the system or a directory.
+    #[test]
+    fn store_files_named_by_configuration() {
+        let t = tmp("storefile");
+        let store = format!("{}/store", t.0);
+        mkdir(&format!("{}/scheme/share/colors", store));
+        write(&format!("{}/scheme/share/colors/a.conf", store), "[ColorScheme]\n");
+        // a profile: a merged directory and a file of its own
+        mkdir(&format!("{}/profile/share/colors", store));
+        write(&format!("{}/profile/manifest.json", store), "{}");
+        symlink(
+            format!("{}/scheme/share/colors/a.conf", store),
+            format!("{}/profile/share/colors/a.conf", store),
+        )
+        .unwrap();
+        mkdir(&format!("{}/system/sw", store));
+        write(&format!("{}/system/nixos-version", store), "x");
+        write(&format!("{}/home-secret", t.0), "s");
+        let pol = policy(&store, &[]);
+        let deny_set: std::collections::BTreeSet<String> = [format!("{}/system", store)].into();
+        let deny = |r: &str| deny_set.contains(r) || r.ends_with("/profile");
+        // through the profile to the package's file: that package
+        assert_eq!(
+            store_file(&format!("{}/profile/share/colors/a.conf", store), &pol, &deny),
+            Some((
+                format!("{}/scheme", store),
+                format!("{}/scheme/share/colors/a.conf", store)
+            ))
+        );
+        // the profile's own directory, a file of the system, a directory
+        assert_eq!(
+            store_file(&format!("{}/profile/share/colors", store), &pol, &deny),
+            None
+        );
+        assert_eq!(
+            store_file(&format!("{}/profile/manifest.json", store), &pol, &deny),
+            None
+        );
+        assert_eq!(
+            store_file(&format!("{}/system/nixos-version", store), &pol, &deny),
+            None
+        );
+        assert_eq!(store_file(&format!("{}/system/sw", store), &pol, &deny), None);
+        assert_eq!(store_file(&format!("{}/scheme/share", store), &pol, &deny), None);
+        // outside the store
+        assert_eq!(store_file(&format!("{}/home-secret", t.0), &pol, &deny), None);
     }
 
     #[test]

@@ -415,7 +415,14 @@ in
                   f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
                   "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
               ).split())
+              # security review F3: paths in a plugin's configuration that lead
+              # to the system, its profile or /etc tree bring none of them in
+              alice(
+                  f"printf '[Paths]\\nsystem=/run/current-system/nixos-version\\nsw=/run/current-system/sw/share\\n"
+                  f"etc=/etc/static/xdg\\nprofile=/etc/profiles/per-user/alice/share\\n' > {CFGDIR}/qt5ct/flatnix-f3.conf"
+              )
               argv = alice(f"QT_QPA_PLATFORMTHEME=qt5ct QT_STYLE_OVERRIDE=kvantum {run6} --profile {prof6_path} --print-bwrap-args").splitlines()[1:]
+              alice(f"rm {CFGDIR}/qt5ct/flatnix-f3.conf")
               # the scheme is only referenced by the test script: not registered in
               # the VM's store database, the launcher binds it alone
               plugin_closures = set(sh(f"{CFG['nixStore']} -qR {CFG['qt6ct']} {CFG['kvantum6']}").split()) | {CFG["qt6Scheme"]}
@@ -431,6 +438,37 @@ in
               binds = {a[0] for o, a in ops if o == "--ro-bind" and a[0] == a[1] and a[0].startswith("/nix/store/")}
               check(store_root(CFG["qt6ct"]) in binds and store_root(CFG["qt6Scheme"]) in binds, "plugin / scheme store path not bound")
               check(not (forbidden_store_roots() & {store_root(b) for b in binds}), "a profile is bound under /nix/store")
+              check(
+                  any(o == "--ro-bind-fd" and a[1].endswith("/config/qt5ct/flatnix-f3.conf") for o, a in ops),
+                  "the F3 configuration file is not in the sandbox (bound by fd)",
+              )
+              system_root = store_root(sh("readlink -f /run/current-system").strip())
+              check(system_root not in {store_root(b) for b in binds}, "the system toplevel is bound")
+
+          with subtest("the app's own environment selects no plugin and no directory"):
+              # security review F2: keys only the app's [Environment] names
+              # (its metadata) select nothing; only the host's selection counts
+              alice(f"mkdir -p {CFGDIR}/flatnixsecret && echo token > {CFGDIR}/flatnixsecret/hosts.yml")
+              envp = "/tmp/theming-appenv.profile.json"
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  "p[\"permissions\"][\"environment\"]={\"QT_STYLE_OVERRIDE\": \"flatnixsecret;kvantum\", \"QT_QPA_PLATFORMTHEME\": \"flatnixsecret\"}; "
+                  f"json.dump(p,open(sys.argv[2],\"w\"))' {prof6_path} {envp} && chmod 0644 {envp}"
+              )
+              argv = alice(f"env -u QT_QPA_PLATFORMTHEME -u QT_STYLE_OVERRIDE {run6} --profile {envp} --print-bwrap-args").splitlines()[1:]
+              ops, _ = parse_bwrap_argv(argv)
+              envs = {a[0]: a[1] for o, a in ops if o == "--setenv"}
+              check(envs.get("QT_STYLE_OVERRIDE") == "flatnixsecret;kvantum", f"the app's own value not set: {envs.get('QT_STYLE_OVERRIDE')}")
+              mounts = [(o, a) for o, a in ops if o != "--setenv" and any("flatnixsecret" in x for x in a)]
+              check(mounts == [], f"~/.config/flatnixsecret mounted for the app's own QT_STYLE_OVERRIDE: {mounts}")
+              links = [a for o, a in ops if o == "--symlink" and a[1].startswith("/run/host/qt-plugins/")]
+              check(links == [], f"plugins selected by the app's own environment: {links}")
+              # the host's selection, narrowed by the app's: kvantum stays
+              argv = alice(f"env -u QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE=kvantum {run6} --profile {envp} --print-bwrap-args").splitlines()[1:]
+              ops, _ = parse_bwrap_argv(argv)
+              links = {a[1] for o, a in ops if o == "--symlink" and a[1].startswith("/run/host/qt-plugins/")}
+              check("/run/host/qt-plugins/6/styles/libkvantum.so" in links, f"host kvantum not kept: {links}")
+              check(not any(o != "--setenv" and any("flatnixsecret" in x for x in a) for o, a in ops), "flatnixsecret mounted")
 
           with subtest("dark mode: a Qt 6 app without a platform theme follows the portal"):
               alice(f"{CFG['dconf']} write /org/gnome/desktop/interface/color-scheme \"'prefer-dark'\"")

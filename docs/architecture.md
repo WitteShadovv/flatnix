@@ -776,9 +776,9 @@ G  --bind <doc mount>/by-app/<appId> /run/flatpak/doc   (if Documents.GetMountPo
 H  flatpak_run_add_environment_args port, same internal order:                             [=]
      ipc/net unshare; devices; exports incl. /tmp → --bind <base>/<appId>/tmp /tmp;
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
-     host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, --ro-bind of each
-       resolved entry, --remount-ro (or one --ro-bind of a store directory); --ro-bind-data of
-       plugin configuration files with rewritten paths;
+     host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, one bind of each
+       resolved entry (--ro-bind of a store path, --ro-bind-fd of anything else), --remount-ro (or one
+       --ro-bind of a store directory); --ro-bind-data of plugin configuration files with rewritten paths;
      sockets: wayland (+ --sync-fd), x11 (+ Xauthority data), pulseaudio, ssh-auth, pcsc, cups, gpg-agent;
      session/system/a11y bus binds (proxy sockets or real ones for session-bus/system-bus)
      Export guard [+]: after realpath, refuse any export under $XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}
@@ -796,7 +796,8 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
           profiles (one package each) → /run/host/share/<dir>/<name>, /run/host/profile-share/<n>/<dir>/<name>;
           $XDG_DATA_HOME/{themes,color-schemes,<Qt plugin key>}/<name> → /run/host/user-share/<dir>/<name>;
           ~/.themes/<name>, ~/.icons/<name> → /run/host/user-home-share/{themes,icons}/<name>;
-          $XDG_CONFIG_HOME/kdeglobals → /run/host/user-config/kdeglobals   (all --ro-bind <realpath>)   [+]
+          $XDG_CONFIG_HOME/kdeglobals → /run/host/user-config/kdeglobals
+          (--ro-bind <realpath> from the store, --ro-bind-fd <fd opened without following links> otherwise)   [+]
           Qt plugins: --dir /run/host/qt-plugins/<major>/<platformthemes|styles>, --symlink <plugin realpath>
           <that dir>/<file> (the plugin's store closure is bound in step A)                  [+]
    GPU (always, like Flatpak's GL extension): --symlink <realpath> /run/opengl-driver (and -32)  [≈]
@@ -1156,7 +1157,7 @@ host's own theming read-only. This is more permissive than Flatpak; with
 `false` the sandbox is exactly as without the feature. Nothing is cached:
 everything is read at each launch.
 
-**Themes** (step K, `--ro-bind <realpath> <dest>` each):
+**Themes** (step K, one read-only bind each; see *Mounting* below):
 * `share/themes/<name>` (GTK), `share/color-schemes/<name>.colors` (KDE
   Frameworks) and `share/<key>/<name>` for each directory named like a key
   of the selected Qt plugins (below; case ignored: a style that searches
@@ -1180,11 +1181,12 @@ host's order. libXcursor and libwayland-cursor do not search
 `~/.var/app/<id>` is in place): `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
 (GTK reads `gtk.css` only from `$XDG_CONFIG_HOME`, and `settings.ini` from
 there first), plus every `$XDG_CONFIG_HOME/<name>` whose name is, case
-ignored, a key of a selected Qt plugin (below) or a key the sandbox's
-`QT_QPA_PLATFORMTHEME` / `QT_STYLE_OVERRIDE` names, are shown at the app's
-`$XDG_CONFIG_HOME/<name>`. The launcher knows no plugin by name: a plugin
-that keeps its settings in a directory named after itself is covered,
-whatever it is.
+ignored, a key in the metadata of a Qt plugin chosen for the app (below),
+are shown at the app's `$XDG_CONFIG_HOME/<name>`. Only the chosen plugins'
+keys name directories, never a variable's value alone: an app without Qt,
+or a key no chosen plugin has, brings in no directory. The launcher knows
+no plugin by name: a plugin that keeps its settings in a directory named
+after itself is covered, whatever it is.
 * resolving into the store (Home Manager linking the whole directory): one
   `--ro-bind` of that store directory;
 * a real directory: `--tmpfs <dest>`, one `--ro-bind` per entry from its
@@ -1208,16 +1210,26 @@ path (e.g. a colour scheme): in the top-level files of a plugin's
 directory (at most 64, each at most 1 MiB, INI syntax; every value, a
 comma-separated list item by item, comments untouched) a path below the
 host's `$XDG_CONFIG_HOME/<name>` is rewritten to the same file below the
-app's `$XDG_CONFIG_HOME/<name>`, a path that resolves into the store to its
-realpath (whose store path is bound with its closure); the rewritten file
-is placed with `--ro-bind-data` over the bound one. Other paths are left
-as they are (and do not resolve inside).
+app's `$XDG_CONFIG_HOME/<name>`, a path that resolves to a regular file in
+the store to its realpath (whose store path is bound with its closure);
+the rewritten file is placed with `--ro-bind-data` over the bound one.
+Other paths are left as they are (and do not resolve inside): directories,
+and files of the host's Nix profiles (every generation link in
+`/nix/var/nix/profiles`, `…/per-user/<user>` and
+`$XDG_STATE_HOME/nix/profiles`, `/etc/profiles/per-user/<user>`,
+`~/.nix-profile`, any store path with a profile manifest), of the running
+and booted system (`/run/current-system`, its `sw`, `/run/booted-system`)
+and of `/etc/static`: their closures would list the host's packages and
+its configuration, which can hold secrets.
 
 **Qt plugins.** Qt chooses its platform theme by `QT_QPA_PLATFORMTHEME`
 and its style by `QT_STYLE_OVERRIDE` (both passed through, §6.6) or by the
 platform theme, which reads the style from its configuration. The launcher
-collects the keys of the two variables (lower case, as Qt compares them)
-and looks for plugins in `lib/qt-*/plugins/{platformthemes,styles}`
+collects the keys of the host's values of the two variables (lower case,
+as Qt compares them). The app's own `[Environment]` (layer 1 from its
+metadata, or the user's options) only narrows them: a variable it sets
+keeps the host's keys it names too, one it unsets keeps none; a key only
+the app names selects nothing. It looks for plugins in `lib/qt-*/plugins/{platformthemes,styles}`
 of the system profile, `/etc/profiles/per-user/<user>` and `~/.nix-profile`
 (each must resolve into the store) and in the entries of the launcher's own
 `QT_PLUGIN_PATH` that resolve into the store. A plugin counts only if its
@@ -1225,13 +1237,16 @@ realpath is a regular file in a store path other than a profile's own (the
 profile is never bound). Its keys, kind and Qt major/minor version are read
 from its metadata (Qt 6: the `qt-project!` ELF note; Qt 5.15: the
 `QTMETADATA !` block; both a 4-byte header and a CBOR map, IID at key 2,
-`Keys` in the map at key 4), the qtbase versions it was linked against from
-the store paths in its strings (RUNPATH). For each key and Qt major the
-first plugin found is used if
+`Keys` in the map at key 4), the qtbase store paths it was linked against
+from its strings (RUNPATH). For each key and Qt major the first plugin
+found is used if
 * the app's closure has a `qtbase-<version>` of that major (Qt 5 vs Qt 6 by
-  the app, not by the host), and
-* the plugin's metadata names the same minor version and every qtbase it
-  was linked against has a version the app's closure has;
+  the app, not by the host), of one version and one build per output (so
+  the qtbase the app runs is known), and
+* the plugin's metadata names that minor version, every qtbase it was
+  linked against has that version, and one of them is the very store path
+  in the app's closure (a rebuild of the same version with other patches
+  is another store path);
 otherwise it is skipped with a debug line and Qt falls back to its default
 (as it does for a missing plugin). Theme plugins use Qt's private API, which
 has no compatibility promise across versions, hence the exact match. The
@@ -1258,6 +1273,20 @@ within the directory for its entries). Anything else, e.g. `~/.themes/x ->
 ~/.ssh` or a dotfile manager's `~/.config/gtk-4.0 -> ~/dotfiles/gtk-4.0`,
 is refused with a warning. Hidden entries are skipped. Theme directories in
 the home are bound whole once resolved, so links inside them may dangle.
+
+**Mounting.** A source in the store is bound by path (`--ro-bind`; the
+store is immutable). Every other source lies in a directory of the user's
+that an app may be allowed to write (`~/.themes:create` is a Flathub
+permission), and bwrap resolves a path again when it mounts, later: an app
+could swap a checked entry for a symlink to any host path (the runtime
+directory with the session bus socket) in between. So such a source is
+opened when it is checked, component by component without following any
+symlink, must be a directory or a regular file (`fstat`), and is bound with
+`--ro-bind-fd`: bwrap mounts that very file and verifies it did. A source
+in, below or above `$XDG_RUNTIME_DIR` (as given and its realpath) is never
+mounted, and at most 512 such fds are used per launch. Configuration files
+are read the same way (no symlink followed, `O_NONBLOCK`, regular files of
+at most 1 MiB only), so a file swapped for a FIFO cannot block the launcher.
 
 **Security.** All of it is read-only and never writable store content.
 What becomes readable is theme data and toolkit settings; a GTK 3 theme's
