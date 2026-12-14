@@ -328,6 +328,7 @@ GROUP_KEYS = (
     "chromiumKind",
     "gecko",
     "userNamespaces",
+    "userNamespacesIdentity",
     "engine",
     "fhs",
     "hostTheming",

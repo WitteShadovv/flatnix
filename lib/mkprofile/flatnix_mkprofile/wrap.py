@@ -3482,7 +3482,11 @@ class Plan:
             if g.userns and not g.passthrough:
                 d["userNamespaces"] = True
                 # the README's identity caveat, for the report's CHECK
-                d["userNamespacesIdentity"] = self.userns_identity_grants(g.profile)
+                ctx = getattr(g, "ctx", None)
+                d["userNamespacesIdentity"] = self.userns_identity_grants(
+                    g.profile
+                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None)
+                )
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
                 # builds no fhs profile section
