@@ -52,8 +52,8 @@ The first release (v1). Everything below is new.
   outside it (with `--share=network`: the X server's, other sandboxes',
   host services') nor signal processes outside it. Apps granted X11 and the
   network get the signal scope only. Stricter than Flatpak. Without
-  Landlock, an app with the network refuses to start under `x11 = "deny"`,
-  and under `wayland-preferred` the launcher warns that the X server's
+  Landlock, an app with the network refuses to start under `x11 = "deny"`
+  (`apps.<name>.landlock = "off"` accepts the risk), and under `wayland-preferred` the launcher warns that the X server's
   abstract socket stays reachable.
 - Launch points are rewritten: `bin/*`, desktop files, D-Bus services,
   systemd user units and autostart entries all go through the launcher.
