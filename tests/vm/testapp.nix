@@ -9,6 +9,8 @@
 #   bin/<pname>-check    checker.py: JSON report of what the sandbox allows
 #   bin/<pname>-probe    tests/probe static probe (in the closure, so no probe hook is needed)
 #   bin/<pname>-service  service.py: owns a session bus name, writes a marker (D-Bus activation test)
+#   bin/<pname>-spawnclient  spawnclient.py: raw Spawn calls to org.freedesktop.portal.Flatpak (vm-spawn)
+#   bin/<pname>-spawnprobe   spawnprobe.py: the payload of those calls (vm-spawn)
 #
 # Arguments:
 #   pname        package pname (the key of `security.flatnix.apps.<pname>`)
@@ -58,6 +60,8 @@ stdenvNoCC.mkDerivation {
 
     ${pyScript "${pname}-check" ./checker.py}
     ${pyScript "${pname}-service" ./service.py}
+    ${pyScript "${pname}-spawnclient" ./spawnclient.py}
+    ${pyScript "${pname}-spawnprobe" ./spawnprobe.py}
     cat > $out/bin/${pname}-probe <<EOF
     #!${bash}/bin/bash
     exec ${probe}/bin/probe "\$@"

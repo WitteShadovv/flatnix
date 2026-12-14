@@ -272,11 +272,42 @@ the FileChooser and Documents portals.
 
 ### Known gaps
 
-- **Background portal, dynamic-launcher portal, `org.freedesktop.portal.Flatpak`
-  (`flatpak-spawn`, sub-sandboxes).** These are not supported, because they
-  generate `flatpak run <appid>` command lines or need a Flatpak deployment.
-  If a real Flatpak with the same app ID is installed, a
+- **Background portal, dynamic-launcher portal.** These are not supported,
+  because they generate `flatpak run <appid>` command lines or need a
+  Flatpak deployment. If a real Flatpak with the same app ID is installed, a
   Background-portal autostart starts *that* Flatpak, not the flatnix app.
+- **`org.freedesktop.portal.Flatpak` Spawn: sub-sandboxes only.** With
+  `spawn.enable` (on by default) an app whose
+  `apps.<name>.spawn` (or `spawn.defaultAccess`) is `sandbox` or `all` can
+  start sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX`
+  flag): each one is strictly narrower than its caller (no home, no app
+  data, no D-Bus, only the display, sound and devices the caller has and
+  asks for). The default is `none`. Relaunches (Spawn without `SANDBOX`,
+  what pressure-vessel uses) are refused for now. flatnix runs its own
+  copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
+  does not touch a Flatpak installation. **With `services.flatpak.enable`
+  Spawn for flatnix apps is off, with a warning**, because both portals
+  need the same bus name and flatnix gives way: its own service is not
+  installed and Flatpak is untouched. Then flatnix apps that start
+  processes through Spawn cannot (their Spawn calls fail); other apps and
+  real Flatpak apps are unaffected. The report says
+  `Spawn: off (Flatpak enabled, see warning)` and marks apps that ask for
+  Spawn. Set `spawn.interceptFlatpakPortal = true` to get Spawn anyway
+  (opt-in: the system's flatpak-portal starts `flatnix-spawn`, which
+  passes real Flatpak apps' Spawn calls to the real `flatpak` unchanged),
+  or `spawn.enable = false` to silence the warning. Standalone Home
+  Manager does the same when activation finds a host Flatpak's portal
+  (the activation prints the warning and succeeds). An explicit
+  `spawn.enable = true` next to Flatpak, without the interception, is an
+  error. A package that brings its own `org.freedesktop.portal.Flatpak`
+  service without `services.flatpak.enable` (e.g. `flatpak` in
+  `environment.systemPackages` or a user's packages) fails the NixOS build
+  with the choices. After a switch that changes the Spawn
+  configuration, run `systemctl --user restart flatnix-flatpak-portal`
+  (on NixOS with `interceptFlatpakPortal`: `flatpak-portal`; standalone
+  Home Manager always uses `flatnix-flatpak-portal`), or wait until the
+  portal exits by itself. See
+  [`docs/spawn.md`](docs/spawn.md) §2.2.
 - **Chromium- and Electron-based apps run without Chromium's own
   sandbox.** Inside flatnix they cannot create user namespaces and there is
   no setuid helper or zypak/`org.freedesktop.portal.Flatpak` Spawn, so
@@ -294,8 +325,8 @@ the FileChooser and Documents portals.
   DISABLED`. `apps.<name>.environment.ELECTRON_DISABLE_SANDBOX = null` takes
   the variable out again (the app then fails to start); `--no-sandbox` has
   no switch. Browsers that match neither rule only get the report's
-  `CHECK` and may fail to start. A Spawn portal for sub-sandboxes is
-  planned for v2.
+  `CHECK` and may fail to start. Spawn sub-sandboxes exist now; using
+  them for Chromium's sandbox (zypak) is the next step (docs/spawn.md §6).
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
@@ -563,6 +594,12 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
+| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
+| `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report |
+| `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
+| `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
+| `spawn.maxInstances` | `256` | live sub-instances per app instance |
+| `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |
 | `hostTheming` | `true` | show the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and selected Qt theme plugins to apps, read-only ([Theming](#theming)); per app: `apps.<name>.hostTheming` |
 | `hostClosureFallback` | `"nix-store"` | for host store paths missing from `host.json` |
 | `wrapServicePackages` (NixOS) | `true` | also wrap `services.dbus.packages` |
@@ -615,6 +652,9 @@ security.flatnix.apps = {
     extraBinds = [ { src = "/run/media"; mode = "ro"; } ];
     envPassthrough = [ "MY_TOKENLESS_SETTING" ];
   };
+
+  # may start sub-sandboxes (flatpak-spawn --sandbox, Spawn with SANDBOX)
+  someotherapp.spawn = "sandbox";
 
   # Flatpak's behaviour: none of the host's themes or toolkit configuration
   someotherapp.hostTheming = false;

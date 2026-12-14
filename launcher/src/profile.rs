@@ -380,6 +380,11 @@ pub struct Options {
     /// says so; absent in older profiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_overrides: bool,
+    /// Which Spawn requests (org.freedesktop.portal.Flatpak) this app's
+    /// instances may make: "none" (default), "sandbox" or "all"
+    /// (docs/spawn.md 5.1). Absent in older profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<String>,
     /// [+] Expose the host's GTK themes, icon/cursor themes in the home
     /// directory and toolkit configuration read-only (architecture.md
     /// 6.13). On unless the profile says otherwise.
@@ -584,6 +589,11 @@ impl Profile {
                 "invalid options.waylandSecurityContext {:?}",
                 o.wayland_security_context
             ));
+        }
+        if let Some(sp) = &o.spawn {
+            if !matches!(sp.as_str(), "none" | "sandbox" | "all") {
+                return Err(format!("invalid options.spawn {:?}", sp));
+            }
         }
         if !context::X11_POLICIES.contains(&o.x11.as_str()) {
             return Err(format!("invalid options.x11 {:?}", o.x11));

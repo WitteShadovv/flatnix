@@ -101,6 +101,13 @@ in
   vm-x11-policy = mk ./x11policy.nix { };
   vm-landlock = mk ./landlock.nix { };
   vm-landlock-unavailable = mk ./landlock.nix { withLandlock = false; };
+
+  # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
+  # pass-through (docs/spawn.md 10.2). Default: flatnix's own portal (mode
+  # A); -intercept: the system Flatpak's portal with
+  # spawn.interceptFlatpakPortal (mode B).
+  vm-spawn = mk ./spawn.nix { };
+  vm-spawn-intercept = mk ./spawn.nix { intercept = true; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,

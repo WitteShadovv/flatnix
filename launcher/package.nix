@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# flatnix-run (+ the flatnix-profile-tool debug binary), docs/interfaces.md 1.
+# flatnix-run, flatnix-spawn (+ the flatnix-profile-tool debug binary),
+# docs/interfaces.md 1.
 # `withProbeHook = true` builds `flatnix-run-probe` (honours FLATNIX_PROBE;
 # tests only, never the module default).
 {
@@ -19,6 +20,7 @@ let
       ./Cargo.toml
       ./Cargo.lock
       ./src
+      ./tests
       ../docs/examples
     ];
   };

@@ -184,6 +184,35 @@ in
           };
         }
     ) "eval-home-manager-nixos: the xdg.desktopEntries launcher is not trusted as the user's";
+    # Spawn: inside NixOS the NixOS module wires it, and the HM module
+    # reports the NixOS module's state (given way to a system Flatpak:
+    # off), or that NixOS has flatnix off when only HM enables it.
+    assert lib.assertMsg (
+      let
+        fp = nixos.extendModules { modules = [ { services.flatpak.enable = true; } ]; };
+      in
+      !fp.config.home-manager.users.alice.security.flatnix.spawn.available
+      &&
+        fp.config.home-manager.users.alice.security.flatnix.spawn.status
+        == fp.config.security.flatnix.spawn.status
+      && fp.config.security.flatnix.spawn.status == "off (Flatpak enabled, see warning)"
+      && hm.security.flatnix.spawn.available
+      && hm.security.flatnix.spawn.status == cfg.security.flatnix.spawn.status
+    ) "eval-home-manager-nixos: HM does not inherit spawn.available/status from NixOS";
+    assert lib.assertMsg (
+      let
+        hmOnly = nixos.extendModules {
+          modules = [
+            {
+              security.flatnix.enable = lib.mkForce false;
+              home-manager.users.alice.security.flatnix.enable = true;
+            }
+          ];
+        };
+        s = hmOnly.config.home-manager.users.alice.security.flatnix.spawn;
+      in
+      !s.available && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
+    ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;
 
   eval-home-manager-standalone =
