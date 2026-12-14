@@ -257,6 +257,15 @@ The first release (v1). Everything below is new.
   signals out of reach, also with `network`); host theming is off (the
   launcher ignores `hostTheming` for cli profiles). See
   `docs/cli-sandbox.md`.
+- cli sandboxes: `allowNixDaemon` binds the host's Nix configuration file
+  by file at its resolved target (on NixOS `/etc/nix/*` link into
+  `/etc/static`, so `nix` inside ran without `nix.conf`); files only some
+  users can read, such as a `netrc`, stay out. `/etc/hostname` is
+  synthesized (the host name, as `uname -n` shows it). The cli entries and
+  their grants are a section of `system.build.flatnixReport` and
+  `home.flatnixReport`. `binds` entries take `readOnly`: paths inside a
+  read-write bind (a tool's hooks, plugins, settings) kept read-only like
+  `projectReadOnly`, missing ones masked.
 
 ### Configuration
 
