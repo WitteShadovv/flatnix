@@ -646,6 +646,13 @@ Off by default. When on:
   says so;
 * the report marks the entry `CHECK: user namespaces allowed`.
 
+GUI apps have the same switch as `apps.<name>.allowUserNamespaces`
+(profile `options.userNamespaces`, README "Firefox-based browsers"), for
+apps such as Gecko-based browsers that build their own namespace sandbox.
+There the Chromium/Electron handling below does not change:
+`chromiumSandbox` keeps deciding, and zypak together with the option is a
+build error (zypak's sub-sandboxes would join the app's user namespace).
+
 The existing generic Chromium/Electron detection of the wrapper builder
 (the engine signatures of docs/spawn.md §6.5, architecture.md §8.3) runs
 on the programs of cli entries too. With

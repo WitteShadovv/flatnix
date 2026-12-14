@@ -41,6 +41,7 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Firefox-based browsers](#firefox-based-browsers)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Theming](#theming)
 - [Debugging](#debugging)
@@ -377,6 +378,8 @@ the FileChooser and Documents portals.
   (no setuid helper to stand in for). Firefox and other Gecko apps are
   not affected: they stay wrapped, and their own seccomp-bpf sandbox and
   file broker keep working inside flatnix (the report adds a `NOTE`).
+  Their namespaces and chroot need `apps.<name>.allowUserNamespaces`
+  ([Firefox-based browsers](#firefox-based-browsers)).
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
@@ -774,6 +777,10 @@ security.flatnix.apps = {
   # other instances (Flatpak's behaviour)
   legacyapp.landlock = "off";
 
+  # a browser that builds its own namespace sandbox (more kernel attack
+  # surface; see "Firefox-based browsers")
+  librewolf.allowUserNamespaces = true;
+
   # don't wrap this one at all
   gimp.enable = false;
 };
@@ -817,6 +824,121 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Firefox-based browsers
+
+Firefox, LibreWolf, Thunderbird and other Gecko-based apps build a sandbox
+of their own for web content. Part of it needs nothing from the system: a
+seccomp-bpf filter and a broker that opens files for the content
+processes. The other part needs unprivileged user namespaces: each content
+process gets its own user, network and IPC namespace and a `chroot` into an
+empty directory, so it sees no files at all. Whether that part works
+depends on where the browser runs:
+
+| | the browser (main process) | content processes |
+|---|---|---|
+| without flatnix, on a desktop that allows user namespaces | your whole home directory and session | seccomp-bpf, broker, own namespaces, chroot |
+| flatnix, default (as Flatpak/Flathub) | flatnix's sandbox | seccomp-bpf and broker only: they share the browser's namespaces and see the files the browser sees |
+| flatnix with `allowUserNamespaces` | flatnix's sandbox | seccomp-bpf, broker, own namespaces, chroot |
+
+In flatnix's default the namespaces are missing because the sandbox, like
+Flatpak's, cannot create user namespaces (`--disable-userns`, and the
+seccomp filter blocks `unshare`, `clone(CLONE_NEWUSER)`, `mount` and
+`chroot`). Gecko then runs its content processes without them, as it does
+on Flathub; the report adds a `NOTE` to Gecko apps saying so.
+
+For browsers that build their own namespace sandbox, set the per-app
+option:
+
+```nix
+security.flatnix.apps.firefox.allowUserNamespaces = true;
+security.flatnix.apps.librewolf.allowUserNamespaces = true;
+```
+
+Then flatnix's sandbox around the browser stays as it is, except for two
+things: bwrap still gets `--unshare-user` but not `--disable-userns`, and the
+seccomp filter is the flatnix-only `userns` variant of the app's filter
+(`devel-userns.bpf` for Flathub's Firefox, which has `features=devel`):
+Flatpak's filter without its rules for `unshare`, `mount`, `umount`,
+`umount2`, `pivot_root`, `chroot` and `clone(CLONE_NEWUSER)`. `setns`,
+`clone3` (Gecko falls back to `clone`), the new mount API, `TIOCSTI`,
+`TIOCLINUX` and the socket families stay blocked
+([`seccomp/README.md`](seccomp/README.md)). It is the same switch as the
+cli sandbox's `allowUserNamespaces`. `vm-userns` checks it with Firefox
+from the binary cache: with the option every content process has its own
+user, network and IPC namespace, a root directory of its own and Gecko's
+filter on top of flatnix's; without it, none of the namespaces.
+
+flatnix never sets this by itself. Whether an app builds its own sandbox
+is the user's call, not something flatnix guesses from what a package
+contains. The report marks every app that has it with
+`CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack
+surface; set only for apps that build their own sandbox, e.g. Gecko-based
+browsers`.
+
+What the option costs:
+
+- **Kernel attack surface.** The app can create user namespaces and, in
+  them, mount, network, IPC and pid namespaces. Inside its own namespaces
+  it holds capabilities, so it reaches kernel code that is otherwise
+  closed to it (mounting, network configuration, netfilter and more).
+  This code has been a frequent source of local privilege escalations.
+  It is the same surface the browser has on a desktop without any
+  sandbox, and the one flatnix's default closes. A nested user namespace
+  gives no privilege outside of it: the capabilities apply only to its own
+  namespaces, and outside it the process is still your uid.
+- **The outer sandbox stays.** The mounts flatnix sets up are locked in a
+  nested namespace, so they cannot be unmounted to reveal what they cover,
+  and a read-only bind cannot be remounted writable. A new mount on top
+  changes only the app's own view. The seccomp filter, `NoNewPrivs` and
+  the Landlock domain are inherited by every nested namespace and cannot be
+  left. Landlock's scoping of abstract sockets and signals applies there
+  too.
+- **Portals and D-Bus do not change.** The app reaches the session bus
+  only through xdg-dbus-proxy. The proxy runs outside the app's namespaces,
+  with its own copy of `/.flatpak-info`, and portals identify the app by
+  that copy. Nothing the app does in a nested namespace changes what they
+  see. The same holds for Spawn: flatnix-spawn checks the identity of the
+  sandbox's first process through a pidfd, and the app cannot move that
+  process into another namespace. It also holds for the instance
+  directory, which host-side readers open by its host path, and for
+  Wayland with the security context, where the launcher sets the app's
+  identity. X11 has no identity to lose, and a content process in its own
+  network namespace cannot reach the X server's abstract socket.
+- **Services that look at `/proc/<pid>/root/.flatpak-info` can be shown
+  a process without it.** Some services identify a client that connects
+  to their socket directly by reading `/.flatpak-info` under the client's
+  `/proc/<pid>/root`. Examples are PipeWire's access module (also behind
+  its PulseAudio server) and Wayland compositors that do not use the
+  security context. A process that has called `chroot`, as every Gecko
+  content process does, has no `/.flatpak-info` under its root. The same
+  is true of a process that has mounted over the file in its own mount
+  namespace. Such services may treat that client as an unsandboxed app. A
+  compromised browser with this option could open, for example, the
+  PipeWire socket (Flathub's Firefox is granted `xdg-run/pipewire-0`)
+  from a chrooted process and get what PipeWire gives host apps: camera
+  and screen-cast streams without the portal asking. Gecko's content
+  processes themselves cannot connect to these sockets (their seccomp
+  filter and broker do not let them). The risk comes from a compromised
+  main process. If this matters to you, take the socket away with
+  `apps.firefox.permissions = [ "--nofilesystem=xdg-run/pipewire-0" ]`.
+  Apps that use the camera and screen-cast portals get their PipeWire
+  connection from the portal as a file descriptor.
+- **Spawn that joins the app's namespaces is refused.** A sub-sandbox
+  with its own user namespace (`flatpak-spawn --sandbox`, Spawn without
+  `EXPOSE_PIDS`) is not affected. It gets `--disable-userns` and a filter
+  without `userns`, as before. A request to join the app's pid namespace
+  is refused with exit 125 and an error that names `allowUserNamespaces`.
+  These are `EXPOSE_PIDS` (zypak) and `SHARE_PIDS` (relaunches such as
+  Steam's pressure-vessel). The reason is that the sub-instance would
+  enter the app's user namespace, where user namespaces cannot be
+  disabled. For this reason `allowUserNamespaces` together with
+  `chromiumSandbox = "zypak"` is a **build error**: neither setting wins,
+  and you choose. Chromium-family and Electron apps should not set the
+  option: zypak already keeps Chromium's sandbox, and with
+  `chromiumSandbox = "disabled"` Chromium does not create namespaces
+  anyway. Neither should apps that relaunch themselves through Spawn
+  (Steam).
 
 ## Sandboxing CLI tools and coding agents
 
@@ -1219,7 +1341,7 @@ Checks:
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-userns`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
 | `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
 | `vm-theming-qt` | host theming for Qt: sandboxed Qt 5 and Qt 6 (PyQt) apps take the host's qt5ct/qt6ct colour schemes and a Kvantum theme from the host profiles' plugins (pixels), skip a plugin built for another Qt, use the default palette with `hostTheming = false` and follow the portal's dark mode without a platform theme |

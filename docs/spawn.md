@@ -770,6 +770,16 @@ non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.
   child pid. Only with an unprivileged bwrap (flatnix refuses setuid bwrap
   anyway).
 * `SHARE_PIDS` (pressure-vessel): the same without `--unshare-pid`.
+* [+] Callers whose profile allows user namespaces
+  (`options.userNamespaces`, `cli.userNamespaces`): `EXPOSE_PIDS` and
+  `SHARE_PIDS` are refused (exit 125, the error names
+  `allowUserNamespaces`) before anything is set up. The sub-instance would
+  enter the caller's user namespace, in which user namespaces are not
+  disabled, so `--assert-userns-disabled` could not hold. Requests without
+  them are unaffected (a new user namespace with `--disable-userns`, the
+  sub-sandbox filter has no `userns` flag). For the same reason the
+  builder refuses `allowUserNamespaces` together with
+  `chromiumSandbox = "zypak"`.
 * Always `--die-with-parent` for sub-instances (deviation from the normal
   launch, architecture.md §6.12): the portal tracks the launcher's pid, and
   Chromium kills children with `SpawnSignal(SIGKILL)`, which the launcher
@@ -920,8 +930,10 @@ sandboxed child processes and how to switch them to `unsandboxed-app` /
 
 Firefox and other Gecko apps (§6.5) are not affected: they stay wrapped
 (Firefox keeps its seccomp-bpf layer and file broker inside flatnix; it
-loses its chroot and namespaces, as on Flathub). The report gets a `NOTE`
-for Gecko groups saying so.
+loses its chroot and namespaces, as on Flathub, unless the user sets the
+opt-in `apps.<name>.allowUserNamespaces`, README "Firefox-based browsers").
+The report gets a `NOTE` for Gecko groups saying so. The engine detection
+only words that `NOTE`: it never turns the option on.
 
 ### 6.5 Detection (build time, per group)
 

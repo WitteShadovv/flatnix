@@ -68,8 +68,12 @@ exactly the rules for `unshare`, `mount`, `umount`, `umount2`, `pivot_root`,
 `chroot` and `clone(CLONE_NEWUSER)`, so that a tool can start its own nested
 bubblewrap. Everything else (`setns`, `clone3`, the new mount API, `TIOCSTI`,
 `TIOCLINUX`, the socket families) stays. Only cli sandboxes with
-`allowUserNamespaces` use these variants (docs/cli-sandbox.md 5.10); the 16
-Flatpak variants are unchanged and stay byte-identical to Flatpak's.
+`allowUserNamespaces` (docs/cli-sandbox.md 5.10) and apps with
+`apps.<name>.allowUserNamespaces` (README "Firefox-based browsers": Gecko's
+content processes `clone(CLONE_NEWUSER|CLONE_NEWNET|CLONE_NEWIPC)` and
+`chroot`, which this variant allows; `clone3` returns `ENOSYS` and Gecko
+falls back to `clone`) use these variants; the 16 Flatpak variants are
+unchanged and stay byte-identical to Flatpak's.
 
 From Nix: `filters.pathFor { devel = true; bluetooth = true; }` gives
 `"/nix/store/...-flatnix-seccomp-filters/devel-bluetooth.bpf"`.
