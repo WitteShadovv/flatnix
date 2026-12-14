@@ -7,7 +7,7 @@
 [![NixOS and Home Manager](https://img.shields.io/badge/NixOS%20%7C%20Home%20Manager-module-5277C3.svg?logo=nixos&logoColor=white)](#quick-start)
 [![Platforms](https://img.shields.io/badge/platforms-x86__64%20%7C%20aarch64-lightgrey.svg)](#development)
 [![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
-[![Built with Nix](https://builtwithnix.org/badge.svg)](https://builtwithnix.org)
+[![Built with Nix](https://img.shields.io/badge/built%20with-Nix-5277C3.svg?logo=nixos&logoColor=white)](https://builtwithnix.org)
 
 Flatpak-equivalent sandboxing for the GUI apps you install with Nix.
 
