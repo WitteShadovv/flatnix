@@ -63,16 +63,45 @@ in
     SystemdService=${unitName}.service
   '';
 
-  # Default mode with a system Flatpak (docs/spawn.md 2.2): both would own
-  # org.freedesktop.portal.Flatpak, the name every Spawn client (zypak,
-  # pressure-vessel, flatpak-spawn) hard-codes and xdg-dbus-proxy cannot
-  # rename. One of the two must give way, and that is the user's choice.
+  # Default mode next to a system Flatpak (docs/spawn.md 2.2, 2.4): both
+  # would own org.freedesktop.portal.Flatpak, the name every Spawn client
+  # (zypak, pressure-vessel, flatpak-spawn) hard-codes and xdg-dbus-proxy
+  # cannot rename. Unless the user chose, flatnix gives way (owner decision
+  # D2a, option B): its own service is not installed, Flatpak is left
+  # untouched, and this warning says what that costs and how to change it.
+  # `why`: what was found (ends the first sentence); `enable`: the lines
+  # (settings indented by two) that turn interception on, and what it does.
+  offWarning =
+    { why, enable }:
+    ''
+      security.flatnix: Spawn for flatnix apps is OFF: ${why}
+      Flatpak owns org.freedesktop.portal.Flatpak, the D-Bus name every Spawn
+      client (zypak, Steam's pressure-vessel, flatpak-spawn) hard-codes, so
+      flatnix's own Spawn service (flatnix-flatpak-portal) is not installed
+      and Flatpak is left untouched. What this affects:
+        - Chromium-family browsers are not wrapped by flatnix; they keep only
+          their own sandbox.
+        - Electron apps run with their inner (Chromium) sandbox disabled.
+        - Steam games that need pressure-vessel (Proton >= 5.13, the Steam
+          Linux Runtime) will not start.
+        - Apps that do not use Spawn are unaffected; real Flatpak apps are
+          untouched.
+      To turn Spawn for flatnix apps on, set
+      ${enable}
+      To keep Spawn off and silence this warning, set
+        security.flatnix.spawn.enable = false;
+      See docs/spawn.md section 2.4.
+    '';
+
+  # The same situation with `spawn.enable = true` set explicitly: the user
+  # asked for flatnix's own service, which cannot coexist, so it is an error.
   conflictMessage = ''
-    security.flatnix.spawn: services.flatpak.enable is on, so the system's
-    flatpak-portal owns org.freedesktop.portal.Flatpak. flatnix's own Spawn
-    service needs the same bus name (every Spawn client, e.g. zypak and
-    Steam's pressure-vessel, hard-codes it), and a session bus has only one
-    owner per name. Choose one:
+    security.flatnix.spawn: spawn.enable = true is set explicitly, but
+    services.flatpak.enable is on, so the system's flatpak-portal owns
+    org.freedesktop.portal.Flatpak. flatnix's own Spawn service needs the
+    same bus name (every Spawn client, e.g. zypak and Steam's
+    pressure-vessel, hard-codes it), and a session bus has only one owner
+    per name. Choose one:
 
       security.flatnix.spawn.interceptFlatpakPortal = true;
         The system's flatpak-portal starts flatnix-spawn (a drop-in on
@@ -80,50 +109,84 @@ in
         Flatpak apps are passed to the real flatpak with argv, environment
         and fds unchanged.
 
-      security.flatnix.spawn.enable = false;
+      security.flatnix.spawn.enable = false; (or remove the setting)
         Flatpak stays untouched; flatnix apps get no Spawn (no zypak, no
-        flatpak-spawn --sandbox).
+        flatpak-spawn --sandbox). Without the setting a warning says so.
 
-    See docs/spawn.md section 2.2.
+    See docs/spawn.md section 2.4.
   '';
 
   # Standalone Home Manager cannot see a host Flatpak at evaluation time.
-  # Before the service file is linked, fail if any session service directory
-  # other than $XDG_DATA_HOME already has org.freedesktop.portal.Flatpak
-  # that is not flatnix's own: ours (in $XDG_DATA_HOME, searched first)
-  # would shadow it and refuse its real Flatpak apps.
-  hostPortalCheck = ''
-    flatnixServiceDirs() {
-      local conf d
-      for conf in /etc/dbus-1/session.conf /usr/share/dbus-1/session.conf; do
-        if [ -r "$conf" ]; then
-          ${pkgs.gnugrep}/bin/grep -o '<servicedir>[^<]*' "$conf" | ${pkgs.gnused}/bin/sed 's|^<servicedir>||' || true
+  # Before writeBoundary, look in every session service directory other
+  # than $XDG_DATA_HOME for an org.freedesktop.portal.Flatpak.service that
+  # is not flatnix's own: ours (in $XDG_DATA_HOME, searched first) would
+  # shadow it and refuse its real Flatpak apps. `explicit`: spawn.enable
+  # was set by the user, and a host portal is then an error. Otherwise
+  # `warning` is printed (@FOUND@ replaced by the file found) and
+  # flatnixSpawnOff is set for `hostPortalRemove`.
+  hostPortalCheck =
+    { explicit, warning }:
+    ''
+      flatnixServiceDirs() {
+        local conf d
+        for conf in /etc/dbus-1/session.conf /usr/share/dbus-1/session.conf; do
+          if [ -r "$conf" ]; then
+            ${pkgs.gnugrep}/bin/grep -o '<servicedir>[^<]*' "$conf" | ${pkgs.gnused}/bin/sed 's|^<servicedir>||' || true
+          fi
+        done
+        local IFS=:
+        for d in ''${XDG_DATA_DIRS:-/usr/local/share:/usr/share} /usr/local/share /usr/share /run/current-system/sw/share; do
+          if [ -n "$d" ]; then printf '%s/dbus-1/services\n' "$d"; fi
+        done
+      }
+      flatnixForeignPortal=
+      flatnixSpawnOff=
+      while IFS= read -r dir; do
+        f="$dir/org.freedesktop.portal.Flatpak.service"
+        if [ -e "$f" ] && ! ${pkgs.gnugrep}/bin/grep -qx 'SystemdService=${unitName}.service' "$f"; then
+          flatnixForeignPortal=$f
+          break
         fi
-      done
-      local IFS=:
-      for d in ''${XDG_DATA_DIRS:-/usr/local/share:/usr/share} /usr/local/share /usr/share /run/current-system/sw/share; do
-        if [ -n "$d" ]; then printf '%s/dbus-1/services\n' "$d"; fi
-      done
-    }
-    flatnixForeignPortal=
-    while IFS= read -r dir; do
-      f="$dir/org.freedesktop.portal.Flatpak.service"
-      if [ -e "$f" ] && ! ${pkgs.gnugrep}/bin/grep -qx 'SystemdService=${unitName}.service' "$f"; then
-        flatnixForeignPortal=$f
-        break
+      done < <(flatnixServiceDirs)
+      if [ -n "$flatnixForeignPortal" ]; then
+    ''
+    + (
+      if explicit then
+        ''
+            echo "security.flatnix.spawn: spawn.enable = true is set explicitly, but a host" >&2
+            echo "Flatpak provides org.freedesktop.portal.Flatpak:" >&2
+            echo "  $flatnixForeignPortal" >&2
+            echo "  flatnix's own Spawn service would shadow it and refuse the Spawn calls of" >&2
+            echo "  real Flatpak apps. Set one of:" >&2
+            echo "    security.flatnix.spawn.interceptFlatpakPortal = true; plus spawn.realFlatpak" >&2
+            echo "      (flatnix's portal then also serves real Flatpak apps, passing their calls" >&2
+            echo "      to that flatpak unchanged)" >&2
+            echo "    security.flatnix.spawn.enable = false; or remove the setting (no Spawn for" >&2
+            echo "      flatnix apps; without the setting a warning says so)" >&2
+            echo "  See docs/spawn.md section 2.4." >&2
+            exit 1
+          fi
+        ''
+      else
+        ''
+            flatnixSpawnOff=1
+            flatnixWarning=${lib.escapeShellArg warning}
+            warnEcho "''${flatnixWarning//@FOUND@/$flatnixForeignPortal}"
+          fi
+        ''
+    );
+
+  # After linkGeneration, without an explicit spawn.enable: if a host portal
+  # was found, take flatnix's service file (a Home Manager link) out of the
+  # session service directory again, so the bus activates the host's
+  # portal. The next activation links it again and repeats the check.
+  hostPortalRemove = serviceFile: ''
+    if [ -n "''${flatnixSpawnOff:-}" ] && [ -L ${lib.escapeShellArg serviceFile} ] \
+      && ${pkgs.gnugrep}/bin/grep -qx 'SystemdService=${unitName}.service' ${lib.escapeShellArg serviceFile}; then
+      run rm $VERBOSE_ARG ${lib.escapeShellArg serviceFile}
+      if ${pkgs.systemd}/bin/systemctl --user is-active --quiet ${unitName}.service 2>/dev/null; then
+        warnEcho "security.flatnix: ${unitName}.service is still running; run 'systemctl --user stop ${unitName}' once."
       fi
-    done < <(flatnixServiceDirs)
-    if [ -n "$flatnixForeignPortal" ]; then
-      echo "security.flatnix.spawn: a host Flatpak provides org.freedesktop.portal.Flatpak:" >&2
-      echo "  $flatnixForeignPortal" >&2
-      echo "  flatnix's own Spawn service would shadow it and refuse the Spawn calls of" >&2
-      echo "  real Flatpak apps. Set one of:" >&2
-      echo "    security.flatnix.spawn.interceptFlatpakPortal = true; plus spawn.realFlatpak" >&2
-      echo "      (flatnix's portal then also serves real Flatpak apps, passing their calls" >&2
-      echo "      to that flatpak unchanged)" >&2
-      echo "    security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)" >&2
-      echo "  See docs/spawn.md section 2.2." >&2
-      exit 1
     fi
   '';
 

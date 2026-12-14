@@ -572,6 +572,24 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "everything").spawn_access(None)
 
+    def test_report_spawn_off(self):
+        # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
+        # module has not wired it; nothing when it is on or not asked for.
+        from flatnix_mkprofile.cli import spawn_off_check
+
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        g = {"appId": "org.x.A", "spawn": "sandbox"}
+        msg = spawn_off_check(g, off)
+        self.assertTrue(msg.startswith("CHECK: Spawn access sandbox"), msg)
+        self.assertIn("off (Flatpak enabled, see warning)", msg)
+        self.assertIsNotNone(spawn_off_check(g | {"spawn": "all"}, off))
+        self.assertIsNone(spawn_off_check(g, on))
+        self.assertIsNone(spawn_off_check(g, None))
+        self.assertIsNone(spawn_off_check(g | {"spawn": "none"}, off))
+        self.assertIsNone(spawn_off_check(g | {"spawn": None}, off))
+        self.assertIsNone(spawn_off_check(g | {"passthrough": "excluded"}, off))
+
 
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):

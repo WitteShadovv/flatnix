@@ -905,15 +905,28 @@ in
               if isNixOS then
                 ''
                   With `services.flatpak.enable` the system's flatpak-portal
-                  owns it, so evaluation fails until you choose: set
-                  `spawn.interceptFlatpakPortal = true` (flatnix apps get
-                  Spawn through the system's portal) or `spawn.enable = false`.''
+                  owns it. Unless you choose, flatnix gives way: its own
+                  service is not installed, Flatpak is untouched, Spawn for
+                  flatnix apps is off (`spawn.available = false`) and a
+                  warning says what that affects (docs/spawn.md 2.4). Set
+                  `spawn.interceptFlatpakPortal = true` to get Spawn through
+                  the system's portal, or `spawn.enable = false` to silence
+                  the warning. Setting this to `true` explicitly next to
+                  `services.flatpak.enable` without `interceptFlatpakPortal`
+                  is an evaluation error.''
               else
                 ''
-                  Standalone, activation fails if another
-                  `org.freedesktop.portal.Flatpak.service` (a host Flatpak) is
-                  found, until you set `spawn.interceptFlatpakPortal = true`
-                  or `spawn.enable = false`.''
+                  Standalone, activation looks for another
+                  `org.freedesktop.portal.Flatpak.service` (a host Flatpak).
+                  If it finds one, flatnix gives way: its D-Bus service file
+                  is removed again, Flatpak is untouched, Spawn for flatnix
+                  apps is off and activation prints a warning that says what
+                  that affects (docs/spawn.md 2.4). Set
+                  `spawn.interceptFlatpakPortal = true` (plus
+                  `spawn.realFlatpak`) to get Spawn anyway, or
+                  `spawn.enable = false` to silence the warning. Setting this
+                  to `true` explicitly makes a host portal an activation
+                  error instead.''
             }
           '';
         }
@@ -972,6 +985,33 @@ in
         }
         // dflt [ "spawn" "flatpakPortalPackage" ] pkgs.flatpak "pkgs.flatpak"
       );
+      available = mkOption {
+        type = types.bool;
+        readOnly = true;
+        description = ''
+          Read-only: whether Spawn for flatnix apps is wired (`enable` and
+          `spawn.enable` on, and, on NixOS, not given way to a system
+          Flatpak: docs/spawn.md 2.4). Features that depend on Spawn read
+          this, not `spawn.enable`. ${
+            if isNixOS then
+              ""
+            else
+              ''
+                Standalone Home Manager cannot see a host Flatpak at
+                evaluation time: this is the configured value, and
+                activation turns Spawn off (with a warning) if it finds a
+                host portal.''
+          }
+        '';
+      };
+      status = mkOption {
+        type = types.str;
+        readOnly = true;
+        description = ''
+          Read-only: `available` as one line for the report (`Spawn: <status>`),
+          e.g. `off (Flatpak enabled, see warning)`.
+        '';
+      };
       realFlatpak = mkOption (
         {
           type = types.nullOr types.str;

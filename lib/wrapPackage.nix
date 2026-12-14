@@ -593,11 +593,15 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
-      flatnix.report = map entry packages;
-      flatnix.sections = map (s: {
-        inherit (s) label;
-        path = "${s.report}";
-      }) sections;
+      flatnix = {
+        report = map entry packages;
+        # { available; status; } of the module (docs/spawn.md 2.4), or null
+        spawn = cfg.spawn or null;
+        sections = map (s: {
+          inherit (s) label;
+          path = "${s.report}";
+        }) sections;
+      };
     };
   report = cfg: packages: reportWithSections cfg packages [ ];
 in

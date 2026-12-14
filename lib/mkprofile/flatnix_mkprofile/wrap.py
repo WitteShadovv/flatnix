@@ -2950,6 +2950,8 @@ class Plan:
                 "evidence": list(g.evidence),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
+                # profile options.spawn (docs/spawn.md 5.1); null: none
+                "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
             }
             if g.passthrough:
                 d["passthrough"] = g.passthrough

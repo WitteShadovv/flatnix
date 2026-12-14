@@ -215,7 +215,8 @@ of the wrapper's primary output):
       "launcherTrusted": null,         // launcher entries left alone: true if the configuration wrote them
       "launcherTargets": [],           // launcher entries left alone: store names of the packages they start
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
-      "pname": "gnome-text-editor"     // the `apps.<pname>` key that applies to the group
+      "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
+      "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -442,8 +443,15 @@ program are not listed); `report.txt` repeats them in sections
 profile with an `own-id` or `synthesized` app ID and no `apps.*` layer are
 marked `CHECK: unknown app sandboxed with the strict profile …` (for
 launcher entries, with a pointer to `userLaunchers`). Launcher entries left
-alone that the configuration did not write are marked `CHECK`. The NixOS
-report ends with one section per Home Manager user that loads the flatnix
+alone that the configuration did not write are marked `CHECK`. The
+module's Spawn availability (`spawn.available`, `spawn.status`;
+spawn.md §2.4) is `report.json`'s top-level `spawn`
+(`{ available, status }`) and `report.txt`'s first line
+(`Spawn: <status>`, e.g. `Spawn: off (Flatpak enabled, see warning)`);
+each group carries its `spawn` access (manifest `spawn`), and while Spawn
+is off every group with `sandbox` or `all` is marked
+`CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
+The NixOS report ends with one section per Home Manager user that loads the flatnix
 module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
 in `report.json`).
 
@@ -578,7 +586,9 @@ implementation.
 
 | option | type | default | meaning |
 |---|---|---|---|
-| `spawn.enable` | bool | `true`; HM in NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2); with `services.flatpak.enable` an evaluation error unless `interceptFlatpakPortal` (standalone HM: an activation error if a host Flatpak's portal is found) |
+| `spawn.enable` | bool | `true`; HM in NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2); with `services.flatpak.enable` (standalone HM: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing wired, a warning (spawn.md §2.4); set explicitly to `true` there it is an evaluation (HM: activation) error |
+| `spawn.available` | bool, read-only | NixOS: computed; HM in NixOS: the NixOS value; standalone HM: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; what Spawn-dependent features read (spawn.md §2.4) |
+| `spawn.status` | str, read-only | as `available` | the reason as one line, e.g. `off (Flatpak enabled, see warning)`; the report's `Spawn:` line |
 | `spawn.interceptFlatpakPortal` | bool | `false`; HM in NixOS inherits | opt-in mode B: NixOS: drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`); standalone HM: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`) |
 | `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps the builder does not set it for |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |

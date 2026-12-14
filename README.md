@@ -218,15 +218,25 @@ the FileChooser and Documents portals.
   what pressure-vessel uses) are refused for now. flatnix runs its own
   copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
   does not touch a Flatpak installation. **With `services.flatpak.enable`
-  the build fails until you choose**, because both portals need the same
-  bus name: `spawn.interceptFlatpakPortal = true` (opt-in: the system's
-  flatpak-portal starts `flatnix-spawn`, which passes real Flatpak apps'
-  Spawn calls to the real `flatpak` unchanged) or `spawn.enable = false`.
-  Standalone Home Manager makes the same check when it activates. A
-  package that brings its own `org.freedesktop.portal.Flatpak` service
-  without `services.flatpak.enable` (e.g. `flatpak` in
+  Spawn for flatnix apps is off, with a warning**, because both portals
+  need the same bus name and flatnix gives way: its own service is not
+  installed and Flatpak is untouched. Then Chromium-family browsers are not
+  wrapped by flatnix (they keep only their own sandbox), Electron apps run
+  with their inner sandbox disabled, and Steam games that need
+  pressure-vessel (Proton >= 5.13, the Steam Linux Runtime) will not start;
+  other apps and real Flatpak apps are unaffected. The report says
+  `Spawn: off (Flatpak enabled, see warning)` and marks apps that ask for
+  Spawn. Set `spawn.interceptFlatpakPortal = true` to get Spawn anyway
+  (opt-in: the system's flatpak-portal starts `flatnix-spawn`, which
+  passes real Flatpak apps' Spawn calls to the real `flatpak` unchanged),
+  or `spawn.enable = false` to silence the warning. Standalone Home
+  Manager does the same when activation finds a host Flatpak's portal
+  (the activation prints the warning and succeeds). An explicit
+  `spawn.enable = true` next to Flatpak, without the interception, is an
+  error. A package that brings its own `org.freedesktop.portal.Flatpak`
+  service without `services.flatpak.enable` (e.g. `flatpak` in
   `environment.systemPackages` or a user's packages) fails the NixOS build
-  with the same choices. After a switch that changes the Spawn
+  with the choices. After a switch that changes the Spawn
   configuration, run `systemctl --user restart flatnix-flatpak-portal`
   (on NixOS with `interceptFlatpakPortal`: `flatpak-portal`; standalone
   Home Manager always uses `flatnix-flatpak-portal`), or wait until the
@@ -443,7 +453,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
-| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` set `interceptFlatpakPortal` or turn this off |
+| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
+| `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report |
 | `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
 | `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |

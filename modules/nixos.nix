@@ -39,6 +39,14 @@ let
   # Flatpak's portal unit gets FLATPAK=<flatnix-spawn> (drop-in).
   flatpakEnabled = config.services.flatpak.enable or false;
   intercept = cfg.spawn.interceptFlatpakPortal;
+  # Whether `spawn.enable` was set by the user (any definition above the
+  # option default, mkDefault included).
+  spawnExplicit =
+    options.security.flatnix.spawn.enable.highestPrio < (lib.mkOptionDefault null).priority;
+  # Owner decision D2a, option B (docs/spawn.md 2.4): with a system Flatpak
+  # and no choice made, Spawn for flatnix apps is off with a warning.
+  spawnYields = cfg.spawn.enable && flatpakEnabled && !intercept && !spawnExplicit;
+  spawnWired = cfg.enable && cfg.spawn.enable && !spawnYields;
   spawnPortalPackage =
     if intercept && flatpakEnabled then
       config.services.flatpak.package
@@ -379,8 +387,39 @@ in
     # Spawn (docs/spawn.md 2.2). Default (mode A): flatnix runs its own
     # flatpak-portal for flatnix apps and leaves the system's Flatpak alone.
     # Opt-in (mode B, `interceptFlatpakPortal`): the system's Flatpak runs
-    # flatpak-portal; only its FLATPAK is changed (drop-in).
-    (mkIf (cfg.enable && cfg.spawn.enable) (mkMerge [
+    # flatpak-portal; only its FLATPAK is changed (drop-in). With
+    # services.flatpak.enable and neither interceptFlatpakPortal nor an
+    # explicit spawn.enable: nothing is wired and a warning explains it
+    # (2.4). `spawn.available`/`spawn.status` say which of these applies.
+    {
+      security.flatnix.spawn = {
+        available = spawnWired;
+        status =
+          if !cfg.enable then
+            "off (security.flatnix.enable = false)"
+          else if !cfg.spawn.enable then
+            "off (security.flatnix.spawn.enable = false)"
+          else if spawnYields then
+            "off (Flatpak enabled, see warning)"
+          else if intercept then
+            "on (the system Flatpak's flatpak-portal.service runs flatnix-spawn: interceptFlatpakPortal)"
+          else
+            "on (${spawnWiring.unitName}.service)";
+      };
+    }
+    (mkIf (cfg.enable && spawnYields) {
+      warnings = [
+        (spawnWiring.offWarning {
+          why = "services.flatpak.enable is on.";
+          enable = ''
+              security.flatnix.spawn.interceptFlatpakPortal = true;
+            The system's flatpak-portal then starts flatnix-spawn, which serves
+            flatnix apps and passes the Spawn calls of real Flatpak apps on to
+            flatpak unchanged.'';
+        })
+      ];
+    })
+    (mkIf spawnWired (mkMerge [
       {
         assertions = [
           {

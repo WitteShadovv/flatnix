@@ -100,6 +100,17 @@ let
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
 
+  # Spawn availability for the report only (`spawn.available`/`status`,
+  # docs/spawn.md 2.4); not part of wrapCfg's profile inputs, so it never
+  # changes a wrapper.
+  reportCfg =
+    wrapCfg
+    // lib.optionalAttrs (cfg.spawn ? available) {
+      spawn = {
+        inherit (cfg.spawn) available status;
+      };
+    };
+
   # The original of a wrapper; anything else (including nixpkgs wrappers that
   # carry their own `passthru.unwrapped`, e.g. mpv-with-scripts) is itself.
   original = p: if p.flatnixWrapped or false then p.unwrapped else p;
@@ -292,9 +303,9 @@ in
   # Candidate list for the report: the unwrapped originals.
   unwrapped = ps: lib.unique (map original (lib.filter lib.isDerivation ps));
 
-  report = ps: flatnixLib.report wrapCfg ps;
+  report = ps: flatnixLib.report reportCfg ps;
   # The same with other reports appended (`[ { label; report; } ]`).
-  reportWith = ps: sections: flatnixLib.reportWithSections wrapCfg ps sections;
+  reportWith = ps: sections: flatnixLib.reportWithSections reportCfg ps sections;
 
   # Non-dotted `apps` keys (package names) among `keys` that match no
   # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]

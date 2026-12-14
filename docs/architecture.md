@@ -1477,9 +1477,11 @@ analysis of the clients and the test plan are in
   apps only; a Flatpak installation is not touched. Opt-in
   (`spawn.interceptFlatpakPortal`, needs `services.flatpak.enable`): a
   drop-in on the system's `flatpak-portal.service` instead. With
-  `services.flatpak.enable` and no choice, evaluation fails (one bus name;
-  spawn.md §2.2, §2.4). Standalone Home Manager checks for a host Flatpak's
-  portal at activation.
+  `services.flatpak.enable` and no choice, flatnix gives way (one bus
+  name): its service is not installed, Spawn is off
+  (`spawn.available = false`) and a warning says what that affects and how
+  to turn it on (spawn.md §2.2, §2.4). Standalone Home Manager does the
+  same at activation when it finds a host Flatpak's portal.
 * Caller identity: the portal's proxy-pid → `/.flatpak-info` lookup (the
   I2 model), then `FLATNIX_INSTANCE_ID` from the caller instance's
   `run-environ`, the `.ref` lock, `info`, a new per-instance record

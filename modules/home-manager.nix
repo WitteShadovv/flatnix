@@ -15,6 +15,7 @@
 # hook deliberately leaves alone.
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -35,6 +36,16 @@ let
     inherit lib pkgs cfg;
     realFlatpak = if cfg.spawn.interceptFlatpakPortal then cfg.spawn.realFlatpak else null;
   };
+  # Whether `spawn.enable` was set by the user (any definition above the
+  # option default, mkDefault included). Without it a host Flatpak's portal
+  # turns Spawn off with a warning (docs/spawn.md 2.4), with it activation
+  # fails.
+  spawnExplicit =
+    options.security.flatnix.spawn.enable.highestPrio < (lib.mkOptionDefault null).priority;
+  # flatnix's D-Bus service file, as linked by xdg.dataFile below.
+  spawnServiceFile = "${
+    config.xdg.dataHome or "${config.home.homeDirectory}/.local/share"
+  }/dbus-1/services/org.freedesktop.portal.Flatpak.service";
 
   common = import ./common-options.nix {
     inherit lib pkgs osCfg;
@@ -153,137 +164,190 @@ in
     home.flatnixReport = common.hmReportOption (glue.report (glue.unwrapped config.home.packages));
   };
 
-  config = lib.mkIf cfg.enable (
-    lib.mkMerge [
-      {
-        # On NixOS the system module already installs the NixOS list.
-        home.packages = cfg.extraPackagesToWrap;
-
-        # Forces type checking of every `apps.*` entry (values are lazy).
-        assertions = [
+  config = lib.mkMerge [
+    # Spawn availability (read-only options). Inside NixOS the NixOS module
+    # wires Spawn; standalone it is the configuration, and activation may
+    # still turn it off (hostPortalCheck below).
+    {
+      security.flatnix.spawn =
+        if insideNixOS then
           {
-            assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
-            message = "unreachable";
+            available = osCfg.spawn.available or false;
+            status = osCfg.spawn.status or "off (NixOS module without Spawn)";
           }
-        ]
-        # tools.* are inherited from NixOS but can be set per user: same
-        # setuid guard as the NixOS module.
-        ++ map (message: {
-          assertion = false;
-          inherit message;
-        }) (common.toolErrors cfg.tools)
-        ++ map (e: {
-          assertion = false;
-          message = "security.flatnix: refused bind: ${e}";
-        }) glue.bindErrors;
-
-        warnings =
-          # Standalone HM cannot see the system portal configuration, and inside
-          # NixOS with flatnix enabled the NixOS module already warns.
-          lib.optional (insideNixOS && !osCfg.enable && !portalEnabled) ''
-            security.flatnix: no xdg-desktop-portal is enabled (`xdg.portal.enable`
-            in NixOS and in Home Manager). Sandboxed apps reach files only through
-            the portal; under the strict default profile they cannot open or save
-            files outside ~/.var/app/<appId>.
-          ''
-          ++ lib.optional (rawRefs != [ ]) ''
-            security.flatnix: these programs are started by store path, bypassing the
-            sandbox wrapper of the package installed in `home.packages`:
-              ${lib.concatStringsSep "\n  " rawRefs}
-            They run UNSANDBOXED. Point the module at the wrapper, e.g.
-            `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
-            or disable the service.
-          ''
-          ++ lib.optional (unmatchedApps != [ ]) ''
-            security.flatnix: these `apps.<name>` entries match no package in
-            `home.packages` (keys without a dot are compared with `lib.getName`)
-            and have no effect:
-              ${lib.concatMapStringsSep "\n  " (
-                u:
-                "apps.\"${u.key}\""
-                +
-                  lib.optionalString (u.hints != [ ])
-                    " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-              ) unmatchedApps}
-            Use the package name shown in `home.flatnixReport`, or the app ID.
-          ''
-          ++ lib.optional (excludedApps != [ ]) ''
-            security.flatnix: these packages in `home.packages` are left UNSANDBOXED
-            by the built-in exclude list (editors/IDEs, FHS game launchers, system
-            administration tools; Flathub ships most such apps sandboxed):
-              ${lib.concatStringsSep ", " excludedApps}
-            Editors and launchers can be sandboxed by adding them to
-            `security.flatnix.extraPackagesToWrap` (administration tools usually
-            need the system bus or devices and do not work sandboxed); add them to
-            `security.flatnix.exclude` to acknowledge and silence this warning.
-          ''
-          ++ lib.optional (broadGrantApps != [ ]) ''
-            security.flatnix (informational): these sandboxed apps in `home.packages`
-            keep a home/host filesystem grant of their Flathub entry:
-              ${lib.concatStringsSep "\n  " broadGrantApps}
-            They are kept (Flatpak grants the same); narrow one with e.g.
-            `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
-            Only app IDs known at evaluation time are listed; the `broadGrants`
-            section of `home.flatnixReport` lists every app. Set
-            `security.flatnix.warnBroadGrants = false` to silence this.
-          ''
-          ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
-            security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
-            Flathub entry or an `apps.*` override run without any sandbox.
-          '';
-      }
-
-      # Spawn, standalone only (inside NixOS the NixOS module wires the portal):
-      # flatnix runs flatpak-portal as a user unit with its own D-Bus service
-      # file (docs/spawn.md 2.2, mode A). HM cannot see a host Flatpak at
-      # evaluation time, so activation checks for one before the service
-      # file (which would shadow the host's) is linked.
-      (lib.mkIf (!insideNixOS && cfg.spawn.enable) {
-        systemd.user.services.${spawnWiring.unitName} = {
-          Unit = {
-            Description = "flatpak portal (Spawn for flatnix apps)";
-            PartOf = [ "graphical-session.target" ];
-          };
-          Service = {
-            Type = "dbus";
-            BusName = "org.freedesktop.portal.Flatpak";
-            ExecStart = spawnWiring.execStart;
-            Environment = [ "FLATPAK=${spawnWiring.flatpakProgram}" ];
-          };
-        };
-        xdg.dataFile."dbus-1/services/org.freedesktop.portal.Flatpak.service".text =
-          spawnWiring.dbusServiceText;
-        home.activation = lib.mkIf (!cfg.spawn.interceptFlatpakPortal) {
-          flatnixSpawnHostPortal = {
-            after = [ ];
-            before = [ "writeBoundary" ];
-            data = spawnWiring.hostPortalCheck;
-          };
-        };
-        assertions = [
+        else
           {
-            assertion = spawnWiring.portalVersionOk;
-            message = spawnWiring.portalVersionMessage (lib.getVersion cfg.spawn.flatpakPortalPackage);
-          }
-          {
-            assertion = cfg.spawn.interceptFlatpakPortal -> cfg.spawn.realFlatpak != null;
-            message = ''
-              security.flatnix.spawn.interceptFlatpakPortal = true needs
-              spawn.realFlatpak (the host's flatpak binary): flatnix's portal
-              then also serves real Flatpak apps and passes their Spawn calls
-              to it.
+            available = cfg.enable && cfg.spawn.enable;
+            status =
+              if !cfg.enable then
+                "off (security.flatnix.enable = false)"
+              else if !cfg.spawn.enable then
+                "off (security.flatnix.spawn.enable = false)"
+              else if cfg.spawn.interceptFlatpakPortal then
+                "on (${spawnWiring.unitName}.service, also for real Flatpak apps: interceptFlatpakPortal)"
+              else
+                "on (${spawnWiring.unitName}.service; off if activation finds a host Flatpak portal, see its warning)";
+          };
+    }
+    (lib.mkIf cfg.enable (
+      lib.mkMerge [
+        {
+          # On NixOS the system module already installs the NixOS list.
+          home.packages = cfg.extraPackagesToWrap;
+
+          # Forces type checking of every `apps.*` entry (values are lazy).
+          assertions = [
+            {
+              assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
+              message = "unreachable";
+            }
+          ]
+          # tools.* are inherited from NixOS but can be set per user: same
+          # setuid guard as the NixOS module.
+          ++ map (message: {
+            assertion = false;
+            inherit message;
+          }) (common.toolErrors cfg.tools)
+          ++ map (e: {
+            assertion = false;
+            message = "security.flatnix: refused bind: ${e}";
+          }) glue.bindErrors;
+
+          warnings =
+            # Standalone HM cannot see the system portal configuration, and inside
+            # NixOS with flatnix enabled the NixOS module already warns.
+            lib.optional (insideNixOS && !osCfg.enable && !portalEnabled) ''
+              security.flatnix: no xdg-desktop-portal is enabled (`xdg.portal.enable`
+              in NixOS and in Home Manager). Sandboxed apps reach files only through
+              the portal; under the strict default profile they cannot open or save
+              files outside ~/.var/app/<appId>.
+            ''
+            ++ lib.optional (rawRefs != [ ]) ''
+              security.flatnix: these programs are started by store path, bypassing the
+              sandbox wrapper of the package installed in `home.packages`:
+                ${lib.concatStringsSep "\n  " rawRefs}
+              They run UNSANDBOXED. Point the module at the wrapper, e.g.
+              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
+              or disable the service.
+            ''
+            ++ lib.optional (unmatchedApps != [ ]) ''
+              security.flatnix: these `apps.<name>` entries match no package in
+              `home.packages` (keys without a dot are compared with `lib.getName`)
+              and have no effect:
+                ${lib.concatMapStringsSep "\n  " (
+                  u:
+                  "apps.\"${u.key}\""
+                  +
+                    lib.optionalString (u.hints != [ ])
+                      " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
+                ) unmatchedApps}
+              Use the package name shown in `home.flatnixReport`, or the app ID.
+            ''
+            ++ lib.optional (excludedApps != [ ]) ''
+              security.flatnix: these packages in `home.packages` are left UNSANDBOXED
+              by the built-in exclude list (editors/IDEs, FHS game launchers, system
+              administration tools; Flathub ships most such apps sandboxed):
+                ${lib.concatStringsSep ", " excludedApps}
+              Editors and launchers can be sandboxed by adding them to
+              `security.flatnix.extraPackagesToWrap` (administration tools usually
+              need the system bus or devices and do not work sandboxed); add them to
+              `security.flatnix.exclude` to acknowledge and silence this warning.
+            ''
+            ++ lib.optional (broadGrantApps != [ ]) ''
+              security.flatnix (informational): these sandboxed apps in `home.packages`
+              keep a home/host filesystem grant of their Flathub entry:
+                ${lib.concatStringsSep "\n  " broadGrantApps}
+              They are kept (Flatpak grants the same); narrow one with e.g.
+              `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+              Only app IDs known at evaluation time are listed; the `broadGrants`
+              section of `home.flatnixReport` lists every app. Set
+              `security.flatnix.warnBroadGrants = false` to silence this.
+            ''
+            ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
+              security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
+              Flathub entry or an `apps.*` override run without any sandbox.
             '';
-          }
-          {
-            assertion = cfg.spawn.realFlatpak != null -> cfg.spawn.interceptFlatpakPortal;
-            message = ''
-              security.flatnix.spawn.realFlatpak is used only with
-              spawn.interceptFlatpakPortal = true. flatnix's own portal serves
-              flatnix apps only and refuses every other caller.
-            '';
-          }
-        ];
-      })
-    ]
-  );
+        }
+
+        # Spawn, standalone only (inside NixOS the NixOS module wires the portal):
+        # flatnix runs flatpak-portal as a user unit with its own D-Bus service
+        # file (docs/spawn.md 2.2, mode A). HM cannot see a host Flatpak at
+        # evaluation time, so activation checks for one before the service
+        # file (which would shadow the host's) is linked.
+        (lib.mkIf (!insideNixOS && cfg.spawn.enable) {
+          systemd.user.services.${spawnWiring.unitName} = {
+            Unit = {
+              Description = "flatpak portal (Spawn for flatnix apps)";
+              PartOf = [ "graphical-session.target" ];
+              # Inert when activation took the service file out (a host
+              # Flatpak owns the name).
+              ConditionPathExists = spawnServiceFile;
+            };
+            Service = {
+              Type = "dbus";
+              BusName = "org.freedesktop.portal.Flatpak";
+              ExecStart = spawnWiring.execStart;
+              Environment = [ "FLATPAK=${spawnWiring.flatpakProgram}" ];
+            };
+          };
+          xdg.dataFile."dbus-1/services/org.freedesktop.portal.Flatpak.service".text =
+            spawnWiring.dbusServiceText;
+          # A host Flatpak's portal: without an explicit spawn.enable, warn
+          # before writeBoundary and take flatnix's service file out again
+          # after linkGeneration; with one, fail before writeBoundary.
+          home.activation = lib.mkIf (!cfg.spawn.interceptFlatpakPortal) (
+            {
+              flatnixSpawnHostPortal = {
+                after = [ ];
+                before = [ "writeBoundary" ];
+                data = spawnWiring.hostPortalCheck {
+                  explicit = spawnExplicit;
+                  warning = spawnWiring.offWarning {
+                    why = ''
+                      a host Flatpak provides org.freedesktop.portal.Flatpak
+                        (@FOUND@).'';
+                    enable = ''
+                        security.flatnix.spawn.interceptFlatpakPortal = true;
+                        security.flatnix.spawn.realFlatpak = "<the host's flatpak, e.g. /usr/bin/flatpak>";
+                      flatnix's own portal then serves flatnix apps and passes the Spawn
+                      calls of real Flatpak apps on to that flatpak unchanged.'';
+                  };
+                };
+              };
+            }
+            // lib.optionalAttrs (!spawnExplicit) {
+              flatnixSpawnHostPortalRemove = {
+                after = [ "linkGeneration" ];
+                before = [ ];
+                data = spawnWiring.hostPortalRemove spawnServiceFile;
+              };
+            }
+          );
+          assertions = [
+            {
+              assertion = spawnWiring.portalVersionOk;
+              message = spawnWiring.portalVersionMessage (lib.getVersion cfg.spawn.flatpakPortalPackage);
+            }
+            {
+              assertion = cfg.spawn.interceptFlatpakPortal -> cfg.spawn.realFlatpak != null;
+              message = ''
+                security.flatnix.spawn.interceptFlatpakPortal = true needs
+                spawn.realFlatpak (the host's flatpak binary): flatnix's portal
+                then also serves real Flatpak apps and passes their Spawn calls
+                to it.
+              '';
+            }
+            {
+              assertion = cfg.spawn.realFlatpak != null -> cfg.spawn.interceptFlatpakPortal;
+              message = ''
+                security.flatnix.spawn.realFlatpak is used only with
+                spawn.interceptFlatpakPortal = true. flatnix's own portal serves
+                flatnix apps only and refuses every other caller.
+              '';
+            }
+          ];
+        })
+      ]
+    ))
+  ];
 }
