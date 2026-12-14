@@ -217,6 +217,13 @@ The first release (v1). Everything below is new.
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping
   directories.
+- Read-only `extraBinds` and cli `binds` of a directory whose entries are
+  symlinks into the store (a NixOS `environment.etc` directory such as a
+  browser's managed policies) no longer show the app dangling links: the
+  link targets' store paths are bound read-only with their closures and
+  the directory is re-created with links to them. Links are only followed
+  through root-owned paths and into the store; profile and system store
+  paths stay out, and so does any store path whose closure holds one.
 - X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
   `wayland-preferred`: an app that declares Wayland (also conditionally)
   gets X11 only on a session without Wayland (its `x11` grant becomes
