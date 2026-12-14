@@ -213,6 +213,18 @@ let
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
+  # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
+  # need the 32-bit GPU driver tree (/run/opengl-driver-32).
+  fhs32Apps = lib.unique (
+    map lib.getName (
+      lib.filter (
+        p:
+        (p.flatnixWrapped or false)
+        && (p.flatnixSpec.fhsEnv.multiArch or false)
+        && !(p.flatnixSpec.fhsEnv.disabled or true)
+      ) hookedPackages
+    )
+  );
 
   # Places where NixOS modules start programs by store path: user units and
   # XDG autostart entries in /etc/xdg/autostart.
@@ -407,6 +419,12 @@ in
           Only app IDs known at evaluation time are listed; the `broadGrants`
           section of `system.build.flatnixReport` lists every app. Set
           `security.flatnix.warnBroadGrants = false` to silence this.
+        ''
+        ++ lib.optional (fhs32Apps != [ ] && !(config.hardware.graphics.enable32Bit or false)) ''
+          security.flatnix: these sandboxed FHS environments have 32-bit
+          libraries, but `hardware.graphics.enable32Bit` is false, so their
+          32-bit programs get no GPU driver (/run/opengl-driver-32):
+            ${lib.concatStringsSep ", " fhs32Apps}
         ''
         ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without

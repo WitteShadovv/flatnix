@@ -111,6 +111,7 @@ let
     exclude = lib.unique (map (e: if lib.isString e then e else lib.getName e) exclude);
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
+    fhs = { inherit (cfg.fhs) enable; };
     options = {
       inherit (cfg.hardening) readOnlyRoot;
       waylandSecurityContext = cfg.wayland.securityContext;

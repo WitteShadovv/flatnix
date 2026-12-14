@@ -36,7 +36,7 @@ Ground rules:
 | `hostClosures` | object | where to look up closures of host store roots (§5) |
 | `seccomp` | object | `filtersDir`. The file name is derived from features (§6) |
 | `tools` | object | absolute paths of host-side tools (§7) |
-| `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks |
+| `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks; FHS mode fields (§11) |
 | `flatpakInfo` | object | constant `.flatpak-info` values (§8) |
 | `options` | object | flatnix behaviour switches (§9) |
 | `cli` | object, optional | a sandbox for a command-line tool (§10). Present only in profiles written by `flatnix-mkprofile wrap-cli` |
@@ -269,6 +269,24 @@ the object refuses the profile (unknown key), which fails closed. Example:
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside |
 | `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create? }` | `~/` in `src` is the real home, in `dest` the private home |
+
+## 11. `fhs`
+
+`binSh` and `usrBinEnv` (required) are the targets of the `/bin/sh` and
+`/usr/bin/env` symlinks. The other fields exist only for `buildFHSEnv`
+packages (FHS mode, architecture.md §5.10 and §6.14); with them the
+launcher mounts the FHS root instead of the two symlinks:
+
+| field | type | meaning |
+|---|---|---|
+| `rootfs` | store path root | the package's FHS root; requires `init` |
+| `init` | store path | the init script (ldconfig into `/run/flatnix/fhs/ld.so.cache`), sourced first by the script each of the package's bubblewrap-script bins runs, which then runs that launcher's own `/init` (`/etc/profile`, `exec <runScript>`; architecture.md §5.10); requires `rootfs` |
+| `ldSoConf` | array of absolute paths (≤ 64) | content of `/etc/ld.so.conf` |
+| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links and their own `rpc` |
+| `multiArch` | bool | the root has 32-bit libraries (informational; the seccomp variant follows `permissions`) |
+| `dropped` | array of strings | the package's own bubblewrap options, never applied, with the reason (informational) |
+
+`rootfs`, `init` and the roots of `glibcEtc` must be in `storeClosure`.
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
 

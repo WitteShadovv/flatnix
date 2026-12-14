@@ -144,6 +144,20 @@ small DB in the same shape, used for edge cases.
   layer is `nix-zypak:<reason>` instead. The manifest's group fields
   `engine` (the evidence) and `innerSandboxDisabled` and a report `CHECK`
   list the rules' effect.
+* FHS mode (architecture.md 5.10): for a `buildFHSEnv` package the spec
+  carries `fhsEnv` (root, an eval-time init script, the `launchers`
+  derivation, multiArch, the package's bwrap options). Each of the
+  package's bubblewrap-script bins runs a script that sources the init and
+  then runs its own `/init` instead
+  (its own `runScript`; `launchers`, `mkprofile/flatnix_mkprofile/fhs.py`), the closure is the root's (no bubblewrap, no
+  container-init), a multi-arch root adds the layer `nix-fhs:multiarch`
+  (the manifest's `fhs.multiarchFilter` and a report `CHECK` while it is in
+  effect: no socket-family filtering), and the profile's `fhs` object gets
+  `rootfs`, `init`, `ldSoConf`, `glibcEtc`, `multiArch` and `dropped` (the
+  package's bwrap options, never applied; any of them makes the report say
+  `CHECK`). A launcher whose `/init` cannot be found (none or several in
+  its bubblewrap command) fails the build (`BuildError`). `fhs.enable = false` gives passthrough reason
+  `fhs-disabled`.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized

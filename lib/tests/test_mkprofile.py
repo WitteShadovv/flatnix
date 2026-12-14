@@ -11,6 +11,8 @@
 #   Copyright © 2014-2018 Red Hat, Inc
 #   Copyright © 2024 GNOME Foundation, Inc.
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -635,6 +637,355 @@ class EnvAndPaths(unittest.TestCase):
                 self.assertNotIn("needs Spawn", text)
 
 
+class FhsMode(unittest.TestCase):
+    """architecture.md 5.10 (review of feat/fhs-env: F1, F2, F4)."""
+
+    def plan(self, fhs_env):
+        from flatnix_mkprofile.wrap import Plan
+
+        p = Plan.__new__(Plan)
+        p.fhs_env = fhs_env
+        return p
+
+    def test_no_bwrap_option_is_known(self):
+        # F1: the options a real launcher (Steam) sets are dropped and
+        # reported like any other (no per-tool table)
+        p = self.plan(
+            {
+                "extraBwrapArgs": [
+                    "--bind /etc/zoneinfo /usr/share/zoneinfo",
+                    "--bind-try  /tmp/dumps /tmp/dumps",
+                ]
+            }
+        )
+        out, check = p.fhs_dropped()
+        self.assertTrue(check)
+        self.assertEqual(len(out), 2)
+        self.assertIn("extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied", out[1])
+        for d in out:
+            self.assertIn("not applied", d)
+        self.assertEqual(self.plan({}).fhs_dropped(), ([], False))
+        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
+        self.assertTrue(check)
+
+    def test_multiarch_filter_flag(self):
+        # F2: the root's grant is flagged while it is in effect
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER, Plan
+
+        def prof(layers, feats):
+            return {
+                "match": {"layers": layers},
+                "permissions": {"context": {"features": feats}},
+            }
+
+        f = Plan.fhs_multiarch_filter
+        self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["multiarch"])))
+        self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
+        # removed again by the user's --disallow=multiarch
+        self.assertFalse(f(prof(["strict", FHS_MULTIARCH_LAYER], [])))
+        # granted by Flathub metadata, not by the FHS root: not this CHECK
+        self.assertFalse(f(prof(["flathub"], ["multiarch"])))
+        self.assertFalse(f({}))
+
+    def test_per_launcher_init(self):
+        # F4: each launcher (bubblewrap script) runs its own /init, i.e. its
+        # own runScript; a launcher whose /init cannot be found fails the
+        # build with the package, the launchers and what to do
+        import tempfile
+
+        from flatnix_mkprofile import fhs as F
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                rootfs = store + "/r-root"
+                pkg = store + "/p-pkg"
+                os.makedirs(pkg + "/bin")
+                # the package's own (non-launcher) program
+                with open(pkg + "/bin/own", "w") as fh:
+                    fh.write(f"#!/bin/sh\nexec bwrap {rootfs}\n")
+                for n in ("l1", "l2"):
+                    with open(f"{store}/{n}-init", "w") as fh:
+                        fh.write(f'#!/bin/bash\nsource /etc/profile\nexec /run-{n} "$@"\n')
+                    with open(f"{store}/{n}-launch", "w") as fh:
+                        fh.write(
+                            f"#!/bin/sh\ncmd=(\n  bwrap --ro-bind {rootfs}/usr /usr \\\n"
+                            f'  --symlink {store}/{n}-init /init \\\n  {store}/c-init "$@"\n)\n'
+                        )
+                os.symlink(store + "/l1-launch", pkg + "/bin/a")
+                os.symlink(store + "/l1-launch", pkg + "/bin/a-alias")
+                os.symlink(store + "/l2-launch", pkg + "/bin/b")
+                init = store + "/f-flatnix-fhs-init"
+
+                def plan(out):
+                    res = F.write_launchers(out, [pkg], rootfs, init, "/bin/sh")
+                    p = self.plan({"rootfs": rootfs, "launchers": out})
+                    p.pkg = {"name": "p-1.0", "pname": "p"}
+                    p.self_roots = {pkg}
+                    p.fhs_launchers = set()
+                    p.find_fhs_launchers()
+                    return res, p
+
+                res, p = plan(tmp + "/o1")
+                self.assertEqual(res["errors"], [])
+                # the same script under two names is one launcher
+                self.assertEqual(
+                    [(x["path"], x["entries"]) for x in res["launchers"]],
+                    [
+                        (store + "/l1-launch", ["bin/a", "bin/a-alias"]),
+                        (store + "/l2-launch", ["bin/b"]),
+                    ],
+                )
+                self.assertEqual(p.fhs_launchers, {store + "/l1-launch", store + "/l2-launch"})
+                for n in ("l1", "l2"):
+                    with open(p.fhs_inits[f"{store}/{n}-launch"]) as fh:
+                        # flatnix's init, then the launcher's own /init
+                        # without the host's setuid wrapper directory
+                        self.assertTrue(
+                            fh.read().endswith(
+                                f"\n# /init: {store}/{n}-init\nsource {init}\n"
+                                "source /etc/profile\nPATH=${PATH#/run/wrappers/bin:}\n"
+                                f'exec /run-{n} "$@"\n'
+                            )
+                        )
+                self.assertEqual(
+                    p.fhs_inits,
+                    {
+                        store + "/l1-launch": tmp + "/o1/bin/a",
+                        store + "/l2-launch": tmp + "/o1/bin/b",
+                    },
+                )
+
+                # passthru.flatnixFhs: one runScript for two scripts is ambiguous
+                given = F.plan_launchers([pkg], rootfs, given_init=store + "/g-run")
+                self.assertEqual(len(given["errors"]), 2)
+                self.assertIn("one runScript for 2", given["errors"][0]["reason"])
+
+                # no /init, and two /init: cannot be told apart
+                with open(store + "/l3-launch", "w") as fh:
+                    fh.write(f"#!/bin/sh\nexec bwrap --ro-bind {rootfs}/usr /usr -- /x\n")
+                os.symlink(store + "/l3-launch", pkg + "/bin/c")
+                with open(store + "/l4-launch", "w") as fh:
+                    fh.write(
+                        f"bwrap {rootfs} --symlink {store}/l1-init /init"
+                        f" --symlink '{store}/l2-init' '/init'\n"
+                    )
+                os.symlink(store + "/l4-launch", pkg + "/bin/d")
+                res = F.plan_launchers([pkg], rootfs)
+                self.assertEqual([e["entries"] for e in res["errors"]], [["bin/c"], ["bin/d"]])
+                self.assertIn("mounts no `--symlink", res["errors"][0]["reason"])
+                self.assertIn("mounts several /init", res["errors"][1]["reason"])
+                with self.assertRaises(W.BuildError) as cm:
+                    plan(tmp + "/o2")
+                msg = str(cm.exception)
+                for want in (
+                    "p-1.0",
+                    "bin/c (" + store + "/l3-launch)",
+                    "bin/d (",
+                    "apps.p.enable = false",
+                ):
+                    self.assertIn(want, msg)
+                self.assertNotIn("bin/a", msg)
+                # every hint is a way to leave it unsandboxed, under the
+                # package's lib.getName key
+                for want in ('exclude = [ "p" ]', "fhs.enable = false"):
+                    self.assertIn(want, msg)
+                self.assertNotIn("separate packages", msg)
+                p = self.plan({"rootfs": rootfs, "launchers": tmp + "/o2"})
+                p.pkg = {"name": "p-1.0"}
+                p.self_roots = {pkg}
+                with self.assertRaises(W.BuildError) as cm:
+                    p.find_fhs_launchers()
+                self.assertIn("apps.p.enable = false", str(cm.exception))
+                self.assertNotIn("apps.p-1.0", str(cm.exception))
+            finally:
+                W.STORE = old
+
+    def test_fhs_init_not_understood(self):
+        # an /init flatnix cannot copy into a bash script fails the build
+        # instead of a traceback or a broken launcher
+        import tempfile
+
+        from flatnix_mkprofile import fhs as F
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                rootfs = store + "/r-root"
+                cases = {
+                    "ok": b'#!/nix/store/x-bash/bin/bash\nsource /etc/profile\nexec /run "$@"\n',
+                    "env": b'#!/usr/bin/env sh\n. /etc/profile\nexec /run "$@"\n',
+                    "elf": b"\x7fELF\x02\x01\x01\0\xff\xfe" + b"\0" * 32,
+                    "nul": b"#!/bin/bash\nsource /etc/profile\0\n",
+                    "python": b"#!/usr/bin/python3\nimport os\n",
+                    "noshebang": b'source /etc/profile\nexec /run "$@"\n',
+                    "quoted": b'#!/bin/bash\nsource "/etc/profile"\nexec /run\n',
+                    "comment": b"#!/bin/bash\nsource /etc/profile # env\nexec /run\n",
+                    "none": b"#!/bin/bash\nexec /run\n",
+                    "twice": b"#!/bin/bash\nsource /etc/profile\n. /etc/profile\nexec /run\n",
+                }
+                why = {}
+                for n, data in cases.items():
+                    with open(f"{store}/{n}-init", "wb") as fh:
+                        fh.write(data)
+                    launch = f"{store}/{n}-launch"
+                    with open(launch, "w") as fh:
+                        fh.write(f"bwrap {rootfs} --symlink {store}/{n}-init /init\n")
+                    why[n] = F.package_init(launch)
+                self.assertEqual(why["ok"], (store + "/ok-init", None))
+                self.assertEqual(why["env"], (store + "/env-init", None))
+                for n in ("elf", "nul"):
+                    self.assertIn("is not a text file", why[n][1])
+                for n in ("python", "noshebang"):
+                    self.assertIn("is not a bash or sh script", why[n][1])
+                for n in ("quoted", "comment", "none", "twice"):
+                    self.assertIn("source /etc/profile exactly once", why[n][1])
+                for n in cases:
+                    if n not in ("ok", "env"):
+                        self.assertIsNone(why[n][0], n)
+
+                # passthru.flatnixFhs: the /init flatnix builds is checked too
+                pkg = store + "/p-pkg"
+                os.makedirs(pkg + "/bin")
+                os.symlink(store + "/ok-launch", pkg + "/bin/a")
+                res = F.plan_launchers([pkg], rootfs, given_init=store + "/python-init")
+                self.assertEqual(res["launchers"], [])
+                self.assertIn("is not a bash or sh script", res["errors"][0]["reason"])
+                res = F.plan_launchers([pkg], rootfs, given_init=store + "/ok-init")
+                self.assertEqual(res["errors"], [])
+
+                # a launcher name with a newline stays in the comment line
+                with open(store + "/ok-init", "w") as fh:
+                    fh.write("#!/bin/bash\nsource /etc/profile\nexec /run\n")
+                script = F.launcher_script(
+                    "/bin/sh", store + "/f-init", store + "/ok-init", ["bin/x\nrm -rf ~"]
+                )
+                self.assertNotIn("\nrm -rf", script)
+                self.assertTrue(
+                    script.endswith(
+                        f"source {store}/f-init\nsource /etc/profile\n"
+                        "PATH=${PATH#/run/wrappers/bin:}\nexec /run\n"
+                    )
+                )
+            finally:
+                W.STORE = old
+
+    def test_glibc_etc_from_pt_interp(self):
+        # F3: the loaders' store paths come from PT_INTERP of the root's
+        # libraries, not from store names
+        import tempfile
+
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                # loader packages with names no name rule would match, and a
+                # decoy that looks like glibc but no library names
+                l64, l32, decoy = store + "/a-libc64", store + "/b-libc32", store + "/c-glibc-2.40"
+                for d in (l64, l32, decoy):
+                    os.makedirs(d + "/lib")
+                    os.makedirs(d + "/etc")
+                    open(d + "/etc/rpc", "w").close()
+                with open(l64 + "/lib/libc.so.6", "wb") as fh:
+                    fh.write(_elf_with_interp(2, l64 + "/lib/ld.so"))
+                with open(l32 + "/lib/libc.so.6", "wb") as fh:
+                    fh.write(_elf_with_interp(1, l32 + "/lib/ld.so"))
+                with open(decoy + "/lib/libz.so", "wb") as fh:
+                    fh.write(_elf_with_interp(2, "/lib64/ld-linux-x86-64.so.2"))
+                rootfs = store + "/r-rootfs"
+                for d in ("usr/lib64", "usr/lib32"):
+                    os.makedirs(f"{rootfs}/{d}")
+                os.symlink("/usr/lib64", rootfs + "/lib64")  # alias, skipped
+                os.symlink(l64 + "/lib/libc.so.6", rootfs + "/usr/lib64/libc.so.6")
+                os.symlink(decoy + "/lib/libz.so", rootfs + "/usr/lib64/libz.so")
+                os.symlink(l32 + "/lib/libc.so.6", rootfs + "/usr/lib32/libc.so.6")
+                os.symlink("/usr/lib32/libc.so.6", rootfs + "/usr/lib64/libc32-alias")
+                p = self.plan({"rootfs": rootfs, "triplet": "aarch64-linux-gnu"})
+                closure = [l64, l32, decoy, rootfs]
+                self.assertEqual(p.fhs_glibc_etc(rootfs, closure), [l64 + "/etc", l32 + "/etc"])
+                # a loader outside the closure is never named
+                self.assertEqual(p.fhs_glibc_etc(rootfs, [l64, rootfs]), [l64 + "/etc"])
+                conf = W.fhs_ld_so_conf(p.fhs_env)
+                self.assertIn("/usr/lib/aarch64-linux-gnu", conf)
+                self.assertFalse(any("x86_64" in d for d in conf))
+
+                # a root from another builder (passthru.flatnixFhs, buildEnv)
+                # whose library directories are links into the store (each
+                # provided by one package) is scanned too; a relative alias
+                # to a scanned directory is scanned once
+                linked = store + "/s-linkroot"
+                os.makedirs(linked + "/usr")
+                os.symlink(l64 + "/lib", linked + "/usr/lib64")
+                os.symlink(l32 + "/lib", linked + "/usr/lib32")
+                os.symlink("usr/lib64", linked + "/lib64")
+                os.symlink("/usr/lib32", linked + "/lib32")
+                p = self.plan({"rootfs": linked, "triplet": "x86_64-linux-gnu"})
+                self.assertEqual(
+                    p.fhs_glibc_etc(linked, [l64, l32, linked]), [l64 + "/etc", l32 + "/etc"]
+                )
+
+                # no loader at all: empty, with a warning
+                empty = store + "/t-empty"
+                os.makedirs(empty + "/usr/lib")
+                p = self.plan({"rootfs": empty, "triplet": "x86_64-linux-gnu"})
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(p.fhs_glibc_etc(empty, [empty]), [])
+                self.assertIn("fhs.glibcEtc is empty", err.getvalue())
+            finally:
+                W.STORE = old
+
+    def test_glibc_etc_cap_at_build(self):
+        # more loaders than the launcher accepts fail the build, not the run
+        from flatnix_mkprofile import wrap as W
+
+        p = self.plan(
+            {
+                "rootfs": "/nix/store/r-root",
+                "init": "/nix/store/i-init",
+                "triplet": "x86_64-linux-gnu",
+            }
+        )
+        p.fhs_dropped = lambda: ([], False)
+        many = [f"/nix/store/{i}-g/etc" for i in range(W.FHS_GLIBC_ETC_MAX + 1)]
+        p.fhs_glibc_etc = lambda rootfs, closure: many
+        g = type("G", (), {"store_closure": []})()
+        with self.assertRaisesRegex(W.BuildError, "at most 8"):
+            p.fhs_profile(g)
+        p.fhs_glibc_etc = lambda rootfs, closure: many[:2]
+        self.assertEqual(p.fhs_profile(g)["glibcEtc"], many[:2])
+
+
+def _elf_with_interp(cls, interp):
+    """A minimal little-endian ELF (class 1 = 32-bit, 2 = 64-bit) with one
+    PT_INTERP program header naming `interp`."""
+    import struct
+
+    data = interp.encode() + b"\0"
+    if cls == 2:
+        phoff, phentsize = 64, 56
+        hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+        hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0)
+        off = phoff + phentsize
+        ph = struct.pack("<IIQQQQQQ", 3, 4, off, 0, 0, len(data), len(data), 1)
+    else:
+        phoff, phentsize = 52, 32
+        hdr = b"\x7fELF" + bytes([1, 1, 1]) + b"\0" * 9
+        hdr += struct.pack("<HHIIIIIHHHHHH", 3, 3, 1, 0, phoff, 0, 0, 52, phentsize, 1, 40, 0, 0)
+        off = phoff + phentsize
+        ph = struct.pack("<IIIIIIII", 3, off, 0, 0, len(data), len(data), 4, 1)
+    return hdr + ph + data
+
+
 class X11Policy(unittest.TestCase):
     """docs/wayland-only.md 2: the policy transform over the socket classes
     of the Flathub database (section 1) and the build_permissions layer."""
@@ -786,6 +1137,7 @@ class DisplayPolicyLayer(unittest.TestCase):
                 self.spec = {"profileDefaults": {"options": options or {}}}
                 self.overrides = overrides or {}
                 self.nix_overrides = {}
+                self.fhs_env = None
 
             def inner_sandbox_reason(self, g):
                 return (kind, "closure") if kind else (None, None)

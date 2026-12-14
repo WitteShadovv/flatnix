@@ -232,6 +232,114 @@ let
     if builtins.isList h then (if h == [ ] then null else builtins.head h) else h;
 
   # ---------------------------------------------------------------------
+  # FHS mode (architecture.md 5.10, 6.14). A buildFHSEnv package
+  # (nixpkgs build-fhsenv-bubblewrap: passthru `fhsenv` and `args`) is a
+  # script that execs its own bubblewrap, which cannot run inside flatnix
+  # (no user namespaces). flatnix builds the FHS root in its own single
+  # bwrap instead. Each launcher (bubblewrap script) of the package becomes
+  # a script that sources flatnix's init (replaces nixpkgs' container-init)
+  # and then runs the launcher's own /init (from its bubblewrap command:
+  # source the root's /etc/profile, exec that launcher's runScript).
+  # Which launcher runs which /init is found at build time by
+  # `mkFhsLaunchers` (flatnix-mkprofile fhs-launchers, mkprofile/fhs.py).
+  # `passthru.flatnixFhs` (rootfs, runScript, multiArch, extraBwrapArgs)
+  # lets other FHS builders opt in: their one runScript applies while the
+  # package has one bubblewrap script. Evaluation only reads attributes
+  # (no IFD).
+  isFhsPackage =
+    p:
+    (p ? flatnixFhs)
+    || (p ? fhsenv && p ? args && lib.isDerivation p.fhsenv && builtins.isAttrs p.args);
+
+  mkFhsInit =
+    name:
+    pkgs.writeShellScript "${name}-flatnix-fhs-init" ''
+      # flatnix FHS mode (architecture.md 6.14): sourced first by each launcher
+      # script (mkprofile/fhs.py) inside the flatnix sandbox, in place of
+      # nixpkgs' container-init.
+      # ld.so.cache for the FHS library directories (/etc/ld.so.conf), on the
+      # sandbox's writable /run/flatnix/fhs. The FHS root's ldconfig is the
+      # 32-bit one for multi-arch roots (as in nixpkgs); without the multiarch
+      # seccomp filter it cannot run, then the 64-bit one builds the cache.
+      { /bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache ||
+        ${pkgs.glibc.bin}/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache
+      } >/dev/null 2>&1 </dev/null
+    '';
+
+  # passthru.flatnixFhs: the /init nixpkgs would build for its runScript
+  mkFhsGivenInit =
+    name: runScript:
+    pkgs.writeShellScript "${name}-flatnix-fhs-run" ''
+      source /etc/profile
+      exec ${runScript} "$@"
+    '';
+
+  # One init script per launcher of `p` and launchers.json (mkprofile/fhs.py).
+  # Unidentifiable launchers are listed there; the wrapper build fails.
+  mkFhsLaunchers =
+    p: rootfs: init: givenInit:
+    pkgs.runCommand "${p.name}-flatnix-fhs-launchers" { preferLocalBuild = true; } ''
+      ${mkprofile}/bin/flatnix-mkprofile fhs-launchers \
+        --rootfs ${rootfs} --init ${init} --shell ${pkgs.runtimeShell} --out "$out" \
+        ${lib.optionalString (givenInit != null) "--given-init ${givenInit}"} \
+        -- ${lib.escapeShellArgs (map (o: "${p.${o}}") (outputsToInstallOf p))}
+    '';
+
+  fhsInfo =
+    cfg: p:
+    if !isFhsPackage p then
+      null
+    else if !(cfg.fhs.enable or true) then
+      { disabled = true; }
+    else
+      let
+        given = p.flatnixFhs or null;
+        a = p.args or { };
+        rootfs = if given != null then given.rootfs else "${p.fhsenv}";
+        init = mkFhsInit p.name;
+        givenInit = if given != null then mkFhsGivenInit p.name given.runScript else null;
+      in
+      {
+        disabled = false;
+        inherit rootfs;
+        init = "${init}";
+        launchers = "${mkFhsLaunchers p rootfs init givenInit}";
+        multiArch =
+          if given != null then given.multiArch or false else p.fhsenv.isMultiBuild or (a.multiArch or false);
+        # translated or dropped by the builder, never applied verbatim
+        # (architecture.md 5.10)
+        extraBwrapArgs = map toString (
+          if given != null then given.extraBwrapArgs or [ ] else a.extraBwrapArgs or [ ]
+        );
+        extraPreBwrapCmds = if given != null then "" else toString (a.extraPreBwrapCmds or "");
+        privateTmp = a.privateTmp or false;
+        # multiarch triplet of the /etc/ld.so.conf entries (x86_64-linux-gnu,
+        # aarch64-linux-gnu, ...)
+        triplet =
+          let
+            pl = pkgs.stdenv.hostPlatform.parsed;
+          in
+          "${pl.cpu.name}-${pl.kernel.name}-${pl.abi.name}";
+      };
+
+  # Extra exportReferencesGraph roots of an FHS package: the root, the init
+  # and the launchers' init scripts (and through them each launcher's /init
+  # and runScript).
+  fhsRoots =
+    cfg: p:
+    let
+      f = fhsInfo cfg p;
+    in
+    if f == null || f.disabled then
+      [ ]
+    else
+      [
+        f.rootfs
+        f.init
+        f.launchers
+      ];
+
+  # ---------------------------------------------------------------------
   # spec.json (the `flatnix` structured attribute)
   mkSpec =
     cfg:
@@ -317,6 +425,8 @@ let
         binSh = "${bash}/bin/sh";
         usrBinEnv = "${coreutils}/bin/env";
       };
+      # FHS mode (buildFHSEnv packages); null for every other package
+      fhsEnv = fhsInfo cfg package;
       extraPath = [
         "${xdgUtils}/bin"
         "${coreutils}/bin"
@@ -426,6 +536,7 @@ let
           exportReferencesGraph.closure =
             map (o: "${package.${o}}") oti
             ++ map toString closureRoots
+            ++ fhsRoots cfg package
             ++ lib.optional (spec.zypak != null) spec.zypak.package;
           flatnix = spec;
         }
@@ -493,6 +604,7 @@ let
       hostClosures ? defaultHostClosures,
       tools ? { },
       chromiumSandboxDefaults ? { },
+      fhs ? { },
     }:
     let
       cfg = {
@@ -503,6 +615,7 @@ let
           options
           hostClosures
           tools
+          fhs
           ;
         chromiumSandbox = chromiumSandboxDefaults;
       }
@@ -540,6 +653,7 @@ let
         tools = args.tools or { };
         desktopComponents = args.desktopComponents or "unsandboxed";
         chromiumSandbox = args.chromiumSandboxDefaults or { };
+        fhs = args.fhs or { };
       }
       // userLauncherCfg args;
       oti = outputsToInstallOf package;
@@ -574,6 +688,7 @@ let
       exportReferencesGraph.closure =
         map (o: "${package.${o}}") oti
         ++ map toString closureRoots
+        ++ fhsRoots cfg package
         ++ lib.optional (spec.zypak != null) spec.zypak.package;
       flatnix = spec;
     };
