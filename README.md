@@ -267,6 +267,11 @@ nixpkgs, and the cache only helps when that revision is one CI has built; drop
 the `follows` to always get cache hits, at the cost of a second nixpkgs in
 your closure. Wrapped packages themselves are small and always built locally.
 
+The flake itself declares no `nixConfig`: Nix would ask whether to trust it on
+every `nix develop`, which hangs non-interactive callers such as direnv, and it
+ignores flake-provided substituters anyway unless you are in `trusted-users`.
+`nix.settings` above is the way to use the cache.
+
 Rebuild, then start any GUI app as usual. To see what flatnix did with each
 package (sandboxed or not, app ID, how it was matched, permission source):
 
