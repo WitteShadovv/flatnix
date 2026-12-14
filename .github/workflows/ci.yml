@@ -153,6 +153,7 @@ jobs:
           - vm-spawn-intercept
           - vm-zypak
           - vm-zypak-off
+          - vm-userns
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]

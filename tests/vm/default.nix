@@ -112,6 +112,9 @@ in
   # 10.3), and the negative control with chromiumSandbox = "disabled".
   vm-zypak = mk ./zypak.nix { mode = "zypak"; };
   vm-zypak-off = mk ./zypak.nix { mode = "disabled"; };
+  # apps.<name>.allowUserNamespaces: Gecko's own namespaces and chroot in
+  # flatnix's sandbox (firefox --headless), with a control run without it.
+  vm-userns = mk ./userns.nix { };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,
