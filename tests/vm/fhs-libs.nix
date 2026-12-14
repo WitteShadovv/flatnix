@@ -36,7 +36,8 @@
 # tree, once pressure-vessel's Flatpak-mode chain (etc/ld.so.cache ->
 # $XDG_RUNTIME_DIR/pressure-vessel/ldso/ld.so.cache -> runtime-ld.so.cache
 # -> /etc/runtime-ld.so.cache). The probe must find the library with
-# dlopen and dlmopen, and <glibc>/etc must be read-only.
+# dlopen and dlmopen, and every <glibc>/etc (64- and 32-bit) must hold
+# the two links and be read-only.
 #
 # Not covered (needs the network): the Steam client after its update
 # (steamrt64/steam loading steamrt64/steamui.so), see tests/vm/README.md.
@@ -292,6 +293,14 @@ in
           g64 = [g for g in glibcs if sh(f"test -e {g}/lib/ld-linux-x86-64.so.2 && echo y || true").strip() == "y"]
           check(g64 != [], f"no 64-bit glibc in fhs.glibcEtc {prof['fhs']['glibcEtc']}")
           G = g64[0]
+          # Steam's root is multi-arch: the 32-bit glibc gets the same links
+          check(len(glibcs) == 2, f"fhs.glibcEtc of Steam's root: {prof['fhs']['glibcEtc']}")
+          every_glibc_etc = "".join(
+              f"[ \"$(readlink {g}/etc/ld.so.cache)\" = /etc/ld.so.cache ] "
+              f"&& [ \"$(readlink {g}/etc/ld.so.conf)\" = /etc/ld.so.conf ] && [ -f {g}/etc/rpc ] "
+              f"|| echo glibc-etc-not-linked:{g}; "
+              f"( : > {g}/etc/flatnix-write-test ) 2>/dev/null && echo glibc-etc-writable:{g}; "
+              for g in glibcs)
           rt_results: dict = {}
           for variant in ("runtime cache", "pressure-vessel ldso links"):
               rt = f"{RTBASE}/{variant.split()[0]}"
@@ -313,7 +322,7 @@ in
                   "export PATH=/run/parent/usr/bin; "
                   f"echo '== <glibc>/etc'; ls -la {G}/etc; readlink {G}/etc/ld.so.cache {G}/etc/ld.so.conf /etc/ld.so.cache; "
                   f"readlink -f {G}/etc/ld.so.cache; cat {G}/etc/ld.so.conf; "
-                  f"( : > {G}/etc/flatnix-write-test ) 2>/dev/null && echo glibc-etc-writable; "
+                  + every_glibc_etc +
                   f"echo '== LD_DEBUG=libs'; LD_DEBUG=libs /run/parent/usr/bin/flatnix-vmtest-dlprobe {LIB} 2>&1 | grep -v '^{{' | head -n 40; "
                   f"exec /run/parent/usr/bin/flatnix-vmtest-dlprobe {LIB}"
               )
@@ -329,7 +338,8 @@ in
               c = rep["calls"][0]
               machine.log(f"===== {variant} (exit {status}, call status {c['status']}, error {c['error']}) =====\n{c['output']}")
               check(c["error"] is None, f"{variant}: Spawn failed: {c['error']}\n{out}")
-              check("glibc-etc-writable" not in c["output"], f"{variant}: {G}/etc is writable in the relaunch")
+              check("glibc-etc-writable" not in c["output"], f"{variant}: a <glibc>/etc is writable in the relaunch")
+              check("glibc-etc-not-linked" not in c["output"], f"{variant}: a <glibc>/etc (64- or 32-bit) lacks the links")
               rt_results[variant] = probe_line(c["output"])
           machine.log(json.dumps(rt_results, indent=1))
           bad = [f"{label}: {call} {p[call]['error']}" for label, p in rt_results.items()
