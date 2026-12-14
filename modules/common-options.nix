@@ -949,12 +949,15 @@ in
                   Needs `services.flatpak.enable`; adds a drop-in with
                   `FLATPAK=<flatnix-spawn>` to the user unit
                   `flatpak-portal.service`. Run `systemctl --user restart
-                  flatpak-portal` once after switching.''
+                  flatpak-portal` once after switching. Without
+                  `services.flatpak.enable` it is ignored with a warning and
+                  flatnix runs its own portal for flatnix apps.''
               else
                 ''
-                  Needs `spawn.realFlatpak`; flatnix's own portal unit then
-                  also serves real Flatpak apps (its D-Bus service file in
-                  `$XDG_DATA_HOME` shadows the host's).''
+                  Needs `spawn.realFlatpak` (without it, it is ignored with a
+                  warning); flatnix's own portal unit then also serves real
+                  Flatpak apps (its D-Bus service file in `$XDG_DATA_HOME`
+                  shadows the host's).''
             }
           '';
         }
@@ -1020,7 +1023,8 @@ in
             only with `spawn.interceptFlatpakPortal` (`null`: such calls are
             refused). NixOS: `''${services.flatpak.package}/bin/flatpak` when
             `null`; standalone Home Manager: required with
-            `interceptFlatpakPortal`.
+            `interceptFlatpakPortal`. Set when it is not used, it is ignored
+            with a warning.
           '';
         }
         // dflt [ "spawn" "realFlatpak" ] null null

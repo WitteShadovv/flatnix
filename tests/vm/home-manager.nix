@@ -25,8 +25,10 @@
 #   ~/.nix-profile are wrapper scripts, run sandboxed with the same checks,
 #   and neither ~/.nix-profile nor home-manager-path is visible inside.
 #   Spawn (docs/spawn.md 2.4): with a host Flatpak's portal service file
-#   (in $XDG_DATA_DIRS) activation succeeds with a warning and takes
-#   flatnix's own service file out; without it the file is linked again.
+#   (in $XDG_DATA_DIRS) activation succeeds with a warning, takes
+#   flatnix's own service file out and stops flatnix's running portal,
+#   which then cannot be started (ConditionPathExists); without the host
+#   file the file is linked again.
 {
   pkgs,
   flatnixModule,
@@ -262,6 +264,15 @@ in
                   svc = f"{HOME}/.local/share/dbus-1/services/org.freedesktop.portal.Flatpak.service"
                   own = "SystemdService=flatnix-flatpak-portal.service"
                   check(own in alice(f"cat {svc}"), "flatnix's D-Bus service file is not linked")
+                  # flatnix's portal runs from before the host Flatpak
+                  # appears: the activation that gives way must stop it, or
+                  # it keeps the name and refuses real Flatpak apps.
+                  unit = "flatnix-flatpak-portal.service"
+                  alice(f"systemctl --user daemon-reload && systemctl --user start {unit}")
+                  check(
+                      alice(f"systemctl --user is-active {unit} || true").strip() == "active",
+                      "flatnix's portal did not start before the host Flatpak appeared",
+                  )
                   host = "/tmp/vmtest-hostflatpak/share"
                   sh(
                       f"mkdir -p {host}/dbus-1/services && printf '%s\\n'"
@@ -278,7 +289,7 @@ in
                   for t in (
                       "Spawn for flatnix apps is OFF",
                       f"{host}/dbus-1/services/org.freedesktop.portal.Flatpak.service",
-                      "Chromium-family browsers are not wrapped by flatnix",
+                      "flatnix apps that start processes through Spawn",
                       "security.flatnix.spawn.interceptFlatpakPortal = true;",
                       "security.flatnix.spawn.enable = false;",
                   ):
@@ -286,6 +297,18 @@ in
                   check(
                       machine.execute(as_alice(f"test -e {svc} || test -L {svc}"))[0] != 0,
                       "flatnix's D-Bus service file is still there next to the host's",
+                  )
+                  check("Chromium-family" not in out, f"warning names wrapping that does not depend on Spawn:\n{out[-4000:]}")
+                  check(
+                      alice(f"systemctl --user is-active {unit} || true").strip() != "active",
+                      "flatnix's portal still runs after the activation gave way",
+                  )
+                  # ConditionPathExists: it cannot be started while the file is out
+                  alice(f"systemctl --user start {unit} || true")
+                  check(
+                      alice(f"systemctl --user is-active {unit} || true").strip() != "active"
+                      and alice(f"systemctl --user show -P ConditionResult {unit}").strip() == "no",
+                      "flatnix's portal starts although its D-Bus service file was taken out",
                   )
                   out = alice(f"{CFG['activation']}/activate 2>&1")
                   check("Spawn for flatnix apps is OFF" not in out, f"warning without a host portal:\n{out[-4000:]}")

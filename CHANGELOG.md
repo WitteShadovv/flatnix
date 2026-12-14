@@ -26,14 +26,16 @@ The first release (v1). Everything below is new.
 - With `services.flatpak.enable` and no choice, flatnix gives way (both
   portals need the same bus name; docs/spawn.md §2.4): no error, its own
   Spawn service is not installed, Flatpak is untouched, Spawn for flatnix
-  apps is off, and a warning says what that affects (Chromium-family
-  browsers not wrapped, Electron apps without their inner sandbox, Steam
-  games that need pressure-vessel do not start) and names
-  `spawn.interceptFlatpakPortal = true` and `spawn.enable = false`
-  (silences it). Standalone Home Manager does the same when activation
-  finds a host Flatpak's portal: it prints the warning, succeeds, and
-  takes flatnix's D-Bus service file out again. An explicit
-  `spawn.enable = true` there is an error. Read-only `spawn.available`
+  apps is off, and a warning says what that affects (flatnix apps that
+  use Spawn) and names `spawn.interceptFlatpakPortal = true` and
+  `spawn.enable = false` (silences it). Standalone Home Manager does the
+  same when activation finds a host Flatpak's portal: it prints the
+  warning, succeeds, takes flatnix's D-Bus service file out again and
+  stops flatnix's portal if it is running. An explicit
+  `spawn.enable = true` there is an error. `interceptFlatpakPortal`
+  without `services.flatpak.enable` (standalone Home Manager: without
+  `spawn.realFlatpak`) and `spawn.realFlatpak` where it is not used are
+  ignored with a warning, not an error. Read-only `spawn.available`
   and `spawn.status` give the effective state; the report starts with
   `Spawn: <status>` and marks apps that ask for Spawn while it is off.
   On NixOS a system or user package that brings its own

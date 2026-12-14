@@ -38,7 +38,14 @@ let
   # flatnix callers only. Opt-in (`interceptFlatpakPortal`): the system
   # Flatpak's portal unit gets FLATPAK=<flatnix-spawn> (drop-in).
   flatpakEnabled = config.services.flatpak.enable or false;
-  intercept = cfg.spawn.interceptFlatpakPortal;
+  # Interception needs a system Flatpak to intercept. Without one the
+  # setting is ignored with a warning and flatnix runs its own portal
+  # (mode A): removing services.flatpak.enable must not break the build.
+  interceptAsked = cfg.spawn.interceptFlatpakPortal;
+  intercept = interceptAsked && flatpakEnabled;
+  # spawn.realFlatpak is read only when intercepting; otherwise a warning
+  # says it is ignored.
+  realFlatpakIgnored = cfg.spawn.realFlatpak != null && !intercept;
   # Whether `spawn.enable` was set by the user (any definition above the
   # option default, mkDefault included).
   spawnExplicit =
@@ -48,10 +55,7 @@ let
   spawnYields = cfg.spawn.enable && flatpakEnabled && !intercept && !spawnExplicit;
   spawnWired = cfg.enable && cfg.spawn.enable && !spawnYields;
   spawnPortalPackage =
-    if intercept && flatpakEnabled then
-      config.services.flatpak.package
-    else
-      cfg.spawn.flatpakPortalPackage;
+    if intercept then config.services.flatpak.package else cfg.spawn.flatpakPortalPackage;
   spawnWiring = import ./spawn.nix {
     inherit lib pkgs cfg;
     realFlatpak =
@@ -59,10 +63,8 @@ let
         null
       else if cfg.spawn.realFlatpak != null then
         cfg.spawn.realFlatpak
-      else if flatpakEnabled then
-        "${config.services.flatpak.package}/bin/flatpak"
       else
-        null;
+        "${config.services.flatpak.package}/bin/flatpak";
   };
 
   common = import ./common-options.nix {
@@ -403,6 +405,8 @@ in
             "off (Flatpak enabled, see warning)"
           else if intercept then
             "on (the system Flatpak's flatpak-portal.service runs flatnix-spawn: interceptFlatpakPortal)"
+          else if interceptAsked then
+            "on (${spawnWiring.unitName}.service; interceptFlatpakPortal ignored: no services.flatpak.enable)"
           else
             "on (${spawnWiring.unitName}.service)";
       };
@@ -411,6 +415,7 @@ in
       warnings = [
         (spawnWiring.offWarning {
           why = "services.flatpak.enable is on.";
+          affects = spawnWiring.offAffectsEvaluated;
           enable = ''
               security.flatnix.spawn.interceptFlatpakPortal = true;
             The system's flatpak-portal then starts flatnix-spawn, which serves
@@ -418,6 +423,26 @@ in
             flatpak unchanged.'';
         })
       ];
+    })
+    (mkIf (cfg.enable && cfg.spawn.enable) {
+      warnings =
+        lib.optional (interceptAsked && !flatpakEnabled) ''
+          security.flatnix.spawn.interceptFlatpakPortal = true is ignored:
+          services.flatpak.enable is off, so there is no system flatpak-portal
+          to intercept. flatnix runs its own portal (flatnix-flatpak-portal)
+          for flatnix apps instead. Remove the setting to silence this warning.
+        ''
+        ++ lib.optional realFlatpakIgnored ''
+          security.flatnix.spawn.realFlatpak is ignored: it is used only with
+          spawn.interceptFlatpakPortal = true next to services.flatpak.enable.
+          ${
+            if spawnYields then
+              "Spawn for flatnix apps is off (see the other warning)."
+            else
+              "flatnix's own portal serves flatnix apps only and refuses every other caller."
+          }
+          Remove the setting to silence this warning.
+        '';
     })
     (mkIf spawnWired (mkMerge [
       {
@@ -430,27 +455,9 @@ in
             assertion = intercept || !flatpakEnabled;
             message = spawnWiring.conflictMessage;
           }
-          {
-            assertion = !intercept || flatpakEnabled;
-            message = ''
-              security.flatnix.spawn.interceptFlatpakPortal = true needs
-              services.flatpak.enable: it changes the system Flatpak's
-              flatpak-portal.service, and there is none. Without a system
-              Flatpak, leave it off: flatnix runs its own portal for flatnix
-              apps.
-            '';
-          }
-          {
-            assertion = intercept || cfg.spawn.realFlatpak == null;
-            message = ''
-              security.flatnix.spawn.realFlatpak is used only with
-              spawn.interceptFlatpakPortal = true. flatnix's own portal serves
-              flatnix apps only and refuses every other caller.
-            '';
-          }
         ];
       }
-      (mkIf (intercept && flatpakEnabled) {
+      (mkIf intercept {
         systemd.user.services.flatpak-portal.environment.FLATPAK = spawnWiring.flatpakProgram;
       })
       (mkIf (!intercept && !flatpakEnabled) {

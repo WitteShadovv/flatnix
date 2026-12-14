@@ -70,28 +70,63 @@ in
   # D2a, option B): its own service is not installed, Flatpak is left
   # untouched, and this warning says what that costs and how to change it.
   # `why`: what was found (ends the first sentence); `enable`: the lines
-  # (settings indented by two) that turn interception on, and what it does.
+  # (settings indented by two) that turn interception on, and what it does;
+  # `affects`: what this costs where the warning is given, one string per
+  # bullet (lines unindented). They say what flatnix does with Spawn off
+  # here, nothing more: a change that makes wrapping depend on Spawn adds
+  # its own bullet.
   offWarning =
-    { why, enable }:
+    {
+      why,
+      enable,
+      affects,
+    }:
+    let
+      bullet = b: "  - " + lib.concatStringsSep "\n    " (lib.splitString "\n" b);
+      bullets = lib.concatMapStringsSep "\n" bullet (
+        affects
+        ++ [
+          ''
+            Apps that do not use Spawn are unaffected; real Flatpak apps are
+            untouched.''
+        ]
+      );
+    in
     ''
       security.flatnix: Spawn for flatnix apps is OFF: ${why}
       Flatpak owns org.freedesktop.portal.Flatpak, the D-Bus name every Spawn
       client (zypak, Steam's pressure-vessel, flatpak-spawn) hard-codes, so
       flatnix's own Spawn service (flatnix-flatpak-portal) is not installed
       and Flatpak is left untouched. What this affects:
-        - Chromium-family browsers are not wrapped by flatnix; they keep only
-          their own sandbox.
-        - Electron apps run with their inner (Chromium) sandbox disabled.
-        - Steam games that need pressure-vessel (Proton >= 5.13, the Steam
-          Linux Runtime) will not start.
-        - Apps that do not use Spawn are unaffected; real Flatpak apps are
-          untouched.
+      ${bullets}
       To turn Spawn for flatnix apps on, set
       ${enable}
       To keep Spawn off and silence this warning, set
         security.flatnix.spawn.enable = false;
       See docs/spawn.md section 2.4.
     '';
+
+  # What Spawn off costs where it is decided when the configuration is
+  # evaluated (NixOS): `spawn.available` is false, and the report marks
+  # every app whose profile asks for Spawn.
+  offAffectsEvaluated = [
+    ''
+      flatnix apps that start processes through Spawn (flatpak-spawn;
+      `apps.<name>.spawn` or `spawn.defaultAccess` "sandbox"/"all") cannot:
+      their Spawn calls fail. The flatnix report marks each such app.''
+  ];
+
+  # The same, decided only at activation (standalone Home Manager): the
+  # configuration was built with Spawn on, and the host's portal answers
+  # the Spawn calls of flatnix apps instead.
+  offAffectsActivation = [
+    ''
+      flatnix apps that start processes through Spawn (flatpak-spawn;
+      `apps.<name>.spawn` or `spawn.defaultAccess` "sandbox"/"all") reach
+      the host's flatpak-portal instead, which does not know flatnix's
+      runtime: their Spawn calls fail. Only activation can see the host's
+      Flatpak, so `spawn.available` and home.flatnixReport still say "on".''
+  ];
 
   # The same situation with `spawn.enable = true` set explicitly: the user
   # asked for flatnix's own service, which cannot coexist, so it is an error.
@@ -171,7 +206,7 @@ in
         ''
             flatnixSpawnOff=1
             flatnixWarning=${lib.escapeShellArg warning}
-            warnEcho "''${flatnixWarning//@FOUND@/$flatnixForeignPortal}"
+            warnEcho "''${flatnixWarning//@FOUND@/"$flatnixForeignPortal"}"
           fi
         ''
     );
@@ -180,12 +215,19 @@ in
   # was found, take flatnix's service file (a Home Manager link) out of the
   # session service directory again, so the bus activates the host's
   # portal. The next activation links it again and repeats the check.
+  # flatnix's portal may still be running from before the host Flatpak
+  # appeared: it would keep the name and refuse the Spawn calls of real
+  # Flatpak apps, so it is stopped (its ConditionPathExists keeps it from
+  # being started again while the file is out).
   hostPortalRemove = serviceFile: ''
     if [ -n "''${flatnixSpawnOff:-}" ] && [ -L ${lib.escapeShellArg serviceFile} ] \
       && ${pkgs.gnugrep}/bin/grep -qx 'SystemdService=${unitName}.service' ${lib.escapeShellArg serviceFile}; then
       run rm $VERBOSE_ARG ${lib.escapeShellArg serviceFile}
-      if ${pkgs.systemd}/bin/systemctl --user is-active --quiet ${unitName}.service 2>/dev/null; then
-        warnEcho "security.flatnix: ${unitName}.service is still running; run 'systemctl --user stop ${unitName}' once."
+    fi
+    if [ -n "''${flatnixSpawnOff:-}" ] \
+      && ${pkgs.systemd}/bin/systemctl --user is-active --quiet ${unitName}.service 2>/dev/null; then
+      if ! run ${pkgs.systemd}/bin/systemctl --user stop ${unitName}.service; then
+        warnEcho "security.flatnix: could not stop ${unitName}.service; run 'systemctl --user stop ${unitName}' once."
       fi
     fi
   '';

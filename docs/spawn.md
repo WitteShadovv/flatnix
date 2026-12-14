@@ -175,10 +175,10 @@ Flatpak's portal starts `flatnix-spawn`) is an opt-in,
 | **NixOS, default** (mode A, no `services.flatpak.enable`) | runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`): user unit `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<script>`) and a D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) through `services.dbus.packages`. The script has no real flatpak (`realFlatpak` null): non-flatnix callers are refused with 125. The build fails if a system or user package brings another `org.freedesktop.portal.Flatpak.service` (§12). |
 | **NixOS, `services.flatpak.enable`, default** (neither `interceptFlatpakPortal` nor `spawn.enable` set) | nothing is wired and Flatpak is untouched: the system's flatpak-portal already owns `org.freedesktop.portal.Flatpak` (§2.4). Spawn for flatnix apps is off (`spawn.available = false`, `spawn.status = "off (Flatpak enabled, see warning)"`), and a NixOS `warnings` entry (text in §2.4) says what that affects and names the two settings below. No error. |
 | **NixOS, `services.flatpak.enable` + explicit `spawn.enable = true`** (no `interceptFlatpakPortal`) | evaluation error naming `interceptFlatpakPortal = true` and `spawn.enable = false` / removing the setting: flatnix's own service was asked for and cannot coexist. |
-| **NixOS, `services.flatpak.enable` + `interceptFlatpakPortal = true`** (mode B, opt-in) | drop-in for the existing user unit: `systemd.user.services.flatpak-portal.environment.FLATPAK = <flatnix-spawn config script>`. The real flatpak path baked into the script is `spawn.realFlatpak`, by default `${config.services.flatpak.package}/bin/flatpak`. No unit or D-Bus file of flatnix's own. `interceptFlatpakPortal` without `services.flatpak.enable` fails evaluation (there is no unit to intercept). |
+| **NixOS, `services.flatpak.enable` + `interceptFlatpakPortal = true`** (mode B, opt-in) | drop-in for the existing user unit: `systemd.user.services.flatpak-portal.environment.FLATPAK = <flatnix-spawn config script>`. The real flatpak path baked into the script is `spawn.realFlatpak`, by default `${config.services.flatpak.package}/bin/flatpak`. No unit or D-Bus file of flatnix's own. `interceptFlatpakPortal` without `services.flatpak.enable` is ignored with a warning (there is no unit to intercept): flatnix runs its own portal as in the default mode. |
 | **NixOS, `services.flatpak.enable` + `spawn.enable = false`** | nothing; Flatpak untouched, no Spawn for flatnix apps, no warning. |
 | **Home Manager inside NixOS** | nothing extra; the NixOS module did it. |
-| **Home Manager standalone** | mode A as above: HM writes the unit to `~/.config/systemd/user/` and the service file to `$XDG_DATA_HOME/dbus-1/services/`. HM cannot see a host Flatpak at evaluation time, so an activation step (before `writeBoundary`) looks for another `org.freedesktop.portal.Flatpak.service` (the `<servicedir>`s of `/etc/dbus-1/session.conf` and `/usr/share/dbus-1/session.conf`, `$XDG_DATA_DIRS`, `/usr/local/share`, `/usr/share`, `/run/current-system/sw/share`; flatnix's own files are skipped), since flatnix's file in `$XDG_DATA_HOME` would shadow it. If it finds one, flatnix gives way as on NixOS: activation succeeds, prints the warning of §2.4 (with the file found), and a second step after `linkGeneration` removes flatnix's service-file link again (the unit has `ConditionPathExists=` on that file and is never started). The next activation links it and checks again, so removing the host Flatpak brings Spawn back. With an explicit `spawn.enable = true` a host portal fails the activation instead. With `interceptFlatpakPortal = true` (requires `spawn.realFlatpak`) the check is skipped and flatnix's portal also serves real Flatpak apps through `realFlatpak`. `realFlatpak` without `interceptFlatpakPortal` is an evaluation error on both platforms. |
+| **Home Manager standalone** | mode A as above: HM writes the unit to `~/.config/systemd/user/` and the service file to `$XDG_DATA_HOME/dbus-1/services/`. HM cannot see a host Flatpak at evaluation time, so an activation step (before `writeBoundary`) looks for another `org.freedesktop.portal.Flatpak.service` (the `<servicedir>`s of `/etc/dbus-1/session.conf` and `/usr/share/dbus-1/session.conf`, `$XDG_DATA_DIRS`, `/usr/local/share`, `/usr/share`, `/run/current-system/sw/share`; flatnix's own files are skipped), since flatnix's file in `$XDG_DATA_HOME` would shadow it. If it finds one, flatnix gives way as on NixOS: activation succeeds, prints the warning of §2.4 (with the file found), and a second step after `linkGeneration` removes flatnix's service-file link again (the unit has `ConditionPathExists=` on that file and is never started). The next activation links it and checks again, so removing the host Flatpak brings Spawn back. With an explicit `spawn.enable = true` a host portal fails the activation instead. If flatnix's portal is still running then, that step also stops it. With `interceptFlatpakPortal = true` and `spawn.realFlatpak` the check is skipped and flatnix's portal also serves real Flatpak apps through `realFlatpak`; `interceptFlatpakPortal` without `realFlatpak` is ignored with a warning (the check applies). `realFlatpak` where it is not used (without effective interception) is ignored with a warning on both platforms. |
 
 How a flatnix app reaches the service in mode A: zypak, pressure-vessel
 and `flatpak-spawn` call the well-known name
@@ -286,8 +286,14 @@ set explicitly:
   `report.json` has `spawn: { available, status }` and each group's
   `spawn`;
 * NixOS adds this to `warnings` (standalone Home Manager prints the same
-  text at activation, with the host's file named and the
-  `interceptFlatpakPortal` lines adding `spawn.realFlatpak`):
+  text at activation, with the host's file named, the
+  `interceptFlatpakPortal` lines adding `spawn.realFlatpak`, and its own
+  first bullet: there the configuration was built with Spawn on, so the
+  Spawn calls of flatnix apps reach the host's flatpak-portal, which does
+  not know flatnix's runtime, and fail, while `spawn.available` and
+  `home.flatnixReport` still say "on"). The bullets name only what flatnix
+  does with Spawn off at that point; a phase that makes wrapping depend on
+  `spawn.available` (zypak, Steam) adds its own bullet:
 
 ```
 security.flatnix: Spawn for flatnix apps is OFF: services.flatpak.enable is on.
@@ -295,11 +301,9 @@ Flatpak owns org.freedesktop.portal.Flatpak, the D-Bus name every Spawn
 client (zypak, Steam's pressure-vessel, flatpak-spawn) hard-codes, so
 flatnix's own Spawn service (flatnix-flatpak-portal) is not installed
 and Flatpak is left untouched. What this affects:
-  - Chromium-family browsers are not wrapped by flatnix; they keep only
-    their own sandbox.
-  - Electron apps run with their inner (Chromium) sandbox disabled.
-  - Steam games that need pressure-vessel (Proton >= 5.13, the Steam
-    Linux Runtime) will not start.
+  - flatnix apps that start processes through Spawn (flatpak-spawn;
+    `apps.<name>.spawn` or `spawn.defaultAccess` "sandbox"/"all") cannot:
+    their Spawn calls fail. The flatnix report marks each such app.
   - Apps that do not use Spawn are unaffected; real Flatpak apps are
     untouched.
 To turn Spawn for flatnix apps on, set
@@ -312,6 +316,11 @@ To keep Spawn off and silence this warning, set
 See docs/spawn.md section 2.4.
 ```
 
+Standalone, if flatnix's portal is still running from before the host
+Flatpak appeared, the step after `linkGeneration` also stops it
+(`systemctl --user stop flatnix-flatpak-portal.service`), so it cannot keep
+the name and refuse the Spawn calls of real Flatpak apps.
+
 `spawn.enable = false` silences it (nothing is wired, no warning);
 `interceptFlatpakPortal = true` is mode B (§2.2). "Set explicitly" means
 any definition of `spawn.enable` above the option default (`mkDefault`
@@ -321,6 +330,14 @@ Manager: an activation error before `writeBoundary`): the user asked for
 flatnix's own service, which cannot coexist. Without a system Flatpak
 nothing changes (mode A, on by default), and with
 `interceptFlatpakPortal = true` mode B is wired as before.
+
+The reverse holds too: taking `services.flatpak.enable` out of a
+configuration with `interceptFlatpakPortal = true` does not break it.
+Without a system Flatpak the setting is ignored with a warning and flatnix
+runs its own portal (mode A; `spawn.status` says so). Likewise standalone
+Home Manager ignores `interceptFlatpakPortal` without `spawn.realFlatpak`
+(warning; the activation check applies as without it), and both platforms
+ignore `spawn.realFlatpak` with a warning where it is not used.
 
 A Flatpak portal that comes from a package without
 `services.flatpak.enable` is not covered by this: that still fails the
@@ -1288,13 +1305,22 @@ Where P1 differs from, or narrows, the design above:
   `services.flatpak`. `eval-spawn-modes` checks the wiring of every row of
   §2.2's table, including the give-way row (no error, nothing wired,
   `spawn.available = false`, exactly one warning with every part of §2.4's
-  text) and the explicit `spawn.enable = true` error; `spawn-report`
+  text), the explicit `spawn.enable = true` error (`mkDefault true`
+  included), `interceptFlatpakPortal` without `services.flatpak.enable`
+  (warning, mode A) and `realFlatpak` where it is not used (warning);
+  `spawn-report`
   builds the report of that row (the `Spawn:` line and one `CHECK` for the
   app with `apps.<name>.spawn = "sandbox"`); `eval-home-manager-stub`
   checks the two activation steps (warn, then remove the link; with an
-  explicit `spawn.enable = true`: fail); `vm-home-manager-standalone`
-  activates with a host portal service file in `$XDG_DATA_DIRS` (succeeds,
-  warns, flatnix's file is gone) and without it again (file back).
+  explicit `spawn.enable = true`: fail) and the ignored settings;
+  `spawn-host-portal-check` runs the check step against a foreign and
+  flatnix's own service file (path named verbatim, `&` included);
+  `eval-home-manager-nixos` checks that Home Manager inside NixOS reports
+  the NixOS module's `spawn.available`/`status`;
+  `vm-home-manager-standalone` starts flatnix's portal, activates with a
+  host portal service file in `$XDG_DATA_DIRS` (succeeds, warns, flatnix's
+  file is gone, the running portal is stopped and cannot be started
+  again) and without it again (file back).
 * Give-way (§2.4) in standalone Home Manager works on Home Manager's own
   link: the step after `linkGeneration` deletes the link, and the next
   activation recreates it. If a later generation drops the file (e.g.

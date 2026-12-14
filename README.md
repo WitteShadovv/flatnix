@@ -220,11 +220,9 @@ the FileChooser and Documents portals.
   does not touch a Flatpak installation. **With `services.flatpak.enable`
   Spawn for flatnix apps is off, with a warning**, because both portals
   need the same bus name and flatnix gives way: its own service is not
-  installed and Flatpak is untouched. Then Chromium-family browsers are not
-  wrapped by flatnix (they keep only their own sandbox), Electron apps run
-  with their inner sandbox disabled, and Steam games that need
-  pressure-vessel (Proton >= 5.13, the Steam Linux Runtime) will not start;
-  other apps and real Flatpak apps are unaffected. The report says
+  installed and Flatpak is untouched. Then flatnix apps that start
+  processes through Spawn cannot (their Spawn calls fail); other apps and
+  real Flatpak apps are unaffected. The report says
   `Spawn: off (Flatpak enabled, see warning)` and marks apps that ask for
   Spawn. Set `spawn.interceptFlatpakPortal = true` to get Spawn anyway
   (opt-in: the system's flatpak-portal starts `flatnix-spawn`, which
@@ -455,7 +453,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
 | `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
 | `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report |
-| `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
+| `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
 | `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |
 | `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |

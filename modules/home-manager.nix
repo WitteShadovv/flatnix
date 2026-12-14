@@ -32,9 +32,14 @@ let
 
   cfg = config.security.flatnix;
 
+  # Standalone interception needs the host's flatpak to pass the calls of
+  # real Flatpak apps to. Without spawn.realFlatpak the setting is ignored
+  # with a warning and the default applies (the activation check below);
+  # spawn.realFlatpak without interception is ignored with a warning too.
+  intercept = cfg.spawn.interceptFlatpakPortal && cfg.spawn.realFlatpak != null;
   spawnWiring = import ./spawn.nix {
     inherit lib pkgs cfg;
-    realFlatpak = if cfg.spawn.interceptFlatpakPortal then cfg.spawn.realFlatpak else null;
+    realFlatpak = if intercept then cfg.spawn.realFlatpak else null;
   };
   # Whether `spawn.enable` was set by the user (any definition above the
   # option default, mkDefault included). Without it a host Flatpak's portal
@@ -173,7 +178,11 @@ in
         if insideNixOS then
           {
             available = osCfg.spawn.available or false;
-            status = osCfg.spawn.status or "off (NixOS module without Spawn)";
+            status =
+              if !(osCfg.enable or false) then
+                "off (the NixOS module wires Spawn, and security.flatnix.enable is off in NixOS)"
+              else
+                osCfg.spawn.status or "off (NixOS module without Spawn)";
           }
         else
           {
@@ -183,7 +192,7 @@ in
                 "off (security.flatnix.enable = false)"
               else if !cfg.spawn.enable then
                 "off (security.flatnix.spawn.enable = false)"
-              else if cfg.spawn.interceptFlatpakPortal then
+              else if intercept then
                 "on (${spawnWiring.unitName}.service, also for real Flatpak apps: interceptFlatpakPortal)"
               else
                 "on (${spawnWiring.unitName}.service; off if activation finds a host Flatpak portal, see its warning)";
@@ -295,7 +304,7 @@ in
           # A host Flatpak's portal: without an explicit spawn.enable, warn
           # before writeBoundary and take flatnix's service file out again
           # after linkGeneration; with one, fail before writeBoundary.
-          home.activation = lib.mkIf (!cfg.spawn.interceptFlatpakPortal) (
+          home.activation = lib.mkIf (!intercept) (
             {
               flatnixSpawnHostPortal = {
                 after = [ ];
@@ -306,6 +315,7 @@ in
                     why = ''
                       a host Flatpak provides org.freedesktop.portal.Flatpak
                         (@FOUND@).'';
+                    affects = spawnWiring.offAffectsActivation;
                     enable = ''
                         security.flatnix.spawn.interceptFlatpakPortal = true;
                         security.flatnix.spawn.realFlatpak = "<the host's flatpak, e.g. /usr/bin/flatpak>";
@@ -328,24 +338,22 @@ in
               assertion = spawnWiring.portalVersionOk;
               message = spawnWiring.portalVersionMessage (lib.getVersion cfg.spawn.flatpakPortalPackage);
             }
-            {
-              assertion = cfg.spawn.interceptFlatpakPortal -> cfg.spawn.realFlatpak != null;
-              message = ''
-                security.flatnix.spawn.interceptFlatpakPortal = true needs
-                spawn.realFlatpak (the host's flatpak binary): flatnix's portal
-                then also serves real Flatpak apps and passes their Spawn calls
-                to it.
-              '';
-            }
-            {
-              assertion = cfg.spawn.realFlatpak != null -> cfg.spawn.interceptFlatpakPortal;
-              message = ''
-                security.flatnix.spawn.realFlatpak is used only with
-                spawn.interceptFlatpakPortal = true. flatnix's own portal serves
-                flatnix apps only and refuses every other caller.
-              '';
-            }
           ];
+          warnings =
+            lib.optional (cfg.spawn.interceptFlatpakPortal && cfg.spawn.realFlatpak == null) ''
+              security.flatnix.spawn.interceptFlatpakPortal = true is ignored: it
+              needs spawn.realFlatpak (the host's flatpak binary, e.g.
+              /usr/bin/flatpak), to which flatnix's portal passes the Spawn calls
+              of real Flatpak apps. Until it is set, flatnix's portal serves
+              flatnix apps only, and activation checks for a host Flatpak's
+              portal as it does without the setting.
+            ''
+            ++ lib.optional (cfg.spawn.realFlatpak != null && !cfg.spawn.interceptFlatpakPortal) ''
+              security.flatnix.spawn.realFlatpak is ignored: it is used only with
+              spawn.interceptFlatpakPortal = true. flatnix's own portal serves
+              flatnix apps only and refuses every other caller. Remove the
+              setting to silence this warning.
+            '';
         })
       ]
     ))
