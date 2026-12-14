@@ -294,6 +294,75 @@ in
     ) "eval-nixos: /etc/flatnix/host.json missing";
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
 
+  # security.flatnix.desktopComponents reaches every wrapper's spec.
+  eval-desktop-components =
+    let
+      ro = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "report-only";
+        };
+      };
+      bad = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "sometimes";
+        };
+      };
+      specOf = sys: (byName sys "swayimg").flatnixSpec;
+      # security.flatnix.userLaunchers: trusted by store path, only that one
+      ul = mkSystem (
+        { pkgs, ... }:
+        let
+          mine = pkgs.makeDesktopItem {
+            name = "flatnix-eval-mine";
+            desktopName = "mine";
+            exec = "true";
+          };
+          other = pkgs.makeDesktopItem {
+            name = "flatnix-eval-other";
+            desktopName = "other";
+            exec = "true";
+          };
+        in
+        {
+          security.flatnix = {
+            enable = true;
+            userLaunchers = [ mine ];
+          };
+          environment.systemPackages = [
+            mine
+            other
+          ];
+        }
+      );
+      launcherSpec = n: (byName ul n).flatnixSpec.package.userLauncher;
+    in
+    assert lib.assertMsg (
+      launcherSpec "flatnix-eval-mine.desktop" == {
+        desktopIds = null;
+        via = "security.flatnix.userLaunchers";
+        expect = null;
+      }
+      && launcherSpec "flatnix-eval-other.desktop" == null
+      # local-only: the other packages' apps.<pname> entries reach it
+      && (byName ul "flatnix-eval-other.desktop").flatnixSpec ? launcherOverrides
+    ) "eval-desktop-components: userLaunchers is not applied by store path";
+    assert lib.assertMsg (
+      enabled.config.security.flatnix.desktopComponents == "unsandboxed"
+      && (specOf enabled).desktopComponents == "unsandboxed"
+    ) "eval-desktop-components: default is not unsandboxed";
+    assert lib.assertMsg (
+      (specOf ro).desktopComponents == "report-only"
+    ) "eval-desktop-components: report-only is not passed to the wrappers";
+    assert lib.assertMsg (
+      !(builtins.tryEval bad.config.security.flatnix.desktopComponents).success
+    ) "eval-desktop-components: an invalid value is accepted";
+    assert lib.assertMsg (
+      enabled.config.system.build.flatnixReport.flatnix.sections == [ ]
+    ) "eval-desktop-components: report sections without Home Manager";
+    evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
+
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
     let

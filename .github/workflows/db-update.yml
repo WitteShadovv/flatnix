@@ -10,7 +10,7 @@
 # Needs the repository setting "Allow GitHub Actions to create and approve
 # pull requests". A pull request opened with the workflow's token starts no
 # workflows itself; the test job here is its CI. Its check runs attach to
-# main's commit, not to the pull request's: with required status checks in
+# the proposed commit's push context, not to the pull request: with required checks in
 # branch protection, the pull request shows them as "Expected" and needs an
 # administrator to merge (or a person to close and reopen it, which starts
 # ci.yml for it).
@@ -42,6 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # changes reach main through development (feature branch ->
+          # development -> main), so the update is built on and proposed to it
+          ref: development
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       # No token in this step: it parses data downloaded from Flathub.
@@ -167,6 +170,6 @@ jobs:
           if [ -n "$number" ]; then
             gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body"
           else
-            gh pr create --base main --head db-update --title "$title" \
+            gh pr create --base development --head db-update --title "$title" \
               --body-file "$RUNNER_TEMP/body"
           fi
