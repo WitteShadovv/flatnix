@@ -214,6 +214,32 @@ GLUE_MAX_FILES = 64
 # The two methods of an app ID that no Flathub entry backs.
 UNKNOWN_METHODS = ("synthesized", "own-id")
 
+# FHS mode (architecture.md 5.10). nixpkgs' container-init writes this
+# /etc/ld.so.conf (build-fhsenv-bubblewrap/container-init.cc); {triplet} is
+# the host's multiarch triplet (fhsEnv.triplet from the platform, e.g.
+# x86_64-linux-gnu, aarch64-linux-gnu: container-init always writes the
+# x86_64 one). The i386 entries are the 32-bit half of multi-arch roots.
+FHS_LD_SO_CONF = [
+    "/lib",
+    "/lib/{triplet}",
+    "/lib64",
+    "/usr/lib",
+    "/usr/lib/{triplet}",
+    "/usr/lib64",
+    "/lib/i386-linux-gnu",
+    "/lib32",
+    "/usr/lib/i386-linux-gnu",
+    "/usr/lib32",
+    "/run/opengl-driver/lib",
+    "/run/opengl-driver-32/lib",
+]
+# files read for their PT_INTERP (fhs_glibc_etc) per FHS root
+FHS_INTERP_SCAN_MAX = 20000
+# most fhs.glibcEtc entries the launcher accepts (launcher/src/profile.rs)
+FHS_GLIBC_ETC_MAX = 8
+FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
+FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
+
 
 class BuildError(Exception):
     pass
@@ -228,6 +254,11 @@ def store_root(path):
         return None
     name = path[len(STORE) + 1 :].split("/", 1)[0]
     return STORE + "/" + name if name else None
+
+
+def fhs_ld_so_conf(fhs_env):
+    """FHS_LD_SO_CONF for the spec's host triplet."""
+    return [d.format(triplet=fhs_env["triplet"]) for d in FHS_LD_SO_CONF]
 
 
 def store_name(root):
@@ -452,6 +483,11 @@ class Plan:
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
         self.chromium = []
+        fe = spec.get("fhsEnv")
+        self.fhs_env = fe if fe and not fe.get("disabled") else None
+        self.fhs_disabled = bool(fe and fe.get("disabled"))
+        self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
+        self.fhs_inits = {}  # real path of a bwrap script -> the init script it becomes
         # desktop components (architecture.md 5.1.1)
         self.component_mode = spec.get("desktopComponents") or "unsandboxed"
         if self.component_mode not in ("unsandboxed", "report-only"):
@@ -509,7 +545,41 @@ class Plan:
                         return True
         return False
 
+    def find_fhs_launchers(self):
+        """FHS mode: the package's launchers (bin/ entries that are its
+        bubblewrap scripts) and the init script each one runs instead,
+        from fhsEnv.launchers (fhs.py, built by its own derivation). The
+        bubblewrap scripts are the package's own programs (owner SELF) and
+        stay out of the closure (architecture.md 5.10). A launcher whose
+        program cannot be told apart fails the build."""
+        if not self.fhs_env:
+            return
+        with open(os.path.join(self.fhs_env["launchers"], "launchers.json"), encoding="utf-8") as f:
+            res = json.load(f)
+        if res["errors"]:
+            # the `apps.<name>` / `exclude` key (lib.getName), as group_pname
+            pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
+            raise BuildError(
+                "FHS mode: {}: cannot tell which program these launchers of the FHS root"
+                " {} run: {}. flatnix runs each launcher's own /init (its runScript);"
+                " leave the package unsandboxed: apps.{}.enable = false, exclude ="
+                ' [ "{}" ], or fhs.enable = false (every FHS package)'.format(
+                    self.pkg["name"],
+                    self.fhs_env["rootfs"],
+                    "; ".join(
+                        "{} ({}): {}".format(" ".join(e["entries"]), e["path"], e["reason"])
+                        for e in res["errors"]
+                    ),
+                    pname,
+                    pname,
+                )
+            )
+        self.fhs_inits = {ln["path"]: ln["init"] for ln in res["launchers"]}
+        self.fhs_launchers = {store_root(p) for p in self.fhs_inits}
+        self.self_roots |= self.fhs_launchers
+
     def scan(self):
+        self.find_fhs_launchers()
         self.markers = {}  # owner -> [marker]
         self.ignored_markers = []
         self.unit_dep_links = []  # (output, rel, owner of the link target)
@@ -883,6 +953,10 @@ class Plan:
         self.scan()
         if self.verified_wrapper([self.orig[o] for o in self.oti]):
             return self._passthrough("already-wrapped")
+        if self.fhs_disabled:
+            # its own bubblewrap cannot run inside flatnix; forcing a normal
+            # wrapper would only produce an app that fails to start
+            return self._passthrough("fhs-disabled")
         if SELF in self.markers and not self.force:
             # A system component stays unsandboxed as a whole. Say so loudly
             # when it also has launcher entries (the report flags it too).
@@ -1918,6 +1992,11 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+        if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
+            # i386 programs of the FHS root (and its 32-bit ldconfig) need
+            # the multiarch seccomp filter (seccomp/README.md)
+            ctx.merge(parse_finish_args(FHS_MULTIARCH_ARGS))
+            layers.append(FHS_MULTIARCH_LAYER)
         g.extra_args = []
         kind, why = self.inner_sandbox_reason(g)
         if kind == "electron":
@@ -2139,6 +2218,110 @@ class Plan:
             out["create"] = True
         return out
 
+    # -- FHS mode ----------------------------------------------------------
+
+    def is_fhs_group(self, g):
+        return self.fhs_env is not None and SELF in g.owners
+
+    def fhs_glibc_etc(self, rootfs, closure):
+        """<loader store path>/etc of the dynamic loaders the FHS root's
+        libraries name: the PT_INTERP of every ELF file in the root's
+        ld.so.conf directories (glibc's libc.so.6 names its own ld.so, 64-
+        and 32-bit). That ld.so reads <its store path>/etc/ld.so.cache
+        (nixpkgs' glibc), where nixpkgs' FHS bwrap links the root's cache.
+        Found from the files, not from store names (owner rule)."""
+        closure = set(closure)
+        roots = set()
+        budget = FHS_INTERP_SCAN_MAX
+        seen = set()
+        for d in fhs_ld_so_conf(self.fhs_env):
+            top = os.path.realpath(rootfs + d)
+            # the root's aliases (lib -> /usr/lib) are absolute links inside
+            # the root: they resolve outside the store (and name directories
+            # scanned anyway). A directory linked into the store (buildEnv
+            # links a directory only one package provides) is scanned.
+            if not store_root(top) or top in seen or not os.path.isdir(top):
+                continue
+            seen.add(top)
+            for name in sorted(os.listdir(top)):
+                if budget <= 0:
+                    break
+                real = os.path.realpath(os.path.join(top, name))
+                if not store_root(real) or not os.path.isfile(real):
+                    continue
+                budget -= 1
+                interp = comp_mod.elf_interp(real)
+                # a non-store interpreter (/lib/ld-linux.so.2) is one of the
+                # root's own loader links, whose libc is in these directories
+                if interp and store_root(interp):
+                    root = store_root(os.path.realpath(interp))
+                    if root in closure:
+                        roots.add(root)
+        if budget <= 0:
+            log(f"FHS root {rootfs}: PT_INTERP scan stopped after {FHS_INTERP_SCAN_MAX} files")
+        out = []
+        for r in sorted(roots):
+            etc = os.path.join(r, "etc")
+            if os.path.isdir(etc) and not os.path.islink(etc):
+                out.append(etc)
+        if not out:
+            log(
+                f"warning: FHS root {rootfs}: no library names a store loader with an"
+                " etc/ directory; its programs get no ld.so.cache (fhs.glibcEtc is empty)"
+            )
+        return out
+
+    def fhs_dropped(self):
+        """extraBwrapArgs / extraPreBwrapCmds of the package: never applied
+        (architecture.md 5.10). Returns (entries, needs_check)."""
+        fe = self.fhs_env
+        out = []
+        check = False
+        for a in fe.get("extraBwrapArgs") or []:
+            # no entry is treated as known or harmless: which options a
+            # package sets is package knowledge (owner rule: no per-tool
+            # tables), so every one is listed and makes the report say CHECK
+            norm = " ".join(a.split())
+            check = True
+            out.append(
+                f"extraBwrapArgs {norm}: not applied: a package does not pick its own"
+                " sandbox grants; use apps.<name>.extraBinds or permissions"
+            )
+        if (fe.get("extraPreBwrapCmds") or "").strip():
+            check = True
+            out.append("extraPreBwrapCmds: not run (host commands outside the sandbox)")
+        return out, check
+
+    @staticmethod
+    def fhs_multiarch_filter(profile):
+        """True when FHS mode's multiarch grant is in effect after the user's
+        overrides: the root's metadata, not the user, turned on the multiarch
+        seccomp filter, which (as in Flatpak) also stops filtering socket
+        families (seccomp/README.md). The report says CHECK."""
+        layers = (profile.get("match") or {}).get("layers") or []
+        feats = ((profile.get("permissions") or {}).get("context") or {}).get("features") or []
+        on = any(f == "multiarch" or f.startswith("if:multiarch:") for f in feats)
+        return FHS_MULTIARCH_LAYER in layers and on
+
+    def fhs_profile(self, g):
+        fe = self.fhs_env
+        dropped, _check = self.fhs_dropped()
+        glibc_etc = self.fhs_glibc_etc(fe["rootfs"], g.store_closure)
+        if len(glibc_etc) > FHS_GLIBC_ETC_MAX:
+            # the launcher refuses such a profile at run time: fail the build
+            raise BuildError(
+                f"FHS root {fe['rootfs']}: {len(glibc_etc)} loaders found"
+                f" (at most {FHS_GLIBC_ETC_MAX}): {', '.join(glibc_etc)}"
+            )
+        return {
+            "rootfs": fe["rootfs"],
+            "init": fe["init"],
+            "ldSoConf": fhs_ld_so_conf(fe),
+            "glibcEtc": glibc_etc,
+            "multiArch": bool(fe.get("multiArch")),
+            "dropped": dropped,
+        }
+
     # -- closure -----------------------------------------------------------
 
     def owner_paths(self, g):
@@ -2148,10 +2331,10 @@ class Plan:
         paths += sorted(o for o in g.owners if o != SELF)
         return paths
 
-    def closure(self, roots, skip_first_hop=()):
+    def closure(self, roots, skip_first_hop=(), exclude=()):
         """Closure of `roots`. Direct references of `roots` listed in
         `skip_first_hop` are not followed (they are still included when
-        reachable some other way)."""
+        reachable some other way); paths in `exclude` are never followed."""
         seen = set()
         stack = []
         for r in roots:
@@ -2161,7 +2344,7 @@ class Plan:
             stack.extend(x for x in self.graph[r] if x not in skip_first_hop or x in roots)
         while stack:
             p = stack.pop()
-            if p in seen:
+            if p in seen or (p in exclude and p not in roots):
                 continue
             if p not in self.graph:
                 raise BuildError(f"store path {p} is not in the exported reference graph")
@@ -2207,11 +2390,18 @@ class Plan:
             if g.passthrough:
                 continue
             # the closure first: build_permissions looks for Electron in it
+            fhs_roots = (
+                [self.fhs_env["rootfs"], self.fhs_env["init"], self.fhs_env["launchers"]]
+                if self.is_fhs_group(g)
+                else []
+            )
+            skip = set(self.other_group_owners(g)) if SELF in g.owners else set()
+            # the package's bubblewrap scripts (and through them bubblewrap
+            # and container-init) never run in FHS mode, wherever they are
+            # referenced from (another package's bin/ link, launchers.json)
+            exclude = self.fhs_launchers if self.is_fhs_group(g) else set()
             g.store_closure = (
-                self.closure(
-                    self.owner_paths(g) + extra_roots,
-                    self.other_group_owners(g) if SELF in g.owners else (),
-                )
+                self.closure(self.owner_paths(g) + extra_roots + fhs_roots, skip, exclude)
                 if self.graph
                 else []
             )
@@ -2227,18 +2417,32 @@ class Plan:
             path = []
             data_dirs = []
             conf_dirs = []
+            fhs_group = self.is_fhs_group(g)
+            if fhs_group:
+                # the FHS root's /etc/profile puts /usr/bin first anyway;
+                # the package's own bin/ holds only its bubblewrap script
+                rootfs = self.fhs_env["rootfs"]
+                for bd in ("usr/bin", "usr/sbin"):
+                    if os.path.isdir(os.path.join(rootfs, bd)):
+                        path.append(os.path.join(rootfs, bd))
             for p in self.owner_paths(g):
                 for bd in ("bin", "sbin"):
-                    if os.path.isdir(os.path.join(p, bd)):
+                    if os.path.isdir(os.path.join(p, bd)) and not (
+                        fhs_group and p in self.orig.values()
+                    ):
                         path.append(os.path.join(p, bd))
                 data_dirs.append(os.path.join(p, "share"))
                 conf_dirs.append(os.path.join(p, "etc/xdg"))
             path += spec.get("extraPath") or []
 
-            # bins: original path inside the group closure
+            # bins: original path inside the group closure; in FHS mode each
+            # of the package's bubblewrap scripts is replaced by its own init
             binaries = {}
             for it in g.bins:
-                binaries[it.name] = self.orig_bin_path(it, closure_set)
+                if fhs_group and it.real in self.fhs_inits:
+                    binaries[it.name] = self.fhs_inits[it.real]
+                else:
+                    binaries[it.name] = self.orig_bin_path(it, closure_set)
             g.binaries = binaries
 
             default = self.default_command(g, path, closure_set)
@@ -2329,7 +2533,7 @@ class Plan:
                 "hostClosures": defaults["hostClosures"],
                 "seccomp": defaults["seccomp"],
                 "tools": defaults["tools"],
-                "fhs": spec["fhs"],
+                "fhs": dict(spec["fhs"], **(self.fhs_profile(g) if fhs_group else {})),
                 "flatpakInfo": defaults["flatpakInfo"],
                 "options": opts,
             }
@@ -3047,6 +3251,17 @@ class Plan:
                 # profile options.spawn (docs/spawn.md 5.1); null: none
                 "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
             }
+            if self.is_fhs_group(g) and not g.passthrough:
+                # from the spec, not the profile: classify mode (the report)
+                # builds no fhs profile section
+                dropped, check = self.fhs_dropped()
+                d["fhs"] = {
+                    "rootfs": self.fhs_env["rootfs"],
+                    "multiArch": bool(self.fhs_env.get("multiArch")),
+                    "dropped": dropped,
+                    "check": check,
+                    "multiarchFilter": self.fhs_multiarch_filter(g.profile or {}),
+                }
             if g.passthrough:
                 d["passthrough"] = g.passthrough
             groups.append(d)

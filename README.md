@@ -251,6 +251,7 @@ entries`, with all their `Exec` lines.
 | area | flatnix | Flatpak |
 |---|---|---|
 | `/usr`, `/app` | only the app's store closure is mounted, at its own `/nix/store` paths, plus `/bin/sh` and `/usr/bin/env` | runtime and app trees |
+| `buildFHSEnv` apps (FHS mode) | the package's FHS root (`/usr`, `/lib*`, `/bin`, its own `/etc` entries) inside the one flatnix sandbox; its own bubblewrap script never runs, no host `/etc` and no host directories are mounted, `ld.so.cache` lives on a small writable tmpfs | — (Flathub apps ship their own runtime) |
 | `/etc` | a small synthesized set: passwd, group, nsswitch, fonts, CA bundles, ALSA, timezone, machine-id | the runtime's `/etc` |
 | host environment | an **allowlist** of variables | everything except an unset list |
 | root filesystem | remounted read-only, with `$HOME` as a tmpfs (`hardening.readOnlyRoot`) | writable tmpfs |
@@ -346,10 +347,29 @@ the FileChooser and Documents portals.
   with these permissions is not meaningfully sandboxed. flatnix masks only
   its own and Flatpak's bookkeeping directories there.
 - **Built-in excludes run unsandboxed.** Terminal emulators, desktop
-  shells, file managers, editors and IDEs, FHS game launchers that nest
-  bubblewrap (Steam, Lutris, …) and admin tools are left alone by default
+  shells, file managers, editors and IDEs, FHS game launchers (Steam,
+  Lutris, steam-run, …) and admin tools are left alone by default
   (`lib/data/excludes.json`). flatnix warns about installed editors,
   launchers and admin tools that this list excludes.
+- **FHS mode** (`buildFHSEnv` packages such as `steam-run`): flatnix builds
+  the package's FHS root inside its own sandbox instead of running the
+  package's bubblewrap script, which cannot work inside flatnix. Multi-arch
+  roots get the `multiarch` seccomp filter, so 32-bit programs run (tested
+  with a 32-bit program in `vm-fhs-env`). As in Flatpak, that filter does
+  **not filter socket families** (`AF_ALG`, `AF_VSOCK`, `AF_PACKET`, ...
+  reach the kernel; `seccomp/README.md`), and here the package's metadata
+  turns it on, so the report says `CHECK`;
+  `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes it. The
+  package's own bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`)
+  are **not applied**: a package does not pick its own sandbox grants;
+  the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or
+  `permissions` grant what is needed. Each launcher of a package runs its
+  own `runScript`; one whose program cannot be told apart fails the build.
+  Steam and the other game launchers stay in the built-in excludes
+  until each has its own VM test (Steam also needs the Spawn portal for its
+  Steam Linux Runtime, `docs/spawn.md`); `extraPackagesToWrap` sandboxes
+  one anyway. `fhs.enable = false` passes every FHS package through
+  unsandboxed instead.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
   A component that uses only one privileged Wayland protocol (a launcher or
@@ -419,7 +439,9 @@ the FileChooser and Documents portals.
   closure is only evaluated), Home Manager setups other than the tested
   ones (`useUserPackages = false`, `useGlobalPkgs = false` and
   `programs.gpg` are only evaluated), systemd scope naming, setuid bwrap,
-  and aarch64 hardware. Setuid bwrap is refused by the module.
+  aarch64 hardware, and Steam or real games in FHS mode (Steam's
+  bootstrapper needs the network; `vm-fhs-env` runs 32-bit programs
+  through `steam-run` offline). Setuid bwrap is refused by the module.
   [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
@@ -563,6 +585,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | `false` | one informational warning listing apps that keep a Flathub home/host filesystem grant |
 | `extraPackagesToWrap` | `[ ]` | force-wrap (and install) these, ignoring heuristics and built-in excludes |
+| `fhs.enable` | `true` | sandbox `buildFHSEnv` packages in FHS mode (`false`: pass them through) |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
 | `wayland.securityContext` | `"auto"` | `auto`, `require` or `off` |
 | `x11` | `"wayland-preferred"` | X11 policy: `flatpak` (as declared), `wayland-preferred` (no X11 for apps that declare Wayland while Wayland is available; breaks apps that need X11 anyway, see Known gaps), `deny` (no X11 at all; apps with the network need Landlock) |

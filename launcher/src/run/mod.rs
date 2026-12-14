@@ -13,6 +13,7 @@ pub mod bwrap;
 pub mod cli;
 pub mod env;
 pub mod exports;
+pub mod fhs;
 pub mod host;
 pub mod instance;
 pub mod landlock;
@@ -388,7 +389,13 @@ fn read_store_closure(p: &Profile) -> Result<BTreeSet<String>> {
         }
         set.insert(line.to_string());
     }
-    for (what, path) in [("fhs.binSh", &p.fhs.bin_sh), ("fhs.usrBinEnv", &p.fhs.usr_bin_env)] {
+    let f = &p.fhs;
+    let mut need: Vec<(&str, &str)> = vec![("fhs.binSh", &f.bin_sh), ("fhs.usrBinEnv", &f.usr_bin_env)];
+    if let (Some(r), Some(i)) = (&f.rootfs, &f.init) {
+        need.push(("fhs.rootfs", r));
+        need.push(("fhs.init", i));
+    }
+    for (what, path) in need {
         let r = util::store_root(path).unwrap_or_default();
         if !set.contains(&r) {
             return Err(Error::usage(format!("{} {} is not in storeClosure", what, path)));
@@ -1000,8 +1007,15 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
         }
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
-    bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
-    bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
+    let fhs_mode = profile.fhs.rootfs.is_some();
+    if fhs_mode {
+        // FHS mode (architecture.md 6.14): the package's FHS root instead of
+        // the two shims; it has its own /bin/sh and /usr/bin/env.
+        fhs::add_root_args(&mut bw, &profile.fhs, &closure)?;
+    } else {
+        bw.add(&["--symlink", &profile.fhs.bin_sh, "/bin/sh"]);
+        bw.add(&["--symlink", &profile.fhs.usr_bin_env, "/usr/bin/env"]);
+    }
 
     // ---- B: flatpak_run_setup_base_argv ----
     if bwrap_unprivileged {
@@ -1095,7 +1109,9 @@ pub fn prepare(opts: &Options) -> Result<Outcome> {
     }
     // tzdata
     let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir() {
+    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode) {
+        fhs::add_tz_args(&mut bw, &tzdir, &tz);
+    } else if let Some(tzdir) = host_tzdir() {
         bw.add(&["--ro-bind", &tzdir, "/usr/share/zoneinfo"]);
         bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
         bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);

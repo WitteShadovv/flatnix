@@ -330,7 +330,32 @@ pub struct Tools {
 pub struct Fhs {
     pub bin_sh: String,
     pub usr_bin_env: String,
+    /// FHS mode (architecture.md 6.14): the buildFHSEnv root, a store root.
+    /// When set, the launcher builds that root inside the sandbox in place
+    /// of the `/bin/sh` and `/usr/bin/env` symlinks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootfs: Option<String>,
+    /// FHS mode: the init script (ldconfig, /etc/profile, runScript).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init: Option<String>,
+    /// FHS mode: the directories of `/etc/ld.so.conf`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ld_so_conf: Vec<String>,
+    /// FHS mode: `<glibc>/etc` directories that get the ld.so.conf and
+    /// ld.so.cache links (nixpkgs' FHS bwrap does the same).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glibc_etc: Vec<String>,
+    /// FHS mode: the root has 32-bit libraries (informational).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_arch: bool,
+    /// FHS mode: package bwrap options that were not applied (informational).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
 }
+
+/// Most `fhs.ldSoConf` / `fhs.glibcEtc` entries a profile may carry.
+pub const FHS_LD_SO_CONF_MAX: usize = 64;
+pub const FHS_GLIBC_ETC_MAX: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -514,6 +539,37 @@ impl Profile {
         }
         if !is_store_path(&self.fhs.bin_sh) || !is_store_path(&self.fhs.usr_bin_env) {
             return Err("fhs.binSh/usrBinEnv must be store paths".into());
+        }
+        let f = &self.fhs;
+        match (&f.rootfs, &f.init) {
+            (None, None) => {
+                if !f.ld_so_conf.is_empty() || !f.glibc_etc.is_empty() {
+                    return Err("fhs.ldSoConf/glibcEtc need fhs.rootfs".into());
+                }
+            }
+            (Some(r), Some(i)) => {
+                if !util::is_store_root(r) {
+                    return Err(format!("fhs.rootfs {:?} is not a store path root", r));
+                }
+                if !is_store_path(i) {
+                    return Err(format!("fhs.init {:?} is not a store path", i));
+                }
+            }
+            _ => return Err("fhs.rootfs and fhs.init must be given together".into()),
+        }
+        if f.ld_so_conf.len() > FHS_LD_SO_CONF_MAX || f.glibc_etc.len() > FHS_GLIBC_ETC_MAX {
+            return Err("fhs.ldSoConf/glibcEtc: too many entries".into());
+        }
+        for d in &f.ld_so_conf {
+            if !is_abs(d) {
+                return Err(format!("fhs.ldSoConf entry {:?} is not absolute", d));
+            }
+        }
+        for e in &f.glibc_etc {
+            let ok = util::store_root(e).map(|r| *e == format!("{}/etc", r)).unwrap_or(false);
+            if !ok || !is_store_path(e) {
+                return Err(format!("fhs.glibcEtc entry {:?} is not <store path>/etc", e));
+            }
         }
         let fi = &self.flatpak_info;
         let rt: Vec<&str> = fi.runtime.split('/').collect();

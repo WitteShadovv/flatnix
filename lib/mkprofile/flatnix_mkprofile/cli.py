@@ -7,14 +7,18 @@
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+#   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
+#                                      FHS mode: one init script per launcher (fhs.py)
 
 import json
 import os
 import re
 import sys
 
+from . import fhs as fhs_mod
 from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
+    FHS_GLIBC_ETC_MAX,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
     BuildError,
@@ -169,10 +173,22 @@ def check_profile(path, schema=None):
     for n, p in (cmd.get("binaries") or {}).items():
         if store_root(p) not in closure:
             errs.append(f"command.binaries[{n}] {p} is not in storeClosure")
-    for k in ("binSh", "usrBinEnv"):
-        p = (prof.get("fhs") or {}).get(k)
+    fhs = prof.get("fhs") or {}
+    for k in ("binSh", "usrBinEnv", "rootfs", "init"):
+        p = fhs.get(k)
+        if k in ("rootfs", "init") and p is None:
+            continue
         if store_root(p or "") not in closure:
             errs.append(f"fhs.{k} {p} is not in storeClosure")
+    if ("rootfs" in fhs) != ("init" in fhs):
+        errs.append("fhs.rootfs and fhs.init must be given together")
+    if fhs.get("rootfs") and fhs["rootfs"] != store_root(fhs["rootfs"]):
+        errs.append(f"fhs.rootfs {fhs['rootfs']} is not a store path root")
+    if len(fhs.get("glibcEtc", [])) > FHS_GLIBC_ETC_MAX:
+        errs.append(f"fhs.glibcEtc has more than {FHS_GLIBC_ETC_MAX} entries")
+    for e in fhs.get("glibcEtc", []):
+        if store_root(e) not in closure or e != store_root(e) + "/etc":
+            errs.append(f"fhs.glibcEtc entry {e} is not <closure path>/etc")
     cli = prof.get("cli")
     if cli is not None:
         if prof.get("appId") != "org.flatnix.cli." + str(cli.get("name")):
@@ -276,6 +292,7 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "broadGrants",
     "innerSandboxDisabled",
+    "fhs",
     "hostTheming",
     "x11",
     "landlock",
@@ -460,6 +477,25 @@ def _row_lines(r, spawn=None):
         if off:
             flags.append(off)
         flags += x11_flags(g)
+        fhs = g.get("fhs") or {}
+        if fhs.get("check"):
+            # architecture.md 5.10: package bwrap options are never applied
+            flags.append(
+                "CHECK: FHS mode; the package's own bubblewrap options are not applied: {}".format(
+                    "; ".join(fhs.get("dropped", []))
+                )
+            )
+        if fhs.get("multiarchFilter"):
+            # architecture.md 5.10, seccomp/README.md: granted from the
+            # root's metadata; Flatpak's multiarch filter cannot filter
+            # socket families (i386 socketcall)
+            flags.append(
+                "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
+                " (32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
+                " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
+                ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
+                " 32-bit program runs"
+            )
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"
@@ -627,6 +663,26 @@ def cmd_report(argv):
     return 0
 
 
+def cmd_fhs_launchers(argv):
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="flatnix-mkprofile fhs-launchers")
+    for a in ("--rootfs", "--init", "--shell", "--out"):
+        ap.add_argument(a, required=True)
+    ap.add_argument("--given-init")
+    ap.add_argument("outputs", nargs="+")
+    a = ap.parse_args(argv)
+    res = fhs_mod.write_launchers(a.out, a.outputs, a.rootfs, a.init, a.shell, a.given_init)
+    for e in res["errors"]:
+        # wrap.py fails the wrapper build with these
+        sys.stderr.write(
+            "flatnix-mkprofile: FHS launcher {} ({}): {}\n".format(
+                " ".join(e["entries"]), e["path"], e["reason"]
+            )
+        )
+    return 0
+
+
 COMMANDS = {
     "wrap": cmd_wrap,
     "wrap-cli": cmd_wrap_cli,
@@ -634,6 +690,7 @@ COMMANDS = {
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,
     "report": cmd_report,
+    "fhs-launchers": cmd_fhs_launchers,
 }
 
 
