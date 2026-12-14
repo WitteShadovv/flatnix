@@ -13,7 +13,10 @@
 #     wrapper scripts;
 #   * the app runs sandboxed in alice's session (common sandbox checks,
 #     /.flatpak-info, strict profile), and neither the per-user profile nor
-#     home-manager-path is visible in its /nix/store.
+#     home-manager-path is visible in its /nix/store;
+#   * launcher-only entries (xdg.desktopEntries, architecture.md 5.1.2): one
+#     that starts the second app by store path runs sandboxed as that app,
+#     one that starts a script of the configuration runs unsandboxed.
 #
 # mode = "standalone" (vm-home-manager-standalone): no flatnix NixOS module
 #   at all (Home Manager "on any Linux": no /etc/flatnix/host.json, host
@@ -41,14 +44,31 @@ let
     desktopId = "flatnix-vmtest-hmother";
   };
 
-  hmUser.home = {
-    stateVersion = "26.05";
-    # nixpkgs and Home Manager are locked independently
-    enableNixpkgsReleaseCheck = false;
-    packages = [
-      common.strictApp
-      otherApp
-    ];
+  # Glue built by the configuration: reports whether it runs sandboxed.
+  glue = pkgs.writeShellScript "flatnix-vmtest-glue" ''
+    if [ -e /.flatpak-info ]; then echo glue-sandboxed; else echo glue-on-host; fi
+  '';
+
+  hmUser = {
+    home = {
+      stateVersion = "26.05";
+      # nixpkgs and Home Manager are locked independently
+      enableNixpkgsReleaseCheck = false;
+      packages = [
+        common.strictApp
+        otherApp
+      ];
+    };
+    xdg.desktopEntries = {
+      flatnix-vmtest-launch-app = {
+        name = "flatnix VM test launcher (app)";
+        exec = "${otherApp}/bin/flatnix-vmtest-hmother-check";
+      };
+      flatnix-vmtest-launch-glue = {
+        name = "flatnix VM test launcher (glue)";
+        exec = "${glue}";
+      };
+    };
   };
 
   standalone = home-manager.lib.homeManagerConfiguration {
@@ -205,5 +225,28 @@ in
               info2 = check_flatpak_info(res2["flatpak_info"], app2)
               check(info2["Application"]["name"] == app2, f"/.flatpak-info names {info2['Application']}")
               check(res2["env"].get("FLATPAK_ID") == app2, f"FLATPAK_ID={res2['env'].get('FLATPAK_ID')}")
+
+          def desktop_exec(desktop_id: str) -> str:
+              text = sh(f"cat {PROFILE}/share/applications/{desktop_id}.desktop")
+              m = re.search(r"(?m)^Exec=(.*)$", text)
+              check(m is not None, f"{desktop_id}: no Exec line:\n{text}")
+              assert m is not None
+              return m.group(1)
+
+          with subtest("a launcher entry for an app runs sandboxed as that app"):
+              ex = desktop_exec("flatnix-vmtest-launch-app")
+              check("/bin/flatnix-run --profile " in ex, f"launcher entry not wrapped: {ex}")
+              prof_l = read_json(ex.split("--profile ", 1)[1].split()[0])
+              check(prof_l["appId"] == app2, f"launcher entry app ID {prof_l['appId']}, not {app2}")
+              check(prof_l["match"]["source"] == "strict", f"source {prof_l['match']['source']}")
+              res_l = run_checker(ex)
+              info_l = check_flatpak_info(res_l["flatpak_info"], app2)
+              check(info_l["Application"]["name"] == app2, f"/.flatpak-info names {info_l['Application']}")
+
+          with subtest("a launcher entry for configuration glue runs unsandboxed"):
+              ex = desktop_exec("flatnix-vmtest-launch-glue")
+              check("flatnix-run" not in ex, f"glue launcher was wrapped: {ex}")
+              out = alice_run(ex, "/tmp/vmtest-glue.err").strip()
+              check(out == "glue-on-host", f"glue launcher output {out!r}")
     '';
 }
