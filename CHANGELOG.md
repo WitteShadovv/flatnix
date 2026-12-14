@@ -110,6 +110,12 @@ The first release (v1). Everything below is new.
   `steam-run` stays excluded (sandboxed on request).
 - Test: `vm-steam-fhs` (offline: Steam's bootstrap and runtime setup start
   inside the sandbox; pressure-vessel-shaped relaunches).
+- A relaunch with a caller-supplied `/usr` of an FHS app gives every glibc
+  of the FHS root (`fhs.glibcEtc`) the same read-only `<glibc>/etc` links to
+  `/etc/ld.so.cache` and `/etc/ld.so.conf` as FHS mode, so a Nix glibc that
+  pressure-vessel takes over from `/run/parent` reads the runtime's cache
+  (it found none before, and Steam's `steamrt64` client could not load
+  `libXtst.so.6` from the runtime). Test: `vm-fhs-libs`.
 
 ### Sandboxing
 

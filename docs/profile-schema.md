@@ -284,7 +284,7 @@ launcher mounts the FHS root instead of the two symlinks:
 | `rootfs` | store path root | the package's FHS root; requires `init` |
 | `init` | store path | the init script (ldconfig into `/run/flatnix/fhs/ld.so.cache`), sourced first by the script each of the package's bubblewrap-script bins runs, which then runs that launcher's own `/init` (`/etc/profile`, `exec <runScript>`; architecture.md §5.10); requires `rootfs` |
 | `ldSoConf` | array of absolute paths (≤ 64) | content of `/etc/ld.so.conf` |
-| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links and their own `rpc` |
+| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links (to the running container's `/etc`, also in a relaunch with a caller-supplied `/usr`) and their own `rpc` |
 | `multiArch` | bool | the root has 32-bit libraries (informational; the seccomp variant follows `permissions`) |
 | `dropped` | array of strings | the package's own bubblewrap options, never applied, with the reason (informational) |
 

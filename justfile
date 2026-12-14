@@ -16,7 +16,7 @@ system := `nix eval --impure --raw --expr builtins.currentSystem`
 
 # Every VM test (checks.<system>.<name>; tests/vm/README.md). nixos-basic is
 # an alias of vm-sandbox and not repeated here.
-vm_tests := "vm-basic vm-sandbox vm-sandbox-dbus-daemon vm-strict vm-process vm-wayland vm-gpu vm-sockets vm-theming vm-theming-qt vm-dbus-precedence-broker vm-dbus-precedence-dbus-daemon vm-electron vm-electron-inner-sandbox vm-fhs-env vm-steam-fhs vm-x11-policy vm-landlock vm-landlock-unavailable vm-cli vm-cli-grants vm-spawn vm-spawn-intercept vm-zypak vm-zypak-off vm-userns vm-home-manager-nixos vm-home-manager-standalone"
+vm_tests := "vm-basic vm-sandbox vm-sandbox-dbus-daemon vm-strict vm-process vm-wayland vm-gpu vm-sockets vm-theming vm-theming-qt vm-dbus-precedence-broker vm-dbus-precedence-dbus-daemon vm-electron vm-electron-inner-sandbox vm-fhs-env vm-steam-fhs vm-fhs-libs vm-x11-policy vm-landlock vm-landlock-unavailable vm-cli vm-cli-grants vm-spawn vm-spawn-intercept vm-zypak vm-zypak-off vm-userns vm-home-manager-nixos vm-home-manager-standalone"
 
 [private]
 default:
