@@ -52,14 +52,16 @@ Source: `db/flathub-permissions.json`, x86_64 contexts, 4197 apps, generated
 |---|---:|---:|---:|---:|---|
 | `wayland` + `fallback-x11` | 2000 | | | 146 | none (already no X11 on a Wayland session) |
 | `wayland` + `x11` + `fallback-x11` | 992 | | | 30 | none: `fallback-x11` overrides `x11` (flatpak-metadata(5); `Context::compute_allowed`) |
-| **`wayland` + `x11`** | **234** | 130 | 188 | 38 | **affected**: `x11` becomes `fallback-x11`, so no X11 on a Wayland session |
+| **`wayland` + `x11`** | **234** | 130 | 188 | 38 | **affected**: `x11` becomes `fallback-x11`, so no X11 on a Wayland session, if a program of the app can open a Wayland window (§2.6); else X11 is kept, report `CHECK` |
 | **`x11` only** | **907** | 710 | 584 | 110 | **keeps X11, report `CHECK`** (§2.3) |
 | `fallback-x11` + `x11`, no `wayland` | 2 | | | | `CHECK`: no display on a Wayland session, as with Flatpak |
 | `wayland` only | 5 | | | | none |
 | no display socket | 57 | | | | none |
 
 Today 1141 Flathub apps keep X11 on a Wayland session. With
-`wayland-preferred` the number drops to 907. With `deny` it is 0 (local
+`wayland-preferred` the number drops to 907 plus those of the 234 whose
+nixpkgs packages show no Wayland client support (§2.6: a property of the
+package, decided at build time). With `deny` it is 0 (local
 displays; TCP X displays stay reachable for network apps, §8). 2593 apps (62 %) share the network. For these, (b)
 closes the host abstract-socket namespace, including the X server whether
 X11 was granted or not.
@@ -75,8 +77,10 @@ security.flatnix.apps.<name>.x11 = null;      # null = use the global value
 
 * `flatpak`: the permissions as declared. This is the current behaviour.
 * `wayland-preferred` (default): an app whose final context grants `wayland`
-  never gets X11 while a Wayland display exists. Apps without `wayland`
-  keep their X11 grant and get a report `CHECK`.
+  never gets X11 while a Wayland display exists, provided one of its
+  programs can open a Wayland window (§2.6); an app that declares Wayland
+  but shows no Wayland client support keeps its X11 as declared. Apps
+  without `wayland` keep their X11 grant. Both get a report `CHECK`.
 * `deny`: no X11 socket and no `DISPLAY` for any app. Apps without
   `wayland` get a `CHECK` that they will not start. An X server that
   listens on TCP stays reachable for network apps (§8, "TCP X displays").
@@ -108,7 +112,7 @@ Transformation on the context's socket table (Flatpak semantics):
 | mode | app has `wayland` (unconditionally or `--socket-if`, §8) | action |
 |---|---|---|
 | `flatpak` | – | none |
-| `wayland-preferred` | yes | an unconditional `x11` is removed and `fallback-x11` is added. A conditional `x11` (only possible from user permissions, 0 in the DB) is removed |
+| `wayland-preferred` | yes | an unconditional `x11` is removed and `fallback-x11` is added. A conditional `x11` (only possible from user permissions, 0 in the DB) is removed. Not when no Wayland client support is found (§2.6): then none, `CHECK` |
 | `wayland-preferred` | no | none; `CHECK` |
 | `deny` | – | `x11` and `fallback-x11` are removed; `CHECK` when no `wayland` remains |
 
@@ -174,8 +178,10 @@ unchanged and is not used by the policy.
 
 ### 2.5 Report
 
-`manifest()` gets `x11: {mode, action, …}`, where `action` is one of
-`none`, `fallback` (rewritten), `kept-x11-only`, `denied` or `no-display`. `cli.py` prints:
+`manifest()` gets `x11: {mode, effective, action, …}`, where `action` is one of
+`none`, `fallback` (rewritten), `kept-x11-only`, `kept-no-wayland-client`
+(§2.6), `denied` or `no-display`, and `effective` is the policy the profile
+carries (`options.x11`). `cli.py` prints:
 
 * `CHECK: X11 app: can read input of other X11 apps; consider a
   Wayland-capable alternative or x11 = "deny"` (under `wayland-preferred`,
@@ -184,7 +190,10 @@ unchanged and is not used by the policy.
   `deny`);
 * `CHECK: x11 -> fallback-x11 (wayland-preferred): …` for rewritten apps,
   which includes user-granted `x11` (a `CHECK`, not a `NOTE`, since §8:
-  such an app may need X11);
+  such an app may need X11), with the file that showed Wayland client
+  support (§2.6);
+* `CHECK: X11 kept: no Wayland client support found in <program>: …` when
+  §2.6 kept the X11 of an app that declares Wayland;
 * `CHECK: X11 withheld, but landlock = off with the network: …` when the
   policy withholds X11 from an app with `shared=network` and its
   `landlock` is `off`;
@@ -194,6 +203,139 @@ unchanged and is not used by the policy.
   listens on TCP stays reachable, and the app can read the X authority
   cookie (§8, "TCP X displays");
 * the Landlock line from §3.5.
+
+### 2.6 Wayland client detection (owner decision, 2026-12-14)
+
+Some apps declare `wayland` + `x11` on Flathub although their programs
+cannot open a Wayland window: the Steam client, Java AWT/Swing apps, old
+builds of other toolkits. Under §2.2 they lost their only display on a
+Wayland session (§8, "Apps that declare Wayland but need X11"). The build
+now checks, per app, whether a program it runs can open a Wayland window,
+and the rewrite to `fallback-x11` only happens if one can.
+
+**When.** Only where the answer changes the result: the effective policy is
+`wayland-preferred`, no `apps.<name>.x11` sets it (the per-app key always
+wins, also an explicit `"wayland-preferred"`, which rewrites without
+asking), and the context has `wayland` with an `x11` that `fallback-x11`
+does not already override (`x11_fallback_applies`). x11-only apps, the
+2992 `wayland` + `fallback-x11` apps, `flatpak` and `deny` never run it, and
+it never adds a grant: an app keeps at most the X11 it declared.
+
+**Signal.** A file can open a Wayland window when its `.rodata` holds the
+interface name `xdg_wm_base`: the xdg-shell client code that
+wayland-scanner generates for every program or toolkit that creates
+toplevel windows (GTK 3/4, Qt 6's `libQt6WaylandClient`, SDL 3, GLFW, mpv,
+Blender, Electron/Chromium with their bundled libwayland, Wine's
+`winewayland.so`). Linking `libwayland-client` is not enough: libraries
+link it for buffers, EGL or the clipboard without ever opening a window
+(libva-wayland, Mesa's EGL, KDE's KGuiAddons), so `DT_NEEDED
+libwayland-client` alone would call some X11-only programs Wayland-capable.
+The core protocol's `wl_shell` is in every `libwayland-client` and says
+nothing; the pre-stable `xdg_shell` (v5) and `zxdg_shell_v6` are not offered
+by current compositors and do not count.
+
+**Where** (`ExecScanner.wayland_window`, `component.py`; bounded like the
+desktop-component scan of architecture.md 5.1.1):
+
+1. the group's programs (its bins and the Exec targets of its desktop and
+   autostart entries) and the store programs their wrapper scripts and
+   binary wrappers exec, up to four hops (the chain the component scan
+   follows);
+2. the `DT_NEEDED` closure of every ELF file reached, plus the libraries an
+   ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
+   store path) that resolve in its own `RUNPATH`: nixpkgs puts the
+   directories of `dlopen()`ed libraries there (sdl2-compat loads
+   `libSDL3.so.0`, which links libwayland);
+3. then the shared objects under `lib/` (four levels down, at most 1024 per
+   package, links into other packages followed) of every package a file of
+   1 or 2 belongs to, with their closures as in 2: the backends and plugins
+   a program loads from its own package (Firefox's `libxul.so` next to the
+   wrapper's copy of `firefox`, LibreOffice's GTK VCL plugin, Wine's
+   `winewayland.so`) or a toolkit loads from its package (Qt 6's
+   `libQt6WaylandClient.so` and `platforms/libqwayland.so` in qtbase, which
+   no `DT_NEEDED` names).
+
+The first file with the marker ends the search; the manifest's
+`x11.waylandClient.evidence` records the chain to it. Bounds: 4000 files
+and 1 GiB searched per app, 256 MiB per file, 64 `dlopen()` names per file,
+20000 directory entries per package. Results are cached per file and per
+package for the whole build.
+
+**Fail-safe direction.** Only positive evidence rewrites. Nothing found,
+also when a bound cut the search short (`waylandClient.complete = false`),
+keeps the app's X11 as declared: action `kept-no-wayland-client`, the
+profile's `options.x11` is `flatpak` (so the launcher's own policy pass and
+its consistency check keep it too), and the report says
+`CHECK: X11 kept: no Wayland client support found in <program>`. The
+trade-off is deliberate: an app the detection cannot see through keeps
+X11 and with it the X11 risks (it can read the input of other X11 apps and
+inject input into them, §4), exactly as under Flatpak, instead of losing
+its window. A user who knows the app has a Wayland backend sets
+`apps.<name>.x11 = "wayland-preferred"` (rewritten without detection) or
+`"deny"`.
+
+**False negatives (X11 kept, although the app could use Wayland).** A
+toolkit whose Wayland backend is a plugin of a *separate* package named
+only in a wrapper's environment: Qt 5 apps (`qtwayland` in
+`QT_PLUGIN_PATH`, e.g. VLC 3's Qt interface) and Python/PyGObject apps
+(GTK found through `GI_TYPELIB_PATH`). Directories that wrappers name are
+not searched on purpose: `LD_LIBRARY_PATH` wrappers of JVM apps can name
+GTK, which the JVM loads only for its X11 look-and-feel, so following them
+would turn X11-only apps into false positives. Programs started by name
+inside an FHS root, or by a script through a relative path (LibreOffice's
+`soffice` script runs `$sd_prog/oosplash`), are covered only through rule 3.
+
+**False positives (rewritten, although the app needs X11).** An app whose
+toolkit has a Wayland backend that the app does not use: it forces X11 in
+code (`gdk_set_allowed_backends("x11")`), in its own environment or Exec
+line (`GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `SDL_VIDEODRIVER=x11`), or
+links a library whose package also ships a Wayland window backend
+(GStreamer's GL library), or runs on a runtime whose Wayland backend is
+opt-in (the JetBrains Runtime's WLToolkit, below). Reading toolkit
+variables would be per-tool knowledge (§0); these apps keep the report
+`CHECK: x11 -> fallback-x11` and the escape hatch
+`apps.<name>.x11 = "flatpak"`.
+
+**Measurements** (nixpkgs a349d4b, 2026-12-09, packages from
+cache.nixos.org; `wayland_window` over each package's bins and desktop
+Exec targets; "Flathub" is the x86_64 entry's display sockets, `fb` =
+`fallback-x11`; times are one cold scan):
+
+| package | Flathub | Wayland window | first file with `xdg_wm_base` (search rule) | time |
+|---|---|---|---|---:|
+| gnome-calculator 51.1 | wayland, fb | yes | gtk4 `libgtk-4.so` (2, `DT_NEEDED`) | 0.01 s |
+| gnome-text-editor 51.0 | wayland, fb | yes | gtk4 `libgtk-4.so` (2) | 0.01 s |
+| kate 26.08.3 (Qt 6.12) | wayland, fb | yes | qtbase `libQt6WaylandClient.so` (2, via KF6 GuiAddons) | 0.21 s |
+| krita 6.0.5.1 | x11 | yes | qtbase `libQt6WaylandClient.so` (2, via KF6 GuiAddons) | 0.18 s |
+| keepassxc 2.8.0 (Qt 6) | wayland, x11 | yes | qtbase `libQt6WaylandClient.so` (3, package of `libQt6Gui`) | 0.11 s |
+| qbittorrent 5.3.1, featherpad 1.6.4, qview 7.1 (Qt 6) | wayland, fb (qbittorrent) | yes | qtbase `libQt6WaylandClient.so` (3) | ≤ 0.17 s |
+| obs-studio 33.0.3 | wayland, fb | yes | its plugin `obs-browser.so` → CEF `libcef.so` (3) | 0.19 s |
+| vlc 3.0.24 (Qt 5) | x11 | **no** | none: its video outputs carry only `xdg_shell` (v5) and `wl_shell`; Qt 5's Wayland plugin is in `qtwayland`, named only in `QT_PLUGIN_PATH` | 0.54 s |
+| mpv 0.42.0 | wayland, x11 | yes | `mpv` (1) | 0.01 s |
+| firefox 162.0 | wayland, x11, fb | yes | firefox-unwrapped `libxul.so` (3, linked next to the wrapper's `firefox`) | 0.10 s |
+| chromium 159.0.8154.58 | wayland, x11 | yes | `chromium` (1, bundled libwayland) | 0.02 s |
+| element-desktop 1.12.33 (Electron 44) | wayland, x11 | yes | electron-unwrapped `electron` (1) | 0.01 s |
+| signal-desktop 8.36.0 (Electron 45) | wayland, fb | yes | electron-unwrapped `electron` (1) | 0.01 s |
+| gimp 3.2.8 | wayland, fb | yes | gtk+3 `libgdk-3.so` (2) | 0.04 s |
+| inkscape 1.4.4 | wayland, x11 | yes | gtk+3 `libgdk-3.so` (2) | 0.08 s |
+| libreoffice 26.8.3.1 | wayland, fb | yes | its `liblibreofficekitgtk.so` → gtk+3 `libgdk-3.so` (3) | 0.92 s |
+| blender 5.2.3 | wayland, fb | yes | `.blender-wrapped` (1) | 0.02 s |
+| sdlpop 1.23, supertux 0.7.0.1 (SDL 2) | –, wayland + fb | yes | sdl2-compat `libSDL2` → `dlopen("libSDL3.so.0")` → sdl3 `libSDL3.so` (2) | ≤ 0.03 s |
+| wine, wine64, wine-wow64 11.0 | wayland, x11 | yes | its `lib/wine/*-unix/winewayland.so` (3) | ≤ 0.15 s |
+| freeplane 1.13.2 (OpenJDK 17) | wayland, x11 | **no** | none: OpenJDK's AWT is X11 only (`libawt_xawt.so`) | 0.05 s |
+| xterm 412 | – | **no** | none | 0.06 s |
+| gnome-tweaks 49.0 (Python, PyGObject) | – | **no** (false negative) | none: GTK is found through `GI_TYPELIB_PATH` | 0.18 s |
+| Steam (`steam`, buildFHSEnv) | wayland, x11 | **no** (by inspection) | none: the FHS runScript starts `steam` by name; steam-unwrapped 1.0.0.87 is shell scripts; its bootstrap client `ubuntu12_32/steam` (i386) and the 47 libraries of `bootstraplinux_ubuntu12_32.tar.xz` carry neither `xdg_wm_base` nor `libwayland`; the client UI is downloaded at run time | – |
+| JetBrains Runtime 25 (`jetbrains.jdk`) | IDEs: wayland, fb | yes (expected, from the cache's file listing) | ships `libawt_wlawt.so` (WLToolkit) and `libcef.so` (3) | – |
+
+So the X11-only candidates (the Steam client, a Java app, xterm) keep X11,
+and every Wayland-capable app of the list is rewritten except VLC 3, whose
+Flathub entry is x11-only anyway, and PyGObject apps. Wine counts as
+Wayland-capable: Wine 11 ships `winewayland.drv`, and Wine (since 9.0)
+uses its Wayland driver when X11 is unavailable, which is what
+`fallback-x11` gives it on a Wayland session. Steam was inspected, not
+built (unfree, not in the binary cache); the JetBrains Runtime (1.2 GB)
+was not downloaded.
 
 ## 3. (b) Landlock scoping
 
@@ -414,7 +556,16 @@ and `options.landlock`, including inconsistent contexts.
 classes of §1; conditional `x11`; the user-granted `x11` NOTE;
 `replacePermissions`; no grant and no toolkit settings for a detected
 Electron/Chromium runtime (§2.3); report lines;
-`deny`; per-app keys by pname and by app ID.
+`deny`; per-app keys by pname and by app ID. Wayland client detection
+(§2.6): the search over a fake store (marker in a program, plugins, links,
+bounds, `dlopen()` names) and when it runs; in `lib-tests` small compiled
+programs: an xdg-shell client behind a wrapper script and a library, a
+program that `dlopen()`s that library through its `RUNPATH`, a package
+whose window code is a plugin under its `lib/` (all rewritten), a program
+that links `libwayland-client` without xdg-shell and a plain one (X11
+kept, profile `flatpak`), the per-app key over the detection, and the
+report lines. `vm-x11-policy` has an app that declares Wayland but runs no
+Wayland client: it keeps X11 on the Wayland session.
 **Eval:** option types, per-app values reaching the profile, the default
 change visible in `eval-nixos`.
 
@@ -526,6 +677,10 @@ updated for the abstract-socket rows.
   failure and the escape hatch `apps.<name>.x11 = "flatpak"` (or
   `x11 = "flatpak"` globally). Whether the default should be `flatpak`
   with `wayland-preferred` opt-in is an open owner decision.
+  **Decided (2026-12-14):** the default stays, with the Wayland client
+  detection of §2.6: an app whose programs show no Wayland client support
+  keeps its X11 (the Java and X11-only-client cases above); apps that have
+  a Wayland backend but force X11 remain the documented exception.
 * **Conditional Wayland (fixed after review).** A context with
   `--socket-if=wayland:<cond>` and `--socket=x11` was treated as x11-only,
   so it kept raw X11 and got Wayland at launch as well; under `deny` the

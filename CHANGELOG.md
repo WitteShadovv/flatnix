@@ -46,9 +46,18 @@ The first release (v1). Everything below is new.
   the cookie), and
   `flatpak` keeps the declared permissions. The report marks X11 apps and
   every rewritten app `CHECK`. This changes what Flathub-matched apps with
-  `wayland` and `x11` get on a Wayland session (234 Flathub apps); those
-  that need X11 anyway (Java AWT/Swing, SDL's x11 driver, Wine's X11
-  driver) have no window there until `apps.<name>.x11 = "flatpak"` is set.
+  `wayland` and `x11` get on a Wayland session (234 Flathub apps), but only
+  for apps whose programs can open a Wayland window: the build looks for
+  xdg-shell client code (`xdg_wm_base`) in the programs an app runs, the
+  libraries they link or `dlopen()` through their `RUNPATH`, and the
+  plugins of their packages (docs/wayland-only.md 2.6, with measurements).
+  An app that declares Wayland but shows no Wayland client support (the
+  Steam client, Java AWT/Swing apps) keeps its X11 as declared, with a
+  report `CHECK: X11 kept: no Wayland client support found in <program>`;
+  an explicit `apps.<name>.x11` overrides the detection. Apps that have a
+  Wayland backend but force X11 themselves (`GDK_BACKEND=x11`, SDL's x11
+  driver) have no window on a Wayland session until
+  `apps.<name>.x11 = "flatpak"` is set.
 - Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
   6.12+): the sandbox cannot connect to abstract unix sockets created
   outside it (with `--share=network`: the X server's, other sandboxes',

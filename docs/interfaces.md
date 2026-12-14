@@ -222,8 +222,15 @@ of the wrapper's primary output):
         "multiarchFilter": true        // the root's multiarch grant is in effect: no socket-family filtering (report CHECK)
       },
       "x11": {                         // the X11 policy of this group (docs/wayland-only.md 2.5)
-        "mode": "wayland-preferred",   // effective options.x11
-        "action": "fallback",          // none | fallback | kept-x11-only | denied | no-display
+        "mode": "wayland-preferred",   // the configured policy (apps.<name>.x11, else the global x11)
+        "effective": "wayland-preferred", // options.x11 of the profile: "flatpak" when X11 was kept (2.6)
+        "action": "fallback",          // none | fallback | kept-x11-only | kept-no-wayland-client | denied | no-display
+        "waylandClient": {             // only when the Wayland client detection ran (docs/wayland-only.md 2.6)
+          "found": true,               // a program can open a Wayland window (xdg_wm_base)
+          "evidence": "gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped -> gtk4-4.24.1/lib/libgtk-4.so.1.2400.1",
+          "programs": ["bin/gnome-text-editor"],  // what was searched
+          "complete": true             // false: a bound cut the search short (X11 kept)
+        },
         "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
