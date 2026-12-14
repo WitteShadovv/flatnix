@@ -1500,6 +1500,26 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
   `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+* Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
+  store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
+  directory is a real directory of links to `/etc/static/...`; in the
+  sandbox neither `/etc/static` nor the store paths behind it exist, so a
+  plain bind would show dangling links. When such a directory holds a link
+  that resolves into the store, it is re-created on a read-only tmpfs at
+  `dest` instead: that link becomes a link to its realpath, whose store
+  path is bound read-only with its closure (§6.4's host closure lookup);
+  other entries are bound, and other links recreated, as on the host
+  (subdirectories with such links to depth 3; above 256 mounts or 4096
+  entries the plain bind is kept, with a warning). A bound path that
+  resolves into the store itself keeps its plain bind and gets that store
+  path's closure, so the store paths a file names resolve too. Links are
+  followed only through the store and, outside it, through directories
+  owned by root that group and others cannot write and symlinks owned by
+  root: a directory a user process can change (anything in the home) is
+  never walked, so no app chooses the store paths bound into another
+  sandbox. Store paths of the host's Nix profiles, of the system and of its
+  /etc tree (`/etc/static`) are never bound. `rw` and `dev` binds are
+  unchanged.
 
 ### 6.12 Processes, signals, exit status and the terminal
 
