@@ -38,7 +38,10 @@ from .context import (
 )
 from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
 
-# Profile options.spawn values (docs/spawn.md 5.1).
+# Profile options.spawn values (docs/spawn.md 5.1). The value comes only
+# from apps.<name>.spawn or the global default, never from the app ID: Flatpak
+# has no permission for Spawn (every app may call it), so no metadata says
+# which app relaunches itself.
 SPAWN_ACCESS = ("none", "sandbox", "all")
 
 STORE = "/nix/store"
@@ -1835,6 +1838,12 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
 
+    def spawn_access_per_app(self, g):
+        """Whether an apps.<key>.spawn of the group is set (the report marks
+        only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
+        with zypak is a build error, 6.2)."""
+        return any(ent.get("spawn") is not None for _, ent in self.override_entries(g))
+
     def spawn_access(self, g):
         """Profile options.spawn (docs/spawn.md 5.1): the first apps.<key>.spawn
         that is set (appId key, then pname), else the global default."""
@@ -1848,9 +1857,6 @@ class Plan:
         if v is not None and v not in SPAWN_ACCESS:
             raise BuildError(f"options.spawn: invalid value {v!r}")
         return v
-
-    def explicit_spawn(self, g):
-        return any(ent.get("spawn") is not None for _k, ent in self.override_entries(g))
 
     def override_entries(self, g):
         """[(key, entry)] in application order: appId-keyed, then pname-keyed."""
@@ -2608,7 +2614,7 @@ class Plan:
             spawn = self.spawn_access(g)
             if g.inner and g.inner[3] == "zypak":
                 # docs/spawn.md 6.2: zypak needs sandbox-mode Spawn
-                if spawn == "none" and self.explicit_spawn(g):
+                if spawn == "none" and self.spawn_access_per_app(g):
                     raise BuildError(
                         f'{g.app_id}: chromiumSandbox = "zypak" needs spawn = "sandbox"'
                         ' (or "all"), but apps.<name>.spawn is "none"'
@@ -3359,6 +3365,10 @@ class Plan:
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none
                 "spawn": self.spawn_access(g) if g.owners and not g.passthrough else None,
+                # whether that access comes from apps.<name>.spawn
+                "spawnPerApp": bool(
+                    g.owners and not g.passthrough and self.spawn_access_per_app(g)
+                ),
             }
             if g.inner and not g.passthrough:
                 d["innerSandbox"] = "zypak" if g.inner[3] == "zypak" else "disabled"

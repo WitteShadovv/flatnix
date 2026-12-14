@@ -418,11 +418,11 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    dolphin, thunar, nemo, pcmanfm), system tools (gparted, gnome-disk-utility,
    virt-manager, seahorse, networkmanagerapplet, blueman), IDEs
    and editors that are used as CLI tools (vim-full, emacs*, vscode*), Nix and
-   flatpak tools, and Steam and the other FHS-env launchers. These are
+   flatpak tools, and the FHS-env launchers other than Steam. These are
    eval-time identity. The list is data so that users can see it. The
    classifier also reports it. FHS-env launchers stay excluded although FHS
    mode (§5.10) can sandbox them: each needs its own profile check and VM
-   test first (Steam also needs the Spawn portal for pressure-vessel).
+   test first. Steam has both (`vm-steam-fhs`, §9.3) and is wrapped.
 
 Decision rationale: wrapping all of `bin/*` of a GUI package is the
 conservative choice. An app must not be reachable unsandboxed under another
@@ -1028,8 +1028,9 @@ never runs the package's script.
   grant what is needed with `apps.<name>.extraBinds` or `permissions`.
   `privateTmp`, `unshare*`, `dieWithParent` and `chdirToPwd` are ignored:
   flatnix's per-app `/tmp`, namespaces and cwd rules apply.
-* **Excludes.** Steam, Lutris, Heroic, Bottles, itch, appimage-run and
-  steam-run stay in the built-in excludes (§5.1 rule 5). `steam-run`'s job
+* **Excludes.** Lutris, Heroic, Bottles, itch, appimage-run and
+  steam-run stay in the built-in excludes (§5.1 rule 5); Steam is wrapped
+  (§9.3). `steam-run`'s job
   is to run arbitrary programs, which a sandbox without home access cannot
   do usefully; `extraPackagesToWrap` sandboxes it (strict profile plus the
   user's grants, `vm-fhs-env`).
@@ -1781,7 +1782,7 @@ root that each run their own `runScript`).
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`) are refused until P3 |
+| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
 | Background portal autostart, dynamic-launcher portal | **unsupported** | they generate `flatpak run <appId>` command lines or need a Flatpak deploy. If a real Flatpak with the same ID is installed, Background-portal autostart starts **that** app. Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
 | theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
 | host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
@@ -1869,11 +1870,11 @@ root that each run their own `runScript`).
 
 **Status:** §9.1 is implemented for **sandbox mode** (P1: instance
 records, `flatnix-spawn`, sub-sandboxes, module wiring; tested by
-`spawn-units` and `vm-spawn`); relaunch mode is refused until P3 (spawn.md
-§12). §9.2 (zypak) is implemented (P0, P2: spawn.md §13; tested by
+`spawn-units` and `vm-spawn`) and **relaunch mode** (P3, spawn.md §13).
+§9.2 (zypak) is implemented (P0, P2: spawn.md §13; tested by
 `vm-zypak` and `vm-zypak-off`); §8.3 describes the `disabled` mode. §9.3
-(FHS mode, Steam) is binding design, not yet implemented, and Steam stays
-excluded. The full design, the source
+(FHS mode, Steam) is implemented and tested offline by `vm-fhs-env` and
+`vm-steam-fhs`. The full design, the source
 analysis of the clients and the test plan are in
 [`docs/spawn.md`](spawn.md); this is the summary.
 
@@ -1907,7 +1908,8 @@ analysis of the clients and the test plan are in
   permissions; no home, no app data, no bus, narrowed seccomp variant) and
   **relaunch** (same app, same profile; optional `usr-fd`/`app-fd` with
   `/run/parent` for pressure-vessel). Per-profile permission
-  `options.spawn = none | sandbox | all`, default `none` (spawn.md §5).
+  `options.spawn = none | sandbox | all`, default `none` (zypak apps: at
+  least `sandbox`; spawn.md §5.1).
 * New invariants (spawn.md §9.2):
 
 | # | invariant |
@@ -1949,7 +1951,8 @@ script never runs, its `extraBwrapArgs` are translated or dropped, and no
 host `/etc` or host top-level directory is bound (spawn.md §7). Steam runs
 as `com.valvesoftware.Steam` with Flathub's permissions (`devices=all`,
 `multiarch`, `bluetooth`, `devel`, `per-app-dev-shm`, `persistent=.`),
-the 32-bit GPU closure, and `spawn = all` so that pressure-vessel can start
-Steam Linux Runtime containers through Spawn with `usr-fd`. Steam leaves
-the built-in excludes once FHS mode and the Spawn relaunch path pass their
-VM tests (spawn.md §7.8, §10).
+and the 32-bit GPU closure; with the user's `apps.steam.spawn = "all"`
+(not derived from the app, spawn.md §5.1) pressure-vessel can start Steam
+Linux Runtime containers through Spawn with `usr-fd`. Steam has left
+the built-in excludes (spawn.md §7.8, §13); what stays untested offline is
+listed in spawn.md §10.5 and `tests/vm/README.md`.

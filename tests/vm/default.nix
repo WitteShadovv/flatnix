@@ -118,6 +118,10 @@ in
   # 32-bit programs through the root's ld.so.cache (x86_64 only: multi-arch
   # FHS roots exist only there); see README.md.
   vm-fhs-env = mk ./fhs.nix { };
+  # Steam in FHS mode (com.valvesoftware.Steam, Flathub permissions) and
+  # pressure-vessel-shaped relaunches through Spawn (docs/spawn.md 10.4).
+  # Needs Steam (unfree, from a second nixpkgs instance) and ~3 GiB guest RAM.
+  vm-steam-fhs = mk ./steam.nix { };
 }
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.

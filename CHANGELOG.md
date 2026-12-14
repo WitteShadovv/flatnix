@@ -43,7 +43,9 @@ The first release (v1). Everything below is new.
   `services.flatpak.enable` fails the build (`system.checks`).
 - Options `spawn.{enable,interceptFlatpakPortal,defaultAccess,maxInstances,realFlatpak,flatpakPortalPackage}`,
   read-only `spawn.{available,status}`,
-  and `apps.<name>.spawn`; profile `options.spawn` (default `none`).
+  and `apps.<name>.spawn`; profile `options.spawn` (default `none`;
+  apps in zypak mode get at least `sandbox`). Nothing derives Spawn access
+  from the app: relaunches need `apps.<name>.spawn = "all"`.
 - Spawn needs flatpak-portal >= 1.18.6 (1.19.x: >= 1.19.4), the
   CVE-2026-133845 fix: older portals let a caller hand the portal's own fds
   to the spawned process.
@@ -82,6 +84,32 @@ The first release (v1). Everything below is new.
   `closure`/`helper`).
 - Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
   `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
+
+### Steam (v2, phase P3)
+
+- Spawn relaunches (Spawn without `SANDBOX`, `flatpak-spawn` without
+  `--sandbox`) for apps with `spawn = "all"`: the caller's own profile
+  launched again, with pressure-vessel's `usr-fd` (a runtime tree at
+  `/usr`, the caller's root at `/run/parent`), `app-fd`/`EMPTY_APP` and
+  `SHARE_PIDS`. Every fd is checked against what the caller can see.
+- Steam (`programs.steam.enable`) is sandboxed by default: it left the
+  built-in excludes and runs in FHS mode as `com.valvesoftware.Steam` with
+  Flathub's permissions (all devices for controllers, multiarch, devel,
+  bluetooth, per-app `/dev/shm`, `persistent=.`), the 32-bit GPU closure.
+  Set `apps.steam.spawn = "all"` so that the Steam Linux Runtime
+  (pressure-vessel) can start its containers and Steam's start-up check
+  passes, and `apps.steam.x11 = "flatpak"` so that the X11 policy keeps
+  the X11 socket the Steam client needs (Flathub also grants `wayland`);
+  flatnix has no built-in per-app value for either. The Spawn setting needs
+  Spawn to be available (`spawn.available`; next to
+  `services.flatpak.enable`: `spawn.interceptFlatpakPortal = true`).
+  Without Spawn Steam stays sandboxed, but pressure-vessel cannot start
+  games on the Steam Linux Runtime (every Proton game) and Steam's
+  start-up check fails; the report marks Steam. Steam's data is in
+  `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam).
+  `steam-run` stays excluded (sandboxed on request).
+- Test: `vm-steam-fhs` (offline: Steam's bootstrap and runtime setup start
+  inside the sandbox; pressure-vessel-shaped relaunches).
 
 ### Sandboxing
 
@@ -145,8 +173,9 @@ The first release (v1). Everything below is new.
   32-bit programs run. The package's own bubblewrap options are not
   applied. Each launcher of a package runs its own `runScript` (found from
   its bubblewrap script's `/init`); a launcher whose program cannot be
-  told apart fails the build. Steam and the other game launchers stay excluded for now;
-  `steam-run` is sandboxed on request (`extraPackagesToWrap`).
+  told apart fails the build. Steam is sandboxed (see Steam above); the
+  other game launchers stay excluded for now; `steam-run` is sandboxed on
+  request (`extraPackagesToWrap`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not.
 - Desktop components (bars, shells, launchers, notification daemons, lock

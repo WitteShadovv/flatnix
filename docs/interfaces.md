@@ -502,9 +502,12 @@ module's Spawn availability (`spawn.available`, `spawn.status`;
 spawn.md §2.4) is `report.json`'s top-level `spawn`
 (`{ available, status }`) and `report.txt`'s first line
 (`Spawn: <status>`, e.g. `Spawn: off (Flatpak enabled, see warning)`);
-each group carries its `spawn` access (manifest `spawn`), and while Spawn
-is off every group with `sandbox` or `all` is marked
-`CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
+each group carries its `spawn` access (manifest `spawn`; `spawnPerApp`:
+whether it comes from `apps.<name>.spawn`), and while Spawn is off every
+group whose `apps.<name>.spawn` is `sandbox` or `all` is marked
+`CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`
+(access from `spawn.defaultAccess` alone is not: the `Spawn:` line covers
+every app).
 The NixOS report ends with one section per Home Manager user that loads the flatnix
 module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
 in `report.json`).
@@ -562,12 +565,12 @@ layer.
 **Status:** §6.1, §6.2 (records, `FLATNIX_INSTANCE_ID`), `options.spawn` of
 §6.3, the `spawn.*` and `apps.<name>.spawn` options of §6.5 and the checks
 `spawn-units` and `vm-spawn` of §6.6 are **implemented** (P1, sandbox mode;
-docs/spawn.md §12). `command.wrapper`, the zypak package, the
-`chromiumSandbox` options, the manifest fields `innerSandbox`/`chromiumKind`/
-`gecko`, the reason `chromium-own-sandbox` and the checks
-`eval-chromium-sandbox`, `vm-zypak`, `vm-zypak-off` are **implemented** (P0,
-P2; docs/spawn.md §13). The rest (relaunch, `fhs`, `fhs.enable`,
-`vm-steam-fhs`) is binding design, not yet implemented. When a part lands, merge it into the section it
+docs/spawn.md §12), and so are relaunches with `usr-fd`/`app-fd`, `fhs`,
+`fhs.enable` and `vm-steam-fhs` (P3, docs/spawn.md §13). `command.wrapper`,
+the zypak package, the `chromiumSandbox` options, the manifest fields
+`innerSandbox`/`chromiumKind`/`gecko`, the reason `chromium-own-sandbox` and
+the checks `eval-chromium-sandbox`, `vm-zypak`, `vm-zypak-off` are
+**implemented** too (P0, P2; docs/spawn.md §13). When a part lands, merge it into the section it
 extends.
 
 ### 6.1 `flatnix-spawn` (new binary in the launcher crate)
@@ -593,6 +596,12 @@ caller's fds already in place.
 * Both markers: request grammar, identity checks and sub-instance
   construction of spawn.md §3-§5; the process then supervises bwrap like
   `flatnix-run` (signals, exit status, architecture.md §6.12).
+* Both markers without `--sandbox` (a **relaunch**, spawn.md §5.3; needs
+  `options.spawn = "all"` and a caller that is not itself a sub-sandbox):
+  the caller's profile is launched again by `flatnix-run`'s own code
+  (`run::prepare_relaunch`) with the request's environment, cwd, exposes,
+  `--unshare=network`, pid namespace (`--parent-share-pids`,
+  `--parent-expose-pids`) and `--usr-fd`/`--app-fd`/`--app-path=`.
 * One marker only: exit 125.
 * Exit codes as `flatnix-run`: 125 refused request, 126 setup failure,
   else the payload's status. Messages on stderr prefixed `flatnix-spawn: `
@@ -621,7 +630,7 @@ caller's fds already in place.
 
 | field | type | meaning |
 |---|---|---|
-| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (default `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1) |
+| `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (absent: `"none"`) | what Spawn requests from this app's instances are accepted (spawn.md §5.1). The builder writes `apps.<name>.spawn`, else `spawn.defaultAccess` (default `none`); apps in zypak mode get at least `sandbox`; no per-app-ID value |
 | `command.wrapper` | array of absolute closure paths (≤ 4) | prepended to the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/flatnix-zypak-launch"]`); the launcher refuses an entry outside `storeClosure` |
 | `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
 
@@ -648,10 +657,10 @@ implementation.
 | option | type | default | meaning |
 |---|---|---|---|
 | `spawn.enable` | bool | `true`; HM in NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2); with `services.flatpak.enable` (standalone HM: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing wired, a warning (spawn.md §2.4); set explicitly to `true` there it is an evaluation (HM: activation) error |
-| `spawn.available` | bool, read-only | NixOS: computed; HM in NixOS: the NixOS value; standalone HM: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; what Spawn-dependent features read (spawn.md §2.4) |
+| `spawn.available` | bool, read-only | NixOS: computed; HM in NixOS: the NixOS value; standalone HM: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; what Spawn-dependent features read (spawn.md §2.4); `apps.<name>.spawn` (sub-sandboxes, relaunches such as Steam's `"all"`) only takes effect when it is `true` |
 | `spawn.status` | str, read-only | as `available` | the reason as one line, e.g. `off (Flatpak enabled, see warning)`; the report's `Spawn:` line |
 | `spawn.interceptFlatpakPortal` | bool | `false`; HM in NixOS inherits | opt-in mode B: NixOS: drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`, ignored with a warning without it); standalone HM: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`, ignored with a warning without it) |
-| `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps the builder does not set it for |
+| `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps without `apps.<name>.spawn` (zypak apps get at least `sandbox`; relaunches need `all`, set per app, spawn.md §5.1) |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |
 | `spawn.flatpakPortalPackage` | package | `pkgs.flatpak` | provides `libexec/flatpak-portal` in mode A (mode B on NixOS uses `services.flatpak.package`) |
 | `spawn.realFlatpak` | nullOr str | `null` (NixOS mode B: `${services.flatpak.package}/bin/flatpak`) | pass-through target for non-flatnix callers; only with `interceptFlatpakPortal` (ignored with a warning otherwise) |
