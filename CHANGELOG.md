@@ -36,6 +36,27 @@ The first release (v1). Everything below is new.
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping
   directories.
+- X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
+  `wayland-preferred`: an app that declares Wayland (also conditionally)
+  gets X11 only on a session without Wayland (its `x11` grant becomes
+  `fallback-x11`). The policy only takes grants away; it adds no
+  `wayland` and no toolkit-specific settings. `deny` removes the X11
+  socket and `DISPLAY` everywhere (an X server that listens on TCP stays
+  reachable for network apps; the report flags those that can also read
+  the cookie), and
+  `flatpak` keeps the declared permissions. The report marks X11 apps and
+  every rewritten app `CHECK`. This changes what Flathub-matched apps with
+  `wayland` and `x11` get on a Wayland session (234 Flathub apps); those
+  that need X11 anyway (Java AWT/Swing, SDL's x11 driver, Wine's X11
+  driver) have no window there until `apps.<name>.x11 = "flatpak"` is set.
+- Landlock IPC scoping (`security.flatnix.landlock`, default `auto`, Linux
+  6.12+): the sandbox cannot connect to abstract unix sockets created
+  outside it (with `--share=network`: the X server's, other sandboxes',
+  host services') nor signal processes outside it. Apps granted X11 and the
+  network get the signal scope only. Stricter than Flatpak. Without
+  Landlock, an app with the network refuses to start under `x11 = "deny"`
+  (`apps.<name>.landlock = "off"` accepts the risk), and under `wayland-preferred` the launcher warns that the X server's
+  abstract socket stays reachable.
 - Launch points are rewritten: `bin/*`, desktop files, D-Bus services,
   systemd user units and autostart entries all go through the launcher.
   Shell start-up and completion scripts and plugin directories of sandboxed

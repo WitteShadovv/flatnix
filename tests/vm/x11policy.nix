@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# vm-x11-policy: security.flatnix.x11 (docs/wayland-only.md 2) with the
+# default `wayland-preferred`, the per-app key and `deny`, against a
+# standalone Xwayland :5 (cookie authentication) under headless sway.
+# Test apps built with replacePermissions:
+#   * wx (wayland + x11): the profile and /.flatpak-info say
+#     fallback-x11;wayland; inside, no DISPLAY, an empty /tmp/.X11-unix,
+#     xdpyinfo fails; on a session without Wayland it gets X11 (fallback);
+#     the report has the fallback CHECK for the user-granted x11;
+#   * condwl (wayland only if:has-wayland + x11): a conditional Wayland grant
+#     counts as Wayland, so its x11 becomes fallback-x11 too: on a Wayland
+#     session it gets Wayland and no X11, without Wayland X11 only;
+#   * xo (x11 only): keeps X11, xdpyinfo works, the report has the X11
+#     CHECK;
+#   * flatpak (wx + apps.<n>.x11 = "flatpak"): raw X11 next to Wayland;
+#   * deny-wx, deny-xo (apps.<n>.x11 = "deny"): no X11 on any session; the
+#     X11-only one has no display at all and its report line says so;
+#   * the launcher refuses a hand-edited profile that contradicts its
+#     policy (--check-profile and a launch, exit 125); FLATNIX_DEBUG logs the
+#     policy decision.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  inherit (pkgs) lib;
+  toolPath = lib.makeBinPath [
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.gnused
+    pkgs.xdpyinfo
+  ];
+  mkApp =
+    pname:
+    pkgs.runCommand "${pname}-1" { } ''
+      mkdir -p $out/bin $out/share/applications
+      cat > $out/bin/${pname} <<EOF
+      #!${pkgs.bash}/bin/bash
+      export PATH=${toolPath}
+      exec "\$@"
+      EOF
+      chmod 0755 $out/bin/${pname}
+      cat > $out/share/applications/${pname}.desktop <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=flatnix VM test (${pname})
+      Exec=${pname}
+      Terminal=false
+      Categories=Utility;
+      EOF
+    '';
+  apps = lib.genAttrs [
+    "wx"
+    "xo"
+    "flatpak"
+    "deny-wx"
+    "deny-xo"
+    "condwl"
+    "deny-condwl"
+  ] (n: mkApp "flatnix-vmtest-xp-${n}");
+  wx = {
+    replacePermissions = true;
+    permissions = [
+      "--share=ipc"
+      "--socket=wayland"
+      "--socket=x11"
+    ];
+  };
+  condwl = {
+    replacePermissions = true;
+    permissions = [
+      "--share=ipc"
+      "--socket-if=wayland:has-wayland"
+      "--socket=x11"
+    ];
+  };
+  xo = {
+    replacePermissions = true;
+    permissions = [
+      "--share=ipc"
+      "--socket=x11"
+    ];
+  };
+  report = nodes: nodes.machine.system.build.flatnixReport;
+in
+{
+  name = "flatnix-x11-policy";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix = {
+        enable = true;
+        apps = {
+          flatnix-vmtest-xp-wx = wx;
+          flatnix-vmtest-xp-xo = xo;
+          flatnix-vmtest-xp-flatpak = wx // {
+            x11 = "flatpak";
+          };
+          flatnix-vmtest-xp-deny-wx = wx // {
+            x11 = "deny";
+          };
+          flatnix-vmtest-xp-deny-xo = xo // {
+            x11 = "deny";
+          };
+          flatnix-vmtest-xp-condwl = condwl;
+          flatnix-vmtest-xp-deny-condwl = condwl // {
+            x11 = "deny";
+          };
+        };
+      };
+      environment.systemPackages = lib.attrValues apps;
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        report = "${report nodes}";
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      SW = "/run/current-system/sw/bin"
+      XWAYLAND = "${pkgs.xwayland}/bin/Xwayland"
+      XAUTH = "${pkgs.xauth}/bin/xauth"
+      XDPYINFO = "${pkgs.xdpyinfo}/bin/xdpyinfo"
+      XA = f"{HOME}/.Xauthority-vmtest-xp"
+      X11ENV = f"DISPLAY=:5 XAUTHORITY={XA}"
+      NO_WL = "WAYLAND_DISPLAY=wayland-vmtest-none"
+      PROBE = (
+          'echo "DISPLAY=''${DISPLAY-unset}"; '
+          'echo "X11DIR=$(ls -A /tmp/.X11-unix | tr "\\n" " ")"; '
+          'echo "SOCKETS=$(sed -n "s/^sockets=//p" /.flatpak-info)"; '
+          'echo "WL=$(test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && echo yes || echo no)"; '
+          "timeout 20 xdpyinfo -display :5 >/dev/null 2>&1; echo XDPY_RC=$?"
+      )
+
+
+      def app(n: str) -> str:
+          return f"{SW}/flatnix-vmtest-xp-{n}"
+
+
+      def inside(n: str, env: str = "") -> tuple[dict[str, str], str]:
+          err = f"/tmp/xp-{n}.err"
+          status, out = machine.execute(as_alice(f"{X11ENV} {env} {app(n)} bash -c {shlex.quote(PROBE)} 2>{err}"))  # noqa: F821
+          err_text = machine.execute(f"cat {err}")[1]  # noqa: F821
+          check(status == 0, f"{n}: exited {status}:\n{out}\n{err_text}")
+          v = dict(ln.split("=", 1) for ln in out.splitlines() if re.fullmatch(r"[A-Z_0-9]+=.*", ln))
+          machine.log(f"{n} ({env or 'wayland'}): {v}")  # noqa: F821
+          return v, err_text
+
+
+      def x11_ok(v: dict[str, str]) -> bool:
+          return v.get("DISPLAY") == ":5" and v.get("X11DIR", "").split() == ["X5"] and v.get("XDPY_RC") == "0"
+
+
+      def no_x11(v: dict[str, str]) -> bool:
+          return v.get("DISPLAY") == "unset" and v.get("X11DIR", "").strip() == "" and v.get("XDPY_RC") != "0"
+
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+
+      if not CFG["preconditionsOnly"]:
+          ALL = ("wx", "xo", "flatpak", "deny-wx", "deny-xo", "condwl", "deny-condwl")
+          prof = {n: read_json(wrapper_script(app(n))[1]) for n in ALL}
+
+          with subtest("profiles"):
+              want = {
+                  "wx": (["fallback-x11", "wayland"], "wayland-preferred", True),
+                  "xo": (["x11"], "wayland-preferred", False),
+                  "flatpak": (["wayland", "x11"], "flatpak", False),
+                  "deny-wx": (["wayland"], "deny", True),
+                  "deny-xo": ([], "deny", True),
+                  # a conditional wayland grant is Wayland (it was kept as x11-only)
+                  "condwl": (["fallback-x11", "if:wayland:has-wayland"], "wayland-preferred", True),
+                  "deny-condwl": (["if:wayland:has-wayland"], "deny", True),
+              }
+              for n, (socks, mode, layer) in want.items():
+                  p = prof[n]
+                  got = sorted(p["permissions"]["context"]["sockets"])
+                  check(got == socks, f"{n}: sockets {got}, expected {socks}")
+                  check(p["options"]["x11"] == mode, f"{n}: options.x11 {p['options']}")
+                  layers = p["match"]["layers"]
+                  check((f"policy:x11={mode}" in layers) == layer, f"{n}: layers {layers}")
+
+          with subtest("host: Xwayland :5"):
+              sh("mkdir -p -m 1777 /tmp/.X11-unix")
+              alice(f"rm -f {XA}; {XAUTH} -f {XA} add :5 MIT-MAGIC-COOKIE-1 {'f1' * 16}")
+              alice(f"{XWAYLAND} :5 -auth {XA} -nolisten tcp >/tmp/vmtest-xwayland.log 2>&1 &")
+              machine.wait_until_succeeds(as_alice(f"{X11ENV} {XDPYINFO} >/dev/null"), timeout=60)  # noqa: F821
+
+          with subtest("Wayland session: X11 only for apps without Wayland or with x11 = flatpak"):
+              for n, ok in (
+                  ("wx", False),
+                  ("xo", True),
+                  ("flatpak", True),
+                  ("deny-wx", False),
+                  ("deny-xo", False),
+                  ("condwl", False),
+                  ("deny-condwl", False),
+              ):
+                  v, err = inside(n)
+                  check(x11_ok(v) if ok else no_x11(v), f"{n}: X11 {'missing' if ok else 'present'}: {v}\n{err}")
+                  # /.flatpak-info [Context] = the profile's context (a
+                  # conditional grant also carries its bare name there)
+                  fi = sorted(x for x in v.get("SOCKETS", "").split(";") if x)
+                  socks = prof[n]["permissions"]["context"]["sockets"]
+                  want = sorted(socks + [x.split(":")[1] for x in socks if x.startswith("if:")])
+                  check(fi == want, f"{n}: /.flatpak-info sockets {fi}, expected {want}")
+              for n in ("condwl", "deny-condwl"):
+                  v, err = inside(n)
+                  check(v.get("WL") == "yes", f"{n}: no Wayland socket inside: {v}\n{err}")
+
+          with subtest("session without Wayland: fallback-x11 gets X11, deny does not"):
+              for n, ok in (
+                  ("wx", True),
+                  ("xo", True),
+                  ("deny-wx", False),
+                  ("deny-xo", False),
+                  ("condwl", True),
+                  ("deny-condwl", False),
+              ):
+                  v, err = inside(n, NO_WL)
+                  check(x11_ok(v) if ok else no_x11(v), f"{n} (no wayland): {v}\n{err}")
+
+          with subtest("debug log of the decision"):
+              _v, err = inside("wx", "FLATNIX_DEBUG=1")
+              check("x11: policy=wayland-preferred has-wayland=true allowed=false" in err, f"wx debug:\n{err[-3000:]}")
+              _v, err = inside("wx", f"FLATNIX_DEBUG=1 {NO_WL}")
+              check("x11: policy=wayland-preferred has-wayland=false allowed=true" in err, f"wx debug:\n{err[-3000:]}")
+
+          with subtest("report"):
+              rep = sh(f"cat {CFG['report']}/report.txt")
+              machine.log(rep)  # noqa: F821
+              lines = {
+                  n: next((ln for ln in rep.splitlines() if prof[n]["appId"] in ln and "method=" in ln), "")
+                  for n in prof
+              }
+              check("CHECK: X11 app: can read input of other X11 apps" in lines["xo"], f"xo: {lines['xo']}")
+              check("CHECK: x11 -> fallback-x11 (wayland-preferred)" in lines["wx"], f"wx: {lines['wx']}")
+              check("CHECK: x11 -> fallback-x11 (wayland-preferred)" in lines["condwl"], f"condwl: {lines['condwl']}")
+              check("X11 app" not in lines["condwl"], f"condwl: {lines['condwl']}")
+              check("NOTE: X11 denied" in lines["deny-condwl"], f"deny-condwl: {lines['deny-condwl']}")
+              check("will not start" not in lines["deny-condwl"], f"deny-condwl: {lines['deny-condwl']}")
+              check("apps.<name>.permissions" in lines["wx"], f"wx (user-granted): {lines['wx']}")
+              check("will not start" in lines["deny-xo"], f"deny-xo: {lines['deny-xo']}")
+              check("X11" not in lines["flatpak"], f"flatpak: {lines['flatpak']}")
+
+          with subtest("a profile that contradicts its policy is refused"):
+              run, path, orig = wrapper_script(app("wx"))
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  "p[\"permissions\"][\"context\"][\"sockets\"]=[\"wayland\",\"x11\"]; "
+                  f"json.dump(p,open(sys.argv[2],\"w\"))' {path} /tmp/xp-bad.json && chmod 0644 /tmp/xp-bad.json"
+              )
+              rc, out = machine.execute(as_alice(f"{run} --check-profile /tmp/xp-bad.json 2>&1"))  # noqa: F821
+              check(rc == 125 and "wayland-preferred" in out, f"--check-profile: {rc}\n{out}")
+              rc, out = machine.execute(as_alice(f"{run} --profile /tmp/xp-bad.json -- {orig} true 2>&1"))  # noqa: F821
+              check(rc == 125, f"launch with the bad profile: {rc}\n{out}")
+              rc, out = machine.execute(as_alice(f"{run} --check-profile {path} 2>&1"))  # noqa: F821
+              check(rc == 0, f"--check-profile of the real profile: {rc}\n{out}")
+    '';
+}

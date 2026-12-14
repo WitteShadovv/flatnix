@@ -396,6 +396,8 @@
         "documentPortal": { "type": "boolean" },
         "a11yBus": { "type": "boolean", "description": "false = Flatpak's no-a11y-bus (also written as [Instance] no-a11y-bus=true)." },
         "runtimeOverrides": { "type": "boolean", "description": "Merge /etc/flatnix/overrides and $XDG_DATA_HOME/flatnix/overrides at launch (roadmap-v2.md section 5). Absent = false." },
+        "x11": { "enum": ["flatpak", "wayland-preferred", "deny"], "description": "X11 policy (wayland-only.md 2). The launcher refuses a context that contradicts it and applies it again after runtime overrides. Absent = flatpak." },
+        "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }

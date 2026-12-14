@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-from .context import ContextError, is_valid_app_id, parse_finish_args
+from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     STORE_PATH_RE,
     UNKNOWN_METHODS,
@@ -168,6 +168,15 @@ def check_profile(path, schema=None):
             r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
         ):
             errs.append(f"refused filesystem {f}")
+    try:
+        why = x11_policy_conflict(
+            prof.get("permissions", {}).get("context", {}).get("sockets", []),
+            (prof.get("options") or {}).get("x11", "flatpak"),
+        )
+    except ContextError as e:
+        why = f"permissions.context.sockets: {e}"
+    if why:
+        errs.append(why)
     return errs
 
 
@@ -188,6 +197,55 @@ def cmd_check_profile(argv):
     return 1 if bad else 0
 
 
+def x11_flags(g):
+    """Report lines of the X11 policy and Landlock scoping
+    (docs/wayland-only.md 2.5, 3.3)."""
+    x = g.get("x11") or {}
+    mode, action = x.get("mode"), x.get("action")
+    out = []
+    if action == "kept-x11-only":
+        out.append(
+            "CHECK: X11 app: can read input of other X11 apps; consider a"
+            ' Wayland-capable alternative or x11 = "deny"'
+        )
+    elif action == "no-display" and mode == "deny":
+        out.append("CHECK: X11 denied and no Wayland socket: the app will not start")
+    elif action == "no-display":
+        out.append("CHECK: fallback-x11 without wayland: no display on a Wayland session")
+    elif action == "fallback":
+        # The app declared X11 next to Wayland, which in Flatpak terms means
+        # it needs X11 even on Wayland; a toolkit without a Wayland backend
+        # then finds no display (or runs headless) on a Wayland session.
+        out.append(
+            "CHECK: x11 -> fallback-x11 ({}): the app declared X11 next to"
+            " Wayland and gets no X11 while Wayland is available; if it shows"
+            ' no window, set apps.<name>.x11 = "flatpak"{}'.format(
+                mode,
+                "; this includes the x11 granted in apps.<name>.permissions"
+                if x.get("userGranted")
+                else "",
+            )
+        )
+    elif action == "denied":
+        out.append("NOTE: X11 denied (x11 = deny)")
+    if x.get("withNetwork") and g.get("landlock") != "off":
+        out.append(
+            "CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)"
+        )
+    if x.get("withheldWithNetwork") and g.get("landlock") == "off":
+        out.append(
+            "CHECK: X11 withheld, but landlock = off with the network: the X"
+            " server's abstract socket stays reachable"
+        )
+    if x.get("tcpWithHome"):
+        out.append(
+            "CHECK: X11 withheld, but network + home access: an X server that"
+            " listens on TCP (-listen tcp, ssh -X) stays reachable and the app"
+            " can read the X authority cookie"
+        )
+    return out
+
+
 GROUP_KEYS = (
     "appId",
     "method",
@@ -198,6 +256,8 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "broadGrants",
     "innerSandboxDisabled",
+    "x11",
+    "landlock",
     "layers",
     "launcher",
     "launcherDefault",
@@ -360,6 +420,7 @@ def _row_lines(r):
                 "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
                 " isolated only by the flatnix sandbox".format(" ".join(g["innerSandboxDisabled"]))
             )
+        flags += x11_flags(g)
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"

@@ -85,6 +85,11 @@ in
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };
+  # X11 policy (docs/wayland-only.md 2) and Landlock IPC scoping (section 3),
+  # the latter also on a kernel without Landlock enabled.
+  vm-x11-policy = mk ./x11policy.nix { };
+  vm-landlock = mk ./landlock.nix { };
+  vm-landlock-unavailable = mk ./landlock.nix { withLandlock = false; };
 }
 // pkgs.lib.optionalAttrs (home-manager != null) {
   # Home Manager as a NixOS module (useUserPackages) and standalone.
