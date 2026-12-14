@@ -995,6 +995,16 @@ class CliWrapper(unittest.TestCase):
         }
         return spec, {sh: []}
 
+    def test_landlock_and_host_theming(self):
+        # Landlock IPC scoping follows security.flatnix.landlock (auto when
+        # unset); host theming is never on in a cli sandbox (no host home).
+        opts = WC.plan(*self.full_spec())["profile"]["options"]
+        self.assertEqual((opts["landlock"], opts["hostTheming"]), ("auto", False))
+        spec, closures = self.full_spec()
+        spec["profileDefaults"]["options"] = {"landlock": "off"}
+        opts = WC.plan(spec, closures)["profile"]["options"]
+        self.assertEqual((opts["landlock"], opts["hostTheming"]), ("off", False))
+
     def test_project_options_are_generic(self):
         # the owner's rule: no tool's configuration files or layout in the
         # builder (no git configuration, no repository layout). The one

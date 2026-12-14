@@ -265,6 +265,11 @@ def plan(spec, graph):
             "a11yBus": False,
             "runtimeOverrides": False,
             "extraEnvPassthrough": passthrough,
+            # nothing of the host's home beyond what the entry grants
+            # (docs/cli-sandbox.md 5.12): no host theming
+            "hostTheming": False,
+            # Landlock IPC scoping as for apps (security.flatnix.landlock)
+            "landlock": (defaults.get("options") or {}).get("landlock", "auto"),
         },
         "cli": {
             "name": name,

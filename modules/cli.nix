@@ -54,7 +54,7 @@ let
       }) e.binds;
       inherit (glue.wrapCfg) hostClosures tools;
       options = {
-        inherit (glue.wrapCfg.options) systemdScope;
+        inherit (glue.wrapCfg.options) systemdScope landlock;
       };
     }
   ) (lib.filterAttrs (n: _: validName n) entries);

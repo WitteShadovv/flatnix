@@ -12,7 +12,8 @@
 #     rule: a repository's configuration and hooks, .envrc, .direnv
 #     read-only when present, also with a linked worktree and a submodule;
 #     commits still work; `[ ]` turns it off; a notice for repositories
-#     below a root that has none; a planted link refuses the launch), network on/off, no session
+#     below a root that has none; a planted link refuses the launch), network on/off,
+#     Landlock IPC scoping (a host abstract socket is EPERM), no session
 #     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
 #     terminal (pty, TIOCSTI, terminfo), exit codes and signals.
@@ -54,6 +55,20 @@ let
     exec ${pkgs.python3}/bin/python3 -I -c 'import os; print("SHELLFG", os.tcgetpgrp(0) == os.getpgrp())'
   '';
   httpPort = 18080;
+  # a listener on a host abstract unix socket, and a client for the host side
+  abstractServer = pkgs.writeText "vmtest-abstract-server.py" ''
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind("\0flatnix-vmtest-abstract")
+    s.listen(8)
+    while True:
+        s.accept()[0].close()
+  '';
+  abstractClient = pkgs.writeText "vmtest-abstract-client.py" ''
+    import socket
+    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).connect("\0flatnix-vmtest-abstract")
+    print("CONNECTED")
+  '';
 in
 {
   name = "flatnix-cli-${part}";
@@ -81,6 +96,11 @@ in
       systemd.services.vmtest-http = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server ${toString httpPort} --bind 127.0.0.1 --directory /etc/flatnix-vmtest-http";
+      };
+      # a host service on an abstract unix socket (Landlock scoping)
+      systemd.services.vmtest-abstract = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -I ${abstractServer}";
       };
       security.flatnix = {
         cli = {
@@ -295,6 +315,18 @@ in
                   ["id"], ["exists", f"{P}/README"], ["exists", f"{P}/.git"], ["exists", f"{PH}/offline/.gitconfig"]])
               soft(ident["cwd"] == f"{P}/sub" and not readme and not dotgit, f"default project: {ident} {readme} {dotgit}")
               soft(not gcfg, "a git configuration file was bound by default")
+
+          with subtest("Landlock IPC scoping (security.flatnix.landlock)"):
+              # a cli profile takes the global landlock option ("auto"): the
+              # host's abstract unix sockets are out of reach even with the
+              # host network namespace; TCP on the loopback is not
+              machine.wait_until_succeeds("ss -xl | grep -q '@flatnix-vmtest-abstract'")
+              ABS = "\0flatnix-vmtest-abstract"
+              host_ok = alice("${pkgs.python3}/bin/python3 -I ${abstractClient}")
+              soft(host_ok.strip() == "CONNECTED", f"host abstract socket: {host_ok!r}")
+              absr, http = ops("agent", P, [["unix", ABS], ["http", HP]])
+              soft(absr == "ERR:EPERM", f"host abstract socket from the agent: {absr}")
+              soft(http.startswith("OK:"), f"loopback TCP with Landlock: {http}")
 
           with subtest("linked worktree: only the project is visible"):
               # the launcher does not follow a `.git` file: the main

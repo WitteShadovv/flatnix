@@ -224,8 +224,9 @@ The tool needs these to work, so the sandbox does not protect them:
   `--share=network`, so the tool can also reach services listening on the
   host's loopback (databases, dev servers, local model servers) and
   **abstract Unix sockets** of the host (for example an X11 server's
-  abstract socket). Landlock scoping (§5.12) and a separate network mode
-  (§10) would close the last two.
+  abstract socket). Landlock scoping (§5.12) closes the abstract sockets
+  where the kernel offers it; a separate network mode (§10) would close
+  the loopback.
 * **The terminal.** The tool writes to your terminal, so it can send escape
   sequences (title, hyperlinks, OSC 52 clipboard writes on terminals that
   allow it). Injecting input into the terminal (`TIOCSTI`, `TIOCLINUX`) is
@@ -694,11 +695,20 @@ host state and needs no index file.
 
 ### 5.12 Landlock (optional, not a dependency)
 
-If the launcher gains Landlock support (a separate track), cli profiles
-add, on kernels that offer it: `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (the
-host's abstract sockets, §4.2, become unreachable even with `network`) and
-`LANDLOCK_SCOPE_SIGNAL`, plus filesystem rules that mirror the bind set as
-defence in depth. Nothing in this design needs it.
+cli profiles take the global `security.flatnix.landlock` (docs/wayland-only.md
+§3) like apps: with `auto` (the default) on kernels that offer it (Linux
+6.12+, Landlock ABI 6) the launcher applies
+`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (the host's abstract sockets, §4.2,
+become unreachable even with `network`) and `LANDLOCK_SCOPE_SIGNAL`;
+`require` refuses to start without it, `off` never uses it. Processes the
+tool starts, a nested bubblewrap included, stay in the same domain.
+Filesystem rules that mirror the bind set, as further defence in depth,
+are not implemented. Nothing else in this design needs Landlock.
+
+Host theming (`security.flatnix.hostTheming`) is off in every cli
+profile: it shows parts of the host's home (GTK and Qt configuration,
+theme directories), and a cli sandbox shows nothing of the home beyond
+what the entry grants.
 
 ### 5.13 Processes and the terminal
 
@@ -868,6 +878,7 @@ git example: `projectRootMarkers = [ ".git" ]`, a bind of
 | `$HOME` | `/home/alice/.var/cli/agent`; `getpwuid` agrees; a config file written by run 1 is read by run 2 |
 | `git config user.name` | `Alice Test`; `git config --global x.y z` fails |
 | `http://127.0.0.1:<port>` | reachable for `agent`, unreachable for `agent-offline` (only `lo`) |
+| a host abstract unix socket that the host reaches | `EPERM` for `agent` (Landlock IPC scoping, `landlock = "auto"`, §5.12) while loopback TCP works |
 | session bus, system bus, a11y, Wayland, X11, pulse, nix-daemon, ssh-agent, gpg-agent sockets | unreachable; `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_REMOTE` absent |
 | environment | keys within the §6.6 allowlist plus the terminal allowlist plus `envPassthrough`; a host `FOO_SECRET` is absent; a listed `MY_PASSTHROUGH` is present; `env` values set |
 | `/nix/store` | closure only (package, `extraPackages`, shell, sh/env providers) |
@@ -1069,4 +1080,7 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
 * **Not covered by a VM test:** `portals` (implemented as the filtered
   session-bus proxy plus the document portal; the test VM runs no portal
   stack), the C3 tmpfs on `~/.var/cli` in GUI sandboxes that can see the
-  home directory, and Landlock (not implemented, §5.12).
+  home directory, and Landlock filesystem rules (not implemented, §5.12).
+  The Landlock scopes are covered: `vm-cli` checks that the `agent`
+  entry (with `network`) gets `EPERM` for a host abstract socket that the
+  host reaches.

@@ -694,6 +694,9 @@ sandbox with:
   SSH agent, no Nix daemon, and only loopback networking unless granted;
 - an allowlisted environment (`envPassthrough` adds names, e.g. an API
   key variable; `env` sets values);
+- Landlock IPC scoping as for apps (`security.flatnix.landlock`, Linux
+  6.12+): the host's abstract Unix sockets and processes outside the
+  sandbox are out of reach, also with `network`;
 - Flatpak's seccomp filter, and a terminal that works as usual (TUIs,
   ^C, ^Z, window size, exit status).
 
@@ -804,7 +807,8 @@ nothing protects its configuration.
   it, including git history: keep a remote or a backup. With `network` it
   **can send the project and its token anywhere**; the sandbox does not
   filter destinations. With the host network namespace it also reaches
-  services on your loopback and abstract Unix sockets of the host.
+  services on your loopback, and abstract Unix sockets of the host where
+  Landlock is not used (`security.flatnix.landlock`, below).
 - **Code you run later, and code that runs by itself.** Whatever the
   tool writes, you may run on the host: build files, scripts, `.envrc`,
   a flake's `shellHook`, the code itself. Some host tools also run files
