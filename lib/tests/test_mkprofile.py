@@ -590,6 +590,8 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
 
     def test_spawn_access(self):
+        from types import SimpleNamespace
+
         from flatnix_mkprofile.wrap import BuildError, Plan
 
         class P(Plan):
@@ -600,23 +602,35 @@ class EnvAndPaths(unittest.TestCase):
             def override_entries(self, g):
                 return self.entries
 
+        g = SimpleNamespace(app_id="org.x.A")
+        steam = SimpleNamespace(app_id="com.valvesoftware.Steam")
         # appId entry first, then pname; the first non-null wins
         self.assertEqual(
-            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(None),
+            P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(g),
             "all",
         )
         self.assertEqual(
-            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(
-                None
-            ),
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(g),
             "sandbox",
         )
-        self.assertEqual(P([], "none").spawn_access(None), "none")
-        self.assertIsNone(P([], None).spawn_access(None))
+        self.assertEqual(P([], "none").spawn_access(g), "none")
+        self.assertIsNone(P([], None).spawn_access(g))
+        # no per-app-ID value (rule 1): an app that relaunches itself
+        # (pressure-vessel) gets the global default like any other until
+        # apps.<name>.spawn says otherwise
+        self.assertEqual(P([], "sandbox").spawn_access(steam), "sandbox")
+        self.assertEqual(P([], "none").spawn_access(steam), "none")
+        self.assertEqual(P([("steam", {"spawn": "all"})], "sandbox").spawn_access(steam), "all")
+        # the report marks only per-app access while Spawn is off
+        self.assertTrue(P([("steam", {"spawn": "all"})], "sandbox").spawn_access_per_app(steam))
+        pname_none = P([("org.x.A", {"spawn": None}), ("a", {"spawn": "none"})], "all")
+        self.assertTrue(pname_none.spawn_access_per_app(g))
+        self.assertFalse(P([("org.x.A", {"spawn": None})], "sandbox").spawn_access_per_app(g))
+        self.assertFalse(P([], "sandbox").spawn_access_per_app(steam))
         with self.assertRaises(BuildError):
-            P([("a", {"spawn": "host"})], "none").spawn_access(None)
+            P([("a", {"spawn": "host"})], "none").spawn_access(g)
         with self.assertRaises(BuildError):
-            P([], "everything").spawn_access(None)
+            P([], "everything").spawn_access(g)
 
     def test_report_spawn_off(self):
         # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
@@ -625,7 +639,7 @@ class EnvAndPaths(unittest.TestCase):
 
         off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
         on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
-        g = {"appId": "org.x.A", "spawn": "sandbox"}
+        g = {"appId": "org.x.A", "spawn": "sandbox", "spawnPerApp": True}
         msg = spawn_off_check(g, off)
         self.assertTrue(msg.startswith("CHECK: Spawn access sandbox"), msg)
         self.assertIn("off (Flatpak enabled, see warning)", msg)
@@ -635,6 +649,9 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(spawn_off_check(g | {"spawn": "none"}, off))
         self.assertIsNone(spawn_off_check(g | {"spawn": None}, off))
         self.assertIsNone(spawn_off_check(g | {"passthrough": "excluded"}, off))
+        # only from spawn.defaultAccess: covered by the Spawn line and warning
+        self.assertIsNone(spawn_off_check(g | {"spawnPerApp": False}, off))
+        self.assertIsNone(spawn_off_check({"appId": "org.x.A", "spawn": "all"}, off))
 
     def test_report_chromium_spawn_off(self):
         # docs/spawn.md 6.4: while Spawn is off, the report says that zypak

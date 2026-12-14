@@ -111,7 +111,7 @@ def main() -> None:
     }
     for p in rest:
         try:
-            with open(p) as f:
+            with open(p, errors="replace") as f:
                 res["readable"][p] = f.read(200)
         except OSError as e:
             res["readable"][p] = "ERR " + errno.errorcode.get(e.errno or 0, str(e))

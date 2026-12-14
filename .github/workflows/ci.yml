@@ -143,6 +143,7 @@ jobs:
           - vm-electron
           - vm-electron-inner-sandbox
           - vm-fhs-env
+          - vm-steam-fhs
           - vm-x11-policy
           - vm-landlock
           - vm-landlock-unavailable

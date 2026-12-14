@@ -284,14 +284,20 @@ the FileChooser and Documents portals.
   of the same ID). Launchers installed through the DynamicLauncher portal
   get no `TryExec`, so they stay in the menu after the app is removed
   (starting one then fails).
-- **`org.freedesktop.portal.Flatpak` Spawn: sub-sandboxes only.** With
-  `spawn.enable` (on by default) an app whose
-  `apps.<name>.spawn` (or `spawn.defaultAccess`) is `sandbox` or `all` can
-  start sub-sandboxes (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX`
-  flag): each one is strictly narrower than its caller (no home, no app
-  data, no D-Bus, only the display, sound and devices the caller has and
-  asks for). The default is `none`. Relaunches (Spawn without `SANDBOX`,
-  what pressure-vessel uses) are refused for now. flatnix runs its own
+- **`org.freedesktop.portal.Flatpak` Spawn: only on request.** With
+  `spawn.enable` (on by default) an app whose `apps.<name>.spawn` (or
+  `spawn.defaultAccess`) is `sandbox` or `all` can start sub-sandboxes
+  (`flatpak-spawn --sandbox`, Spawn with the `SANDBOX` flag): each one is
+  strictly narrower than its caller (no home, no app data, no D-Bus, only
+  the display, sound and devices the caller has and asks for). Apps in
+  zypak mode get `sandbox` automatically. Relaunches (Spawn without
+  `SANDBOX`: the same app with the same permissions, optionally with its
+  own `/usr`, what Steam's pressure-vessel uses) need
+  `apps.<name>.spawn = "all"`. The default is `none`. Flatpak allows both
+  to every app; flatnix does not, because Flatpak has no permission for
+  Spawn, so nothing in an app's metadata tells whether it needs it. A
+  refused request exits 125; a refused relaunch's error names
+  `spawn = "all"`. flatnix runs its own
   copy of flatpak-portal for this (`flatnix-flatpak-portal.service`) and
   does not touch a Flatpak installation. **With `services.flatpak.enable`
   Spawn for flatnix apps is off, with a warning**, because both portals
@@ -376,8 +382,8 @@ the FileChooser and Documents portals.
   with these permissions is not meaningfully sandboxed. flatnix masks only
   its own and Flatpak's bookkeeping directories there.
 - **Built-in excludes run unsandboxed.** Terminal emulators, desktop
-  shells, file managers, editors and IDEs, FHS game launchers (Steam,
-  Lutris, steam-run, …) and admin tools are left alone by default
+  shells, file managers, editors and IDEs, FHS game launchers (Lutris,
+  Heroic, Bottles, steam-run, …; not Steam) and admin tools are left alone by default
   (`lib/data/excludes.json`). flatnix warns about installed editors,
   launchers and admin tools that this list excludes.
 - **FHS mode** (`buildFHSEnv` packages such as `steam-run`): flatnix builds
@@ -394,11 +400,46 @@ the FileChooser and Documents portals.
   the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or
   `permissions` grant what is needed. Each launcher of a package runs its
   own `runScript`; one whose program cannot be told apart fails the build.
-  Steam and the other game launchers stay in the built-in excludes
-  until each has its own VM test (Steam also needs the Spawn portal for its
-  Steam Linux Runtime, `docs/spawn.md`); `extraPackagesToWrap` sandboxes
-  one anyway. `fhs.enable = false` passes every FHS package through
-  unsandboxed instead.
+  The other game launchers stay in the built-in excludes until each has
+  its own VM test; `extraPackagesToWrap` sandboxes one anyway.
+  `fhs.enable = false` passes every FHS package through unsandboxed
+  instead.
+- **Steam** (`programs.steam.enable`) runs sandboxed as
+  `com.valvesoftware.Steam` with Flathub's permissions: all devices
+  (controllers; the host still needs `hardware.steam-hardware`, which
+  `programs.steam` enables), `/mnt`, `/media`, `/run/media` for extra
+  libraries, network, X11/Wayland/sound. **Set
+  `security.flatnix.apps.steam.spawn = "all";`**: Steam relaunches itself
+  through Spawn for the Steam Linux Runtime (pressure-vessel, needed by
+  Proton) and for its own start-up check, and flatnix allows relaunches
+  only per app (see Spawn above); without it Steam's
+  `steam-runtime-check-requirements` fails. **Also set
+  `security.flatnix.apps.steam.x11 = "flatpak";`**: Flathub grants Steam
+  both `wayland` and `x11`, so the default X11 policy
+  (`wayland-preferred`, see "X11 policy" above) withholds X11 from it on a
+  Wayland session, but the Steam client is an X11 program; without the
+  setting its start-up check stops with "requires a correctly-configured
+  desktop session, which must provide the DISPLAY environment variable"
+  (the report marks Steam `CHECK: x11 -> fallback-x11`). Its data lives in
+  `~/.var/app/com.valvesoftware.Steam` (shared with a Flathub Steam of
+  the same ID); a library in `~/.local/share/Steam` is not visible until
+  you move it there or grant it
+  (`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ]`).
+  `apps.steam.spawn = "all"` needs Spawn to be available
+  (`security.flatnix.spawn.available`, shown as `Spawn:` at the top of the
+  report). It is by default, but not next to `services.flatpak.enable`:
+  there set `security.flatnix.spawn.interceptFlatpakPortal = true;`
+  (standalone Home Manager with a host Flatpak: also `spawn.realFlatpak`).
+  Without Spawn, Steam is still sandboxed (flatnix never unwraps it for
+  that), but every Spawn call of Steam fails: pressure-vessel cannot start
+  games on the Steam Linux Runtime (every Proton game), and Steam's
+  start-up check fails as without `spawn = "all"` (expected to stop Steam
+  with its error message before the client starts; [unverified]). The
+  report marks Steam with a `CHECK`. After turning Spawn on run
+  `systemctl --user restart flatpak-portal` (or `flatnix-flatpak-portal`)
+  once. Offline only Steam's bootstrap is tested; see the manual
+  checklist in `tests/vm/README.md` before relying on it.
+  `exclude = [ "steam" ]` restores the unsandboxed Steam.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
   A component that uses only one privileged Wayland protocol (a launcher or
@@ -468,9 +509,10 @@ the FileChooser and Documents portals.
   closure is only evaluated), Home Manager setups other than the tested
   ones (`useUserPackages = false`, `useGlobalPkgs = false` and
   `programs.gpg` are only evaluated), systemd scope naming, setuid bwrap,
-  aarch64 hardware, and Steam or real games in FHS mode (Steam's
-  bootstrapper needs the network; `vm-fhs-env` runs 32-bit programs
-  through `steam-run` offline). Setuid bwrap is refused by the module.
+  aarch64 hardware, and Steam beyond its offline bootstrap (the client
+  update, steamwebhelper, login, games, Proton and a real Steam Linux
+  Runtime need the network; `vm-steam-fhs` covers the bootstrap and
+  pressure-vessel-shaped relaunches). Setuid bwrap is refused by the module.
   [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
@@ -625,10 +667,10 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
 | `flatpakShim.enable` | `null` = on, unless `services.flatpak.enable` (standalone HM: a host `flatpak` takes every call) | the `flatpak` shim for portal-written `flatpak run` lines (autostart, app-installed launchers); `true`: also next to Flatpak, `false`: off without a warning ([Background apps, autostart and launchers](#background-apps-autostart-and-launchers)) |
 | `flatpakShim.active` | read-only | whether the shim serves flatnix apps |
-| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
-| `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report |
+| `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes, relaunches) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
+| `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report. `apps.<name>.spawn` (e.g. Steam's `"all"`) only works when this is `true` |
 | `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
-| `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` or `all` |
+| `spawn.defaultAccess` | `"none"` | Spawn access of apps without `apps.<name>.spawn`: `none`, `sandbox` (sub-sandboxes, strictly narrower; zypak apps get it anyway) or `all` (also relaunches; Steam needs it, set it per app) |
 | `spawn.maxInstances` | `256` | live sub-instances per app instance |
 | `spawn.realFlatpak`, `spawn.flatpakPortalPackage` | from `services.flatpak` / `pkgs.flatpak` | pass-through target (only with `interceptFlatpakPortal`) and portal binary |
 | `chromiumSandbox.browsers` | `null` = `zypak` with Spawn (`spawn.available`), else `unsandboxed-app` | Chromium-family browsers: `zypak`, `disabled` or `unsandboxed-app` (Known gaps) |
@@ -689,6 +731,8 @@ security.flatnix.apps = {
 
   # may start sub-sandboxes (flatpak-spawn --sandbox, Spawn with SANDBOX)
   someotherapp.spawn = "sandbox";
+  # may also relaunch itself through Spawn (Steam: pressure-vessel)
+  steam.spawn = "all";
 
   # Chromium's own sandbox: zypak, disabled or unsandboxed-app
   brave.chromiumSandbox = "disabled";

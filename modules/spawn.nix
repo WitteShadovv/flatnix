@@ -108,12 +108,13 @@ in
 
   # What Spawn off costs where it is decided when the configuration is
   # evaluated (NixOS): `spawn.available` is false, and the report marks
-  # every app whose profile asks for Spawn.
+  # every app whose `apps.<name>.spawn` asks for Spawn.
   offAffectsEvaluated = [
     ''
       flatnix apps that start processes through Spawn (flatpak-spawn;
       `apps.<name>.spawn` or `spawn.defaultAccess` "sandbox"/"all") cannot:
-      their Spawn calls fail. The flatnix report marks each such app.''
+      their Spawn calls fail. The flatnix report marks each app that sets
+      `apps.<name>.spawn`.''
   ];
 
   # The same, decided only at activation (standalone Home Manager): the

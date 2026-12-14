@@ -308,6 +308,7 @@ GROUP_KEYS = (
     "evidence",
     "pname",
     "spawn",
+    "spawnPerApp",
 )
 
 
@@ -350,12 +351,14 @@ def unknown_app(g):
 
 
 def spawn_off_check(g, spawn):
-    """The CHECK of a group whose profile asks for Spawn (options.spawn
-    "sandbox" or "all") while the module has not wired it (docs/spawn.md
-    2.4), or None."""
+    """The CHECK of a group whose apps.<name>.spawn asks for Spawn
+    ("sandbox" or "all") while the module has not wired it (docs/spawn.md
+    2.4), or None. Access from spawn.defaultAccess alone is not marked:
+    it applies to every app without its own setting, and the report's
+    `Spawn:` line and the module's warning already say that Spawn is off."""
     if not spawn or spawn.get("available", True):
         return None
-    if g.get("passthrough") or g.get("spawn") not in ("sandbox", "all"):
+    if g.get("passthrough") or not g.get("spawnPerApp") or g.get("spawn") not in ("sandbox", "all"):
         return None
     return "CHECK: Spawn access {} but Spawn is {}; its Spawn calls fail".format(
         g["spawn"], spawn.get("status") or "off"

@@ -792,9 +792,22 @@ let
           description = ''
             Which `org.freedesktop.portal.Flatpak` Spawn requests this app may
             make (profile `options.spawn`, docs/spawn.md 5.1): `none`,
-            `sandbox` (sub-sandboxes only, e.g. zypak) or `all`. `null` uses
+            `sandbox` (sub-sandboxes only, each strictly narrower than the
+            app; `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches
+            of the app itself with the same permissions, optionally with its
+            own `/usr`; Flatpak allows this to every app). Launchers that run
+            their games in a container runtime through Spawn need `all`, e.g.
+            Steam (`apps.steam.spawn = "all"`: the Steam Linux Runtime,
+            pressure-vessel, needed by Proton). `null` uses
             `security.flatnix.spawn.defaultAccess`. Apps in zypak mode get
-            at least `sandbox`.
+            at least `sandbox`. Any value other than `none` needs Spawn to be
+            available (`security.flatnix.spawn.available`): on by default,
+            but next to `services.flatpak.enable` only with
+            `security.flatnix.spawn.interceptFlatpakPortal = true`. Without
+            Spawn the app is still sandboxed, but its Spawn calls fail (for
+            Steam: pressure-vessel cannot start games on the Steam Linux
+            Runtime, and Steam's own start-up check fails); the report marks
+            it with a `CHECK`.
           '';
         };
         chromiumSandbox = mkOption {
@@ -1135,9 +1148,10 @@ in
           panels, notification daemons and portal backends; application
           launchers; file managers; editors and IDEs (VS Code and forks, the
           JetBrains IDEs, Sublime Text, Zed, Emacs, gVim, …); FHS / game
-          launchers (Steam, Lutris, Heroic, Bottles, itch, steam-run, …;
+          launchers (Lutris, Heroic, Bottles, itch, steam-run, …;
           `fhs.enable` can sandbox `buildFHSEnv` packages, but these stay
-          excluded until each one is tested); system administration tools (virt-manager,
+          excluded until each one is tested; Steam is not excluded and runs
+          in FHS mode as `com.valvesoftware.Steam`); system administration tools (virt-manager,
           GNOME Boxes, Seahorse, GNOME Logs, GParted, OpenRGB, Solaar,
           pavucontrol-qt, …); input methods; screen lockers; desktop
           appearance tools; Nix and Flatpak tooling. flatnix warns
@@ -1172,8 +1186,9 @@ in
           roots get the `multiarch` seccomp filter, which, as in Flatpak,
           does not filter socket families (report `CHECK`; remove it with
           `apps.<name>.permissions = [ "--disallow=multiarch" ]`). `false`: such packages
-          are passed through unsandboxed (reason `fhs-disabled`). The
-          built-in excludes (Steam, Lutris, …) still apply either way.
+          are passed through unsandboxed (reason `fhs-disabled`), Steam
+          included. The built-in excludes (Lutris, steam-run, …) still apply
+          either way.
         '';
       }
       // dflt [ "fhs" "enable" ] true null
@@ -1429,8 +1444,12 @@ in
           type = spawnAccessType;
           description = ''
             Profile `options.spawn` for apps without `apps.<name>.spawn`:
-            `none` (default: Spawn requests exit 125), `sandbox` or `all`
-            (Flatpak parity).
+            `none` (default: Spawn requests exit 125), `sandbox`
+            (sub-sandboxes, each strictly narrower than its caller) or `all`
+            (also relaunches; Flatpak parity). Grant Spawn per app instead:
+            Flatpak has no permission for it, so nothing tells which app
+            needs it, and relaunches (`all`, e.g. Steam's pressure-vessel)
+            in particular (docs/spawn.md 5.1).
           '';
         }
         // dflt [ "spawn" "defaultAccess" ] "none" null
