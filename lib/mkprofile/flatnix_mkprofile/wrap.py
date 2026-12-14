@@ -188,16 +188,9 @@ ELECTRON_NO_SANDBOX_ARGS = ["--env=ELECTRON_DISABLE_SANDBOX=1"]
 CHROMIUM_BASE_PREFIX = "app/org.chromium.Chromium.BaseApp/"
 CHROMIUM_NAME_RE = re.compile(r"^(?:ungoogled-)?chromium-unwrapped-[0-9]")
 CHROMIUM_NO_SANDBOX_ARGS = ["--no-sandbox"]
-# X11 policy (docs/wayland-only.md 2.3): when X11 may be withheld at launch,
-# Electron and Chromium must pick Wayland themselves. `auto` (not `wayland`)
-# so that they still use X11 on a session without Wayland (fallback-x11).
-# Electron 28-37 read ELECTRON_OZONE_PLATFORM_HINT (38 removed it and
-# defaults to auto); NIXOS_OZONE_WL is the nixpkgs Electron/Chromium wrapper
-# convention (it adds --ozone-platform-hint=auto when WAYLAND_DISPLAY is
-# set). Chromium gets the option through command.extraArgs, like
-# --no-sandbox. Generic runtime signals, no per-app knowledge.
-OZONE_ELECTRON_ENV = {"ELECTRON_OZONE_PLATFORM_HINT": "auto", "NIXOS_OZONE_WL": "1"}
-OZONE_CHROMIUM_ARGS = ["--ozone-platform-hint=auto"]
+# Filesystem grants that expose the user's X authority file (~/.Xauthority
+# or wherever $XAUTHORITY points below the home directory).
+X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
 DEFAULT_LANDLOCK = "auto"
@@ -1224,9 +1217,9 @@ class Plan:
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
                 if n not in passthrough_env:
                     passthrough_env.append(n)
-        # X11 policy and Ozone hints: last layers, over the user's (the
-        # profile, the report and /.flatpak-info all come from this context)
-        self.apply_display_policy(g, ctx, entries, layers, kind)
+        # X11 policy: last layer, over the user's (the profile, the report
+        # and /.flatpak-info all come from this context)
+        self.apply_display_policy(g, ctx, entries, layers)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
         for fs in list(ctx.filesystems):
             r = refused_filesystem_reason(fs)
@@ -1253,61 +1246,46 @@ class Plan:
             raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
         return val
 
-    def apply_display_policy(self, g, ctx, entries, layers, kind):
-        """docs/wayland-only.md 2: the X11 policy layer, then the Ozone hints
-        for Electron/Chromium apps (`kind` from inner_sandbox_reason)."""
+    def apply_display_policy(self, g, ctx, entries, layers):
+        """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
+        the app's own X11 grants; it never adds `wayland` or per-toolkit
+        settings (docs/wayland-only.md 0)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
         )
         user_x11 = False
-        user_env = set()
         for _k, ent in entries:
             for a in ent.get("permissions") or []:
                 if a in ("--socket=x11", "--socket=fallback-x11") or a.startswith(
                     "--socket-if=x11:"
                 ):
                     user_x11 = True
-                if a.startswith("--env="):
-                    user_env.add(a[len("--env=") :].split("=", 1)[0])
-                elif a.startswith("--unset-env="):
-                    user_env.add(a[len("--unset-env=") :])
-            user_env.update((ent.get("environment") or {}).keys())
-        action = apply_x11_policy(ctx, mode, add_wayland=kind is not None)
-        if action in ("fallback", "wayland-added", "denied") or (
-            mode == "deny" and action == "no-display"
-        ):
+        action = apply_x11_policy(ctx, mode)
+        if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
-        wayland, x11, fallback = x11_grants(ctx)
+        _wayland, x11, fallback = x11_grants(ctx)
         network = ctx.shares.allows_unconditionally("network")
         x11_kept = x11 == "always" and not fallback
+        withheld_net = mode != "flatpak" and network and not x11_kept
         g.x11 = {
             "mode": mode,
             "action": action,
-            "userGranted": user_x11 and action in ("fallback", "denied", "wayland-added"),
+            "userGranted": user_x11 and action in ("fallback", "denied"),
             # X11 reachable on a Wayland session together with the host
             # network: the launcher then scopes signals only (wayland-only.md 3.3)
             "withNetwork": x11_kept and network,
             # the policy withholds X11 (at least on a Wayland session) from an
             # app with the host network: only Landlock's abstract-socket scope
             # keeps it off the X server's @/tmp/.X11-unix/X<n> (3.3)
-            "withheldWithNetwork": mode != "flatpak" and network and not x11_kept,
+            "withheldWithNetwork": withheld_net,
+            # ... and nothing keeps it off an X server that listens on TCP
+            # (`-listen tcp`, `ssh -X` forwarding on localhost:60<n>): with
+            # the home directory it can also read the X authority cookie
+            # (wayland-only.md 8, "TCP X displays")
+            "tcpWithHome": withheld_net
+            and bool(broad_filesystem_grants(ctx, X11_COOKIE_FILESYSTEMS)),
         }
-        # X11 may be withheld at launch: Electron/Chromium must choose Wayland
-        if kind and wayland and not (x11 == "always" and not fallback):
-            added = False
-            if kind == "electron":
-                for k, v in OZONE_ELECTRON_ENV.items():
-                    if k not in user_env and k not in ctx.env:
-                        ctx.env[k] = v
-                        added = True
-            else:
-                for a in OZONE_CHROMIUM_ARGS:
-                    if a not in g.extra_args:
-                        g.extra_args.append(a)
-                        added = True
-            if added:
-                layers.append("nix-ozone:" + kind)
 
     def inner_sandbox_reason(self, g):
         """(kind, reason) when the group is an Electron app (kind

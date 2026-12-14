@@ -807,11 +807,15 @@ in
           without a Wayland backend) then has no window on a Wayland
           session: the report marks every rewritten app `CHECK`, and
           `apps.<name>.x11 = "flatpak"` keeps its X11. Apps without Wayland
-          keep X11 (the report flags them), except Electron/Chromium apps
-          (detected from their runtime), which get Wayland instead. `deny`:
-          no app gets X11; X11-only apps do not start, and apps that share
-          the network refuse to start without Landlock (`landlock = "auto"`
-          acts as `"require"` for them). Per app: `apps.<name>.x11`.
+          keep X11 (the report flags them); the policy never adds Wayland
+          (grant it with `apps.<name>.permissions`). `deny`: no app gets the
+          X11 socket or `DISPLAY`; X11-only apps do not start, and apps that
+          share the network refuse to start without Landlock
+          (`landlock = "auto"` acts as `"require"` for them). Not covered:
+          an X server that listens on TCP (`-listen tcp`, `ssh -X`) stays
+          reachable for apps with the network, and an app that can also
+          read the X authority cookie (home or host access) gets X11 there;
+          the report marks such apps. Per app: `apps.<name>.x11`.
         '';
       }
       // dflt [ "x11" ] "wayland-preferred" null

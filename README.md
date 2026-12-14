@@ -87,10 +87,11 @@ Two defaults are stricter than Flatpak
   session has a Wayland display. Its `x11` grant becomes `fallback-x11`, so
   on a session without Wayland it still gets X11, as Flatpak's
   `fallback-x11` does. Apps without Wayland keep X11, and the report marks
-  them `CHECK: X11 app`. Electron and Chromium apps (detected from their
-  runtime, as for the inner sandbox below) get Wayland instead of X11 and
-  are told to pick Wayland themselves (Ozone hint). Of the 4197 Flathub
-  apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
+  them `CHECK: X11 app`. The policy only takes grants away: it never adds
+  `wayland` to an app that did not ask for it, and it sets no
+  toolkit-specific variables or arguments (an x11-only app gets Wayland
+  only through `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the
+  4197 Flathub apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
   at most 907 do (the `x11`-only apps), with `x11 = "deny"` none, provided
   Landlock is in effect for the apps that share the network (below).
   **This breaks apps that need X11 although they declare Wayland too**
@@ -181,7 +182,7 @@ Flatpak: such an app can edit your shell start-up files.
 | Flathub grants that run code on the host | not applied unless you grant them per app | applied |
 | `flatpak override` / Flatseal files | their restrictions apply, their grants do not | both apply |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
-| X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`); x11-only Electron/Chromium apps get Wayland | as declared |
+| X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
 | abstract unix sockets, signals | Landlock scopes both to the sandbox (`landlock = "auto"`, Linux 6.12+) | shared with the host netns (`--share=network`); signals only limited by the pid namespace |
 
 The strict default profile is `--share=ipc --socket=wayland
@@ -256,20 +257,40 @@ the FileChooser and Documents portals.
   SDL's x11 video driver fail to initialise, apps run through Wine's X11
   driver or an X11-only game client have no window, and apps that force a
   toolkit backend in their own environment (for example `GDK_BACKEND=x11`)
-  fail the same way. GTK 3/4, Qt 5/6 and Electron/Chromium apps work
-  natively on Wayland. Closure contents cannot tell these apart (a JVM or SDL closure
+  fail the same way. GTK 3/4, Qt 5/6 and current Electron/Chromium apps
+  (Electron 38 and Chromium 140 and later default to
+  `--ozone-platform=auto`) work natively on Wayland; flatnix sets no
+  toolkit-specific variables, so an older Electron app that only uses
+  Wayland when told to needs that variable or argument in its own
+  `apps.<name>.environment` or `apps.<name>.permissions`. Closure contents cannot tell these apart (a JVM or SDL closure
   contains libwayland too), and flatnix ships no per-app list: the report
   marks every rewritten app `CHECK: x11 -> fallback-x11`, and
   `apps.<name>.x11 = "flatpak"` gives such an app its X11 back (or unset
   the variable with `apps.<name>.environment`). `x11 = "flatpak"` restores
   Flatpak's behaviour for all apps.
+- **X11 policy: TCP X displays.** The policy and Landlock keep an app off
+  the local X server's unix sockets (path and abstract), not off TCP. An X
+  server that listens on TCP (Xorg or Xwayland with `-listen tcp`,
+  `ssh -X`/`-Y` forwarding on `localhost:60<n>`, a remote display) stays
+  reachable for every app with `--share=network`, under `x11 = "deny"` as
+  well; Landlock cannot reasonably filter TCP ports here. The X server
+  still asks for its cookie, so this is full X11 access only for an app
+  that can also read the X authority file: one with
+  `--filesystem=home` or `host` (`~/.Xauthority`, or wherever `$XAUTHORITY`
+  points below the home directory), or an X server that accepts clients
+  without a cookie (`xhost +`, `-ac`). The report marks such apps
+  `CHECK: X11 withheld, but network + home access`. On a host that must
+  not expose X11, do not let the X server listen on TCP (the default of
+  current Xorg and Xwayland) and do not forward X11 over ssh; otherwise
+  narrow the app's home access or its network.
 - **Two instances of one network app** cannot reach each other's abstract
   sockets (each launch is its own Landlock domain). Path sockets, which
   apps normally use for single-instance handling, work.
   `apps.<name>.landlock = "off"` restores Flatpak's behaviour for an app.
 - **Not yet exercised in tests:** pcsc, cups,
   `per-app-dev-shm`, an X11 session on a real Xorg server (X11 is tested
-  under Xwayland), remote and TCP X11 displays, PulseAudio itself (sound is
+  under Xwayland), remote X11 displays (a local TCP X display is covered
+  by `vm-landlock`), PulseAudio itself (sound is
   tested with PipeWire's pulse server), real GPU hardware and its drivers
   (the GPU path is tested with Mesa's software renderers; the 32-bit driver
   closure is only evaluated), Home Manager setups other than the tested
@@ -352,7 +373,9 @@ sockets (`CHECK: X11 + network`), an app whose X11 grant the policy rewrote
 (`CHECK: x11 -> fallback-x11`: it has no X11 on a Wayland session and may
 need it, see Known gaps) or an app the policy withholds X11 from although
 `landlock = "off"` leaves the X server's abstract socket reachable
-(`CHECK: X11 withheld, but landlock = off`). Lines marked `NOTE` (and the
+(`CHECK: X11 withheld, but landlock = off`) or although it has the network
+and the home directory, so that an X server on TCP stays usable to it
+(`CHECK: X11 withheld, but network + home access`, see Known gaps). Lines marked `NOTE` (and the
 `broadGrants` list at the end) are apps that keep a
 `filesystems=home`/`host`/`host-os`/`host-root` grant of their Flathub
 entry; flatnix applies these as Flatpak does, and

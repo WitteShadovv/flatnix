@@ -442,15 +442,11 @@ name).
    `wayland` (unconditionally or through `--socket-if`) into
    `fallback-x11` (X11 only `if:!has-wayland`, evaluated at launch) and
    keeps X11 for apps without `wayland`; `deny` removes `x11`
-   and `fallback-x11`. Under both, an x11-only app detected as
-   Electron/Chromium (`inner_sandbox_reason`, no other signal) gets
-   `wayland` first. It runs after the user layer, so an explicit
-   `--socket=x11` is rewritten too; only the per-app key keeps raw X11.
-6. **Ozone hints** (`nix-ozone:<electron|chromium>`): when the final
-   context has `wayland` and X11 may be withheld at launch, Electron apps
-   get `ELECTRON_OZONE_PLATFORM_HINT=auto` and `NIXOS_OZONE_WL=1` (not when
-   a user layer set or unset them) and Chromium-family browsers
-   `--ozone-platform-hint=auto` in `command.extraArgs`.
+   and `fallback-x11`. The layer only takes grants away: it never adds
+   `wayland` and sets no toolkit-specific variables or arguments (an
+   x11-only app gets Wayland only from `apps.<name>.permissions`). It runs
+   after the user layer, so an explicit `--socket=x11` is rewritten too;
+   only the per-app key keeps raw X11.
 
 The profile, the report and `/.flatpak-info` all come from this final
 context; the launcher refuses a profile whose context contradicts its

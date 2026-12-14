@@ -27,14 +27,17 @@ these generic signals:
 
 * the app's own declared permissions (`sockets=wayland`, `x11`,
   `fallback-x11`, `shared=network`);
-* the Chromium/Electron runtime detection that `inner_sandbox_reason()` in
-  `wrap.py` already does: the Flathub base app, an `electron-*` or
-  `chromium-unwrapped-*` package in the group's closure, or a bundled
-  `chrome-sandbox`. No new names are added;
 * launch-time facts: whether `$WAYLAND_DISPLAY` is a socket (Flatpak's
   `has-wayland`), the shape of `$DISPLAY`, the Landlock ABI of the kernel;
 * options the user sets: `security.flatnix.x11`, `security.flatnix.landlock`
   and their per-app forms `apps.<name>.x11` and `apps.<name>.landlock`.
+
+The policy never adds a grant and never sets toolkit-specific variables
+or arguments. An earlier version of this branch granted `wayland` to
+x11-only apps detected as Electron/Chromium and added Ozone variables
+(`ELECTRON_OZONE_PLATFORM_HINT`, `NIXOS_OZONE_WL`) and
+`--ozone-platform-hint=auto`; the review found that to be per-tool
+knowledge, and it was removed (§2.3).
 
 `lib/data/` gains nothing. The VM tests use real apps (element-desktop,
 signal-desktop, chromium) as fixtures. These are tests, not shipped
@@ -50,15 +53,14 @@ Source: `db/flathub-permissions.json`, x86_64 contexts, 4197 apps, generated
 | `wayland` + `fallback-x11` | 2000 | | | 146 | none (already no X11 on a Wayland session) |
 | `wayland` + `x11` + `fallback-x11` | 992 | | | 30 | none: `fallback-x11` overrides `x11` (flatpak-metadata(5); `Context::compute_allowed`) |
 | **`wayland` + `x11`** | **234** | 130 | 188 | 38 | **affected**: `x11` becomes `fallback-x11`, so no X11 on a Wayland session |
-| **`x11` only** | **907** | 710 | 584 | 110 | **keeps X11, report `CHECK`**; Electron/Chromium apps detected generically get Wayland instead (§2.3) |
+| **`x11` only** | **907** | 710 | 584 | 110 | **keeps X11, report `CHECK`** (§2.3) |
 | `fallback-x11` + `x11`, no `wayland` | 2 | | | | `CHECK`: no display on a Wayland session, as with Flatpak |
 | `wayland` only | 5 | | | | none |
 | no display socket | 57 | | | | none |
 
 Today 1141 Flathub apps keep X11 on a Wayland session. With
-`wayland-preferred` the number drops to at most 907 (fewer if some of the
-110 Electron/Chromium x11-only apps are packaged in nixpkgs and detected).
-With `deny` it is 0. 2593 apps (62 %) share the network. For these, (b)
+`wayland-preferred` the number drops to 907. With `deny` it is 0 (local
+displays; TCP X displays stay reachable for network apps, §8). 2593 apps (62 %) share the network. For these, (b)
 closes the host abstract-socket namespace, including the X server whether
 X11 was granted or not.
 
@@ -75,8 +77,9 @@ security.flatnix.apps.<name>.x11 = null;      # null = use the global value
 * `wayland-preferred` (default): an app whose final context grants `wayland`
   never gets X11 while a Wayland display exists. Apps without `wayland`
   keep their X11 grant and get a report `CHECK`.
-* `deny`: no X11 for any app. Apps without `wayland` get a `CHECK` that they
-  will not start, unless §2.3 can give them Wayland.
+* `deny`: no X11 socket and no `DISPLAY` for any app. Apps without
+  `wayland` get a `CHECK` that they will not start. An X server that
+  listens on TCP stays reachable for network apps (§8, "TCP X displays").
 
 The per-app key works like every other `apps.<name>` key: a package name at
 evaluation time, or an app ID at build time. It is the only switch.
@@ -93,7 +96,6 @@ post-merge filters (architecture.md §5.3 gains item 5):
 ```
 flathub|strict|empty → nix-overrides → nix-electron/chromium → module:apps.<key>…
   → policy:x11=<mode>              (new)
-  → nix-ozone:<electron|chromium>  (new, §2.3)
 ```
 
 All three outputs are written from this final context: the profile
@@ -131,36 +133,29 @@ on every session use `deny`.
 
 ### 2.3 Electron/Chromium apps
 
-These apps reach Wayland through Ozone. The policy layer uses the existing
-detection (`kind` from `inner_sandbox_reason()`):
+The policy treats them like every other app: it rewrites their own `x11`
+grant and adds nothing.
 
-1. **Hint.** When the final context has `wayland` and no unconditional
-   `x11`, so that X11 may be withheld at launch, layer `nix-ozone:<kind>`
-   adds:
-   * Electron: `ELECTRON_OZONE_PLATFORM_HINT=auto` (read by Electron 28-37;
-     Electron 38 removed it and defaults `--ozone-platform` to `auto`, so it
-     is harmless there) and `NIXOS_OZONE_WL=1` (the nixpkgs Electron wrapper
-     convention, which adds `--ozone-platform-hint=auto` when
-     `WAYLAND_DISPLAY` is set). Electron gets environment variables only, not
-     `command.extraArgs`: extra arguments land in front of the app's own
-     arguments in its wrapper script, and some apps read unknown `--flags`
-     as file names.
-   * Chromium family: `command.extraArgs += --ozone-platform-hint=auto`,
-     the same mechanism as `--no-sandbox`. Chromium 140 and later default to
-     `auto` as well.
+* **No Ozone settings.** Electron 38 and later and Chromium 140 and later
+  default to `--ozone-platform=auto` and pick Wayland on their own when
+  `WAYLAND_DISPLAY` is set (`vm-electron` starts element-desktop,
+  signal-desktop and chromium without any Ozone flag and checks for an
+  `xdg_shell` window). An older app that only uses Wayland when told to
+  gets the variable or argument from the user:
+  `apps.<name>.environment` or `apps.<name>.permissions`.
+* **No upgrade of x11-only apps.** An x11-only app keeps X11 under
+  `wayland-preferred` (report `CHECK: X11 app`) and has no display under
+  `deny`, whatever its runtime. The user grants Wayland with
+  `apps.<name>.permissions = [ "--socket=wayland" ]`; the policy then
+  rewrites its `x11` like any other app's.
 
-   `auto`, not `wayland`: on a session without Wayland the app falls back to
-   X11, which matches `fallback-x11`. A variable is not added when a user
-   layer set or unset it (`apps.<name>.environment.X = null` removes it).
-2. **Upgrade of x11-only Electron/Chromium apps** (`wayland-preferred` and
-   `deny` only). If the app is detected as Electron or Chromium and its
-   context has `x11` without `wayland`, the policy adds `wayland` and then
-   applies the rewrite above. The detected runtime is a generic capability
-   signal: such apps can use Wayland, and the Flathub manifest just did not
-   ask for it. Swapping X11 for Wayland is a strict reduction in privilege.
-   Risk: a very old bundled Electron with broken Ozone/Wayland. Escape hatch:
-   `apps.<name>.x11 = "flatpak"`. The report notes `x11-only Electron app:
-   Wayland granted, X11 only without Wayland`.
+Both were in the first version of this branch (a `nix-ozone:<kind>` layer
+and a `wayland-added` action driven by the Electron/Chromium detection of
+`inner_sandbox_reason()`). They were removed after review: environment
+variables and flags of one toolkit, and a grant chosen by recognising a
+runtime by name, are per-tool knowledge (§0). The existing
+`ELECTRON_DISABLE_SANDBOX`/`--no-sandbox` rule (architecture.md 8.3) is
+unchanged and is not used by the policy.
 
 ### 2.4 Launcher
 
@@ -179,9 +174,8 @@ detection (`kind` from `inner_sandbox_reason()`):
 
 ### 2.5 Report
 
-`manifest()` gets `x11: {mode, action}`, where `action` is one of `none`,
-`fallback` (rewritten), `wayland-added`, `kept-x11-only`, `denied` or
-`no-display`. `cli.py` prints:
+`manifest()` gets `x11: {mode, action, …}`, where `action` is one of
+`none`, `fallback` (rewritten), `kept-x11-only`, `denied` or `no-display`. `cli.py` prints:
 
 * `CHECK: X11 app: can read input of other X11 apps; consider a
   Wayland-capable alternative or x11 = "deny"` (under `wayland-preferred`,
@@ -194,6 +188,11 @@ detection (`kind` from `inner_sandbox_reason()`):
 * `CHECK: X11 withheld, but landlock = off with the network: …` when the
   policy withholds X11 from an app with `shared=network` and its
   `landlock` is `off`;
+* `CHECK: X11 withheld, but network + home access: …` (manifest
+  `x11.tcpWithHome`) when the policy withholds X11 from an app with
+  `shared=network` and `filesystems=home` or `host`: an X server that
+  listens on TCP stays reachable, and the app can read the X authority
+  cookie (§8, "TCP X displays");
 * the Landlock line from §3.5.
 
 ## 3. (b) Landlock scoping
@@ -301,7 +300,8 @@ Evaluated and deferred (phase 2, only with VM evidence across toolkits):
   written with an empty display number (path displays look up number `0`).
   It also breaks clients that parse `DISPLAY` themselves;
 * Remote and TCP displays are unaffected because they do not use abstract
-  sockets.
+  sockets. The same holds the other way round: the abstract scope does not
+  keep a network app off an X server that listens on TCP (§8).
 
 ### 3.4 Options
 
@@ -361,14 +361,19 @@ wrong in-sandbox target, which proves nothing.
   abstract namespace. The exception is §3.3.
 * **New guarantee:** the sandbox cannot signal processes outside its domain,
   even with a pidfd.
-* **X11 default narrowed:** the 234 `wayland` + `x11` Flathub apps, plus
-  detected Electron/Chromium x11-only apps, lose X11 on Wayland sessions.
+* **X11 default narrowed:** the 234 `wayland` + `x11` Flathub apps lose X11
+  on Wayland sessions.
   With Landlock this holds for network apps too. Without Landlock (older
   kernel, `landlock = "off"`) `wayland-preferred` still removes the bound
   socket and `DISPLAY`, but a network app can still reach the X server's
   abstract socket. The README says so, the launcher warns at launch (§8)
   and `landlock = "require"` is the way to insist; under `x11 = "deny"` a
   network app fails closed without Landlock.
+* **Not covered: TCP X displays.** Everything above is about the local X
+  server's unix sockets. An X server that listens on TCP (`-listen tcp`,
+  `ssh -X` forwarding on `localhost:60<n>`, a remote display) stays
+  reachable for every network app, under `deny` too; it then still asks
+  for its cookie, which an app with `home` or `host` access can read (§8).
 * **Unchanged:** apps granted X11 can still read the input of every X11
   client. Landlock adds no filesystem or network restriction (it handles no
   access rights). The launcher, bwrap and the proxy stay trusted, and the
@@ -384,7 +389,7 @@ wrong in-sandbox target, which proves nothing.
 * `modules/common-options.nix`: `x11`, `landlock`, `apps.<n>.x11` and
   `apps.<n>.landlock`; `modules/wrap.nix` and `lib/wrapPackage.nix` pass them
   through, with library defaults `wayland-preferred` and `auto`.
-* `lib/mkprofile/.../wrap.py`: policy and `nix-ozone` layers, manifest
+* `lib/mkprofile/.../wrap.py`: the policy layer, manifest
   fields, `options.x11`/`options.landlock`. `cli.py`: the report lines.
   `context.py`: a helper for socket-table rewriting.
 * `launcher/profile.schema.json`, `profile.rs`: new options and the
@@ -407,8 +412,8 @@ refusal; the 24-byte attribute layout; profile validation of `options.x11`
 and `options.landlock`, including inconsistent contexts.
 **Unit (Python, `lib-tests`):** the policy transform over the six DB
 classes of §1; conditional `x11`; the user-granted `x11` NOTE;
-`replacePermissions`; the Electron upgrade and the `nix-ozone` layer,
-respecting a user `environment = null`; Chromium `extraArgs`; report lines;
+`replacePermissions`; no grant and no toolkit settings for a detected
+Electron/Chromium runtime (§2.3); report lines;
 `deny`; per-app keys by pname and by app ID.
 **Eval:** option types, per-app values reaching the profile, the default
 change visible in `eval-nixos`.
@@ -431,15 +436,14 @@ testapp profiles built with `replacePermissions`:
 **VM `vm-electron` (extended):** a `wayland-preferred` run with Xwayland
 available and a run with `xwayland disable`:
 
-* element-desktop (`wayland`+`x11`, rewritten), signal-desktop and chromium
-  (`wayland`+`x11`) with its explicit `--ozone-platform=wayland` test
-  argument removed, so `extraArgs` must do it. Each window must have
+* element-desktop (`wayland`+`x11`, rewritten), signal-desktop (with a
+  user-granted `--socket=x11`, rewritten) and chromium (`wayland`+`x11`)
+  with its explicit `--ozone-platform=wayland` test argument removed, so
+  the browser must pick Wayland itself. Each window must have
   `shell == "xdg_shell"`, not `xwayland`, in sway's tree, with
   `sandbox_engine org.flatpak`;
-* the profile has no `x11`, the environment has the `nix-ozone` layer, and
-  there is no `DISPLAY` inside;
-* an x11-only Electron emulation (element-desktop with `replacePermissions`
-  and `--socket=x11`) gets `wayland` added and renders via xdg_shell.
+* the profile has no `x11`, no Ozone variables or arguments, and there is
+  no `DISPLAY` inside.
 
 **VM `vm-landlock` (new, probe-based; listener.py and Xwayland :N running):**
 
@@ -503,7 +507,7 @@ updated for the abstract-socket rows.
   when it contradicts its policy.
 * **The `policy:x11=<mode>` layer** is only recorded when the policy changed
   the context (so the layers of the 2992 `wayland` + `fallback-x11` apps are
-  unchanged). `nix-ozone:<kind>` likewise only when it added something.
+  unchanged).
 * **Report actions:** `fallback-x11` without `wayland` gets `no-display`
   under `wayland-preferred` too (`CHECK: fallback-x11 without wayland`).
 * **Apps that declare Wayland but need X11 (open; review of 03cae71).**
@@ -539,13 +543,37 @@ updated for the abstract-socket rows.
   Landlock not in `lsm=`): kept, because `deny` is an explicit opt-in that
   promises no X11 at all, and without the abstract scope a network app
   can still reach the X server; failing open would break that promise
-  silently. The default `wayland-preferred` is unaffected (it warns), and
+  silently. (The promise covers the local X server's unix sockets; TCP
+  X displays are the documented exception below.) The default `wayland-preferred` is unaffected (it warns), and
   the error names the explicit escape hatch `apps.<name>.landlock = "off"`.
   The rule applies whether or not the host runs an X server: the launcher
   cannot tell reliably (Xwayland may start on demand). Under any policy
   but `flatpak`, a launch that withholds X11 from a network app while `DISPLAY` names a local display
   and no abstract-socket scope applies prints a warning, and the report
   has a `CHECK` for `landlock = "off"`.
+* **TCP X displays (documented, review of 9f7f3c5).** A review VM run
+  started a second Xwayland with `-listen tcp` and the user's cookie file.
+  Every network app under `deny` (and under `wayland-preferred`) could
+  open `127.0.0.1:6006`, while `@/tmp/.X11-unix/X6` gave `EPERM`. With
+  `--filesystem=home` or `host` the app read the cookie and `xdpyinfo`
+  over TCP worked, i.e. full X11 under `deny`; without home access the X
+  server refused it. Landlock's TCP rules (ABI 4) are an allow-list of
+  ports, so excluding the X11 range would mean listing every other port;
+  that is not done. Instead README "Known gaps", the threat model (§4)
+  and the option text say so, the manifest has `x11.tcpWithHome` and the
+  report a `CHECK` for apps that withhold X11 with the network and
+  `home`/`host` access, and `vm-landlock` asserts the behaviour (TCP
+  reachable; the cookie decides) so that the docs stay true. Current Xorg
+  and Xwayland do not listen on TCP by default.
+* **Consistency check parses like Flatpak (review of 9f7f3c5).** Both
+  `x11_policy_conflict` implementations matched names as strings, so a
+  hand-written profile with `fallback-x11`, `if:fallback-x11:<cond>`,
+  `wayland` and `x11` passed: the bare name looked like an unconditional
+  `fallback-x11`, but Flatpak's `from_strv` reads a bare name followed by
+  `if:` as a conditional grant only. Harmless (the launcher's
+  `apply_x11_policy` rewrote it and `/.flatpak-info` came from the
+  result), but the check now parses the list with `from_strv` in both
+  implementations.
 * **[verify] items:** bwrap's set-up under the domain (mounts,
   `pivot_root`, user namespaces) and kernel-generated signals are covered by
   every VM test, which now run with Landlock (6.18 kernel), in particular

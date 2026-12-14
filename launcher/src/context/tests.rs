@@ -394,6 +394,22 @@ fn x11_policy_at_launch() {
             assert_eq!(x11_policy_conflict(&profile, mode), None, "{:?} {}", strv, mode);
         }
     }
+    // the check parses the list as Flatpak does: a bare name followed by a
+    // conditional is only conditional, so it cannot hide an unconditional x11
+    let p = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for l in [
+        &["fallback-x11", "if:fallback-x11:!has-wayland", "wayland", "x11"][..],
+        &["if:fallback-x11:!has-wayland", "wayland", "x11"],
+        &["fallback-x11", "wayland", "x11", "if:x11:has-wayland"],
+    ] {
+        assert!(x11_policy_conflict(&p(l), "wayland-preferred").is_some(), "{:?}", l);
+        assert!(x11_policy_conflict(&p(l), "deny").is_some(), "{:?}", l);
+    }
+    assert_eq!(
+        x11_policy_conflict(&p(&["fallback-x11", "wayland", "x11"]), "wayland-preferred"),
+        None
+    );
+    assert!(x11_policy_conflict(&p(&["if:x11"]), "deny").is_some());
     // the fallback rewrite is evaluated at launch: X11 only without Wayland
     let mut c = Context::new();
     c.sockets.from_strv(&["wayland", "x11"]).unwrap();

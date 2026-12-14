@@ -433,11 +433,10 @@ let
     extraPackagesToWrap = [ pkgs.alacritty ];
   };
 
-  # Electron apps with X11 withheld (docs/wayland-only.md 2.3)
+  # Electron apps: the inner-sandbox switch is the only variable; the X11
+  # policy adds no per-toolkit settings (docs/wayland-only.md 0)
   electronEnv = {
     ELECTRON_DISABLE_SANDBOX = "1";
-    ELECTRON_OZONE_PLATFORM_HINT = "auto";
-    NIXOS_OZONE_WL = "1";
   };
 
   strictCtx = {
@@ -675,7 +674,6 @@ let
             layers = [
               "strict"
               "nix-electron:helper"
-              "nix-ozone:electron"
             ];
             context = strictCtx;
             permissions.environment = electronEnv;
@@ -689,7 +687,6 @@ let
         layers = [
           "strict"
           "nix-electron:closure"
-          "nix-ozone:electron"
         ];
         permissions.environment = electronEnv;
         options.x11 = "wayland-preferred";
@@ -704,13 +701,9 @@ let
         layers = [
           "strict"
           "nix-chromium:closure"
-          "nix-ozone:chromium"
         ];
         permissions.environment = { };
-        extraArgs = [
-          "--no-sandbox"
-          "--ozone-platform-hint=auto"
-        ];
+        extraArgs = [ "--no-sandbox" ];
         innerSandboxDisabled = [ "--no-sandbox" ];
       };
     };
@@ -731,7 +724,6 @@ let
               "flathub:com.brave.Browser"
               "nix-chromium:base"
               "policy:x11=wayland-preferred"
-              "nix-ozone:chromium"
             ];
             context.sockets = [
               "cups"
@@ -740,10 +732,7 @@ let
               "pulseaudio"
               "wayland"
             ];
-            extraArgs = [
-              "--no-sandbox"
-              "--ozone-platform-hint=auto"
-            ];
+            extraArgs = [ "--no-sandbox" ];
           };
         };
     # Users can still take it out again (module/user layer after the rule).
@@ -763,16 +752,15 @@ let
             innerSandboxDisabled = [ ];
           };
         };
-    # X11 policy (docs/wayland-only.md 2): an x11-only Electron app gets
-    # Wayland (and X11 only without it); a user `environment` value wins
-    # over the Ozone hint.
+    # X11 policy (docs/wayland-only.md 2): an x11-only app keeps X11 under
+    # wayland-preferred, also when it is detected as Electron (nothing adds
+    # wayland the app did not ask for, and no Ozone variables are set)
     electron-x11-only =
       check "electron-x11-only"
         (fl.wrapPackage {
           package = fakeElectronApp;
           replacePermissions = true;
           permissions = [ "--socket=x11" ];
-          environment.NIXOS_OZONE_WL = null;
         })
         fakeElectronApp
         {
@@ -783,19 +771,35 @@ let
               "empty"
               "nix-electron:closure"
               "module:apps.fake-electron-app"
-              "policy:x11=wayland-preferred"
-              "nix-ozone:electron"
             ];
-            context.sockets = [
-              "fallback-x11"
-              "wayland"
-            ];
-            permissions.environment = electronEnv // {
-              NIXOS_OZONE_WL = null;
-            };
+            context.sockets = [ "x11" ];
+            permissions.environment = electronEnv;
           };
         };
-    # apps.<name>.x11 = "flatpak" keeps raw X11 next to Wayland; no hint then
+    # ... and has no display under deny
+    electron-x11-only-deny =
+      check "electron-x11-only-deny"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          replacePermissions = true;
+          permissions = [ "--socket=x11" ];
+          x11 = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            layers = [
+              "empty"
+              "nix-electron:closure"
+              "module:apps.fake-electron-app"
+              "policy:x11=deny"
+            ];
+            context.sockets = [ ];
+            permissions.environment = electronEnv;
+          };
+        };
+    # apps.<name>.x11 = "flatpak" keeps raw X11 next to Wayland
     x11-flatpak-per-app =
       check "x11-flatpak-per-app"
         (fl.wrapPackage {

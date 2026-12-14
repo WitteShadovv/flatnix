@@ -199,7 +199,16 @@ of the wrapper's primary output):
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
       "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
                                        // after the overrides (informational, architecture.md 5.3)
-      "innerSandboxDisabled": []       // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+      "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
+      "x11": {                         // the X11 policy of this group (docs/wayland-only.md 2.5)
+        "mode": "wayland-preferred",   // effective options.x11
+        "action": "fallback",          // none | fallback | kept-x11-only | denied | no-display
+        "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
+        "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
+        "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
+        "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
+      },
+      "landlock": "auto"               // effective options.landlock
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],

@@ -80,10 +80,8 @@ grant that lets the app run commands on the host, whose reason starts with
   when the resolved command is exactly one of the `binaries` values. A shell
   or helper started in the same sandbox gets the caller's arguments
   unchanged. The builder writes `["--no-sandbox"]` for Chromium-family
-  browsers (layer `nix-chromium:*`, architecture.md 8.3), followed by
-  `--ozone-platform-hint=auto` when X11 may be withheld at launch (layer
-  `nix-ozone:chromium`, docs/wayland-only.md 2.3); there is no module
-  option for it. They do not change the sandbox: the command runs
+  browsers (layer `nix-chromium:*`, architecture.md 8.3); there is no
+  module option for it. They do not change the sandbox: the command runs
   inside it either way.
 
 **Command acceptance rule (launcher):** the command after `--` must be an

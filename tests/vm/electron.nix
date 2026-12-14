@@ -26,13 +26,14 @@
 # Wayland (an xdg_shell view, not Xwayland):
 #   * element-desktop and chromium declare wayland + x11 on Flathub: x11
 #     becomes fallback-x11 (layer policy:x11=wayland-preferred);
-#   * signal-desktop is turned into an x11-only app for the test
-#     (`--nosocket=wayland --socket=x11`): the detected Electron runtime
-#     gets wayland added back;
-#   * Electron apps get ELECTRON_OZONE_PLATFORM_HINT=auto and
-#     NIXOS_OZONE_WL=1 (layer nix-ozone:electron), chromium
-#     --ozone-platform-hint=auto in command.extraArgs (nix-ozone:chromium);
-#     the test starts chromium without its own --ozone-platform flag;
+#   * signal-desktop declares wayland + fallback-x11; the test grants it
+#     raw X11 in `apps.signal-desktop.permissions` (`--socket=x11`, which
+#     resets fallback-x11 as in Flatpak's merge): a user grant is rewritten
+#     the same way;
+#   * the policy adds no Ozone variables or arguments (no per-tool
+#     settings, docs/wayland-only.md 0): no app is started with an
+#     --ozone-platform flag, so each picks Wayland on its own (Electron 38
+#     and Chromium 140 and later default to --ozone-platform=auto);
 #   * the window owner has no DISPLAY and an empty /tmp/.X11-unix.
 #
 # With innerSandbox = true (vm-electron-inner-sandbox, the negative control)
@@ -72,7 +73,7 @@ let
       bin = "chromium";
       layer = "nix-chromium:base";
       kind = "chromium";
-      # no --ozone-platform: the profile's extraArgs pick Wayland
+      # no --ozone-platform: Chromium picks Wayland on its own
       args = "--disable-gpu --no-first-run about:blank";
     };
   };
@@ -114,13 +115,9 @@ in
       security.flatnix = {
         enable = true;
         apps = lib.mkMerge [
-          # an x11-only Electron app (test fixture, docs/wayland-only.md 2.3)
-          {
-            signal-desktop.permissions = [
-              "--nosocket=wayland"
-              "--socket=x11"
-            ];
-          }
+          # raw X11 granted by the user next to Wayland (test fixture,
+          # docs/wayland-only.md 2.1): still rewritten to fallback-x11
+          { signal-desktop.permissions = [ "--socket=x11" ]; }
           (lib.mkIf innerSandbox (
             lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
               lib.filterAttrs (_: a: a.kind == "electron") apps
@@ -183,14 +180,17 @@ in
                   extra = prof["command"].get("extraArgs", [])
                   machine.log(f"{name}: layers {layers}, environment {env}, extraArgs {extra}")
                   check(a["layer"] in layers, f"{a['layer']} not in {layers}")
-                  # X11 policy: no unconditional x11, the policy and Ozone layers
+                  # X11 policy: no unconditional x11, the policy layer, and no
+                  # per-tool Ozone settings
                   socks = prof["permissions"]["context"]["sockets"]
                   check("wayland" in socks and "x11" not in socks and "fallback-x11" in socks, f"sockets {socks}")
                   check("policy:x11=wayland-preferred" in layers, f"no policy layer: {layers}")
-                  check(f"nix-ozone:{a['kind']}" in layers, f"no nix-ozone layer: {layers}")
+                  check(not any(ln.startswith("nix-ozone") for ln in layers), f"nix-ozone layer: {layers}")
+                  check(not any("OZONE" in k for k in env), f"Ozone variables: {env}")
+                  check(not any("ozone" in x for x in extra), f"Ozone arguments: {extra}")
                   check(prof["options"]["x11"] == "wayland-preferred", f"options {prof['options']}")
                   if a["kind"] == "chromium":
-                      check(extra == ["--no-sandbox", "--ozone-platform-hint=auto"], f"extraArgs {extra}")
+                      check(extra == ["--no-sandbox"], f"extraArgs {extra}")
                       check("ELECTRON_DISABLE_SANDBOX" not in env, f"environment {env}")
                       check(orig in prof["command"]["binaries"].values(), f"{orig} not a group program")
                       # the negative control runs `orig` through its interpreter
@@ -203,9 +203,6 @@ in
                   else:
                       check(extra == [], f"extraArgs {extra}")
                       check(env.get("ELECTRON_DISABLE_SANDBOX") == "1", f"environment {env}")
-                  if a["kind"] == "electron":
-                      check(env.get("ELECTRON_OZONE_PLATFORM_HINT") == "auto", f"environment {env}")
-                      check(env.get("NIXOS_OZONE_WL") == "1", f"environment {env}")
 
               with subtest(f"{name}: start"):
                   # The VM has no GPU: Chromium's GPU process fails on EGL and Signal

@@ -1079,7 +1079,7 @@ def x11_grants(ctx):
     )
 
 
-def apply_x11_policy(ctx, mode, add_wayland=False):
+def apply_x11_policy(ctx, mode):
     """Rewrite the socket table of the final context for X11 policy `mode`
     and return the action (manifest `x11.action`):
 
@@ -1088,13 +1088,13 @@ def apply_x11_policy(ctx, mode, add_wayland=False):
       conditional grant), its `x11` grant becomes `fallback-x11` (X11 only
       when the session has no Wayland: Flatpak's own semantics, evaluated
       by the launcher);
-    * `wayland-added`: `add_wayland` (a detected Electron/Chromium runtime)
-      and an x11 grant without `wayland`: `wayland` is granted, then the
-      app is treated as above (deny: X11 removed);
     * `kept-x11-only`: wayland-preferred, X11 without `wayland`: unchanged;
     * `denied`: deny, X11 removed, the app keeps `wayland`;
     * `no-display`: no display on a Wayland session (deny without
       `wayland`, or `fallback-x11` without `wayland` in any mode but flatpak).
+
+    Only the app's own (and the user's) grants count: nothing here adds
+    `wayland` to an app that did not ask for it (docs/wayland-only.md 0).
     """
     if mode not in X11_MODES:
         raise ContextError(f"invalid x11 policy {mode!r}")
@@ -1102,18 +1102,13 @@ def apply_x11_policy(ctx, mode, add_wayland=False):
         return "none"
     wayland, x11, fallback = x11_grants(ctx)
     t = ctx.sockets.table
-    action = None
-    if add_wayland and not wayland and (x11 or fallback):
-        ctx.sockets.ensure("wayland").set_allowed()
-        wayland = True
-        action = "wayland-added"
     if mode == "deny":
         had = x11 is not None or fallback
         t.pop("x11", None)
         t.pop("fallback-x11", None)
         if not had:
             return "none"
-        return action or ("denied" if wayland else "no-display")
+        return "denied" if wayland else "no-display"
     # wayland-preferred
     if not wayland:
         if x11 is not None and not fallback:
@@ -1122,25 +1117,39 @@ def apply_x11_policy(ctx, mode, add_wayland=False):
     if x11 is None or fallback and x11 == "always":
         # nothing granted, or fallback-x11 already overrides x11
         # (Flatpak's compute_allowed)
-        return action or "none"
+        return "none"
     t.pop("x11", None)
     ctx.sockets.ensure("fallback-x11").set_allowed()
-    return action or "fallback"
+    return "fallback"
 
 
 def x11_policy_conflict(sockets, mode):
     """Why a profile's `sockets` list (profile serialization) contradicts
-    X11 policy `mode`, or None. The launcher repeats this check."""
-    s = set(sockets)
-    cond = any(t.startswith("if:x11:") for t in s)
-    # a conditional grant is serialized as `if:<name>:<cond>` without the name
-    wayland = "wayland" in s or any(t.startswith("if:wayland:") for t in s)
-    if mode == "deny" and ("x11" in s or cond or "fallback-x11" in s):
+    X11 policy `mode`, or None. The launcher repeats this check.
+
+    The list is parsed with Flatpak's rules (flatpak_permissions_from_strv)
+    rather than matched as strings: a bare name followed by `if:<name>:...`
+    is only a conditional grant there (the backwards-compatible spelling),
+    so a bare `fallback-x11` next to `if:fallback-x11:<cond>` does not make
+    an unconditional `x11` harmless."""
+    t = Permissions(SOCKETS)
+    t.from_strv(list(sockets))
+
+    def grant(name):
+        p = t.table.get(name)
+        if p is None:
+            return None
+        if p.allowed:
+            return "always"
+        return "conditional" if p.conditionals else None
+
+    wayland, x11, fallback = grant("wayland"), grant("x11"), grant("fallback-x11")
+    if mode == "deny" and (x11 or fallback):
         return "x11 = deny, but the profile grants X11"
     if (
         mode == "wayland-preferred"
         and wayland
-        and (cond or ("x11" in s and "fallback-x11" not in s))
+        and (x11 == "conditional" or (x11 == "always" and fallback != "always"))
     ):
         return "x11 = wayland-preferred, but the profile grants x11 next to wayland"
     return None

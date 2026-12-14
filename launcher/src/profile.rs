@@ -518,6 +518,19 @@ mod tests {
             ("deny", vec!["x11"], false),
             ("deny", vec!["fallback-x11", "wayland"], false),
             ("deny", vec!["wayland"], true),
+            // a bare name followed by `if:<name>:...` is only a conditional
+            // grant (flatpak_permissions_from_strv): it does not override x11
+            (
+                "wayland-preferred",
+                vec!["fallback-x11", "if:fallback-x11:!has-wayland", "wayland", "x11"],
+                false,
+            ),
+            (
+                "wayland-preferred",
+                vec!["if:fallback-x11:!has-wayland", "wayland", "x11"],
+                false,
+            ),
+            ("deny", vec!["if:fallback-x11:!has-wayland", "wayland"], false),
         ] {
             v["options"]["x11"] = serde_json::json!(mode);
             v["permissions"]["context"]["sockets"] = serde_json::json!(sockets);

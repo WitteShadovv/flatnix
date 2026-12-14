@@ -659,13 +659,26 @@ pub const X11_POLICIES: &[&str] = &["flatpak", "wayland-preferred", "deny"];
 /// profile instead of repairing it, so the profile and `/.flatpak-info`
 /// never diverge.
 pub fn x11_policy_conflict(sockets: &[String], mode: &str) -> Option<String> {
-    let has = |n: &str| sockets.iter().any(|s| s == n);
-    let cond = sockets.iter().any(|s| s.starts_with("if:x11:"));
-    // a conditional grant is serialized as `if:<name>:<cond>` without the name
-    let wayland = has("wayland") || sockets.iter().any(|s| s.starts_with("if:wayland:"));
+    // Parsed with Flatpak's rules (flatpak_permissions_from_strv), not
+    // matched as strings: a bare name followed by `if:<name>:...` is only a
+    // conditional grant, so a bare `fallback-x11` next to
+    // `if:fallback-x11:<cond>` does not make an unconditional `x11` harmless.
+    let mut t = Permissions(BTreeMap::new());
+    if let Err(e) = t.from_strv(sockets) {
+        return Some(e);
+    }
+    // Some(true): unconditional, Some(false): conditional only
+    let grant = |n: &str| match t.0.get(n) {
+        Some(p) if p.allowed => Some(true),
+        Some(p) if !p.conditionals.is_empty() => Some(false),
+        _ => None,
+    };
+    let (wayland, x11, fallback) = (grant("wayland"), grant("x11"), grant("fallback-x11"));
     match mode {
-        "deny" if has("x11") || cond || has("fallback-x11") => Some("x11 = deny, but the profile grants X11".into()),
-        "wayland-preferred" if wayland && (cond || (has("x11") && !has("fallback-x11"))) => {
+        "deny" if x11.is_some() || fallback.is_some() => Some("x11 = deny, but the profile grants X11".into()),
+        "wayland-preferred"
+            if wayland.is_some() && (x11 == Some(false) || (x11 == Some(true) && fallback != Some(true))) =>
+        {
             Some("x11 = wayland-preferred, but the profile grants x11 next to wayland".into())
         }
         _ => None,

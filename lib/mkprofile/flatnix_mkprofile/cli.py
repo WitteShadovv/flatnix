@@ -160,10 +160,13 @@ def check_profile(path, schema=None):
             r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
         ):
             errs.append(f"refused filesystem {f}")
-    why = x11_policy_conflict(
-        prof.get("permissions", {}).get("context", {}).get("sockets", []),
-        (prof.get("options") or {}).get("x11", "flatpak"),
-    )
+    try:
+        why = x11_policy_conflict(
+            prof.get("permissions", {}).get("context", {}).get("sockets", []),
+            (prof.get("options") or {}).get("x11", "flatpak"),
+        )
+    except ContextError as e:
+        why = f"permissions.context.sockets: {e}"
     if why:
         errs.append(why)
     return errs
@@ -215,12 +218,6 @@ def x11_flags(g):
                 else "",
             )
         )
-    elif action == "wayland-added":
-        out.append(
-            "NOTE: x11-only Electron/Chromium app: Wayland granted, {}".format(
-                "X11 denied" if mode == "deny" else "X11 only without Wayland"
-            )
-        )
     elif action == "denied":
         out.append("NOTE: X11 denied (x11 = deny)")
     if x.get("withNetwork") and g.get("landlock") != "off":
@@ -231,6 +228,12 @@ def x11_flags(g):
         out.append(
             "CHECK: X11 withheld, but landlock = off with the network: the X"
             " server's abstract socket stays reachable"
+        )
+    if x.get("tcpWithHome"):
+        out.append(
+            "CHECK: X11 withheld, but network + home access: an X server that"
+            " listens on TCP (-listen tcp, ssh -X) stays reachable and the app"
+            " can read the X authority cookie"
         )
     return out
 

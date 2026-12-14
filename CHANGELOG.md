@@ -39,9 +39,11 @@ The first release (v1). Everything below is new.
 - X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
   `wayland-preferred`: an app that declares Wayland (also conditionally)
   gets X11 only on a session without Wayland (its `x11` grant becomes
-  `fallback-x11`), x11-only
-  Electron/Chromium apps get Wayland, and Electron/Chromium apps get the
-  Ozone hint to pick Wayland themselves. `deny` removes X11 everywhere,
+  `fallback-x11`). The policy only takes grants away; it adds no
+  `wayland` and no toolkit-specific settings. `deny` removes the X11
+  socket and `DISPLAY` everywhere (an X server that listens on TCP stays
+  reachable for network apps; the report flags those that can also read
+  the cookie), and
   `flatpak` keeps the declared permissions. The report marks X11 apps and
   every rewritten app `CHECK`. This changes what Flathub-matched apps with
   `wayland` and `x11` get on a Wayland session (234 Flathub apps); those

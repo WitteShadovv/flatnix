@@ -509,9 +509,9 @@ class X11Policy(unittest.TestCase):
             c.merge(C.parse_finish_args(["--share=network"]))
         return c
 
-    def run_policy(self, sockets, mode, add_wayland=False):
+    def run_policy(self, sockets, mode):
         c = self.ctx(*sockets)
-        action = C.apply_x11_policy(c, mode, add_wayland)
+        action = C.apply_x11_policy(c, mode)
         return action, c.sockets.profile_list()
 
     def test_db_classes(self):
@@ -572,16 +572,14 @@ class X11Policy(unittest.TestCase):
         self.assertIsNotNone(f(["if:wayland:has-wayland", "x11"], "wayland-preferred"))
         self.assertIsNone(f(["fallback-x11", "if:wayland:has-wayland"], "wayland-preferred"))
 
-    def test_electron_upgrade(self):
-        P = self.run_policy
-        self.assertEqual(
-            P(["x11"], "wayland-preferred", True),
-            ("wayland-added", ["fallback-x11", "wayland"]),
-        )
-        self.assertEqual(P(["x11"], "deny", True), ("wayland-added", ["wayland"]))
-        self.assertEqual(P(["x11"], "flatpak", True), ("none", ["x11"]))
-        # nothing to upgrade without any display socket
-        self.assertEqual(P([], "wayland-preferred", True), ("none", []))
+    def test_never_adds_wayland(self):
+        """The policy only narrows the app's own grants: an x11-only app is
+        never given wayland (no per-runtime upgrade, wayland-only.md 0)."""
+        with self.assertRaises(TypeError):
+            C.apply_x11_policy(self.ctx("x11"), "wayland-preferred", True)
+        for mode in C.X11_MODES:
+            _a, out = self.run_policy(["x11"], mode)
+            self.assertNotIn("wayland", out, mode)
 
     def test_invalid_mode(self):
         with self.assertRaises(C.ContextError):
@@ -608,13 +606,36 @@ class X11Policy(unittest.TestCase):
             ["if:wayland:has-wayland", "x11"],
         ):
             for mode in C.X11_MODES:
-                for up in (False, True):
-                    _a, out = self.run_policy(socks, mode, up)
-                    self.assertIsNone(f(out, mode), (socks, mode, up, out))
+                _a, out = self.run_policy(socks, mode)
+                self.assertIsNone(f(out, mode), (socks, mode, out))
+
+    def test_conflict_conditional_fallback(self):
+        """A bare name followed by `if:<name>:<cond>` is only a conditional
+        grant (flatpak_permissions_from_strv): such a fallback-x11 does not
+        override an unconditional x11, so the profile contradicts
+        wayland-preferred (the launcher would rewrite it; the check must
+        refuse it, as the Rust check does)."""
+        f = C.x11_policy_conflict
+        for socks in (
+            ["fallback-x11", "if:fallback-x11:!has-wayland", "wayland", "x11"],
+            ["if:fallback-x11:!has-wayland", "wayland", "x11"],
+        ):
+            self.assertIsNotNone(f(socks, "wayland-preferred"), socks)
+            self.assertIsNotNone(f(socks, "deny"), socks)
+        # what the policy writes: an unconditional fallback-x11
+        self.assertIsNone(f(["fallback-x11", "wayland", "x11"], "wayland-preferred"))
+        # x11 bare + conditional is a conditional x11: still a conflict
+        self.assertIsNotNone(
+            f(["fallback-x11", "wayland", "x11", "if:x11:has-wayland"], "wayland-preferred")
+        )
+        # a conditional fallback-x11 alone is still X11 under deny
+        self.assertIsNotNone(f(["if:fallback-x11:!has-wayland", "wayland"], "deny"))
+        with self.assertRaises(C.ContextError):
+            f(["if:x11"], "deny")
 
 
 class DisplayPolicyLayer(unittest.TestCase):
-    """build_permissions: policy:x11 and nix-ozone layers, per-app keys."""
+    """build_permissions: the policy:x11 layer, per-app keys."""
 
     def plan(self, overrides=None, options=None, kind=None, extra_args=None):
         from flatnix_mkprofile.wrap import Group, Plan
@@ -721,43 +742,76 @@ class DisplayPolicyLayer(unittest.TestCase):
         )
         self.assertFalse(g.x11["withheldWithNetwork"])
 
-    def test_ozone_electron(self):
-        g, layers, perms = self.build(kind="electron")
-        self.assertEqual(layers[-1], "nix-ozone:electron")
-        env = perms["environment"]
-        self.assertEqual(env["ELECTRON_OZONE_PLATFORM_HINT"], "auto")
-        self.assertEqual(env["NIXOS_OZONE_WL"], "1")
-        self.assertEqual(env["ELECTRON_DISABLE_SANDBOX"], "1")
-        # a user value or unset is kept
-        g, layers, perms = self.build(
-            kind="electron",
-            overrides={"fake": {"environment": {"NIXOS_OZONE_WL": None}}},
-        )
-        self.assertIsNone(perms["environment"]["NIXOS_OZONE_WL"])
-        self.assertEqual(perms["environment"]["ELECTRON_OZONE_PLATFORM_HINT"], "auto")
-        # X11 granted unconditionally (flatpak): no hint, the app keeps X11
-        g, layers, perms = self.build(
-            kind="electron",
-            overrides={"fake": {"replacePermissions": True, "permissions": ["--socket=x11"]}},
-            options={"x11": "flatpak"},
-        )
-        self.assertNotIn("nix-ozone:electron", layers)
-        self.assertNotIn("NIXOS_OZONE_WL", perms["environment"])
+    def test_no_toolkit_settings(self):
+        """The policy adds no per-toolkit variables or arguments and no
+        wayland grant for a detected Electron/Chromium runtime (owner rule:
+        no per-tool knowledge, wayland-only.md 0)."""
+        for kind in ("electron", "chromium"):
+            g, layers, perms = self.build(kind=kind)
+            self.assertFalse(any(ln.startswith("nix-ozone") for ln in layers), layers)
+            env = perms["environment"]
+            for k in ("ELECTRON_OZONE_PLATFORM_HINT", "NIXOS_OZONE_WL"):
+                self.assertNotIn(k, env)
+            self.assertFalse(any("ozone" in a for a in g.extra_args), g.extra_args)
+            # x11-only: kept (CHECK), not upgraded to wayland
+            g, layers, perms = self.build(
+                kind=kind,
+                overrides={"fake": {"replacePermissions": True, "permissions": ["--socket=x11"]}},
+            )
+            self.assertEqual(g.x11["action"], "kept-x11-only")
+            self.assertEqual(perms["context"]["sockets"], ["x11"])
+            g, layers, perms = self.build(
+                kind=kind,
+                overrides={
+                    "fake": {
+                        "replacePermissions": True,
+                        "permissions": ["--socket=x11"],
+                        "x11": "deny",
+                    }
+                },
+            )
+            self.assertEqual(g.x11["action"], "no-display")
+            self.assertEqual(perms["context"]["sockets"], [])
 
-    def test_ozone_electron_x11_only_upgrade(self):
-        g, layers, perms = self.build(
-            kind="electron",
-            overrides={"fake": {"replacePermissions": True, "permissions": ["--socket=x11"]}},
+    def test_tcp_display_with_home(self):
+        """X11 withheld from a network app: a TCP X server stays reachable;
+        with home (or host) access the app can also read the cookie, so the
+        manifest flags it (wayland-only.md 8, TCP X displays)."""
+        base = ["--socket=wayland", "--socket=x11", "--share=network"]
+        for fs, mode, want in (
+            ("--filesystem=home", "deny", True),
+            ("--filesystem=host", "deny", True),
+            ("--filesystem=home:ro", "wayland-preferred", True),
+            ("--filesystem=xdg-download", "deny", False),
+            ("--filesystem=home", "flatpak", False),
+        ):
+            g, _l, _p = self.build(
+                overrides={
+                    "fake": {"replacePermissions": True, "permissions": base + [fs], "x11": mode}
+                }
+            )
+            self.assertEqual(g.x11["tcpWithHome"], want, (fs, mode))
+        # no network: nothing to reach
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": base[:2] + ["--filesystem=home"],
+                    "x11": "deny",
+                }
+            }
         )
-        self.assertEqual(g.x11["action"], "wayland-added")
-        self.assertEqual(perms["context"]["sockets"], ["fallback-x11", "wayland"])
-        self.assertEqual(layers[-2:], ["policy:x11=wayland-preferred", "nix-ozone:electron"])
-
-    def test_ozone_chromium(self):
-        g, layers, perms = self.build(kind="chromium")
-        self.assertEqual(g.extra_args, ["--no-sandbox", "--ozone-platform-hint=auto"])
-        self.assertEqual(layers[-1], "nix-ozone:chromium")
-        self.assertNotIn("NIXOS_OZONE_WL", perms["environment"])
+        self.assertFalse(g.x11["tcpWithHome"])
+        # X11 kept (x11-only app): it has X11 anyway, no extra flag
+        g, _l, _p = self.build(
+            overrides={
+                "fake": {
+                    "replacePermissions": True,
+                    "permissions": ["--socket=x11", "--share=network", "--filesystem=home"],
+                }
+            }
+        )
+        self.assertFalse(g.x11["tcpWithHome"])
 
     def test_report_lines(self):
         from flatnix_mkprofile.cli import x11_flags
@@ -781,6 +835,11 @@ class DisplayPolicyLayer(unittest.TestCase):
                 any("landlock = off" in ln for ln in x11_flags(g | {"landlock": "auto"}))
             )
         self.assertIn("abstract-socket scoping off", flags("kept-x11-only", withNetwork=True)[1])
+        # TCP X display + cookie readable: CHECK in every landlock mode
+        for ll in ("auto", "require", "off"):
+            g = {"x11": {"mode": "deny", "action": "denied", "tcpWithHome": True}, "landlock": ll}
+            self.assertTrue(any(ln.startswith("CHECK:") and "TCP" in ln for ln in x11_flags(g)), ll)
+        self.assertFalse(any("TCP" in ln for ln in flags("denied", "deny")))
         self.assertEqual(
             x11_flags(
                 {

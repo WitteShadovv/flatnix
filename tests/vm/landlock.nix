@@ -27,7 +27,13 @@
 #   * x11 = "deny" with the network: denynet (landlock auto) cannot reach
 #     the X server's abstract socket; denyoff (landlock = "off") can, so its
 #     launcher warns on stderr and the report has a CHECK; the same warning
-#     for the default policy's off app with a local DISPLAY.
+#     for the default policy's off app with a local DISPLAY;
+#   * TCP X displays (a documented gap, README Known gaps): a second
+#     Xwayland :6 that also listens on TCP. Landlock keeps x11 = "deny"
+#     apps off its abstract socket, not off 127.0.0.1:6006: denyhome (deny,
+#     network, --filesystem=home) can read the cookie and gets X11 over
+#     TCP, denynet (no home) is refused by the X server for lack of the
+#     cookie; the report has a CHECK for denyhome only.
 # With withLandlock = false (vm-landlock-unavailable) the VM boots with
 # lsm= without landlock: apps start without it (debug log "Landlock
 # unavailable", dry run null, the host abstract socket is reachable as in
@@ -87,6 +93,7 @@ let
     "req"
     "denynet"
     "denyoff"
+    "denyhome"
   ];
   apps = lib.genAttrs names (n: mkLlApp "flatnix-vmtest-ll-${n}");
   netPerms = [
@@ -147,6 +154,14 @@ in
             permissions = netPerms ++ [ "--socket=x11" ];
             x11 = "deny";
             landlock = "off";
+          };
+          flatnix-vmtest-ll-denyhome = {
+            replacePermissions = true;
+            permissions = netPerms ++ [
+              "--socket=x11"
+              "--filesystem=home"
+            ];
+            x11 = "deny";
           };
           flatnix-vmtest-ll-req = {
             replacePermissions = true;
@@ -237,7 +252,7 @@ in
               machine.wait_until_succeeds(as_alice("gpg-connect-agent --no-autostart /bye"), timeout=30)  # noqa: F821
               machine.log(alice("gpgconf --list-dirs agent-socket"))  # noqa: F821
 
-          for n in ("net", "off", "x11net", "x11", "req", "denynet", "denyoff"):
+          for n in ("net", "off", "x11net", "x11", "req", "denynet", "denyoff", "denyhome"):
               with subtest(f"{n}: profile"):
                   prof = read_json(wrapper_script(app(n))[1])
                   machine.log(f"{n}: options {prof['options']} sockets {prof['permissions']['context']['sockets']}")
@@ -248,13 +263,18 @@ in
 
           with subtest("report: X11 withheld with the network and landlock = off"):
               rep = sh(f"cat {CFG['report']}/report.txt")
-              ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("denyoff", "denynet", "off", "net")}
+              ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("denyoff", "denynet", "off", "net", "denyhome")}
               line = {n: next((ln for ln in rep.splitlines() if i in ln and "method=" in ln), "") for n, i in ids.items()}
               machine.log(f"report lines: {line}")  # noqa: F821
               for n in ("denyoff", "off"):
                   check("landlock = off with the network" in line[n], f"{n}: {line[n]}")
-              for n in ("denynet", "net"):
+              for n in ("denynet", "net", "denyhome"):
                   check("landlock = off" not in line[n], f"{n}: {line[n]}")
+              # TCP X displays: only with the network and home access
+              TCPCHECK = "X11 withheld, but network + home access"
+              check(TCPCHECK in line["denyhome"], f"denyhome: {line['denyhome']}")
+              for n in ("denynet", "denyoff", "net", "off"):
+                  check(TCPCHECK not in line[n], f"{n}: {line[n]}")
 
           if WITH_LANDLOCK:
               with subtest("dry runs: the scope decision"):
@@ -306,6 +326,26 @@ in
                   check(st == 0 and WITHHELD not in err, f"off without DISPLAY: warning:\n{err}")
                   st, out, err = inside("net", "true", X11ENV)
                   check(st == 0 and WITHHELD not in err, f"net: spurious warning:\n{err}")
+
+              with subtest("x11 = deny: a TCP X display stays reachable (documented gap)"):
+                  # like Xorg/Xwayland -listen tcp or ssh -X forwarding on
+                  # localhost:60<n>; the same cookie file in the home directory
+                  alice(f"{XAUTH} -f {XA} add :6 MIT-MAGIC-COOKIE-1 {'e9' * 16}")
+                  alice(f"{XWAYLAND} :6 -auth {XA} -listen tcp >/tmp/vmtest-xwayland6.log 2>&1 &")
+                  machine.wait_until_succeeds(as_alice(f"DISPLAY=127.0.0.1:6 XAUTHORITY={XA} {XDPYINFO} >/dev/null"), timeout=60)  # noqa: F821
+                  for n in ("denynet", "denyhome"):
+                      # the abstract socket is scoped, TCP is not
+                      r = inside_json(n, "connect /tmp/.X11-unix/X6", X11ENV)
+                      check(r["result"] == "EPERM", f"{n}: @/tmp/.X11-unix/X6: {r}")
+                      st, out, err = inside(n, "python3 -I -c 'import socket; socket.create_connection((\"127.0.0.1\", 6006), 5)'", X11ENV)
+                      check(st == 0, f"{n}: TCP 127.0.0.1:6006 unreachable:\n{out}\n{err}")
+                  # with home access the cookie is readable: full X11 under deny
+                  st, out, err = inside("denyhome", f"env XAUTHORITY={XA} xdpyinfo -display 127.0.0.1:6", X11ENV)
+                  check(st == 0 and "name of display" in out, f"denyhome: xdpyinfo over TCP failed:\n{out[-1000:]}\n{err[-1000:]}")
+                  # without it the X server refuses the client
+                  st, out, err = inside("denynet", f"env XAUTHORITY={XA} xdpyinfo -display 127.0.0.1:6", X11ENV)
+                  check(st != 0, f"denynet: xdpyinfo over TCP worked:\n{out[-1000:]}")
+                  sh("pkill -f '[X]wayland :6' || true")
 
               with subtest("abstract sockets inside one sandbox work"):
                   r = inside_json("net", "pair")
