@@ -169,6 +169,33 @@ let
 
   portalEnabled =
     (config.xdg.portal.enable or false) || (insideNixOS && (osConfig.xdg.portal.enable or false));
+
+  # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
+  # module installs it for every user and indexes home.packages. Standalone
+  # it is added to home.packages by the `apply` below, with an index of the
+  # (wrapped) packages before it, so nothing refers to itself. `null`: it
+  # yields to a host flatpak found at run time (owner decision: opt-in next
+  # to Flatpak), and activation warns when there is one.
+  shimAsked = cfg.flatpakShim.enable;
+  shimOn = cfg.enable && !insideNixOS && shimAsked != false;
+  shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
+  shimFor =
+    wrapped:
+    shimWiring.package {
+      realFlatpak = null;
+      # a NixOS host with flatnix: its system index next
+      indexes = [
+        "${shimWiring.index { apps = wrapped; }}"
+        "/etc/flatnix/apps.json"
+      ];
+      hostFlatpak = if shimAsked == true then "dispatch" else "yield";
+    };
+  applyPackages =
+    ps:
+    let
+      wrapped = glue.apply ps;
+    in
+    wrapped ++ lib.optional shimOn (shimFor wrapped);
 in
 {
   options = {
@@ -176,8 +203,8 @@ in
       wrapPackage = common.wrapPackageOption glue.wrap;
     };
 
-    # Hook: only `apply`.
-    home.packages = mkOption { inherit (glue) apply; };
+    # Hook: only `apply` (wrapping, plus the standalone `flatpak` shim).
+    home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (glue.report (glue.unwrapped config.home.packages));
   };
@@ -215,6 +242,21 @@ in
                 "on (${spawnWiring.unitName}.service; off if activation finds a host Flatpak portal, see its warning)";
           };
     }
+    {
+      security.flatnix.flatpakShim.active =
+        if insideNixOS then osCfg.flatpakShim.active or false else shimOn;
+    }
+    (lib.mkIf (shimOn && shimAsked == null) {
+      home.activation.flatnixFlatpakShim = {
+        after = [ ];
+        before = [ "writeBoundary" ];
+        data = shimWiring.hostFlatpakCheck (
+          shimWiring.offWarning ''
+            a host flatpak is installed
+              (@FOUND@).''
+        );
+      };
+    })
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {

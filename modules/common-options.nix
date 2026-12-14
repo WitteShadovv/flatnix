@@ -1292,6 +1292,61 @@ in
       // dflt [ "runtimeOverrides" ] false null
     );
 
+    flatpakShim.enable = mkOption (
+      {
+        type = types.nullOr types.bool;
+        description = ''
+          Install flatnix's `flatpak` shim first in `PATH` (docs/architecture.md
+          6.15). xdg-desktop-portal's Background portal (autostart) and
+          DynamicLauncher portal (app-installed launchers) write command lines
+          `flatpak run [--command=…] <app id> …`; the shim starts the flatnix
+          app for the app id of an installed flatnix app (its profile from a
+          store-backed index, the arguments only as the sandboxed command's
+          arguments) and passes every other call to the real `flatpak` with its
+          arguments unchanged. Without a real flatpak it answers `flatpak ps`
+          and `flatpak kill` for flatnix instances itself.
+
+          `null` (default): ${
+            if isNixOS then
+              ''
+                on, unless `services.flatpak.enable` is set: next to a system
+                Flatpak it is off and a warning says what that costs
+                (autostart and app-installed launchers of flatnix apps do
+                not start). `true` puts it in front of the system's
+                flatpak, `false` turns it off without a warning.''
+            else
+              ''
+                inside NixOS the NixOS setting decides (the system installs
+                the shim for every user and indexes Home Manager's packages
+                too). Standalone: installed, but if a host `flatpak` is
+                found (in `PATH`, `/run/current-system/sw/bin`, `/usr/local/bin`,
+                `/usr/bin`, `/bin`) it
+                passes every call to it unchanged and activation prints a
+                warning saying what that costs. `true`: the shim also
+                serves flatnix apps next to a host Flatpak; `false`: not
+                installed.''
+          }
+        '';
+      }
+      // dflt [ "flatpakShim" "enable" ] null null
+    );
+    flatpakShim.active = mkOption {
+      type = types.bool;
+      readOnly = true;
+      description = ''
+        Read-only: whether the `flatpak` shim serves flatnix apps (`enable`
+        on and `flatpakShim.enable` resolved to on). ${
+          if isNixOS then
+            ""
+          else
+            ''
+              Standalone Home Manager with `flatpakShim.enable = null`:
+              `true`, but a host flatpak found at run time takes every
+              call (activation warns).''
+        }
+      '';
+    };
+
     spawn = {
       enable = mkOption (
         {

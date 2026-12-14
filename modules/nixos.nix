@@ -72,6 +72,17 @@ let
     variant = "nixos";
   };
 
+  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
+  # default without a system Flatpak; next to one, opt-in
+  # (`flatpakShim.enable = true`) and a warning while no choice is made.
+  shimAsked = cfg.flatpakShim.enable;
+  shimOn = cfg.enable && (if shimAsked == null then !flatpakEnabled else shimAsked);
+  shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
+  shimPackage = shimWiring.package {
+    realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
+    indexes = [ "/etc/flatnix/apps.json" ];
+  };
+
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
     hostClosures = {
@@ -195,6 +206,14 @@ let
   hmEnabled = lib.any (u: u.security.flatnix.enable or false) (lib.attrValues hmUsers);
   # Their reports, appended to system.build.flatnixReport (one section per
   # user that loads the flatnix Home Manager module).
+  # The shim's app index: the system packages for everyone, each user's
+  # packages (users.users.<n>.packages, Home Manager's home.packages) for
+  # that user. Built from the hooked (wrapped) lists; nothing on the apply
+  # path reads it.
+  shimIndex = shimWiring.index {
+    apps = config.environment.systemPackages;
+    users = lib.mapAttrs (n: u: u.packages ++ (hmUsers.${n}.home.packages or [ ])) config.users.users;
+  };
   hmReports = lib.mapAttrsToList (n: u: {
     label = "Home Manager user ${n} (home-manager.users.${n}.home.flatnixReport)";
     report = u.home.flatnixReport;
@@ -530,6 +549,21 @@ in
         };
       })
     ]))
+
+    # The `flatpak` shim (docs/architecture.md 6.15): ahead of the system's
+    # flatpak in the system profile (meta.priority), so the session, the
+    # systemd user manager (systemd-xdg-autostart-generator) and
+    # xdg-desktop-portal resolve `flatpak` to it.
+    {
+      security.flatnix.flatpakShim.active = shimOn;
+    }
+    (mkIf shimOn {
+      environment.systemPackages = [ shimPackage ];
+      environment.etc."flatnix/apps.json".source = shimIndex;
+    })
+    (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {
+      warnings = [ (shimWiring.offWarning "services.flatpak.enable is on.") ];
+    })
 
     # Home Manager's NixOS module present: inject the HM module. It reads its
     # defaults from `osConfig.security.flatnix`. Injected whatever
