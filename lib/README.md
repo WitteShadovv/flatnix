@@ -94,8 +94,11 @@ small DB in the same shape, used for edge cases.
   as the package's own ID (step 6a).
 * Host-escape grants of the Flathub entry (`context.strip_escape_grants`:
   `org.freedesktop.Flatpak`/`systemd1` on the session bus, `session-bus` and
-  `system-bus` sockets, container/VM engine sockets, writable
-  autostart/systemd/shell start-up locations) are dropped with a
+  `system-bus` sockets, container/VM engine sockets, writable locations a
+  host program runs or loads code from: start-up files, compositor, GTK,
+  dconf, git/ssh/gpg configs, shell extensions, browser profiles and
+  native-messaging manifests, the user's Flatpak and Steam client trees;
+  docs/architecture.md 5.3) are dropped with a
   `host-escape grant` reason; `apps.<name>.permissions` can grant them back.
 * An unknown filesystem mode suffix in a user override is a build error
   (Flatpak only warns and grants read-write); the DB layer keeps Flatpak's

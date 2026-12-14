@@ -170,7 +170,10 @@ The first release (v1). Everything below is new.
   `org.freedesktop.systemd1`, raw bus sockets, container sockets, writes to
   autostart, systemd, D-Bus service, `~/.local/bin` or shell and session
   start-up locations, or to a directory containing them such as
-  `xdg-config` or `~/.local`) are never taken from Flathub; the report
+  `xdg-config` or `~/.local`, and to other locations a host program runs or
+  loads code from: compositor, GTK, dconf, git/ssh/gpg configs, shell
+  extensions, browser profiles and native-messaging manifests, the user's
+  Flatpak and Steam client trees) are never taken from Flathub; the report
   lists them as `CHECK`.
 - Flatpak parity: `/.flatpak-info`, instance directories shared with real
   Flatpak (`flatpak ps` lists flatnix apps), `xdg-dbus-proxy` in its own

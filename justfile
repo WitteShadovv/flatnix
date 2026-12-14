@@ -121,7 +121,7 @@ unit-launcher:
 
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests).
 unit-lib:
-    python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db
+    python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
 
 # The scraper's GKeyFile handling and the GVariant decoder (fuzzed with
 # Flathub's current summary.idx, which it downloads).

@@ -31,6 +31,12 @@ FIXDB = (
     else os.path.join(os.path.dirname(__file__), "fixtures", "db")
 )
 
+FULLDB = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "..", "db", "flathub-permissions.json")
+)
+
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
@@ -378,13 +384,51 @@ class DbLayer(unittest.TestCase):
             "~/.zlogin",
             "~/.bash_login",
             "~/.xprofile",
+            "~/.kshrc",
+            # host programs that load or run what is written there without
+            # the user running anything from it
+            "xdg-config/gtk-3.0",
+            "~/.config/gtk-3.0/settings.ini",
+            "xdg-config/dconf",
+            "~/.local/share/gnome-shell/extensions",
+            "~/.local/share/nautilus-python/extensions",
+            "xdg-config/sway",
+            "~/.config/niri",
+            "~/.mozilla",
+            "~/.mozilla/native-messaging-hosts",
+            "~/.config/chromium",
+            "xdg-config/google-chrome-beta/NativeMessagingHosts",
+            "~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+            "~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts",
+            "~/.ssh",
+            "~/.gnupg",
+            "~/.config/gnupg",
+            "~/.gitconfig",
+            "xdg-config/git",
+            "~/.local/share/bash-completion/completions",
+            "xdg-data/flatpak/overrides",
+            "~/.local/share/flatpak",
+            "~/.local/share/Steam",
+            "xdg-data/Steam",
+            "~/.steam",
+            "~/.steam/steam",
+            "xdg-config/openxr",
+            "xdg-config/MangoHud",
+            "xdg-config/pipewire",
+            "~/bin",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
             self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
         for fs in (
-            "xdg-config/gtk-3.0",
+            "xdg-config/gtk-4.0",
+            "xdg-config/gitkraken",
             "~/.config/foo",
+            "~/.local/share/Steam/steamapps",
+            "~/.steam/steam/userdata",
+            "~/.sshx",
+            "~/binx",
+            "xdg-data/NativeMessagingHostsX",
             "xdg-data/foo",
             "~/.local/state",
             "~/.localx",
@@ -399,6 +443,89 @@ class DbLayer(unittest.TestCase):
             ctx.profile_permissions()["context"]["filesystems"], ["xdg-config/gtk-3.0:ro"]
         )
         self.assertEqual(sorted(d["value"] for d in dropped), ["xdg-config", "~/.local/share"])
+
+    # Host locations whose contents a host program runs or loads without the
+    # user running anything from them (an independent list: the test of the
+    # filter over the whole database). `xdg-config/` and `xdg-data/` also
+    # stand for `~/.config/` and `~/.local/share/`.
+    AUTO_EXEC = (
+        "xdg-config/autostart",
+        "xdg-config/systemd",
+        "xdg-config/environment.d",
+        "xdg-config/gtk-3.0",
+        "xdg-config/dconf",
+        "xdg-config/sway",
+        "xdg-config/git",
+        "xdg-config/gnupg",
+        "xdg-config/openxr",
+        "xdg-config/openvr",
+        "xdg-config/MangoHud",
+        "xdg-config/pipewire",
+        "xdg-config/wireplumber",
+        "xdg-config/chromium",
+        "xdg-config/google-chrome",
+        "xdg-config/BraveSoftware",
+        "xdg-config/microsoft-edge",
+        "xdg-config/vivaldi",
+        "xdg-config/opera",
+        "xdg-config/mozilla",
+        "xdg-data/applications",
+        "xdg-data/systemd",
+        "xdg-data/dbus-1",
+        "xdg-data/gnome-shell",
+        "xdg-data/nautilus-python",
+        "xdg-data/bash-completion",
+        "xdg-data/flatpak",
+        "~/.local/bin",
+        "~/.ssh",
+        "~/.gnupg",
+        "~/.gitconfig",
+        "~/.mozilla",
+        "~/.bashrc",
+        "~/.profile",
+        "~/.kshrc",
+        "~/.zshrc",
+        "~/bin",
+    )
+    STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
+
+    def test_escape_grants_whole_database(self):
+        # no writable Flathub grant of an auto-executed location survives
+        if not os.path.exists(FULLDB):
+            self.skipTest(f"no database at {FULLDB}")
+        with open(FULLDB) as f:
+            db = json.load(f)
+
+        def spellings(fs):
+            for a, b in (("~/.config/", "xdg-config/"), ("~/.local/share/", "xdg-data/")):
+                if (fs + "/").startswith(a):
+                    fs = b + fs[len(a) :]
+            return fs.rstrip("/")
+
+        def auto_exec(fs):
+            fs = spellings(fs)
+            if fs in self.STEAM_ROOTS or "NativeMessagingHosts" in fs.split("/"):
+                return True
+            if "native-messaging-hosts" in fs.split("/"):
+                return True
+            return any(
+                fs == p or fs.startswith(p + "/") or p.startswith(fs + "/") for p in self.AUTO_EXEC
+            )
+
+        survivors = {}
+        checked = 0
+        for app, entry in db.items():
+            for e in [C.entry_for_arch(entry, a) for a in ("x86_64", "aarch64")]:
+                dropped = []
+                ctx = C.strip_escape_grants(C.load_db_entry(e, dropped), dropped)
+                for fs, mode in ctx.filesystems.items():
+                    if mode in (C.MODE_RO, C.MODE_NONE):
+                        continue
+                    checked += 1
+                    if auto_exec(fs) and fs not in C.BROAD_FILESYSTEMS:
+                        survivors.setdefault(C.unparse_filesystem_flags(fs, mode), []).append(app)
+        self.assertGreater(checked, 1000)
+        self.assertEqual(survivors, {})
 
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")

@@ -972,16 +972,42 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
-# writable host locations whose contents the host executes later, and the
-# directories that contain them (a grant of ~/.config is one of
-# ~/.config/autostart too)
+# writable host locations whose contents the host runs or loads later
+# without the user running anything from them, and the directories that
+# contain them (a grant of ~/.config is one of ~/.config/autostart too):
+# session/autostart/systemd/D-Bus activation, shell and session start-up
+# files, compositor/WM configs (exec lines), GTK3 settings (gtk-modules),
+# dconf (enabled shell extensions), shell/file-manager extensions, shell
+# completions, browser profiles and native-messaging manifests, git/ssh/gpg
+# configs (programs they run), audio/VR/overlay configs (exec, libraries),
+# the user's Flatpak installation and overrides, Steam's client.
+_CONFIG_EXEC = (
+    "autostart|autostart-scripts|systemd|environment\\.d|fish|plasma-workspace"
+    "|gtk-3\\.0|xsettingsd|dconf|git|gnupg|sway|niri|hypr|labwc|river|i3|openbox|wayfire\\.ini"
+    "|uwsm|pipewire|wireplumber|openxr|openvr|MangoHud|libinput-gestures\\.conf"
+    "|chromium|chrome|google-chrome[^/]*|BraveSoftware|microsoft-edge[^/]*|vivaldi[^/]*"
+    "|opera[^/]*|mozilla|librewolf"
+)
+_DATA_EXEC = (
+    "applications|systemd|dbus-1|gnome-shell|cinnamon|nautilus-python|bash-completion|zsh"
+    "|flatpak|kwin|plasma"
+)
+_HOME_EXEC = (
+    "bashrc|bashrc\\.d|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv"
+    "|zlogin|zlogout|kshrc|mkshrc|xprofile|xsession|xsessionrc|xinitrc|pam_environment"
+    "|ssh|gnupg|gitconfig|mozilla|librewolf|waterfox|floorp|thunderbird|i3"
+)
 _PERSIST_FS_RE = re.compile(
     r"^(xdg-config|~/\.config|xdg-data|~/\.local|~/\.local/share|~/\.local/bin)$"
-    r"|^(xdg-config|~/\.config)/(autostart|systemd|environment\.d|fish|plasma-workspace)(/|$)"
-    r"|^(xdg-data|~/\.local/share)/(applications|systemd|dbus-1)(/|$)"
+    rf"|^(xdg-config|~/\.config)/({_CONFIG_EXEC})(/|$)"
+    rf"|^(xdg-data|~/\.local/share)/({_DATA_EXEC})(/|$)"
     r"|^~/\.local/bin/"
-    r"|^~/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv"
-    r"|zlogin|zlogout|xprofile|xsession|xsessionrc|xinitrc|pam_environment)$"
+    rf"|^~/\.({_HOME_EXEC})(/|$)"
+    r"|^~/bin(/|$)"
+    # anywhere, also under another app's ~/.var/app/<id>
+    r"|^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
+    # the Steam client's own tree (steam.sh and the client), not its libraries
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)$"
 )
 
 
@@ -1002,7 +1028,7 @@ def escape_filesystem_reason(fs, mode):
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
     if mode != MODE_RO and _PERSIST_FS_RE.match(fs):
-        return "writable autostart/systemd/shell start-up location"
+        return "writable location the host runs or loads code from"
     return None
 
 

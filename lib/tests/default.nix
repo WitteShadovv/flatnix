@@ -1128,7 +1128,8 @@ let
 
   checks = {
     unit = pkgs.runCommand "flatnix-mkprofile-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} 2>&1 | tee $out
+      python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
+        ${../../db/flathub-permissions.json} 2>&1 | tee $out
     '';
 
     eval-rules = evalChecks;

@@ -726,10 +726,26 @@ reason.
   also through a wildcard that covers them (`org.freedesktop.*`); the
   `session-bus` and `system-bus` sockets; filesystems naming docker, podman,
   libvirt, containerd, incus or lxd sockets or the user manager's
-  `xdg-run/systemd`; and writable `xdg-config/{autostart,systemd,environment.d,fish,plasma-workspace}`,
-  `xdg-data/{applications,systemd,dbus-1}`, the directories that contain
-  them (`xdg-config`, `xdg-data`, `~/.local`) and `~/.local/bin` (and their
-  `~/` spellings), and shell and session start-up files. The reason starts with `host-escape grant`; the manifest
+  `xdg-run/systemd`; and writable locations a host program runs or loads
+  code from without the user running anything from them, the directories
+  that contain them (`xdg-config`, `xdg-data`, `~/.local`) and their `~/`
+  spellings: session start-up (`xdg-config/{autostart,autostart-scripts,systemd,environment.d,plasma-workspace,uwsm}`,
+  `xdg-data/{applications,systemd,dbus-1}`, `~/.local/bin`, `~/bin`, shell
+  and session start-up files, `~/.bashrc.d`, `fish`, shell completions in
+  `xdg-data/{bash-completion,zsh}`), compositor and window manager configs
+  with exec lines (`sway`, `niri`, `hypr`, `labwc`, `river`, `i3`,
+  `openbox`, `wayfire.ini`), configs that load modules or run programs
+  (`gtk-3.0` and `xsettingsd`: gtk-modules; `dconf`; `pipewire`,
+  `wireplumber`, `openxr`, `openvr`, `MangoHud`,
+  `libinput-gestures.conf`; `git`, `~/.gitconfig`, `gnupg`, `~/.gnupg`,
+  `~/.ssh`), desktop shell and file manager extensions
+  (`xdg-data/{gnome-shell,cinnamon,kwin,plasma,nautilus-python}`), browser
+  profiles and native-messaging manifests (`NativeMessagingHosts` and
+  `native-messaging-hosts` anywhere, `~/.mozilla`, the Chromium-family
+  config directories), the user's Flatpak installation and overrides
+  (`xdg-data/flatpak`) and the Steam client's own tree (`xdg-data/Steam`,
+  `~/.steam`, not its library subdirectories). `lib/tests` checks the
+  whole database against an independent list of these locations. The reason starts with `host-escape grant`; the manifest
   lists them as `escapeGrantsDropped` and the report marks the group
   `CHECK`. Re-granting one with `apps.<name>.permissions` restores Flatpak's
   behaviour for that app.
