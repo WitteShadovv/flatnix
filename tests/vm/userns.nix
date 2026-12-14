@@ -11,7 +11,8 @@
 #     (userNamespaces, gecko); a non-opted app (the strict test app) has
 #     neither;
 #   * dry runs: the opted-in argv has `--unshare-user` without
-#     `--disable-userns` and the `devel-userns` filter, and is otherwise the
+#     `--disable-userns` and the `devel-nsnomount` filter (namespaces and
+#     chroot, no mount syscalls), and is otherwise the
 #     same argv as the same profile without the option (control profile:
 #     the same JSON without options.userNamespaces), which has
 #     `--unshare-user --disable-userns` and `devel`; both obey I3-I6
@@ -28,6 +29,11 @@
 #     profile): the content processes share the main process's user,
 #     network and IPC namespaces and root (as before the option existed),
 #     still with Gecko's seccomp-bpf on top of flatnix's.
+#   * what an opted-in app can do itself (the strict test app's profile with
+#     options.userNamespaces, its own python in the sandbox): create user,
+#     mount and pid namespaces and chroot, but not mount (tmpfs), umount2
+#     or pivot_root in them (`nsnomount` filter); the strict app itself
+#     cannot create a user namespace at all.
 {
   pkgs,
   flatnixModule,
@@ -65,6 +71,8 @@
     { nodes, ... }:
     common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
     + ''
+      import textwrap
+
       PY = CFG["python"]
       INSPECT = "${./geckoinspect.py}"
       APP_ID = "org.mozilla.firefox"
@@ -75,6 +83,57 @@
       # Gecko's names (prctl PR_SET_NAME, /proc/<pid>/comm) of its content
       # processes; the fork server's children keep its command line
       CONTENT = ("Web Content", "Isolated Web Co", "WebExtensions", "Privileged Cont", "file:// Content")
+      # the content processes that render the page (URL): the readiness
+      # wait requires one, so the namespace checks always cover it
+      PAGE = ("Web Content", "Isolated Web Co", "file:// Content")
+      STRICT_USERNS_PROF = "/tmp/vmtest-strict-userns.profile.json"
+      # run inside a sandbox: what the process can do in a new user+mount
+      # namespace of its own (mount, umount2 and pivot_root with real or
+      # NULL arguments: EPERM from seccomp, else the kernel's answer)
+      NSPROBE = r"""
+      import ctypes, errno, json, os, platform
+      libc = ctypes.CDLL(None, use_errno=True)
+      libc.syscall.restype = ctypes.c_long
+      PIVOT = {"x86_64": 155, "aarch64": 41}[platform.machine()]
+      NEWUSER, NEWNS, NEWPID = 0x10000000, 0x00020000, 0x20000000
+      def en(rc):
+          return "ok" if rc == 0 else errno.errorcode.get(ctypes.get_errno(), "?")
+      def child(fn):
+          r, w = os.pipe()
+          pid = os.fork()
+          if pid == 0:
+              os.close(r)
+              try:
+                  out = fn()
+              except Exception as e:
+                  out = "EXC:" + repr(e)
+              os.write(w, out.encode())
+              os._exit(0)
+          os.close(w)
+          out = os.read(r, 512).decode()
+          os.close(r)
+          os.waitpid(pid, 0)
+          return out
+      def in_ns(op):
+          def f():
+              uid, gid = os.getuid(), os.getgid()
+              ctypes.set_errno(0)
+              if libc.unshare(NEWUSER | NEWNS) != 0:
+                  return "unshare_" + en(-1)
+              for k, v in (("setgroups", "deny"), ("uid_map", f"0 {uid} 1"), ("gid_map", f"0 {gid} 1")):
+                  with open(f"/proc/self/{k}", "w") as fh:
+                      fh.write(v)
+              ctypes.set_errno(0)
+              return en(op())
+          return f
+      print(json.dumps({
+          "mount_tmpfs": child(in_ns(lambda: libc.mount(b"none", b"/tmp", b"tmpfs", 0, None))),
+          "umount2_proc": child(in_ns(lambda: libc.umount2(b"/proc", 2))),
+          "pivot_root": child(in_ns(lambda: libc.syscall(ctypes.c_long(PIVOT), ctypes.c_long(0), ctypes.c_long(0)))),
+          "chroot": child(in_ns(lambda: libc.chroot(b"/"))),
+          "unshare_user_pid": child(lambda: (ctypes.set_errno(0), en(libc.unshare(NEWUSER | NEWPID)))[1]),
+      }))
+      """
       failures: list[str] = []
 
 
@@ -139,7 +198,7 @@
               # content process starts, and starts more of them for a
               # while: wait for three polls in a row in which every
               # content process has its filter
-              ready = main is not None and tabs != [] and all(
+              ready = main is not None and any(t["comm"] in PAGE for t in tabs) and all(
                   int(t["filters"] or 0) > int(main["filters"] or 0) for t in tabs
               )
               stable = stable + 1 if ready else 0
@@ -152,7 +211,7 @@
               "| grep -v -E 'Sandbox: (policy for|rewriting|new policy|removing redundant|fixing)' | head -n 60"
           )[1]
           machine.log(f"{tag}: unit {active}\n{jlog}\n{tag}: processes\n{table(ps)}")
-          check(tabs != [], f"{tag}: no web content process")
+          check(any(t["comm"] in PAGE for t in tabs), f"{tag}: no content process for the page ({', '.join(PAGE)})")
           if main is None:
               raise AssertionError(f"{tag}: no firefox main process with /.flatpak-info of {APP_ID}")
           return ps, main, tabs, jlog
@@ -184,7 +243,7 @@
               machine.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(ctl))} > {CONTROL_PROF} && chmod 644 {CONTROL_PROF}")
               machine.succeed(f"sed 's|{prof_path}|{CONTROL_PROF}|g' $(readlink -f {BIN}) > {CONTROL_BIN} && chmod 755 {CONTROL_BIN}")
               check(CONTROL_PROF in sh(f"cat {CONTROL_BIN}"), "control wrapper does not use the control profile")
-              srun, sprof_path, _ = wrapper_script("/run/current-system/sw/bin/flatnix-vmtest-strict-check")
+              srun, sprof_path, _sorig = wrapper_script("/run/current-system/sw/bin/flatnix-vmtest-strict-check")
               sprof = read_json(sprof_path)
               check("userNamespaces" not in sprof["options"], f"strict app options {sprof['options']}")
               smanifest = read_json(store_root(sprof_path) + "/nix-support/flatnix-manifest.json")
@@ -200,8 +259,11 @@
               machine.log(f"on: {[ln for ln in on_err.splitlines() if 'seccomp' in ln]}\noff: {[ln for ln in off_err.splitlines() if 'seccomp' in ln]}")
               check("--unshare-user" in on_names and "--disable-userns" not in on_names and "--assert-userns-disabled" not in on_names,
                     f"opted-in argv: {[n for n in on_names if 'user' in n]}")
-              want_on = ("userns" if filt == "base" else filt + "-userns") + ".bpf"
+              # GUI apps get `nsnomount` (no mount syscalls), not the cli
+              # sandbox's `userns`
+              want_on = ("nsnomount" if filt == "base" else filt + "-nsnomount") + ".bpf"
               check(f"/{want_on}" in on_err, f"opted-in filter is not {want_on}:\n{on_err}")
+              check("-userns.bpf" not in on_err and "/userns.bpf" not in on_err, f"opted-in GUI app uses the cli userns filter:\n{on_err}")
               check("--unshare-user" in off_names and "--disable-userns" in off_names, f"control argv: {[n for n in off_names if 'user' in n]}")
               check(f"/{filt}.bpf" in off_err, f"control filter is not {filt}.bpf:\n{off_err}")
               # everything else of the sandbox is unchanged
@@ -221,6 +283,30 @@
               sargv, serr = dry_run(srun, sprof_path, "strict")
               check_bwrap_argv(sargv, sprof["appId"], allowed_store_paths(sprof), roots, forbidden_store_roots(), sprof["permissions"]["context"])
               check("/base.bpf" in serr, f"strict app filter:\n{serr}")
+
+          with subtest("an opted-in app: namespaces and chroot, no mount syscalls"):
+              # the strict app's profile with the option: a generic app,
+              # nothing Gecko-specific; its own python (in its closure)
+              # runs NSPROBE in the sandbox
+              sorig_text = sh(f"cat {_sorig}")
+              pym = re.search(r"exec (\S+/bin/python3)", sorig_text)
+              check(pym is not None, f"no python in {_sorig}:\n{sorig_text}")
+              spy = pym.group(1) if pym else "python3"
+              sopt = dict(sprof, options=dict(sprof["options"], userNamespaces=True))
+              machine.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(sopt))} > {STRICT_USERNS_PROF} && chmod 644 {STRICT_USERNS_PROF}")
+              code = shlex.quote(textwrap.dedent(NSPROBE))
+              _a, uerr = dry_run(srun, STRICT_USERNS_PROF, "strict-userns")
+              check("/nsnomount.bpf" in uerr, f"opted-in strict app filter:\n{uerr}")
+              on_res = json.loads(alice_run(f"{srun} --profile {STRICT_USERNS_PROF} -- {spy} -I -c {code}", "/tmp/nsprobe-on.err").strip().splitlines()[-1])
+              off_res = json.loads(alice_run(f"{srun} --profile {sprof_path} -- {spy} -I -c {code}", "/tmp/nsprobe-off.err").strip().splitlines()[-1])
+              machine.log(f"opted-in strict app: {on_res}\nstrict app: {off_res}")
+              check(on_res["chroot"] == "ok", f"opted-in: chroot in its own namespaces: {on_res}")
+              check(on_res["unshare_user_pid"] == "ok", f"opted-in: user+pid namespace: {on_res}")
+              for k in ("mount_tmpfs", "umount2_proc", "pivot_root"):
+                  check(on_res[k] == "EPERM", f"opted-in: {k} in its own namespaces is not EPERM: {on_res}")
+              for k in ("mount_tmpfs", "umount2_proc", "pivot_root", "chroot"):
+                  check(off_res[k] == "unshare_EPERM", f"strict app: {k}: a user namespace was created: {off_res}")
+              check(off_res["unshare_user_pid"] == "EPERM", f"strict app: user+pid namespace: {off_res}")
 
           with subtest("with allowUserNamespaces: Gecko's namespaces and chroot"):
               ps, main, tabs, jlog = run_browser(BIN, "vmtest-ff-on", "on")
