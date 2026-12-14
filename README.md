@@ -37,6 +37,7 @@ storage therefore work as they do for Flatpak apps.
 
 - [How it works](#how-it-works)
 - [Threat model and comparison with Flatpak](#threat-model-and-comparison-with-flatpak)
+- [Status and roadmap](#status-and-roadmap)
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
@@ -282,6 +283,16 @@ the FileChooser and Documents portals.
   [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
   pre-generated.
+
+## Status and roadmap
+
+- [`docs/flatpak-comparison.md`](docs/flatpak-comparison.md) compares
+  flatnix with Flatpak feature by feature, including the security
+  mechanisms. It lists where flatnix is stricter and where Flatpak is
+  stronger.
+- [`TODO.md`](TODO.md) lists every open gap with priority and effort.
+- [`docs/roadmap-v2.md`](docs/roadmap-v2.md) holds the designs for the
+  `flatpak` shim, the portals, Spawn and runtime overrides.
 
 ## Quick start
 
