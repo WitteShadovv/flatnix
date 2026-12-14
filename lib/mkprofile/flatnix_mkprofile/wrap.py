@@ -204,6 +204,8 @@ CHROMIUM_SANDBOX_DEFAULTS = {"browsers": "unsandboxed-app", "electron": "disable
 # their own seccomp-bpf sandbox and file broker inside flatnix (report NOTE
 # only, docs/spawn.md 6.4).
 ZYPAK_DEFAULT_HELPER = "chrome-sandbox"
+# Other file names are left to the exec hook (CHROME_DEVEL_SANDBOX).
+HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -1943,7 +1945,7 @@ class Plan:
             # docs/spawn.md 6.2: zypak in front of the group's own programs;
             # no ELECTRON_DISABLE_SANDBOX / --no-sandbox
             g.wrapper = [self.zypak()["launch"]]
-            if helper and helper != ZYPAK_DEFAULT_HELPER:
+            if helper and helper != ZYPAK_DEFAULT_HELPER and HELPER_NAME_RE.match(helper):
                 ctx.merge(parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"]))
             layers.append("nix-zypak:" + why)
         elif kind == "electron":
