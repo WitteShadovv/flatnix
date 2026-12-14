@@ -193,9 +193,14 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
     let caller = identity::identify(&req, env_id.as_deref(), env_rt.as_deref())?;
     let rec = &caller.record;
     if !policy::access_allows(rec.spawn, &req) {
+        let hint = if req.is_relaunch() {
+            "; relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
+        } else {
+            " (security.flatnix.apps.<name>.spawn)"
+        };
         return Err(Error::usage(format!(
-            "{}: spawn access {:?} does not allow this request (security.flatnix.apps.<name>.spawn)",
-            rec.app_id, rec.spawn
+            "{}: spawn access {:?} does not allow this request{}",
+            rec.app_id, rec.spawn, hint
         )));
     }
     if req.is_relaunch() && rec.kind == record::Kind::SubSandbox {
