@@ -35,6 +35,12 @@
 #     copy is confined like a direct launch (seccomp, closure-only store, no
 #     home, no host env);
 #   * the portal's XDG_DATA_DIRS covers system and per-user profiles (8.2);
+#   * flatnix-migrate (README "Moving existing app data"): a host config
+#     directory, named by the package name, is only planned without a
+#     terminal, then copied (a relative link as a link) into
+#     ~/.var/app/<appId>/config, where the app reads it through
+#     $XDG_CONFIG_HOME; the copy is not replaced without --force, and the
+#     host copy stays;
 #   * startup cost with the closure size (8.5) is logged.
 {
   flatnixModule,
@@ -312,6 +318,37 @@
               check_activated_confinement(act, APP, prof)
               alice("systemctl --user unset-environment VMTEST_LEAK")
               alice(f"{CFG['dbusUpdateEnv']} VMTEST_LEAK=")
+
+          with subtest("flatnix-migrate: a host config directory reaches the app"):
+              migrate = "/run/current-system/sw/bin/flatnix-migrate"
+              src = f"{HOME}/.config/vmtest-migrate"
+              dst = f"{HOME}/.var/app/{APP}/config/vmtest-migrate"
+              alice(f"mkdir -p {src}/sub && echo MIGRATED-CONFIG > {src}/sub/settings.ini"
+                    f" && ln -s sub/settings.ini {src}/current")
+              listed = alice(f"{migrate} --list")
+              check(re.search(rf"^{re.escape(APP)} .*flatnix-vmtest-app", listed, re.M) is not None,
+                    f"{APP} not in the app index:\n{listed}")
+              # no terminal: the plan only
+              plan = alice(f"{migrate} flatnix-vmtest-app {src} </dev/null")
+              check(f"-> ~/.var/app/{APP}/config/vmtest-migrate" in plan, f"plan:\n{plan}")
+              check("nothing copied" in plan, f"copied without being asked:\n{plan}")
+              sh(f"test ! -e {dst}")
+              alice(f"{migrate} --yes flatnix-vmtest-app {src}")
+              check(sh(f"readlink {dst}/current").strip() == "sub/settings.ini", "link not copied as a link")
+              res = run_checker(BIN, "--read-config vmtest-migrate/sub/settings.ini --read-config vmtest-migrate/current")
+              reads = res["config_reads"]
+              check(reads["vmtest-migrate/sub/settings.ini"] == "MIGRATED-CONFIG\n", f"the app reads {reads}")
+              check(reads["vmtest-migrate/current"] == "MIGRATED-CONFIG\n", f"the app reads {reads}")
+              check(res["env"].get("XDG_CONFIG_HOME") == f"{HOME}/.var/app/{APP}/config",
+                    f"XDG_CONFIG_HOME={res['env'].get('XDG_CONFIG_HOME')}")
+              # existing data is kept without --force, replaced with it
+              alice(f"echo CHANGED > {src}/sub/settings.ini")
+              status, out = machine.execute(as_alice(f"{migrate} --yes {APP} {src} 2>&1"))
+              check(status == 1 and "EXISTS" in out, f"existing data replaced without --force ({status}):\n{out}")
+              check(sh(f"cat {dst}/sub/settings.ini") == "MIGRATED-CONFIG\n", "app copy changed")
+              alice(f"{migrate} --yes --force {APP} {src}")
+              check(sh(f"cat {dst}/sub/settings.ini") == "CHANGED\n", "--force did not replace")
+              sh(f"test -f {src}/sub/settings.ini && test -L {src}/current")
 
           with subtest("startup cost (architecture 8.5)"):
               n = len(sh(f"cat {prof['storeClosure']}").split())

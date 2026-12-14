@@ -367,6 +367,7 @@ def main():
     ap.add_argument("--write", action="append", default=[])
     ap.add_argument("--rename", action="append", default=[])
     ap.add_argument("--hold-file")
+    ap.add_argument("--read-config", action="append", default=[])
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--quick-info", action="store_true")
     ap.add_argument("--unique")
@@ -431,6 +432,9 @@ def main():
     res["writes"] = {p: try_write(p) for p in a.write}
     res["renames"] = {p: try_call(os.rename, p, p + ".vmtest-moved") for p in a.rename}
 
+    # --read-config REL: the content of $XDG_CONFIG_HOME/REL (as the app sees it)
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "")
+    res["config_reads"] = {r: read_text(os.path.join(xdg_config, r)) for r in a.read_config}
     xdg_data = os.environ.get("XDG_DATA_HOME", "")
     res["xdg_data_home"] = xdg_data
     if xdg_data:
