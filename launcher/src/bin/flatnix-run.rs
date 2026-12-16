@@ -12,6 +12,8 @@ use flatnix::util::{Error, EXIT_USAGE};
 const USAGE: &str = "usage:
   flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
   flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
+  flatnix-run --show-permissions [--file-access <path>] (--profile <profile.json> | <appId>)
+  flatnix-run --file-access <path> (--profile <profile.json> | <appId>)
   flatnix-run --check-profile <profile.json>...
   flatnix-run --version | --help
 ";
@@ -32,12 +34,21 @@ exit status:
 enum Mode {
     Run(Options),
     Check(Vec<String>),
+    /// `--show-permissions` / `--file-access` (run/info.rs): the profile
+    /// (or the app ID to look it up by), and what to print.
+    Info {
+        profile: String,
+        show: bool,
+        file_access: Option<String>,
+    },
     Exit(i32),
 }
 
 fn parse(args: &[OsString]) -> Result<Mode, Error> {
     let mut o = Options::default();
     let mut have_profile = false;
+    let mut show = false;
+    let mut file_access: Option<String> = None;
     let mut i = 0;
     let utf8 = |a: &OsString| -> Result<String, Error> {
         a.to_str()
@@ -70,6 +81,15 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
             }
             "--check-profile" => return Ok(Mode::Check(args[i + 1..].iter().map(utf8).collect::<Result<_, _>>()?)),
             "--file-forwarding" => o.file_forwarding = true,
+            "--show-permissions" => show = true,
+            "--file-access" => {
+                i += 1;
+                file_access = Some(utf8(
+                    args.get(i)
+                        .ok_or_else(|| Error::usage("--file-access needs an argument"))?,
+                )?);
+            }
+            s if s.starts_with("--file-access=") => file_access = Some(s["--file-access=".len()..].to_string()),
             "--with-proxy" => o.with_proxy = true,
             "--print-bwrap-args" | "--print-bwrap-args=lines" => o.print = Some(PrintFormat::Lines),
             "--print-bwrap-args=json" => o.print = Some(PrintFormat::Json),
@@ -92,6 +112,32 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
             s => return Err(Error::usage(format!("unknown option {}\n{}", s, USAGE))),
         }
         i += 1;
+    }
+    if show || file_access.is_some() {
+        if o.print.is_some() || o.with_proxy || o.file_forwarding || o.project.is_some() {
+            return Err(Error::usage(
+                "--show-permissions and --file-access take only --profile or an app ID",
+            ));
+        }
+        let profile = match (have_profile, o.command.as_slice()) {
+            (true, []) => o.profile,
+            (false, [app]) => {
+                let app = utf8(app)?;
+                let dirs = run::info::profile_dirs(std::env::var("XDG_DATA_DIRS").ok().as_deref());
+                run::info::find_profile(&app, &dirs, &|p| flatnix::util::store_root(p).is_some())?
+            }
+            _ => {
+                return Err(Error::usage(format!(
+                    "--show-permissions and --file-access need either --profile or one app ID\n{}",
+                    USAGE
+                )))
+            }
+        };
+        return Ok(Mode::Info {
+            profile,
+            show,
+            file_access,
+        });
     }
     if !have_profile {
         return Err(Error::usage(format!("--profile is required\n{}", USAGE)));
@@ -134,6 +180,20 @@ fn main() {
             }
             std::process::exit(if bad > 0 || files.is_empty() { EXIT_USAGE } else { 0 });
         }
+        Mode::Info {
+            profile,
+            show,
+            file_access,
+        } => match run::info::info(&profile, show, file_access.as_deref()) {
+            Ok(out) => {
+                print!("{}", out);
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("flatnix-run: {}", e);
+                std::process::exit(e.code);
+            }
+        },
         Mode::Run(o) => o,
     };
     match run::prepare(&opts) {

@@ -15,6 +15,7 @@ pub mod env;
 pub mod exports;
 pub mod fhs;
 pub mod host;
+pub mod info;
 pub mod instance;
 pub mod landlock;
 pub mod portal;
