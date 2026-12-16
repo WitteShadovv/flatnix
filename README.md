@@ -294,6 +294,7 @@ entries`, with all their `Exec` lines.
 | `flatpak override` / Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
 | X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
+| `XDG_SESSION_TYPE` | names the only display in the sandbox (`x11` for an app without Wayland, `wayland` for one without X11), so Chromium and Electron up to Chromium 156 pick a display they can reach; an app's own `environment` value wins | the host's value |
 | abstract unix sockets, signals | Landlock scopes both to the sandbox (`landlock = "auto"`, Linux 6.12+) | shared with the host netns (`--share=network`); signals only limited by the pid namespace |
 
 The strict default profile is `--share=ipc --socket=wayland

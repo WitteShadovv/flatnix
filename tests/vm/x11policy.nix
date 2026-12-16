@@ -30,7 +30,13 @@
 #     X11-only one has no display at all and its report line says so;
 #   * the launcher refuses a hand-edited profile that contradicts its
 #     policy (--check-profile and a launch, exit 125); FLATNIX_DEBUG logs the
-#     policy decision.
+#     policy decision;
+#   * XDG_SESSION_TYPE inside names the only display the sandbox has
+#     (architecture.md 6.6 step 6): x11 for xo on the Wayland session, x11
+#     for wx without Wayland (fallback), wayland for wx under a host session
+#     type of tty or x11; with both displays (flatpak) or none (deny-xo) it
+#     is the host's value. Chromium up to 156 picks its Ozone platform from
+#     this variable alone (vm-electron starts such an app).
 {
   pkgs,
   flatnixModule,
@@ -203,6 +209,7 @@ in
           'echo "X11DIR=$(ls -A /tmp/.X11-unix | tr "\\n" " ")"; '
           'echo "SOCKETS=$(sed -n "s/^sockets=//p" /.flatpak-info)"; '
           'echo "WL=$(test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && echo yes || echo no)"; '
+          'echo "SESSION=''${XDG_SESSION_TYPE-unset}"; '
           "timeout 20 xdpyinfo -display :5 >/dev/null 2>&1; echo XDPY_RC=$?"
       )
 
@@ -302,6 +309,32 @@ in
               ):
                   v, err = inside(n, NO_WL)
                   check(x11_ok(v) if ok else no_x11(v), f"{n} (no wayland): {v}\n{err}")
+
+          with subtest("XDG_SESSION_TYPE names the only display in the sandbox"):
+              # the host session (as_alice) is wayland; NO_WL: no Wayland socket
+              for n, env, want in (
+                  # X11 only: the bug report (an Electron app picked Wayland)
+                  ("xo", "", "x11"),
+                  ("xo", "XDG_SESSION_TYPE=tty", "x11"),
+                  ("wx", NO_WL, "x11"),
+                  ("deny-xo", NO_WL, "wayland"),
+                  # Wayland only: a compositor started from a console (tty),
+                  # or a session type that describes another display
+                  ("wx", "", "wayland"),
+                  ("wx", "XDG_SESSION_TYPE=tty", "wayland"),
+                  ("wx", "XDG_SESSION_TYPE=x11", "wayland"),
+                  ("condwl", "XDG_SESSION_TYPE=tty", "wayland"),
+                  # both displays or none: the host's value
+                  ("flatpak", "", "wayland"),
+                  ("flatpak", "XDG_SESSION_TYPE=x11", "x11"),
+                  ("flatpak", "XDG_SESSION_TYPE=tty", "tty"),
+                  ("deny-xo", "", "wayland"),
+                  ("deny-xo", "XDG_SESSION_TYPE=tty", "tty"),
+              ):
+                  v, err = inside(n, env)
+                  check(v.get("SESSION") == want, f"{n} ({env or 'wayland'}): XDG_SESSION_TYPE {v.get('SESSION')}, expected {want}: {v}")
+              _v, err = inside("xo", "FLATNIX_DEBUG=1")
+              check("session type: XDG_SESSION_TYPE=wayland -> x11" in err, f"xo debug:\n{err[-3000:]}")
 
           with subtest("debug log of the decision"):
               _v, err = inside("wx", "FLATNIX_DEBUG=1")

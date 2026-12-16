@@ -1669,6 +1669,14 @@ fn prepare_full(
             &run_dir,
         );
     }
+    // [+] the session type names the display the sandbox has (6.6 step 6)
+    if let Some(old) = env::match_session_type(&mut bw.env, ctx.env.contains_key("XDG_SESSION_TYPE")) {
+        crate::debug(&format!(
+            "session type: XDG_SESSION_TYPE={} -> {} (the only display in the sandbox)",
+            old.as_deref().unwrap_or("unset"),
+            bw.env["XDG_SESSION_TYPE"]
+        ));
+    }
 
     // buses
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();

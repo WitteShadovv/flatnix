@@ -1492,6 +1492,73 @@ precedence order:
    `PCSCLITE_CSOCK_NAME`, `DBUS_SESSION_BUS_ADDRESS`,
    `DBUS_SYSTEM_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`,
    `FONTCONFIG_FILE=/run/flatnix/fonts.conf`.
+6. [+] **`XDG_SESSION_TYPE` names the display the sandbox has**
+   (`env::match_session_type`, after step 5, also in Spawn sub-sandboxes
+   and relaunches): when exactly one display is reachable inside (X11:
+   `DISPLAY` set; Wayland: `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` set), the
+   variable is `x11` resp. `wayland`; with both or neither it keeps the
+   host's value (or stays unset). A value the context `[Environment]` sets
+   or unsets (Flathub's `--env=`, `apps.<name>.environment`, an override
+   file) wins and is never changed. `FLATNIX_DEBUG=1` logs
+   `session type: XDG_SESSION_TYPE=<old> -> <new>` when it changes.
+
+   *Why.* Flatpak passes the host's value, also to an app that has only
+   one of the two displays (`flatpak-run-wayland.c` unsets only
+   `WAYLAND_DISPLAY`/`WAYLAND_SOCKET`, `flatpak-run-x11.c` only `DISPLAY`).
+   Chromium picks its Ozone platform from this variable alone
+   (`ui/linux/display_server_utils.cc`, `SetOzonePlatformForLinuxIfNeeded`:
+   `wayland` if it is `wayland`, else `x11`; Chromium 140 to 156, i.e.
+   Electron 38 to 45, where `--ozone-platform=auto` is the default, and
+   older builds started with `--ozone-platform-hint=auto`, which
+   Electron's `ELECTRON_OZONE_PLATFORM_HINT=auto` set until Electron 38
+   removed the variable). Two failures follow: an app with only X11 on a
+   Wayland session (Flathub's `--socket=x11` without Wayland: 907 apps in
+   the database, 110 of them on an Electron or Chromium base,
+   docs/wayland-only.md §1; the X11 policy keeps their X11) picks Wayland and exits with "Failed to connect to Wayland display …
+   The platform failed to initialize"; an app with only Wayland (the X11
+   policy rewrote its `x11` to `fallback-x11`, docs/wayland-only.md §2)
+   on a session whose type is `tty` (a compositor started from a console
+   login) or unset (no logind) picks X11 and exits with "Missing X server
+   or $DISPLAY". Flathub apps avoid the first one with their own start
+   script (Flathub's `dev.ftb.ftb-app` passes `--ozone-platform=x11`);
+   flatnix runs the nixpkgs package, which has no such script. Chromium
+   157 changed the rule upstream to exactly this one (commit
+   `114ae267e6d7`, "Pick the Ozone platform whose display server can be
+   reached": the display that can be reached wins, the session type only
+   breaks ties), and step 6 applies it for every program in the sandbox,
+   whatever its Chromium version. It needs no knowledge of the app or its
+   toolkit. Other toolkits are not affected either way: GTK 3/4 and SDL
+   try their backends by connecting (`GDK_BACKEND` is never passed),
+   Firefox looks at `WAYLAND_DISPLAY`, Qt 5.15 and 6 order their platform
+   plugins by the session type but keep `xcb` resp. `wayland` as a
+   fallback (`qguiapplication.cpp`, `createPlatformIntegration`), so step
+   6 only saves them a failed attempt.
+
+   *Trade-off.* What: a sandbox with one display sees a session type that
+   differs from the host's. Risk: an app that reads `XDG_SESSION_TYPE` for
+   something other than choosing its display backend acts as on that
+   session type; for example, a screen recorder that uses the ScreenCast
+   portal only on `wayland` would grab the X server instead, which on a
+   Wayland session shows only Xwayland windows. Such an app has only X11
+   in its sandbox, so X11 capture is what it can do; the risk is a feature
+   that does less, not wider access (the variable grants nothing, and the
+   sandbox's sockets are unchanged). Default: on, for every app, with no
+   switch. Affected: apps with exactly one display in their sandbox, i.e.
+   x11-only apps on a Wayland session, and apps whose X11 the policy
+   withheld when the host's session type is not `wayland`. Choosing:
+   `apps.<name>.environment.XDG_SESSION_TYPE = "<value>"` sets the value
+   for one app (and `null` keeps it unset); flatnix then leaves it alone.
+   Recommended: keep the default; to run an x11-only app natively on
+   Wayland, grant Wayland (`apps.<name>.permissions = [ "--socket=wayland" ]`,
+   which the X11 policy then handles as for any app) instead of setting
+   the variable. Evidence: `launcher/src/run/env.rs`
+   (`session_type_names_the_only_display`), `vm-x11-policy` (the
+   session type for x11-only, Wayland-only, both and no display, under
+   host types `wayland`, `x11` and `tty`), `vm-electron` (an x11-only
+   Electron 45 app maps an Xwayland window with `--ozone-platform=x11`;
+   the same app with `XDG_SESSION_TYPE=wayland` in its own environment,
+   the sandbox environment before this step, exits with "Failed to
+   connect to Wayland display").
 
 ### 6.7 D-Bus proxy
 
@@ -2034,6 +2101,7 @@ wrapper's `exec` line names it) for such an app.
 | runtime `[Environment]` | **omitted** | layout-specific |
 | app `[Environment]` values pointing at `/app`, `/usr`, `/run/host` | **dropped** | unless overridden |
 | host environment | **stricter** | allowlist instead of a leak |
+| `XDG_SESSION_TYPE` | **different** | names the only display in the sandbox (`x11` or `wayland`) when there is exactly one; Flatpak passes the host's value, on which Chromium up to 156 picks a display it cannot reach (§6.6 step 6) |
 | writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
 | dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
 | p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
@@ -2196,6 +2264,32 @@ seccomp-bpf layer and file broker keep working inside flatnix (spawn.md §6).
 Its user, network and IPC namespaces and its `chroot` need the opt-in
 `apps.<name>.allowUserNamespaces` (I4, the `nsnomount` filter); README
 "Firefox-based browsers" weighs what that restores against what it costs.
+
+**Chromium's process singleton** (`chrome/browser/process_singleton_posix.cc`;
+Electron's `app.requestSingleInstanceLock()`) works as in Flatpak, with
+no flatnix code. The browser writes `SingletonLock` (a symlink to
+`<hostname>-<pid>`), `SingletonCookie` and `SingletonSocket` (a symlink to
+a socket in a directory under `$TMPDIR` or `/tmp`) into its profile
+directory, `~/.var/app/<appId>/config/<name>/` for an Electron app. A
+second launch of the same app runs in its own sandbox and pid namespace,
+but `/tmp` is the per-app directory shared by all instances of the app
+(§7, as in Flatpak), so it connects to the first instance's socket and
+hands its command line over (`vm-electron`). After a crash or SIGKILL the
+three links stay behind. The next start cannot connect to the dead socket
+and then checks the lock: it removes it as orphaned when its pid is not a
+running process whose executable is named like Chromium's
+(`IsChromeProcess` compares the basename of `/proc/<pid>/exe` with
+`chrome::kBrowserProcessExecutableName`, which is `chrome` on Linux, also
+in Electron, so for an Electron app every such lock is orphaned), or when
+the pid is the starting process itself or one of its ancestors
+(`IsSameChromeInstance`). In a sandbox the app usually has the same pid in
+every run (bwrap's init is pid 1), so a stale lock usually names the
+starting process itself and is removed by the second rule; Flatpak has the
+same pid layout and the same outcome. Only a browser whose executable is
+named `chrome` and that finds the lock's pid taken by another `chrome`
+process of its own sandbox would wait for it (and then kill it), as it
+would on the host. `vm-electron` kills an instance with SIGKILL, checks
+that the lock stays behind, and starts the app again.
 
 ### 9.3 FHS mode and Steam
 
