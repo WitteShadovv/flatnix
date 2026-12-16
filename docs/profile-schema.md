@@ -139,9 +139,15 @@ contains a port and must not reinterpret them:
 * `environment`: values from the Flathub layer that point at `/app`, `/usr`,
   `/lib*`, `/bin`, `/sbin` or `/run/host/` were dropped
   (`match.dropped`). Values from overrides are kept as given.
-  `unset-environment` entries become `null`.
+  `unset-environment` entries become `null`. Names are keys of
+  `/.flatpak-info`'s `[Environment]`, so the launcher refuses a profile
+  with a name a key file cannot hold as written (empty, `=`, `[`, `]`, a
+  control character, `#` or a space at the start, a space at the end; the
+  schema says the same). Flatpak would set such a variable and leave it out
+  of `/.flatpak-info`; the builder refuses it already.
 * `policies`, `usb` and `dconf` have no bwrap effect. They are written to
-  `/.flatpak-info` for portals and GLib.
+  `/.flatpak-info` for portals and GLib, so policy subsystems and keys and
+  dconf keys follow the same key-file rules.
 * `extraBinds` is a flatnix extension. It is not written to
   `/.flatpak-info`, so prefer `--filesystem` overrides, which portals can see.
   `src` and `dest` accept `/abs`, `~/…` and `$XDG_RUNTIME_DIR/…`. `dest`

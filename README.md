@@ -844,7 +844,12 @@ option (use `--env`), and instead of a list file write
 `"--usb-list=${builtins.readFile ./usb-devices}"`. Anything else, an unknown
 filesystem mode suffix (`:rwx`, `:RO`; only `:ro`, `:rw` and `:create`), or
 a path that would expose flatnix's or Flatpak's bookkeeping, is rejected
-when the configuration is evaluated or built.
+when the configuration is evaluated or built. So are names that
+`/.flatpak-info` cannot hold as written, which Flatpak accepts and then
+leaves out of that file: an `--env`/`--unset-env` name that is empty or has
+a control character, `[`, a leading `#` or a space at either end, and an
+`--add-policy`/`--remove-policy` key whose subsystem or key is not a valid
+key-file name.
 
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID (or globally) also apply to the flatnix app at launch; grants in those
@@ -1703,6 +1708,7 @@ nix flake check --option allow-import-from-derivation false   # also proves eval
 nix build .#checks.x86_64-linux.vm-sandbox -L                 # one check
 nix fmt                              # nixfmt
 just                                 # lists the lint, unit-test and VM-test tasks (inside the dev shell)
+just fuzz 60                         # every fuzz target of the launcher's parsers for 60 s (launcher/fuzz/README.md)
 ```
 
 How to contribute (dev shell, git hooks, branches, commit messages) is in
@@ -1716,6 +1722,7 @@ Checks:
 |---|---|
 | `launcher`, `launcher-probe` | the Rust launcher with `cargo test` |
 | `seccomp-filters`, `seccomp-behaviour` | the 16 filters, each exercised under bwrap |
+| `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the DB package; parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
@@ -1743,6 +1750,7 @@ add `inputs.flatnix.inputs.home-manager.follows = "";`.
 flake.nix               packages, lib, modules, overlay, checks, devShell
 launcher/               flatnix-run (Rust): profile → bwrap argv, instance dir, D-Bus proxy, Wayland, portals
   profile.schema.json   the profile format (docs/profile-schema.md)
+  fuzz/                 cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/                    wrapPackage & co (Nix) and the wrapper builder flatnix-mkprofile (lib/mkprofile, Python)
   data/                 curated app-ID aliases, built-in excludes, nixpkgs-specific permission fixes
 modules/                NixOS and Home Manager modules (shared options in common-options.nix)
@@ -1752,6 +1760,7 @@ tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
+nix/fuzzshell.nix       the fuzzing shell (`nix develop .#fuzz`: cargo-fuzz, GLib)
 docs/                   architecture (decisions, parity table), interfaces, profile schema
 ```
 

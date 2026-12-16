@@ -73,7 +73,7 @@ Sections are ordered by the highest priority they contain.
 
 - [ ] **Independent human security review** — a review of the launcher, the profile builder and the module guards by someone outside the project (P1, L)
 - [ ] **aarch64 VM tests and hardware runs** — today aarch64 is built only. Needs a KVM-capable runner or real hardware, and a byte comparison of the aarch64 seccomp filters (P1, M) [README status note; `.github/workflows/ci.yml`]
-- [ ] **Fuzz the launcher parsers** — `keyfile.rs`, `profile.rs`, `overrides.rs` and the shim parser (cargo-fuzz). Run the C seccomp generator under ASAN (P1, M)
+- [ ] **Fuzz the launcher parsers** — `keyfile.rs`, `profile.rs`, `overrides.rs` and the shim parser (cargo-fuzz). Run the C seccomp generator under ASAN (P1, M) [IN PROGRESS: `test/fuzz-parsers`; the shim's `gshell.rs` and strict key-file parser of `feat/flatpak-shim` get targets once it is merged]
 - [ ] **Real-hardware GPU tests** — Intel, AMD, NVIDIA, Mali and `/dev/kfd`. Only Mesa software rendering is tested (P2, M) [README Known gaps]
 - [ ] **Untested forwarding paths** — pcsc, cups, gpg-agent, ssh-auth, real PulseAudio, real Xorg and remote X11, `per-app-dev-shm`, systemd scope naming, setuid-bwrap refusal (P2, M) [README:202-213]
 - [ ] **`flatpak kill` and `enter` tests** (P2, S) [rm2 §4]

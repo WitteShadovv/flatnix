@@ -18,7 +18,7 @@
 // (user) and merges it over the profile's already-merged permissions.
 
 use crate::context::Context;
-use crate::keyfile::KeyFile;
+use crate::keyfile::{is_glib_key_name, is_glib_space, KeyFile};
 use crate::util;
 
 /// Files larger than this are refused (Flatpak has no limit; a 64 KiB cap
@@ -64,32 +64,6 @@ fn read_file(path: &str, uid: u32) -> Result<Option<String>, String> {
     Ok(Some(s))
 }
 
-/// `g_ascii_isspace` (GLib's keyfile parser trims with it; `\v` is not
-/// one).
-fn is_glib_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')
-}
-
-/// `g_key_file_is_key_name`: no empty name, no `=`, `[`, `]` in it, no space
-/// at either end, then an optional `[locale]` of alphanumerics and `-_.@`.
-fn is_key_name(k: &str) -> bool {
-    let name_end = k.find(['=', '[', ']']).unwrap_or(k.len());
-    let name = &k[..name_end];
-    if name.is_empty() || name.starts_with(' ') || name.ends_with(' ') {
-        return false;
-    }
-    let rest = &k[name_end..];
-    if rest.is_empty() {
-        return true;
-    }
-    rest.strip_prefix('[')
-        .and_then(|r| r.strip_suffix(']'))
-        .is_some_and(|loc| {
-            loc.chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
-        })
-}
-
 /// Check `data` the way `g_key_file_load_from_data` does before Flatpak
 /// merges an override file (flatpak_load_override_keyfile): every line is a
 /// comment, a blank line, a group header or a `key=value` pair inside a
@@ -105,8 +79,15 @@ pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
     if data.ends_with('\n') {
         lines.pop();
     }
+    // a `\r` is dropped only before a `\n` (not at the end of a file
+    // without a final newline)
+    let terminated = lines.len() - usize::from(!data.ends_with('\n'));
     for (n, raw) in lines.iter().enumerate() {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let line = if n < terminated {
+            raw.strip_suffix('\r').unwrap_or(raw)
+        } else {
+            raw
+        };
         let l = line.trim_start_matches(is_glib_space);
         let bad = |what: &str| Err(format!("line {}: {}: {:?}", n + 1, what, line));
         if l.is_empty() || l.starts_with('#') {
@@ -134,7 +115,7 @@ pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
             return bad("key file does not start with a group");
         }
         let key = l[..eq].trim_end_matches(is_glib_space);
-        if !is_key_name(key) {
+        if !is_glib_key_name(key) {
             return bad("invalid key name");
         }
         let value = l[eq + 1..].trim_start_matches(is_glib_space);
@@ -277,8 +258,14 @@ mod tests {
             ("[Context]\n k ey [x y]=1\n", "invalid key name"),
             ("[Context]\nk]=1\n", "invalid key name"),
             ("[Context]\nk[a]b=1\n", "invalid key name"),
+            // a combining mark in a locale: GLib refuses it (found by the
+            // fuzz target overrides_glib; Rust's is_alphanumeric took it)
+            ("[Context]\nk[\u{1924}]=1\n", "invalid key name"),
             ("[Context]\nEncoding=latin1\n", "unsupported encoding"),
             ("[A]\n[B]\n[A]\nEncoding=latin1\n", "unsupported encoding"),
+            // \r only before \n: a last line without one keeps it (found by
+            // the fuzz target overrides_glib)
+            ("[Context]\n[A] \r", "not a key-value pair"),
         ] {
             let e = check_keyfile_syntax(bad).unwrap_err();
             assert!(e.contains(why), "{:?}: {}", bad, e);

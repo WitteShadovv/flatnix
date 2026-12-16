@@ -170,6 +170,8 @@
       devShells = forAllSystems (
         _system: pkgs: {
           default = pkgs.callPackage ./nix/devshell.nix { };
+          # cargo-fuzz for launcher/fuzz (`just fuzz`)
+          fuzz = pkgs.callPackage ./nix/fuzzshell.nix { };
         }
       );
 
