@@ -485,7 +485,38 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
             return Err(Error::usage(format!("extraBinds: source {} is forbidden", src)));
         }
     }
+    if let Some(ov) = user_overrides_real(h) {
+        if util::has_path_prefix(&src_real, &ov) {
+            return Err(Error::usage(format!(
+                "extraBinds: source {} is in the permission override directory {}, which is never exported",
+                src, ov
+            )));
+        }
+    }
     Ok(())
+}
+
+/// [+] realpath of the user's runtime override directory, if it exists.
+fn user_overrides_real(h: &Host) -> Option<String> {
+    util::realpath(&format!("{}/flatnix/overrides", h.data_home))
+}
+
+/// [+] The `--tmpfs` that keeps the runtime override directory masked
+/// below a bind of one of its parents (`src` at `dest`), as export_context
+/// masks it below a filesystem grant (security audit 2026-12-16): an
+/// extraBinds entry `~/.local/share` must not show it read-write.
+fn overrides_mask_below(h: &Host, src: &str, dest: &str) -> Option<String> {
+    let ov = user_overrides_real(h)?;
+    let src_real = util::realpath(src)?;
+    if ov != src_real && util::has_path_prefix(&ov, &src_real) {
+        Some(format!(
+            "{}{}",
+            dest.trim_end_matches('/'),
+            &ov[src_real.trim_end_matches('/').len()..]
+        ))
+    } else {
+        None
+    }
 }
 
 /// What cli mode computed before the sandbox is assembled.
@@ -747,6 +778,21 @@ fn prepare_full(
     let bwrap_unprivileged = bwrap_st.st_mode & libc::S_ISUID == 0;
 
     let mut session = portal::Session::default();
+    // [+] The session proxy lets the app own `<appId>.*`. For an ID only
+    // the package chose, nobody else may own a name there now: that would
+    // let the app talk to (or replace) a host service or another app
+    // (security audit 2026-12-16; reserved namespaces are refused when the
+    // profile is loaded).
+    if !dry && profile.match_.source != "flathub" && profile.match_.method != "override" {
+        if let Some(name) = portal::foreign_name_in_subtree(&mut session, &app_id) {
+            return Err(Error::setup(format!(
+                "app ID {} of package {} (match {}/{}) covers the bus name {}, which another \
+                 program owns; the app could talk to it as its own. Set \
+                 security.flatnix.apps.<name>.appId to use another ID",
+                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
+            )));
+        }
+    }
     let real_rt = h.real_rt.clone();
     let mut usb_portal: Option<bool> = None;
     let mut evaluator = |cond: u32| -> bool {
@@ -1235,7 +1281,7 @@ fn prepare_full(
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
     bw.add_fd_arg("--seccomp", "seccomp", FdSource::Owned(seccomp_fd), None);
     // monitor
-    match portal::request_session(&mut session) {
+    match portal::request_session(&mut session).map(|sd| portal::checked_session_data(sd, &h.real_rt, h.uid)) {
         Some(sd) => {
             if let Some(mp) = &sd.monitor_path {
                 bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
@@ -1578,6 +1624,19 @@ fn prepare_full(
         bw.add_runtime_dir_member("app");
     }
     ex.append_bwrap_args(&mut bw, home_tmpfs.as_deref());
+    // [+] Host paths the exports hide (export_context): the permission
+    // override directory and Flatpak's user directory. The mirror binds
+    // below show xdg-* subpaths a second time, at the app's own XDG
+    // directories, so they get the same refusal and mask there (security
+    // audit 2026-12-16).
+    let hidden: Vec<String> = [
+        format!("{}/flatnix/overrides", h.data_home),
+        std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
+    ]
+    .iter()
+    .filter_map(|p| util::realpath(p))
+    .collect();
+    let rt_guard = [h.real_rt.clone(), h.runtime_dir.clone()];
     for (fs, mode) in &ctx.filesystems {
         let Some((prefix, rest)) = xdg_user_dir_prefix(fs) else {
             continue;
@@ -1602,7 +1661,27 @@ fn prepare_full(
             } else {
                 "--bind"
             };
-            add_bind_arg(&mut bw, opt, &xdg_path, &in_app);
+            // [+] bwrap resolves the source again: judge where it leads.
+            let Some(real) = util::realpath(&xdg_path) else {
+                continue;
+            };
+            if let Some(why) = mirror_refusal(&real, base_dir, &hidden, &rt_guard) {
+                crate::warn(&format!("Not sharing \"{}\" with sandbox: {}", xdg_path, why));
+                continue;
+            }
+            if add_bind_arg(&mut bw, opt, &real, &in_app) {
+                let dest = util::build_filename(
+                    &util::realpath(&util::dirname(&in_app)).unwrap_or_else(|| util::dirname(&in_app)),
+                    &util::basename(&in_app),
+                );
+                for hp in hidden
+                    .iter()
+                    .filter(|hp| *hp != &real && util::has_path_prefix(hp, &real))
+                {
+                    let rel = &hp[real.len()..];
+                    bw.add(&["--tmpfs", &format!("{}{}", dest, rel)]);
+                }
+            }
         }
     }
     let config_sub = if is_cli { ".config" } else { "config" };
@@ -1733,7 +1812,7 @@ fn prepare_full(
         bw.add(&["--ro-bind", r, "/run/host/share/icons"]);
     }
     if gui && util::exists(&user_icons) {
-        bw.add(&["--ro-bind", &user_icons, "/run/host/user-share/icons"]);
+        bind_user_dir(&mut bw, &mut theme_binds, &user_icons, "/run/host/user-share/icons");
     }
     for (i, d) in user_profiles.iter().enumerate().filter(|_| gui) {
         for (name, real) in profile_icon_themes(d) {
@@ -1816,6 +1895,9 @@ fn prepare_full(
             ro_bind(&mut bw, opt, &src, &dest);
         } else {
             bw.add(&[opt, &src, &dest]);
+        }
+        if let Some(mask) = overrides_mask_below(&h, &src, &dest) {
+            bw.add(&["--tmpfs", &mask]);
         }
     }
     if let Some(pd) = &probe {
@@ -2231,20 +2313,49 @@ fn basename_bytes(path: &[u8]) -> &[u8] {
     }
 }
 
-/// `flatpak_bwrap_add_bind_arg`: resolve the destination's parent on the host.
-fn add_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str) {
+/// `flatpak_bwrap_add_bind_arg`: resolve the destination's parent on the
+/// host. Returns whether the bind was added.
+fn add_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str) -> bool {
     let parent = util::dirname(dest);
     match util::realpath(&parent) {
         Some(r) => {
             let d = util::build_filename(&r, &util::basename(dest));
             bw.add(&[opt, src, &d]);
+            true
         }
-        None if bw.dry => bw.add(&[opt, src, dest]),
-        None => crate::warn(&format!(
-            "Unable to resolve bind mount destination parent directory {}, skipping mount",
-            parent
-        )),
+        None if bw.dry => {
+            bw.add(&[opt, src, dest]);
+            true
+        }
+        None => {
+            crate::warn(&format!(
+                "Unable to resolve bind mount destination parent directory {}, skipping mount",
+                parent
+            ));
+            false
+        }
     }
+}
+
+/// [+] Why the Flatpak-compatible mirror of an `xdg-data/<sub>` (config,
+/// cache) grant at the app's own XDG directory must not bind `real` (the
+/// source's realpath), or None. The source must stay inside its XDG base
+/// directory (or lead into the store), must not be in or around the
+/// runtime directory, and must not be a path the exports hide or lie
+/// inside one (`hidden`, realpaths; a hidden path *below* the source gets a
+/// tmpfs at the mirrored destination instead).
+fn mirror_refusal(real: &str, base_dir: &str, hidden: &[String], rt_guard: &[String]) -> Option<String> {
+    let base = util::realpath(base_dir).unwrap_or_else(|| base_dir.to_string());
+    if util::store_root(real).is_none() && !util::has_path_prefix(real, &base) {
+        return Some(format!("it leads to {}, outside {}", real, base));
+    }
+    if theming::guarded(real, rt_guard) {
+        return Some(format!("it leads to {}, in or around the runtime directory", real));
+    }
+    if let Some(hp) = hidden.iter().find(|hp| util::has_path_prefix(real, hp)) {
+        return Some(format!("{} is never exported", hp));
+    }
+    None
 }
 
 /// `file:` URI (after the scheme) to raw path bytes. Accepts the forms
@@ -3077,6 +3188,34 @@ fn alsa_entries() -> Vec<(String, String)> {
     v
 }
 
+/// [+] Bind a directory of the user's that a sandboxed app may be allowed
+/// to write (the font directories, the fontconfig cache, the icon
+/// directory) read-only at `dest`. Flatpak binds these by path, so bwrap
+/// follows whatever symlink is there at launch: an app with `xdg-cache`
+/// could replace `~/.cache/fontconfig` with a link to the session bus
+/// socket or to `$HOME` and get it mounted in the next sandbox (security
+/// audit 2026-12-16). As host theming does (ThemeBinds), the path itself
+/// may be a symlink only into the store; the target is opened without
+/// following symlinks and bound by fd, must be a directory, and nothing
+/// in, below or above the runtime directory is mounted.
+fn bind_user_dir(bw: &mut Bwrap, binds: &mut ThemeBinds, src: &str, dest: &str) -> bool {
+    let (Some(st), Some(real)) = (util::lstat(src), util::realpath(src)) else {
+        return false;
+    };
+    if util::is_type(&st, libc::S_IFLNK) && util::store_root(&real).is_none() {
+        crate::warn(&format!(
+            "not mounting {}: it is a symlink to {}, outside the store",
+            src, real
+        ));
+        return false;
+    }
+    if !util::is_dir(&real) {
+        crate::warn(&format!("not mounting {}: not a directory", src));
+        return false;
+    }
+    binds.bind(bw, &real, dest)
+}
+
 /// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts plus the
 /// user font dirs at Flatpak's paths, and a fonts.conf tying them together.
 fn add_font_args(bw: &mut Bwrap, h: &Host) {
@@ -3097,26 +3236,29 @@ fn add_font_args(bw: &mut Bwrap, h: &Host) {
             .replace('>', "&gt;")
             .replace('"', "&quot;")
     };
-    if util::exists(&f1) {
-        bw.add(&["--ro-bind", &f1, "/run/host/user-fonts"]);
+    // [+] bound like host theming's sources (bind_user_dir): an app that
+    // may write ~/.local/share or ~/.cache must not turn one of these into
+    // a link to another host path for the next sandbox.
+    let mut binds = ThemeBinds::new(vec![h.real_rt.clone(), h.runtime_dir.clone()]);
+    let has_f1 = util::exists(&f1) && bind_user_dir(bw, &mut binds, &f1, "/run/host/user-fonts");
+    if has_f1 {
         xml.push_str(&format!(
             "\t<remap-dir as-path=\"{}\">/run/host/user-fonts</remap-dir>\n",
             esc(&f1)
         ));
     }
     if util::exists(&f2) {
-        let dest = if util::exists(&f1) {
+        let dest = if has_f1 {
             "/run/host/user-fonts-legacy"
         } else {
             "/run/host/user-fonts"
         };
-        bw.add(&["--ro-bind", &f2, dest]);
-        xml.push_str(&format!("\t<remap-dir as-path=\"{}\">{}</remap-dir>\n", esc(&f2), dest));
+        if bind_user_dir(bw, &mut binds, &f2, dest) {
+            xml.push_str(&format!("\t<remap-dir as-path=\"{}\">{}</remap-dir>\n", esc(&f2), dest));
+        }
     }
     let fc = format!("{}/fontconfig", h.cache_home);
-    if util::exists(&fc) {
-        bw.add(&["--ro-bind", &fc, "/run/host/user-fonts-cache"]);
-    } else {
+    if !(util::exists(&fc) && bind_user_dir(bw, &mut binds, &fc, "/run/host/user-fonts-cache")) {
         bw.add(&[
             "--tmpfs",
             "/run/host/user-fonts-cache",
@@ -3386,6 +3528,57 @@ mod tests {
     /// Security review F1: a theme entry checked as a real directory and
     /// swapped for a symlink (to the runtime directory) before the mount is
     /// not mounted; the checked one is bound by fd, never by path.
+    /// Security audit 2026-12-16: the user font, font cache and icon
+    /// directories are bound by fd, never through a link out of the store.
+    #[test]
+    fn user_dir_binds_refuse_planted_links() {
+        let d = std::env::temp_dir().join(format!("flatnix-udir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let rt = format!("{}/run/user/1000", d);
+        std::fs::create_dir_all(&rt).unwrap();
+        std::fs::create_dir_all(format!("{}/cache/fontconfig", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/home", d)).unwrap();
+        let mut binds = ThemeBinds::new(vec![rt.clone()]);
+        let mut bw = Bwrap::new(true);
+        assert!(bind_user_dir(
+            &mut bw,
+            &mut binds,
+            &format!("{}/cache/fontconfig", d),
+            "/x"
+        ));
+        assert_eq!(bw.render_dry()[0], "--ro-bind-fd");
+        for target in [rt.clone(), format!("{}/home", d)] {
+            let link = format!("{}/cache/link", d);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let mut bw = Bwrap::new(true);
+            assert!(!bind_user_dir(&mut bw, &mut binds, &link, "/x"), "{}", target);
+            assert!(bw.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security audit 2026-12-16: the mirror of an xdg-* subpath grant at
+    /// the app's own XDG directory follows the exports' rules.
+    #[test]
+    fn xdg_mirror_refusals() {
+        let base = "/home/u/.local/share";
+        let hidden = vec![format!("{}/flatnix/overrides", base), format!("{}/flatpak", base)];
+        let rt = vec!["/run/user/1000".to_string()];
+        let r = |p: &str| mirror_refusal(p, base, &hidden, &rt);
+        assert!(r("/home/u/.local/share/foo").is_none());
+        // a parent of a hidden path: bound, with a tmpfs at the mirror
+        assert!(r("/home/u/.local/share/flatnix").is_none());
+        assert!(r("/home/u/.local/share/flatnix/overrides").is_some());
+        assert!(r("/home/u/.local/share/flatnix/overrides/x").is_some());
+        assert!(r("/home/u/.local/share/flatpak/exports").is_some());
+        assert!(r("/home/u").is_some());
+        assert!(r("/run/user/1000/bus").is_some());
+        assert!(r("/run").is_some());
+    }
+
     #[test]
     fn theme_binds_survive_a_swapped_entry() {
         let d = std::env::temp_dir().join(format!("flatnix-tbind-{}", std::process::id()));
