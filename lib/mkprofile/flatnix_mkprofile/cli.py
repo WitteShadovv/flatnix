@@ -336,6 +336,7 @@ GROUP_KEYS = (
     "hostTheming",
     "x11",
     "landlock",
+    "dynamicLauncher",
     "layers",
     "launcher",
     "launcherDefault",
@@ -616,6 +617,12 @@ def _row_lines(r, spawn=None):
                     if ident
                     else ""
                 )
+            )
+        if g.get("dynamicLauncher") and not g.get("passthrough"):
+            # architecture.md 6.7: opt-in per app
+            flags.append(
+                "CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher):"
+                " the app can add launchers to the menu"
             )
         off = spawn_off_check(g, spawn)
         if off:

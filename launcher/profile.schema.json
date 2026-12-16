@@ -426,6 +426,7 @@
         "hostTheming": { "type": "boolean", "description": "Expose the host's GTK themes, icon/cursor themes in the home directory and toolkit configuration (GTK settings.ini/gtk.css, qt5ct/qt6ct, Kvantum, kdeglobals) read-only (architecture.md 6.13). Absent = true." },
         "x11": { "enum": ["flatpak", "wayland-preferred", "deny"], "description": "X11 policy (wayland-only.md 2). The launcher refuses a context that contradicts it and applies it again after runtime overrides. Absent = flatpak." },
         "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },
+        "dynamicLauncher": { "type": "boolean", "description": "Let the app call the DynamicLauncher portal (org.freedesktop.portal.DynamicLauncher; architecture.md 6.7). Absent = false: the session-bus proxy allows every other portal interface." },
         "userNamespaces": { "type": "boolean", "description": "Allow user namespaces (apps.<name>.allowUserNamespaces, opt-in): no --disable-userns, the flatnix-only nsnomount seccomp variant: namespaces and chroot, no mount syscalls (I4 exception; README Firefox-based browsers). Absent = false." },
         "extraEnvPassthrough": {
           "type": "array",

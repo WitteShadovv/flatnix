@@ -14,6 +14,7 @@
 #
 # Only the build-time subset is ported: nothing here touches the host.
 
+import fnmatch
 import re
 
 SHARES = ["network", "ipc"]
@@ -1101,6 +1102,20 @@ PERSIST_LOCATIONS = {
         ".gitconfig",
         ".ssh",
         ".gnupg",
+        # more shell start-up files, programs on PATH in many setups
+        ".bashrc.d",
+        ".kshrc",
+        ".mkshrc",
+        "bin",
+        # browser and mail client profiles (extensions, native-messaging
+        # manifests, user.js)
+        ".mozilla",
+        ".librewolf",
+        ".waterfox",
+        ".floorp",
+        ".thunderbird",
+        # window manager configuration with exec lines
+        ".i3",
     ),
     "xdg-config": (
         "autostart",
@@ -1109,6 +1124,41 @@ PERSIST_LOCATIONS = {
         "plasma-workspace",
         "git",
         "fish",
+        "autostart-scripts",
+        "uwsm",
+        # GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell
+        # extensions)
+        "gtk-3.0",
+        "xsettingsd",
+        "dconf",
+        "gnupg",
+        # compositor and window manager configuration with exec lines
+        "sway",
+        "niri",
+        "hypr",
+        "labwc",
+        "river",
+        "i3",
+        "openbox",
+        "wayfire.ini",
+        # audio, VR and overlay configuration that runs programs or loads
+        # libraries
+        "pipewire",
+        "wireplumber",
+        "openxr",
+        "openvr",
+        "MangoHud",
+        "libinput-gestures.conf",
+        # browser profiles (extensions, native-messaging manifests)
+        "chromium",
+        "chrome",
+        "google-chrome*",
+        "BraveSoftware",
+        "microsoft-edge*",
+        "vivaldi*",
+        "opera*",
+        "mozilla",
+        "librewolf",
     ),
     "xdg-data": (
         "applications",
@@ -1124,8 +1174,23 @@ PERSIST_LOCATIONS = {
         "plasma",
         "kwin",
         "nautilus/scripts",
+        # shell and file manager extensions, shell completions
+        "gnome-shell",
+        "cinnamon",
+        "nautilus-python",
+        "bash-completion",
+        "zsh",
     ),
 }
+
+# Grants that reach a location the host runs code from wherever they are:
+# native-messaging manifests (also under another app's ~/.var/app/<id>),
+# and the Steam client's own tree (steam.sh and the client), not its
+# libraries.
+_PERSIST_ANYWHERE_RE = re.compile(
+    r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)$"
+)
 
 
 def _home_relative(fs):
@@ -1161,8 +1226,13 @@ def persist_location(fs):
     if base == "home":
         locs += [".config/" + x for x in PERSIST_LOCATIONS["xdg-config"]]
         locs += [".local/share/" + x for x in PERSIST_LOCATIONS["xdg-data"]]
+    parts = rel.split("/")
     for loc in locs:
-        if rel == loc or rel.startswith(loc + "/") or loc.startswith(rel + "/"):
+        lp = loc.split("/")
+        n = min(len(parts), len(lp))
+        # the location, something below it, or a directory above it (a
+        # `*` in a location matches within one path component)
+        if all(fnmatch.fnmatchcase(parts[i], lp[i]) for i in range(n)):
             return f"{base}/{loc}"
     return None
 
@@ -1187,6 +1257,8 @@ def escape_filesystem_reason(fs, mode):
         loc = persist_location(fs)
         if loc:
             return f"writable location whose contents the host runs or loads ({loc})"
+        if _PERSIST_ANYWHERE_RE.match(fs):
+            return "writable location whose contents the host runs or loads"
     return None
 
 

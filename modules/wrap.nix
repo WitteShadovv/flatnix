@@ -59,6 +59,7 @@ let
       hostTheming
       x11
       landlock
+      dynamicLauncher
       allowUserNamespaces
       ;
     extraBinds = map (b: {

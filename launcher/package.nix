@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# flatnix-run, flatnix-spawn (+ the flatnix-profile-tool debug binary),
+# flatnix-run, flatnix-spawn, flatpak-shim (+ the flatnix-profile-tool debug binary),
 # docs/interfaces.md 1.
 # `withProbeHook = true` builds `flatnix-run-probe` (honours FLATNIX_PROBE;
 # tests only, never the module default).

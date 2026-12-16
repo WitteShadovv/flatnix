@@ -33,12 +33,12 @@ Sections are ordered by the highest priority they contain.
 
 ## `flatpak` shim and portals that write `flatpak run`
 
-- [ ] **Require store-backed profiles in the shim** — `find_profile` must check that the profile's realpath is in `/nix/store`. Today it takes the first `XDG_DATA_DIRS` match. Do this before installing the shim (P1, S) [rm2 §0 Security; `launcher/src/shim.rs:93-107`]
-- [ ] **Install and wire the `flatpak` shim** — a profile index plus module wiring, so `flatpak run <flatnix id>` starts the flatnix app instead of a same-ID Flatpak or an error (P1, S) [rm2 §0]
-- [ ] **Background portal / autostart** — works once the shim is wired. Add a VM test for `RequestBackground` and the background monitor (P1, S) [rm2 §1]
-- [ ] **DynamicLauncher portal** — works once the shim is wired. Add a VM test (P1, S) [rm2 §2]
-- [ ] **Native `ps`/`kill` in the shim** — for systems without a real Flatpak (P2, S) [rm2 §4]
-- [ ] **Shim option handling** — document or stop silently ignoring `--installation=`, `--branch=` and `--arch=` (P3, S) [`shim.rs:71-75`]
+- [x] **Require store-backed profiles in the shim** — profiles come only from store-backed app indexes named by the shim's store configuration; the index and every profile must resolve into `/nix/store`, `XDG_DATA_DIRS` is not searched (P1, S) [DONE: `feat/flatpak-shim`; arch §6.15]
+- [x] **Install and wire the `flatpak` shim** — `/etc/flatnix/apps.json` (NixOS, per-user sections) or a store index (standalone HM); `flatpakShim.enable`: on without Flatpak, opt-in next to it with a warning (P1, S) [DONE: `feat/flatpak-shim`; arch §6.15]
+- [x] **Background portal / autostart** — `vm-background`: `RequestBackground`, systemd-xdg-autostart-generator, the background monitor (`BackgroundApps`, `SetStatus`, kill without permission) (P1, S) [DONE: `feat/flatpak-shim`; rm2 §1]
+- [x] **DynamicLauncher portal** — `vm-background`: `PrepareInstall`/`Install`, the portal's `Launch` and `gio launch` (P1, S) [DONE: `feat/flatpak-shim`; rm2 §2]
+- [x] **Native `ps`/`kill` in the shim** — for systems without a real Flatpak; flatnix instances only, `kill` verifies the sandbox's `/.flatpak-info` (P2, S) [DONE: `feat/flatpak-shim`; rm2 §4]
+- [x] **Shim option handling** — `--arch` must match, `--branch`/`--installation`/`--user`/`--system` are documented no-ops, every other option is refused (P3, S) [DONE: `feat/flatpak-shim`; README "Background apps, autostart and launchers"]
 
 ## Updates, identity and Flathub DB trust
 
@@ -76,7 +76,7 @@ Sections are ordered by the highest priority they contain.
 - [ ] **Fuzz the launcher parsers** — `keyfile.rs`, `profile.rs`, `overrides.rs` and the shim parser (cargo-fuzz). Run the C seccomp generator under ASAN (P1, M) [IN PROGRESS: `test/fuzz-parsers`; the shim's `gshell.rs` and strict key-file parser of `feat/flatpak-shim` get targets once it is merged]
 - [ ] **Real-hardware GPU tests** — Intel, AMD, NVIDIA, Mali and `/dev/kfd`. Only Mesa software rendering is tested (P2, M) [README Known gaps]
 - [ ] **Untested forwarding paths** — pcsc, cups, gpg-agent, ssh-auth, real PulseAudio, real Xorg and remote X11, `per-app-dev-shm`, systemd scope naming, setuid-bwrap refusal (P2, M) [README:202-213]
-- [ ] **`flatpak kill` and `enter` tests** (P2, S) [rm2 §4]
+- [ ] **`flatpak enter` test** — `kill` is covered by `vm-background` (native) and `vm-background-flatpak` (real flatpak) (P2, S) [rm2 §4]
 - [ ] **`flatpak-spawn --host` positive test** — a VM test with an explicit `--talk-name=org.freedesktop.Flatpak` grant. Also fix rm2 §3a, because `flatpak-spawn` is already on the sandbox `PATH` via `flatpak-xdg-utils` (P2, S) [`lib/wrapPackage.nix:44,236`; rm2 §3a]
 - [ ] **USB portal test** — `--usb`/`--nousb` lists, `has-usb-portal`, `--device=usb` (P2, M)
 - [ ] **CI hardening** — run `nix flake check --option allow-import-from-derivation false`, and run `seccomp/tests/compare-with-flatpak.sh` and the probe parity diff on a schedule (P2, S) [`justfile`; `tests/probe/PARITY.md`]

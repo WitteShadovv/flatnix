@@ -53,6 +53,74 @@ The first release (v1). Everything below is new.
   (flatnix's own portal), `vm-spawn-intercept` (the opt-in),
   `eval-spawn-modes`, `spawn-report` and `eval-spawn-portal-version`.
 
+### Background portal, autostart and DynamicLauncher (v2)
+
+- A `flatpak` shim (`security.flatnix.flatpakShim.enable`,
+  docs/architecture.md §6.15) first in `PATH`: the `flatpak run` command
+  lines that xdg-desktop-portal writes for the Background portal
+  (autostart at login) and the DynamicLauncher portal (app-installed
+  launchers) start flatnix apps in their sandbox; every other `flatpak`
+  call reaches the real `flatpak` with its arguments unchanged.
+- Profiles come only from store-backed app indexes
+  (`/etc/flatnix/apps.json` on NixOS, with per-user sections for
+  `users.users.<name>.packages` and Home Manager; a store index in
+  standalone Home Manager); an index or profile outside `/nix/store` is
+  refused, as is an app id two packages provide. The Exec line's arguments
+  are only the sandboxed command's arguments; `--command` must be in the
+  app's closure; options flatnix cannot honour (`--sandbox`,
+  `--filesystem=`, ...) and `--file-forwarding` exit 125 instead of being
+  ignored.
+- Defence in depth, a portal-written line runs only for the app its entry
+  names. The shim refuses `--file-forwarding` (no portal writes it) and, when it
+  was started from a desktop entry it can identify (GLib's launch, a
+  systemd-xdg-autostart-generator unit, also through a `Terminal=true`
+  entry's terminal), requires the invocation to be `flatpak run` of the
+  entry's `X-Flatpak`/`X-XDP-Autostart` app (no other flatnix or Flatpak
+  app, no other subcommand). Without such an entry (launchers and
+  autostart programs that set no signal), a line of the portals' form
+  (`flatpak run --command=…`) runs only if it is exactly the line of an
+  autostart entry or launcher the portals wrote for the requested app.
+  Desktop entries are read exactly as GLib reads them (ASCII whitespace,
+  group headers, `g_shell_parse_argv`); an entry with a key that only
+  looks like `X-Flatpak`/`X-XDP-Autostart` is refused. An app id that is
+  also an installed Flatpak is run by the real `flatpak`. Pass-through
+  keeps the caller's SIGPIPE disposition and gives the real flatpak
+  `flatpak` as argv[0].
+- On by default without a system Flatpak; with `services.flatpak.enable`
+  it is opt-in (`flatpakShim.enable = true` puts it in front of the
+  system's `flatpak`), with a warning naming what happens without it (the
+  lines reach the real Flatpak without the shim's checks). On NixOS its profile
+  comes before every other one in `PATH` (also the systemd user
+  manager's). Standalone Home Manager installs it but lets a host
+  `flatpak` take every call unless `flatpakShim.enable = true`; activation
+  warns, and also when the systemd user manager's `PATH` does not find the
+  shim first.
+- Without a real `flatpak`, the shim answers `flatpak ps` and
+  `flatpak kill` for flatnix instances itself (`kill` checks that the
+  process is that instance's sandbox).
+- DynamicLauncher is opt-in per app (defence in depth):
+  `apps.<name>.dynamicLauncher = true` (profile
+  `options.dynamicLauncher`). The session-bus proxy replaces Flatpak's
+  `--call=org.freedesktop.portal.*=*` with an allow-list of the portal
+  interfaces without `org.freedesktop.portal.DynamicLauncher` (plus the
+  standard `Properties`, `Introspectable` and `Peer` interfaces, so version
+  discovery keeps working) and keeps `*` for the other portal services
+  (documents, Flatpak, input methods, search); calls to that interface
+  get `AccessDenied`. Without the option, a session-bus `talk`/`own`
+  grant that covers a name of the portal's connection
+  (`org.freedesktop.portal.Desktop`, `org.freedesktop.background.Monitor`,
+  or a wildcard over them) is lowered to `see` with a warning, and an app
+  ID that covers one does not start. The report marks apps that opt in
+  with a `CHECK` (docs/architecture.md §6.7).
+- Tests: `cargo test` (argv parsing, lines naming another app, store-backed
+  lookup, pass-through), `eval-flatpak-shim`, `flatpak-shim-index`,
+  `vm-background` and `vm-background-flatpak` (RequestBackground,
+  systemd-xdg-autostart-generator, the background monitor and its kill,
+  `flatpak ps`/`kill`, DynamicLauncher Install/Launch for an app that opts
+  in and `AccessDenied` for one that does not while its other portal calls
+  work, planted autostart entries, lines naming another app or carrying
+  `--file-forwarding` through both portals).
+
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 
 - `security.flatnix.chromiumSandbox.{browsers,electron}` and
@@ -179,8 +247,14 @@ The first release (v1). Everything below is new.
   bus names).
 - Grants that let an app run code on the host (`org.freedesktop.Flatpak`,
   `org.freedesktop.systemd1`, raw bus sockets, container sockets, writes to
-  autostart, systemd or shell start-up locations) are never taken from
-  Flathub; the report lists them as `CHECK`.
+  autostart, systemd, D-Bus service, `~/.local/bin` or shell and session
+  start-up locations, or to a directory between them and `xdg-config`,
+  `xdg-data` or the home directory (whole `xdg-config`, `xdg-data` and
+  `~/.local` are broad grants, reported), and to other locations a host program runs or
+  loads code from: compositor, GTK, dconf, git/ssh/gpg configs, shell
+  extensions, browser profiles and native-messaging manifests, the user's
+  Flatpak and Steam client trees) are never taken from Flathub; the report
+  lists them as `CHECK`.
 - Flatpak parity: `/.flatpak-info`, instance directories shared with real
   Flatpak (`flatpak ps` lists flatnix apps), `xdg-dbus-proxy` in its own
   bwrap with Flatpak's filtering, the accessibility bus, the document portal
@@ -497,12 +571,6 @@ The first release (v1). Everything below is new.
   correctly, the override file check refuses the locale tags and the
   final `\r` GLib refuses, and the D-Bus reader bounds its recursion and
   refuses empty structs (`launcher/fuzz/README.md`).
-
-### Prototypes (not wired into the modules)
-
-- `flatpak-shim`, a `flatpak run <app-id>` dispatcher for flatnix apps
-  (`docs/roadmap-v2.md` section 0). It is built with the launcher but not
-  installed as `flatpak`.
 
 ### Licence
 

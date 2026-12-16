@@ -31,6 +31,12 @@ FIXDB = (
     else os.path.join(os.path.dirname(__file__), "fixtures", "db")
 )
 
+FULLDB = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "..", "db", "flathub-permissions.json")
+)
+
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
@@ -414,6 +420,175 @@ class DbLayer(unittest.TestCase):
         )
         self.assertTrue(all(d["reason"].startswith("host-escape grant") for d in dropped))
 
+    def test_escape_grants_parent_directories(self):
+        # a writable parent of an autostart/systemd/shell start-up location
+        # is that location too (whole xdg-config, xdg-data, ~/.local are
+        # broad grants instead: test_flathub_escape_grants_cover_desktop_shells);
+        # read-only and unrelated grants stay
+        for fs in (
+            "~/.local/bin",
+            "~/.local/bin/x",
+            "xdg-config/fish",
+            "~/.config/fish/conf.d",
+            "~/.config/plasma-workspace/env",
+            "xdg-data/dbus-1/services",
+            "~/.zlogin",
+            "~/.bash_login",
+            "~/.xprofile",
+            "~/.kshrc",
+            # host programs that load or run what is written there without
+            # the user running anything from it
+            "xdg-config/gtk-3.0",
+            "~/.config/gtk-3.0/settings.ini",
+            "xdg-config/dconf",
+            "~/.local/share/gnome-shell/extensions",
+            "~/.local/share/nautilus-python/extensions",
+            "xdg-config/sway",
+            "~/.config/niri",
+            "~/.mozilla",
+            "~/.mozilla/native-messaging-hosts",
+            "~/.config/chromium",
+            "xdg-config/google-chrome-beta/NativeMessagingHosts",
+            "~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+            "~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts",
+            "~/.ssh",
+            "~/.gnupg",
+            "~/.config/gnupg",
+            "~/.gitconfig",
+            "xdg-config/git",
+            "~/.local/share/bash-completion/completions",
+            "xdg-data/flatpak/overrides",
+            "~/.local/share/flatpak",
+            "~/.local/share/Steam",
+            "xdg-data/Steam",
+            "~/.steam",
+            "~/.steam/steam",
+            "xdg-config/openxr",
+            "xdg-config/MangoHud",
+            "xdg-config/pipewire",
+            "~/bin",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
+        for fs in (
+            "xdg-config/gtk-4.0",
+            "xdg-config/gitkraken",
+            "~/.config/foo",
+            "~/.local/share/Steam/steamapps",
+            "~/.steam/steam/userdata",
+            "~/.sshx",
+            "~/binx",
+            "xdg-data/NativeMessagingHostsX",
+            "xdg-data/foo",
+            "~/.local/state",
+            "~/.localx",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        for fs in ("xdg-config", "~/.config", "xdg-data", "~/.local", "~/.local/share"):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+            self.assertIn(fs, C.BROAD_FILESYSTEMS)
+        dropped = []
+        entry = {
+            "context": {
+                "filesystems": [
+                    "xdg-config/gtk-3.0",
+                    "~/.local/share/zsh",
+                    "xdg-config/gtk-3.0/x:ro",
+                ]
+            }
+        }
+        ctx = C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+        self.assertEqual(
+            ctx.profile_permissions()["context"]["filesystems"], ["xdg-config/gtk-3.0/x:ro"]
+        )
+        self.assertEqual(
+            sorted(d["value"] for d in dropped), ["xdg-config/gtk-3.0", "~/.local/share/zsh"]
+        )
+
+    # Host locations whose contents a host program runs or loads without the
+    # user running anything from them (an independent list: the test of the
+    # filter over the whole database). `xdg-config/` and `xdg-data/` also
+    # stand for `~/.config/` and `~/.local/share/`.
+    AUTO_EXEC = (
+        "xdg-config/autostart",
+        "xdg-config/systemd",
+        "xdg-config/environment.d",
+        "xdg-config/gtk-3.0",
+        "xdg-config/dconf",
+        "xdg-config/sway",
+        "xdg-config/git",
+        "xdg-config/gnupg",
+        "xdg-config/openxr",
+        "xdg-config/openvr",
+        "xdg-config/MangoHud",
+        "xdg-config/pipewire",
+        "xdg-config/wireplumber",
+        "xdg-config/chromium",
+        "xdg-config/google-chrome",
+        "xdg-config/BraveSoftware",
+        "xdg-config/microsoft-edge",
+        "xdg-config/vivaldi",
+        "xdg-config/opera",
+        "xdg-config/mozilla",
+        "xdg-data/applications",
+        "xdg-data/systemd",
+        "xdg-data/dbus-1",
+        "xdg-data/gnome-shell",
+        "xdg-data/nautilus-python",
+        "xdg-data/bash-completion",
+        "xdg-data/flatpak",
+        "~/.local/bin",
+        "~/.ssh",
+        "~/.gnupg",
+        "~/.gitconfig",
+        "~/.mozilla",
+        "~/.bashrc",
+        "~/.profile",
+        "~/.kshrc",
+        "~/.zshrc",
+        "~/bin",
+    )
+    STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
+
+    def test_escape_grants_whole_database(self):
+        # no writable Flathub grant of an auto-executed location survives
+        if not os.path.exists(FULLDB):
+            self.skipTest(f"no database at {FULLDB}")
+        with open(FULLDB) as f:
+            db = json.load(f)
+
+        def spellings(fs):
+            for a, b in (("~/.config/", "xdg-config/"), ("~/.local/share/", "xdg-data/")):
+                if (fs + "/").startswith(a):
+                    fs = b + fs[len(a) :]
+            return fs.rstrip("/")
+
+        def auto_exec(fs):
+            fs = spellings(fs)
+            if fs in self.STEAM_ROOTS or "NativeMessagingHosts" in fs.split("/"):
+                return True
+            if "native-messaging-hosts" in fs.split("/"):
+                return True
+            return any(
+                fs == p or fs.startswith(p + "/") or p.startswith(fs + "/") for p in self.AUTO_EXEC
+            )
+
+        survivors = {}
+        checked = 0
+        for app, entry in db.items():
+            for e in [C.entry_for_arch(entry, a) for a in ("x86_64", "aarch64")]:
+                dropped = []
+                ctx = C.strip_escape_grants(C.load_db_entry(e, dropped), dropped)
+                for fs, mode in ctx.filesystems.items():
+                    if mode in (C.MODE_RO, C.MODE_NONE):
+                        continue
+                    checked += 1
+                    if auto_exec(fs) and fs not in C.BROAD_FILESYSTEMS:
+                        survivors.setdefault(C.unparse_filesystem_flags(fs, mode), []).append(app)
+        self.assertGreater(checked, 1000)
+        self.assertEqual(survivors, {})
+
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")
         self.assertNotIn("dconf", e)
@@ -645,6 +820,53 @@ class EnvAndPaths(unittest.TestCase):
             P([("a", {"spawn": "host"})], "none").spawn_access(g)
         with self.assertRaises(BuildError):
             P([], "everything").spawn_access(g)
+
+    def test_dynamic_launcher_opt_in(self):
+        # architecture.md 6.7: off unless an apps.<key>.dynamicLauncher of
+        # the group (or the library's global option) turns it on
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default=None):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"dynamicLauncher": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).dynamic_launcher(g))
+        self.assertFalse(
+            P([("org.x.A", {"x11": "deny"}), ("a", {"dynamicLauncher": False})]).dynamic_launcher(g)
+        )
+        # any entry opts in (a default false of the other entry does not undo it)
+        self.assertTrue(
+            P(
+                [("org.x.A", {"dynamicLauncher": False}), ("a", {"dynamicLauncher": True})]
+            ).dynamic_launcher(g)
+        )
+        self.assertTrue(
+            P(
+                [("org.x.A", {"dynamicLauncher": True}), ("a", {"dynamicLauncher": False})]
+            ).dynamic_launcher(g)
+        )
+        self.assertTrue(P([], True).dynamic_launcher(g))
+        with self.assertRaises(BuildError):
+            P([("a", {"dynamicLauncher": "yes"})]).dynamic_launcher(g)
+        with self.assertRaises(BuildError):
+            P([], "yes").dynamic_launcher(g)
+
+    def test_report_dynamic_launcher(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub"}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"dynamicLauncher": True}]}))
+        self.assertIn("CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)", text)
+        for off in (g, g | {"dynamicLauncher": False}, g | {"dynamicLauncher": None}):
+            self.assertNotIn("DynamicLauncher", "\n".join(_row_lines(row | {"groups": [off]})))
 
     def test_report_spawn_off(self):
         # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the

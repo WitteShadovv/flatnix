@@ -189,10 +189,11 @@ How a flatnix app reaches the service in mode A: zypak, pressure-vessel
 and `flatpak-spawn` call the well-known name
 `org.freedesktop.portal.Flatpak` on the session bus. Inside the sandbox
 that bus is the instance's xdg-dbus-proxy, which allows
-`--call=org.freedesktop.portal.*=*` and
+calls to `org.freedesktop.portal.Flatpak` (`--call=org.freedesktop.portal.Flatpak=*`;
+Flatpak's `--call=org.freedesktop.portal.*=*`, narrowed only for the
+DynamicLauncher interface, architecture.md §6.7) and
 `--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*`
-(`launcher/src/run/proxy.rs`, as Flatpak), so the call reaches the host
-bus. There D-Bus activation finds flatnix's service file and starts
+(`launcher/src/run/proxy.rs`), so the call reaches the host bus. There D-Bus activation finds flatnix's service file and starts
 `flatnix-flatpak-portal.service`; `SpawnStarted`/`SpawnExited` are
 unicast signals to the caller's connection, which the proxy passes. The
 portal identifies the caller through the proxy's pid exactly as in mode B

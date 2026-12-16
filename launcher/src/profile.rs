@@ -446,6 +446,12 @@ pub struct Options {
     /// Landlock IPC scoping (docs/wayland-only.md 3): auto | require | off.
     #[serde(default = "default_landlock")]
     pub landlock: String,
+    /// [+] Let the app reach the DynamicLauncher portal
+    /// (`org.freedesktop.portal.DynamicLauncher`; architecture.md 6.7).
+    /// Off unless the profile says so: the session-bus proxy then allows
+    /// every portal interface but that one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_launcher: bool,
     /// [+] Allow user namespaces for a GUI app (`apps.<name>.allowUserNamespaces`,
     /// README "Firefox-based browsers"): no `--disable-userns`, the
     /// flatnix-only `nsnomount` seccomp variant (namespaces and chroot, but
@@ -871,6 +877,23 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).unwrap().options.host_theming);
         v["options"]["hostTheming"] = serde_json::json!(false);
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.host_theming);
+    }
+
+    #[test]
+    fn dynamic_launcher_default_off() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.dynamic_launcher);
+        // absent when off, so older launchers still read the profile
+        assert!(serde_json::to_value(&p).unwrap()["options"]
+            .get("dynamicLauncher")
+            .is_none());
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["dynamicLauncher"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.dynamic_launcher);
+        assert_eq!(serde_json::to_value(&p).unwrap()["options"]["dynamicLauncher"], true);
+        v["options"]["dynamicLauncher"] = serde_json::json!("yes");
+        assert!(Profile::from_json(&v.to_string()).is_err());
     }
 
     #[test]

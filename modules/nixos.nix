@@ -18,7 +18,7 @@
 # few `environment.etc` sources, but wrappers never depend on it (they
 # reference the fixed path /etc/flatnix/host.json as a string). Likewise
 # `/etc/flatnix/apps.json` (the app index) reads the hooked package lists,
-# and flatnix-migrate names it only as a fixed path.
+# and flatnix-migrate and the `flatpak` shim name it only as a fixed path.
 {
   config,
   options,
@@ -72,6 +72,17 @@ let
   common = import ./common-options.nix {
     inherit lib pkgs;
     variant = "nixos";
+  };
+
+  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
+  # default without a system Flatpak; next to one, opt-in
+  # (`flatpakShim.enable = true`) and a warning while no choice is made.
+  shimAsked = cfg.flatpakShim.enable;
+  shimOn = cfg.enable && (if shimAsked == null then !flatpakEnabled else shimAsked);
+  shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
+  shimPackage = shimWiring.package {
+    realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
+    indexes = [ "/etc/flatnix/apps.json" ];
   };
 
   glue = import ./wrap.nix {
@@ -200,7 +211,8 @@ let
   # system packages for everyone, each user's packages
   # (users.users.<n>.packages, Home Manager's home.packages) for that user,
   # keyed by the account name (`users.users.<n>.name`, what getpwuid gives).
-  # Built from the hooked (wrapped) lists; nothing on the apply path reads it.
+  # The `flatpak` shim and flatnix-migrate read it. Built from the hooked
+  # (wrapped) lists; nothing on the apply path reads it.
   appIndex = import ./app-index.nix { inherit lib pkgs; };
   appIndexFile = appIndex.index {
     apps = config.environment.systemPackages;
@@ -560,6 +572,31 @@ in
         };
       })
     ]))
+
+    # The `flatpak` shim (docs/architecture.md 6.15): ahead of the system's
+    # flatpak in the system profile (meta.priority), and its own profile
+    # ahead of all others, so the session, the systemd user manager
+    # (systemd-xdg-autostart-generator) and xdg-desktop-portal resolve
+    # `flatpak` to it.
+    {
+      security.flatnix.flatpakShim.active = shimOn;
+    }
+    (mkIf shimOn {
+      environment = {
+        systemPackages = [ shimPackage ];
+        # also ahead of every profile in PATH (the login shell's, and the
+        # systemd user manager's through /etc/pam/environment and
+        # environment.d): a `flatpak` in a user's profile
+        # (users.users.*.packages, Home Manager, `nix profile install`)
+        # would otherwise come first, and the portal-written lines would
+        # reach it unbound
+        # (/etc/flatnix/apps.json, the shim's index, is the app index above)
+        profiles = lib.mkBefore [ "${shimPackage}" ];
+      };
+    })
+    (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {
+      warnings = [ (shimWiring.offWarning "services.flatpak.enable is on.") ];
+    })
 
     # Home Manager's NixOS module present: inject the HM module. It reads its
     # defaults from `osConfig.security.flatnix`. Injected whatever
