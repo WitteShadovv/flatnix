@@ -15,6 +15,7 @@ pub mod env;
 pub mod exports;
 pub mod fhs;
 pub mod host;
+pub mod info;
 pub mod instance;
 pub mod landlock;
 pub mod portal;
@@ -663,19 +664,6 @@ fn prepare_full(
         None => None,
     };
     let is_cli = cli_st.is_some();
-    // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
-    // `flatpak override` (admin, then user; global, then app) when the
-    // profile enables them. A bad override file aborts the launch. The
-    // user directory is masked in every sandbox either way
-    // (export_context).
-    if profile.options.runtime_overrides {
-        let files = crate::overrides::apply(&mut ctx, &app_id, &crate::overrides::default_dirs(&h.data_home), h.uid)
-            .map_err(|e| Error::usage(format!("permission overrides: {}", e)))?;
-        for f in &files {
-            crate::debug(&format!("applied override {}", f));
-        }
-    }
-
     // [+] An app ID that only the package claims (no corroborated Flathub
     // match, no explicit appId) must not take over an installed Flatpak's
     // identity: ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and its portal
@@ -690,26 +678,7 @@ fn prepare_full(
             )));
         }
     }
-    // [+] Restrictions the user made with `flatpak override` (or Flatseal)
-    // apply to the same app ID here too; their grants never do.
-    let notes = apply_flatpak_overrides(&mut ctx, &flatpak_override_files(&app_id, &h.data_home));
-    if !notes.is_empty() {
-        crate::warn(&format!(
-            "Flatpak overrides for {} restrict: {}",
-            app_id,
-            notes.join(", ")
-        ));
-    }
-
-    // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
-    // against it when it was loaded; runtime overrides (which can grant)
-    // must not bring X11 back either.
-    if ctx.apply_x11_policy(&profile.options.x11) {
-        crate::debug(&format!(
-            "x11 policy {}: rewrote the X11 grant of the permission overrides",
-            profile.options.x11
-        ));
-    }
+    apply_overrides(&mut ctx, &profile, &h)?;
 
     #[cfg(feature = "probe-hook")]
     let probe = {
@@ -1096,6 +1065,24 @@ fn prepare_full(
     let fhs_mode = profile.fhs.rootfs.is_some();
     let custom_usr = rl.as_mut().and_then(|r| r.usr.take());
     let has_custom_usr = custom_usr.is_some();
+    // [+] the custom /usr's loader-cache directories in the runtime dir,
+    // made private to the relaunch below (docs/spawn.md 5.3)
+    let mut usr_ld_dirs = custom_usr
+        .as_ref()
+        .map(|u| relaunch::usr_ld_cache_dirs(u, &format!("/run/user/{}", h.uid)))
+        .unwrap_or_default();
+    // its destination is in the caller-writable shared runtime dir: only
+    // with a bwrap that resolves it in the new root (docs/spawn.md 5.12 A)
+    if !usr_ld_dirs.is_empty() && !dry {
+        if let Err(why) = relaunch::bwrap_mounts_in_root(&bwrap_path, !bwrap_unprivileged) {
+            crate::warn(&format!(
+                "the relaunch shares its loader-cache directory with its caller ({}); \
+                 bubblewrap 0.12 or later is needed to make it private",
+                why
+            ));
+            usr_ld_dirs.clear();
+        }
+    }
     if let Some(usr) = custom_usr {
         // relaunch with usr-fd (pressure-vessel): that tree at /usr, the
         // caller's root at /run/parent (docs/spawn.md 5.3)
@@ -1384,6 +1371,21 @@ fn prepare_full(
         None => format!("{}/{}/xdg-run", base, app_id),
     };
     bw.add(&["--bind", &xdg_run, &run_dir]);
+    // [+] relaunch with a custom /usr whose loader cache lives in the
+    // shared runtime dir: a private copy of that directory, taken from the
+    // caller's view now, over the shared one (docs/spawn.md 5.3)
+    if let Some(r) = &rl {
+        for (n, d) in usr_ld_dirs.iter().enumerate() {
+            let dest = format!("{}/{}", run_dir, d.rel);
+            let src = format!("{}-private/ldso-{}", instance_dir, n);
+            if dry {
+                bw.add(&["--bind", &src, &dest]);
+            } else if relaunch::copy_caller_runtime_subdir(r.caller_proc_root, &run_dir, d, &src)? {
+                crate::debug(&format!("private loader-cache directory {} for {}", src, dest));
+                bw.add(&["--bind", &src, &dest]);
+            }
+        }
+    }
 
     // ---- G: document portal ----
     let mut doc_portal_available = false;
@@ -1466,11 +1468,7 @@ fn prepare_full(
     }
 
     // exports (flatpak_context_get_exports_full)
-    let guard: Vec<String> = [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
-        .iter()
-        .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
-        .collect();
-    let mut ex = Exports::new(guard);
+    let mut ex = Exports::new(export_guard(&h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
     let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
     if let Some(c) = &cli_st {
@@ -1659,6 +1657,18 @@ fn prepare_full(
         uid: h.uid,
     };
     sockets::add_socket_args_environment(&mut bw, shares, sockets, &hd, profile.tools.gpgconf.as_deref());
+    // [+] relaunch: the caller's own display (a nested compositor's) wins
+    // over the session's, for the sockets the relaunch is granted
+    // (docs/spawn.md 5.6)
+    if let Some(r) = &rl {
+        relaunch::apply_caller_display(
+            &mut bw,
+            &relaunch::caller_display(&r.env, &r.unset_env),
+            sockets & SOCKET_X11 != 0,
+            sockets & SOCKET_WAYLAND != 0,
+            &run_dir,
+        );
+    }
 
     // buses
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
@@ -2950,6 +2960,61 @@ pub fn flatpak_installations(data_home: &str) -> Vec<String> {
     v
 }
 
+/// The runtime-dir paths no export may reach (README "runtime-dir guard"),
+/// under both the real and the logical `$XDG_RUNTIME_DIR`. Shared with
+/// `--file-access` (run/info.rs).
+fn export_guard(h: &Host) -> Vec<String> {
+    [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
+        .iter()
+        .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
+        .collect()
+}
+
+/// Everything a launch applies over the profile's merged permissions, in
+/// order. Shared with `--show-permissions` (run/info.rs), so that what it
+/// prints is what a launch gets.
+fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()> {
+    let app_id = &profile.app_id;
+    // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
+    // `flatpak override` (admin, then user; global, then app) when the
+    // profile enables them. A bad override file aborts the launch. The
+    // user directory is masked in every sandbox either way
+    // (export_context).
+    if profile.options.runtime_overrides {
+        let files = crate::overrides::apply(ctx, app_id, &crate::overrides::default_dirs(&h.data_home), h.uid)
+            .map_err(|e| Error::usage(format!("permission overrides: {}", e)))?;
+        for f in &files {
+            crate::debug(&format!("applied override {}", f));
+        }
+    }
+    // [+] Restrictions the user made with `flatpak override` (or Flatseal)
+    // apply to the same app ID here too; their grants never do. A broken
+    // override file aborts the launch, as in Flatpak.
+    let notes = apply_flatpak_overrides(ctx, &flatpak_override_files(app_id, &h.data_home)).map_err(|e| {
+        Error::usage(format!(
+            "Flatpak permission overrides: {}; fix or remove the file (flatpak override --reset) to start {}",
+            e, app_id
+        ))
+    })?;
+    if !notes.is_empty() {
+        crate::warn(&format!(
+            "Flatpak overrides for {} restrict: {}",
+            app_id,
+            notes.join(", ")
+        ));
+    }
+    // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
+    // against it when it was loaded; runtime overrides (which can grant)
+    // must not bring X11 back either.
+    if ctx.apply_x11_policy(&profile.options.x11) {
+        crate::debug(&format!(
+            "x11 policy {}: rewrote the X11 grant of the permission overrides",
+            profile.options.x11
+        ));
+    }
+    Ok(())
+}
+
 /// The first installation in `dirs` that has app `app_id` deployed.
 pub fn installed_flatpak(app_id: &str, dirs: &[String]) -> Option<String> {
     dirs.iter()
@@ -2972,28 +3037,37 @@ fn flatpak_override_files(app_id: &str, data_home: &str) -> Vec<String> {
 }
 
 /// Narrow `ctx` by the override files that exist (Context::restrict_to).
-fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> Vec<String> {
+/// Fails closed: a file that exists but cannot be read, is not UTF-8, is not
+/// a valid keyfile or holds an invalid permission is an error, so that a
+/// restriction in it (`!network`) is never silently lost. Flatpak also
+/// aborts `flatpak run` on the last two; it treats an unreadable file as
+/// absent, flatnix does not (docs/architecture.md 6.11).
+fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::Result<Vec<String>, String> {
     let mut f = ctx.clone();
     let mut any = false;
     for file in files {
-        let Ok(data) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let mut o = Context::new();
-        let mut dropped = Vec::new();
-        match o.load_metadata(&KeyFile::parse(&data), &mut dropped) {
-            Ok(()) => {
-                f.merge(&o);
-                any = true;
+        let data = match std::fs::read(file) {
+            Ok(d) => d,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue
             }
-            Err(e) => crate::warn(&format!("ignoring Flatpak override file {}: {}", file, e)),
+            Err(e) => return Err(format!("cannot read {}: {}", file, e)),
+        };
+        let data = String::from_utf8(data).map_err(|_| format!("{}: not valid UTF-8", file))?;
+        let mut dropped = Vec::new();
+        let o = crate::overrides::load_layer(file, &data, &mut dropped)?;
+        for x in dropped {
+            crate::warn(&format!("Flatpak override file {}: ignoring unknown entry {}", file, x));
         }
+        f.merge(&o);
+        any = true;
     }
-    if any {
-        ctx.restrict_to(&f)
-    } else {
-        Vec::new()
-    }
+    Ok(if any { ctx.restrict_to(&f) } else { Vec::new() })
 }
 
 /// [+] Icon themes of a Nix profile's `share` dir (`d`, a real store path):
@@ -3511,7 +3585,7 @@ mod tests {
             &mut dropped,
         )
         .unwrap();
-        let notes = apply_flatpak_overrides(&mut ctx, &files);
+        let notes = apply_flatpak_overrides(&mut ctx, &files).unwrap();
         assert_eq!(notes.len(), 2, "{:?}", notes);
         assert!(!ctx.shares.allows_unconditionally("network"));
         assert!(!ctx.sockets.allows_unconditionally("x11"));

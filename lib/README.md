@@ -132,6 +132,13 @@ small DB in the same shape, used for edge cases.
   the group's bins are pointed at the wrapper script, others are removed.
   Everything removed is listed in the manifest's `swept` and the profile's
   `match.dropped`.
+* Export sanitisation (architecture.md 5.4.1, `exports.py`): Flatpak's
+  export rules for what a sandboxed group exports. Desktop entries,
+  autostart entries and D-Bus services keep only Flatpak's allowed keys
+  (strict GKeyFile parsing, canonical output), `Type` must be Application
+  or Service, MIME packages lose `<magic>` and get glob weight 5, search
+  providers get `DefaultDisabled=true`, KRunner plugins are filtered by
+  name and bus name. Listed in the manifest's `exports`.
 * Electron apps (architecture.md 8.3), with `chromiumSandbox = "disabled"`:
   a layer `nix-electron:<reason>` adds `ELECTRON_DISABLE_SANDBOX=1` after
   nix-overrides when the Flathub `base` is

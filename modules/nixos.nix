@@ -318,6 +318,12 @@ in
 
     (mkIf (cfg.enable || hmEnabled || cliEnabled) {
       environment.etc."flatnix/host.json".source = hostJson;
+      # The profiles of installed wrappers (share/flatnix/<appId>.profile.json)
+      # in the system and per-user profiles, so that
+      # `flatnix-run --show-permissions <appId>` finds them through
+      # $XDG_DATA_DIRS (docs/architecture.md 6.16). Home Manager's own
+      # profile links all of share already.
+      environment.pathsToLink = [ "/share/flatnix" ];
     })
 
     # cli sandboxes: independent of `enable` (which governs GUI wrapping).
