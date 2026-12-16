@@ -2306,8 +2306,86 @@ let
         innerSandbox = null;
         chromiumKind = null;
         gecko = true;
+        # opt-in only: a Gecko engine alone allows no user namespaces
+        options.userNamespaces = null;
+        userNamespaces = null;
       };
     };
+    # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"):
+    # profile options.userNamespaces and the manifest mark, nothing else
+    # of the profile changes (same layers and context as `gecko`)
+    userns-opt-in =
+      check "userns-opt-in"
+        (fl.wrapPackage {
+          package = fakeGecko;
+          allowUserNamespaces = true;
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.Gecko" = {
+            layers = [ "strict" ];
+            context = strictCtx;
+            gecko = true;
+            options = {
+              userNamespaces = true;
+              x11 = "wayland-preferred";
+              landlock = "auto";
+            };
+            userNamespaces = true;
+          };
+        };
+    # ... by app ID key, through the module-style overrides
+    userns-opt-in-app-id =
+      check "userns-opt-in-app-id"
+        (fl.wrapPackage {
+          package = fakeGecko;
+          overrides."io.example.Gecko".allowUserNamespaces = true;
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.Gecko" = {
+            options.userNamespaces = true;
+            userNamespaces = true;
+          };
+        };
+    # ... and any other app (no per-app knowledge either way)
+    userns-opt-in-any-app =
+      check "userns-opt-in-any-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          chromiumSandbox = "disabled";
+          allowUserNamespaces = true;
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.userNamespaces = true;
+            userNamespaces = true;
+            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+          };
+        };
+    # zypak's sub-sandboxes join the app's namespaces: with user namespaces
+    # allowed there, a build error that names both settings
+    userns-zypak-conflict =
+      let
+        f = expectBuildFailure (
+          fl.wrapPackage {
+            package = fakeChromium;
+            chromiumSandbox = "zypak";
+            allowUserNamespaces = true;
+          }
+        );
+      in
+      pkgs.runCommand "flatnix-lib-userns-zypak-conflict" { } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF 'io.example.Browser: allowUserNamespaces and chromiumSandbox = "zypak" exclude each other' "$log"
+        grep -qF 'apps.<name>.chromiumSandbox = "disabled"' "$log"
+        touch $out
+      '';
     # Chromium's host code in a library (Qt WebEngine, CEF) and a setuid
     # helper nothing starts: not a Chromium app, nothing changes.
     webengine-not-chromium =
@@ -3402,6 +3480,19 @@ let
           fakeElectronApp
           fakeGecko
         ];
+        rUserns = fl.report { overrides.fake-gecko.allowUserNamespaces = true; } [ fakeGecko ];
+        # the identity caveat names the grants that reach a service that
+        # identifies clients by /.flatpak-info (generic: from the profile)
+        rUsernsIdent = fl.report {
+          overrides.fake-gecko = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--nosocket=wayland"
+              "--socket=pulseaudio"
+              "--filesystem=xdg-run/pipewire-0"
+            ];
+          };
+        } [ fakeGecko ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
@@ -3412,6 +3503,20 @@ let
         jq -e '.packages[9].groups[0].innerSandbox == "disabled" and .packages[9].groups[0].chromiumKind == "electron" and (.packages[9].groups[0].engine | test("^Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX in bin/elapp -> .*fake-runtime-99.0.0/libexec/rt/rt [(]another package[)]; setuid helper .*fake-runtime-99.0.0/libexec/rt/chrome-sandbox"))' ${r}/report.json
         jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${r}/report.txt
+        # no user namespaces without the opt-in, and no CHECK for them
+        grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${r}/report.txt
+        ! grep -q "CHECK: user namespaces allowed" ${r}/report.txt
+        jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
+        cat ${rUserns}/report.txt
+        jq -e '.packages[0].groups[0].gecko == true and .packages[0].groups[0].userNamespaces == true' ${rUserns}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
+        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (README: Firefox-based browsers)" ${rUserns}/report.txt
+        cat ${rUsernsIdent}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
+        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (README" ${rUsernsIdent}/report.txt
+        jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
         grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${r}/report.txt
