@@ -79,8 +79,15 @@ pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
     if data.ends_with('\n') {
         lines.pop();
     }
+    // a `\r` is dropped only before a `\n` (not at the end of a file
+    // without a final newline)
+    let terminated = lines.len() - usize::from(!data.ends_with('\n'));
     for (n, raw) in lines.iter().enumerate() {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let line = if n < terminated {
+            raw.strip_suffix('\r').unwrap_or(raw)
+        } else {
+            raw
+        };
         let l = line.trim_start_matches(is_glib_space);
         let bad = |what: &str| Err(format!("line {}: {}: {:?}", n + 1, what, line));
         if l.is_empty() || l.starts_with('#') {
@@ -256,6 +263,9 @@ mod tests {
             ("[Context]\nk[\u{1924}]=1\n", "invalid key name"),
             ("[Context]\nEncoding=latin1\n", "unsupported encoding"),
             ("[A]\n[B]\n[A]\nEncoding=latin1\n", "unsupported encoding"),
+            // \r only before \n: a last line without one keeps it (found by
+            // the fuzz target overrides_glib)
+            ("[Context]\n[A] \r", "not a key-value pair"),
         ] {
             let e = check_keyfile_syntax(bad).unwrap_err();
             assert!(e.contains(why), "{:?}: {}", bad, e);
