@@ -1445,14 +1445,16 @@ impl Context {
 }
 
 /// Seccomp filter file name from evaluated features (architecture.md 6.5).
-/// [+] `seccomp_filter_name` plus the flatnix-only `userns` flag (cli
-/// `allowUserNamespaces`, docs/cli-sandbox.md 5.10), last in the order.
-pub fn seccomp_filter_name_userns(features: u32, userns: bool) -> String {
+/// [+] `seccomp_filter_name` plus a flatnix-only flag, last in the order
+/// (seccomp/filters.nix): `userns` (cli `allowUserNamespaces`,
+/// docs/cli-sandbox.md 5.10) or `nsnomount` (a GUI app's
+/// `options.userNamespaces`); see `Profile::userns_seccomp_flag`.
+pub fn seccomp_filter_name_userns(features: u32, flag: Option<&str>) -> String {
     let base = seccomp_filter_name(features);
-    match (userns, base.as_str()) {
-        (false, _) => base,
-        (true, "base") => "userns".to_string(),
-        (true, _) => format!("{}-userns", base),
+    match (flag, base.as_str()) {
+        (None, _) => base,
+        (Some(f), "base") => f.to_string(),
+        (Some(f), _) => format!("{}-{}", base, f),
     }
 }
 

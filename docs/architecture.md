@@ -144,7 +144,7 @@ Security invariants. Every component must keep these. Tests check them.
 | I1 | No sandbox gets a D-Bus socket (session, system or a11y) unless its `/.flatpak-info` and `bwrapinfo.json` are in place. This is fail-closed: on error, abort the launch. Never drop to an unproxied or unidentified bus. |
 | I2 | xdg-dbus-proxy always runs inside its own bwrap that carries `/.flatpak-info` (FR §4.2). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
-| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid, unless the profile is a cli profile with `cli.userNamespaces = true`; then `--disable-userns` is omitted and the seccomp file is the flatnix-only `userns` variant (docs/cli-sandbox.md 5.10). A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
+| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid, unless the profile is a cli profile with `cli.userNamespaces = true` or a GUI profile with `options.userNamespaces = true` (`apps.<name>.allowUserNamespaces`, opt-in only, README "Firefox-based browsers"); then `--disable-userns` is omitted and the seccomp file is a flatnix-only variant: `userns` for cli profiles (namespaces, `chroot` and the mount syscalls a nested bubblewrap needs, docs/cli-sandbox.md 5.10), `nsnomount` for GUI profiles (namespaces and `chroot` only; `mount`, `umount`, `umount2` and `pivot_root` stay blocked). The cost of the GUI option, kernel attack surface and an app identity that a chrooted process can hide or forge towards services that read `/proc/<pid>/root/.flatpak-info`, is documented with its evidence in README "Firefox-based browsers". Sub-instances that would join such a sandbox's user namespace (Spawn `EXPOSE_PIDS`/`SHARE_PIDS`) are refused, since `--assert-userns-disabled` cannot hold there. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
 | I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`, unless the profile is a cli profile with `cli.nixStore = "all"`; then `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.14). |
 | I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs bwrap, and bwrap holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
@@ -1937,7 +1937,7 @@ root that each run their own `runScript`).
 | area | status | detail |
 |---|---|---|
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | **exact** | |
-| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces` (no Flatpak equivalent) |
+| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent) |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact** | [+] ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7) |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
@@ -2123,6 +2123,9 @@ when Spawn is enabled (since `vm-zypak` passed); without Spawn, browsers
 `unsandboxed-app` (build-time passthrough, reason `chromium-own-sandbox`)
 and Electron `disabled` (the §8.3 behaviour). Firefox stays sandboxed: its
 seccomp-bpf layer and file broker keep working inside flatnix (spawn.md §6).
+Its user, network and IPC namespaces and its `chroot` need the opt-in
+`apps.<name>.allowUserNamespaces` (I4, the `nsnomount` filter); README
+"Firefox-based browsers" weighs what that restores against what it costs.
 
 ### 9.3 FHS mode and Steam
 
