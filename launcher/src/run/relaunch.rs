@@ -11,7 +11,10 @@
 // context), plus the request's modifiers:
 //
 //   * NO_NETWORK removes network; CLEAR_ENV, the caller's environment and
-//     cwd as in sandbox mode; fixed variables win;
+//     cwd as in sandbox mode; fixed variables win, except that the caller's
+//     DISPLAY and WAYLAND_DISPLAY replace the session's for sockets the
+//     relaunch is granted (a nested compositor's display; docs/spawn.md
+//     5.12 B);
 //   * exposes (verified by spawn::expose) at the caller's paths;
 //   * pid namespace: new, a child of the caller's, or the caller's own
 //     (SHARE_PIDS, pressure-vessel);
@@ -19,6 +22,8 @@
 //     Flatpak's usr-merge links (flatpak_run_setup_usr_links), its `etc`
 //     entries linked into /etc except the names flatnix synthesizes, and
 //     the caller's own root at /run/parent (Flatpak's "original runtime");
+//     a loader-cache directory the tree's etc/ld.so.cache points to in the
+//     runtime dir is a private copy (docs/spawn.md 5.12 A);
 //   * `app-fd` at /app, or an empty /app (EMPTY_APP);
 //   * always --die-with-parent and an own systemd scope; record kind
 //     `relaunch`.
@@ -89,7 +94,8 @@ pub struct Relaunch<'a> {
 
 /// Variables a caller can never set in a relaunch: they are set by bwrap
 /// arguments that the envp would otherwise override, or describe buses the
-/// launcher sets up itself.
+/// launcher sets up itself. The caller's `DISPLAY` and `WAYLAND_DISPLAY`
+/// may still win later, through [`apply_caller_display`].
 pub const FIXED_ENV: &[&str] = &[
     "XDG_RUNTIME_DIR",
     "container",
@@ -106,18 +112,213 @@ pub const FIXED_ENV: &[&str] = &[
     "PULSE_CLIENTCONFIG",
 ];
 
-/// The caller's variables (`--env-fd`), then its `--unset-env` names, minus
-/// the fixed set, which the launcher sets after this.
+/// The caller's variables (`--env-fd`), then its `--unset-env` names,
+/// except for the fixed set: those keep the value they had before (the
+/// host allowlist and the profile's `[Environment]`, as in a fresh launch)
+/// and the launcher sets them after this. Keeping, not dropping, matters
+/// for `WAYLAND_DISPLAY`: like Flatpak, the Wayland set-up leaves a usual
+/// name (`wayland-1`) to the inherited value.
 pub fn apply_caller_env(bw: &mut Bwrap, env: &[(String, String)], unset: &[String]) {
+    let before: Vec<(&str, Option<String>)> = FIXED_ENV.iter().map(|k| (*k, bw.env.get(*k).cloned())).collect();
     for (k, v) in env {
         bw.set_env(k, v);
     }
     for k in unset {
         bw.unset_env(k);
     }
-    for k in FIXED_ENV {
-        bw.unset_env(k);
+    for (k, v) in before {
+        match v {
+            Some(v) => bw.set_env(k, &v),
+            None => bw.unset_env(k),
+        }
     }
+}
+
+/// The caller's display, from its `--env-fd` variables (docs/spawn.md 5.6):
+/// a caller that runs its own display server (a nested compositor such as
+/// gamescope, with its own Xwayland) hands its children `DISPLAY` and
+/// `WAYLAND_DISPLAY` naming that server. The last value of each wins, as
+/// in the env block.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CallerDisplay {
+    pub x11: Option<String>,
+    pub wayland: Option<String>,
+}
+
+pub fn caller_display(env: &[(String, String)]) -> CallerDisplay {
+    let mut d = CallerDisplay::default();
+    for (k, v) in env {
+        match k.as_str() {
+            "DISPLAY" => d.x11 = Some(v.clone()),
+            "WAYLAND_DISPLAY" => d.wayland = Some(v.clone()),
+            _ => {}
+        }
+    }
+    d
+}
+
+/// A `WAYLAND_DISPLAY` the relaunch takes from its caller: a socket name
+/// in `$XDG_RUNTIME_DIR`, the per-app directory it shares with the caller
+/// (no `/`, no hidden name, which covers flatnix's and Flatpak's own
+/// members, and short enough for `sun_path`). Absolute paths are not
+/// taken: a nested compositor puts its socket in the runtime dir.
+pub fn caller_wayland_name_ok(name: &str, run_dir: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\0'])
+        && run_dir.len() + 1 + name.len() < util::UNIX_PATH_MAX
+}
+
+/// The caller's display wins over the session's (applied after the socket
+/// set-up, which sets the session's values). Only for a socket the
+/// relaunch itself is granted: `DISPLAY` iff X11 is allowed,
+/// `WAYLAND_DISPLAY` iff the Wayland socket was set up. Nothing is mounted
+/// or shared for it: the caller's server is reachable only the way the
+/// caller reaches it, through what the relaunch already shares with it
+/// (the per-app `$XDG_RUNTIME_DIR`; the host network namespace, and with
+/// it an X server's abstract socket, iff both have `shared=network`).
+/// `XAUTHORITY` stays flatnix's filtered file and `WAYLAND_SOCKET` is
+/// never taken (an fd number of the caller).
+pub fn apply_caller_display(bw: &mut Bwrap, d: &CallerDisplay, x11_allowed: bool, wayland_set_up: bool, run_dir: &str) {
+    if let Some(v) = &d.x11 {
+        if !x11_allowed {
+            crate::debug(&format!("caller DISPLAY={} ignored: X11 is not granted", v));
+        } else if let Err(e) = super::x11::parse_display(v) {
+            crate::debug(&format!("caller DISPLAY ignored: {}", e));
+        } else {
+            crate::debug(&format!("caller DISPLAY={} kept", v));
+            bw.set_env("DISPLAY", v);
+        }
+    }
+    if let Some(v) = &d.wayland {
+        if !wayland_set_up {
+            crate::debug(&format!("caller WAYLAND_DISPLAY={} ignored: no Wayland socket", v));
+        } else if !caller_wayland_name_ok(v, run_dir) {
+            crate::debug(&format!("caller WAYLAND_DISPLAY={:?} ignored: not a socket name", v));
+        } else {
+            crate::debug(&format!("caller WAYLAND_DISPLAY={} kept", v));
+            bw.set_env("WAYLAND_DISPLAY", v);
+        }
+    }
+}
+
+/// Loader-cache entries of a custom /usr (`<usr>/etc/<name>`).
+const LD_SO_FILES: &[&str] = &["ld.so.cache", "ld.so.conf"];
+/// Most entries of a loader-cache directory copied into a relaunch.
+pub const MAX_LD_CACHE_DIR_ENTRIES: usize = 64;
+
+/// The directory that holds `target`, relative to `run_dir`, if `target`
+/// is an absolute path strictly below a subdirectory of `run_dir` without
+/// empty, `.`, `..` or hidden components (which also keeps out flatnix's
+/// and Flatpak's own members: `.flatpak`, `.flatnix`, `.dbus-proxy`, ...).
+pub fn runtime_subdir_of(target: &str, run_dir: &str) -> Option<String> {
+    let rest = target.strip_prefix(run_dir)?.strip_prefix('/')?;
+    let comps: Vec<&str> = rest.split('/').collect();
+    if comps.len() < 2 || comps.iter().any(|c| c.is_empty() || c.starts_with('.')) {
+        return None;
+    }
+    Some(comps[..comps.len() - 1].join("/"))
+}
+
+/// Directories below the runtime dir that a custom /usr keeps its loader
+/// cache in: `<usr>/etc/ld.so.cache` and `ld.so.conf` that are symlinks to
+/// absolute paths there. pressure-vessel does this in Flatpak mode
+/// (`$XDG_RUNTIME_DIR/pressure-vessel/ldso`, runtime.c bind_runtime_ld_so),
+/// because the relaunch shares the caller's runtime dir and its pv-adverb
+/// regenerates the cache there after start.
+pub fn usr_ld_cache_dirs(usr: &Exposed, run_dir: &str) -> Vec<String> {
+    let Ok(etc) = sys::openat2(
+        usr.fd.as_raw_fd(),
+        "etc",
+        libc::O_PATH | libc::O_DIRECTORY,
+        sys::RESOLVE_BENEATH_NOLINKS,
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for name in LD_SO_FILES {
+        if let Some(rel) = util::readlink_at(etc.as_raw_fd(), name).and_then(|t| runtime_subdir_of(&t, run_dir)) {
+            if !out.contains(&rel) {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
+/// A private copy of the caller's `<run_dir>/<rel>` (as the caller sees it,
+/// looked up confined to its root without following links) in the new,
+/// empty host directory `host_dir`: its symlinks and its regular files (at
+/// most [`MAX_LD_CACHE`] bytes each and in all, [`MAX_LD_CACHE_DIR_ENTRIES`]
+/// entries; anything else is skipped). The relaunch gets it at the same
+/// path over the shared runtime dir, so the cache its own pv-adverb
+/// regenerates stays its own: the next relaunch for another runtime
+/// cannot replace it, and nor can the caller (docs/spawn.md 5.3).
+/// Returns false (nothing created) when the caller has no such directory.
+pub fn copy_caller_runtime_subdir(caller_root: &OwnedFd, run_dir: &str, rel: &str, host_dir: &str) -> Result<bool> {
+    let src_path = format!("{}/{}", run_dir.trim_start_matches('/'), rel);
+    let Ok(src) = sys::openat2(
+        caller_root.as_raw_fd(),
+        &src_path,
+        libc::O_PATH | libc::O_DIRECTORY,
+        sys::RESOLVE_CONFINED,
+    ) else {
+        return Ok(false);
+    };
+    let names = expose::list_dir(&src, MAX_LD_CACHE_DIR_ENTRIES)?;
+    let c = util::cstr(host_dir)?;
+    // SAFETY: valid C string.
+    if unsafe { libc::mkdir(c.as_ptr(), 0o700) } != 0 {
+        return Err(Error::setup(format!("{}: {}", host_dir, util::strerror(util::errno()))));
+    }
+    let dst = util::open_fd(
+        host_dir,
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|e| Error::setup(format!("{}: {}", host_dir, e)))?;
+    let mut total = 0usize;
+    for n in &names {
+        let fail = |e: String| Error::setup(format!("{}/{}: {}", src_path, n, e));
+        if util::lstat_at_is_symlink(src.as_raw_fd(), n) {
+            let Some(t) = util::readlink_at(src.as_raw_fd(), n) else {
+                continue;
+            };
+            let (ct, cn) = (util::cstr(&t)?, util::cstr(n)?);
+            // SAFETY: valid C strings and dirfd.
+            if unsafe { libc::symlinkat(ct.as_ptr(), dst.as_raw_fd(), cn.as_ptr()) } != 0 {
+                return Err(fail(util::strerror(util::errno())));
+            }
+            continue;
+        }
+        let Ok(f) = sys::openat2(
+            src.as_raw_fd(),
+            n,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            sys::RESOLVE_BENEATH_NOLINKS,
+        ) else {
+            continue;
+        };
+        let st = sys::fstat(f.as_raw_fd()).map_err(|e| fail(e.to_string()))?;
+        if !util::is_type(&st, libc::S_IFREG) {
+            crate::debug(&format!("{}/{}: not a file or symlink, not copied", src_path, n));
+            continue;
+        }
+        let data = sys::read_bounded(f.as_raw_fd(), MAX_LD_CACHE as usize).map_err(|e| fail(e.to_string()))?;
+        total += data.len();
+        if total > MAX_LD_CACHE as usize {
+            return Err(fail(format!("more than {} bytes in the directory", MAX_LD_CACHE)));
+        }
+        let out = util::openat_fd(
+            dst.as_raw_fd(),
+            n,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o644,
+        )
+        .map_err(|e| fail(e.to_string()))?;
+        util::write_all(out.as_raw_fd(), &data).map_err(|e| fail(e.to_string()))?;
+    }
+    Ok(true)
 }
 
 /// Section A with a custom /usr: the verified tree at /usr, the usr-merge
@@ -321,6 +522,157 @@ mod tests {
         assert!(!bw.env.contains_key("FLATPAK_ID"));
         assert!(!bw.env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
         assert!(!bw.env.contains_key("PATH"));
+        // a fixed variable the launch already had keeps its value, whatever
+        // the caller sends or unsets
+        let mut bw = Bwrap::new(true);
+        bw.set_env("WAYLAND_DISPLAY", "wayland-1");
+        bw.set_env("DISPLAY", ":0");
+        apply_caller_env(
+            &mut bw,
+            &[("WAYLAND_DISPLAY".into(), "gamescope-0".into())],
+            &["DISPLAY".into()],
+        );
+        assert_eq!(bw.env.get("WAYLAND_DISPLAY").map(|s| s.as_str()), Some("wayland-1"));
+        assert_eq!(bw.env.get("DISPLAY").map(|s| s.as_str()), Some(":0"));
+    }
+
+    #[test]
+    fn caller_display_wins_only_for_granted_sockets() {
+        let env: Vec<(String, String)> = [
+            ("DISPLAY", ":7"),
+            ("DISPLAY", ":1"),
+            ("WAYLAND_DISPLAY", "gamescope-0"),
+            ("XAUTHORITY", "/tmp/evil"),
+            ("WAYLAND_SOCKET", "3"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let d = caller_display(&env);
+        assert_eq!(d.x11.as_deref(), Some(":1"));
+        assert_eq!(d.wayland.as_deref(), Some("gamescope-0"));
+        let session = || {
+            let mut bw = Bwrap::new(true);
+            apply_caller_env(&mut bw, &env, &[]);
+            // what the socket set-up gives a launch in this session
+            bw.set_env("DISPLAY", ":0");
+            bw.set_env("WAYLAND_DISPLAY", "wayland-1");
+            bw.set_env("XAUTHORITY", "/run/flatpak/Xauthority");
+            bw
+        };
+        let get = |bw: &Bwrap, k: &str| bw.env.get(k).cloned();
+        let mut bw = session();
+        apply_caller_display(&mut bw, &d, true, true, "/run/user/1000");
+        assert_eq!(get(&bw, "DISPLAY").as_deref(), Some(":1"));
+        assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("gamescope-0"));
+        assert_eq!(get(&bw, "XAUTHORITY").as_deref(), Some("/run/flatpak/Xauthority"));
+        assert!(!bw.env.contains_key("WAYLAND_SOCKET"));
+        // no X11 grant: a caller-supplied DISPLAY never appears
+        let mut bw = Bwrap::new(true);
+        apply_caller_env(&mut bw, &env, &[]);
+        apply_caller_display(&mut bw, &d, false, false, "/run/user/1000");
+        assert!(!bw.env.contains_key("DISPLAY") && !bw.env.contains_key("WAYLAND_DISPLAY"));
+        // no Wayland socket set up: the session's (here: none) stays
+        let mut bw = session();
+        apply_caller_display(&mut bw, &d, true, false, "/run/user/1000");
+        assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("wayland-1"));
+        // unusable values are not taken
+        for (x, w) in [
+            ("nocolon", "../wayland-0"),
+            (":x", "/run/user/1000/wayland-0"),
+            (":1", ".flatpak"),
+            (":1", ""),
+        ] {
+            let mut bw = session();
+            let bad = CallerDisplay {
+                x11: Some(x.into()),
+                wayland: Some(w.into()),
+            };
+            apply_caller_display(&mut bw, &bad, true, true, "/run/user/1000");
+            assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("wayland-1"), "{:?}", bad);
+            if x != ":1" {
+                assert_eq!(get(&bw, "DISPLAY").as_deref(), Some(":0"), "{:?}", bad);
+            }
+        }
+        assert!(!caller_wayland_name_ok(&"w".repeat(200), "/run/user/1000"));
+    }
+
+    #[test]
+    fn loader_cache_dirs_in_the_runtime_dir() {
+        let r = "/run/user/1000";
+        assert_eq!(
+            runtime_subdir_of("/run/user/1000/pressure-vessel/ldso/ld.so.cache", r).as_deref(),
+            Some("pressure-vessel/ldso")
+        );
+        for bad in [
+            "/run/user/1000/ld.so.cache",
+            "/run/user/10000/x/ld.so.cache",
+            "/run/user/1000/.flatpak/1/ld.so.cache",
+            "/run/user/1000/x/../ld.so.cache",
+            "/run/user/1000/x//ld.so.cache",
+            "/run/user/1000/x/./ld.so.cache",
+            "runtime-ld.so.cache",
+            "/etc/ld.so.cache",
+        ] {
+            assert_eq!(runtime_subdir_of(bad, r), None, "{}", bad);
+        }
+        let base = std::env::temp_dir().join(format!("flatnix-relaunch-ldso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let usr = base.join("usr");
+        std::fs::create_dir_all(usr.join("etc")).unwrap();
+        std::os::unix::fs::symlink(format!("{}/pv/ldso/ld.so.cache", r), usr.join("etc/ld.so.cache")).unwrap();
+        std::os::unix::fs::symlink(format!("{}/pv/ldso/ld.so.conf", r), usr.join("etc/ld.so.conf")).unwrap();
+        let ex = Exposed {
+            fd: util::open_fd(
+                usr.to_str().unwrap(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                0,
+            )
+            .unwrap(),
+            dest: usr.to_str().unwrap().into(),
+            writable: false,
+        };
+        assert_eq!(usr_ld_cache_dirs(&ex, r), vec!["pv/ldso".to_string()]);
+        // a tree whose cache is a plain file keeps the shared runtime dir
+        std::fs::remove_file(usr.join("etc/ld.so.cache")).unwrap();
+        std::fs::remove_file(usr.join("etc/ld.so.conf")).unwrap();
+        std::fs::write(usr.join("etc/ld.so.cache"), b"x").unwrap();
+        assert!(usr_ld_cache_dirs(&ex, r).is_empty());
+
+        // the copy: the caller's view (here: this process's root), links
+        // and files, nothing else, and nothing when the directory is missing
+        let rd = base.join("run");
+        let src = rd.join("pv/ldso");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("ld.so.cache"), b"client cache").unwrap();
+        std::os::unix::fs::symlink("/etc/runtime-ld.so.conf", src.join("runtime-ld.so.conf")).unwrap();
+        std::os::unix::fs::symlink("runtime-ld.so.conf", src.join("ld.so.conf")).unwrap();
+        std::fs::create_dir(src.join("subdir")).unwrap();
+        let root = util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
+        let rds = rd.to_str().unwrap();
+        let dst = base.join("private-ldso-0");
+        let dsts = dst.to_str().unwrap();
+        assert!(copy_caller_runtime_subdir(&root, rds, "pv/ldso", dsts).unwrap());
+        assert_eq!(std::fs::read(dst.join("ld.so.cache")).unwrap(), b"client cache");
+        assert_eq!(
+            std::fs::read_link(dst.join("ld.so.conf")).unwrap().to_str(),
+            Some("runtime-ld.so.conf")
+        );
+        assert_eq!(
+            std::fs::read_link(dst.join("runtime-ld.so.conf")).unwrap().to_str(),
+            Some("/etc/runtime-ld.so.conf")
+        );
+        assert!(!dst.join("subdir").exists());
+        // the copy is independent of later changes to the shared directory
+        std::fs::write(src.join("ld.so.cache"), b"game cache").unwrap();
+        assert_eq!(std::fs::read(dst.join("ld.so.cache")).unwrap(), b"client cache");
+        let missing = base.join("private-ldso-1");
+        assert!(!copy_caller_runtime_subdir(&root, rds, "nope/ldso", missing.to_str().unwrap()).unwrap());
+        assert!(!missing.exists());
+        // a link on the way in the caller's view is not followed
+        std::os::unix::fs::symlink(&src, rd.join("linked")).unwrap();
+        assert!(!copy_caller_runtime_subdir(&root, rds, "linked", missing.to_str().unwrap()).unwrap());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

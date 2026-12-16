@@ -45,7 +45,7 @@
 #     socket in $XDG_RUNTIME_DIR): a relaunch whose caller passes that
 #     DISPLAY and WAYLAND_DISPLAY reaches it, not the session's (a fake X
 #     server on :42); XAUTHORITY and WAYLAND_SOCKET stay flatnix's; without
-#     them the relaunch gets the session's display.
+#     them the relaunch gets the session's display (X11 and Wayland).
 #
 # Not covered (needs the network or real hardware; tests/vm/README.md):
 # the Steam client after its first update, steamwebhelper, login, games,
@@ -407,7 +407,8 @@ in
           check(pn["XAUTHORITY"] == "/run/flatpak/Xauthority", f"XAUTHORITY {pn['XAUTHORITY']}")
           # without a display of its own the caller's session display stays
           check(pp["DISPLAY"] == ":42" and pp["x11"] == "session-x", f"plain relaunch: {pp}")
-          check(pp["WAYLAND_DISPLAY"] != "vmtest-nested-0", f"plain relaunch: {pp}")
+          check(pp["WAYLAND_DISPLAY"] is not None and pp["WAYLAND_DISPLAY"] != "vmtest-nested-0",
+                f"plain relaunch: the session's Wayland display expected: {pp}")
 
       with subtest("hostile relaunch requests exit 125"):
           for what, extra in [

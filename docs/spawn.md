@@ -656,7 +656,15 @@ would do, plus the request's modifiers:
 * the store closure and the host closures stay mounted as in the parent;
 * identity: same app ID, own instance, own D-Bus proxy (same policy),
   own Wayland security context, per-app `tmp`/`xdg-run` shared as for any
-  instance of the app; record `kind = relaunch`.
+  instance of the app; record `kind = relaunch`;
+* **[+] loader cache of a custom `/usr`** (deviation from Flatpak, §5.12):
+  when `<usr>/etc/ld.so.cache` or `ld.so.conf` is a symlink to an absolute
+  path in a subdirectory `D` of `/run/user/<uid>` (pressure-vessel in
+  Flatpak mode: `D` = `pressure-vessel/ldso`), the relaunch gets a private
+  copy of the caller's `D` (symlinks and regular files as the caller sees
+  them at that moment) mounted read-write at `/run/user/<uid>/D`, over the
+  shared runtime dir. The cache the relaunch regenerates there stays its
+  own; the rest of the runtime dir stays shared.
 
 A relaunch is never wider than a fresh launch of the caller's profile. It
 can be wider than a caller that was started under a since-removed runtime
@@ -703,6 +711,18 @@ and `--unset-env` names, then flatnix's fixed variables (`FLATPAK_ID`,
 `container`, `XDG_RUNTIME_DIR`, socket and bus addresses), which therefore
 cannot be overridden. Caller variables are otherwise unrestricted inside
 (`LD_PRELOAD` there is how zypak works).
+
+**[+] Relaunch: the caller's display** (§5.12). After the socket set-up,
+a relaunch takes the caller's `DISPLAY` from `--env-fd` if X11 is granted
+to it and the value parses as a display, and the caller's
+`WAYLAND_DISPLAY` if its Wayland socket was set up and the value is a
+plain socket name in `$XDG_RUNTIME_DIR` (no `/`, not hidden). `XAUTHORITY`
+stays flatnix's filtered file, `WAYLAND_SOCKET` is never taken. Nothing is
+mounted for it: the caller's server is reached the way the caller reaches
+it, through what the relaunch already shares with the caller (the per-app
+runtime dir; the host network namespace when both have `shared=network`).
+Sandbox-mode sub-sandboxes are unchanged: their runtime dir is fresh, so a
+caller's nested socket is not there anyway (Flatpak the same).
 
 env-fd limits: ≤ 1 MiB, ≤ 4096 entries; each entry `NAME=VALUE`, NAME
 non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.
@@ -822,6 +842,202 @@ caller's store closure (a few hundred to two thousand binds, about 50 µs
 each, architecture.md §8.5), no proxy. The record carries the caller's
 resolved bind list, so host closures are not recomputed. Flathub's zypak
 pays a comparable `flatpak run` per child.
+
+### 5.12 Relaunch deviations from Flatpak: loader cache and display (trade-offs)
+
+Two deliberate deviations from `flatpak run` for relaunches (no `SANDBOX`),
+both found with Steam (pins: flatpak `7f83d9ed`, steam-runtime-tools
+`3d111813`). Neither is per-app: the first keys on what the caller's `/usr`
+tree looks like, the second on two environment variables the caller
+passes. Sandbox-mode sub-sandboxes are not affected.
+
+**A. A private loader-cache directory for a custom `/usr`.**
+
+*Problem.* Since the steamrt3c client container (srt
+`bin/client-container.md`), Steam runs its client in a pressure-vessel
+container and every game in another one, and both are relaunches of
+Steam's sandbox: `srt-client-container` runs outside the container and
+starts the client's `pressure-vessel-wrap` and the
+`steam-runtime-launcher-service` (`LaunchAlongsideSteam.Instance<pid>`),
+which runs each game's `pressure-vessel-wrap` (scout-on-soldier, soldier,
+sniper), all in Steam's sandbox (`bin/client-container.c`
+`launcher_service_manager_start`). In Flatpak mode pressure-vessel keeps a
+container's loader cache at one fixed path, `$XDG_RUNTIME_DIR/
+pressure-vessel/ldso` (`pressure-vessel/runtime.c`
+`pv_runtime_adverb_regenerate_ld_so_cache`, `bind_runtime_ld_so`): the
+runtime copy's `etc/ld.so.cache` is a symlink to `…/ldso/ld.so.cache`;
+before each container `bind_runtime_ld_so` replaces `ld.so.cache` and
+`runtime-ld.so.cache` there with links to the new runtime's cache
+(`pv_runtime_symlinkat`: `rm -rf`, then `symlinkat`), and the container's
+`pv-adverb --regenerate-ld.so-cache` renames a new cache over
+`ld.so.cache` (`pressure-vessel/adverb.c` `regenerate_ld_so_cache`).
+pressure-vessel assumes the runtime dir is shared between its own sandbox
+and the sub-sandbox ("we can assume it's shared between our current
+sandbox and the game's subsandbox", `bind_runtime_ld_so`), and in Flatpak
+it is: every instance that is not `--sandbox` gets the per-app
+`xdg-run` directory at `/run/user/<uid>` (`common/flatpak-run.c`
+`flatpak_instance_ensure_per_app_xdg_runtime_dir`, the `--bind` after
+`if (!sandboxed)`), and so does flatnix (§5.3). So all containers of one
+Steam session share one `ld.so.cache` file. The first game's container
+replaces the client container's cache with the game runtime's (soldier);
+the next `steam-runtime-launch-client` that the client runs (in the
+client container, with the client runtime's binaries) resolves its
+libraries through the soldier cache and dies in the loader
+(`libffi.so.7: cannot open shared object file`): only the first game of a
+Steam session started, and any other instance of Steam's profile that ran
+pressure-vessel (a second `flatnix-run --profile`) did the same. Outside
+Flatpak pressure-vessel uses a per-container tmpfs (`/var/pressure-vessel/
+ldso`, runtime.c `MUTABLE_LDSO_DIR_NORMAL`), so one cache per container is
+its own model; the shared path is a consequence of the Flatpak mode.
+Flatpak itself behaves exactly as flatnix did: a Flathub Steam that uses
+the client container hits the same path (not verified with a real
+Flathub Steam; the source says so).
+
+*Change.* For a relaunch with `usr-fd`, when the tree's `etc/ld.so.cache`
+or `etc/ld.so.conf` is a symlink to an absolute path strictly below a
+subdirectory `D` of `/run/user/<uid>` (no empty, `.`, `..` or hidden
+component, which also keeps out `.flatpak`, `.flatnix`, `.dbus-proxy`),
+flatnix-spawn copies the caller's `D` as the caller sees it at that moment
+(looked up in its root with `RESOLVE_IN_ROOT`, no links followed; its
+symlinks and regular files, at most 64 entries and 16 MiB) into the new
+instance's private directory (`$XDG_RUNTIME_DIR/.flatpak/<id>-private/
+ldso-<n>`, removed with the instance) and binds it read-write at
+`/run/user/<uid>/D`. The relaunch sees what the caller prepared for it,
+its pv-adverb writes its own cache there, and later containers, the
+caller or other instances cannot replace it. A missing `D` changes
+nothing.
+
+*Risk.* None to confinement: the relaunch sees less shared state, not more
+(a private copy of data the caller could already write into the shared
+directory, mounted only into the relaunch; nothing on the host is
+followed or exposed). Compatibility risk: a program that relies on a
+relaunch and its caller (or two relaunches) writing to each other through
+`D` after the start no longer sees those writes in `D`. Only a directory
+that a custom `/usr` names as its loader-cache location is affected; the
+rest of the runtime dir (sockets, `pressure-vessel` files other than
+`ldso`, Wayland, PulseAudio, D-Bus) stays shared.
+
+*Default, who is affected.* Always on, no option: it applies only to
+relaunches with a `usr-fd` whose loader cache points into the runtime dir,
+which in practice means pressure-vessel's containers (Steam with
+`apps.steam.spawn = "all"`). Other apps and sandbox-mode sub-sandboxes see
+no change.
+
+*How to decide, recommended configuration.* Nothing to configure. A user
+who suspects it can see the private copy in the relaunch's
+`/proc/<pid>/mountinfo` (a bind at `/run/user/<uid>/pressure-vessel/ldso`)
+and `FLATNIX_DEBUG=1` logs "private loader-cache directory".
+
+*Evidence.* `vm-fhs-libs` "two runtimes, one ld.so cache path": a
+long-running relaunch (runtime a, the client container) regenerates its
+cache with ldconfig; the caller resets the directory as
+`bind_runtime_ld_so` does and two relaunches of runtime b (the games) do
+the same; a later program in the first relaunch must still `dlopen` and
+`dlmopen` runtime a's library through its own cache with the FHS root's
+Nix glibc loader (as pressure-vessel runs it). It failed before this
+change and passes with it. Unit tests: `relaunch::tests::
+loader_cache_dirs_in_the_runtime_dir` (path rules, copy, links not
+followed, missing directory).
+
+**B. The caller's `DISPLAY` and `WAYLAND_DISPLAY` win in a relaunch.**
+
+*Problem.* A launch option `gamescope -W 2560 -H 1440 -f -- %command%`
+runs gamescope in Steam's sandbox; gamescope starts its own Xwayland on
+`:1` (the session's is `:0`) and listens on its own Wayland socket in
+`$XDG_RUNTIME_DIR`, and gives its child `DISPLAY=:1` and
+`WAYLAND_DISPLAY=gamescope-0`. `%command%` is pressure-vessel, whose
+`steam-runtime-launch-client --pass-env-matching=*` sends its whole
+environment with the relaunch request (`pressure-vessel/wrap-flatpak.c`
+`get_subsandbox_adverb`) and leaves `DISPLAY` to "inherit from the
+sub-sandbox environment" (`wrap.c`, `_srt_env_overlay_inherit`).
+flatnix treated `DISPLAY` and `WAYLAND_DISPLAY` as fixed variables and set
+the session's after the caller's: the game opened on the session's X
+server and gamescope stayed empty (no fullscreen, no cursor grab).
+
+What Flatpak does (`flatpak run` for a relaunch): the portal puts the
+caller's variables into `--env-fd` (`portal/flatpak-portal.c`
+`handle_spawn`, "Let the environment variables given by the caller
+override the ones from extra_args"), `flatpak run` applies them to the
+payload environment (`flatpak_run_apply_env_vars`, `common/flatpak-run.c`
+3592) and then sets up the sockets from its own environment (the
+instance's `run-environ`): `flatpak_run_add_x11_args`
+(`common/flatpak-run-x11.c` 262-270) **overwrites** `DISPLAY` with the
+session's when the session's socket file exists (a local X server;
+otherwise the caller's value stays), and `flatpak_run_add_wayland_args`
+(`common/flatpak-run-wayland.c` 314-320) only replaces a `WAYLAND_DISPLAY`
+when the *session's* name is unusual, so the caller's `gamescope-0`
+**stays**, and its socket is in the shared per-app runtime dir. So Flatpak
+keeps the caller's Wayland display but, with a local session X server,
+not its X display; whether a Flathub Steam runs an X11 game inside a
+nested gamescope therefore depends on the game using Wayland (not verified
+with a real Flathub Steam).
+
+flatnix also lost the session's `WAYLAND_DISPLAY` in every relaunch: the
+fixed set was *removed* after the caller's variables, and the Wayland
+set-up, like Flatpak's, leaves a usual name (`wayland-1`) to the inherited
+value, so a relaunch had the Wayland socket but no variable naming it. The
+fixed set now keeps the value it had before the caller's variables (the
+host allowlist and the profile's `[Environment]`, as in a fresh launch).
+
+*Change.* After the socket set-up, a relaunch takes the caller's
+`WAYLAND_DISPLAY` (Flatpak parity, restricted to a plain name in the
+runtime dir) when its own Wayland socket was set up, and the caller's
+`DISPLAY` (a deviation: Flatpak keeps it only when the session's display
+has no socket file) when X11 is granted to it and the value parses.
+`XAUTHORITY` stays flatnix's filtered file (only the session display's
+cookie; a nested Xwayland such as gamescope's needs none) and
+`WAYLAND_SOCKET` is never taken. No mount, socket or namespace is added.
+
+*Risk.* The variables only choose which server the payload tries; what it
+can reach is unchanged and equals the caller's:
+* a caller-supplied `DISPLAY` reaches no X server unless the relaunch's
+  profile (which is the caller's own) has X11: without the X11 grant the
+  value is dropped, and the relaunch's `/tmp/.X11-unix` is flatnix's tmpfs
+  with at most the session's socket;
+* an X server's abstract socket `@/tmp/.X11-unix/X<n>` is reachable only
+  with `shared=network` (the host's network namespace, as for the caller)
+  and only where Landlock's abstract-socket scope does not apply. The scope
+  is decided as for a fresh launch from the session's `DISPLAY`
+  (wayland-only.md §3.3), never from the caller's, so a caller cannot
+  lift it; when it applies, the caller's nested X server (created in the
+  caller's Landlock domain) is refused (`EPERM`), and so is any other
+  host X server;
+* a caller-supplied `WAYLAND_DISPLAY` names a socket in the per-app runtime
+  dir that the caller and any instance of the app already share; hidden
+  names (`.flatpak`, `.flatnix`, ...) and paths are refused, so it cannot
+  name the raw host compositor socket, which no instance sees. The
+  relaunch's own `wayland-0` stays its own security-context socket.
+So a relaunch connects to the caller's nested server instead of the
+session's only where the caller itself can; it never reaches a display the
+caller cannot.
+
+*Default, who is affected.* Always on for relaunches; only callers that
+pass a `DISPLAY` or `WAYLAND_DISPLAY` that differ from the session's see a
+difference (pressure-vessel under gamescope or another nested
+compositor). `flatpak-spawn` without `--sandbox` passes no environment
+unless asked (`--env=`), so its relaunches keep the session's display.
+
+*How to decide, recommended configuration.* Nothing to configure. A
+nested X server inside the app's sandbox (gamescope's Xwayland) reaches a
+relaunch only through its abstract socket, so it needs `shared=network`
+(Flathub's Steam has it) and no Landlock abstract-socket scope (Steam with
+`apps.steam.x11 = "flatpak"` and a local session `DISPLAY` gets the
+signal scope only). Without the network the relaunch gets `DISPLAY=:1` but
+cannot connect: use the nested Wayland socket, or run gamescope outside
+Steam (as a wrapper around Steam itself).
+
+*Evidence.* `vm-steam-fhs` "relaunch under a nested display server":
+Steam's sandbox runs fake servers (abstract and path X socket on `:43`, a
+Wayland socket `vmtest-nested-0` in the runtime dir) and the host a fake X
+server on `:42` as the session's; a relaunch whose caller passes `DISPLAY=:43`,
+`WAYLAND_DISPLAY=vmtest-nested-0`, a foreign `XAUTHORITY` and
+`WAYLAND_SOCKET` reaches both nested servers and keeps flatnix's
+`XAUTHORITY`; a relaunch without them reaches `:42` and has the
+session's `WAYLAND_DISPLAY`. It failed before this change (the relaunch
+got `:42` and no `WAYLAND_DISPLAY` at all). Unit test:
+`relaunch::tests::caller_display_wins_only_for_granted_sockets` (no X11
+grant: no `DISPLAY`; no Wayland socket: the session's stays; unusable
+values ignored).
 
 ---------------------------------------------------------------------------
 ## 6. zypak: Chromium and Electron keep their own sandbox
@@ -1355,7 +1571,14 @@ cache, wrapped by flatnix in FHS mode), no network:
   **[unverified: exact offline behaviour of the bootstrapper]**;
 * a pressure-vessel-shaped relaunch through `spawnclient.py` with `usr-fd`
   from inside the Steam sandbox (the request pressure-vessel would send)
-  starts and sees `/run/parent/usr` = the FHS root's `usr`.
+  starts and sees `/run/parent/usr` = the FHS root's `usr`;
+* a nested display server in the Steam sandbox (fake Xwayland on `:1`, a
+  Wayland socket in the runtime dir): a relaunch whose caller passes that
+  `DISPLAY`/`WAYLAND_DISPLAY` reaches it, one without reaches the
+  session's fake `:0` (§5.12 B);
+* `vm-fhs-libs`: two runtimes behind pressure-vessel's cache path; a
+  long-running relaunch keeps loading through its own cache after two
+  later relaunches regenerated theirs (§5.12 A).
 
 ### 10.5 What stays untested offline (stated in the test README)
 
@@ -1644,10 +1867,14 @@ How the relaunch is built, and where it differs from §5.3:
   (§5.5) and without `command.extraArgs` or file forwarding.
 * **Environment.** Without `CLEAR_ENV` the host allowlist from the envp
   (the caller's `run-environ`), then the profile's `[Environment]`, then the
-  caller's `--env-fd` variables and `--unset-env` names, minus a fixed set
-  the launcher owns (`XDG_RUNTIME_DIR`, `container`, `FLATPAK_ID`,
+  caller's `--env-fd` variables and `--unset-env` names, except a fixed set
+  the launcher owns, which keep the value a fresh launch has (`XDG_RUNTIME_DIR`, `container`, `FLATPAK_ID`,
   `FLATPAK_SANDBOX_DIR`, bus, Wayland, X11 and Pulse variables), which are
   set afterwards. `XDG_*_HOME` are set later in the launch and win too.
+  Exception (§5.6, §5.12 B): after the socket set-up the caller's `DISPLAY`
+  (X11 granted, a valid display) and `WAYLAND_DISPLAY` (Wayland socket set
+  up, a plain name in the runtime dir) replace the session's
+  (`relaunch::apply_caller_display`).
 * **`usr-fd`.** Checked like an expose (O_PATH, a directory, normalised
   path, the same inode at that path in the caller's root through
   `RESOLVE_IN_ROOT`, not a reserved destination; pressure-vessel's
@@ -1675,7 +1902,10 @@ How the relaunch is built, and where it differs from §5.3:
   `etc/ld.so.cache` → `$XDG_RUNTIME_DIR/pressure-vessel/ldso/ld.so.cache`
   (the per-app runtime directory, shared with the caller) → the cache its
   adverb regenerates in the relaunch, or `runtime-ld.so.cache` →
-  `/etc/runtime-ld.so.cache`. The time zone goes to
+  `/etc/runtime-ld.so.cache`. That directory is the relaunch's own: a
+  private copy of the caller's, bound over the shared runtime dir
+  (`relaunch::usr_ld_cache_dirs`, `copy_caller_runtime_subdir`; §5.12 A),
+  so the next container's cache cannot replace it. The time zone goes to
   `/etc/zoneinfo` as in FHS mode (the custom `/usr` is read-only). The FHS
   root (or the two shims of a non-FHS app) is not mounted.
 * **`/run/parent`.** For an FHS caller: the root's `usr` and `etc`
@@ -1762,3 +1992,5 @@ Threats specific to relaunches (in addition to §9):
 | a hostile `etc` in the runtime tree replacing identity files | flatnix's synthesized names always win; entries are plain names only, at most 4096, linked (not bound) from a read-only fd bind beneath the tree |
 | caller variables steering the launcher | they go only into the sandbox's environment; the launcher and bwrap run with the portal-provided envp of the caller's `run-environ` (written by the launcher) and an empty bwrap envp; the fixed set cannot be overridden |
 | sharing the caller's pid namespace | only for relaunches (same app, same permissions); sandbox-mode sub-sandboxes are refused |
+| a caller steering the relaunch to another display | `DISPLAY` only with the X11 grant, `WAYLAND_DISPLAY` only as a plain name in the shared runtime dir with the Wayland socket set up; no mount or namespace is added and Landlock's scope is decided from the session's display, so only servers the caller reaches are reachable (§5.12 B) |
+| a caller-prepared loader-cache directory | copied as data (links and files, bounded, no links followed on the host) into the relaunch's private directory, mounted only into it (§5.12 A) |
