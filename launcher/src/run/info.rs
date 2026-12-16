@@ -116,11 +116,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         let cwd = std::env::current_dir().map_err(|e| Error::usage(format!("current directory: {}", e)))?;
         util::build_filename(&cwd.to_string_lossy(), target)
     };
-    let guard: Vec<String> = [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
-        .iter()
-        .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
-        .collect();
-    let mut ex = Exports::new(guard);
+    let mut ex = Exports::new(export_guard(h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
     let app_id_dir = format!("{}/.var/app/{}", h.home, profile.app_id);
     export_context(ctx, &mut ex, h, &special, &app_id_dir, false, false);

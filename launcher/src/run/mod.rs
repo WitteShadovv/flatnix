@@ -1428,11 +1428,7 @@ fn prepare_full(
     }
 
     // exports (flatpak_context_get_exports_full)
-    let guard: Vec<String> = [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
-        .iter()
-        .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
-        .collect();
-    let mut ex = Exports::new(guard);
+    let mut ex = Exports::new(export_guard(&h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
     let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
     if let Some(c) = &cli_st {
@@ -2894,6 +2890,16 @@ fn flatpak_installations(data_home: &str) -> Vec<String> {
         }
     }
     v
+}
+
+/// The runtime-dir paths no export may reach (README "runtime-dir guard"),
+/// under both the real and the logical `$XDG_RUNTIME_DIR`. Shared with
+/// `--file-access` (run/info.rs).
+fn export_guard(h: &Host) -> Vec<String> {
+    [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
+        .iter()
+        .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
+        .collect()
 }
 
 /// Everything a launch applies over the profile's merged permissions, in
