@@ -153,8 +153,8 @@ The first release (v1). Everything below is new.
 - `XDG_SESSION_TYPE` inside the sandbox names the only display the app
   has: `x11` when it has X11 and no Wayland socket, `wayland` when it has
   Wayland and no X11; with both or neither it stays the host's value, and
-  a value the app's own environment sets (`apps.<name>.environment`)
-  wins. Chromium 140 to 156 (Electron 38 to 45) choose their display
+  a value the app's own environment sets (`apps.<name>.environment`), or
+  a Spawn or relaunch caller passes explicitly, wins. Chromium 140 to 156 (Electron 38 to 45) choose their display
   backend from this variable alone, so an x11-only Electron app on a
   Wayland session (Flathub's `--socket=x11` without Wayland, e.g. FTB)
   exited at start with "Failed to connect to Wayland display", and an app

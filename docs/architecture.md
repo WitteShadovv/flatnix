@@ -1496,16 +1496,29 @@ precedence order:
    (`env::match_session_type`, after step 5, also in Spawn sub-sandboxes
    and relaunches): when exactly one display is reachable inside (X11:
    `DISPLAY` set; Wayland: the launch bound a Wayland socket, the
-   session's or a relaunch caller's, or `WAYLAND_SOCKET` is inherited),
-   the variable is `x11` resp. `wayland`. A `WAYLAND_DISPLAY` that names
-   no socket does not count: with a Wayland grant on a session without a
-   compositor socket, the host's value stays set, as in Flatpak
+   session's or a relaunch caller's, and `WAYLAND_DISPLAY` is not empty,
+   or `WAYLAND_SOCKET` is inherited), the variable is `x11` resp.
+   `wayland`. A bound socket counts also when `WAYLAND_DISPLAY` is unset:
+   the launcher's own environment had none, so it bound the default
+   `wayland-0` and, as Flatpak, leaves the variable unset, and libwayland
+   falls back to that name. A `WAYLAND_DISPLAY` that names no socket does
+   not count: with a Wayland grant on a session without a compositor
+   socket, the host's value stays set, as in Flatpak
    (`flatpak_run_add_wayland_args` unsets it only without the grant).
    With both displays or neither, the variable keeps the host's value (or
    stays unset). A value the context `[Environment]` sets
    or unsets (Flathub's `--env=`, `apps.<name>.environment`, an override
-   file) wins and is never changed. `FLATNIX_DEBUG=1` logs
-   `session type: XDG_SESSION_TYPE=<old> -> <new>` when it changes.
+   file) wins and is never changed; so does one a relaunch or Spawn
+   caller passes explicitly (`--env-fd` or `--unset-env`, docs/spawn.md
+   §5.6; flatpak-portal puts only the caller's explicit variables there,
+   and zypak does not pass this one). A sandbox-mode sub-sandbox gets no
+   context `[Environment]` (docs/spawn.md §5.6), so
+   `apps.<name>.environment.XDG_SESSION_TYPE` does not reach it: there
+   the variable follows the sub-sandbox's own sockets unless the caller
+   passes it. `FLATNIX_DEBUG=1` logs
+   `session type: XDG_SESSION_TYPE=<old> -> "<new>"` when it changes
+   (`<old>` quoted as a Rust string, or `unset`; on a relaunch it can
+   come from the caller).
 
    *Why.* Flatpak passes the host's value, also to an app that has only
    one of the two displays (`flatpak-run-wayland.c` unsets only
@@ -1519,19 +1532,24 @@ precedence order:
    removed the variable). Two failures follow: an app with only X11 on a
    Wayland session (Flathub's `--socket=x11` without Wayland: 907 apps in
    the database, 110 of them on an Electron or Chromium base,
-   docs/wayland-only.md §1; the X11 policy keeps their X11) picks Wayland and exits with "Failed to connect to Wayland display …
-   The platform failed to initialize"; an app with only Wayland (the X11
+   docs/wayland-only.md §1; the X11 policy keeps their X11) picks Wayland
+   and exits with "Failed to connect to Wayland display … The platform
+   failed to initialize" (only builds on Chromium 140 to 156, or older
+   ones with the `auto` hint, and only when nothing passes
+   `--ozone-platform` itself, as many Flathub start scripts do); an app with only Wayland (the X11
    policy rewrote its `x11` to `fallback-x11`, docs/wayland-only.md §2)
    on a session whose type is `tty` (a compositor started from a console
    login) or unset (no logind) picks X11 and exits with "Missing X server
    or $DISPLAY". Flathub apps avoid the first one with their own start
    script (Flathub's `dev.ftb.ftb-app` passes `--ozone-platform=x11`);
    flatnix runs the nixpkgs package, which has no such script. Chromium
-   157 changed the rule upstream to exactly this one (commit
+   157 changed the rule upstream to the same idea (commit
    `114ae267e6d7`, "Pick the Ozone platform whose display server can be
    reached": the display that can be reached wins, the session type only
    breaks ties), and step 6 applies it for every program in the sandbox,
-   whatever its Chromium version. It needs no knowledge of the app or its
+   whatever its Chromium version. Step 6 is stricter about a dangling
+   `WAYLAND_DISPLAY`: Chromium 157 counts any non-empty value, step 6
+   only a socket the launch bound. It needs no knowledge of the app or its
    toolkit. Other toolkits are not affected either way: GTK 3/4 and SDL
    try their backends by connecting (`GDK_BACKEND` is never passed),
    Firefox looks at `WAYLAND_DISPLAY`, Qt 5.15 and 6 order their platform
@@ -1556,7 +1574,8 @@ precedence order:
    Recommended: keep the default; to run an x11-only app natively on
    Wayland, grant Wayland (`apps.<name>.permissions = [ "--socket=wayland" ]`,
    which the X11 policy then handles as for any app) instead of setting
-   the variable. Evidence: `launcher/src/run/env.rs`
+   the variable. A program that needs a fixed value in a Spawn
+   sub-sandbox passes it in its Spawn request. Evidence: `launcher/src/run/env.rs`
    (`session_type_names_the_only_display`), `vm-x11-policy` (the
    session type for x11-only, Wayland-only, both and no display, under
    host types `wayland`, `x11` and `tty`), `vm-electron` (an x11-only
@@ -2293,7 +2312,17 @@ starting process itself and is removed by the second rule; Flatpak has the
 same pid layout and the same outcome. Only a browser whose executable is
 named `chrome` and that finds the lock's pid taken by another `chrome`
 process of its own sandbox would wait for it (and then kill it), as it
-would on the host. `vm-electron` kills an instance with SIGKILL, checks
+would on the host. Two cases, both as in Flatpak and both limited to the
+app's own profile directory, let a second instance start on the same
+profile while the first one runs. A first instance that is alive but
+hung still accepts the connection on its socket; after the timeout the
+second one unlinks the lock and tries to kill the lock's pid, but in its
+own pid namespace pid 2 is itself (`IsSameChromeInstance`), so nothing is
+killed and it carries on as the primary instance. And Chromium creates
+`SingletonLock` before its socket listens (`ProcessSingleton::Create`): a
+second launch in that window cannot connect, finds a pid that is not
+named `chrome` (Electron) or is its own (pid 2), and removes the live
+lock. For Electron the second case happens on the host too. `vm-electron` kills an instance with SIGKILL, checks
 that the lock stays behind, and starts the app again.
 
 ### 9.3 FHS mode and Steam

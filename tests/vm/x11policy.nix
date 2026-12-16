@@ -334,7 +334,7 @@ in
                   v, err = inside(n, env)
                   check(v.get("SESSION") == want, f"{n} ({env or 'wayland'}): XDG_SESSION_TYPE {v.get('SESSION')}, expected {want}: {v}")
               _v, err = inside("xo", "FLATNIX_DEBUG=1")
-              check("session type: XDG_SESSION_TYPE=wayland -> x11" in err, f"xo debug:\n{err[-3000:]}")
+              check('session type: XDG_SESSION_TYPE="wayland" -> "x11"' in err, f"xo debug:\n{err[-3000:]}")
 
           with subtest("debug log of the decision"):
               _v, err = inside("wx", "FLATNIX_DEBUG=1")

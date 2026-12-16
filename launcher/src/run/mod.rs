@@ -1669,11 +1669,17 @@ fn prepare_full(
             &run_dir,
         );
     }
-    // [+] the session type names the display the sandbox has (6.6 step 6)
-    if let Some(old) = env::match_session_type(&mut bw.env, wayland_socket, ctx.env.contains_key("XDG_SESSION_TYPE")) {
+    // [+] the session type names the display the sandbox has (6.6 step 6);
+    // the app's own value, or one a relaunch caller passes explicitly, wins
+    let explicit = ctx.env.contains_key("XDG_SESSION_TYPE")
+        || rl
+            .as_ref()
+            .is_some_and(|r| env::caller_names(&r.env, &r.unset_env, "XDG_SESSION_TYPE"));
+    if let Some(old) = env::match_session_type(&mut bw.env, wayland_socket, explicit) {
+        // {:?}: on a relaunch the old value can come from the caller
         crate::debug(&format!(
-            "session type: XDG_SESSION_TYPE={} -> {} (the only display in the sandbox)",
-            old.as_deref().unwrap_or("unset"),
+            "session type: XDG_SESSION_TYPE={} -> {:?} (the only display in the sandbox)",
+            old.map_or_else(|| "unset".to_string(), |v| format!("{:?}", v)),
             bw.env["XDG_SESSION_TYPE"]
         ));
     }
