@@ -33,6 +33,7 @@ input.
 | `keyfile_roundtrip` | the typed setters, `to_data`, the getters | values read back (but for what GLib's format cannot carry: a leading form feed); escaping is GLib's byte for byte (`src/glib.rs`, a port of gkeyfile.c); names GLib refuses are not written |
 | `keyfile_glib` | `KeyFile::parse` and the getters, against libglib | a file `g_key_file_load_from_data` loads has the same groups, keys and `get_string`/`get_string_list` results, failures included |
 | `keyfile_write_glib` | the setters and `to_data`, against libglib | the output is `g_key_file_to_data`'s, byte for byte |
+| `overrides_glib` | `overrides::check_keyfile_syntax` and `load_layer` (override files), against libglib | the check accepts exactly what `g_key_file_load_from_data` loads (Flatpak fails `flatpak run` on the rest), but non-ASCII locale tags, refused here; a loaded layer survives the context round trips |
 | `metadata` | `Context::load_metadata` (override files, metadata) | the context survives `to_args` → finish-args, unflattened and flattened (`/.flatpak-info`) metadata, the profile form, and merging into an empty context or itself |
 | `finish_args` | `parse_finish_args` (mostly well-formed options) | the same round trips |
 | `filesystem` | `parse_filesystem` | the result is normalised (no `..`, `//`, `/`); `unparse_filesystem_flags` parses back to it |
@@ -43,8 +44,9 @@ input.
 | `dbus_address` | `dbus::parse_address` | no panic; a fully %-escaped `unix:path=` gives its bytes back |
 | `spawn_request` | Spawn's `request::parse`, `envfd::parse_block`, `expose::parse_mountinfo` | no panic; the payload argv is kept verbatim |
 
-`keyfile_glib` and `keyfile_write_glib` need feature `glib` (libglib-2.0
-through pkg-config; `run.sh` turns it on). The other targets build anywhere.
+`keyfile_glib`, `keyfile_write_glib` and `overrides_glib` need feature
+`glib` (libglib-2.0 through pkg-config; `run.sh` turns it on). The other
+targets build anywhere.
 
 ## What the targets found
 
@@ -70,6 +72,9 @@ with the target that covers it):
   permission name with a leading form feed (from metadata) sorted first
   and read back from `/.flatpak-info` as a real one (`\x0cx11` as `x11`),
   so entries with control characters are dropped on load.
+- `overrides.rs`: the override syntax check took a locale suffix with
+  combining marks that GLib refuses (`k[U+1924]=1`), so flatnix applied a
+  file that makes `flatpak run` fail; locale tags are ASCII now.
 - `dbus.rs` (all found while writing the targets): nested
   variants recursed without bound (stack overflow), an array of empty
   structs never ended, a multibyte character after `%` in a bus address

@@ -2,10 +2,10 @@
 #
 # The seccomp generator built with AddressSanitizer and UndefinedBehavior-
 # Sanitizer, run for every filter of filters.nix (each output must be
-# byte-identical to the normal build's), for each arch with the output
-# variants, and over the CLI's error paths. Any sanitizer report fails the
-# build. `just seccomp-sanitizers`; the weekly fuzz workflow runs it
-# (launcher/fuzz/README.md).
+# byte-identical to the normal build's; the flags come from the file
+# names), for each arch with the output variants, and over the CLI's error
+# paths. Any sanitizer report fails the build. `just seccomp-sanitizers`;
+# the weekly fuzz workflow runs it (launcher/fuzz/README.md).
 #
 # Call with `pkgs.callPackage ./sanitizers.nix { }`.
 {
@@ -71,7 +71,8 @@ runCommand "flatnix-seccomp-sanitizers"
       cmp "$name.bpf" "$f" || { echo "$name.bpf differs from the normal build's"; fail=1; }
     done
     for a in x86_64 i386 aarch64 arm none; do
-      for extra in "" --personality-linux32 --pfc -v "--devel --multiarch --bluetooth --canbus --userns --pfc -v"; do
+      for extra in "" --personality-linux32 --pfc -v "--devel --multiarch --bluetooth --canbus --userns --pfc -v" \
+        "--devel --multiarch --bluetooth --canbus --nsnomount --pfc -v"; do
         # shellcheck disable=SC2086
         run 0 --arch "$a" $extra -o x
       done
@@ -82,6 +83,7 @@ runCommand "flatnix-seccomp-sanitizers"
     run 2 --arch x86-64 -o x
     run 2 foo -o x
     run 2 --bogus
+    run 2 --userns --nsnomount -o x
     run 2 -o
     run 1 -o /dev/full
     run 1 --pfc -o /dev/full

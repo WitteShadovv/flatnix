@@ -432,7 +432,8 @@ The first release (v1). Everything below is new.
   cannot hold are refused, metadata permission entries with control
   characters are dropped (one could read back from `/.flatpak-info` as
   another permission), a hidden path ending in `-reset` is written
-  correctly, and the D-Bus reader bounds its recursion and refuses empty
+  correctly, the override file check refuses the locale tags GLib refuses,
+  and the D-Bus reader bounds its recursion and refuses empty
   structs (`launcher/fuzz/README.md`).
 
 ### Prototypes (not wired into the modules)
