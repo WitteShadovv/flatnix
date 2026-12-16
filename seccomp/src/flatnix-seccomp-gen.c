@@ -47,6 +47,12 @@
  *                     start (flatnix cli sandboxes with allowUserNamespaces).
  *                     setns, clone3, the new mount API, TIOCSTI/TIOCLINUX
  *                     and the socket families stay blocked.
+ *   --nsnomount       leaves out only the rules for unshare, chroot and
+ *                     clone(CLONE_NEWUSER): the app can create namespaces
+ *                     and chroot, as a browser's own sandbox does, but
+ *                     mount, umount, umount2 and pivot_root stay blocked
+ *                     with everything --userns keeps (GUI apps with
+ *                     apps.<name>.allowUserNamespaces). Excludes --userns.
  */
 
 #define _GNU_SOURCE
@@ -87,6 +93,10 @@ enum
    * creating user and mount namespaces, for cli sandboxes with
    * allowUserNamespaces (docs/cli-sandbox.md 5.10). */
   FLATNIX_FLAG_USERNS = 1 << 16,
+  /* flatnix-only: like FLATNIX_FLAG_USERNS, but the mount syscalls stay
+   * blocked (GUI apps with apps.<name>.allowUserNamespaces: namespaces
+   * and chroot for the app's own sandbox, no mounts). */
+  FLATNIX_FLAG_NSNOMOUNT = 1 << 17,
 };
 
 /* Default --arch: Flatpak passes the app's arch, which for normal apps is
@@ -226,6 +236,7 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
   int multiarch = (run_flags & RUN_FLAG_MULTIARCH) != 0;
   int devel = (run_flags & RUN_FLAG_DEVEL) != 0;
   int userns = (run_flags & FLATNIX_FLAG_USERNS) != 0;
+  int nsnomount = (run_flags & FLATNIX_FLAG_NSNOMOUNT) != 0;
 
   __attribute__ ((cleanup (cleanup_seccomp))) scmp_filter_ctx seccomp = NULL;
 
@@ -415,6 +426,12 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
               || scall == SCMP_SYS (chroot) || scall == SCMP_SYS (clone)))
         continue;
 
+      /* flatnix --nsnomount: namespaces and chroot, no mounts */
+      if (nsnomount
+          && (scall == SCMP_SYS (unshare) || scall == SCMP_SYS (chroot)
+              || scall == SCMP_SYS (clone)))
+        continue;
+
       if (syscall_blocklist[i].arg)
         r = seccomp_rule_add (seccomp, SCMP_ACT_ERRNO (errnum), scall, 1,
                               *syscall_blocklist[i].arg);
@@ -532,6 +549,8 @@ usage (FILE *f)
          "  --canbus               Allow AF_CAN sockets (--allow=canbus)\n"
          "  --userns               flatnix only: allow unshare, mount, umount(2), pivot_root,\n"
          "                         chroot and clone(CLONE_NEWUSER) (nested sandboxes)\n"
+         "  --nsnomount            flatnix only: allow unshare, chroot, clone(CLONE_NEWUSER);\n"
+         "                         mount, umount(2), pivot_root stay blocked (not with --userns)\n"
          "  --arch ARCH            App arch: x86_64, i386, aarch64, arm, or 'none' (default: "
          "compiled-for arch)\n"
          "  --personality-linux32  Allowed personality is PER_LINUX32 instead of PER_LINUX\n"
@@ -557,7 +576,8 @@ main (int argc, char **argv)
     OPT_LINUX32,
     OPT_PFC,
     OPT_NO_NATIVE,
-    OPT_USERNS
+    OPT_USERNS,
+    OPT_NSNOMOUNT
   };
   static const struct option longopts[] = {
     { "devel", no_argument, NULL, OPT_DEVEL },
@@ -565,6 +585,7 @@ main (int argc, char **argv)
     { "bluetooth", no_argument, NULL, OPT_BLUETOOTH },
     { "canbus", no_argument, NULL, OPT_CANBUS },
     { "userns", no_argument, NULL, OPT_USERNS },
+    { "nsnomount", no_argument, NULL, OPT_NSNOMOUNT },
     { "arch", required_argument, NULL, OPT_ARCH },
     { "personality-linux32", no_argument, NULL, OPT_LINUX32 },
     { "no-native-arch", no_argument, NULL, OPT_NO_NATIVE },
@@ -601,6 +622,9 @@ main (int argc, char **argv)
           break;
         case OPT_USERNS:
           flags |= FLATNIX_FLAG_USERNS;
+          break;
+        case OPT_NSNOMOUNT:
+          flags |= FLATNIX_FLAG_NSNOMOUNT;
           break;
         case OPT_ARCH:
           if (strcmp (optarg, "none") == 0)
@@ -643,6 +667,11 @@ main (int argc, char **argv)
   if (optind != argc)
     {
       usage (stderr);
+      return 2;
+    }
+  if ((flags & FLATNIX_FLAG_USERNS) && (flags & FLATNIX_FLAG_NSNOMOUNT))
+    {
+      fputs ("flatnix-seccomp-gen: --userns and --nsnomount exclude each other\n", stderr);
       return 2;
     }
   if (no_native_arch && arch == NULL)

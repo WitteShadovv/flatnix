@@ -75,7 +75,14 @@ class KeyFile:
         self.header = []
         self.groups = []
         cur = None
-        for line in text.splitlines():
+        # GKeyFile's line breaks: "\n" and "\r\n" only (str.splitlines
+        # would also split on U+2028, U+0085, ... inside a value)
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        for line in lines:
+            if line.endswith("\r"):
+                line = line[:-1]
             m = _GROUP_RE.match(line)
             if m:
                 cur = [m.group(1), []]
