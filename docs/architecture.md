@@ -879,6 +879,124 @@ symlink is replaced by the file).
   evidence per group in `engine` and the mode in `innerSandbox`; the report
   says which.
 
+#### 5.4.1 Export sanitisation (Flatpak's export rules)
+
+Everything a sandboxed group's wrapper output contains is visible to the
+host: desktop shells, file managers, KRunner and update-mime-database read
+it unsandboxed. flatnix applies Flatpak's export rules
+(`common/flatpak-dir.c`: `allowed_desktop_entry_keys`,
+`export_desktop_file`, `export_ini_file`, `rewrite_mime_xml`;
+`common/flatpak-ref-utils.c`: `flatpak_name_matches_one_wildcard_prefix`)
+in `lib/mkprofile/flatnix_mkprofile/exports.py`. Files of excluded,
+passthrough or foreign members of an aggregate are left alone. Every
+change is logged in the build log and listed in the manifest's `exports`
+(`{output, file, action: sanitised|removed, appId, detail}`); removals are
+also in the profile's `match.dropped` (and so in the report).
+
+* **Strict key-file parsing.** Desktop entries, D-Bus service files,
+  search providers and KRunner plugins are parsed with GKeyFile's rules
+  (lines end at `\n` or `\r\n` only, leading whitespace is skipped also
+  before a `[group]` header, a repeated group is merged, the last of
+  repeated keys wins) and written back in one canonical form (one group per
+  name, one line per key, no comments). A reader that parses differently
+  therefore sees exactly what flatnix checked and rewrote. A file that
+  GKeyFile would refuse (a line that is neither a comment, a group nor a
+  key, a key before the first group, an invalid group or key name, invalid
+  UTF-8), or that contains a raw control character, is not exported at all
+  (fail closed, as a failed Flatpak export).
+* **Desktop entries** (`share/applications`, `etc/xdg/autostart`):
+  - `Type` must be `Application` or `Service`, as in Flatpak. Entries of a
+    sandboxed group with any other type (`Link`, `Directory`, none) are
+    removed. A `Type=Service` entry is sanitised and its `Exec` routed
+    through the launcher like an application's; an autostart entry that is
+    not `Type=Application` is removed (session managers start nothing
+    else). Other files in `share/applications` (`mimeapps.list`,
+    `defaults.list`, `mimeinfo.cache`) are removed, as Flatpak exports only
+    `*.desktop` there: they would choose default handlers on the host (the
+    profile regenerates the cache).
+  - `[Desktop Entry]` keeps only Flatpak's `allowed_desktop_entry_keys`
+    (`Name`, `Exec`, `Icon`, `MimeType`, `Categories`, `Keywords`,
+    `DBusActivatable`, `StartupWMClass`, ..., the harmless `X-GNOME-*`,
+    `X-KDE-*`, `X-Plasma-*` keys on Flatpak's list, `X-Flatpak`,
+    `X-Flatpak-RenamedFrom`, `X-Flatpak-Tags`), plus `TryExec`, which
+    flatnix sets to the wrapper script or removes (5.4). Everything else is
+    dropped: for example `X-KDE-SubstituteUID`, `X-KDE-Username`,
+    `X-GNOME-Bugzilla-ExtraInfoScript`, `X-DBUS-ServiceName`,
+    `ServiceTypes`, `X-KDE-Protocols`, `X-GIO-NoFuse`, `URL`,
+    `AutostartCondition` and the autostart keys of every desktop.
+    `X-Flatpak` is always overwritten with the group's app ID.
+  - `[Desktop Action *]` keeps `Exec`, `Icon` and `Name`. A group named in
+    `Implements=` is kept as in Flatpak, without `Exec`/`TryExec`-like keys
+    (no spec defines one there). Every other group is dropped.
+  - Localised variants (`Key[xx]`) are kept only for the display keys
+    (`Name`, `GenericName`, `Comment`, `Keywords`, `Icon` and the display
+    strings on the list); every other key keeps only its plain form, the
+    one flatnix checks and rewrites.
+  - Autostart entries: dropping the session managers' keys must never
+    start more than before. `X-<Desktop>-Autostart-enabled` with any value
+    but `true`/`1`, `AutostartCondition` or `X-<Desktop>-autostart-condition`
+    make the entry `Hidden=true` (not started at login) instead. Delay and
+    phase keys are dropped (the entry starts in the normal phase).
+* **D-Bus session services** (5.4): the file name must be `<Name>.service`
+  (Flatpak's export rule; otherwise the file is removed and listed in
+  `dbusServices.removed`), only `[D-BUS Service]` with `Name`, `Exec` and
+  (if its unit is rewritten) `SystemdService` is kept. `User=`,
+  `AssumedAppArmorLabel=` and other groups are dropped.
+* **MIME packages** (`share/mime/packages/*.xml`), as `rewrite_mime_xml`:
+  the root must be `<mime-info>` and its children `<mime-type>` in the
+  shared-mime-info namespace (update-mime-database requires the same).
+  `<magic>` rules are removed and every `<glob>` gets `weight="5"`, so a
+  package can neither sniff content nor win a glob conflict against the
+  host's types. flatnix also removes `<magic-deleteall/>` and
+  `<glob-deleteall/>` (no application package needs them) and elements
+  outside the namespace, and refuses any document type declaration (no
+  entities are expanded or fetched). Everything else under
+  `share/mime` (a generated `mime.cache`, `globs2`, `magic`, per-type
+  files) is removed: Flatpak exports `share/mime/packages` only, and the
+  NixOS and Home Manager profiles regenerate the database from the
+  packages.
+* **GNOME Shell search providers**
+  (`share/gnome-shell/search-providers/*.ini`): `DefaultDisabled=true` is
+  forced, as Flatpak's `export_ini_file` does, so the provider receives no
+  search strings until the user enables it. flatnix also requires
+  `DesktopId` to be one of the group's own desktop IDs and `BusName` to be
+  a name the app may own (5.4, D-Bus services); otherwise the provider is
+  removed (the sandboxed app could not answer on another name). Other
+  files in that directory are removed.
+* **KRunner D-Bus plugins** (`share/krunner/dbusplugins/*.desktop`), as in
+  Flatpak: the file name must match `<appId>.*` (Flatpak's wildcard rule:
+  `org.example.App`, `org.example.App.Runner`, `org.example.App-runner`)
+  or one of the names the app may own, and the file is sanitised like a
+  desktop entry (`Type` `Application` or `Service`, key allowlist;
+  `X-KDE-PluginInfo-EnabledByDefault` is not on it). flatnix also drops
+  `Exec` (KRunner reaches D-Bus runners over the bus) and requires
+  `X-Plasma-DBusRunner-Service` to be a name the app may own
+  (`<name>.*` only for a subtree the app owns). Other plugins and files
+  are removed.
+
+Not covered: the other launch points (KDE service menus, file-manager
+actions, contractor files; Flatpak exports none of them) are rewritten
+through the launcher but not key-filtered, and icons and metainfo are
+mirrored without an app-ID name filter (desktop IDs are kept on purpose,
+5.4).
+
+**Trade-offs** (no option; the opt-out for an app that needs a dropped
+key is to leave it unsandboxed with `exclude` or `apps.<name>.enable =
+false`, which also gives up the sandbox):
+
+| what | risk without it | default | who is affected | how to choose / recommended | evidence |
+|---|---|---|---|---|---|
+| key allowlist for desktop entries, actions, D-Bus services | a package's entry makes the host run or read something outside the sandbox (`X-KDE-SubstituteUID`, `X-GNOME-Bugzilla-ExtraInfoScript`, `AutostartCondition`, `X-DBUS-ServiceName`, ...) | on | apps whose entries use keys outside Flatpak's list: those features are gone (bug-report scripts, KDE service types other than KRunner's, `DocPath`, legacy `Encoding`) | keep it; the same apps lose the same keys as Flathub builds | `exports.py` `ALLOWED_DESKTOP_ENTRY_KEYS`; `ExportSanitisation.test_desktop_key_allowlist`; lib check `export-sanitisation` |
+| autostart conditions become `Hidden=true` | dropping a condition or `...-Autostart-enabled=false` would start the app at every login | on | apps whose package ships a conditional or disabled `etc/xdg/autostart` entry (for example "start at login" behind a GSettings key): they no longer start at login from that entry | use the app's own "start at login" setting if it writes `~/.config/autostart`, or add your own autostart entry that runs the wrapper in `bin/` | `ExportSanitisation.test_autostart`; lib check `export-sanitisation` |
+| localised variants only for display keys | variants of keys that flatnix checks only in their plain form | on | none known (translations of `Name`, `Comment`, `Keywords`, `Icon` stay) | keep it | `test_localised_variants_only_for_display_keys` |
+| `Type` other than Application/Service removed | `Link` entries open arbitrary URLs from the menu; unknown types are not checked | on | packages shipping `Type=Link` menu entries (documentation links): gone from the menu | keep it, as Flatpak | `test_type_refused`; lib check |
+| only `*.desktop` exported from `share/applications` | a package's `mimeapps.list` or `defaults.list` makes it the default handler for file types on the host | on | packages that ship such lists: pick the default app yourself (file manager, Settings, `xdg-mime default`, Home Manager `xdg.mimeApps`) | keep it, as Flatpak | `ExportPlan.test_desktop_entries`; lib check |
+| D-Bus file name must be `<Name>.service` | the file name and the name it activates disagree, so a check by file name and the bus see different services (the D-Bus specification asks for matching names) | on | packages whose service file name differs from its `Name` (the service is not activatable; start the app first) | keep it, as Flatpak | `test_dbus_service_refused` |
+| MIME `<magic>` removed, glob weight 5, generated database removed | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing: their files are recognised by name pattern only | keep it, as Flatpak | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
+| search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | every shell search sends the typed text to the app | on | GNOME users: enable the app in Settings, Search (once) | keep it, as Flatpak | `test_search_provider`, `ExportPlan.test_search_providers` |
+| KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one | on | KDE users of apps whose plugin file is not named after the app ID or an owned name: no KRunner plugin; enable kept plugins in KRunner's settings if they are off | keep it, as Flatpak | `ExportPlan.test_krunner` |
+| strict parsing, malformed files removed | a file read one way by flatnix and another way by the host | on | packages with malformed key files or MIME XML (rare): that file is missing | keep it; report the malformed file upstream | `test_parser_differentials`, `test_malformed_refused` |
+
 ### 5.5 Propagated user-env packages
 
 `nix-support/propagated-user-env-packages` is **not** mirrored. The wrapper
@@ -1830,7 +1948,7 @@ root that each run their own `runScript`).
 | fonts, icons | **adapted** | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
 | ALSA configuration | **different** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | app ID matching | **flatnix-only** | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
-| what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons and metainfo only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4) |
+| what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
 | Flatpak override files | **restrictions only** | grants in them are ignored (§6.11) |
 | icon themes from the user's Nix profiles | **flatnix-only** | mounted under `/run/host/profile-share`; their package list is not exposed (§6.4) |
 | runtime `[Environment]` | **omitted** | layout-specific |
