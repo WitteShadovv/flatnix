@@ -106,7 +106,8 @@ jobs:
             ".#checks.$SYSTEM.mkprofile" \
             ".#checks.$SYSTEM.eval-home-manager-nixos" \
             ".#checks.$SYSTEM.eval-home-manager-standalone" \
-            ".#checks.$SYSTEM.home-manager-standalone"
+            ".#checks.$SYSTEM.home-manager-standalone" \
+            ".#checks.$SYSTEM.permission-changes"
 
   build-aarch64:
     strategy:
