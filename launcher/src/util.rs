@@ -168,6 +168,20 @@ pub fn readlink(path: &str) -> Option<String> {
         .and_then(|p| p.to_str().map(|s| s.to_string()))
 }
 
+/// `readlinkat(dirfd, name)`: the target of the symlink `name` below
+/// `dirfd` (never followed), if it is one and the target is UTF-8.
+pub fn readlink_at(dirfd: RawFd, name: &str) -> Option<String> {
+    let c = CString::new(name).ok()?;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: valid pointers; the length is the buffer's.
+    let n = unsafe { libc::readlinkat(dirfd, c.as_ptr(), buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+    if n < 0 || n as usize >= buf.len() {
+        return None;
+    }
+    buf.truncate(n as usize);
+    String::from_utf8(buf).ok()
+}
+
 /// `flatpak_resolve_link`: one level of symlink, relative targets are
 /// interpreted relative to the link's directory (not canonicalized).
 pub fn resolve_link(path: &str) -> Option<String> {

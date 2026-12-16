@@ -116,7 +116,6 @@ context, X11 cookie filtering, the instance layout and the portal identity
 - Background and DynamicLauncher portals (the `flatpak` shim exists only as
   an uninstalled prototype);
 - `flatpak run` per-launch options and `--devel`;
-- a runtime view of effective permissions;
 - permission-change prompts on update;
 - eol-rebase data migration;
 - dconf binds and theme extensions;
@@ -173,10 +172,10 @@ probe/VM tests cited, not by long field exposure.
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
 | permission source | the app's signed `metadata` | BY DESIGN via Nix | A vendored Flathub snapshot (4197 apps), then curated nixpkgs fixes, then a strict default. The permissions were written for a different (Flathub) build. | `db/`; `lib/data/nix-overrides.json`; arch §5.3 |
-| finish-arg parser | the `flatpak-context.c` option table | PARTIAL | The launcher lacks `env-fd`, `usb-list`, `usb-list-file` and `no-desktop`. The Nix option type rejects `--share-if` although the launcher supports it. | `ctx/finish_args.rs:91-207`; `opts:44-71`; `FP:common/flatpak-context.c:2732-2760` |
+| finish-arg parser | the `flatpak-context.c` option table | HAVE (two by design) | Every context option, including the `-if` forms, `--usb-list` and the ignored `--no-desktop`. `--env-fd` (an fd has no meaning in a Nix option; use `--env`) and `--usb-list-file` (use `--usb-list=${builtins.readFile ./file}`) are refused. An invalid `--usb-list` item is an error; Flatpak skips it. | `ctx/finish_args.rs`; `mkp/context.py`; `opts:44-90`; `FP:common/flatpak-context.c:2696-2713`; `FP:common/flatpak-usb.c:302-360` |
 | per-app overrides at build time | n/a | BETTER (declarative) | `security.flatnix.apps.<name>` is checked at evaluation and build. | `opts:409-500`; README Per-app overrides |
 | global (all-app) permissions | `overrides/global` | PARTIAL | No Nix option. The planned `security.flatnix.overrides` is unimplemented. | rm2:358 |
-| Flatpak override files, Flatseal | grants and restrictions, merged at every run | BETTER, with one gap | Read for every flatnix app ID; only restrictions apply. A malformed file is ignored with a warning, so the restriction is silently lost; Flatpak aborts the launch. | `run/mod.rs:474-482,1508-1545`; `tests/vm/strict.nix:135-145` |
+| Flatpak override files, Flatseal | grants and restrictions, merged at every run | BETTER | Read for every flatnix app ID; only restrictions apply. A malformed file aborts the launch, as in Flatpak; an unreadable one too (Flatpak treats it as absent). | `run/mod.rs` `apply_overrides`, `apply_flatpak_overrides`; `launcher/tests/run_info_cli.rs`; `tests/vm/strict.nix:135-145`; arch §6.11 |
 | flatnix runtime overrides | n/a | PARTIAL (experimental, default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`. Hardened file checks, fail-closed, the directory is masked in every sandbox. There is no writer CLI. | `launcher/src/overrides.rs`; `opts:790-803`; rm2 §5 |
 | `flatpak override --show/--reset` | yes | MISSING | | `launcher/src/shim.rs:34-38` |
 | per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox`, ...) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The shim prototype refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`; `shim.rs:60-77` |
@@ -184,7 +183,7 @@ probe/VM tests cited, not by long field exposure.
 | host-escape grants from Flathub | applied | BETTER (named grants only) | `org.freedesktop.Flatpak`, `systemd1`, desktop-shell and compositor services (gnome-shell, Mutter remote desktop, KWin, Plasma shell, KLauncher, KRunner), raw buses, container and VM sockets, and writable locations whose contents host programs run or load (autostart, units, D-Bus activation files, shell, extension and Flatpak directories, `~/.ssh`, `~/.gnupg`, `~/.gitconfig`; architecture.md §5.3) are stripped and reported as CHECK. It is a denylist of known mechanisms, not a complete one. Read-write `home` and `host`, and whole `xdg-config`/`~/.config` or `xdg-data`/`~/.local/share`, allow the same escape (writing autostart entries, user units or shell rc files) and are kept, only reported as broad grants. In the vendored DB, 599 apps have `home` read-write and 375 have `host`. | `mkp/context.py:953-1052`; README:87-96 |
 | unknown apps | n/a (they run unsandboxed on the host) | BETTER | `defaultPolicy = "strict"`. | `opts:634-648`; vm-strict |
 | app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | Heuristics plus a corroborated Flathub match. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop`, ...) or above a Flathub ID, and is refused at launch while a Flatpak with that ID is installed or another program owns a bus name below it (architecture.md §5.2). | `run/mod.rs:459-473`; vm-strict D5; `FP:common/flatpak-dir.c:4667-4690` |
-| effective-permission view | `flatpak info --show-permissions`, `--file-access` | PARTIAL | Build time: `flatnixReport`, `--check-profile`, `jq`. There is no launch-time view with overrides applied and no `--file-access` answer. | `modules/nixos.nix:224`; arch §6.10 |
+| effective-permission view | `flatpak info --show-permissions`, `--file-access` | HAVE | `flatnix-run --show-permissions` and `--file-access <path>` (by app ID or `--profile`), in Flatpak's output format, with runtime and Flatpak overrides applied by the launch's own code. Not yet through the flatpak shim's `flatpak info`. Build time: `flatnixReport`. | `run/info.rs`; `launcher/tests/run_info_cli.rs`; arch §6.16 |
 | document portal file-access check | XDP asks `flatpak info --file-access` | PARTIAL | It asks the installed Flatpak of the same ID. It never grants more than the profile mounts. | README Known gaps |
 | USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | PARTIAL | Parsed and written to `.flatpak-info`. No portal test. | `ctx/mod.rs:1153-1159`; `run/portal.rs:43-55` |
 
@@ -280,7 +279,7 @@ probe/VM tests cited, not by long field exposure.
 | portal identity | `/.flatpak-info` | `/.flatpak-info` (ro-bind-data) | identical |
 | permission metadata | signed with the app | vendored Flathub snapshot for a different build; strict default | different; weaker binding, stricter defaults |
 | host-escape grants in metadata | honoured | named grants stripped, reported as CHECK; `home`/`host` and whole xdg-config/xdg-data read-write kept and reported | flatnix stricter for named grants only |
-| override files | grant and restrict | Flatpak's files restrict only; runtime overrides hardened and opt-in | flatnix stricter (but a malformed file fails open) |
+| override files | grant and restrict | Flatpak's files restrict only; runtime overrides hardened and opt-in; a malformed or unreadable file aborts the launch | flatnix stricter |
 | app identity | bound to a GPG-signed remote | heuristic, with a same-ID refusal | Flatpak stronger |
 | exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Exec rewrites, unit and script sweep; no key allowlist, no MIME rewrite | Flatpak stronger on sanitisation; flatnix also neutralises units, scripts and plugins |
 | sub-sandboxes (Spawn, zypak) | yes | no; Chromium sandbox disabled | Flatpak stronger |
@@ -306,7 +305,9 @@ probe/VM tests cited, not by long field exposure.
   `xdg-config`/`xdg-data` grants allow the same escape and are kept and
   reported, not stripped.
 - Unknown apps get the strict profile (`opts:634-648`, vm-strict).
-- Flatpak override files can only narrow (`run/mod.rs:1508-1545`, vm-strict).
+- Flatpak override files can only narrow (`run/mod.rs` `apply_flatpak_overrides`,
+  vm-strict), and one that cannot be read aborts the launch instead of
+  being ignored (arch §6.11).
 - Runtime-override files are checked for owner, mode, type and size, read
   with O_NOFOLLOW, fail closed, and are masked from every sandbox
   (`launcher/src/overrides.rs`).
@@ -333,8 +334,6 @@ probe/VM tests cited, not by long field exposure.
   imperative Nix installs, `programs.*.package`, raw store paths, excludes
   and desktop components.
 - Permission-change prompt on update; EOL warnings and data migration.
-- Malformed override files abort the launch; flatnix ignores a malformed
-  Flatpak override file.
 - Compatibility for 32-bit apps on 64-bit hosts (`PER_LINUX32`, multiarch by
   app arch). This is not a seccomp weakness.
 - Parental controls (malcontent).

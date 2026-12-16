@@ -44,6 +44,7 @@ let
   acceptedFinishArgs = [
     "share"
     "unshare"
+    "share-if"
     "socket"
     "nosocket"
     "socket-if"
@@ -69,6 +70,7 @@ let
     "remove-policy"
     "usb"
     "nousb"
+    "usb-list"
   ];
 
   finishArgType =
@@ -77,11 +79,13 @@ let
       let
         m = builtins.match "--([a-z0-9-]+)=(.+)" s;
       in
-      m != null && builtins.elem (builtins.head m) acceptedFinishArgs
+      # `--no-desktop` is the one option without a value: deprecated and
+      # ignored by Flatpak, accepted (and ignored) here too.
+      s == "--no-desktop" || (m != null && builtins.elem (builtins.head m) acceptedFinishArgs)
     )
     // {
       name = "flatnixFinishArg";
-      description = "Flatpak finish-arg: one string `--<option>=<value>` (no space; <option> one of ${lib.concatStringsSep ", " acceptedFinishArgs})";
+      description = "Flatpak finish-arg: one string `--<option>=<value>` (no space; <option> one of ${lib.concatStringsSep ", " acceptedFinishArgs}), or `--no-desktop` (ignored)";
     };
 
   # Same as launcher/profile.schema.json $defs/appId and Flatpak's
@@ -771,10 +775,13 @@ let
             Flatpak finish-args in `flatpak override` syntax, applied in
             order on top of the Flathub (or strict) permissions and the
             curated nixpkgs fixes. Accepted options (each as
-            `--<option>=<value>`): ${lib.concatMapStringsSep ", " (o: "`${o}`") acceptedFinishArgs}.
-            Anything else (also `--env-fd`, `--usb-list-file`,
-            `--require-version`) is rejected at evaluation time; invalid
-            values and refused filesystems are a build error naming the app.
+            `--<option>=<value>`): ${lib.concatMapStringsSep ", " (o: "`${o}`") acceptedFinishArgs},
+            and `--no-desktop` (ignored, as by Flatpak). Anything else (also
+            `--env-fd`, `--usb-list-file`, `--require-version`) is rejected
+            at evaluation time; invalid values and refused filesystems are a
+            build error naming the app. Instead of `--usb-list-file`, read
+            the file into `--usb-list`:
+            `"--usb-list=''${builtins.readFile ./usb-devices}"`.
           '';
         };
         replacePermissions = mkOption {
@@ -969,6 +976,7 @@ in
 {
   inherit
     acceptedFinishArgs
+    finishArgType
     bindErrors
     appBindErrors
     toolErrors
