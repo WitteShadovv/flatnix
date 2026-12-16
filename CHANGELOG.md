@@ -127,6 +127,22 @@ The first release (v1). Everything below is new.
 
 ### Sandboxing
 
+- Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
+  namespace sandbox, such as Gecko-based browsers (README "Firefox-based
+  browsers"). It keeps `--unshare-user`, drops `--disable-userns` and uses
+  the new flatnix-only `nsnomount` seccomp variant of the app's filter
+  (profile `options.userNamespaces`): `unshare`, `chroot` and
+  `clone(CLONE_NEWUSER)` are allowed, `mount`, `umount2` and `pivot_root`
+  stay blocked (the cli sandbox's wider `userns` variant is unchanged).
+  Firefox's content processes get their own
+  user, network and IPC namespaces and chroot inside flatnix's sandbox
+  (`vm-userns`). It is never set automatically. The report marks such
+  apps with a `CHECK`, which also names the grants (`wayland`,
+  `pulseaudio`, `xdg-run/pipewire-0`, ...) through which a chrooted
+  process could hide or forge its `/.flatpak-info` towards services that
+  identify clients by it. Spawn requests that join their pid namespace
+  (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused, and setting it together with
+  `chromiumSandbox = "zypak"` is a build error.
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
   in `environment.systemPackages`, `users.users.<name>.packages` and
   `home.packages` starts in a bubblewrap sandbox built the way `flatpak run`
@@ -148,6 +164,22 @@ The first release (v1). Everything below is new.
   and `--file-forwarding`, Wayland `wp_security_context_v1` (engine
   `org.flatpak`), and Flatpak's seccomp filter in all 16 variants,
   byte-identical to Flatpak 1.18.6 on x86_64.
+- Export sanitisation with Flatpak's export rules (architecture.md
+  §5.4.1): desktop entries, autostart entries and D-Bus service files of a
+  sandboxed app keep only Flatpak's allowed keys (`X-KDE-SubstituteUID`,
+  `X-GNOME-Bugzilla-ExtraInfoScript`, `AutostartCondition` and the like are
+  dropped), are parsed with GKeyFile's rules and written back in a
+  canonical form, and must be `Type=Application` or `Service`; a D-Bus
+  service file must be named `<Name>.service`; other files in
+  `share/applications` (`mimeapps.list`, `defaults.list`) are not exported. Conditional or disabled
+  autostart entries (and those tied to a GNOME session phase or hidden
+  under systemd) become `Hidden=true` rather than starting at login.
+  Exported MIME packages lose `<magic>`, `<root-XML>` and `<treemagic>`
+  rules and get glob weight 5 (the
+  generated MIME database is not exported); GNOME Shell search providers
+  get `DefaultDisabled=true` and must name the app's own desktop ID and
+  bus name; KRunner D-Bus plugins are filtered by name and bus name. The
+  manifest lists every change in `exports`.
 - Hardening beyond Flatpak: an environment allowlist, a read-only root with
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping

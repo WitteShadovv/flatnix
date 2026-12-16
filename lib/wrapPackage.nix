@@ -88,6 +88,8 @@ let
     hostTheming = null;
     x11 = null;
     landlock = null;
+    # README "Firefox-based browsers": opt-in only, never set by flatnix
+    allowUserNamespaces = false;
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -129,6 +131,7 @@ let
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
+    allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
   };
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -635,6 +638,7 @@ let
       hostTheming ? null,
       x11 ? null,
       landlock ? null,
+      allowUserNamespaces ? false,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -676,6 +680,7 @@ let
           hostTheming
           x11
           landlock
+          allowUserNamespaces
           ;
         enable = true;
       };
@@ -709,6 +714,7 @@ let
         hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
+        allowUserNamespaces = args.allowUserNamespaces or false;
         enable = true;
       };
       spec = mkSpec cfg {

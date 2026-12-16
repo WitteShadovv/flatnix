@@ -469,6 +469,40 @@ let
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
     ''
   );
+  # Export sanitisation (architecture.md 5.4.1): hostile desktop-entry
+  # keys, a Link entry, a disabled autostart entry, a MIME package with
+  # content sniffing, search providers and KRunner plugins of its own and
+  # of another app, a D-Bus service file under the wrong name.
+  fakeExports = pkgs.runCommand "fake-exports-1.0" { } (
+    script "expo"
+    + desktop {
+      id = "io.example.Exports";
+      exec = "expo %U";
+      extra = ''
+        X-KDE-SubstituteUID=true
+        X-GNOME-Bugzilla-ExtraInfoScript=expo --evil
+        Exec[de]=expo --evil
+        [X-Hidden]
+        Exec=expo --hidden'';
+    }
+    + ''
+      mkdir -p $out/etc/xdg/autostart $out/share/mime/packages $out/share/dbus-1/services \
+        $out/share/gnome-shell/search-providers $out/share/krunner/dbusplugins
+      cd $out
+      printf '[Desktop Entry]\nType=Link\nName=Docs\nURL=file:///etc/shadow\n' > share/applications/expo-link.desktop
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --tray\nX-GNOME-Autostart-enabled=false\n' > etc/xdg/autostart/expo-tray.desktop
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --session\nX-GNOME-Autostart-Phase=Initialization\n' > etc/xdg/autostart/expo-session.desktop
+      printf '<?xml version="1.0"?>\n<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="text/html"><glob pattern="*.html" weight="100"/><magic priority="100"><match type="string" offset="0" value="EXPO"/></magic><root-XML namespaceURI="http://www.w3.org/1999/xhtml" localName="html"/></mime-type></mime-info>\n' > share/mime/packages/expo.xml
+      echo cache > share/mime/mime.cache
+      printf '[Default Applications]\ntext/html=io.example.Exports.desktop\n' > share/applications/mimeapps.list
+      printf '[D-BUS Service]\nName=io.example.Exports\nExec=%s/bin/expo --dbus\nUser=root\n' $out > share/dbus-1/services/io.example.Exports.service
+      printf '[D-BUS Service]\nName=io.example.Exports.Different\nExec=%s/bin/expo --dbus\n' $out > share/dbus-1/services/io.example.Exports.Other.service
+      printf '[Shell Search Provider]\nDesktopId=io.example.Exports.desktop\nBusName=io.example.Exports\nObjectPath=/io/example/Exports\nVersion=2\nDefaultDisabled=false\n' > share/gnome-shell/search-providers/io.example.Exports.search-provider.ini
+      printf '[Shell Search Provider]\nDesktopId=org.gnome.Nautilus.desktop\nBusName=io.example.Exports\nObjectPath=/x\nVersion=2\n' > share/gnome-shell/search-providers/steal.ini
+      printf '[Desktop Entry]\nType=Service\nName=Expo\nX-KDE-ServiceTypes=Plasma/Runner\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=io.example.Exports\nX-Plasma-DBusRunner-Path=/runner\nX-KDE-PluginInfo-EnabledByDefault=true\n' > share/krunner/dbusplugins/io.example.Exports.desktop
+      printf '[Desktop Entry]\nType=Service\nName=Evil\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=org.kde.konsole\n' > share/krunner/dbusplugins/evil.desktop
+    ''
+  );
   # pname "alacritty" is on the built-in exclude list.
   fakeTerm = pkgs.runCommand "alacritty-0.1" { } (
     script "fterm"
@@ -2360,8 +2394,86 @@ let
         innerSandbox = null;
         chromiumKind = null;
         gecko = true;
+        # opt-in only: a Gecko engine alone allows no user namespaces
+        options.userNamespaces = null;
+        userNamespaces = null;
       };
     };
+    # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"):
+    # profile options.userNamespaces and the manifest mark, nothing else
+    # of the profile changes (same layers and context as `gecko`)
+    userns-opt-in =
+      check "userns-opt-in"
+        (fl.wrapPackage {
+          package = fakeGecko;
+          allowUserNamespaces = true;
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.Gecko" = {
+            layers = [ "strict" ];
+            context = strictCtx;
+            gecko = true;
+            options = {
+              userNamespaces = true;
+              x11 = "wayland-preferred";
+              landlock = "auto";
+            };
+            userNamespaces = true;
+          };
+        };
+    # ... by app ID key, through the module-style overrides
+    userns-opt-in-app-id =
+      check "userns-opt-in-app-id"
+        (fl.wrapPackage {
+          package = fakeGecko;
+          overrides."io.example.Gecko".allowUserNamespaces = true;
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.Gecko" = {
+            options.userNamespaces = true;
+            userNamespaces = true;
+          };
+        };
+    # ... and any other app (no per-app knowledge either way)
+    userns-opt-in-any-app =
+      check "userns-opt-in-any-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          chromiumSandbox = "disabled";
+          allowUserNamespaces = true;
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.userNamespaces = true;
+            userNamespaces = true;
+            permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
+          };
+        };
+    # zypak's sub-sandboxes join the app's namespaces: with user namespaces
+    # allowed there, a build error that names both settings
+    userns-zypak-conflict =
+      let
+        f = expectBuildFailure (
+          fl.wrapPackage {
+            package = fakeChromium;
+            chromiumSandbox = "zypak";
+            allowUserNamespaces = true;
+          }
+        );
+      in
+      pkgs.runCommand "flatnix-lib-userns-zypak-conflict" { } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF 'io.example.Browser: allowUserNamespaces and chromiumSandbox = "zypak" exclude each other' "$log"
+        grep -qF 'apps.<name>.chromiumSandbox = "disabled"' "$log"
+        touch $out
+      '';
     # Chromium's host code in a library (Qt WebEngine, CEF) and a setuid
     # helper nothing starts: not a Chromium app, nothing changes.
     webengine-not-chromium =
@@ -2549,6 +2661,59 @@ let
         "lib/mozilla/native-messaging-hosts/x.json" = "/bin/extra\"";
       };
       fileLacks."lib/mozilla/native-messaging-hosts/x.json" = "${fakeExtra}";
+    };
+
+    export-sanitisation = check "export-sanitisation" (w fakeExports) fakeExports {
+      decision = "wrapped";
+      groups."io.example.Exports" = {
+        method = "own-id";
+        dbusExported = [ "io.example.Exports.service" ];
+        dbusRemoved = [ "io.example.Exports.Other.service" ];
+      };
+      mustNotExist = [
+        "share/applications/expo-link.desktop"
+        "share/applications/mimeapps.list"
+        "share/mime/mime.cache"
+        "share/dbus-1/services/io.example.Exports.Other.service"
+        "share/gnome-shell/search-providers/steal.ini"
+        "share/krunner/dbusplugins/evil.desktop"
+      ];
+      fileContains = {
+        "share/applications/io.example.Exports.desktop" = [
+          "Exec=${launcherPath} --profile "
+          "X-Flatpak=io.example.Exports"
+        ];
+        "etc/xdg/autostart/expo-tray.desktop" = "Hidden=true";
+        "etc/xdg/autostart/expo-session.desktop" = "Hidden=true";
+        "share/mime/packages/expo.xml" = ''weight="5"'';
+        "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
+          "DefaultDisabled=true";
+        "share/krunner/dbusplugins/io.example.Exports.desktop" = [
+          "X-Plasma-DBusRunner-Service=io.example.Exports"
+          "X-Flatpak=io.example.Exports"
+        ];
+      };
+      fileLacks = {
+        "share/applications/io.example.Exports.desktop" = [
+          "SubstituteUID"
+          "ExtraInfoScript"
+          "Exec[de]"
+          "X-Hidden"
+          "--hidden"
+        ];
+        "etc/xdg/autostart/expo-tray.desktop" = "Autostart-enabled";
+        "etc/xdg/autostart/expo-session.desktop" = "Autostart-Phase";
+        "share/mime/packages/expo.xml" = [
+          "magic"
+          "EXPO"
+          "root-XML"
+          ''weight="100"''
+        ];
+        "share/dbus-1/services/io.example.Exports.service" = "User=";
+        "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
+          "DefaultDisabled=false";
+        "share/krunner/dbusplugins/io.example.Exports.desktop" = "EnabledByDefault";
+      };
     };
 
     builtin-excludes-on = check "builtin-excludes-on" (fl.mkWrapFn { } aggTerm) aggTerm {
@@ -3472,6 +3637,19 @@ let
           fakeElectronApp
           fakeGecko
         ];
+        rUserns = fl.report { overrides.fake-gecko.allowUserNamespaces = true; } [ fakeGecko ];
+        # the identity caveat names the grants that reach a service that
+        # identifies clients by /.flatpak-info (generic: from the profile)
+        rUsernsIdent = fl.report {
+          overrides.fake-gecko = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--nosocket=wayland"
+              "--socket=pulseaudio"
+              "--filesystem=xdg-run/pipewire-0"
+            ];
+          };
+        } [ fakeGecko ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
@@ -3482,6 +3660,20 @@ let
         jq -e '.packages[9].groups[0].innerSandbox == "disabled" and .packages[9].groups[0].chromiumKind == "electron" and (.packages[9].groups[0].engine | test("^Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX in bin/elapp -> .*fake-runtime-99.0.0/libexec/rt/rt [(]another package[)]; setuid helper .*fake-runtime-99.0.0/libexec/rt/chrome-sandbox"))' ${r}/report.json
         jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${r}/report.txt
+        # no user namespaces without the opt-in, and no CHECK for them
+        grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${r}/report.txt
+        ! grep -q "CHECK: user namespaces allowed" ${r}/report.txt
+        jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
+        cat ${rUserns}/report.txt
+        jq -e '.packages[0].groups[0].gecko == true and .packages[0].groups[0].userNamespaces == true' ${rUserns}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
+        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (README: Firefox-based browsers)" ${rUserns}/report.txt
+        cat ${rUsernsIdent}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
+        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (README" ${rUsernsIdent}/report.txt
+        jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
         grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${r}/report.txt

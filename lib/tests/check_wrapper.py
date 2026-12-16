@@ -211,9 +211,14 @@ else:
                 got = {kk: (got or {}).get(kk) for kk in val} if isinstance(got, dict) else got
             if got != val:
                 err(f"{app_id}: x11.{k} = {got}, expected {val}")
+        # null in the expectation: absent
         for k, val in ex.get("options", {}).items():
-            if prof["options"][k] != val:
-                err("{}: options.{} = {}, expected {}".format(app_id, k, prof["options"][k], val))
+            if prof["options"].get(k) != val:
+                err(
+                    "{}: options.{} = {}, expected {}".format(
+                        app_id, k, prof["options"].get(k), val
+                    )
+                )
         if "dbusExported" in ex and sorted(g["dbusServices"]["exported"]) != sorted(
             ex["dbusExported"]
         ):
@@ -272,7 +277,7 @@ else:
             )
         # manifest group fields of the engine detection (docs/spawn.md 6.5);
         # null in the expectation: absent
-        for k in ("chromiumKind", "gecko"):
+        for k in ("chromiumKind", "gecko", "userNamespaces"):
             if k in ex and g.get(k) != ex[k]:
                 err(f"{app_id}: manifest {k} {g.get(k)} != {ex[k]}")
         for want in ex.get("closureIncludes", []):

@@ -59,6 +59,7 @@ let
       hostTheming
       x11
       landlock
+      allowUserNamespaces
       ;
     extraBinds = map (b: {
       inherit (b)
