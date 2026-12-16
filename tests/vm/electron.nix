@@ -429,18 +429,17 @@ in
 
 
           def xe_browser():
-              """Host pid of the Electron browser process (no --type=)."""
+              """Host pid of the Electron browser process: the electron
+              executable, our app directory on its command line, no --type=."""
+              found = []
               for p in machine.execute("pgrep -u alice -f share/flatnix-vmtest-electron")[1].split():
                   cmd = machine.execute(f"tr '\\0' ' ' < /proc/{p}/cmdline")[1]
-                  if "--type=" not in cmd:
+                  exe = machine.execute(f"readlink /proc/{p}/exe")[1].strip()
+                  found.append((p, exe, cmd[:200]))
+                  if "--type=" not in cmd and exe.endswith("/electron"):
                       return p
+              machine.log(f"no Electron browser process among {found}")
               return None
-
-
-          def xe_environ(pid):
-              return dict(
-                  e.split("=", 1) for e in sh(f"tr '\\0' '\\n' < /proc/{pid}/environ").splitlines() if "=" in e
-              )
 
 
           def xe_start(unit):
@@ -462,6 +461,17 @@ in
               forced_env = xprof["flatnix-vmtest-electron-x11-forced"]["permissions"]["environment"]
               check(forced_env.get("XDG_SESSION_TYPE") == "wayland", f"forced: environment {forced_env}")
               XE_ID = xprof["flatnix-vmtest-electron-x11"]["appId"]
+              # the sandbox environment itself, through the app's profile
+              # (bash, the wrapper's interpreter, is in its closure)
+              for n, want in (("flatnix-vmtest-electron-x11", "x11"), ("flatnix-vmtest-electron-x11-forced", "wayland")):
+                  run, path, orig = wrapper_script(f"/run/current-system/sw/bin/{n}")
+                  interp = sh(f"head -n1 {orig}")[2:].split()[0]
+                  probe = shlex.quote('echo "SESSION=''${XDG_SESSION_TYPE-unset} DISPLAY=''${DISPLAY-unset} WL=''${WAYLAND_DISPLAY-unset}"')
+                  out = alice(f"DISPLAY=:0 {run} --profile {path} -- {interp} -c {probe}").strip()
+                  host = alice("echo host-session=''${XDG_SESSION_TYPE-unset}").strip()
+                  machine.log(f"{n}: {out} ({host})")
+                  check(out.startswith(f"SESSION={want} DISPLAY=:0 WL=unset"), f"{n}: {out} ({host})")
+
               LOCK = f"{HOME}/.var/app/{XE_ID}/config/flatnix-vmtest-electron/SingletonLock"
 
           with subtest("x11-only Electron app with XDG_SESSION_TYPE=wayland inside dies (negative control)"):
@@ -487,9 +497,9 @@ in
               check("FLATNIX-VMTEST: lock" in log, f"single-instance lock:\n{log[-4000:]}")
               bp = xe_browser()
               check(bp is not None, "no Electron browser process")
-              env = xe_environ(bp)
-              check(env.get("XDG_SESSION_TYPE") == "x11", f"XDG_SESSION_TYPE {env.get('XDG_SESSION_TYPE')}")
-              check(env.get("DISPLAY") == ":0" and "WAYLAND_DISPLAY" not in env, f"display variables {env}")
+              # (its /proc/<pid>/environ is empty: Chromium reuses that memory
+              # for its process title, so the profile probe above checks the
+              # environment)
               check(f"name={XE_ID}" in sh(f"cat /proc/{bp}/root/.flatpak-info"), f"pid {bp} is not in the app's sandbox")
               check(status_field(bp, "Seccomp") == "2", "browser process has no seccomp filter")
 
