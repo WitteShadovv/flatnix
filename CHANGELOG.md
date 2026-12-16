@@ -124,6 +124,29 @@ The first release (v1). Everything below is new.
   pressure-vessel takes over from `/run/parent` reads the runtime's cache
   (it found none before, and Steam's `steamrt64` client could not load
   `libXtst.so.6` from the runtime). Test: `vm-fhs-libs`.
+- A relaunch with a custom `/usr` whose `etc/ld.so.cache` leads into the
+  runtime dir (pressure-vessel in Flatpak mode:
+  `$XDG_RUNTIME_DIR/pressure-vessel/ldso`) gets a private copy of that
+  directory, so each container keeps its own regenerated cache. Before,
+  Steam's client container and every game container shared one cache
+  file, as under Flatpak, and only the first game of a Steam session
+  started (`libffi.so.7: cannot open shared object file`). The copy is
+  taken again (at most 3 times) when another pressure-vessel resets the
+  directory during it. It needs bubblewrap 0.12 or later (its bind's
+  destination is in a directory the caller can write; older bubblewrap
+  follows links there): with an older or setuid bwrap the launcher warns
+  and the directory stays shared. A deviation from Flatpak,
+  docs/spawn.md §5.12 A. Test: `vm-fhs-libs`.
+- A relaunch takes the caller's `DISPLAY` (with the X11 grant) and
+  `WAYLAND_DISPLAY` (with the Wayland grant, a plain name in the runtime
+  dir) instead of the session's, unless the caller also unsets them, so a
+  game started by pressure-vessel under `gamescope -- %command%` opens in
+  gamescope. Nothing else becomes reachable: `XAUTHORITY` stays flatnix's
+  and Landlock's scope is decided from the session's display. `DISPLAY` is
+  a deviation from Flatpak; `WAYLAND_DISPLAY` follows Flatpak except that
+  paths and hidden names are refused; docs/spawn.md §5.12 B. A
+  relaunch also keeps the session's `WAYLAND_DISPLAY` again (it had the
+  Wayland socket but no variable naming it). Test: `vm-steam-fhs`.
 
 ### Sandboxing
 

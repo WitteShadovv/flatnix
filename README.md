@@ -464,6 +464,14 @@ the FileChooser and Documents portals.
   `systemctl --user restart flatpak-portal` (or `flatnix-flatpak-portal`)
   once. Offline only Steam's bootstrap is tested; see the manual
   checklist in `tests/vm/README.md` before relying on it.
+  A launch option `gamescope -- %command%` works: the game's container
+  takes gamescope's `DISPLAY`/`WAYLAND_DISPLAY` from its caller and reaches
+  gamescope's Xwayland through the shared network namespace (Flathub's
+  `--share=network`; `docs/spawn.md` §5.12).
+  More than one game per Steam session needs bubblewrap 0.12 or later
+  (nixpkgs 26.05 and newer): each game container then gets its own loader
+  cache; with an older bubblewrap flatnix-run warns and only the first
+  game starts (`docs/spawn.md` §5.12 A).
   `exclude = [ "steam" ]` restores the unsandboxed Steam.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
