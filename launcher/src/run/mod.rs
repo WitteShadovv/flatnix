@@ -22,6 +22,7 @@ pub mod proxy;
 pub mod qttheme;
 pub mod relaunch;
 pub mod sockets;
+pub mod storelinks;
 pub mod sub;
 pub mod supervise;
 pub mod theming;
@@ -538,8 +539,13 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
     // fail closed: a path the user wants read-only that cannot be protected
     // refuses the launch
-    let mounts = cli::project_read_only(&project.root, &c.project.read_only, &c.project.read_only_if_present)
-        .map_err(Error::usage)?;
+    let mounts = cli::project_read_only(
+        &project.root,
+        &c.project.read_only,
+        &c.project.read_only_if_present,
+        "projectReadOnly",
+    )
+    .map_err(Error::usage)?;
     if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
         eprintln!("flatnix-run: {}", n);
     }
@@ -1171,6 +1177,15 @@ fn prepare_full(
     }
     group.push_str("nfsnobody:x:65534:\n");
     bw.add_data("passwd", passwd.as_bytes(), "/etc/passwd");
+    if is_cli {
+        // [+] cli mode: the host name, which uname() shows anyway (the UTS
+        // namespace is shared, as in Flatpak); tools that read the file
+        // (prompts, logs) otherwise fail (docs/cli-sandbox.md 5.5)
+        let node = x11::nodename();
+        if !node.is_empty() && !node.contains(['\n', '\0']) {
+            bw.add_data("hostname", format!("{}\n", node).as_bytes(), "/etc/hostname");
+        }
+    }
     bw.add_data("group", group.as_bytes(), "/etc/group");
     bw.add_data("pkcs11-conf", PKCS11_CONF.as_bytes(), "/etc/pkcs11/pkcs11.conf");
     if util::exists("/etc/machine-id") {
@@ -1480,7 +1495,7 @@ fn prepare_full(
     for root in &ex.store_roots {
         extra_store.extend(hc.closure_of(root).into_iter().filter(|p| !binds.contains(p)));
     }
-    let all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
+    let mut all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
     for p in extra_store.iter().filter(|_| !whole_store) {
         add_store_bind(&mut bw, p, &all_store);
     }
@@ -1755,6 +1770,40 @@ fn prepare_full(
     ]);
 
     // ---- M: extraBinds (+ probe) ----
+    // [+] Read-only binds whose links lead into the store (storelinks.rs);
+    // the deny list is read once, and only when a bind needs it. A store
+    // root is refused when its closure holds a denied path, not only when
+    // it is one (an /etc entry can name the system's package set).
+    let deny_roots: std::cell::OnceCell<BTreeSet<String>> = std::cell::OnceCell::new();
+    let deny = |root: &str| {
+        deny_roots.get_or_init(|| nix_profile_store_roots(&h)).contains(root) || is_profile_store_path(root)
+    };
+    let closure_of = |root: &str| hc.closure_of(root);
+    let store = storelinks::Store {
+        closure: &closure_of,
+        deny: &deny,
+    };
+    let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, dest: &str| {
+        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
+        let new: Vec<String> = plan
+            .store_paths
+            .into_iter()
+            .filter(|p| !whole_store && !all_store.contains(p))
+            .collect();
+        all_store.extend(new.iter().cloned());
+        for p in &new {
+            add_store_bind(bw, p, &all_store);
+        }
+        match plan.ops {
+            Some(ops) => {
+                crate::debug(&format!("bind {}: re-created with its links into the store", src));
+                for op in &ops {
+                    bw.add(&op.args());
+                }
+            }
+            None => bw.add(&[opt, src, dest]),
+        }
+    };
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, &h, false);
         let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
@@ -1770,7 +1819,11 @@ fn prepare_full(
             ("dev", false) => "--dev-bind",
             _ => "--dev-bind-try",
         };
-        bw.add(&[opt, &src, &dest]);
+        if b.mode == "ro" {
+            ro_bind(&mut bw, opt, &src, &dest);
+        } else {
+            bw.add(&[opt, &src, &dest]);
+        }
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -1816,13 +1869,100 @@ fn prepare_full(
                 cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
             }
         }
+        let mut resolved = Vec::new();
         for b in &cfg.binds {
             match cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? {
-                Some((opt, src, dest)) => {
-                    check_extra_bind(&src, &dest, if opt.contains("ro") { "ro" } else { "rw" }, &h, &closure)?;
-                    bw.add(&[&opt, &src, &dest]);
-                }
+                Some(r) => resolved.push((b, r)),
                 None => crate::debug(&format!("optional bind {} does not exist", b.src)),
+            }
+        }
+        // Every host directory the sandbox can write, other than through a
+        // bind itself: readOnly is refused below one (5.5).
+        let real = |p: &str| util::realpath(p).unwrap_or_else(|| p.to_string());
+        let mut writable: Vec<(String, String)> = Vec::new();
+        for (p, m) in ex.entries() {
+            if m >= FsMode::ReadWrite as i32 {
+                let what = if p == c.project.root {
+                    "the project root"
+                } else {
+                    "a read-write filesystem grant"
+                };
+                writable.push((real(&p), what.into()));
+            }
+        }
+        for (p, m) in &expose_entries {
+            if *m >= FsMode::ReadWrite as i32 {
+                writable.push((real(p), "a read-write expose".into()));
+            }
+        }
+        for b in profile.permissions.extra_binds.iter().filter(|b| b.mode != "ro") {
+            writable.push((
+                real(&expand_bind_path(&b.src, &h, false)),
+                "a read-write extra bind".into(),
+            ));
+        }
+        for (i, (b, (opt, src, dest))) in resolved.iter().enumerate() {
+            let ro = opt.starts_with("--ro-bind");
+            check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
+            if b.read_only.is_empty() {
+                // a read-only bind's links into the store are re-created
+                // (storelinks.rs); readOnly needs mode "rw", so a bind with
+                // readOnly paths is never one
+                if ro {
+                    ro_bind(&mut bw, opt, src, dest);
+                } else {
+                    bw.add(&[opt, src, dest]);
+                }
+                continue;
+            }
+            // readOnly (docs/cli-sandbox.md 5.5): the walk of
+            // projectReadOnly below the bind's source. The source is opened
+            // once and bound by fd, and the read-only paths are opened
+            // below that fd without following a link, so the bind and its
+            // protection are the same directory.
+            let mounts = cli::bind_read_only(b, src, dest).map_err(Error::usage)?;
+            // ... and below this destination only: refused when the same
+            // host directory is writable through another mount
+            let others: Vec<(String, String)> = resolved
+                .iter()
+                .enumerate()
+                .filter(|(j, (o, _))| *j != i && o.mode == "rw")
+                .map(|(_, (o, (_, s, _)))| (s.clone(), format!("the read-write bind {}", o.src)))
+                .chain(writable.iter().cloned())
+                .collect();
+            let protected: Vec<String> = b.read_only.iter().map(|r| util::build_filename(src, r)).collect();
+            cli::bind_read_only_overlap(&b.src, &protected, &others).map_err(Error::usage)?;
+            let src_fd = if dry {
+                None
+            } else {
+                Some(cli::open_bind_source(src).map_err(Error::usage)?)
+            };
+            // one fd per mount (none is needed for a mask), opened before
+            // the source fd moves into the argv
+            let fds = mounts
+                .iter()
+                .map(|m| match (m, &src_fd) {
+                    (cli::Mount::At { rel, path, ro }, Some(r)) => {
+                        open_beneath(r.as_raw_fd(), rel, !ro).map(FdSource::Owned).map_err(|e| {
+                            Error::usage(format!(
+                                "binds {}: read-only path {}: {}; refusing to start",
+                                b.src, path, e
+                            ))
+                        })
+                    }
+                    _ => Ok(FdSource::Dry),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let fd = src_fd.map(FdSource::Owned).unwrap_or(FdSource::Dry);
+            bw.add_fd_arg("--bind-fd", &format!("bind-{}", i), fd, Some(dest));
+            for (j, (m, fd)) in mounts.iter().zip(fds).enumerate() {
+                match m {
+                    cli::Mount::At { path, ro, .. } => {
+                        let opt = if *ro { "--ro-bind-fd" } else { "--bind-fd" };
+                        bw.add_fd_arg(opt, &format!("bind-{}-ro-{}", i, j), fd, Some(path));
+                    }
+                    cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
+                }
             }
         }
         if cfg.nix_daemon {
@@ -1833,8 +1973,18 @@ fn prepare_full(
             } else {
                 crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
             }
-            if let Some(r) = util::realpath("/etc/nix").filter(|r| util::is_dir(r)) {
-                bw.add(&["--ro-bind", &r, "/etc/nix"]);
+            // the host's Nix configuration, file by file at its resolved
+            // target: on NixOS /etc/nix/* are links into /etc/static, which
+            // the sandbox does not have (docs/cli-sandbox.md 5.9)
+            let (files, skipped) = cli::nix_config_files("/etc/nix");
+            for (real, dest) in &files {
+                bw.add(&["--ro-bind", real, dest]);
+            }
+            if !skipped.is_empty() {
+                crate::debug(&format!(
+                    "allowNixDaemon: not bound (not a file every user can read): {}",
+                    skipped.join(" ")
+                ));
             }
         }
         if !whole_store {

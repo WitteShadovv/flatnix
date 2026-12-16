@@ -184,13 +184,17 @@ def plan(spec, graph):
             raise BuildError(f"cli.{name}.projectRootMarkers: {m!r} is not a file name")
     read_only = list(c.get("projectReadOnly") or [])
     host_executed = list(c.get("protectHostExecuted") or [])
+
+    def is_rel(r):
+        return (
+            isinstance(r, str)
+            and REL_RE.match(r.replace("/", "x")) is not None
+            and not any(x in ("", ".", "..") for x in r.split("/"))
+        )
+
     for opt, paths in (("projectReadOnly", read_only), ("protectHostExecuted", host_executed)):
         for r in paths:
-            if (
-                not isinstance(r, str)
-                or not REL_RE.match(r.replace("/", "x"))
-                or any(x in ("", ".", "..") for x in r.split("/"))
-            ):
+            if not is_rel(r):
                 raise BuildError(f"cli.{name}.{opt}: {r!r} is not a project-relative path")
     binds = []
     for b in c.get("binds") or []:
@@ -202,6 +206,16 @@ def plan(spec, graph):
                 raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
         if mode not in ("ro", "rw"):
             raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")
+        # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
+        bind_ro = list(b.get("readOnly") or [])
+        for r in bind_ro:
+            if not is_rel(r):
+                raise BuildError(f"cli.{name}.binds ({src}): readOnly {r!r} is not a relative path")
+        if bind_ro and mode != "rw":
+            raise BuildError(
+                f'cli.{name}.binds ({src}): readOnly needs mode = "rw"'
+                " (a read-only bind is read-only as a whole)"
+            )
         e = {
             "src": src,
             "mode": mode,
@@ -210,6 +224,8 @@ def plan(spec, graph):
         }
         if dest is not None:
             e["dest"] = dest
+        if bind_ro:
+            e["readOnly"] = bind_ro
         binds.append(e)
     nix_daemon = bool(c.get("allowNixDaemon"))
     nix_store = "all" if nix_daemon else (c.get("nixStore") or "closure")

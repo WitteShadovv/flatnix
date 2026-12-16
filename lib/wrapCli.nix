@@ -43,6 +43,7 @@ let
     mode = b.mode or "ro";
     optional = b.optional or false;
     create = b.create or false;
+    readOnly = b.readOnly or [ ];
   };
 
   # wrapCli { name; package ? null; ... } (docs/cli-sandbox.md 6.1). The

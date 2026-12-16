@@ -82,6 +82,14 @@ The first release (v1). Everything below is new.
   helper's file name is found the same way. Qt WebEngine apps are not
   Chromium apps (manifest field `engine`; layer reason `program` replaces
   `closure`/`helper`).
+- Sub-sandboxes of FHS-mode apps get the caller's FHS root and ld.so
+  cache, so zypak works for Electron apps packaged from an AppImage
+  (`appimageTools.wrapType2`), whose zygote exec failed with "No such file
+  or directory" (missing ELF interpreter).
+- The D-Bus proxy ignores SIGHUP, SIGINT and SIGTERM and exits with its
+  sandbox, so stopping an app's service or scope (or logging out) no longer
+  closes its buses before the app has shut down; Electron 33 aborted on the
+  lost connection with SIGTRAP and a core dump.
 - Tests: `vm-zypak`, `vm-zypak-off`, `eval-chromium-sandbox`, new
   `lib-tests` cases; `vm-electron` sets `chromiumSandbox = "disabled"`.
 
@@ -160,6 +168,13 @@ The first release (v1). Everything below is new.
   `$HOME` as a tmpfs, only the app's store closure mounted, refusal of
   setuid bwrap, and a guard on Flatpak's and flatnix's runtime bookkeeping
   directories.
+- Read-only `extraBinds` and cli `binds` of a directory whose entries are
+  symlinks into the store (a NixOS `environment.etc` directory such as a
+  browser's managed policies) no longer show the app dangling links: the
+  link targets' store paths are bound read-only with their closures and
+  the directory is re-created with links to them. Links are only followed
+  through root-owned paths and into the store; profile and system store
+  paths stay out, and so does any store path whose closure holds one.
 - X11 policy (`security.flatnix.x11`, per app `apps.<name>.x11`), default
   `wayland-preferred`: an app that declares Wayland (also conditionally)
   gets X11 only on a session without Wayland (its `x11` grant becomes
@@ -279,6 +294,15 @@ The first release (v1). Everything below is new.
   signals out of reach, also with `network`); host theming is off (the
   launcher ignores `hostTheming` for cli profiles). See
   `docs/cli-sandbox.md`.
+- cli sandboxes: `allowNixDaemon` binds the host's Nix configuration file
+  by file at its resolved target (on NixOS `/etc/nix/*` link into
+  `/etc/static`, so `nix` inside ran without `nix.conf`); files only some
+  users can read, such as a `netrc`, stay out. `/etc/hostname` is
+  synthesized (the host name, as `uname -n` shows it). The cli entries and
+  their grants are a section of `system.build.flatnixReport` and
+  `home.flatnixReport`. `binds` entries take `readOnly`: paths inside a
+  read-write bind (a tool's hooks, plugins, settings) kept read-only like
+  `projectReadOnly`, missing ones masked.
 
 ### Configuration
 
