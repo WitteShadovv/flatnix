@@ -169,6 +169,25 @@ let
 
   portalEnabled =
     (config.xdg.portal.enable or false) || (insideNixOS && (osConfig.xdg.portal.enable or false));
+
+  # flatnix-migrate (README.md, "Moving existing app data"). Inside NixOS the
+  # NixOS module installs it, and its /etc/flatnix/apps.json indexes
+  # home.packages. Standalone it is added by the `apply` below with an index
+  # of the (wrapped) packages before it, so nothing refers to itself; the
+  # system index of a NixOS host with flatnix comes second.
+  appIndex = import ./app-index.nix { inherit lib pkgs; };
+  migrateFor =
+    wrapped:
+    appIndex.migrate [
+      "${appIndex.index { apps = wrapped; }}"
+      "/etc/flatnix/apps.json"
+    ];
+  applyPackages =
+    ps:
+    let
+      wrapped = glue.apply ps;
+    in
+    wrapped ++ lib.optional (cfg.enable && !insideNixOS) (migrateFor wrapped);
 in
 {
   options = {
@@ -176,8 +195,8 @@ in
       wrapPackage = common.wrapPackageOption glue.wrap;
     };
 
-    # Hook: only `apply`.
-    home.packages = mkOption { inherit (glue) apply; };
+    # Hook: only `apply` (wrapping, plus the standalone flatnix-migrate).
+    home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (
       glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections

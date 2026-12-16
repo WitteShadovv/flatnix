@@ -114,7 +114,7 @@ check: lint unit
     nix flake check --no-build
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
 
 unit-launcher:
     cargo test --manifest-path launcher/Cargo.toml
@@ -123,6 +123,10 @@ unit-launcher:
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests).
 unit-lib:
     python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db
+
+# flatnix-migrate (a fake home and store in a temporary directory).
+unit-migrate:
+    python3 -I -B migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder (fuzzed with
 # Flathub's current summary.idx, which it downloads).

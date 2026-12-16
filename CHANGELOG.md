@@ -399,9 +399,30 @@ The first release (v1). Everything below is new.
   NixOS report includes each Home Manager user's report.
 - Warnings for missing xdg-desktop-portal, for excluded editors, launchers
   and admin tools, and for units that start a package by its raw store path.
+- The report marks every writable home grant (`home`, `host`, `~/...`,
+  `xdg-*` except `xdg-run`) that `apps.<name>.permissions` or `extraBinds`
+  add with `CHECK: writable home grant added by ...` and lists them
+  (`userHomeGrants`): unsandboxed programs that use the same paths share
+  their data with the sandbox (README.md, "Sharing data with unsandboxed
+  programs").
+- The report marks every runtime-directory grant (`xdg-run/<x>`,
+  `/run/user/<uid>/<x>`, `$XDG_RUNTIME_DIR` extraBinds), read-only ones
+  included, that `apps.<name>.permissions` or `extraBinds` add with
+  `CHECK: runtime-directory grant added by ...` and lists them
+  (`runtimeDirGrants`): a host service's socket there (a compositor's IPC
+  socket) can start programs outside the sandbox.
 
 ### Tooling
 
+- `flatnix-migrate`, installed with the modules: copies chosen host data of
+  an app (`~/.config/<x>`, `~/.local/share/<x>`, ...) into its
+  `~/.var/app/<appId>` directory, mapped by XDG base directory; the app is
+  found by app ID, package or program name in the new store-backed app
+  index `/etc/flatnix/apps.json` (standalone Home Manager: its own). It
+  copies (never moves or binds), shows the plan and asks, keeps existing
+  files without `--force` and copies symbolic links as links without
+  following any, on the source side too (README.md, "Moving existing app
+  data").
 - `flatnix-run --print-bwrap-args[=json] [--with-proxy]`,
   `--check-profile`, `FLATNIX_DEBUG=1` and `FLATNIX_LOG_DBUS`.
 - `flatnix-run --show-permissions <appId>` and `--file-access <path>
