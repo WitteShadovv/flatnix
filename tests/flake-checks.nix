@@ -212,6 +212,12 @@ in
       ''
         bash ${root + "/seccomp/tests"}/run.sh ${p.seccomp-filters} | tee $out
       '';
+  # The generator under ASan and UBSan (seccomp/sanitizers.nix); built by
+  # the weekly fuzz workflow, not by every CI run.
+  seccomp-sanitizers = pkgs.callPackage (root + "/seccomp/sanitizers.nix") {
+    flatnix-seccomp-gen = p.seccomp-gen;
+    flatnix-seccomp-filters = p.seccomp-filters;
+  };
 
   # ------------------------------------------------------------------ db
   inherit (p) flathub-db;

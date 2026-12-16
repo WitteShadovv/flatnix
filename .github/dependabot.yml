@@ -5,6 +5,7 @@
 #   - flake.lock (nixpkgs)
 #   - .pre-commit-config.yaml (the hook revisions)
 #   - launcher/Cargo.lock (the launcher's crates)
+#   - launcher/fuzz/Cargo.lock (the fuzz targets' crates; grouped with them)
 # The Flathub database follows Flathub through db-update.yml instead.
 version: 2
 updates:
@@ -48,7 +49,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "cargo"
-    directory: "/launcher"
+    directories: ["/launcher", "/launcher/fuzz"]
     schedule:
       interval: "monthly"
     cooldown:

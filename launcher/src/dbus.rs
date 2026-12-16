@@ -111,30 +111,48 @@ impl Value {
     }
 }
 
+/// Deepest container nesting (arrays, structs, dict entries, variants)
+/// read or written: the D-Bus specification's limit of 32 arrays plus 32
+/// structs, applied to the total. Bounds the recursion of the marshalling
+/// code.
+pub const MAX_DEPTH: u32 = 64;
+
+/// Longest signature (its length is one byte on the wire).
+pub const MAX_SIGNATURE: usize = 255;
+
 /// Split a signature into single complete types.
 pub fn split_signature(sig: &str) -> Result<Vec<String>, String> {
+    if sig.len() > MAX_SIGNATURE {
+        return Err("signature too long".into());
+    }
     let b = sig.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        let end = complete_type_end(b, i)?;
+        let end = complete_type_end(b, i, 0)?;
         out.push(sig[i..end].to_string());
         i = end;
     }
     Ok(out)
 }
 
-fn complete_type_end(b: &[u8], i: usize) -> Result<usize, String> {
+fn complete_type_end(b: &[u8], i: usize, depth: u32) -> Result<usize, String> {
     if i >= b.len() {
         return Err("truncated signature".into());
     }
+    if depth > MAX_DEPTH {
+        return Err("signature nested too deeply".into());
+    }
     match b[i] {
         b'y' | b'b' | b'n' | b'q' | b'i' | b'u' | b'x' | b't' | b'd' | b's' | b'o' | b'g' | b'h' | b'v' => Ok(i + 1),
-        b'a' => complete_type_end(b, i + 1),
+        b'a' => complete_type_end(b, i + 1, depth + 1),
         b'(' => {
             let mut j = i + 1;
+            if b.get(j) == Some(&b')') {
+                return Err("empty struct".into());
+            }
             while j < b.len() && b[j] != b')' {
-                j = complete_type_end(b, j)?;
+                j = complete_type_end(b, j, depth + 1)?;
             }
             if j >= b.len() {
                 return Err("unterminated struct".into());
@@ -142,14 +160,57 @@ fn complete_type_end(b: &[u8], i: usize) -> Result<usize, String> {
             Ok(j + 1)
         }
         b'{' => {
-            let j = complete_type_end(b, i + 1)?;
-            let j = complete_type_end(b, j)?;
+            let j = complete_type_end(b, i + 1, depth + 1)?;
+            let j = complete_type_end(b, j, depth + 1)?;
             if j >= b.len() || b[j] != b'}' {
                 return Err("bad dict entry".into());
             }
             Ok(j + 1)
         }
         c => Err(format!("unknown type code {:?}", c as char)),
+    }
+}
+
+/// What `Writer::value` can put on the wire as the type it claims: every
+/// signature (of a `g` value, a variant's content and an array's elements)
+/// a single valid one within the limits, every element of the array's
+/// type, a string's length a u32.
+fn check_value(v: &Value, depth: u32) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("value nested too deeply".into());
+    }
+    match v {
+        Value::Str(s) | Value::Path(s) if u32::try_from(s.len()).is_err() => Err("string too long".into()),
+        Value::Sig(s) => split_signature(s).map(|_| ()),
+        Value::Array(e, items) => {
+            if split_signature(e)?.len() != 1 || e.len() + 1 > MAX_SIGNATURE {
+                return Err(format!("bad array element signature {:?}", e));
+            }
+            for it in items {
+                if it.signature() != *e {
+                    return Err(format!("array of {:?} holds a {:?}", e, it.signature()));
+                }
+                check_value(it, depth + 1)?;
+            }
+            Ok(())
+        }
+        Value::Struct(items) => {
+            if items.is_empty() {
+                return Err("empty struct".into());
+            }
+            items.iter().try_for_each(|it| check_value(it, depth + 1))
+        }
+        Value::DictEntry(k, v) => {
+            check_value(k, depth + 1)?;
+            check_value(v, depth + 1)
+        }
+        Value::Variant(inner) => {
+            if split_signature(&inner.signature())?.len() != 1 {
+                return Err("bad variant content".into());
+            }
+            check_value(inner, depth + 1)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -253,6 +314,8 @@ struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
     big: bool,
+    /// Containers entered (MAX_DEPTH).
+    depth: u32,
 }
 
 impl<'a> Reader<'a> {
@@ -315,6 +378,22 @@ impl<'a> Reader<'a> {
         String::from_utf8(b[..n].to_vec()).map_err(|_| "invalid signature".to_string())
     }
     fn value(&mut self, t: &str) -> Result<Value, String> {
+        let b = t.as_bytes();
+        let container = matches!(b[0], b'a' | b'(' | b'{' | b'v');
+        if container {
+            if self.depth >= MAX_DEPTH {
+                return Err("message nested too deeply".into());
+            }
+            self.depth += 1;
+        }
+        let v = self.value_inner(t);
+        if container {
+            self.depth -= 1;
+        }
+        v
+    }
+
+    fn value_inner(&mut self, t: &str) -> Result<Value, String> {
         let b = t.as_bytes();
         Ok(match b[0] {
             b'y' => Value::Byte(self.take(1)?[0]),
@@ -424,6 +503,141 @@ impl DbusError {
 
 pub type DResult<T> = std::result::Result<T, DbusError>;
 
+/// Marshal a little-endian method call (header and body) with serial
+/// `serial`; `nfds` is the number of unix fds sent with it.
+#[allow(clippy::too_many_arguments)]
+pub fn marshal_call(
+    serial: u32,
+    dest: Option<&str>,
+    path: &str,
+    iface: Option<&str>,
+    member: &str,
+    body: &[Value],
+    nfds: u32,
+) -> Result<Vec<u8>, String> {
+    let mut bw = Writer { buf: Vec::new() };
+    let mut sig = String::new();
+    for v in body {
+        check_value(v, 0)?;
+        sig.push_str(&v.signature());
+        bw.value(v);
+    }
+    if sig.len() > MAX_SIGNATURE {
+        return Err("body signature too long".into());
+    }
+    for s in [Some(path), iface, Some(member), dest].into_iter().flatten() {
+        if u32::try_from(s.len()).is_err() {
+            return Err("header string too long".into());
+        }
+    }
+    let mut fields: Vec<Value> = Vec::new();
+    let field = |code: u8, v: Value| Value::Struct(vec![Value::Byte(code), Value::Variant(Box::new(v))]);
+    fields.push(field(1, Value::Path(path.to_string())));
+    if let Some(i) = iface {
+        fields.push(field(2, Value::Str(i.to_string())));
+    }
+    fields.push(field(3, Value::Str(member.to_string())));
+    if let Some(d) = dest {
+        fields.push(field(6, Value::Str(d.to_string())));
+    }
+    if !sig.is_empty() {
+        fields.push(field(8, Value::Sig(sig)));
+    }
+    if nfds > 0 {
+        fields.push(field(9, Value::U32(nfds)));
+    }
+    let mut hw = Writer {
+        buf: vec![b'l', METHOD_CALL, 0, 1],
+    };
+    hw.buf.extend_from_slice(&(bw.buf.len() as u32).to_le_bytes());
+    hw.buf.extend_from_slice(&serial.to_le_bytes());
+    hw.value(&Value::Array("(yv)".into(), fields));
+    hw.pad(8);
+    hw.buf.extend_from_slice(&bw.buf);
+    Ok(hw.buf)
+}
+
+/// Parse the message at the start of `buf`: `Ok(None)` while it is
+/// incomplete, else the message (without its fds), the number of bytes it
+/// takes and the number of unix fds it carries (header field 9).
+pub fn parse_message(buf: &[u8]) -> Result<Option<(Message, usize, u32)>, String> {
+    if buf.len() < 16 {
+        return Ok(None);
+    }
+    let big = match buf[0] {
+        b'l' => false,
+        b'B' => true,
+        _ => return Err("bad endianness".into()),
+    };
+    let rd32 = |b: &[u8]| {
+        let a = [b[0], b[1], b[2], b[3]];
+        if big {
+            u32::from_be_bytes(a)
+        } else {
+            u32::from_le_bytes(a)
+        }
+    };
+    let body_len = rd32(&buf[4..8]) as usize;
+    let fields_len = rd32(&buf[12..16]) as usize;
+    let hdr_end = 16 + fields_len;
+    let body_start = (hdr_end + 7) & !7;
+    let total = body_start + body_len;
+    if total > 128 * 1024 * 1024 {
+        return Err("message too large".into());
+    }
+    if buf.len() < total {
+        return Ok(None);
+    }
+    let data = &buf[..total];
+    let mut m = Message {
+        msg_type: data[1],
+        flags: data[2],
+        serial: rd32(&data[8..12]),
+        ..Default::default()
+    };
+    let mut r = Reader {
+        buf: &data[..hdr_end],
+        pos: 12,
+        big,
+        depth: 0,
+    };
+    let fields = r.value("a(yv)")?;
+    let mut nfds = 0u32;
+    if let Value::Array(_, items) = fields {
+        for it in items {
+            if let Value::Struct(f) = it {
+                if let (Some(Value::Byte(code)), Some(Value::Variant(v))) = (f.first(), f.get(1)) {
+                    match code {
+                        1 => m.path = v.as_str().map(|s| s.to_string()),
+                        2 => m.interface = v.as_str().map(|s| s.to_string()),
+                        3 => m.member = v.as_str().map(|s| s.to_string()),
+                        4 => m.error_name = v.as_str().map(|s| s.to_string()),
+                        5 => m.reply_serial = v.as_u32(),
+                        6 => m.destination = v.as_str().map(|s| s.to_string()),
+                        7 => m.sender = v.as_str().map(|s| s.to_string()),
+                        8 => match &**v {
+                            Value::Sig(sig) => m.signature = sig.clone(),
+                            _ => return Err("SIGNATURE header field is not a signature".into()),
+                        },
+                        9 => nfds = v.as_u32().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let mut br = Reader {
+        buf: &data[body_start..],
+        pos: 0,
+        big,
+        depth: 0,
+    };
+    for p in split_signature(&m.signature)? {
+        m.body.push(br.value(&p)?);
+    }
+    Ok(Some((m, total, nfds)))
+}
+
 pub struct Connection {
     fd: OwnedFd,
     serial: u32,
@@ -454,9 +668,12 @@ fn unescape_addr(s: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
+        // bytes, not &s[..]: a multibyte character after `%` is no hex
+        // digit and must not be sliced through
+        let hex = |c: u8| (c as char).to_digit(16);
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(x) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(x);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -614,37 +831,8 @@ impl Connection {
             return Err(DbusError::io("unix fd passing not negotiated"));
         }
         let serial = self.next_serial();
-        let mut bw = Writer { buf: Vec::new() };
-        let mut sig = String::new();
-        for v in &body {
-            sig.push_str(&v.signature());
-            bw.value(v);
-        }
-        let mut fields: Vec<Value> = Vec::new();
-        let field = |code: u8, v: Value| Value::Struct(vec![Value::Byte(code), Value::Variant(Box::new(v))]);
-        fields.push(field(1, Value::Path(path.to_string())));
-        if let Some(i) = iface {
-            fields.push(field(2, Value::Str(i.to_string())));
-        }
-        fields.push(field(3, Value::Str(member.to_string())));
-        if let Some(d) = dest {
-            fields.push(field(6, Value::Str(d.to_string())));
-        }
-        if !sig.is_empty() {
-            fields.push(field(8, Value::Sig(sig)));
-        }
-        if !fds.is_empty() {
-            fields.push(field(9, Value::U32(fds.len() as u32)));
-        }
-        let mut hw = Writer {
-            buf: vec![b'l', METHOD_CALL, 0, 1],
-        };
-        hw.buf.extend_from_slice(&(bw.buf.len() as u32).to_le_bytes());
-        hw.buf.extend_from_slice(&serial.to_le_bytes());
-        hw.value(&Value::Array("(yv)".into(), fields));
-        hw.pad(8);
-        hw.buf.extend_from_slice(&bw.buf);
-        self.send_with_fds(&hw.buf, &fds)?;
+        let data = marshal_call(serial, dest, path, iface, member, &body, fds.len() as u32).map_err(DbusError::io)?;
+        self.send_with_fds(&data, &fds)?;
         Ok(serial)
     }
 
@@ -739,80 +927,14 @@ impl Connection {
     }
 
     fn try_parse(&mut self) -> DResult<Option<Message>> {
-        if self.inbuf.len() < 16 {
+        let Some((mut m, total, nfds)) = parse_message(&self.inbuf).map_err(DbusError::io)? else {
             return Ok(None);
-        }
-        let big = match self.inbuf[0] {
-            b'l' => false,
-            b'B' => true,
-            _ => return Err(DbusError::io("bad endianness")),
         };
-        let rd32 = |b: &[u8]| {
-            let a = [b[0], b[1], b[2], b[3]];
-            if big {
-                u32::from_be_bytes(a)
-            } else {
-                u32::from_le_bytes(a)
-            }
-        };
-        let body_len = rd32(&self.inbuf[4..8]) as usize;
-        let fields_len = rd32(&self.inbuf[12..16]) as usize;
-        let hdr_end = 16 + fields_len;
-        let body_start = (hdr_end + 7) & !7;
-        let total = body_start + body_len;
-        if total > 128 * 1024 * 1024 {
-            return Err(DbusError::io("message too large"));
-        }
-        if self.inbuf.len() < total {
-            return Ok(None);
-        }
-        let data: Vec<u8> = self.inbuf.drain(..total).collect();
-        let mut m = Message {
-            msg_type: data[1],
-            flags: data[2],
-            serial: rd32(&data[8..12]),
-            ..Default::default()
-        };
-        let mut r = Reader {
-            buf: &data[..hdr_end],
-            pos: 12,
-            big,
-        };
-        let fields = r.value("a(yv)").map_err(DbusError::io)?;
-        let mut nfds = 0u32;
-        if let Value::Array(_, items) = fields {
-            for it in items {
-                if let Value::Struct(f) = it {
-                    if let (Some(Value::Byte(code)), Some(Value::Variant(v))) = (f.first(), f.get(1)) {
-                        match code {
-                            1 => m.path = v.as_str().map(|s| s.to_string()),
-                            2 => m.interface = v.as_str().map(|s| s.to_string()),
-                            3 => m.member = v.as_str().map(|s| s.to_string()),
-                            4 => m.error_name = v.as_str().map(|s| s.to_string()),
-                            5 => m.reply_serial = v.as_u32(),
-                            6 => m.destination = v.as_str().map(|s| s.to_string()),
-                            7 => m.sender = v.as_str().map(|s| s.to_string()),
-                            8 => m.signature = v.as_str().unwrap_or("").to_string(),
-                            9 => nfds = v.as_u32().unwrap_or(0),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
+        self.inbuf.drain(..total);
         for _ in 0..nfds {
             if let Some(fd) = self.infds.pop_front() {
                 m.fds.push(fd);
             }
-        }
-        let mut br = Reader {
-            buf: &data[body_start..],
-            pos: 0,
-            big,
-        };
-        let parts = split_signature(&m.signature).map_err(DbusError::io)?;
-        for p in parts {
-            m.body.push(br.value(&p).map_err(DbusError::io)?);
         }
         Ok(Some(m))
     }
@@ -926,6 +1048,7 @@ mod tests {
             buf: &w.buf,
             pos: 0,
             big: false,
+            depth: 0,
         };
         assert_eq!(r.value("y").unwrap(), Value::Byte(1));
         assert_eq!(r.value("a(sv)").unwrap(), arr);
@@ -946,5 +1069,75 @@ mod tests {
             Some((true, b"/tmp/dbus-A".to_vec()))
         );
         assert_eq!(parse_address("tcp:host=x"), None);
+    }
+
+    // Regression tests for the bugs found with launcher/fuzz (target in
+    // brackets; README.md there).
+
+    /// A method return whose SIGNATURE field is `sig` and body `body`.
+    fn reply(sig: &str, body: &[u8]) -> Vec<u8> {
+        let mut f = vec![8u8, 1, b'g', 0, sig.len() as u8];
+        f.extend_from_slice(sig.as_bytes());
+        f.push(0);
+        let mut m = vec![b'l', METHOD_RETURN, 0, 1];
+        m.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        m.extend_from_slice(&1u32.to_le_bytes());
+        m.extend_from_slice(&(f.len() as u32).to_le_bytes());
+        m.extend_from_slice(&f);
+        while m.len() % 8 != 0 {
+            m.push(0);
+        }
+        m.extend_from_slice(body);
+        m
+    }
+
+    /// [dbus_address] A multibyte character after `%` panicked (a str
+    /// slice through it).
+    #[test]
+    fn address_escape_next_to_multibyte() {
+        assert_eq!(
+            parse_address("unix:path=/tmp/%a\u{e9}"),
+            Some((false, "/tmp/%a\u{e9}".as_bytes().to_vec()))
+        );
+        assert_eq!(parse_address("unix:path=%2f%2"), Some((false, b"/%2".to_vec())));
+    }
+
+    /// [dbus_message] Nested variants recursed without bound (a stack
+    /// overflow); an array of empty structs never ended.
+    #[test]
+    fn hostile_messages_are_refused() {
+        let mut body = Vec::new();
+        for _ in 0..100_000 {
+            body.extend_from_slice(&[1, b'v', 0]);
+        }
+        body.extend_from_slice(&[1, b'y', 0, 7]);
+        assert!(parse_message(&reply("v", &body)).is_err());
+        let mut body = 8u32.to_le_bytes().to_vec();
+        body.extend_from_slice(&[0; 12]);
+        assert!(parse_message(&reply("a()", &body)).is_err());
+        assert!(split_signature(&format!("{}y", "a".repeat(100))).is_err());
+        assert!(split_signature(&format!("{}y", "a".repeat(64))).is_ok());
+        // nesting within the limit still parses
+        let mut body = Vec::new();
+        for _ in 0..(MAX_DEPTH - 1) {
+            body.extend_from_slice(&[1, b'v', 0]);
+        }
+        body.extend_from_slice(&[1, b'y', 0, 7]);
+        assert!(parse_message(&reply("v", &body)).unwrap().is_some());
+    }
+
+    /// [dbus_roundtrip] A body signature over 255 bytes was written with a
+    /// truncated length byte; values that do not match their type are not
+    /// marshalled either.
+    #[test]
+    fn marshal_refuses_what_it_cannot_write() {
+        let body: Vec<Value> = (0..300).map(|_| Value::Byte(1)).collect();
+        assert!(marshal_call(1, None, "/a", None, "m", &body, 0).is_err());
+        let bad = Value::Array("s".into(), vec![Value::U32(1)]);
+        assert!(marshal_call(1, None, "/a", None, "m", &[bad], 0).is_err());
+        let ok = vec![Value::Variant(Box::new(Value::Struct(vec![Value::Str("x".into())])))];
+        let d = marshal_call(7, Some("a.b"), "/a", Some("a.b"), "m", &ok, 0).unwrap();
+        let (m, n, _) = parse_message(&d).unwrap().unwrap();
+        assert_eq!((m.serial, n, m.body), (7, d.len(), ok));
     }
 }

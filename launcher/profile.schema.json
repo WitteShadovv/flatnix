@@ -303,14 +303,20 @@
         "environment": {
           "description": "[Environment]: string = set (may be empty), null = unset (from unset-environment / --unset-env).",
           "type": "object",
-          "propertyNames": { "type": "string", "pattern": "^[^=\\u0000\\n]+$" },
+          "propertyNames": {
+            "description": "A key /.flatpak-info's [Environment] can hold as written: no =, [, ] or control character, no # or space at the start, no space at the end.",
+            "type": "string",
+            "pattern": "^(?![# ])[^=\\[\\]\\u0000-\\u001f\\u007f]*[^=\\[\\]\\u0000-\\u001f\\u007f ]$"
+          },
           "additionalProperties": { "type": ["string", "null"] }
         },
         "policies": {
-          "description": "[Policy <subsystem>] groups: subsystem -> key -> values.",
+          "description": "[Policy <subsystem>] groups: subsystem -> key -> values. Subsystem and key are key-file names (no ., =, [, ] or control character in the subsystem; keys as environment names).",
           "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^[^.=\\[\\]\\u0000-\\u001f\\u007f]+$" },
           "additionalProperties": {
             "type": "object",
+            "propertyNames": { "type": "string", "pattern": "^(?![# ])[^=\\[\\]\\u0000-\\u001f\\u007f]*[^=\\[\\]\\u0000-\\u001f\\u007f ]$" },
             "additionalProperties": { "type": "array", "items": { "type": "string" } }
           }
         },
@@ -324,8 +330,9 @@
           }
         },
         "dconf": {
-          "description": "[X-DConf] group, copied verbatim into /.flatpak-info (no bind effect in v1).",
+          "description": "[X-DConf] group, copied verbatim into /.flatpak-info (no bind effect in v1). Keys are key-file key names.",
           "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^(?![# ])[^=\\[\\]\\u0000-\\u001f\\u007f]*[^=\\[\\]\\u0000-\\u001f\\u007f ](\\[[A-Za-z0-9._@-]*\\])?$" },
           "additionalProperties": { "type": "string" }
         },
         "extraBinds": {

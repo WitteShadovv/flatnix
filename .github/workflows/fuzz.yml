@@ -1,0 +1,40 @@
+# Weekly: every fuzz target of the launcher's parsers for a few minutes
+# (launcher/fuzz/README.md), and the seccomp generator under ASan and UBSan
+# (seccomp/sanitizers.nix). Pull requests run the targets' regression tests
+# as unit tests (ci.yml); this looks for new inputs. A crash fails the run
+# and its log has the input, base64-encoded; reproduce it with
+# `launcher/fuzz/run.sh` or the target binary and the decoded file.
+name: Fuzz
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: seconds per target
+        type: number
+        default: 180
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Fuzz every target
+        env:
+          SECONDS_PER_TARGET: ${{ inputs.seconds || 180 }}
+        run: nix develop .#fuzz --command launcher/fuzz/run.sh "$SECONDS_PER_TARGET"
+      - name: Seccomp generator under ASan and UBSan
+        if: ${{ !cancelled() }}
+        run: nix build -L ".#checks.$(nix eval --impure --raw --expr builtins.currentSystem).seccomp-sanitizers"

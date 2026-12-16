@@ -420,6 +420,21 @@ The first release (v1). Everything below is new.
   Chromium apps.
 - Supported on `x86_64-linux` and `aarch64-linux`; the VM tests run on
   x86_64 only.
+- cargo-fuzz targets for the launcher's parsers (key files, metadata and
+  finish-args, filesystem tokens, profiles, the shim's and Spawn's argv,
+  D-Bus messages and addresses), with round-trip properties and libglib
+  as a differential oracle for key files (`launcher/fuzz/`, `just fuzz`),
+  and the seccomp generator under ASan and UBSan (`just
+  seccomp-sanitizers`); a weekly workflow runs both. What they found is
+  fixed, each with a regression test: key-file escaping, list splitting
+  and name checks now follow GLib (a name with a newline could add lines
+  to `/.flatpak-info`), environment and policy names `/.flatpak-info`
+  cannot hold are refused, metadata permission entries with control
+  characters are dropped (one could read back from `/.flatpak-info` as
+  another permission), a hidden path ending in `-reset` is written
+  correctly, the override file check refuses the locale tags and the
+  final `\r` GLib refuses, and the D-Bus reader bounds its recursion and
+  refuses empty structs (`launcher/fuzz/README.md`).
 
 ### Prototypes (not wired into the modules)
 
