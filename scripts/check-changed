@@ -31,6 +31,7 @@
 #
 # hygiene (file hygiene, the VM test groups) always runs. FLATNIX_FULL_CHECK=1
 # runs everything (`just check`), as does any file this list does not know.
+# FLATNIX_CHECK_DRY_RUN=1 only prints what would run.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -38,6 +39,7 @@ just=${JUST:-just}
 
 full() {
     echo "check-changed: $1: running everything (just check)"
+    [ -z "${FLATNIX_CHECK_DRY_RUN:-}" ] || exit 0
     exec "$just" check
 }
 
@@ -140,6 +142,6 @@ done <<< "$files"
 order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp flake-eval)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
-echo "check-changed: $(wc -l <<< "$files") changed files: just ${recipes[*]}"
+echo "check-changed: $(grep -c . <<< "$files" || true) changed files: just ${recipes[*]}"
 [ -z "${FLATNIX_CHECK_DRY_RUN:-}" ] || exit 0
 exec "$just" "${recipes[@]}"
