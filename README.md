@@ -364,6 +364,10 @@ the FileChooser and Documents portals.
     not wrapped at all (reason `chromium-own-sandbox`), so
     Chromium's sandbox works as on any desktop but the browser has your
     whole home directory and session; the report marks it `CHECK`.
+    The detection signal is declared by the package and easy to forge, so
+    any package can claim to be such a browser and stay unwrapped. Set
+    `chromiumSandbox.browsers = "disabled"` to keep every detected browser
+    wrapped (fail-closed) when Spawn is not available.
 
   `zypak` needs Spawn (evaluation error otherwise); without it the report
   and the Spawn-off warning say which apps this affects. Standalone Home
@@ -476,6 +480,23 @@ the FileChooser and Documents portals.
   per-app runtime directories. This is intended: they have the same
   identity. An app ID that only the package claims (no corroborated Flathub
   match, no `appId` override) is refused while such a Flatpak is installed.
+- **App IDs that only the package chose.** The app may own (and so talk
+  to) `<appId>.*` on the session bus. Such an ID is never taken in the
+  `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
+  namespaces or above a Flathub ID, and the launch is refused while another
+  program owns a bus name below it (architecture.md §5.2). Not covered: a
+  service that is activatable but not running when the app starts, and two
+  unmatched packages with the same `pname`, which get the same
+  `org.flatnix.<pname>` ID and share its data and portal permissions. Give
+  unmatched apps you rely on an explicit `apps.<name>.appId`.
+- **cli wrappers and per-user profiles.** NixOS installs
+  `security.flatnix.cli.<name>` wrappers into the system profile with high
+  priority, which wins only inside that profile. A copy of the same tool in
+  a per-user profile (`users.users.<u>.packages`, Home Manager with
+  `useUserPackages`, `~/.nix-profile`, `nix profile install`) or in
+  `~/.local/bin` comes first on `PATH` and runs **unsandboxed**. Install the
+  tool only through the cli entry, or use the Home Manager cli option for
+  that user.
 - **X11 policy: apps that declare Wayland but need X11.** Under Flatpak,
   `wayland` + `x11` without `fallback-x11` means "X11 even on Wayland", and
   `wayland-preferred` (the default) rewrites exactly that. Only an app the
@@ -925,9 +946,14 @@ tools, not configuration of the sandboxed tool. The default:
 
 Each path that **exists** when the sandbox starts is read-only inside
 (the directories above it cannot be renamed, and a symbolic link in the
-way refuses the launch). When `.git` is a file (a linked worktree or a
-submodule checkout), that file is read-only, so the tool cannot point it
-at a git directory of its own. Commits still work: objects, refs and the
+way, or a directory on the way that cannot be searched, refuses the
+launch). When `.git` is a file (a linked worktree or a submodule
+checkout), that file is read-only, so the tool cannot point it at a git
+directory of its own. If that git directory lies **inside** the project
+(a bare repository in `.bare` with a `.git` file saying `gitdir:
+./.bare`, or `git init --separate-git-dir` into the project), its
+configuration and hooks are not protected: add them to `projectReadOnly`
+(e.g. `[ ".bare/config" ".bare/hooks" ]`). Commits still work: objects, refs and the
 index stay writable; commands that change the repository's
 configuration (`git config`, `git remote add`, setting an upstream
 branch) fail inside. Setting an upstream fails quietly: `git switch

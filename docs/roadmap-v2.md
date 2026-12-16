@@ -425,6 +425,14 @@ shim.**
   layer. A later split (`allowUserOverrides`, written to
   `/etc/flatnix/host.json`, for managed machines) is still open.
   Enabling it is the same trust as `flatpak override --user`.
+* **Mirrors of xdg-* subpath grants** (security audit 2026-12-16): Flatpak
+  binds an `xdg-data/<sub>` (config, cache) grant a second time at the
+  app's own `~/.var/app/<id>/data/<sub>`, which is the sandbox's
+  `$XDG_DATA_HOME`. That second bind now follows the same rules: a source
+  in or inside this directory (or Flatpak's user directory) is refused, and
+  for a parent (`xdg-data/flatnix`) a tmpfs covers the directory at the
+  mirrored path too. Before, the mirror showed the real directory there,
+  read-write.
 * **Limit of the mask**: an app with read-write `home` (or `xdg-data`) can
   still rename a *parent* of the directory (`~/.local/share/flatnix`; only
   the mount point itself is busy) and create a new `overrides` directory

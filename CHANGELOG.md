@@ -288,6 +288,42 @@ The first release (v1). Everything below is new.
   read-write bind (a tool's hooks, plugins, settings) kept read-only like
   `projectReadOnly`, missing ones masked.
 
+### Security audit 2026-12-16
+
+- App IDs that only the package chose are never taken in the
+  `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
+  namespaces or above a Flathub ID (fall back to `org.flatnix.<pname>`);
+  `flatnix-run` refuses such a profile and refuses the launch while another
+  program owns a bus name below an unverified ID. The report lists app IDs
+  shared by several packages (`sharedAppIds`, CHECK).
+- The Flatpak-compatible second bind of `xdg-*/<sub>` grants at the app's
+  own XDG directories follows the export rules (override directory and
+  Flatpak's user directory masked or refused, no runtime directory, no
+  link out of the base directory); extraBinds keep the override directory
+  masked too.
+- RequestSession replies are used only for flatpak-session-helper's own
+  `monitor` directory and `pkcs11-flatpak-<pid>` socket.
+- Key files merge repeated groups as GKeyFile does; rewritten desktop files
+  are read back and must start the launcher in every `Exec`.
+- User units: systemd's own line rules, a directive allowlist, drop-ins
+  only for the group's own units.
+- Outputs the wrapper does not build (`doc`, `info`, `dev`, `debug`, ...)
+  are inert mirrors: documentation, headers, build metadata and debug
+  symbols only.
+- cli: a path of `projectReadOnly`/`protectHostExecuted` that cannot be
+  checked (`EACCES`) refuses the launch instead of counting as missing.
+- Font, font-cache and icon directories are bound by fd, never through a
+  link out of the store.
+- More host-escape grants are not taken from Flathub (desktop-shell and
+  compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
+  `~/.gnupg`, `~/.gitconfig` and further start-up locations); whole
+  `xdg-config`/`xdg-data` grants are reported as broad.
+- `WAYLAND_SOCKET`'s fd is closed on exec unless it is passed on on purpose.
+- Warnings: Home Manager inside NixOS without the NixOS module (Chromium
+  fallback), cli entries with `allowNixDaemon` when `nix.settings.sandbox`
+  is not `true`; documented limits of cli wrappers in per-user profiles
+  and of daemon builds on the host's loopback.
+
 ### Configuration
 
 - Per-app overrides in `security.flatnix.apps.<name>`, keyed by package name
