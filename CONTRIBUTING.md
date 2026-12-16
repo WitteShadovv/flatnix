@@ -70,6 +70,7 @@ builds and the VM tests.
 | `lib/` | `unit-lib` |
 | `db/` | `unit-db` |
 | `seccomp/` | `unit-seccomp` |
+| `migrate/` | `unit-migrate` |
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
@@ -78,7 +79,7 @@ builds and the VM tests.
 | `zypak/` | `flake-eval` (its patches are read at evaluation) |
 | Markdown, licences, the probe's reference captures, dotfiles | nothing more |
 | `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check` (they change the tools or the checks) |
-| any other file, or no merge base | all of `just check` |
+| any other file, any file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
 
 `hygiene` (file hygiene, and that every VM test is in one CI group) always
 runs. A renamed file counts under its old path and its new one.
@@ -169,11 +170,10 @@ launcher build reaching 16 runners. The other checks (`checks-x86_64`) do
 not gate the VM tests: they run next to them.
 
 **Documentation-only pull requests.** When a pull request into
-`development` or `main` changes only Markdown files (but not under
-`docs/examples/`, which the profile-schema check and the launcher's tests
-read, and not under `.github/`, `db/`, `launcher/`, `lib/`, `modules/`,
-`nix/`, `scripts/`, `seccomp/`, `tests/` or `zypak/`), CI runs only
-`changes` and `lint` and skips the builds and VM tests; `ci-result` accepts
+`development` or `main` changes only Markdown files at the top level or
+under `docs/` (but not under `docs/examples/`, which the profile-schema
+check and the launcher's tests read), CI runs only `changes` and `lint`
+and skips the builds and VM tests; `ci-result` accepts
 those skips and no other. The rule is in
 [`scripts/ci-docs-only`](scripts/ci-docs-only). It holds because nothing
 reads those files: `just hygiene` fails if a Nix path, an
@@ -181,7 +181,9 @@ reads those files: `just hygiene` fails if a Nix path, an
 file or a `docs/` path other than `docs/examples`. It fails closed: if the
 list of changed files cannot be read, or is empty, everything runs. A
 renamed file counts under its old path too, so moving code into `docs/`
-is not documentation. Any other file under `docs/` runs everything. A pull
+is not documentation. Any other file under `docs/`, and Markdown in any
+other directory (a README next to code, or in a directory added later),
+runs everything. A pull
 request into another branch (stacked on another pull request) always runs
 everything: retargeting it starts no new run, and a docs-only green would
 then vouch for the other branch's code. Pushes to `main`, the daily run,

@@ -16,6 +16,7 @@
 #   lib/                                 unit-lib
 #   db/                                  unit-db
 #   seccomp/                             unit-seccomp
+#   migrate/                             unit-migrate
 #   *.py, ruff.toml                      py-lint
 #   *.c, *.h, .clang-format              c-lint
 #   *.sh, shell shebangs                 sh-lint
@@ -28,7 +29,8 @@
 #                                        or the checks themselves)
 #   Markdown, licences, the probe's reference captures, dotfiles:
 #                                        hygiene only
-#   anything else                        everything
+#   anything else, and any file in a top-level directory this script
+#   does not know (a new component)      everything
 #
 # hygiene (file hygiene, the VM test groups) always runs. FLATNIX_FULL_CHECK=1
 # runs everything (`just check`), as does any file this list does not know.
@@ -78,6 +80,14 @@ while IFS= read -r f; do
         flake.lock | nix/* | justfile | .pre-commit-config.yaml | scripts/check-changed)
             full "$f changed"
             ;;
+        # a new top-level directory may have tests of its own that no rule
+        # below runs (its *.py would otherwise only get py-lint)
+        */*)
+            case "${f%%/*}" in
+                .github | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
+                *) full "no rule for the directory of $f" ;;
+            esac
+            ;;
     esac
     case "$f" in
         launcher/*.rs | launcher/Cargo.toml | launcher/Cargo.lock | launcher/rustfmt.toml | rustfmt.toml)
@@ -100,6 +110,10 @@ while IFS= read -r f; do
             ;;
         seccomp/*)
             add unit-seccomp
+            known=1
+            ;;
+        migrate/*)
+            add unit-migrate
             known=1
             ;;
         .github/*)
@@ -145,9 +159,13 @@ while IFS= read -r f; do
 done <<< "$files"
 
 # lint recipes first, in the order of `just lint`, then the unit tests
-order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp flake-eval)
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate flake-eval)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
+# a rule naming a recipe missing from the order would drop it silently
+for r in "${!want[@]}"; do
+    [[ " ${order[*]} " == *" $r "* ]] || full "recipe $r is not in this script's order"
+done
 echo "check-changed: $(grep -c . <<< "$files" || true) changed files: just ${recipes[*]}"
 [ -z "${FLATNIX_CHECK_DRY_RUN:-}" ] || exit 0
 exec "$just" "${recipes[@]}"
