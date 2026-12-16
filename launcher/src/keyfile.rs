@@ -9,53 +9,111 @@ pub struct KeyFile {
     groups: Vec<(String, Vec<(String, String)>)>,
 }
 
-/// `g_key_file_parse_string_as_value`: escape a value. Leading spaces become
-/// `\s`, control characters `\n \t \r`, backslash `\\`; with `list` the
+/// `g_key_file_parse_string_as_value`: escape a value, byte for byte as
+/// GLib does. Spaces and tabs become `\s` and `\t` while no other
+/// character has been written yet (after an escaped `;`: again), newline,
+/// carriage return and backslash `\n \r \\` everywhere; with `list` the
 /// separator `;` is escaped too.
 pub fn escape_value(v: &str, list: bool) -> String {
     let mut out = String::with_capacity(v.len());
     let mut leading = true;
     for c in v.chars() {
-        if c == ' ' && leading {
-            out.push_str("\\s");
-            continue;
-        }
-        leading = false;
         match c {
+            ' ' if leading => out.push_str("\\s"),
+            '\t' if leading => out.push_str("\\t"),
             '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            '\\' => out.push_str("\\\\"),
-            ';' if list => out.push_str("\\;"),
-            c => out.push(c),
+            '\\' => {
+                out.push_str("\\\\");
+                leading = false;
+            }
+            ';' if list => {
+                out.push_str("\\;");
+                leading = true;
+            }
+            c => {
+                out.push(c);
+                leading = false;
+            }
         }
     }
     out
 }
 
-fn unescape_value(v: &str) -> String {
+/// `g_key_file_parse_value_as_string`: the unescaped string and, with
+/// `list`, its elements (split at unescaped `;`, `\;` is a literal `;`, an
+/// empty last element is dropped). `None` where GLib fails: an unknown
+/// escape (`\;` outside a list included) or a `\` at the end.
+fn unescape_value(v: &str, list: bool) -> Option<(String, Vec<String>)> {
     let mut out = String::with_capacity(v.len());
+    let mut items = Vec::new();
+    let mut cur = String::new();
     let mut it = v.chars();
     while let Some(c) = it.next() {
         if c == '\\' {
-            match it.next() {
-                Some('s') => out.push(' '),
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('\\') => out.push('\\'),
-                Some(';') => out.push_str("\\;"), // kept for list splitting
-                Some(o) => {
-                    out.push('\\');
-                    out.push(o)
-                }
-                None => out.push('\\'),
-            }
+            let e = match it.next()? {
+                's' => ' ',
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                '\\' => '\\',
+                ';' if list => ';',
+                _ => return None,
+            };
+            out.push(e);
+            cur.push(e);
         } else {
             out.push(c);
+            if list && c == ';' {
+                items.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(c);
+            }
         }
     }
-    out
+    if list && !cur.is_empty() {
+        items.push(cur);
+    }
+    Some((out, items))
+}
+
+/// `g_ascii_isspace`: space, `\t`, `\n`, `\f`, `\r` (not `\v`, unlike C's
+/// isspace); never a Unicode space (U+00A0 and the like are part of a key
+/// or value in GLib).
+pub fn is_glib_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')
+}
+
+/// `g_key_file_is_group_name`: not empty, no `[`, `]` or ASCII control
+/// character.
+pub fn is_group_name(g: &str) -> bool {
+    !g.is_empty() && !g.chars().any(|c| c == '[' || c == ']' || c.is_ascii_control())
+}
+
+/// `g_key_file_is_key_name`, narrowed to the names that survive
+/// `to_data` and a reload (GLib's check lets a newline or a leading `#`
+/// through, which would end the line or make it a comment): not empty, no
+/// ASCII control character, no `=`, `[` or `]` before an optional
+/// `[locale]` suffix, no space at either end of the name, no leading `#`.
+pub fn is_key_name(k: &str) -> bool {
+    if k.chars().any(|c| c.is_ascii_control()) || k.starts_with('#') {
+        return false;
+    }
+    let end = k.find(['=', '[', ']']).unwrap_or(k.len());
+    let name = &k[..end];
+    if name.is_empty() || name.starts_with(' ') || name.ends_with(' ') {
+        return false;
+    }
+    let rest = &k[end..];
+    if rest.is_empty() {
+        return true;
+    }
+    match rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        Some(loc) => loc
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@')),
+        None => false,
+    }
 }
 
 impl KeyFile {
@@ -72,8 +130,18 @@ impl KeyFile {
         }
     }
 
-    /// Set the raw (already escaped) value.
+    /// Set the raw (already escaped) value. Like `g_key_file_set_value`,
+    /// a group or key name that would not read back as itself (see
+    /// `is_group_name`, `is_key_name`) is not written.
     pub fn set_raw(&mut self, group: &str, key: &str, raw: String) {
+        if !is_group_name(group) || !is_key_name(key) {
+            crate::warn(&format!("key file: not writing invalid name [{:?}] {:?}", group, key));
+            return;
+        }
+        self.insert_raw(group, key, raw);
+    }
+
+    fn insert_raw(&mut self, group: &str, key: &str, raw: String) {
         let g = self.group_mut(group);
         if let Some(e) = g.iter_mut().find(|(k, _)| k == key) {
             e.1 = raw;
@@ -127,30 +195,20 @@ impl KeyFile {
             .map(|(_, v)| v.as_str())
     }
 
-    pub fn get_string(&self, group: &str, key: &str) -> Option<String> {
-        self.raw(group, key).map(|r| unescape_value(r).replace("\\;", ";"))
+    pub fn has_key(&self, group: &str, key: &str) -> bool {
+        self.raw(group, key).is_some()
     }
 
+    /// `g_key_file_get_string`: `None` when the key is missing or its value
+    /// has an escape GLib rejects.
+    pub fn get_string(&self, group: &str, key: &str) -> Option<String> {
+        unescape_value(self.raw(group, key)?, false).map(|(s, _)| s)
+    }
+
+    /// `g_key_file_get_string_list`: `None` when the key is missing or its
+    /// value has an escape GLib rejects.
     pub fn get_string_list(&self, group: &str, key: &str) -> Option<Vec<String>> {
-        let raw = self.raw(group, key)?;
-        let un = unescape_value(raw);
-        let mut out = Vec::new();
-        let mut cur = String::new();
-        let mut it = un.chars().peekable();
-        while let Some(c) = it.next() {
-            if c == '\\' && it.peek() == Some(&';') {
-                it.next();
-                cur.push(';');
-            } else if c == ';' {
-                out.push(std::mem::take(&mut cur));
-            } else {
-                cur.push(c);
-            }
-        }
-        if !cur.is_empty() {
-            out.push(cur);
-        }
-        Some(out)
+        unescape_value(self.raw(group, key)?, true).map(|(_, l)| l)
     }
 
     /// `g_key_file_to_data`.
@@ -178,7 +236,7 @@ impl KeyFile {
         let mut kf = KeyFile::new();
         let mut cur: Option<String> = None;
         for line in data.lines() {
-            let l = line.trim_start();
+            let l = line.trim_start_matches(is_glib_space);
             if l.is_empty() || l.starts_with('#') {
                 continue;
             }
@@ -191,10 +249,10 @@ impl KeyFile {
                 continue;
             }
             if let (Some(g), Some(eq)) = (&cur, l.find('=')) {
-                let k = l[..eq].trim_end().to_string();
-                let v = l[eq + 1..].trim_start().to_string();
+                let k = l[..eq].trim_end_matches(is_glib_space).to_string();
+                let v = l[eq + 1..].trim_start_matches(is_glib_space).to_string();
                 let g = g.clone();
-                kf.set_raw(&g, &k, v);
+                kf.insert_raw(&g, &k, v);
             }
         }
         kf
@@ -224,5 +282,68 @@ mod tests {
             vec!["~/a;b", "host:ro"]
         );
         assert_eq!(p.get_string("Environment", "X").unwrap(), " lead\\");
+    }
+
+    // Regression tests for the bugs found with launcher/fuzz (target in
+    // brackets; README.md there).
+
+    /// [keyfile_roundtrip] A list element ending in a backslash swallowed
+    /// the separator after it, and `\;` was read as `;` outside lists.
+    #[test]
+    fn unescape_like_glib() {
+        let mut k = KeyFile::new();
+        k.set_string_list("G", "l", &["a\\", "b", "c;d", ""]);
+        k.set_string("G", "s", r"x\;y");
+        let p = KeyFile::parse(&k.to_data());
+        assert_eq!(p.get_string_list("G", "l").unwrap(), vec!["a\\", "b", "c;d", ""]);
+        assert_eq!(p.get_string("G", "s").unwrap(), r"x\;y");
+        // what GLib refuses: unknown escapes, `\;` in a string, `\` at the end
+        let p = KeyFile::parse("[G]\na=x\\q\nb=x\\;\nc=x\\\nd=a\\;b;\n");
+        assert_eq!(p.get_string("G", "a"), None);
+        assert_eq!(p.get_string_list("G", "a"), None);
+        assert_eq!(p.get_string("G", "b"), None);
+        assert_eq!(p.get_string_list("G", "b").unwrap(), vec!["x;"]);
+        assert_eq!(p.get_string("G", "c"), None);
+        assert_eq!(p.get_string_list("G", "d").unwrap(), vec!["a;b"]);
+    }
+
+    /// [keyfile_roundtrip] Escaping is GLib's byte for byte: tabs are
+    /// escaped only while leading, and an escaped `;` starts over.
+    #[test]
+    fn escape_like_glib() {
+        assert_eq!(escape_value(" \ta\tb \n c", false), "\\s\\ta\tb \\n c");
+        assert_eq!(escape_value("\n x", false), "\\n\\sx");
+        assert_eq!(escape_value("a; b", true), r"a\;\sb");
+        assert_eq!(escape_value("a; b", false), "a; b");
+        assert_eq!(escape_value("\\ x", false), "\\\\ x");
+    }
+
+    /// [keyfile_roundtrip] Names GLib's writer refuses are not written; a
+    /// newline in a key would have added lines (`[Environment]` keys come
+    /// from environment variable names).
+    #[test]
+    fn invalid_names_not_written() {
+        let mut k = KeyFile::new();
+        k.set_string("Environment", "A\n[Application]\nname", "x");
+        k.set_string("Environment", "", "x");
+        k.set_string("Environment", "#A", "x");
+        k.set_string("Environment", " A", "x");
+        k.set_string("G]", "A", "x");
+        k.set_string("", "A", "x");
+        k.set_string("Environment", "A[de_DE@euro]", "x");
+        k.set_string("Environment", "A B", "x");
+        assert_eq!(k.to_data(), "[Environment]\nA[de_DE@euro]=x\nA B=x\n");
+    }
+
+    /// [keyfile] Only GLib's ASCII blanks are stripped around keys and
+    /// values; a leading U+00A0 belongs to the value.
+    #[test]
+    fn only_ascii_blanks_are_stripped() {
+        let mut k = KeyFile::new();
+        k.set_string("G", "a", "\u{a0}x");
+        let p = KeyFile::parse(&k.to_data());
+        assert_eq!(p.get_string("G", "a").unwrap(), "\u{a0}x");
+        let p = KeyFile::parse("[G]\n \t\x0ck \x0c= \t v \n");
+        assert_eq!(p.get_string("G", "k").unwrap(), "v ");
     }
 }
