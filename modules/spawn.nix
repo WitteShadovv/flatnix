@@ -138,7 +138,10 @@ in
       Chromium-family browsers are not wrapped (chromiumSandbox "unsandboxed-app"):
       they keep only Chromium's own sandbox and have your whole home and
       session. zypak, which keeps that sandbox inside flatnix, needs Spawn.
-      The flatnix report marks each such browser.''
+      The flatnix report marks each such browser. The detection reads names
+      the package's programs contain, which any package can forge: set
+      security.flatnix.chromiumSandbox.browsers = "disabled" to keep every
+      detected browser wrapped.''
     ++ lib.optional auto.electron ''
       Electron apps run with Chromium's own sandbox off
       (chromiumSandbox "disabled", ELECTRON_DISABLE_SANDBOX=1): only the

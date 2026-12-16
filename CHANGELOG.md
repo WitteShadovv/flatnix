@@ -248,8 +248,9 @@ The first release (v1). Everything below is new.
 - Grants that let an app run code on the host (`org.freedesktop.Flatpak`,
   `org.freedesktop.systemd1`, raw bus sockets, container sockets, writes to
   autostart, systemd, D-Bus service, `~/.local/bin` or shell and session
-  start-up locations, or to a directory containing them such as
-  `xdg-config` or `~/.local`, and to other locations a host program runs or
+  start-up locations, or to a directory between them and `xdg-config`,
+  `xdg-data` or the home directory (whole `xdg-config`, `xdg-data` and
+  `~/.local` are broad grants, reported), and to other locations a host program runs or
   loads code from: compositor, GTK, dconf, git/ssh/gpg configs, shell
   extensions, browser profiles and native-messaging manifests, the user's
   Flatpak and Steam client trees) are never taken from Flathub; the report
@@ -421,6 +422,47 @@ The first release (v1). Everything below is new.
   `home.flatnixReport`. `binds` entries take `readOnly`: paths inside a
   read-write bind (a tool's hooks, plugins, settings) kept read-only like
   `projectReadOnly`, missing ones masked.
+
+### Security audit 2026-12-16
+
+- App IDs that only the package chose are never taken in the
+  `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
+  namespaces or above a Flathub ID (fall back to `org.flatnix.<pname>`);
+  `flatnix-run` refuses such a profile and refuses the launch while another
+  program owns a bus name below an unverified ID, or while the session bus
+  would start a host program (an activatable name whose service file is not
+  the app's own) for one. The report lists app IDs
+  shared by several packages (`sharedAppIds`, CHECK).
+- The Flatpak-compatible second bind of `xdg-*/<sub>` grants at the app's
+  own XDG directories follows the export rules (override directory and
+  Flatpak's user directory masked or refused, no runtime directory, no
+  link out of the base directory); extraBinds keep the override directory
+  masked too.
+- RequestSession replies are used only for flatpak-session-helper's own
+  `monitor` directory and `pkcs11-flatpak-<pid>` socket.
+- Key files merge repeated groups as GKeyFile does; rewritten desktop files
+  are read back and must start the launcher in every `Exec`.
+- User units: systemd's own line rules, a directive allowlist, drop-ins
+  only for the group's own units (no prefix or type-wide drop-ins, no
+  in-package links naming another unit's drop-in directory), and socket
+  units listen only on ports and abstract sockets (a socket path would
+  replace a host file or another program's socket).
+- Outputs the wrapper does not build (`doc`, `info`, `dev`, `debug`, ...)
+  are inert mirrors: documentation, headers, build metadata and debug
+  symbols only.
+- cli: a path of `projectReadOnly`/`protectHostExecuted` that cannot be
+  checked (`EACCES`) refuses the launch instead of counting as missing.
+- Font, font-cache and icon directories are bound by fd, never through a
+  link out of the store.
+- More host-escape grants are not taken from Flathub (desktop-shell and
+  compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
+  `~/.gnupg`, `~/.gitconfig` and further start-up locations); whole
+  `xdg-config`/`xdg-data` grants are reported as broad.
+- `WAYLAND_SOCKET`'s fd is closed on exec unless it is passed on on purpose.
+- Warnings: Home Manager inside NixOS without the NixOS module (Chromium
+  fallback), cli entries with `allowNixDaemon` when `nix.settings.sandbox`
+  is not `true`; documented limits of cli wrappers in per-user profiles
+  and of daemon builds on the host's loopback.
 
 ### Configuration
 

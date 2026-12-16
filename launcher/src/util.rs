@@ -437,6 +437,19 @@ pub fn lstat(path: &str) -> Option<libc::stat> {
     }
 }
 
+/// lstat, with the errno on failure (`lstat` maps every failure to None).
+pub fn lstat_errno(path: &str) -> std::result::Result<libc::stat, i32> {
+    let c = CString::new(path).map_err(|_| libc::EINVAL)?;
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointers.
+    if unsafe { libc::lstat(c.as_ptr(), &mut st) } == 0 {
+        Ok(st)
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
+    }
+}
+
 pub fn stat(path: &str) -> Option<libc::stat> {
     let c = CString::new(path).ok()?;
     // SAFETY: zeroed stat is a valid out-parameter.

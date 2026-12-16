@@ -100,6 +100,7 @@ let
     defaultShell = cfg.cliShell.default;
     nixPackage = config.nix.package;
     trustedUsers = config.nix.settings.trusted-users or [ ];
+    nixSandbox = config.nix.settings.sandbox or true;
   };
   cliEnabled = cliGlue.wrapped != { };
 

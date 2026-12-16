@@ -14,6 +14,7 @@
 #
 # Only the build-time subset is ported: nothing here touches the host.
 
+import fnmatch
 import re
 
 SHARES = ["network", "ipc"]
@@ -1046,6 +1047,23 @@ ESCAPE_BUS_NAMES = (
     "org.freedesktop.Flatpak",
     # StartTransientUnit on the user manager
     "org.freedesktop.systemd1",
+    # Desktop-shell and compositor services that run code or inject input
+    # for their caller (security audit 2026-12-16). Talking to a name
+    # reaches every interface of the connection that owns it, so the
+    # shell's own name is enough to reach its extension API.
+    # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
+    "org.gnome.Shell",
+    # Mutter remote desktop: keyboard and pointer input into any window
+    "org.gnome.Mutter.RemoteDesktop",
+    # KWin: /Scripting loads scripts that call D-Bus as KWin
+    "org.kde.KWin",
+    "org.kde.kwin",
+    # Plasma shell: evaluateScript
+    "org.kde.plasmashell",
+    # KLauncher: starts programs; KRunner: runs commands
+    "org.kde.klauncher5",
+    "org.kde.klauncher6",
+    "org.kde.krunner",
 )
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
@@ -1054,52 +1072,178 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
-# writable host locations whose contents the host runs or loads later
-# without the user running anything from them, and the directories that
-# contain them (a grant of ~/.config is one of ~/.config/autostart too):
-# session/autostart/systemd/D-Bus activation, shell and session start-up
-# files, compositor/WM configs (exec lines), GTK3 settings (gtk-modules),
-# dconf (enabled shell extensions), shell/file-manager extensions, shell
-# completions, browser profiles and native-messaging manifests, git/ssh/gpg
-# configs (programs they run), audio/VR/overlay configs (exec, libraries),
-# the user's Flatpak installation and overrides, Steam's client.
-_CONFIG_EXEC = (
-    "autostart|autostart-scripts|systemd|environment\\.d|fish|plasma-workspace"
-    "|gtk-3\\.0|xsettingsd|dconf|git|gnupg|sway|niri|hypr|labwc|river|i3|openbox|wayfire\\.ini"
-    "|uwsm|pipewire|wireplumber|openxr|openvr|MangoHud|libinput-gestures\\.conf"
-    "|chromium|chrome|google-chrome[^/]*|BraveSoftware|microsoft-edge[^/]*|vivaldi[^/]*"
-    "|opera[^/]*|mozilla|librewolf"
-)
-_DATA_EXEC = (
-    "applications|systemd|dbus-1|gnome-shell|cinnamon|nautilus-python|bash-completion|zsh"
-    "|flatpak|kwin|plasma"
-)
-_HOME_EXEC = (
-    "bashrc|bashrc\\.d|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv"
-    "|zlogin|zlogout|kshrc|mkshrc|xprofile|xsession|xsessionrc|xinitrc|pam_environment"
-    "|ssh|gnupg|gitconfig|mozilla|librewolf|waterfox|floorp|thunderbird|i3"
-)
-_PERSIST_FS_RE = re.compile(
-    r"^(xdg-config|~/\.config|xdg-data|~/\.local|~/\.local/share|~/\.local/bin)$"
-    rf"|^(xdg-config|~/\.config)/({_CONFIG_EXEC})(/|$)"
-    rf"|^(xdg-data|~/\.local/share)/({_DATA_EXEC})(/|$)"
-    r"|^~/\.local/bin/"
-    rf"|^~/\.({_HOME_EXEC})(/|$)"
-    r"|^~/bin(/|$)"
-    # anywhere, also under another app's ~/.var/app/<id>
-    r"|^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
-    # the Steam client's own tree (steam.sh and the client), not its libraries
+# Writable host locations whose contents host programs execute or load
+# later, by base directory: a grant of one of them, of something below one,
+# or of a directory between the base and one of them is an escape. (A grant
+# of a whole base directory, xdg-config or xdg-data or home, is reported as
+# a broad grant instead: BROAD_FILESYSTEMS.)
+PERSIST_LOCATIONS = {
+    "home": (
+        # shell, X and PAM start-up files
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+        ".xprofile",
+        ".xinitrc",
+        ".xsession",
+        ".xsessionrc",
+        ".pam_environment",
+        # on PATH in many setups
+        ".local/bin",
+        # git's pager/fsmonitor/hooksPath, ssh's ProxyCommand/Match exec,
+        # gpg-agent's pinentry-program
+        ".gitconfig",
+        ".ssh",
+        ".gnupg",
+        # more shell start-up files, programs on PATH in many setups
+        ".bashrc.d",
+        ".kshrc",
+        ".mkshrc",
+        "bin",
+        # browser and mail client profiles (extensions, native-messaging
+        # manifests, user.js)
+        ".mozilla",
+        ".librewolf",
+        ".waterfox",
+        ".floorp",
+        ".thunderbird",
+        # window manager configuration with exec lines
+        ".i3",
+    ),
+    "xdg-config": (
+        "autostart",
+        "systemd",
+        "environment.d",
+        "plasma-workspace",
+        "git",
+        "fish",
+        "autostart-scripts",
+        "uwsm",
+        # GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell
+        # extensions)
+        "gtk-3.0",
+        "xsettingsd",
+        "dconf",
+        "gnupg",
+        # compositor and window manager configuration with exec lines
+        "sway",
+        "niri",
+        "hypr",
+        "labwc",
+        "river",
+        "i3",
+        "openbox",
+        "wayfire.ini",
+        # audio, VR and overlay configuration that runs programs or loads
+        # libraries
+        "pipewire",
+        "wireplumber",
+        "openxr",
+        "openvr",
+        "MangoHud",
+        "libinput-gestures.conf",
+        # browser profiles (extensions, native-messaging manifests)
+        "chromium",
+        "chrome",
+        "google-chrome*",
+        "BraveSoftware",
+        "microsoft-edge*",
+        "vivaldi*",
+        "opera*",
+        "mozilla",
+        "librewolf",
+    ),
+    "xdg-data": (
+        "applications",
+        "systemd",
+        # session-bus activation files
+        "dbus-1",
+        "gnome-shell/extensions",
+        # Flatpak's user installation: exports and overrides
+        "flatpak",
+        "kservices5",
+        "kservices6",
+        "kio/servicemenus",
+        "plasma",
+        "kwin",
+        "nautilus/scripts",
+        # shell and file manager extensions, shell completions
+        "gnome-shell",
+        "cinnamon",
+        "nautilus-python",
+        "bash-completion",
+        "zsh",
+    ),
+}
+
+# Grants that reach a location the host runs code from wherever they are:
+# native-messaging manifests (also under another app's ~/.var/app/<id>),
+# and the Steam client's own tree (steam.sh and the client), not its
+# libraries.
+_PERSIST_ANYWHERE_RE = re.compile(
+    r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
     r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)$"
 )
 
 
+def _home_relative(fs):
+    """(base, relative path) of a filesystem key in the home directory:
+    base is xdg-config, xdg-data (default locations included) or home; None
+    for anything else."""
+    if fs in ("xdg-config", "~/.config"):
+        return "xdg-config", ""
+    if fs in ("xdg-data", "~/.local/share"):
+        return "xdg-data", ""
+    if fs in ("home", "~/.local"):
+        return "home", ""  # whole, or every base at once: broad
+    for pre, base in (
+        ("xdg-config/", "xdg-config"),
+        ("xdg-data/", "xdg-data"),
+        ("~/.config/", "xdg-config"),
+        ("~/.local/share/", "xdg-data"),
+        ("~/", "home"),
+    ):
+        if fs.startswith(pre):
+            return base, fs[len(pre) :]
+    return None
+
+
+def persist_location(fs):
+    """The PERSIST_LOCATIONS entry that grant `fs` reaches (as `base/rel`),
+    or None."""
+    hr = _home_relative(fs)
+    if hr is None or hr[1] == "":
+        return None
+    base, rel = hr
+    locs = list(PERSIST_LOCATIONS[base])
+    if base == "home":
+        locs += [".config/" + x for x in PERSIST_LOCATIONS["xdg-config"]]
+        locs += [".local/share/" + x for x in PERSIST_LOCATIONS["xdg-data"]]
+    parts = rel.split("/")
+    for loc in locs:
+        lp = loc.split("/")
+        n = min(len(parts), len(lp))
+        # the location, something below it, or a directory above it (a
+        # `*` in a location matches within one path component)
+        if all(fnmatch.fnmatchcase(parts[i], lp[i]) for i in range(n)):
+            return f"{base}/{loc}"
+    return None
+
+
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name` or one of its sub-names."""
-    if granted.endswith(".*"):
-        pre = granted[:-2]
-        return name == pre or name.startswith(pre + ".")
-    return granted == name
+    applies to `name`, to one of its sub-names, or lies below `name`."""
+    pre = granted[:-2] if granted.endswith(".*") else granted
+    if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
+        return True
+    return pre == name or pre.startswith(name + ".")
 
 
 def escape_filesystem_reason(fs, mode):
@@ -1109,8 +1253,12 @@ def escape_filesystem_reason(fs, mode):
         return None
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
-    if mode != MODE_RO and _PERSIST_FS_RE.match(fs):
-        return "writable location the host runs or loads code from"
+    if mode != MODE_RO:
+        loc = persist_location(fs)
+        if loc:
+            return f"writable location whose contents the host runs or loads ({loc})"
+        if _PERSIST_ANYWHERE_RE.match(fs):
+            return "writable location whose contents the host runs or loads"
     return None
 
 
@@ -1135,7 +1283,7 @@ def strip_escape_grants(ctx, dropped):
         pol = ctx.session_bus[name]
         if pol in ("talk", "own") and any(_bus_name_covers(name, n) for n in ESCAPE_BUS_NAMES):
             del ctx.session_bus[name]
-            note("bus-name", f"{name}={pol}", "runs commands on the host")
+            note("bus-name", f"{name}={pol}", "runs commands or code on the host")
     for s in ESCAPE_SOCKETS:
         p = ctx.sockets.table.get(s)
         if p is not None and (p.allowed or p.conditionals):
@@ -1154,7 +1302,19 @@ def strip_escape_grants(ctx, dropped):
 # system. Kept (about a quarter of Flathub uses one and many apps need them
 # to open arbitrary files), but listed in the manifest and the report as
 # `broadGrants` so that they can be narrowed with apps.<name>.permissions.
-BROAD_FILESYSTEMS = ("host", "host-os", "host-root", "home")
+# The whole configuration and data directories hold the PERSIST_LOCATIONS
+# too (security audit 2026-12-16).
+BROAD_FILESYSTEMS = (
+    "host",
+    "host-os",
+    "host-root",
+    "home",
+    "xdg-config",
+    "xdg-data",
+    "~/.config",
+    "~/.local",
+    "~/.local/share",
+)
 
 
 def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):

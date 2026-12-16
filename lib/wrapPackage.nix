@@ -463,11 +463,51 @@ let
       };
     };
 
+  # Trees of an output that no host program runs or loads by itself:
+  # documentation, headers and build metadata, debug symbols.
+  inertTrees = [
+    "share/man"
+    "share/info"
+    "share/doc"
+    "share/gtk-doc"
+    "share/devhelp"
+    "share/licenses"
+    "include"
+    "lib/pkgconfig"
+    "share/pkgconfig"
+    "lib/cmake"
+    "share/aclocal"
+    "lib/debug"
+  ];
+
+  # An output the wrapper does not build (doc, info, dev, debug, ...), as
+  # buildEnv's extraOutputsToInstall links it: only its inertTrees, as
+  # links into the original. NixOS adds "doc" and "info" to
+  # environment.extraOutputsToInstall by default, and the original output
+  # could carry anything (bin/, etc/xdg/autostart, share/dbus-1,
+  # share/systemd, share/applications) unwrapped into the system profile
+  # (security audit 2026-12-16; architecture.md 5.7). Built only when a
+  # profile selects the output, so wrapping still never realises it.
+  inertOutput =
+    package: o:
+    let
+      src = package.${o};
+    in
+    pkgs.runCommandLocal "${package.name or "package"}-${o}-flatnix" { } ''
+      mkdir -p $out
+      for t in ${lib.escapeShellArgs inertTrees}; do
+        if [ -e "${src}/$t" ]; then
+          mkdir -p "$out/$(dirname "$t")"
+          ln -s "${src}/$t" "$out/$t"
+        fi
+      done
+    '';
+
   # Like lib.extendDerivation, but the result has *all* outputs of the
   # package: the built ones are the wrapper's, the others (dev, devdoc,
-  # debug, ...) are the original outputs, so buildEnv's
-  # extraOutputsToInstall still finds them without the wrapper depending on
-  # them.
+  # debug, ...) are inert mirrors of the original outputs (inertOutput), so
+  # buildEnv's extraOutputsToInstall still finds their documentation,
+  # headers and debug symbols, without the wrapper depending on them.
   mkResult =
     package: built: drv: passthru:
     let
@@ -494,7 +534,7 @@ let
             outputSpecified = true;
           }
         else
-          package.${o};
+          inertOutput package o;
       outputsList = map (o: {
         name = o;
         value = outAttr o;

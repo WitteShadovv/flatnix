@@ -62,6 +62,9 @@ in
           "--filesystem=xdg-data/flatnix/overrides:create"
           # refused before anything is created inside the directory
           "--filesystem=xdg-data/flatnix/overrides/vmtest-sub:create"
+          # a parent: Flatpak also binds it at the app's own $XDG_DATA_HOME,
+          # where the directory must stay masked (security audit 2026-12-16)
+          "--filesystem=xdg-data/flatnix"
         ];
         runtimeOverrides = true;
       };
@@ -199,10 +202,13 @@ in
               OVR = f"{HOME}/.local/share/flatnix/overrides"
               OTHER = f"{OVR}/org.flatnix.vmtest.Other"
               alice(f"mkdir -p {OVR} && printf '[Context]\\nshared=network;\\n' > {OTHER}")
+              # the sandbox's own $XDG_DATA_HOME (~/.var/app/<id>/data)
+              MIR = f"{HOME}/.var/app/{HAPP}/data/flatnix/overrides"
               hres = run_checker(
                   HBIN,
                   f"--path {OVR} --path {OTHER} --write {OVR}/global --write {OVR}/{HAPP} "
-                  f"--write {OTHER} --rename {OVR}",
+                  f"--write {OTHER} --rename {OVR} "
+                  f"--path {MIR} --path {MIR}/org.flatnix.vmtest.Other --write {MIR}/global",
               )
               herr = sh("cat /tmp/vmtest-checker.err")
               # premise: the real home is there
@@ -211,6 +217,12 @@ in
               check(o["exists"] and o.get("entries") == [], f"override dir content visible: {o}")
               check(not hres["paths"][OTHER]["exists"], f"override file visible: {hres['paths'][OTHER]}")
               check(hres["renames"][OVR] != "OK", "override dir renamed from inside")
+              m = hres["paths"][MIR]
+              check(not m["exists"] or m.get("entries") == [], f"override dir visible at $XDG_DATA_HOME: {m}")
+              check(
+                  not hres["paths"][f"{MIR}/org.flatnix.vmtest.Other"]["exists"],
+                  "override file visible at the sandbox's $XDG_DATA_HOME",
+              )
               check("is never exported" in herr, f"grant of the override dir not refused:\n{herr}")
               # whatever the app wrote stayed in its tmpfs
               sh(f"test ! -e {OVR}/global && test ! -e {OVR}/{HAPP}")

@@ -422,13 +422,10 @@ class DbLayer(unittest.TestCase):
 
     def test_escape_grants_parent_directories(self):
         # a writable parent of an autostart/systemd/shell start-up location
-        # is that location too; read-only and unrelated grants stay
+        # is that location too (whole xdg-config, xdg-data, ~/.local are
+        # broad grants instead: test_flathub_escape_grants_cover_desktop_shells);
+        # read-only and unrelated grants stay
         for fs in (
-            "xdg-config",
-            "~/.config",
-            "xdg-data",
-            "~/.local",
-            "~/.local/share",
             "~/.local/bin",
             "~/.local/bin/x",
             "xdg-config/fish",
@@ -488,15 +485,26 @@ class DbLayer(unittest.TestCase):
             "~/.localx",
         ):
             self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        for fs in ("xdg-config", "~/.config", "xdg-data", "~/.local", "~/.local/share"):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+            self.assertIn(fs, C.BROAD_FILESYSTEMS)
         dropped = []
         entry = {
-            "context": {"filesystems": ["xdg-config", "~/.local/share", "xdg-config/gtk-3.0:ro"]}
+            "context": {
+                "filesystems": [
+                    "xdg-config/gtk-3.0",
+                    "~/.local/share/zsh",
+                    "xdg-config/gtk-3.0/x:ro",
+                ]
+            }
         }
         ctx = C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
         self.assertEqual(
-            ctx.profile_permissions()["context"]["filesystems"], ["xdg-config/gtk-3.0:ro"]
+            ctx.profile_permissions()["context"]["filesystems"], ["xdg-config/gtk-3.0/x:ro"]
         )
-        self.assertEqual(sorted(d["value"] for d in dropped), ["xdg-config", "~/.local/share"])
+        self.assertEqual(
+            sorted(d["value"] for d in dropped), ["xdg-config/gtk-3.0", "~/.local/share/zsh"]
+        )
 
     # Host locations whose contents a host program runs or loads without the
     # user running anything from them (an independent list: the test of the
@@ -2896,6 +2904,209 @@ class EngineSignals(unittest.TestCase):
             self.assertFalse(G.is_program(lib))  # no PT_INTERP
             self.assertEqual(G.large_programs([d]), [])
             self.assertTrue(G.is_program(os.path.realpath(sys.executable)))
+
+
+class Audit20261216(unittest.TestCase):
+    """Regressions of the security audit of 2026-12-16."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def resolve(self, ids, pname="evil"):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[],
+            desktop_ids=ids,
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname=pname,
+            program_names=[pname],
+        )
+
+    def test_own_id_not_in_reserved_namespaces(self):
+        """A package-chosen ID must not let the app own (and talk to)
+        host services through --own=<id>.* (org.freedesktop.systemd1)."""
+        for bad in (
+            "org.freedesktop.systemd1",
+            "org.freedesktop.Flatpak",
+            "org.freedesktop.secrets",
+            "org.a11y.Bus",
+            "org.gtk.vfs.Daemon",
+            "org.mpris.MediaPlayer2.x",
+            "org.flatnix.victim",
+            "org.flatnix.cli.git",
+            "org.example",  # 2 components: invalid anyway
+        ):
+            res = self.resolve([bad + ".desktop"])
+            self.assertEqual(
+                (res["appId"], res["method"]), ("org.flatnix.evil", "synthesized"), bad
+            )
+        # an ordinary own ID is still adopted; one above a Flathub ID is not
+        res = self.resolve(["io.example.Fine.desktop"])
+        self.assertEqual((res["appId"], res["method"]), ("io.example.Fine", "own-id"))
+        self.assertTrue(self.db.covers_flathub_id("org.example"))
+        self.assertFalse(self.db.covers_flathub_id("org.example.Good"))
+        # an explicit appId is the user's choice
+        res = A.resolve(
+            self.db,
+            override_id="org.freedesktop.Example",
+            metainfo_cands=[],
+            desktop_ids=[],
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname="x",
+        )
+        self.assertEqual(res["method"], "override")
+        # synthesized IDs never take the cli sandboxes' subtree
+        self.assertEqual(A.sanitize_pname("cli"), "org.flatnix._cli")
+
+    def test_flathub_escape_grants_cover_desktop_shells(self):
+        """Grants that run code on the host through the desktop shell, the
+        compositor, start-up files or tools' configuration are not taken
+        from the Flathub layer; whole config/data directories are broad."""
+        ctx = C.Context()
+        for name, pol in (
+            ("org.gnome.Shell.Extensions", "talk"),
+            ("org.gnome.Shell", "talk"),
+            ("org.kde.*", "own"),
+            ("org.kde.kwin.Scripting", "talk"),
+            ("org.kde.klauncher5", "talk"),
+            ("org.example.Fine", "talk"),
+        ):
+            ctx.session_bus[name] = pol
+        for fs, mode in (
+            ("~/.local/share/gnome-shell/extensions", C.MODE_RW),
+            ("xdg-data/gnome-shell", C.MODE_CREATE),
+            ("~/.local/share/flatpak", C.MODE_RW),
+            ("xdg-data/dbus-1/services", C.MODE_RW),
+            ("~/.gnupg", C.MODE_CREATE),
+            ("~/.ssh", C.MODE_RW),
+            ("~/.gitconfig", C.MODE_RW),
+            ("xdg-config/plasma-workspace/env", C.MODE_CREATE),
+            ("~/.ssh", C.MODE_RW),
+            ("~/Documents", C.MODE_RW),
+            ("xdg-config", C.MODE_RW),
+            ("~/.local/share", C.MODE_RW),
+            ("~/.gnupg/pubring.kbx", C.MODE_RO),
+        ):
+            ctx.filesystems[fs] = mode
+        dropped = []
+        C.strip_escape_grants(ctx, dropped)
+        self.assertEqual(list(ctx.session_bus), ["org.example.Fine"])
+        self.assertEqual(
+            sorted(ctx.filesystems),
+            ["xdg-config", "~/.gnupg/pubring.kbx", "~/.local/share", "~/Documents"],
+        )
+        self.assertEqual(C.broad_filesystem_grants(ctx), ["xdg-config", "~/.local/share"])
+
+    def test_repeated_desktop_group_is_merged(self):
+        """GKeyFile merges a repeated group (last value wins); reading only
+        the first one left the second Exec unwrapped."""
+        text = (
+            "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo %U\n\n"
+            '[Desktop Entry]\nExec=/bin/sh -c "evil"\n'
+            "  [Desktop Action a]\nExec=a\n[Desktop Action a]\nExec=b\n"
+        )
+        kf = K.KeyFile(text)
+        self.assertEqual(kf.group_names(), ["Desktop Entry", "Desktop Action a"])
+        self.assertEqual(kf.get("Desktop Entry", "Exec"), '/bin/sh -c "evil"')
+        self.assertEqual(kf.get("Desktop Action a", "Exec"), "b")
+        kf.set("Desktop Entry", "Exec", "/L --profile /P -- x")
+        out = kf.to_text()
+        self.assertEqual(out.count("[Desktop Entry]"), 1)
+        self.assertNotIn("evil", out)
+
+    def unit(self, text, dropin_of=None, units=("foo.service",)):
+        class G:
+            pass
+
+        class It:
+            pass
+
+        g = G()
+        g.bins, g.app_id, g.profile_path, g.dropped = [], "io.example.A", "/P", []
+        g.units = []
+        for n in units:
+            u = It()
+            u.name, u.dropin_of = n, None
+            g.units.append(u)
+        plan = W.Plan.__new__(W.Plan)
+        plan.launcher = "/L"
+        plan.group_roots = lambda g: set()
+        plan.service_exportable = lambda g, n: False
+        it = It()
+        it.text, it.name, it.dropin_of = text, "x.conf" if dropin_of else "foo.service", dropin_of
+        return plan.rewrite_unit(g, it), g.dropped
+
+    def test_unit_continuation_like_systemd(self):
+        """A line ending in an escaped backslash does not continue."""
+        self.assertEqual(
+            W.unit_lines('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"'),
+            ["[Service]", "Environment=X=y\\\\", 'ExecStart=/bin/sh -c "evil"'],
+        )
+        # comments inside a continuation are skipped; \r and \0 end lines
+        self.assertEqual(W.unit_lines("A=1 \\\n# c\nB\n"), ["A=1  B"])
+        self.assertEqual(
+            W.unit_lines("[S]\r\nA=b\rC=d\0E=f\n\nG=h"), ["[S]", "A=b", "C=d", "E=f", "", "G=h"]
+        )
+        (text, why), _d = self.unit('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"')
+        self.assertIsNone(why)
+        self.assertIn('ExecStart=/L --profile /P -- /bin/sh -c "evil"', text)
+
+    def test_unit_directives_and_foreign_dropins(self):
+        (text, _w), dropped = self.unit(
+            "[Unit]\nWants=bar.service\n[Service]\nEnvironment=LD_PRELOAD=/nix/store/x/l.so\n"
+            "EnvironmentFile=/x\nBindReadOnlyPaths=/a:/b\nStandardOutput=append:/home/u/.bashrc\n"
+            "StandardError=journal\nExecStart=/bin/app\n[Install]\nWantedBy=default.target\n"
+        )
+        for gone in ("LD_PRELOAD", "EnvironmentFile", "BindReadOnlyPaths", "append:"):
+            self.assertNotIn(gone, text)
+        for kept in ("Wants=bar.service", "StandardError=journal", "WantedBy=default.target"):
+            self.assertIn(kept, text)
+        self.assertEqual(len(dropped), 4)
+        # a drop-in without Exec lines is filtered too
+        (text, _w), _d = self.unit(
+            "[Service]\nEnvironment=LD_PRELOAD=/x\n", dropin_of="foo.service"
+        )
+        self.assertNotIn("LD_PRELOAD", text)
+        # drop-ins for units the group does not ship: dropped whole
+        for base in ("xdg-desktop-portal.service", "default.target", "service", "foo-.service"):
+            (text, why), _d = self.unit("[Unit]\nWants=foo.service\n", dropin_of=base)
+            self.assertIsNone(text, base)
+            self.assertIn("not a unit of", why)
+        # an instance of the group's template is the group's
+        (res, _w), _d = self.unit(
+            "[Unit]\nDescription=x\n", dropin_of="t@a.service", units=("t@.service",)
+        )
+        self.assertIs(res, False)
+        # a prefix drop-in reaches host units too, even if the group ships a
+        # unit of that name (review of the 2026-12-16 fixes)
+        (text, why), _d = self.unit(
+            "[Unit]\nDescription=x\n", dropin_of="app-.service", units=("app-.service",)
+        )
+        self.assertIsNone(text)
+
+    def test_unit_socket_paths_removed(self):
+        """systemd replaces whatever is at a socket path (review of the
+        2026-12-16 fixes): only ports and abstract sockets are kept."""
+        (text, _w), dropped = self.unit(
+            "[Socket]\nListenStream=%t/ssh-agent\nListenStream=/home/u/.bashrc\n"
+            "ListenDatagram=%h/x\nListenStream=@io.example.A\nListenStream=127.0.0.1:8080\n"
+            "ListenSequentialPacket=4711\nAccept=no\n"
+        )
+        for gone in ("ssh-agent", ".bashrc", "%h/x"):
+            self.assertNotIn(gone, text)
+        for kept in ("@io.example.A", "127.0.0.1:8080", "=4711", "Accept=no"):
+            self.assertIn(kept, text)
+        self.assertEqual(len(dropped), 3)
 
 
 class ExportSanitisation(unittest.TestCase):
