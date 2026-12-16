@@ -618,6 +618,20 @@ class Context:
         elif opt == "nousb":
             q = parse_usb_query(value)
             self.usb_hidden[q] = True
+        elif opt == "usb-list":
+            # flatpak_usb_parse_usb_list: lines ("#" starts a comment line)
+            # of ";"-separated queries, "!" marking a hidden one. Empty items
+            # are skipped as in Flatpak; an invalid query is an error
+            # (Flatpak skips it silently).
+            for line in value.split("\n"):
+                line = line.removesuffix("\r")
+                if line.startswith("#"):
+                    continue
+                for item in filter(None, line.split(";")):
+                    if item.startswith("!"):
+                        self.usb_hidden[parse_usb_query(item[1:])] = True
+                    else:
+                        self.usb_enumerable[parse_usb_query(item)] = True
         else:
             raise ContextError(f"Unsupported option --{opt}")
 
@@ -740,15 +754,21 @@ ACCEPTED_OPTIONS = [
     "remove-policy",
     "usb",
     "nousb",
+    "usb-list",
 ]
+
+# Options without a value. `--no-desktop` is deprecated and ignored by
+# Flatpak; it is accepted (and ignored) so finish-args copied from a
+# manifest keep working.
+NO_VALUE_OPTIONS = ["no-desktop"]
 
 
 def parse_finish_args(args, refuse=True):
     """Parse finish-args into a fresh Context (one override layer).
 
     Accepts "--opt=value" strings and the two-element form "--opt", "value".
-    Anything not in ACCEPTED_OPTIONS (including --env-fd, --usb-list-file,
-    --require-version) raises ContextError. With refuse=True, filesystems that
+    Anything not in ACCEPTED_OPTIONS or NO_VALUE_OPTIONS (including --env-fd,
+    --usb-list-file, --require-version) raises ContextError. With refuse=True, filesystems that
     flatnix refuses are an error too (user overrides, architecture.md 5.3)."""
     ctx = Context()
     i = 0
@@ -757,6 +777,9 @@ def parse_finish_args(args, refuse=True):
         a = args[i]
         if not isinstance(a, str) or not a.startswith("--"):
             raise ContextError(f"not an option: {a!r}")
+        if a[2:] in NO_VALUE_OPTIONS:
+            i += 1
+            continue
         name, sep, value = a[2:].partition("=")
         if name not in ACCEPTED_OPTIONS:
             raise ContextError(f"unsupported finish-arg {a}")
