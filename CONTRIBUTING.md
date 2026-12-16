@@ -29,9 +29,11 @@ inside it (or with direnv active).
 | `just fmt` | format Nix, Python, Rust and C in place |
 | `just lint` | every linter, without rewriting (CI runs this) |
 | `just unit` | launcher, mkprofile, database and seccomp unit tests (no VM) |
-| `just check` | `lint`, `unit`, then `nix flake check --no-build` |
+| `just check` | `lint`, `unit`, then `nix flake check --no-build` (`just flake-eval`) |
+| `just check-changed` | the parts of `just check` that your changes need (the pre-push hook, below) |
 | `just build` | the launcher, the seccomp filters, the database and the probe |
 | `just test <name>` | one NixOS VM test, e.g. `just test vm-strict` (needs KVM) |
+| `just test-group <group>` | one CI group of VM tests ([`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)), as CI runs it (needs KVM) |
 | `just test-all` | every VM test (needs KVM; slow) |
 
 The seccomp unit tests run bwrap and need unprivileged user namespaces (on
@@ -46,10 +48,47 @@ check` on a checkout with new files, `git add -N <file>` them.
   hard-coded store paths, ruff, shellcheck, actionlint, zizmor, cargo fmt,
   clang-format, and the profile schema, over the staged files.
 - **commit-msg**: the subject must be a Conventional Commit (below).
-- **pre-push**: `cargo clippy -D warnings` and `just check`.
+- **pre-push**: `just check-changed`: the parts of `just check` that the
+  files you changed need (below). `FLATNIX_FULL_CHECK=1 git push` runs all
+  of `just check`.
 
 Do not bypass them with `--no-verify`; CI runs the same checks, plus the
 builds and the VM tests.
+
+### What the pre-push hook runs
+
+[`scripts/check-changed`](scripts/check-changed) compares the working tree
+(and the commits being pushed) with the merge base of `origin/development`
+(else `origin/main`; `FLATNIX_CHECK_BASE=<ref>` picks another) and runs:
+
+| changed | recipes |
+|---|---|
+| `launcher/` Rust, `Cargo.*`, `rustfmt.toml` | `rs-lint` (rustfmt, clippy), `unit-launcher` |
+| `launcher/profile.schema.json`, `docs/examples/` | `json-lint`, `unit-launcher`, `unit-lib` |
+| `lib/` | `unit-lib` |
+| `db/` | `unit-db` |
+| `seccomp/` | `unit-seccomp` |
+| `*.py`, `ruff.toml` | `py-lint` |
+| `*.c`, `*.h`, `.clang-format` | `c-lint` |
+| `*.sh`, scripts with a shell shebang | `sh-lint` |
+| `*.nix` | `nix-lint`, `flake-eval` |
+| `.github/` | `actions-lint` (actionlint, zizmor) |
+| Markdown, licences, the probe's reference captures, dotfiles | nothing more |
+| `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check` (they change the tools or the checks) |
+| any other file, or no merge base | all of `just check` |
+
+`hygiene` (file hygiene, and that every VM test is in one CI group) always
+runs.
+
+**Trade-off.** A push that only touches `docs/` takes seconds instead of the
+10+ minutes of `just check`, and a launcher change no longer waits for the
+database tests (which download Flathub's summary). What it gives up: a
+change whose effect reaches beyond the rules above (say, a `lib/` change
+that only a launcher test would notice) is caught by CI on the pull request
+instead of before the push. CI always runs everything, and `ci-result`
+gates every merge, so nothing unchecked reaches `development`. Run
+`FLATNIX_FULL_CHECK=1 git push` (or `just check`) before pushing a change
+that cuts across components.
 
 ## Branches
 
@@ -62,10 +101,74 @@ feature branch  ->  development  ->  main
   `docs/roadmap-v2`, `test/gpu`.
 - Open the pull request against `development`. CI runs on every pull
   request: lint, unit tests, builds for x86_64 and aarch64 against
-  nixos-unstable and the current stable release, and every VM test.
+  nixos-unstable and the current stable release, and every VM test (see
+  [CI](#ci)).
+- Merge with auto-merge, so the pull request merges by itself once
+  `ci-result` is green: `gh pr merge --auto --merge <number>`. Merge
+  commits are the only method the branch rules allow. Auto-merge waits for
+  the required check, not for a review: request one first if you want it,
+  and `gh pr merge --disable-auto <number>` takes it back.
 - `development` is merged into `main` for a release. `main` is what users
   get from `github:WitteShadovv/flatnix`.
 - Do not force-push shared branches (`development`, `main`).
+
+## CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml); the one check the
+branch rules require is `ci-result`, which is green only if every other job
+is.
+
+| job | what | waits for |
+|---|---|---|
+| `changes` | is this pull request documentation only? the VM test groups | - |
+| `lint` | `just lint`, `just unit`, `nix flake check --no-build` | - |
+| `build-x86_64` | what the VM tests use from the flake (`prebuild` in [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)), pushed to Cachix | `changes` |
+| `vm-tests` | the VM tests, in 8 groups | `build-x86_64` |
+| `checks-x86_64` | every other package and every check that is not a VM test | `build-x86_64` |
+| `build-aarch64` | every package and check (aarch64 runners have no KVM) | `changes` |
+| `ci-result` | requires all of the above | all |
+
+Each of `build-*`, `checks-*` and `vm-tests` runs against nixos-unstable
+(the lock file) and nixos-26.11.
+
+**VM test groups.** The 29 VM tests run in 8 groups per nixpkgs branch
+instead of one job each: a group's tests share a runner's Nix install and
+downloads, and 16 jobs fit GitHub's concurrent-job limit where 58 queued
+for minutes. The groups are balanced by measured run time (vm-zypak, the
+longest at about 5 minutes, runs alone); within a group up to `parallel`
+tests run at once (2 for 2-core, 2 GB VMs on the 4-CPU, 16 GB runners; 1
+where a test's VM takes 4 CPUs). Each test's log is its own section,
+headed with its name and result; a failure is named in the job's
+annotations and summary, and the other tests of the group still run. A new
+VM test goes into one group of `tests/vm/ci-groups.json`: `just hygiene`
+fails until every `checks.*.vm-*` is in exactly one. The trade-off: when a
+test fails, re-running the failed job re-runs its group (a few minutes),
+not only that test; run it alone with `just test <name>`.
+
+**Why `build-x86_64` gates the VM tests.** Every VM test uses the
+launcher, the seccomp filters, the database, the wrapper builder, zypak and
+the probe. With a cold cache (any change to them) the 16 VM jobs would each
+build them at the same time; built once and pushed to Cachix first, the VM
+jobs download them. That costs the gate job's start-up (about half a
+minute) on the critical path, and saves 15 duplicate builds and a failed
+launcher build reaching 16 runners. The other checks (`checks-x86_64`) do
+not gate the VM tests: they run next to them.
+
+**Documentation-only pull requests.** When every file a pull request
+changes is Markdown or under `docs/` (but not `docs/examples/`, which the
+profile-schema check and the launcher's tests read, and not Markdown under
+`.github/`, `db/`, `launcher/`, `lib/`, `modules/`, `nix/`, `scripts/`,
+`seccomp/`, `tests/` or `zypak/`), CI runs only `changes` and `lint` and
+skips the builds and VM tests; `ci-result` accepts those skips and no
+other. The rule is in [`scripts/ci-docs-only`](scripts/ci-docs-only); no
+check reads README.md or `docs/*.md` (`grep -rn 'docs/\|\.md'
+--include=*.nix .` finds only `docs/examples`). It fails closed: if the
+list of changed files cannot be read, or is empty, everything runs. Pushes
+to `main`, the daily run, manual runs and the database update's run
+(`workflow_call`) always run everything.
+
+All Nix builds in CI use `fallback = true`: a path the binary cache fails
+to deliver (a Cachix timeout once failed whole runs) is built instead.
 
 ## Commit messages
 

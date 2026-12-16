@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Exit 0 if every path on stdin (one per line: the files a pull request
+# changes) is documentation that no build, check or VM test reads, so that CI
+# may skip the builds and VM tests (.github/workflows/ci.yml, job `changes`).
+# Anything else, an empty list included, exits 1: CI then runs everything.
+#
+# Documentation: Markdown files, and anything under docs/, except
+#   - docs/examples/: the example profiles, read by the profile-schema check
+#     and the launcher's unit tests
+#   - Markdown under the directories that hold code, tests or CI (a README
+#     there is harmless, but the rule stays simple and errs towards testing)
+# Nothing in the flake reads README.md or docs/*.md (checked with
+# `grep -rn 'docs/\|\.md' --include=*.nix .`: only docs/examples is read).
+set -euo pipefail
+
+n=0
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    case "$f" in
+        docs/examples/* | .github/* | db/* | launcher/* | lib/* | modules/* | nix/* | scripts/* | seccomp/* | tests/* | zypak/*)
+            echo "not documentation: $f"
+            exit 1
+            ;;
+        docs/* | *.md) ;;
+        *)
+            echo "not documentation: $f"
+            exit 1
+            ;;
+    esac
+done
+if [ "$n" -eq 0 ]; then
+    echo "no changed files: not treated as documentation-only"
+    exit 1
+fi
+echo "documentation only ($n files)"

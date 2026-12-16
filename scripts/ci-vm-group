@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Run one group of NixOS VM tests (tests/vm/ci-groups.json): one CI job of
+# .github/workflows/ci.yml, or locally `just test-group <name>` (needs KVM).
+#
+#   scripts/ci-vm-group GROUP
+#
+# Up to the group's "parallel" tests run at once, each a `nix build` of its
+# own (scripts/ci-build; NIXPKGS_BRANCH selects nixpkgs). Each test's log is
+# printed as one section when it finishes, headed by its name and result; a
+# failed test is named in an error annotation and the step summary, and the
+# others still run. Exits 1 if any test failed.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+groups=tests/vm/ci-groups.json
+group=${1:?usage: $0 GROUP}
+
+mapfile -t tests < <(jq -r --arg g "$group" '.groups[] | select(.name == $g) | .tests[]' "$groups")
+parallel=$(jq -r --arg g "$group" '[.groups[] | select(.name == $g) | .parallel // 1][0] // 1' "$groups")
+if [ ${#tests[@]} -eq 0 ]; then
+    echo "no VM test group '$group' in $groups" >&2
+    exit 2
+fi
+branch=${NIXPKGS_BRANCH:-unstable}
+gha=${GITHUB_ACTIONS:-}
+logs=$(mktemp -d)
+
+declare -A test_of=() started=()
+failed=()
+running=0
+
+section() { # TITLE, then the log on stdin
+    if [ -n "$gha" ]; then echo "::group::$1"; else echo "==== $1"; fi
+    cat
+    if [ -n "$gha" ]; then echo "::endgroup::"; fi
+}
+
+finish() { # PID STATUS
+    local t=${test_of[$1]} secs=$((SECONDS - started[$1])) result
+    unset "test_of[$1]"
+    running=$((running - 1))
+    if [ "$2" -eq 0 ]; then result=passed; else result="FAILED (exit $2)"; failed+=("$t"); fi
+    section "$t: $result after ${secs}s (nixpkgs $branch)" < "$logs/$t.log"
+    if [ "$2" -ne 0 ]; then
+        [ -z "$gha" ] || echo "::error title=VM test failed::$t (nixpkgs $branch, group $group)"
+        echo "---- last lines of $t:"
+        tail -n 40 "$logs/$t.log"
+    fi
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] ||
+        echo "| \`$t\` | $result | ${secs}s |" >> "$GITHUB_STEP_SUMMARY"
+}
+
+wait_one() {
+    local pid status=0
+    wait -n -p pid || status=$?
+    finish "$pid" "$status"
+}
+
+# Cancelled or timed out: show what the unfinished tests were doing.
+on_signal() {
+    for pid in "${!test_of[@]}"; do
+        kill "$pid" 2>/dev/null || true
+        section "${test_of[$pid]}: INTERRUPTED (nixpkgs $branch)" < "$logs/${test_of[$pid]}.log"
+    done
+    exit 130
+}
+trap on_signal INT TERM
+
+[ -z "${GITHUB_STEP_SUMMARY:-}" ] || {
+    echo "### VM tests: group \`$group\`, nixpkgs $branch"
+    echo "| test | result | time |"
+    echo "|---|---|---|"
+} >> "$GITHUB_STEP_SUMMARY"
+
+echo "group $group (nixpkgs $branch), $parallel at a time: ${tests[*]}"
+for t in "${tests[@]}"; do
+    while [ "$running" -ge "$parallel" ]; do wait_one; done
+    echo "started $t"
+    scripts/ci-build attrs "checks.$t" > "$logs/$t.log" 2>&1 &
+    test_of[$!]=$t
+    started[$!]=$SECONDS
+    running=$((running + 1))
+done
+while [ "$running" -gt 0 ]; do wait_one; done
+
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "failed in group $group (nixpkgs $branch): ${failed[*]}"
+    exit 1
+fi
+echo "group $group (nixpkgs $branch): all ${#tests[@]} passed"
