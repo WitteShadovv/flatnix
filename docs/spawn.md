@@ -663,8 +663,9 @@ would do, plus the request's modifiers:
   Flatpak mode: `D` = `pressure-vessel/ldso`), the relaunch gets a private
   copy of the caller's `D` (symlinks and regular files as the caller sees
   them at that moment) mounted read-write at `/run/user/<uid>/D`, over the
-  shared runtime dir. The cache the relaunch regenerates there stays its
-  own; the rest of the runtime dir stays shared.
+  shared runtime dir, if bubblewrap is 0.12 or later (otherwise a warning,
+  and `D` stays shared). The cache the relaunch regenerates there stays
+  its own; the rest of the runtime dir stays shared.
 
 A relaunch is never wider than a fresh launch of the caller's profile. It
 can be wider than a caller that was started under a since-removed runtime
@@ -715,8 +716,9 @@ cannot be overridden. Caller variables are otherwise unrestricted inside
 **[+] Relaunch: the caller's display** (§5.12). After the socket set-up,
 a relaunch takes the caller's `DISPLAY` from `--env-fd` if X11 is granted
 to it and the value parses as a display, and the caller's
-`WAYLAND_DISPLAY` if its Wayland socket was set up and the value is a
-plain socket name in `$XDG_RUNTIME_DIR` (no `/`, not hidden). `XAUTHORITY`
+`WAYLAND_DISPLAY` if Wayland is granted to it and the value is a plain
+socket name in `$XDG_RUNTIME_DIR` (no `/`, not hidden); a name the caller
+also lists in `--unset-env` is not taken. `XAUTHORITY`
 stays flatnix's filtered file, `WAYLAND_SOCKET` is never taken. Nothing is
 mounted for it: the caller's server is reached the way the caller reaches
 it, through what the relaunch already shares with the caller (the per-app
@@ -916,12 +918,46 @@ ldso-<n>`, removed with the instance) and binds it read-write at
 `/run/user/<uid>/D`. The relaunch sees what the caller prepared for it,
 its pv-adverb writes its own cache there, and later containers, the
 caller or other instances cannot replace it. A missing `D` changes
-nothing.
+nothing. When an entry vanishes or changes type during the copy, or an
+entry the tree's links name (following links between entries of `D`,
+`ld.so.cache` → `runtime-ld.so.cache`) is missing from it, the copy is
+taken again, at most 3 times; this is another pressure-vessel resetting
+the shared `D` for its own container at the same moment
+(`pv_runtime_symlinkat`: `rm -rf`, then `symlinkat`), which Flatpak's
+shared directory suffers from too. After the third try the last copy is
+used, with a warning.
 
-*Risk.* None to confinement: the relaunch sees less shared state, not more
-(a private copy of data the caller could already write into the shared
-directory, mounted only into the relaunch; nothing on the host is
-followed or exposed). Compatibility risk: a program that relies on a
+The bind is used only when bwrap is bubblewrap 0.12 or later and not
+setuid (`bwrap --version`, run once per such relaunch); otherwise
+flatnix-run warns ("bubblewrap 0.12 or later is needed to make it
+private") and the relaunch shares `D` with its caller, as before this
+change (bug: only the first game of a Steam session starts).
+
+*Risk.* None to confinement with bubblewrap 0.12 or later: the relaunch
+sees less shared state, not more (a private copy of data the caller could
+already write into the shared directory, mounted only into the
+relaunch). One fact needs care: this is the only mount whose
+*destination* lies in a directory the caller can write (the shared
+`xdg-run`; every other runtime-dir item is mounted under `/run/flatpak`
+and linked). flatnix-spawn looks `D` up in the caller's view without
+following links, but bwrap looks the destination up again later, and the
+caller can replace `D` (or a parent) with a symlink in between, or simply
+have done so already in the shared directory while seeing its own
+private copy as a relaunch. bubblewrap 0.12 and later resolve every
+destination inside the new root (`openat2` `RESOLVE_IN_ROOT`) and refuse
+to mount on a symlink ("Can't mount on symlink destination"), so the
+worst a caller gets is a failed relaunch of its own, or the copy at
+another place inside the relaunch's own root. bubblewrap before 0.12
+follows such a link from its setup root, where the host is at
+`/oldroot` (GHSA-pxhw-h44j-8pfx): the copy, whose entries the caller
+chose, would be mounted over a host path such as `/tmp/.X11-unix`, and a
+later bind whose source is that host path (the X11 socket, the document
+portal) would follow the caller's link: a sandbox escape. So the launcher
+checks the version and refuses the bind on an older or setuid bwrap
+(setuid builds exist only before 0.12, and the modules refuse a setuid
+bwrap anyway). nixpkgs 26.05 ships 0.12.0, unstable 0.13.1; only an
+end-of-life nixpkgs pin or a `bubblewrap` override is older.
+Compatibility risk: a program that relies on a
 relaunch and its caller (or two relaunches) writing to each other through
 `D` after the start no longer sees those writes in `D`. Only a directory
 that a custom `/usr` names as its loader-cache location is affected; the
@@ -931,24 +967,31 @@ rest of the runtime dir (sockets, `pressure-vessel` files other than
 *Default, who is affected.* Always on, no option: it applies only to
 relaunches with a `usr-fd` whose loader cache points into the runtime dir,
 which in practice means pressure-vessel's containers (Steam with
-`apps.steam.spawn = "all"`). Other apps and sandbox-mode sub-sandboxes see
-no change.
+`apps.steam.spawn = "all"`), and only with bubblewrap 0.12 or later.
+Other apps and sandbox-mode sub-sandboxes see no change.
 
-*How to decide, recommended configuration.* Nothing to configure. A user
+*How to decide, recommended configuration.* Nothing to configure. Use
+bubblewrap 0.12 or later (the default of every supported nixpkgs); with
+an older one Steam keeps the bug and flatnix-run says so. A user
 who suspects it can see the private copy in the relaunch's
 `/proc/<pid>/mountinfo` (a bind at `/run/user/<uid>/pressure-vessel/ldso`)
 and `FLATNIX_DEBUG=1` logs "private loader-cache directory".
 
 *Evidence.* `vm-fhs-libs` "two runtimes, one ld.so cache path": a
 long-running relaunch (runtime a, the client container) regenerates its
-cache with ldconfig; the caller resets the directory as
-`bind_runtime_ld_so` does and two relaunches of runtime b (the games) do
-the same; a later program in the first relaunch must still `dlopen` and
-`dlmopen` runtime a's library through its own cache with the FHS root's
-Nix glibc loader (as pressure-vessel runs it). It failed before this
-change and passes with it. Unit tests: `relaunch::tests::
-loader_cache_dirs_in_the_runtime_dir` (path rules, copy, links not
-followed, missing directory).
+`ld.so.conf` and cache with ldconfig as pv-adverb does; the caller resets
+the directory as `bind_runtime_ld_so` does before each game; game 1
+(runtime b) does the same and keeps running while game 2 (runtime a)
+starts and regenerates; later programs in the client and in game 1 must
+still `dlopen` and `dlmopen` their runtime's library through their own
+cache with the FHS root's Nix glibc loader (as pressure-vessel runs it),
+and the caller's shared directory must still hold only the links. It
+failed before this change and passes with it. Unit tests:
+`relaunch::tests::loader_cache_dirs_in_the_runtime_dir` (path rules,
+copy, links not followed, missing directory, a copy lacking a named
+entry taken again, a vanished entry) and `bwrap_version_gate`. The
+bubblewrap behaviour: bubblewrap NEWS 0.12.0 (GHSA-pxhw-h44j-8pfx) and
+`bubblewrap.c` 0.13.1 ("Can't mount on symlink destination").
 
 **B. The caller's `DISPLAY` and `WAYLAND_DISPLAY` win in a relaunch.**
 
@@ -991,10 +1034,13 @@ fixed set now keeps the value it had before the caller's variables (the
 host allowlist and the profile's `[Environment]`, as in a fresh launch).
 
 *Change.* After the socket set-up, a relaunch takes the caller's
-`WAYLAND_DISPLAY` (Flatpak parity, restricted to a plain name in the
-runtime dir) when its own Wayland socket was set up, and the caller's
+`WAYLAND_DISPLAY` when Wayland is granted to it (as Flatpak, which keeps
+it also when the session has no Wayland socket, an X11 session, and
+unsets it without the grant; a deviation only in that flatnix takes a
+plain name in the runtime dir, no path or hidden name), and the caller's
 `DISPLAY` (a deviation: Flatpak keeps it only when the session's display
-has no socket file) when X11 is granted to it and the value parses.
+has no socket file) when X11 is granted to it and the value parses. A
+variable the caller also lists in `--unset-env` is not taken.
 `XAUTHORITY` stays flatnix's filtered file (only the session display's
 cookie; a nested Xwayland such as gamescope's needs none) and
 `WAYLAND_SOCKET` is never taken. No mount, socket or namespace is added.
@@ -1047,8 +1093,9 @@ server on `:42` as the session's; a relaunch whose caller passes `DISPLAY=:43`,
 session's `WAYLAND_DISPLAY`. It failed before this change (the relaunch
 got `:42` and no `WAYLAND_DISPLAY` at all). Unit test:
 `relaunch::tests::caller_display_wins_only_for_granted_sockets` (no X11
-grant: no `DISPLAY`; no Wayland socket: the session's stays; unusable
-values ignored).
+grant: no `DISPLAY`; no Wayland grant: the session's stays; Wayland
+granted without a session socket: the caller's; unset by the caller:
+not taken; unusable values ignored).
 
 ---------------------------------------------------------------------------
 ## 6. zypak: Chromium and Electron keep their own sandbox
@@ -1590,8 +1637,10 @@ cache, wrapped by flatnix in FHS mode), no network:
   `DISPLAY`/`WAYLAND_DISPLAY` reaches it, one without reaches the
   session's fake `:0` (§5.12 B);
 * `vm-fhs-libs`: two runtimes behind pressure-vessel's cache path; a
-  long-running relaunch keeps loading through its own cache after two
-  later relaunches regenerated theirs (§5.12 A).
+  long-running relaunch (the client) and a running game keep loading
+  through their own caches after a later game of another runtime
+  regenerated its own, and the caller's directory keeps only the links
+  (§5.12 A).
 
 ### 10.5 What stays untested offline (stated in the test README)
 
@@ -1885,9 +1934,9 @@ How the relaunch is built, and where it differs from §5.3:
   `FLATPAK_SANDBOX_DIR`, bus, Wayland, X11 and Pulse variables), which are
   set afterwards. `XDG_*_HOME` are set later in the launch and win too.
   Exception (§5.6, §5.12 B): after the socket set-up the caller's `DISPLAY`
-  (X11 granted, a valid display) and `WAYLAND_DISPLAY` (Wayland socket set
-  up, a plain name in the runtime dir) replace the session's
-  (`relaunch::apply_caller_display`).
+  (X11 granted, a valid display) and `WAYLAND_DISPLAY` (Wayland granted, a
+  plain name in the runtime dir), unless the caller also unsets them,
+  replace the session's (`relaunch::apply_caller_display`).
 * **`usr-fd`.** Checked like an expose (O_PATH, a directory, normalised
   path, the same inode at that path in the caller's root through
   `RESOLVE_IN_ROOT`, not a reserved destination; pressure-vessel's
@@ -1918,7 +1967,9 @@ How the relaunch is built, and where it differs from §5.3:
   `/etc/runtime-ld.so.cache`. That directory is the relaunch's own: a
   private copy of the caller's, bound over the shared runtime dir
   (`relaunch::usr_ld_cache_dirs`, `copy_caller_runtime_subdir`; §5.12 A),
-  so the next container's cache cannot replace it. The time zone goes to
+  so the next container's cache cannot replace it (with bubblewrap 0.12
+  or later, `relaunch::bwrap_mounts_in_root`; with an older or setuid
+  bwrap a warning, and the directory stays shared). The time zone goes to
   `/etc/zoneinfo` as in FHS mode (the custom `/usr` is read-only). The FHS
   root (or the two shims of a non-FHS app) is not mounted.
 * **`/run/parent`.** For an FHS caller: the root's `usr` and `etc`
@@ -2005,5 +2056,6 @@ Threats specific to relaunches (in addition to §9):
 | a hostile `etc` in the runtime tree replacing identity files | flatnix's synthesized names always win; entries are plain names only, at most 4096, linked (not bound) from a read-only fd bind beneath the tree |
 | caller variables steering the launcher | they go only into the sandbox's environment; the launcher and bwrap run with the portal-provided envp of the caller's `run-environ` (written by the launcher) and an empty bwrap envp; the fixed set cannot be overridden |
 | sharing the caller's pid namespace | only for relaunches (same app, same permissions); sandbox-mode sub-sandboxes are refused |
-| a caller steering the relaunch to another display | `DISPLAY` only with the X11 grant, `WAYLAND_DISPLAY` only as a plain name in the shared runtime dir with the Wayland socket set up; no mount or namespace is added and Landlock's scope is decided from the session's display, so only servers the caller reaches are reachable (§5.12 B) |
+| a caller steering the relaunch to another display | `DISPLAY` only with the X11 grant, `WAYLAND_DISPLAY` only as a plain name in the shared runtime dir with the Wayland grant; no mount or namespace is added and Landlock's scope is decided from the session's display, so only servers the caller reaches are reachable (§5.12 B) |
 | a caller-prepared loader-cache directory | copied as data (links and files, bounded, no links followed on the host) into the relaunch's private directory, mounted only into it (§5.12 A) |
+| a caller replacing the private loader-cache bind's destination (in the shared runtime dir) with a link | the bind is used only with bubblewrap 0.12 or later, which resolves destinations inside the new root and refuses to mount on a link; an older or setuid bwrap gets no bind (warning) (§5.12 A) |

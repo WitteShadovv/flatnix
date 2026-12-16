@@ -1098,10 +1098,22 @@ fn prepare_full(
     let has_custom_usr = custom_usr.is_some();
     // [+] the custom /usr's loader-cache directories in the runtime dir,
     // made private to the relaunch below (docs/spawn.md 5.3)
-    let usr_ld_dirs = custom_usr
+    let mut usr_ld_dirs = custom_usr
         .as_ref()
         .map(|u| relaunch::usr_ld_cache_dirs(u, &format!("/run/user/{}", h.uid)))
         .unwrap_or_default();
+    // its destination is in the caller-writable shared runtime dir: only
+    // with a bwrap that resolves it in the new root (docs/spawn.md 5.12 A)
+    if !usr_ld_dirs.is_empty() && !dry {
+        if let Err(why) = relaunch::bwrap_mounts_in_root(&bwrap_path, !bwrap_unprivileged) {
+            crate::warn(&format!(
+                "the relaunch shares its loader-cache directory with its caller ({}); \
+                 bubblewrap 0.12 or later is needed to make it private",
+                why
+            ));
+            usr_ld_dirs.clear();
+        }
+    }
     if let Some(usr) = custom_usr {
         // relaunch with usr-fd (pressure-vessel): that tree at /usr, the
         // caller's root at /run/parent (docs/spawn.md 5.3)
@@ -1394,12 +1406,12 @@ fn prepare_full(
     // shared runtime dir: a private copy of that directory, taken from the
     // caller's view now, over the shared one (docs/spawn.md 5.3)
     if let Some(r) = &rl {
-        for (n, rel) in usr_ld_dirs.iter().enumerate() {
-            let dest = format!("{}/{}", run_dir, rel);
+        for (n, d) in usr_ld_dirs.iter().enumerate() {
+            let dest = format!("{}/{}", run_dir, d.rel);
             let src = format!("{}-private/ldso-{}", instance_dir, n);
             if dry {
                 bw.add(&["--bind", &src, &dest]);
-            } else if relaunch::copy_caller_runtime_subdir(r.caller_proc_root, &run_dir, rel, &src)? {
+            } else if relaunch::copy_caller_runtime_subdir(r.caller_proc_root, &run_dir, d, &src)? {
                 crate::debug(&format!("private loader-cache directory {} for {}", src, dest));
                 bw.add(&["--bind", &src, &dest]);
             }
@@ -1663,7 +1675,7 @@ fn prepare_full(
     );
 
     // sockets
-    let wayland_set_up = wayland::add_wayland_args(
+    wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
         &app_id,
@@ -1686,9 +1698,9 @@ fn prepare_full(
     if let Some(r) = &rl {
         relaunch::apply_caller_display(
             &mut bw,
-            &relaunch::caller_display(&r.env),
+            &relaunch::caller_display(&r.env, &r.unset_env),
             sockets & SOCKET_X11 != 0,
-            wayland_set_up,
+            sockets & SOCKET_WAYLAND != 0,
             &run_dir,
         );
     }
