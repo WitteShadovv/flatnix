@@ -226,7 +226,13 @@ The first release (v1). Everything below is new.
   other game launchers stay excluded for now; `steam-run` is sandboxed on
   request (`extraPackagesToWrap`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
-  flatnix app of the same ID; their grants do not.
+  flatnix app of the same ID; their grants do not. A broken override file
+  (one GLib cannot parse, or with an invalid value) stops the launch with
+  exit status 125 and names the file and line, as in Flatpak, instead of
+  being ignored with a warning, so a restriction such as `!network` is
+  never silently lost. A file that exists but cannot be read stops the
+  launch too (Flatpak ignores it); the same applies to `runtimeOverrides`
+  files.
 - Desktop components (bars, shells, launchers, notification daemons, lock
   screens, display tools) are recognised from generic signals, not program
   names: client code of privileged Wayland protocols of two or more kinds
@@ -295,7 +301,11 @@ The first release (v1). Everything below is new.
   `replacePermissions`, `appId`, `environment`, `extraBinds`,
   `envPassthrough` and `enable`. Invalid permissions and unsafe binds are
   rejected at evaluation or build time; unknown package-name keys get a
-  "did you mean" warning.
+  "did you mean" warning. `permissions` accepts every context option of
+  `flatpak override`, including `--share-if` and the other `-if` forms,
+  `--usb-list` and the ignored `--no-desktop`; `--env-fd` and
+  `--usb-list-file` are refused (use `--env` and
+  `--usb-list=${builtins.readFile ./file}`).
 - `defaultPolicy`, `desktopComponents`, `userLaunchers`, `exclude`, `useBuiltinExcludes`,
   `extraPackagesToWrap`, `hardening.readOnlyRoot`, `wayland.securityContext`,
   `systemdScope`, `documentPortal`, `a11yBus`, `hostClosureFallback`, and on NixOS
@@ -339,6 +349,12 @@ The first release (v1). Everything below is new.
 
 - `flatnix-run --print-bwrap-args[=json] [--with-proxy]`,
   `--check-profile`, `FLATNIX_DEBUG=1` and `FLATNIX_LOG_DBUS`.
+- `flatnix-run --show-permissions <appId>` and `--file-access <path>
+  <appId>` (or `--profile <profile.json>`): the effective permissions after
+  the Flathub entry, the Nix options, runtime overrides and Flatpak
+  override files, in the output format of `flatpak info
+  --show-permissions` and `--file-access`. On NixOS, `share/flatnix` is
+  linked into the system and per-user profiles so the app ID is found.
 - A static sandbox probe and a differential comparison against real Flatpak
   (`tests/probe/`).
 - NixOS VM tests for the sandbox invariants, D-Bus activation with
