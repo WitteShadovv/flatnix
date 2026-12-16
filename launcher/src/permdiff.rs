@@ -509,7 +509,80 @@ fn option_rank(key: &str, v: Option<&Value>) -> Option<i32> {
         "runtimeOverrides" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
         "hostTheming" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
         "a11yBus" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
+        "documentPortal" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
+        // apps.<name>.allowUserNamespaces (absent = false)
+        "userNamespaces" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
         _ => None,
+    }
+}
+
+/// The order of the `cli` settings whose values are strictly wider or
+/// narrower than each other (docs/cli-sandbox.md 6.2).
+fn cli_rank(key: &str, v: Option<&Value>) -> Option<i32> {
+    match key {
+        "sessionBus" | "nixDaemon" | "userNamespaces" | "inheritPath" => {
+            Some(if v.and_then(Value::as_bool).unwrap_or(false) {
+                1
+            } else {
+                0
+            })
+        }
+        "nixStore" => match v.and_then(Value::as_str).unwrap_or("closure") {
+            "closure" => Some(0),
+            "all" => Some(1),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The difference of two `cli` sections: binds added widen, read-only
+/// project paths added narrow, the switches of [`cli_rank`] by their order.
+fn diff_cli(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let (a, b) = (old.and_then(|o| o.get(&k)), new.and_then(|o| o.get(&k)));
+        if a == b {
+            continue;
+        }
+        match k.as_str() {
+            "binds" => diff_leaves("cli.binds", a, b, Some(Dir::Widen), out),
+            "project" => {
+                let part = |v: Option<&Value>, key: &str| v.and_then(|p| p.get(key)).cloned();
+                let ro = ["readOnly", "readOnlyIfPresent"];
+                for key in ro {
+                    diff_leaves(
+                        &format!("cli.project.{}", key),
+                        part(a, key).as_ref(),
+                        part(b, key).as_ref(),
+                        Some(Dir::Narrow),
+                        out,
+                    );
+                }
+                let rest = |v: Option<&Value>| {
+                    v.and_then(Value::as_object).map(|o| {
+                        Value::Object(
+                            o.iter()
+                                .filter(|(k, _)| !ro.contains(&k.as_str()))
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                        )
+                    })
+                };
+                diff_leaves("cli.project", rest(a).as_ref(), rest(b).as_ref(), None, out);
+            }
+            _ => match (cli_rank(&k, a), cli_rank(&k, b)) {
+                (Some(x), Some(y)) => {
+                    let d = if y > x { Dir::Widen } else { Dir::Narrow };
+                    out.push(change(d, format!("~ cli {}: {} -> {}", k, show(a), show(b))));
+                }
+                _ => diff_leaves(&format!("cli.{}", k), a, b, None, out),
+            },
+        }
     }
 }
 
@@ -543,7 +616,7 @@ pub fn diff_entry(old: &Value, new: &Value) -> Vec<Change> {
     diff_permissions(old.get("permissions"), new.get("permissions"), &mut out);
     diff_options(old.get("options"), new.get("options"), &mut out);
     if old.get("cli") != new.get("cli") {
-        diff_leaves("cli", old.get("cli"), new.get("cli"), None, &mut out);
+        diff_cli(old.get("cli"), new.get("cli"), &mut out);
     }
     if old.get("source") != new.get("source") {
         out.push(change(
@@ -801,8 +874,50 @@ mod tests {
             Some(&json!({"systemdScope": false})),
             &mut out,
         );
+        diff_options(Some(&json!({})), Some(&json!({"userNamespaces": true})), &mut out);
+        diff_options(
+            Some(&json!({"documentPortal": true})),
+            Some(&json!({"documentPortal": false})),
+            &mut out,
+        );
         let dirs: Vec<Dir> = out.iter().map(|c| c.dir).collect();
-        assert_eq!(dirs, vec![Dir::Widen, Dir::Widen, Dir::Narrow, Dir::Other]);
+        assert_eq!(
+            dirs,
+            vec![Dir::Widen, Dir::Widen, Dir::Narrow, Dir::Other, Dir::Widen, Dir::Narrow]
+        );
+    }
+
+    #[test]
+    fn cli_settings_widen_and_narrow() {
+        let base = json!({
+            "name": "tool", "home": {"perProject": false},
+            "project": {"mode": "cwd", "rootMarkers": [], "readOnly": [".git/hooks"]},
+            "sessionBus": false, "nixStore": "closure", "nixDaemon": false,
+            "userNamespaces": false, "inheritPath": false, "shell": "/bin/sh", "binds": []
+        });
+        let wide = |e: &mut Value| {
+            e["nixStore"] = json!("all");
+            e["nixDaemon"] = json!(true);
+            e["binds"] = json!([{"src": "~/.ssh", "mode": "ro"}]);
+        };
+        let mut w = base.clone();
+        wide(&mut w);
+        let old = json!({"permissions": {}, "options": {}, "cli": base});
+        let new = json!({"permissions": {}, "options": {}, "cli": w});
+        let c = diff_entry(&old, &new);
+        assert_eq!(c.len(), 3, "{:?}", c);
+        assert!(c.iter().all(|x| x.dir == Dir::Widen), "{:?}", c);
+        assert!(c.iter().any(|x| x.text == "~ cli nixDaemon: false -> true"), "{:?}", c);
+        // the other way round narrows; a read-only project path added narrows
+        let mut n = base.clone();
+        n["project"]["readOnly"] = json!([".git/hooks", ".envrc"]);
+        let c = diff_entry(&new, &json!({"permissions": {}, "options": {}, "cli": n}));
+        assert!(c.iter().all(|x| x.dir == Dir::Narrow), "{:?}", c);
+        // neither: the shell
+        let mut s = base.clone();
+        s["shell"] = json!("/bin/bash");
+        let c = diff_entry(&old, &json!({"permissions": {}, "options": {}, "cli": s}));
+        assert!(c.iter().all(|x| x.dir == Dir::Other) && !c.is_empty(), "{:?}", c);
     }
 
     #[test]

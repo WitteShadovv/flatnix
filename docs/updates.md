@@ -126,10 +126,15 @@ The rules:
   `x11` (`deny < wayland-preferred < flatpak`), `spawn`
   (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
   (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
-  `hostTheming` and `a11yBus`.
+  `hostTheming`, `a11yBus`, `documentPortal` and `userNamespaces`
+  (`apps.<name>.allowUserNamespaces`). For cli sandboxes, a bind added to
+  `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
+  `nixDaemon`, `userNamespaces` or `inheritPath` turned on widen; a path
+  added to `project.readOnly` or `project.readOnlyIfPresent` narrows.
 - **Narrowed** is the opposite.
-- **Changed** means only environment variables, other options, cli sandbox
-  settings or the base layer changed.
+- **Changed** means only environment variables, other options (such as
+  `systemdScope`), other cli sandbox settings (the shell, the project
+  mode) or the base layer changed.
 
 Apps that were added or removed are listed as such. An app that Flathub
 renamed (section 3) is compared with its entry under the old ID. A version
@@ -258,6 +263,15 @@ link instead of a directory.
 not followed through `eolRebase`, so the app keeps its old ID and data, and
 gets the old entry's (frozen) permissions. To undo a migration, remove the
 symlink and rename the directory back, then pin the old ID.
+
+**Caveat: two packages of one app.** The check for an installed Flatpak
+of the old ID does not cover other flatnix wrappers: the launcher cannot
+see which app IDs the other wrappers use. If you pin the old ID on one
+package and another package still resolves to the new ID, the unpinned one
+moves the pinned one's `~/.var/app/<old>` at its first launch (when
+`~/.var/app/<new>` does not exist yet) and is given access to it, so both
+share one data directory. Pin the old ID on every package that provides
+the app, or on none.
 
 **Evidence.** The unit tests in `launcher/src/run/appdata.rs` cover moving
 the directory, the relative symlink, an existing new directory, a dangling

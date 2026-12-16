@@ -37,7 +37,10 @@ the flathub.org API.
 * The AppStream objects (`.commit`, `.dirtree`, `.filez`) are **not**
   checksummed. OSTree names its objects by their sha256, but `scrape.py` does
   not recompute it, so a changed object is not detected. Those objects feed only
-  `desktop-id-index.json` (app ID resolution), never the permissions.
+  `desktop-id-index.json`, which maps a package's desktop and metainfo IDs to
+  Flathub app IDs. They never change an entry's permissions, but a wrong
+  mapping would give a package another app's entry: its permissions and its
+  `~/.var/app` directory.
 * `--validate` compares a sample (15 fixed and 20 random apps) with what
   `flatpak remote-info` reports. Flatpak verifies the remote's signature for
   its own reads, using the key in `flathub.flatpakrepo`, which is itself fetched
