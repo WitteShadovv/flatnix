@@ -1204,50 +1204,34 @@ in
       ageWarnings = sys: lib.filter (lib.hasInfix "databaseMaxAgeDays") sys.config.warnings;
       old = withDb "2001-01-01T00:00:00Z" { };
       oldOff = withDb "2001-01-01T00:00:00Z" { security.flatnix.databaseMaxAgeDays = null; };
-      calc = p.flathub-db.permissions."org.gnome.Calculator";
-      baseline = builtins.toFile "flatnix-baseline.json" (
-        builtins.toJSON {
-          kind = "flatnix-permissions";
-          schemaVersion = 1;
-          apps = {
-            # unchanged
-            "org.gnome.Calculator" = {
-              appId = "org.gnome.Calculator";
-              source = "flathub";
-              flathub = {
-                inherit (calc) context sessionBus systemBus;
-              };
-            };
-            # recorded without the network: the DB now grants it
-            "org.example.Widened" = {
-              appId = "org.gnome.Calculator";
-              source = "flathub";
-              flathub = {
-                context = calc.context // {
-                  shared = [ "ipc" ];
-                };
-                sessionBus = { };
-                systemBus = { };
-              };
-            };
-            "org.example.Gone" = {
-              appId = "org.example.Gone";
-              source = "flathub";
-              flathub = { };
-            };
-            # not a Flathub-based profile: not checked
-            "org.flatnix.swayimg" = {
-              appId = "org.flatnix.swayimg";
-              source = "strict";
-            };
+      # A checked-in baseline (a store path from builtins.toFile is not
+      # readable under `nix flake check --no-build`) against database
+      # entries the test adds, so a database refresh does not change it.
+      baseline = ./fixtures/permissions-baseline.json;
+      baselineDb = p.flathub-db // {
+        permissions = p.flathub-db.permissions // {
+          "org.example.Unchanged" = {
+            context.shared = [ "network" ];
+            sessionBus = { };
+            systemBus = { };
           };
-        }
-      );
+          # recorded without the network: the DB now grants it
+          "org.example.Widened" = {
+            context.shared = [
+              "ipc"
+              "network"
+            ];
+            sessionBus = { };
+            systemBus = { };
+          };
+        };
+      };
       withBaseline =
         check:
         mkSystem {
           security.flatnix = {
             enable = true;
+            database = baselineDb;
             permissionChanges = {
               inherit baseline;
               baselineCheck = check;
@@ -1279,12 +1263,12 @@ in
     assert lib.assertMsg (
       lib.length (baselineWarnings warned) == 1
     ) "eval-updates: baseline warnings: ${toString warned.config.warnings}";
-    assert lib.assertMsg (lib.hasInfix "org.gnome.Calculator: +shared=network" text)
+    assert lib.assertMsg (lib.hasInfix "org.example.Widened: +shared=network" text)
       "eval-updates: ${text}";
     assert lib.assertMsg (lib.hasInfix "org.example.Gone: no longer in the Flathub database" text)
       "eval-updates: ${text}";
     assert lib.assertMsg (
-      lib.length (lib.filter (lib.hasInfix "org.gnome.Calculator") (lib.splitString "\n" text)) == 1
+      !(lib.hasInfix "org.example.Unchanged" text)
     ) "eval-updates: an unchanged app is listed: ${text}";
     assert lib.assertMsg (!(lib.hasInfix "swayimg" text)) "eval-updates: strict app checked";
     assert lib.assertMsg (

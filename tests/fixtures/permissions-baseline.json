@@ -1,0 +1,25 @@
+{
+  "kind": "flatnix-permissions",
+  "schemaVersion": 1,
+  "apps": {
+    "org.example.Unchanged": {
+      "appId": "org.example.Unchanged",
+      "source": "flathub",
+      "flathub": { "context": { "shared": ["network"] }, "sessionBus": {}, "systemBus": {} }
+    },
+    "org.example.Widened": {
+      "appId": "org.example.Widened",
+      "source": "flathub",
+      "flathub": { "context": { "shared": ["ipc"] }, "sessionBus": {}, "systemBus": {} }
+    },
+    "org.example.Gone": {
+      "appId": "org.example.Gone",
+      "source": "flathub",
+      "flathub": {}
+    },
+    "org.flatnix.swayimg": {
+      "appId": "org.flatnix.swayimg",
+      "source": "strict"
+    }
+  }
+}
