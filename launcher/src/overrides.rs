@@ -97,7 +97,10 @@ fn is_key_name(k: &str) -> bool {
 /// fails too instead of applying the part of it that its lenient
 /// [`KeyFile::parse`] would understand.
 pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
-    let mut in_group = false;
+    // GLib checks `Encoding` only in the first group of the file
+    // (`key_file->start_group`), also when that group is opened again.
+    let mut first_group: Option<&str> = None;
+    let mut group: Option<&str> = None;
     let mut lines: Vec<&str> = data.split('\n').collect();
     if data.ends_with('\n') {
         lines.pop();
@@ -120,13 +123,14 @@ pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
             if g.is_empty() || g.chars().any(|c| c == '[' || c.is_ascii_control()) {
                 return bad("invalid group name");
             }
-            in_group = true;
+            first_group.get_or_insert(g);
+            group = Some(g);
             continue;
         }
         let Some(eq) = l.find('=').filter(|e| *e > 0) else {
             return bad("not a key-value pair, group or comment");
         };
-        if !in_group {
+        if group.is_none() {
             return bad("key file does not start with a group");
         }
         let key = l[..eq].trim_end_matches(is_glib_space);
@@ -134,7 +138,7 @@ pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
             return bad("invalid key name");
         }
         let value = l[eq + 1..].trim_start_matches(is_glib_space);
-        if key == "Encoding" && !value.eq_ignore_ascii_case("UTF-8") {
+        if key == "Encoding" && group == first_group && !value.eq_ignore_ascii_case("UTF-8") {
             return bad("unsupported encoding");
         }
     }
@@ -251,6 +255,8 @@ mod tests {
             "[Desktop Entry]\nName[de_DE.UTF-8@euro]=x\nKey With Spaces=1\n",
             "[Context]\nEncoding=utf-8\n",
             "[Context]\nno-final-newline=1",
+            // only the first group's Encoding is checked
+            "[Context]\n[Other]\nEncoding=latin1\n",
         ] {
             assert!(
                 check_keyfile_syntax(ok).is_ok(),
@@ -272,6 +278,7 @@ mod tests {
             ("[Context]\nk]=1\n", "invalid key name"),
             ("[Context]\nk[a]b=1\n", "invalid key name"),
             ("[Context]\nEncoding=latin1\n", "unsupported encoding"),
+            ("[A]\n[B]\n[A]\nEncoding=latin1\n", "unsupported encoding"),
         ] {
             let e = check_keyfile_syntax(bad).unwrap_err();
             assert!(e.contains(why), "{:?}: {}", bad, e);
