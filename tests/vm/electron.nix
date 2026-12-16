@@ -456,7 +456,8 @@ in
                   env = p["permissions"].get("environment", {})
                   machine.log(f"{n}: app id {p['appId']}, layers {p['match']['layers']}, environment {env}")
                   check(p["permissions"]["context"]["sockets"] == ["x11"], f"{n}: sockets {p['permissions']['context']['sockets']}")
-                  check("nix-electron:base" in p["match"]["layers"], f"{n}: layers {p['match']['layers']}")
+                  # no Flathub entry: detected from the program (spawn.md 6.5)
+                  check("nix-electron:program" in p["match"]["layers"], f"{n}: layers {p['match']['layers']}")
                   check(env.get("ELECTRON_DISABLE_SANDBOX") == "1", f"{n}: environment {env}")
               forced_env = xprof["flatnix-vmtest-electron-x11-forced"]["permissions"]["environment"]
               check(forced_env.get("XDG_SESSION_TYPE") == "wayland", f"forced: environment {forced_env}")
