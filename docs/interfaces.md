@@ -255,6 +255,8 @@ of the wrapper's primary output):
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],
   "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
+  "exports": [],                      // export sanitisation (architecture.md 5.4.1):
+                                      //  [{ output, file, action: "sanitised"|"removed", appId, detail }]
   "ignoredMarkers": [],               // system-component marker files that start nothing of the package
   "unsandboxedGui": [],               // passthrough system or desktop component: its qualifying desktop entries
   "chromiumSandbox": [],              // where a Chromium/Electron sandbox helper was found
