@@ -2,6 +2,16 @@
 
 Date: 2026-12-13.
 
+> **Partly outdated.** Since this comparison was written, `development`
+> gained the Spawn portal, zypak (Chromium's own sandbox), FHS mode and a
+> sandboxed Steam, the CLI sandboxes, the X11 policy and Landlock scoping,
+> host theming, name-free desktop-component detection and Flatpak's export
+> rules (key allowlists, MIME rewriting, search providers disabled). The
+> branch list and the rows marked IN PROGRESS below describe the state of
+> 2026-12-13. For the current trade-offs see
+> [`security-tradeoffs.md`](security-tradeoffs.md); for open gaps,
+> [`TODO.md`](../TODO.md).
+
 Versions compared:
 
 - flatnix `development` @ `dbcd602`.
@@ -227,7 +237,7 @@ probe/VM tests cited, not by long field exposure.
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
 | remotes | OSTree remotes | BY DESIGN via Nix | Substituters, flake inputs. Flathub is contacted only at DB refresh time. | `db/README.md` |
-| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. `programs.*.package` needs `wrapPackage`. Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped, and this is not documented. | `modules/wrap.nix:278`; README:408-414 |
+| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. `programs.*.package` needs `wrapPackage`. Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped (README Known gaps; `security-tradeoffs.md` §5.5). | `modules/wrap.nix:278`; README:408-414 |
 | `uninstall --delete-data` | removes `~/.var/app/<id>` | MISSING | | |
 | `--unused`, `pin`, `mask` | yes | BY DESIGN via Nix | GC, GC roots, pinning a nixpkgs version. | |
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |

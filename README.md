@@ -102,6 +102,12 @@ Flatpak. The guarantee is no stronger than the permissions involved: an app
 that Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, just as it can under Flatpak.
 
+Every security trade-off, caveat and default you may want to change is
+listed in one place, each with its risk, who it affects, how to choose and
+a recommended configuration:
+[`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). This section
+and Known gaps below have the details.
+
 Two defaults are stricter than Flatpak
 ([`docs/wayland-only.md`](docs/wayland-only.md)):
 
@@ -134,9 +140,10 @@ Two defaults are stricter than Flatpak
   only takes grants away: it never adds `wayland` to an app that did not
   ask for it, and it sets no toolkit-specific variables or arguments (an
   x11-only app gets Wayland only through
-  `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the 4197 Flathub
-  apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
-  907 do (the `x11`-only apps) plus those of the 234 `wayland` + `x11` apps
+  `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the 4199 Flathub
+  apps (database of 2026-12-14), 1141 get X11 on a Wayland session under
+  Flatpak; with this policy 908 do (the `x11`-only apps) plus those of the
+  233 `wayland` + `x11` apps
   whose packages are X11-only clients, with `x11 = "deny"` none, provided
   Landlock is in effect for the apps that share the network (below).
   **This breaks apps that need X11 although they declare Wayland**
@@ -308,6 +315,9 @@ no audio, no host files and no bus names. Files reach the app only through
 the FileChooser and Documents portals.
 
 ### Known gaps
+
+The same gaps, with defaults and recommendations, are summarised in
+[`docs/security-tradeoffs.md`](docs/security-tradeoffs.md).
 
 - **Background portal, dynamic-launcher portal next to Flatpak.** They write
   `flatpak run <app id>` command lines, which flatnix's `flatpak` shim
@@ -539,6 +549,16 @@ the FileChooser and Documents portals.
   entry that points into the unwrapped package. flatnix warns about the
   cases it can see at evaluation time. Use
   `config.security.flatnix.wrapPackage pkgs.foo` in such places.
+- **Imperative installs are not wrapped.** flatnix wraps the declarative
+  package lists (`environment.systemPackages`,
+  `users.users.<name>.packages`, Home Manager's `home.packages`, and on
+  NixOS `services.dbus.packages` and `systemd.packages`). Apps installed
+  or started with `nix profile install`, `nix-env -i`, `nix run` or
+  `nix shell`, and packages set through other options
+  (`programs.<x>.package`, `services.<x>.package`), run unsandboxed, and a
+  copy in a profile that comes first on `PATH` wins over the wrapped one.
+  Install GUI apps through the package lists, or wrap them with
+  `config.security.flatnix.wrapPackage` ([Per-app overrides](#per-app-overrides)).
 - **Same app ID as an installed Flatpak.** A Flathub-matched app and the
   installed Flatpak of the same app share `~/.var/app/<appid>` and the
   per-app runtime directories. This is intended: they have the same
@@ -639,6 +659,9 @@ the FileChooser and Documents portals.
   flatnix with Flatpak feature by feature, including the security
   mechanisms. It lists where flatnix is stricter and where Flatpak is
   stronger.
+- [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md) lists every
+  security trade-off, caveat and owner decision with its default and a
+  recommended configuration.
 - [`TODO.md`](TODO.md) lists every open gap with priority and effort.
 - [`docs/roadmap-v2.md`](docs/roadmap-v2.md) holds the designs for the
   `flatpak` shim, the portals, Spawn and runtime overrides.
@@ -1776,6 +1799,8 @@ What the shim honours for a flatnix app:
   the portals wrote for the requested app, word for word (field codes
   such as `%u` may be left out, empty or kept; a launcher that fills in a
   file there is refused), however the launcher splits it into words.
+  This check applies to every app ID, real Flatpak apps included,
+  whenever the shim is the `flatpak` that runs the line.
   To run such a command yourself, put another option
   first: `flatpak run --user --command=sh <app id>` (or `--system`;
   for a flatnix app both are ignored), or use the app's desktop entry.
