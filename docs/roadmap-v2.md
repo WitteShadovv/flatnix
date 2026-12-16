@@ -113,8 +113,11 @@ autostart and launchers". Decisions that differ from the design above:
   accepted and ignored (documented), `--arch` must match, `--no-a11y-bus`,
   `--a11y-bus`, `--no-documents-portal` only when the profile agrees.
 * **Collision with a real Flatpak (item 5):** there is no `prefer` option.
-  With the shim on, a flatnix app id is always the flatnix app (the user
-  installed it through Nix); the owner decision is that the shim is
+  With the shim on, the app id of an installed flatnix app is the flatnix
+  app, unless a real Flatpak installation also has that id: then
+  `flatpak run <id>` is the real one's (its exported entries call it;
+  flatnix's own entries call flatnix-run; architecture.md §6.15). The
+  owner decision is that the shim is
   **opt-in** next to a system Flatpak (`flatpakShim.enable = true`), with
   a warning while no choice is made (open question 1).
 * **NixOS wiring:** the shim package carries `meta.priority = -10` in

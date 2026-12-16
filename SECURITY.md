@@ -55,7 +55,8 @@ In scope, for example:
   can write, such as its `persist=` or cache directories (the
   CVE-2024-42472 class).
 
-Out of scope (documented limitations; see the README's *Known gaps*):
+Out of scope (documented limitations; see the README's *Known gaps* and
+[`docs/security-tradeoffs.md`](docs/security-tradeoffs.md)):
 
 - what an app can do with the permissions it is granted, such as
   `--filesystem=home`, `--filesystem=host` or `--socket=x11`;
@@ -66,6 +67,9 @@ Out of scope (documented limitations; see the README's *Known gaps*):
   portal backend, a system D-Bus service, a polkit action or a system unit
   that starts their own programs), which stay unsandboxed by design
   (`docs/architecture.md` §5.1); the report flags them;
-- Chromium's and Electron's own renderer sandbox, which flatnix disables;
+- Chromium's and Electron's own renderer sandbox where it is switched off
+  (`chromiumSandbox = "disabled"`, the Electron default without Spawn) or
+  the browser is left unwrapped (`"unsandboxed-app"`, the browser default
+  without Spawn); with Spawn the default is zypak, which keeps it;
 - attacks that need code already running on the host as your user, such as
   running `flatnix-run` with a crafted profile.

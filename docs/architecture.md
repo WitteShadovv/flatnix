@@ -149,6 +149,12 @@ package-declared and say nothing about who wrote a package. Entries left
 alone on package-level facts alone (not the configuration's) are marked
 `CHECK` in the report.
 
+Every trade-off and owner decision of this model (what it is, the risk,
+the default, who is affected, how to choose, the recommended configuration
+and the evidence) is summarised in
+[`security-tradeoffs.md`](security-tradeoffs.md); a trade-off added to
+this document belongs there too.
+
 Security invariants. Every component must keep these. Tests check them.
 
 | # | invariant |
