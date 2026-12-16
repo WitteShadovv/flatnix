@@ -78,6 +78,29 @@ hygiene:
     for p in $(jq -r '.prebuild[]' "$groups"); do
         grep -qxF "$p" <<< "$pkgs" || { echo "$groups: prebuild: no package $p"; rc=1; }
     done
+    # scripts/ci-build skips the aliases and the checks built elsewhere: an
+    # alias must be the very derivation of the VM test it names, and both
+    # lists must name checks (not VM tests, which only the groups run)
+    checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+    for c in $(jq -r '(.aliases | keys[]), (.elsewhere | keys[])' "$groups"); do
+        grep -qxF "$c" <<< "$checks" || { echo "$groups: no check $c"; rc=1; }
+        [[ $c != vm-* ]] || { echo "$groups: $c is a VM test: put it in a group"; rc=1; }
+    done
+    aliases=$(jq -c '.aliases' "$groups")
+    same=$(nix eval --json .#checks.x86_64-linux --apply 'c: builtins.mapAttrs (a: t: (c.${a} or { }).drvPath or "" == (c.${t} or { }).drvPath or null) (builtins.fromJSON '"''$aliases''"')')
+    for a in $(jq -r 'to_entries[] | select(.value != true) | .key' <<< "$same"); do
+        echo "$groups: alias $a is not the same derivation as $(jq -r --arg a "$a" '.[$a]' <<< "$aliases")"; rc=1
+    done
+    # scripts/ci-docs-only lets a pull request that changes only Markdown
+    # skip the builds and VM tests: nothing may read a .md file or anything
+    # under docs/ but docs/examples (Nix paths, include_str!, file reads)
+    readers=$({{ files }} '*.nix' | xargs -r grep -nE '(\.\.?/|")[^" ;]*(docs\b|\.md\b)' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true
+        {{ files }} '*.rs' | xargs -r grep -nE '(include_(str|bytes)!|read_to_string|fs::read|File::open)\([^)]*(docs/|\.md)' || true
+        {{ files }} '*.py' | xargs -r grep -nE '(open|read_text|read_bytes|Path)\([^)]*(docs/|\.md)' || true)
+    if readers=$(grep -v 'docs/examples' <<< "$readers") && [ -n "$readers" ]; then
+        echo "documentation read by a build or test (scripts/ci-docs-only would skip it):"
+        echo "$readers"; rc=1
+    fi
     exit $rc
 
 nix-lint:

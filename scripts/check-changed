@@ -21,12 +21,13 @@
 #   *.sh, shell shebangs                 sh-lint
 #   *.nix                                nix-lint flake-eval
 #   .github/                             actions-lint
+#   zypak/                               flake-eval (patches read at eval)
 #   flake.lock, nix/, justfile,
 #   .pre-commit-config.yaml, scripts/check-changed
 #                                        everything (they change the tools
 #                                        or the checks themselves)
-#   documentation, licences, the probe's reference captures, zypak/ patches,
-#   dotfiles: hygiene only
+#   Markdown, licences, the probe's reference captures, dotfiles:
+#                                        hygiene only
 #   anything else                        everything
 #
 # hygiene (file hygiene, the VM test groups) always runs. FLATNIX_FULL_CHECK=1
@@ -59,10 +60,10 @@ done
 # (not always HEAD: `git push origin other-branch`).
 files=$(
     {
-        git diff --name-only "$base" &&
+        git diff --no-renames --name-only "$base" &&
             git ls-files --others --exclude-standard &&
             if [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
-                git diff --name-only "$base...$PRE_COMMIT_TO_REF"
+                git diff --no-renames --name-only "$base...$PRE_COMMIT_TO_REF"
             fi
     } | sort -u
 ) || full "could not list the changed files"
@@ -105,6 +106,11 @@ while IFS= read -r f; do
             add actions-lint
             known=1
             ;;
+        zypak/*)
+            # zypak/package.nix reads its patches at evaluation time
+            add flake-eval
+            known=1
+            ;;
     esac
     case "$f" in
         *.py | ruff.toml)
@@ -124,7 +130,7 @@ while IFS= read -r f; do
             known=1
             ;;
         # read by nothing but hygiene (which checks the VM test groups)
-        *.md | *.txt | LICENSE | seccomp/COPYING.* | tests/probe/reference/* | zypak/patches/*.patch | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
+        *.md | LICENSE | seccomp/COPYING.* | tests/probe/reference/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
             known=1
             ;;
     esac

@@ -75,12 +75,13 @@ builds and the VM tests.
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
 | `*.nix` | `nix-lint`, `flake-eval` |
 | `.github/` | `actions-lint` (actionlint, zizmor) |
+| `zypak/` | `flake-eval` (its patches are read at evaluation) |
 | Markdown, licences, the probe's reference captures, dotfiles | nothing more |
 | `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check` (they change the tools or the checks) |
 | any other file, or no merge base | all of `just check` |
 
 `hygiene` (file hygiene, and that every VM test is in one CI group) always
-runs.
+runs. A renamed file counts under its old path and its new one.
 
 **Trade-off.** A push that only touches `docs/` takes seconds instead of the
 10+ minutes of `just check`, and a launcher change no longer waits for the
@@ -127,11 +128,22 @@ is.
 | `build-x86_64` | what the VM tests use from the flake (`prebuild` in [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)), pushed to Cachix | `changes` |
 | `vm-tests` | the VM tests, in 8 groups | `build-x86_64` |
 | `checks-x86_64` | every other package and every check that is not a VM test | `build-x86_64` |
-| `build-aarch64` | every package and check (aarch64 runners have no KVM) | `changes` |
+| `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
 Each of `build-*`, `checks-*` and `vm-tests` runs against nixos-unstable
-(the lock file) and nixos-26.11.
+(the lock file) and nixos-26.11. `changes` resolves the nixos-26.11 and
+Home Manager release-26.11 commits once, and every job of the run builds
+those, so a branch that moves during a run neither mixes revisions nor
+makes the VM jobs rebuild what `build-x86_64` built.
+
+The packages and checks are read from the flake, not listed by hand, so a
+new check is built without a workflow change. `scripts/ci-build` skips only
+the VM tests (in groups, below), the aliases of a VM test (`nixos-basic`,
+which `just hygiene` checks is the same derivation as `vm-sandbox`), and
+the checks under `elsewhere` in `tests/vm/ci-groups.json`:
+`seccomp-sanitizers`, which the weekly fuzz workflow builds. If the flake's
+packages or checks fail to evaluate, the job fails.
 
 **VM test groups.** The 29 VM tests run in 8 groups per nixpkgs branch
 instead of one job each: a group's tests share a runner's Nix install and
@@ -156,18 +168,25 @@ minute) on the critical path, and saves 15 duplicate builds and a failed
 launcher build reaching 16 runners. The other checks (`checks-x86_64`) do
 not gate the VM tests: they run next to them.
 
-**Documentation-only pull requests.** When every file a pull request
-changes is Markdown or under `docs/` (but not `docs/examples/`, which the
-profile-schema check and the launcher's tests read, and not Markdown under
-`.github/`, `db/`, `launcher/`, `lib/`, `modules/`, `nix/`, `scripts/`,
-`seccomp/`, `tests/` or `zypak/`), CI runs only `changes` and `lint` and
-skips the builds and VM tests; `ci-result` accepts those skips and no
-other. The rule is in [`scripts/ci-docs-only`](scripts/ci-docs-only); no
-check reads README.md or `docs/*.md` (`grep -rn 'docs/\|\.md'
---include=*.nix .` finds only `docs/examples`). It fails closed: if the
-list of changed files cannot be read, or is empty, everything runs. Pushes
-to `main`, the daily run, manual runs and the database update's run
-(`workflow_call`) always run everything.
+**Documentation-only pull requests.** When a pull request into
+`development` or `main` changes only Markdown files (but not under
+`docs/examples/`, which the profile-schema check and the launcher's tests
+read, and not under `.github/`, `db/`, `launcher/`, `lib/`, `modules/`,
+`nix/`, `scripts/`, `seccomp/`, `tests/` or `zypak/`), CI runs only
+`changes` and `lint` and skips the builds and VM tests; `ci-result` accepts
+those skips and no other. The rule is in
+[`scripts/ci-docs-only`](scripts/ci-docs-only). It holds because nothing
+reads those files: `just hygiene` fails if a Nix path, an
+`include_str!`/`include_bytes!` or a Rust or Python file read names a `.md`
+file or a `docs/` path other than `docs/examples`. It fails closed: if the
+list of changed files cannot be read, or is empty, everything runs. A
+renamed file counts under its old path too, so moving code into `docs/`
+is not documentation. Any other file under `docs/` runs everything. A pull
+request into another branch (stacked on another pull request) always runs
+everything: retargeting it starts no new run, and a docs-only green would
+then vouch for the other branch's code. Pushes to `main`, the daily run,
+manual runs and the database update's run (`workflow_call`) always run
+everything.
 
 All Nix builds in CI use `fallback = true`: a path the binary cache fails
 to deliver (a Cachix timeout once failed whole runs) is built instead.

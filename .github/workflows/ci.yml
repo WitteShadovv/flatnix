@@ -56,6 +56,9 @@ jobs:
     outputs:
       docs_only: ${{ steps.plan.outputs.docs_only }}
       vm_groups: ${{ steps.plan.outputs.vm_groups }}
+      pin_branch: ${{ steps.pin.outputs.branch }}
+      pin_nixpkgs: ${{ steps.pin.outputs.nixpkgs }}
+      pin_home_manager: ${{ steps.pin.outputs.home_manager }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,10 +71,17 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ inputs.ref }}
+          BASE: ${{ github.base_ref }}
         run: |
+          # Only into development or main: a pull request stacked on another
+          # branch may be retargeted later without a new run (`edited` is not
+          # a trigger), and its docs-only green would then cover the other
+          # branch's code. --no-renames: a renamed file is listed under its
+          # old path too, so moving code to docs/x.md is not documentation.
           docs_only=false
-          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && git rev-parse -q --verify HEAD^2 > /dev/null; then
-            if files=$(git diff --name-only HEAD^1 HEAD) && scripts/ci-docs-only <<< "$files"; then
+          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && { [ "$BASE" = development ] || [ "$BASE" = main ]; } &&
+            git rev-parse -q --verify HEAD^2 > /dev/null; then
+            if files=$(git diff --no-renames --name-only HEAD^1 HEAD) && scripts/ci-docs-only <<< "$files"; then
               docs_only=true
             fi
           fi
@@ -81,6 +91,33 @@ jobs:
           {
             echo "docs_only=$docs_only"
             echo "vm_groups=$vm_groups"
+          } >> "$GITHUB_OUTPUT"
+      # The commits of nixos-26.11 and Home Manager's release-26.11, resolved
+      # once, so that every job of this run builds the same ones
+      # (scripts/ci-build).
+      - id: pin
+        env:
+          BRANCH: "26.11"
+        run: |
+          rev() { # REPO REF: the commit, retried; fails the job if unresolved
+            local out
+            for _ in 1 2 3; do
+              if out=$(git ls-remote "https://github.com/$1" "refs/heads/$2") && [[ $out =~ ^([0-9a-f]{40})[[:space:]] ]]; then
+                echo "${BASH_REMATCH[1]}"
+                return
+              fi
+              sleep 10
+            done
+            echo "::error::could not resolve $1 $2" >&2
+            return 1
+          }
+          nixpkgs=$(rev NixOS/nixpkgs "nixos-$BRANCH")
+          home_manager=$(rev nix-community/home-manager "release-$BRANCH")
+          echo "nixos-$BRANCH: $nixpkgs, home-manager release-$BRANCH: $home_manager"
+          {
+            echo "branch=$BRANCH"
+            echo "nixpkgs=$nixpkgs"
+            echo "home_manager=$home_manager"
           } >> "$GITHUB_OUTPUT"
 
   lint:
@@ -122,8 +159,11 @@ jobs:
         nixpkgs: [unstable, "26.11"]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
+    env: &nixpkgs-env
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      PIN_BRANCH: ${{ needs.changes.outputs.pin_branch }}
+      PIN_NIXPKGS: ${{ needs.changes.outputs.pin_nixpkgs }}
+      PIN_HOME_MANAGER: ${{ needs.changes.outputs.pin_home_manager }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,8 +199,7 @@ jobs:
         nixpkgs: [unstable, "26.11"]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    env:
-      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+    env: *nixpkgs-env
     steps:
       - *checkout
       - *install-nix
@@ -185,8 +224,7 @@ jobs:
         nixpkgs: [unstable, "26.11"]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
-    env:
-      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+    env: *nixpkgs-env
     steps:
       - *checkout
       - *install-nix
@@ -213,6 +251,9 @@ jobs:
     timeout-minutes: 120
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      PIN_BRANCH: ${{ needs.changes.outputs.pin_branch }}
+      PIN_NIXPKGS: ${{ needs.changes.outputs.pin_nixpkgs }}
+      PIN_HOME_MANAGER: ${{ needs.changes.outputs.pin_home_manager }}
       GROUP: ${{ matrix.group }}
     steps:
       - *checkout

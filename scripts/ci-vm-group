@@ -63,6 +63,7 @@ on_signal() {
     for pid in "${!test_of[@]}"; do
         kill "$pid" 2>/dev/null || true
         section "${test_of[$pid]}: INTERRUPTED (nixpkgs $branch)" < "$logs/${test_of[$pid]}.log"
+        [ -z "$gha" ] || echo "::error title=VM test interrupted::${test_of[$pid]} (nixpkgs $branch, group $group): cancelled or timed out before it finished"
     done
     exit 130
 }

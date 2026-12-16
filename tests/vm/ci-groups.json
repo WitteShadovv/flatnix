@@ -10,6 +10,9 @@
   "aliases": {
     "nixos-basic": "vm-sandbox"
   },
+  "elsewhere": {
+    "seccomp-sanitizers": ".github/workflows/fuzz.yml (weekly)"
+  },
   "groups": [
     {
       "name": "zypak",
