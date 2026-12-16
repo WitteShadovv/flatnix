@@ -288,6 +288,15 @@ not a boundary: they stop a tool that edits the well-known files
 (`pre-commit install`, `git config core.hooksPath`, a prompt-injected
 "add this hook"), not one that sets out to get around them.
 
+The same holds for a directory you bind read-write (`binds`, §5.5), such
+as a tool's state directory in your real home: if a program on the host
+later runs or loads files from it (hooks, plugins, a settings file that
+defines commands), the tool can change them. The bind's `readOnly` keeps
+the paths you name read-only, with the rules and the limits of
+`projectReadOnly`: a file the tool adds elsewhere in the directory is not
+covered. A `readOnly` path that the sandbox could also write through the
+project root or another writable mount refuses the launch (§5.5).
+
 ### 4.4 Grants that change the model
 
 | grant | what the tool can then do |
@@ -316,7 +325,7 @@ New invariants for cli profiles:
 | C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot` or `/usr`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. Nor is it a directory every user can write (`/tmp`, `/var/tmp`: other programs keep sockets there, and a socket works across the network namespace), or a directory that directly holds one (`/var`). The check runs on the realpath, and on the directory the launcher opened once and binds by fd; a violation is exit 125 with a message naming the option to use. Nor is it chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125 |
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font/icon mount unless the profile grants it (`portals`, `permissions`) |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or cli, that can see the home directory, as `~/.var/app` is |
-| C4 | Each `projectReadOnly` path, and each `protectHostExecuted` path that exists at launch, or the first component on the way to it that is not a directory, is read-only; a missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it (a missing `protectHostExecuted` path gets no mount); the directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125 (for both options). Only listed paths are covered (§4.3) |
+| C4 | Each `projectReadOnly` path, and each `protectHostExecuted` path that exists at launch, or the first component on the way to it that is not a directory, is read-only; a missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it (a missing `protectHostExecuted` path gets no mount); the directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125 (for both options). Only listed paths are covered (§4.3). The `readOnly` paths of a read-write `binds` entry get the same treatment below the bind's source, which is opened once and bound by fd (§5.5) |
 | C5 | The environment is the host allowlist of architecture.md §6.6 plus the terminal allowlist (§5.6) plus only the names the user lists. No `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_*` or `PATH` from the host unless granted |
 
 ---------------------------------------------------------------------------
@@ -539,16 +548,72 @@ socket or `devices=dri`). Without a session bus,
 `[Instance] session-bus-proxy` only when a proxy runs.
 
 **`binds`** (generic): `{ src; dest ? null; mode ? "ro"; optional ? false;
-create ? false; }`. In `src`, `~` is your real home; in `dest`, `~` is the
+create ? false; readOnly ? [ ]; }`. In `src`, `~` is your real home; in `dest`, `~` is the
 sandbox's home (the private home); `dest` defaults to `src` (with `~` the
 private home). Validation is that of `extraBinds` (architecture.md §6.11)
 plus: no `src` at or above `$HOME`, under `~/.var` or under `/nix/var`.
+A read-only bind whose symlinks lead into the store (a NixOS
+`environment.etc` directory) gets those store paths with their closures,
+as for `extraBinds`.
 Examples: `{ src = "~/.ssh/known_hosts"; }` for `git push` over SSH;
 `{ src = "~/.gitconfig"; optional = true; }` for your git identity. A
 bound configuration file is readable by the tool, including any token in
 it (an `http.extraHeader`, a credential helper's arguments). Commit
 signing needs the agent socket (`allowSshAgent`, or `permissions = [
 "--socket=gpg-agent" ]`).
+
+**Read-only paths in a read-write bind** (`readOnly`). A user may bind a
+tool's state directory from the real home read-write (to share it with
+the same tool run outside the sandbox), but some files in it are run or
+loaded later by programs on the host: hooks, plugins, a settings file
+that defines commands. `readOnly` lists paths relative to `src` that stay
+read-only:
+
+```nix
+binds = [ {
+  src = "~/.config/some-tool";
+  mode = "rw";
+  readOnly = [ "hooks" "plugins" "settings.json" ];
+} ];
+```
+
+The launcher applies the walk of `projectReadOnly` (§5.4) below the
+bind's source, with the mounts at the bind's destination: the path, or
+the first component on the way that is not a directory, is bound
+read-only; a missing one is masked by an empty read-only directory, so
+the tool cannot create it; the directories above it are mount points that
+cannot be renamed; a symbolic link on the way refuses the launch (exit
+125). The source is opened once (`O_PATH`, checked to be the directory
+that was resolved) and bound by fd, and every read-only path is opened
+below that fd without following a link, so the bind and its protection
+are the same directory even if another running sandbox swaps a component.
+As in the project, the mask of a missing path stays on the host as an
+empty directory in `src` (§11); if a host program expects a file there,
+create the file before the first launch. `readOnly` needs `mode = "rw"`
+and a directory as `src` (the builder and the launcher refuse anything
+else). There is no default list: flatnix does not know where any tool
+keeps what.
+
+The protection mounts exist only below the bind's destination. When the
+same host directory is also writable through another mount, the launch is
+refused (exit 125) rather than leaving the path writable there: a
+`readOnly` path (at its host path below the source's realpath) that is
+at, above or below the project root (bound read-write at its real path,
+so a tool started in `src` or in a directory above it), another
+read-write bind's source (a later bind of a parent directory would also
+cover this bind's destination), a read-write `extraBinds` source or a
+read-write filesystem grant. Start the tool elsewhere, or drop the
+overlapping grant.
+
+**`/etc`.** A cli sandbox gets the `/etc` that flatnix synthesizes for
+every sandbox (`passwd`, `group`, `nsswitch.conf`, `machine-id`, the
+time zone, the CA bundle, the resolver files; architecture.md §6.3 B)
+plus `/etc/hostname`, written from `uname()`'s node name: the UTS
+namespace is not unshared (as in Flatpak), so `uname -n` and `hostname`
+show the host name anyway, and tools that read the file (shell prompts,
+logs) see the same name. GUI sandboxes do not get the file, as in
+Flatpak. `/etc` stays a reserved destination for `binds`; the Nix
+configuration comes with `allowNixDaemon` (§5.9).
 
 ### 5.6 Environment
 
@@ -615,9 +680,38 @@ Off by default. When on:
   `/nix/store` and must be visible;
 * `/nix/var/nix/daemon-socket/socket` is bound read-only (a socket on a
   read-only mount still accepts `connect`, as Wayland and PulseAudio
-  sockets do in Flatpak), `NIX_REMOTE=daemon` is set, `/etc/nix` is bound
-  from its realpath, and the module adds `config.nix.package` to
-  `extraPackages`;
+  sockets do in Flatpak), `NIX_REMOTE=daemon` is set, the host's Nix
+  configuration is bound (below), and the module adds
+  `config.nix.package` to `extraPackages`;
+* **the host's Nix configuration.** Each entry directly in `/etc/nix`
+  whose resolved target is a regular file **every user can read** is
+  bound read-only at `/etc/nix/<name>`, from that target. On NixOS
+  `/etc/nix/nix.conf`, `registry.json` and `machines` are links into
+  `/etc/static`, which the sandbox does not have (and which stays a
+  reserved destination for `binds`); binding the links' directory left
+  them dangling, so `nix` inside ran without the host's settings (no
+  `experimental-features`, no substituters). Now `nix` inside reads the
+  same `nix.conf` as on the host. On NixOS the generated files are in the
+  store, which the sandbox sees as a whole anyway, so they disclose
+  nothing new. Anything written directly in a world-readable `nix.conf`
+  (such as `access-tokens`, which a non-NixOS host may keep in a plain
+  0644 `/etc/nix/nix.conf`) is visible inside: keep secrets in a file
+  only some users can read and pull it in with `!include`.
+  Left out: files only some users can read, which is how credentials are
+  kept (a `netrc` of mode 0600 or 0640, a signing key, a secret managed
+  outside the store), directories, and files outside `/etc/nix` that
+  `nix.conf` includes. On the host the client only reads such a file when
+  your user may; the daemon (root) reads its own `netrc-file` for
+  substitution either way. A file left out is absent inside, so pull it in
+  with `!include` (skipped when missing), not `include`: a plain
+  `include` of a missing file makes `nix` fail inside the sandbox (the
+  launcher reports what it left out with `FLATNIX_DEBUG`). To give the tool a credentials file, bind it
+  to a path of the private home and name it there: `binds = [ { src =
+  "/run/secrets/nix-netrc"; dest = "~/.config/nix/netrc"; } ];` with
+  `env.NIX_CONFIG = "netrc-file = <private home>/.config/nix/netrc";`
+  (the tool can then read it, like any bound file). The private home's
+  `~/.config/nix/nix.conf` is the tool's own user configuration, as on the
+  host;
 * `nix develop`, `nix build` and `nix-shell` then work from inside, and
   the devshell's `shellHook` runs inside the sandbox.
 
@@ -746,7 +840,7 @@ which only governs GUI wrapping):
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
 | `portals` | bool | `false` | session-bus proxy with portal access only (§5.5) |
-| `binds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw); optional ? false; create ? false; }`) | `[ ]` | §5.5 |
+| `binds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw); optional ? false; create ? false; readOnly ? [ ]; }`) | `[ ]` | §5.5; `readOnly`: paths relative to `src` kept read-only in a `rw` bind |
 | `env` | attrsOf (nullOr str) | `{ }` | fixed variables (null = unset) |
 | `envPassthrough` | listOf str | `[ ]` | host variable names copied in |
 | `inheritPath` | bool | `false` | §5.8 |
@@ -765,7 +859,12 @@ an unwrapped copy of the same package elsewhere in the profile) and
 leaves them alone. `exclude`, the built-in excludes and `apps.*` do not
 apply to cli entries. The report lists every entry with its grants, `CHECK`
 for `allowNixDaemon`, `allowUserNamespaces` and `nixStore = "all"`, and
-for default `protectHostExecuted` paths the entry no longer protects.
+for default `protectHostExecuted` paths the entry no longer protects, and
+each bind with its mode and its `readOnly` paths. It is a section `cli
+sandboxes (security.flatnix.cli)` of `system.build.flatnixReport` (NixOS)
+and of `home.flatnixReport` (Home Manager, the configuration's own
+entries); `system.build.flatnixCliReport` is the same list as a text
+file.
 
 Library: `wrapCli { package ? null; name; programs ? null; ... }` in
 `lib/default.nix`, with the same arguments as the module entry.
@@ -788,7 +887,9 @@ Library: `wrapCli { package ? null; name; programs ? null; ... }` in
   "userNamespaces": false,
   "inheritPath": false,
   "shell": "/nix/store/…-bash-interactive-…/bin/bash",
-  "binds": [ { "src": "~/.ssh/known_hosts", "dest": "~/.ssh/known_hosts", "mode": "ro", "optional": true, "create": false } ]
+  "binds": [ { "src": "~/.ssh/known_hosts", "dest": "~/.ssh/known_hosts", "mode": "ro", "optional": true, "create": false },
+             { "src": "~/.config/some-tool", "mode": "rw", "optional": false, "create": false,
+               "readOnly": [ "hooks", "settings.json" ] } ]   // readOnly only when set
 }
 ```
 
@@ -878,6 +979,8 @@ git example: `projectRootMarkers = [ ".git" ]`, a bind of
 | `~/other-repo`, `~/.ssh`, `~/secret.txt`, `~/.var/app`, other `~/.var/cli/*`, `/etc/nixos` | invisible |
 | writes to the real home path, `/etc`, `/nix/store`, `/` | fail or vanish (tmpfs); host unchanged |
 | `$HOME` | `/home/alice/.var/cli/agent`; `getpwuid` agrees; a config file written by run 1 is read by run 2 |
+| `/etc/hostname` | the host's name, equal to `uname -n` inside |
+| `system.build.flatnixReport` | a `cli sandboxes` section with one line per entry and its grants (`network`, binds with their `readOnly` paths, `CHECK` lines) in `report.txt` and `report.json` |
 | `git config user.name` | `Alice Test`; `git config --global x.y z` fails |
 | `http://127.0.0.1:<port>` | reachable for `agent`, unreachable for `agent-offline` (only `lo`) |
 | a host abstract unix socket that the host reaches | `EPERM` for `agent` (Landlock IPC scoping, `landlock = "auto"`, §5.12) while loopback TCP works |
@@ -904,12 +1007,13 @@ terminfo (a test package installs it there) loads that entry through the rewritt
 | entry | check |
 |---|---|
 | `allowSshAgent` | `ssh-add -l` lists the VM agent's key; `~/.ssh` still invisible |
-| `allowNixDaemon` | `nix-store --add` of a file succeeds and the path is visible; building a trivial derivation whose builder is a store path in the VM succeeds; the whole store is listed; the module warning is in the evaluation output (eval check) |
+| `allowNixDaemon` | `nix-store --add` of a file succeeds and the path is visible; building a trivial derivation whose builder is a store path in the VM succeeds; the whole store is listed; the module warning is in the evaluation output (eval check); `/etc/nix/nix.conf` (a link into `/etc/static` on the host) is the host's file and not a link, `nix config show` reports the host's `experimental-features` and substituters; a `/etc/nix/netrc` of mode 0600 and `/etc/static` are not visible |
 | `allowUserNamespaces` | `unshare -U true` works; `agent nested-bwrap` (bwrap from the closure, `--unshare-all --bind / /`) succeeds; `nested-bwrap --proc` result recorded and asserted to whatever the kernel does, with the documented outcome; `clone3` still `ENOSYS`, `setns` still `EPERM`; the outer mounts cannot be made writable from the nested namespace |
 | `portals` | `xdg-open https://example.invalid` reaches the OpenURI portal (a stub backend records the call and the app ID `org.flatnix.cli.<name>`); `Ping` of `org.flatnix.HostSecret` refused |
 | `homePerProject` | two projects get two homes; state written in one is not visible in the other |
 | `inheritPath` | from a `nix shell`-style `PATH` with a VM store path, that program runs inside; a `/run/current-system/sw/bin` entry is dropped |
 | `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | writing them fails, a missing one cannot be created, `conf` and `.envrc` cannot be renamed, `conf/other` is writable; a `.envrc` that is a symbolic link refuses the launch (125) |
+| `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | a new file in the bind reaches the host; `settings.json`, an existing and a new hook are `EROFS`, the missing `plugins` cannot be created (an empty directory on the host), `hooks` and `settings.json` cannot be renamed, the host files are unchanged; `hooks` as a symbolic link refuses the launch (125); the tool started in `src` or in its parent (the project root, read-write, would hold the `readOnly` paths) refuses the launch (125) |
 
 ### 8.4 Build and evaluation checks
 
@@ -1079,6 +1183,18 @@ Each step is one or more commits on `feat/cli-sandbox` with its tests:
   running sandbox of the same project swaps in at that moment makes the
   launch fail (bwrap refuses symbolic-link destinations) rather than
   escape.
+* **Owner feedback (2026-12-14).** (1) `allowNixDaemon` bound `/etc/nix`
+  from its realpath; on NixOS that directory holds links into
+  `/etc/static`, which the sandbox does not have, so `nix` inside ran
+  without `nix.conf`. The files are now bound one by one at their
+  resolved targets, only those every user can read (§5.9). (2)
+  `/etc/hostname` was missing and `/etc` is a reserved bind destination:
+  it is synthesized from the node name (§5.5). (3) The report promised by
+  §6.1 existed only as `system.build.flatnixCliReport`; it is now a
+  section of `system.build.flatnixReport` and `home.flatnixReport`. (4)
+  `binds` gained `readOnly`, the generic answer for state directories
+  bound read-write whose hooks, plugins or settings the host later runs
+  (§5.5). No tool is named and there is no default list.
 * **Not covered by a VM test:** `portals` (implemented as the filtered
   session-bus proxy plus the document portal; the test VM runs no portal
   stack), the C3 tmpfs on `~/.var/cli` in GUI sandboxes that can see the

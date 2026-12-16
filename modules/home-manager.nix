@@ -179,7 +179,9 @@ in
     # Hook: only `apply`.
     home.packages = mkOption { inherit (glue) apply; };
 
-    home.flatnixReport = common.hmReportOption (glue.report (glue.unwrapped config.home.packages));
+    home.flatnixReport = common.hmReportOption (
+      glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections
+    );
   };
 
   config = lib.mkMerge [

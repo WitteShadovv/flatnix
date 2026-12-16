@@ -2,7 +2,10 @@
 #
 # vm-zypak: Chromium and Electron keep their own sandbox inside flatnix
 # through zypak and Spawn sub-sandboxes (docs/spawn.md 6, 10.3). chromium,
-# element-desktop and signal-desktop from the binary cache, in the headless
+# element-desktop, signal-desktop and (zypak mode only) mqttx, an Electron
+# AppImage in FHS mode (its sandboxed renderers forked from a zygote that
+# runs with the FHS root and the caller's ld.so cache), from the binary
+# cache, in the headless
 # sway session with software rendering, Spawn in its default mode A
 # (flatnix's own flatnix-flatpak-portal.service, no services.flatpak;
 # docs/spawn.md 2.2), `chromiumSandbox = { browsers = "zypak";
@@ -26,6 +29,9 @@
 #   * chrome://sandbox (read through the DevTools protocol): layer 1 SUID
 #     (zypak), PID and network namespaces, Seccomp-BPF with TSYNC,
 #     "adequately sandboxed";
+#   * `systemctl --user stop` (SIGTERM to every process of the unit, the
+#     D-Bus proxy included) does not close an app's bus before the app
+#     has exited;
 #   * after the apps stop, no sub-instance record is left.
 #
 # mode = "disabled" (vm-zypak-off, the negative control): the same apps with
@@ -73,6 +79,30 @@ let
       # Chromium's sandbox, on the host as well.
       sandboxedRenderer = false;
     };
+  }
+  // pkgs.lib.optionalAttrs zypak {
+    # An Electron app packaged from its AppImage (appimageTools.wrapType2):
+    # FHS mode, the binary runs unpatched from the `-extracted` store path
+    # with the FHS root's loader and libraries, also as the zygote in the
+    # Spawn sub-sandbox. The package's desktop file does not name its
+    # Flathub ID, so the test sets it (`appId`); the Electron kind then
+    # comes from the Flathub base. Only in zypak mode (the negative control
+    # is about Chromium's own sandbox code, the same in every Electron app).
+    mqttx = {
+      appId = "com.emqx.MQTTX";
+      setAppId = true;
+      bin = "mqttx";
+      exe = "-extracted/";
+      kind = "electron";
+      # Electron < 38 starts on X11 unless told otherwise; the session has
+      # no DISPLAY for it (x11 policy wayland-preferred). Its main window
+      # has webPreferences.sandbox = false, as Signal's; Electron's
+      # --enable-sandbox (app.enableSandbox()) sandboxes every renderer, so
+      # the FHS root is used by sandboxed children of the zygote too, not
+      # only by its exec.
+      args = "--ozone-platform=wayland --disable-gpu --enable-sandbox";
+      fhs = true;
+    };
   };
 in
 {
@@ -93,17 +123,17 @@ in
           browsers = mode;
           electron = mode;
         };
-        apps = lib.mkIf (!zypak) (
-          lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
-            lib.filterAttrs (_: a: a.kind == "electron") apps
-          )
+        apps = lib.filterAttrs (_: v: v != { }) (
+          lib.mapAttrs (
+            _: a:
+            lib.optionalAttrs (a.setAppId or false) { inherit (a) appId; }
+            // lib.optionalAttrs (!zypak && a.kind == "electron") {
+              environment.ELECTRON_DISABLE_SANDBOX = null;
+            }
+          ) apps
         );
       };
-      environment.systemPackages = [
-        pkgs.chromium
-        pkgs.element-desktop
-        pkgs.signal-desktop
-      ];
+      environment.systemPackages = map (n: pkgs.${n}) (builtins.attrNames apps);
     };
 
   testScript =
@@ -124,6 +154,8 @@ in
       CDP = "${./cdp.py}"
       LAUNCH = CFG["zypak"] + "/bin/flatnix-zypak-launch"
       U = CFG["user"]
+      # seconds an app runs before the stop subtest stops it
+      SETTLE = 50
       failures: list[str] = []
 
 
@@ -192,10 +224,17 @@ in
                   machine.log(f"{name}: engine {engine}")
                   electron = a["kind"] == "electron"
                   check(grp.get("chromiumKind") == ("electron" if electron else "chromium"), f"chromiumKind {grp.get('chromiumKind')}")
-                  check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
-                  check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
-                  helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""
-                  check("/" + (a.get("helper") or "chrome-sandbox") + " " in helper + " ", f"engine {engine}")
+                  if a.get("fhs"):
+                      # FHS mode: the programs are found at run time (the
+                      # launcher execs the extracted tree), the kind comes
+                      # from the Flathub base
+                      check(bool(prof.get("fhs", {}).get("rootfs")), f"no FHS root: {prof.get('fhs')}")
+                      check(not ZYPAK or "nix-zypak:base" in layers, f"layers {layers}")
+                  else:
+                      check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
+                      check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
+                      helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""
+                      check("/" + (a.get("helper") or "chrome-sandbox") + " " in helper + " ", f"engine {engine}")
                   if ZYPAK:
                       check(env.get("ZYPAK_SANDBOX_FILENAME") == a.get("helper"), f"environment {env}")
                       check(any(x.startswith("nix-zypak:") for x in layers), f"layers {layers}")
@@ -303,6 +342,12 @@ in
                           zid = f"{name}: sub-sandbox zygote {z['pid']}"
                           soft(z["ns"]["pid"] != b["ns"]["pid"] and z["ns"]["net"] != b["ns"]["net"], f"{zid}: in the browser's namespaces")
                           soft(z["netdev"] == ["lo"] and not z["varApp"], f"{zid}: netdev {z['netdev']} varApp {z['varApp']}")
+                          if a.get("fhs"):
+                              # the caller's ld.so cache (built by its init
+                              # script) arrived unchanged (docs/spawn.md 5.2)
+                              cache = "root/run/flatnix/fhs/ld.so.cache"
+                              same = machine.execute(f"test -s /proc/{b['pid']}/{cache} && cmp /proc/{b['pid']}/{cache} /proc/{z['pid']}/{cache}")
+                              soft(same[0] == 0, f"{zid}: not the browser's ld.so cache: {same[1]}")
                       for r in renderers:
                           rid = f"{name}: renderer {r['pid']}"
                           soft(r["filters"] == "2", f"{rid}: Seccomp_filters {r['filters']} (Chromium's seccomp-bpf missing)")
@@ -338,10 +383,33 @@ in
                           soft("You are NOT adequately sandboxed." in page, "not 'NOT adequately sandboxed'")
 
               with subtest(f"{name}: stop"):
+                  # systemd sends SIGTERM to every process of the unit at
+                  # once, the D-Bus proxy included. The proxy must outlive
+                  # the app (architecture.md 6.7): one that died first
+                  # closed the bus under an app that was still shutting
+                  # down, and Chromium aborts on that (seen with Electron
+                  # 33). Stopped once fully started (bus clients and
+                  # shutdown handling are set up after the first window).
+                  ran = int(machine.succeed("date +%s").strip()) - int(since)
+                  if ran < SETTLE:
+                      machine.sleep(SETTLE - ran)
+                  stopped = machine.succeed("date +%s").strip()
                   alice(f"systemctl --user stop {unit}")
                   machine.sleep(3)
                   left = [p for p in procs(a["exe"]) if p["app"] == app_id]
                   soft(left == [], f"{name}: processes left after stop:\n{table(left)}")
+                  status = machine.execute(as_alice(f"systemctl --user show -p ExecMainStatus -p Result {unit}"))[1].split()
+                  lost = machine.execute(
+                      f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service --since=@{stopped} | grep 'D-Bus connection was disconnected'"
+                  )[1].strip()
+                  # Not a failure: other crashes on a unit-wide SIGTERM,
+                  # which also ends the app's helper processes under it
+                  # (Electron 33: "GPU process isn't usable. Goodbye.")
+                  crashes = machine.execute(
+                      f"journalctl --no-pager -o cat -t systemd-coredump --since=@{stopped} | grep 'terminated abnormally'"
+                  )[1].strip()
+                  machine.log(f"{name}: after stop {status}; crashes: {crashes or 'none'}")
+                  soft(lost == "", f"{name}: lost its D-Bus connection on stop:\n{lost}")
 
           with subtest("no sub-instance records left"):
               machine.sleep(2)
