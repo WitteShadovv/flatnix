@@ -470,7 +470,14 @@ in
                   out = alice(f"DISPLAY=:0 {run} --profile {path} -- {interp} -c {probe}").strip()
                   host = alice("echo host-session=''${XDG_SESSION_TYPE-unset}").strip()
                   machine.log(f"{n}: {out} ({host})")
+                  # the host must say wayland, or x11 inside proves nothing
+                  check(host == "host-session=wayland", f"{n}: host {host}")
                   check(out.startswith(f"SESSION={want} DISPLAY=:0 WL=unset"), f"{n}: {out} ({host})")
+              # the units below start from the user manager's environment:
+              # without wayland there, Chromium 156 would pick X11 on its own
+              # and the window subtest would prove nothing
+              umgr = alice("systemctl --user show-environment")
+              check("XDG_SESSION_TYPE=wayland" in umgr.splitlines(), f"user manager environment:\n{umgr}")
 
               LOCK = f"{HOME}/.var/app/{XE_ID}/config/flatnix-vmtest-electron/SingletonLock"
 
@@ -523,6 +530,9 @@ in
               hostname = sh("hostname").strip()
               machine.log(f"SingletonLock: {first} while running, {stale} after SIGKILL")
               check(stale == first and stale.startswith(hostname + "-"), f"no stale lock: {stale!r} (running: {first!r})")
+              # the bug report's case: the stale lock names pid 2, the pid
+              # the next start has in its own namespace
+              check(stale == f"{hostname}-2", f"stale lock does not name pid 2: {stale!r}")
               alice(f"systemctl --user reset-failed {XE_UNIT} || true")
               xe_start(XE_UNIT + "-again")
               mine = xe_window()
