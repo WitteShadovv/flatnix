@@ -74,7 +74,9 @@ with the target that covers it):
   so entries with control characters are dropped on load.
 - `overrides.rs`: the override syntax check took a locale suffix with
   combining marks that GLib refuses (`k[U+1924]=1`), so flatnix applied a
-  file that makes `flatpak run` fail; locale tags are ASCII now.
+  file that makes `flatpak run` fail; locale tags are ASCII now. It also
+  dropped a `\r` at the end of a last line without a newline, which GLib
+  keeps (`[A] \r` is no group header there).
 - `dbus.rs` (all found while writing the targets): nested
   variants recursed without bound (stack overflow), an array of empty
   structs never ended, a multibyte character after `%` in a bus address
