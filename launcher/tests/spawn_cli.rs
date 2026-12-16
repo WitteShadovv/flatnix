@@ -12,6 +12,18 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-spawn");
 
+/// Tests run in parallel threads. A thread that forks while another thread
+/// still holds a stub open for writing leaks that write fd into its child
+/// until the child execs, and an exec of the stub meanwhile fails with
+/// ETXTBSY. Writing a stub takes this lock exclusively; running a command
+/// (fork and exec) takes it shared.
+static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn forking<T>(f: impl FnOnce() -> T) -> T {
+    let _g = FORK.read().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 struct Dir(std::path::PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -30,6 +42,7 @@ fn tmp(name: &str) -> Dir {
 /// the fds it holds into $dir, and a marker file.
 fn stub(d: &std::path::Path) -> String {
     let p = d.join("flatpak");
+    let _g = FORK.write().unwrap_or_else(|e| e.into_inner());
     let mut f = std::fs::File::create(&p).unwrap();
     writeln!(
         f,
@@ -37,6 +50,7 @@ fn stub(d: &std::path::Path) -> String {
         d = d.display()
     )
     .unwrap();
+    drop(f);
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p.to_str().unwrap().to_string()
 }
@@ -84,16 +98,15 @@ fn pass_through_is_unchanged() {
         "$(touch pwned)",
         "@@",
     ];
-    let out = Command::new(BIN)
-        .arg(format!("--flatnix-config={}", cfg))
+    let mut out = Command::new(BIN);
+    out.arg(format!("--flatnix-config={}", cfg))
         .arg("--")
         .args(args)
         .env_clear()
         .env("PATH", "/bin")
         .env("LD_PRELOAD", "")
-        .env("WEIRD", "a\tb")
-        .status()
-        .unwrap();
+        .env("WEIRD", "a\tb");
+    let out = forking(|| out.status()).unwrap();
     assert!(out.success(), "{:?}", out);
     let argv = std::fs::read_to_string(d.0.join("argv")).unwrap();
     let mut want = vec![real.clone()];
@@ -128,7 +141,7 @@ fn refusals() {
         if let Some(i) = env_id {
             c.env("FLATNIX_INSTANCE_ID", i);
         }
-        c.output().unwrap()
+        forking(|| c.output()).unwrap()
     };
     let flatnix = [
         "run",
@@ -169,7 +182,7 @@ fn refusals() {
         "the real flatpak ran for a flatnix-marked call"
     );
     // malformed own command line
-    let o = Command::new(BIN).args(["--", "run"]).output().unwrap();
+    let o = forking(|| Command::new(BIN).args(["--", "run"]).output()).unwrap();
     assert_eq!(o.status.code(), Some(125));
 }
 
@@ -177,11 +190,13 @@ fn refusals() {
 fn no_real_flatpak_refuses_foreign_callers() {
     let d = tmp("noreal");
     let cfg = config(&d.0, None);
-    let o = Command::new(BIN)
-        .arg(format!("--flatnix-config={}", cfg))
-        .args(["--", "run", "--unshare=network", "org.example.Real/x86_64/stable"])
-        .env_clear()
-        .output()
-        .unwrap();
+    let o = forking(|| {
+        Command::new(BIN)
+            .arg(format!("--flatnix-config={}", cfg))
+            .args(["--", "run", "--unshare=network", "org.example.Real/x86_64/stable"])
+            .env_clear()
+            .output()
+    })
+    .unwrap();
     assert_eq!(o.status.code(), Some(125));
 }
