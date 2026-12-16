@@ -54,6 +54,16 @@ if [[ $got == "$filters/devel-userns.bpf" ]]; then ok "pathFor {devel,userns} ->
 "$gen" --userns -o "$tmp/u.bpf"
 if cmp -s "$tmp/u.bpf" "$filters/userns.bpf"; then ok "--userns output == userns.bpf"; else bad "--userns output != userns.bpf"; fi
 if cmp -s "$tmp/u.bpf" "$filters/base.bpf"; then bad "--userns changes nothing"; else ok "--userns differs from base.bpf"; fi
+got=$(nix eval --impure --raw --expr "$F.pathFor { devel = true; nsnomount = true; }")
+if [[ $got == "$filters/devel-nsnomount.bpf" ]]; then ok "pathFor {devel,nsnomount} -> devel-nsnomount.bpf"; else bad "pathFor gave $got"; fi
+"$gen" --nsnomount -o "$tmp/n.bpf"
+if cmp -s "$tmp/n.bpf" "$filters/nsnomount.bpf"; then ok "--nsnomount output == nsnomount.bpf"; else bad "--nsnomount output != nsnomount.bpf"; fi
+if cmp -s "$tmp/n.bpf" "$tmp/u.bpf" || cmp -s "$tmp/n.bpf" "$filters/base.bpf"; then bad "--nsnomount equals userns.bpf or base.bpf"; else ok "--nsnomount differs from userns.bpf and base.bpf"; fi
+expect_rc 2 "--userns with --nsnomount rejected" "$gen" --userns --nsnomount -o "$tmp/x"
+if nix eval --impure --raw --expr "$F.pathFor { userns = true; nsnomount = true; }" >/dev/null 2>"$tmp/err"; then
+  bad "pathFor accepted userns and nsnomount together"
+elif grep -q "exclude each other" "$tmp/err"; then ok "pathFor rejects userns with nsnomount"
+else bad "unexpected error: $(cat "$tmp/err")"; fi
 got=$(nix eval --impure --raw --expr "$F.pathFor { }")
 if [[ $got == "$filters/base.bpf" ]]; then ok "pathFor {} -> base.bpf"; else bad "pathFor {} gave $got"; fi
 if nix eval --impure --raw --expr "$F.pathFor { bluetoth = true; }" >/dev/null 2>"$tmp/err"; then

@@ -60,6 +60,7 @@ let
       x11
       landlock
       dynamicLauncher
+      allowUserNamespaces
       ;
     extraBinds = map (b: {
       inherit (b)

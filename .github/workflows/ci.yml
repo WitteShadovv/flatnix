@@ -156,6 +156,7 @@ jobs:
           - vm-zypak-off
           - vm-background
           - vm-background-flatpak
+          - vm-userns
           - vm-home-manager-nixos
           - vm-home-manager-standalone
         runner: [ubuntu-24.04]

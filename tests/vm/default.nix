@@ -117,6 +117,9 @@ in
   # Flatpak (shim on by default) and next to one (opt-in).
   vm-background = mk ./background.nix { };
   vm-background-flatpak = mk ./background.nix { withFlatpak = true; };
+  # apps.<name>.allowUserNamespaces: Gecko's own namespaces and chroot in
+  # flatnix's sandbox (firefox --headless), with a control run without it.
+  vm-userns = mk ./userns.nix { };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,

@@ -252,6 +252,7 @@ of the wrapper's primary output):
       },
       "landlock": "auto",              // effective options.landlock
       "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
+      // "userNamespaces": true        // apps.<name>.allowUserNamespaces (absent: off)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -294,6 +295,7 @@ of the wrapper's primary output):
     , x11 ? null                  # X11 policy of this app (null: options.x11)
     , landlock ? null             # Landlock scoping of this app (null: options.landlock)
     , dynamicLauncher ? false     # let this app reach the DynamicLauncher portal (architecture.md 6.7)
+    , allowUserNamespaces ? false # profile options.userNamespaces (README "Firefox-based browsers"); opt-in only
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
@@ -371,6 +373,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; dynamicLauncher; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; allowUserNamespaces; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { … }; };
@@ -445,7 +448,7 @@ names under `security.flatnix`.
 | `enable` | bool | `false` | turn on wrapping |
 | `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run`, `bin/flatnix-spawn` and `bin/flatpak-shim` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
-| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` variants |
+| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` and 16 flatnix-only `nsnomount` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
 | `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
 | `userLaunchers` | list of packages | `[ ]` | launcher packages the configuration wrote (architecture.md §5.1.2), compared by store path; Home Manager adds its `xdg.desktopEntries` (in the Home Manager module the NixOS list comes first) |
@@ -489,6 +492,7 @@ names under `security.flatnix`.
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
 | `dynamicLauncher` | bool | `false` | profile `options.dynamicLauncher`: the app may call the DynamicLauncher portal (architecture.md §6.7); on when any entry of the app (pname or app ID key) sets it; the report marks it with a `CHECK` |
+| `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; README "Firefox-based browsers"); never set by flatnix; a build error with `chromiumSandbox = "zypak"`; report `CHECK` |
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
 enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user
@@ -663,7 +667,8 @@ implementation.
 
 * per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
   `chromiumKind`: `"chromium"` \| `"electron"` \| absent; `gecko`: `true` \|
-  absent (report `NOTE`); `engine`: the evidence of the engine detection
+  absent (report `NOTE`); `userNamespaces`: `true` \| absent
+  (`apps.<name>.allowUserNamespaces`, report `CHECK`); `engine`: the evidence of the engine detection
   (spawn.md §6.5) or absent;
   `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
 * new passthrough reason `chromium-own-sandbox` (policy

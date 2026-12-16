@@ -208,7 +208,10 @@ no flag is set, else the enabled flags in the fixed order
 `devel, multiarch, bluetooth, canbus` joined by `-`, plus `.bpf`. Examples:
 `devel.bpf`, `multiarch-bluetooth.bpf`. Flags come from the **evaluated**
 `context.features`. A cli profile with `cli.userNamespaces` appends the
-flatnix-only flag `userns` (`userns.bpf`, `devel-userns.bpf`). A missing file is fatal. The filters are generated for
+flatnix-only flag `userns` (`userns.bpf`, `devel-userns.bpf`); otherwise a
+profile with `options.userNamespaces` appends the flatnix-only flag
+`nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`: namespaces and
+`chroot`, no mount syscalls). A missing file is fatal. The filters are generated for
 `flatpakInfo.arch`. The launcher does not check this, but the module and lib
 use matching `pkgs`.
 
@@ -242,6 +245,7 @@ flatpak-version`).
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
 | `hostTheming` | `true` (may be absent) | [+] show the host's GTK themes (system and user profiles, `$XDG_DATA_HOME/themes`, `~/.themes`), `~/.icons`, `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` (over the app's own, without `bookmarks`/`servers`), `kdeglobals` and the Qt configuration that `QT_QPA_PLATFORMTHEME`/`QT_STYLE_OVERRIDE` select, read-only; sets `XCURSOR_PATH` (architecture.md 6.13). `false` = Flatpak |
 | `x11` | `"flatpak"` when absent; the builder writes the effective policy (default `"wayland-preferred"`; `"flatpak"` for an app whose X11 it kept because it is an X11-only client without Wayland window code, docs/wayland-only.md 2.6) | X11 policy (docs/wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`. A profile whose `context.sockets` contradicts it (`x11` next to `wayland`, also a conditional `if:wayland:…`, without `fallback-x11` under `wayland-preferred`; any X11 under `deny`) is refused (exit 125, also `--check-profile`). The launcher applies the policy again after runtime overrides |
+| `userNamespaces` | `false` (may be absent) | [+] allow user namespaces (`apps.<name>.allowUserNamespaces`, never set by the builder on its own; README "Firefox-based browsers"): no `--disable-userns`, the seccomp variant with the flatnix-only `nsnomount` flag (namespaces and `chroot`, no mount syscalls; I4 exception; `cli.userNamespaces` gets `userns` instead). Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused (exit 125); the builder refuses it together with zypak. Recorded in the instance record's `seccomp` name |
 | `landlock` | `"auto"` | Landlock IPC scoping (docs/wayland-only.md 3): `auto` scopes abstract unix sockets and signals when the kernel has Landlock ABI >= 6, `require` refuses to start without (exit 126), `off` never. X11 allowed with a local `DISPLAY` and `shared=network`: signals only. With `x11 = "deny"` and `shared=network`, `auto` acts as `require` |
 | `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher` (Flatpak's `--call=org.freedesktop.portal.*=*`). `false`: every other portal interface, the standard `Properties`/`Introspectable`/`Peer` interfaces and the other portal services stay reachable, that one is refused with `AccessDenied` (architecture.md 6.7). The builder sets it from `apps.<name>.dynamicLauncher` |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |

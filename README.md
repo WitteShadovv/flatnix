@@ -41,6 +41,7 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Firefox-based browsers](#firefox-based-browsers)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Background apps, autostart and launchers](#background-apps-autostart-and-launchers)
 - [Theming](#theming)
@@ -257,7 +258,8 @@ entries`, with all their `Exec` lines.
 - The namespace setup: user namespace with `--disable-userns`, pid, ipc,
   net. The mount order is the same and the root is a tmpfs.
 - The seccomp filters: the 16 variants, byte-identical (the flatnix-only
-  `userns` variants exist only for cli sandboxes with `allowUserNamespaces`). This was checked
+  `userns` and `nsnomount` variants exist only for cli sandboxes and apps
+  with `allowUserNamespaces`). This was checked
   against the BPF that `flatpak run` passes to bwrap on x86_64.
 - `/.flatpak-info`, the instance directories, the `.ref` locks,
   `bwrapinfo.json`, the per-app `tmp`/`xdg-run` directories and Flatpak's
@@ -389,6 +391,8 @@ the FileChooser and Documents portals.
   (no setuid helper to stand in for). Firefox and other Gecko apps are
   not affected: they stay wrapped, and their own seccomp-bpf sandbox and
   file broker keep working inside flatnix (the report adds a `NOTE`).
+  Their namespaces and chroot need `apps.<name>.allowUserNamespaces`
+  ([Firefox-based browsers](#firefox-based-browsers)).
 - **dconf defaults and locks** (`[X-DConf]`) are written to
   `/.flatpak-info`, but the dconf binds are not implemented (e.g.
   Calculator's `migrate-path` is not honoured).
@@ -792,6 +796,9 @@ security.flatnix.apps = {
   # may add launchers to the menu through the DynamicLauncher portal (web
   # apps, shortcuts); off by default
   webbrowser.dynamicLauncher = true;
+  # a browser that builds its own namespace sandbox (more kernel attack
+  # surface; see "Firefox-based browsers")
+  librewolf.allowUserNamespaces = true;
 
   # don't wrap this one at all
   gimp.enable = false;
@@ -836,6 +843,385 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Firefox-based browsers
+
+Firefox, LibreWolf, Thunderbird and other Gecko-based apps build a sandbox
+of their own for web content. Inside flatnix, by default, only part of it
+works, exactly as on Flathub. The per-app option
+`apps.<name>.allowUserNamespaces` brings back the rest. It has a price:
+more kernel attack surface, and a weaker app identity towards some host
+services. This section describes both sides so that you can decide.
+In short:
+
+- **Off (default):** Gecko keeps its seccomp-bpf filter and its file
+  broker. Its content processes share the browser's namespaces and root
+  directory, so only the broker's policy stands between them and the
+  files the browser sees. This is the Flathub setup.
+- **On:** every content process also gets its own user, network and IPC
+  namespace and a `chroot` into an empty directory, as on a desktop
+  without any sandbox. The app can then create user namespaces (more
+  kernel code reachable) and can `chroot`, which lets a compromised
+  browser hide or forge its `/.flatpak-info` towards services that read
+  that file to identify their clients.
+- **Recommended if you turn it on:** take the direct PipeWire socket away
+  ([Recommended configuration](#recommended-configuration)) and make sure
+  your Wayland compositor supports the security context.
+
+### Gecko's content sandbox
+
+Gecko's sandbox for content processes (web pages, extensions, media
+decoding) has these layers:
+
+| Layer | What it does | Needs | Without flatnix | flatnix, default (as Flathub) | flatnix with `allowUserNamespaces` |
+|---|---|---|---|---|---|
+| seccomp-bpf filter | limits the system calls a content process can make | nothing special | yes | yes | yes |
+| file broker | content processes ask the browser process to open files, which checks each request against a per-process policy | nothing special | yes | yes | yes |
+| user namespace | a namespace of its own for each content process; the layers below need it | unprivileged user namespaces | yes | **no** | yes |
+| network namespace | no network interfaces and no abstract Unix sockets of the rest of the system | a user namespace | yes | **no**: the browser's (for Flathub's Firefox, `shared=network`, the host's) | yes |
+| IPC namespace | no System V IPC objects shared with other processes | a user namespace | yes | **no**: the browser's (for Flathub's Firefox, `shared=ipc`, the host's) | yes (not the media decoder, see below) |
+| `chroot` | the process's root directory is an empty directory, so paths resolve to nothing | a user namespace | yes | **no**: the browser's root directory; only the broker's policy decides what it opens | yes |
+
+The browser process itself runs in flatnix's sandbox in both flatnix
+columns. Without flatnix it sees your whole home directory and session.
+
+In flatnix's default the namespace layers are missing because the sandbox,
+like Flatpak's, cannot create user namespaces: bwrap gets
+`--disable-userns`, and the seccomp filter blocks `unshare`,
+`clone(CLONE_NEWUSER)`, `mount`, `umount2`, `pivot_root` and `chroot`.
+Gecko notices this and runs its content processes without these layers,
+as it does on Flathub. The report adds a `NOTE` to every Gecko app saying
+so ([Reading the report](#reading-the-report)).
+
+**Evidence.** `vm-userns` runs Firefox from the binary cache with the
+Flathub profile of `org.mozilla.firefox` and reads `/proc/<pid>/ns/*`,
+`/proc/<pid>/root` and `Seccomp_filters` in `/proc/<pid>/status` of every
+Firefox process. One run of each (namespace inode numbers differ from run
+to run and can be reused between the two runs; only which ones are equal
+within a run matters):
+
+| Process | user ns | net ns | ipc ns | root directory | `Seccomp_filters` | `/.flatpak-info` under its root |
+|---|---|---|---|---|---|---|
+| *with the option* | | | | | | |
+| browser (main) | 4026532445 | 4026531833 | 4026531839 | `/` | 1 | yes |
+| Web Content | 4026532565 | 4026532567 | 4026532566 | `/proc/132/fdinfo` | 2 | no |
+| Isolated Web Content | 4026532624 | 4026532626 | 4026532625 | `/proc/150/fdinfo` | 2 | no |
+| WebExtensions | 4026532448 | 4026532450 | 4026532449 | `/proc/83/fdinfo` | 2 | no |
+| RDD (media decoder) | 4026532507 | 4026532508 | 4026531839 | `/proc/93/fdinfo` | 2 | no |
+| *without the option* | | | | | | |
+| browser (main) | 4026532448 | 4026531833 | 4026531839 | `/` | 1 | yes |
+| every content process | 4026532448 | 4026531833 | 4026531839 | `/` | 2 | yes |
+
+How to read it:
+
+- `4026531833` and `4026531839` are the host's initial network and IPC
+  namespaces: Flathub's Firefox has `shared=network;ipc`. Without the
+  option every content process is in them too.
+- `Seccomp_filters` 1 is flatnix's filter. 2 is flatnix's filter plus
+  Gecko's own, which content processes load in both runs.
+- The root of a chrooted process is a directory in `/proc` of a Gecko
+  helper thread that has exited: empty, and nothing can be created in it.
+  That is also why `/.flatpak-info` is not there (see
+  [What it costs](#what-it-costs)).
+- The media decoder (RDD) gets its own user and network namespace but
+  keeps the browser's IPC namespace. Gecko sets it up that way.
+- The pid namespace stays the browser's in both runs.
+
+### What the option changes
+
+In the sandbox, two things change, nothing else:
+
+1. bwrap still gets `--unshare-user` but not `--disable-userns`.
+2. The seccomp filter is the flatnix-only `nsnomount` variant of the app's
+   filter (`devel-nsnomount.bpf` for Flathub's Firefox, which has
+   `features=devel`). This is Flatpak's filter without its rules for
+   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`.
+
+`vm-userns` checks that the bwrap argument list with the option is the
+same as without it, apart from `--disable-userns` and the filter file.
+
+What the filters allow:
+
+| System call | Flatpak's filter (flatnix's default) | `nsnomount` (`apps.<name>.allowUserNamespaces`) | `userns` (cli sandboxes' `allowUserNamespaces`) |
+|---|---|---|---|
+| `clone` with `CLONE_NEWUSER`, `unshare` | `EPERM` | allowed | allowed |
+| `chroot` | `EPERM` | allowed | allowed |
+| `mount`, `umount`, `umount2`, `pivot_root` | `EPERM` | **`EPERM`** | allowed |
+| `setns` | `EPERM` | `EPERM` | `EPERM` |
+| `clone3`, the new mount API (`open_tree`, `fsopen`, `mount_setattr`, ...) | `ENOSYS` | `ENOSYS` | `ENOSYS` |
+| `TIOCSTI`, `TIOCLINUX`, socket families such as `AF_PACKET`, `AF_ALG`, `AF_VSOCK` | blocked | blocked | blocked |
+
+That is what Gecko's sandbox calls. Traced in the VM: `clone` with
+`CLONE_NEWUSER|CLONE_NEWNET|CLONE_NEWIPC` for each content process
+(`CLONE_NEWUSER|CLONE_NEWNET` for the media decoder), a `clone` with
+`CLONE_NEWUSER` and an `unshare(CLONE_NEWPID)` in the browser process to
+probe for support, and `chroot` in Gecko's chroot helper. Gecko calls no
+mount system call. `clone3` returns `ENOSYS`, and Gecko falls back to
+`clone`. The cli sandbox's `allowUserNamespaces` uses the wider `userns`
+variant, because a nested bubblewrap needs the mount calls. An app gets the
+narrower one ([`seccomp/README.md`](seccomp/README.md)).
+
+**Evidence.** The seccomp behaviour check runs 42 probes against each of
+the 48 filters. Among them: under `nsnomount.bpf`,
+`unshare -Ur chroot / true` works; under `devel-nsnomount.bpf`,
+`unshare -Urm mount -t tmpfs none /tmp` is refused. `vm-userns` also runs
+a generic test app (nothing Gecko-specific) with the option. Inside its
+own new user and mount namespace, `chroot` and `unshare` of a user and pid
+namespace work, while `mount` of a tmpfs, `umount2` of `/proc` and
+`pivot_root` fail with `EPERM`. The same app without the option cannot
+create a user namespace at all (`EPERM`).
+
+What stays as it is:
+
+- **The outer sandbox.** The mounts flatnix sets up are locked in a nested
+  namespace, so they cannot be unmounted to show what they cover, and a
+  read-only bind cannot be made writable. The filter blocks every mount
+  system call there anyway. The seccomp filter, `NoNewPrivs` and the
+  Landlock domain are inherited by every nested namespace and cannot be
+  left. Landlock's scoping of abstract sockets and signals applies there
+  too.
+- **Privilege.** A nested user namespace gives no privilege outside it.
+  The capabilities a process holds there apply only to its own namespaces.
+  Outside, it is still your user.
+
+### What it costs
+
+#### 1. More kernel attack surface
+
+With the option the app can create user namespaces and, in them, network,
+IPC, UTS, cgroup, pid and mount namespaces. Inside its own namespaces it
+holds capabilities, so it can reach kernel code that is otherwise closed
+to it: network configuration, netfilter and more. Such code has been a
+frequent source of local privilege escalation bugs. The mount system calls
+stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
+is not part of this surface.
+
+This is the same surface the browser has on a desktop without any sandbox
+(if your distribution allows unprivileged user namespaces), minus the
+mount calls and the other calls Flatpak's filter blocks. flatnix's
+default, like Flatpak's, closes it. The surface belongs to the whole app,
+including the browser process, not only to the content processes. A
+compromised content process first has to get past Gecko's own filter.
+
+#### 2. App identity towards services that read `/.flatpak-info`
+
+Some host services decide what a sandboxed client may do by its app ID.
+Some read it from `/.flatpak-info` under the client's root directory, that
+is `/proc/<pid>/root/.flatpak-info` of the process that connected to their
+socket. A process that has called `chroot` has a root directory of its own
+choosing:
+
+- If there is no `.flatpak-info` there, the service may take the process
+  for a host app, which is not sandboxed.
+- If the process put its own `.flatpak-info` there first, the service
+  reads that file and believes the app ID in it.
+
+No mount is needed for this. The sandbox's own `$XDG_RUNTIME_DIR` is
+writable and also holds sockets, such as `pipewire-0` when it is granted,
+so `unshare` and `chroot` into it are enough. A socket outside the new
+root stays reachable as well: `chroot` does not change the working
+directory or open directory file descriptors, so a process can still
+connect to a socket by a path relative to one of them. Flatpak closed
+this class of problem for its own sandbox by not allowing user namespaces
+and `chroot` there at all. flatnix's default does the same. The option
+reopens it for the apps you set it on.
+
+Who can use this: the browser process, if it is compromised. Gecko's
+content processes are not meant to connect to these sockets, so a
+compromised content process would first have to get past Gecko's filter
+and broker.
+
+Which services are affected:
+
+| Service and socket | How it identifies a sandboxed client | Affected |
+|---|---|---|
+| PipeWire, `$XDG_RUNTIME_DIR/pipewire-0` (needs a grant that reaches it: `xdg-run/pipewire-0`, or `host` or `host-root`, which carry the host's `/run` along under `/run/host/root`): cameras, microphones, screen-cast streams, all audio and video nodes | `/proc/<pid>/root/.flatpak-info` of the connecting process | **yes** (measured, below) |
+| PipeWire's PulseAudio server (`pipewire-pulse`), `sockets=pulseaudio`: sound playback and recording | the same check, in the same code | **yes**, the same mechanism (not measured, below) |
+| A Wayland compositor that is not given the security context, `sockets=wayland` | some compositors read the same file | **yes**, if the compositor does |
+| A Wayland compositor with `wp_security_context_v1` (flatnix uses it when the compositor offers it, `wayland.securityContext`) | the launcher sets the app ID on the connection | no |
+| X11 | the X server does not identify apps at all | nothing to hide: an app with X11 access has all of it, with or without the option |
+| Portals and other D-Bus services | through xdg-dbus-proxy, which runs outside the app's namespaces with its own copy of `/.flatpak-info` | no |
+| PipeWire connections opened by the Camera and ScreenCast portals | the portal opens the connection itself and labels it with the app ID it got over D-Bus | no |
+| Spawn (`flatpak-spawn`) | flatnix-spawn checks the sandbox's first process through a pidfd; the app cannot move that process into another namespace | no |
+| Host-side readers of the instance directory | they open it by its host path | no |
+
+**What was measured (PipeWire).** In a VM test (not part of the test
+suite), a generic test app with the option and the grants
+`xdg-run/pipewire-0` and `pulseaudio` connected to `pipewire-0`. PipeWire
+classified the connections like this:
+
+| Root of the connecting process | PipeWire's `pipewire.access` | App ID PipeWire records |
+|---|---|---|
+| the sandbox's root (normal) | `flatpak` | the real app ID |
+| a root without `.flatpak-info` | `unrestricted`: all permissions on every PipeWire object, as for a host app | none |
+| a root with a forged `.flatpak-info` | `flatpak` | the forged one (`org.flatnix.Forged`) |
+
+PipeWire's verdicts in this table were read for roots set up with mounts,
+under an earlier and wider filter (the cli `userns` variant). The same
+run also built both roots without any mount, with only `unshare -Ur` and
+`chroot` into the sandbox's `$XDG_RUNTIME_DIR`: the chrooted process
+connected to `pipewire-0`, and on the host
+`/proc/<pid>/root/.flatpak-info` (the file PipeWire reads) was missing or
+was the forged file. PipeWire's verdict for those connections was not
+recorded. `nsnomount` allows exactly these two calls (`vm-userns`), so the
+same roots can be built under it.
+
+What this means:
+
+- **A hidden identity** gives the process what PipeWire gives host apps:
+  every camera, microphone and screen-cast stream, without a portal
+  dialog.
+- **A forged app ID** is believed. What it is worth depends on the session
+  manager. WirePlumber 0.5 (read from its source) gives a direct
+  `flatpak` client the same default permissions whatever its ID, and
+  consults the camera permission store only for connections the Camera
+  portal opened. A
+  session manager or a policy that grants by app ID would hand the
+  forging app the permissions of the app it claims to be.
+
+**What was not measured (PulseAudio, microphone).** `pipewire-pulse` runs
+the same `/.flatpak-info` check on each client of the PulseAudio socket.
+The socket is bound at `/run/flatpak/pulse/native`, outside the writable
+runtime directory, but as described above that does not keep a chrooted
+process away from it. flatnix has not measured `pipewire-pulse`'s verdict
+for such a client, nor what a hidden or forged identity changes there for
+recording from the microphone. From `pipewire-pulse`'s
+source: a client it recognises as Flatpak with `devices=all` already gets
+full sound access. Flathub's Firefox and Thunderbird have `devices=all`,
+so for them there is little left to gain on this socket. For an app
+without it (Flathub's LibreWolf has `devices=dri`), a hidden identity
+would turn the session manager's Flatpak rules into a host app's
+unrestricted access.
+
+**What it means for Flathub's Gecko profiles.** Flathub's Firefox,
+LibreWolf and Thunderbird profiles grant neither `xdg-run/pipewire-0` nor
+`host` nor `host-root`. So the PipeWire case does not apply unless you add
+such a grant. They do have `pulseaudio` (see above) and `wayland`. The
+Wayland part does not apply when your compositor supports the security
+context.
+
+#### 3. Spawn requests that would join the app's namespaces are refused
+
+A sub-sandbox with its own user namespace is not affected. This covers
+`flatpak-spawn --sandbox` and Spawn without `EXPOSE_PIDS`. It gets
+`--disable-userns` and a filter without `userns` or `nsnomount`, as
+before. A request to join the app's pid namespace is refused with exit
+125 and an error that names `allowUserNamespaces`. These are
+`EXPOSE_PIDS` (zypak) and `SHARE_PIDS` (relaunches such as Steam's
+pressure-vessel). The sub-instance would enter the app's user namespace,
+where user namespaces cannot be disabled. For this reason
+`allowUserNamespaces` together with `chromiumSandbox = "zypak"` is a
+**build error**: neither setting wins, and you choose.
+
+### Should you turn it on?
+
+flatnix never turns it on by itself. Whether an app builds its own sandbox
+is your call, not something flatnix guesses from what a package contains.
+
+| Your situation | Recommendation |
+|---|---|
+| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser, ...) or Thunderbird on a single-user desktop that allows unprivileged user namespaces anyway, with a Wayland compositor that supports the security context | **Turn it on**, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix; the kernel surface is the one the browser has without flatnix. |
+| You want the smallest kernel attack surface (a hardened kernel, a shared or multi-user machine) | **Leave it off.** Gecko's filter and broker still work, as on Flathub. |
+| Your compositor does not support the security context, and you rely on its per-app restrictions | **Leave it off**, or accept that a compromised browser can claim another identity there. |
+| The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `host`, `host-root`) that you need | **Leave it off**, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
+| A Chromium-family browser or an Electron app | **No.** zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
+| An app that relaunches itself through Spawn (Steam) | **No.** Its `SHARE_PIDS` requests would be refused. |
+| Any app that does not build its own sandbox from user namespaces | **No.** It would get only the cost. |
+
+### Recommended configuration
+
+```nix
+security.flatnix.apps.firefox = {
+  allowUserNamespaces = true;
+  # no direct connection to PipeWire: camera and screen sharing still
+  # work through the portals, which hand over a connection of their own
+  permissions = [ "--nofilesystem=xdg-run/pipewire-0" ];
+};
+```
+
+The same works for `librewolf`, `thunderbird` and other Gecko-based apps.
+
+**`--nofilesystem=xdg-run/pipewire-0`** keeps PipeWire's socket out of the
+sandbox, whatever a profile layer grants. Flathub's Firefox and LibreWolf
+do not grant it today. The line keeps it that way if a later Flathub
+profile, or one of your own layers, adds it. It does not cut the socket
+out of `host` or `host-root`, which carry the host's `/run` along under
+`/run/host/root`. If the app has one of those, remove it too. The report's
+`CHECK` lists them. (flatnix refuses grants of `/run`, `/run/user` or the
+runtime directory itself, because they contain its instance state.)
+
+Camera and screen sharing do not need that socket:
+
+- **Screen sharing** (on Wayland) goes through the ScreenCast portal. The
+  portal opens a PipeWire connection itself, labels it with the app ID it
+  got over D-Bus, and hides every node except the streams you picked in
+  the portal dialog. It then gives the app that connection as a file
+  descriptor (`OpenPipeWireRemote`, used with `pw_context_connect_fd`).
+- **The camera** goes through the Camera portal in the same way, when
+  Firefox's PipeWire camera support (`media.webrtc.camera.allow-pipewire`)
+  is on. The portal checks the camera permission in the permission store
+  under the app ID it got over D-Bus. Otherwise Firefox opens
+  `/dev/video*` directly (V4L2), which Flathub's profile allows with
+  `devices=all`.
+
+This follows from xdg-desktop-portal's design and source (1.22). flatnix
+has not tested screen sharing or the camera end to end.
+
+**The PulseAudio socket.** Keep it (`sockets=pulseaudio`, from the Flathub
+profile): the browser plays sound through it, not through `pipewire-0`, so
+`--nofilesystem=xdg-run/pipewire-0` does not affect sound. The caveat
+above applies. `pipewire-pulse` identifies its clients the same way, and a
+chrooted process can still reach the socket. flatnix has not measured
+`pipewire-pulse`'s verdict for such a client, or what a hidden or forged
+identity changes for recording. For an app with `devices=all` (Firefox,
+Thunderbird) there is little left to gain there. If you need
+neither sound nor the microphone, add `"--nosocket=pulseaudio"`.
+
+**Wayland.** Leave `security.flatnix.wayland.securityContext` at `"auto"`,
+or set it to `"require"` so that apps refuse to start without the security
+context. With it, the compositor gets the app ID from the launcher, not
+from `/.flatpak-info`.
+
+### Reading the report
+
+The report puts these flags, each in parentheses, after the app's line.
+For a Gecko app **without** the option:
+
+```
+NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix; its chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set (README: Firefox-based browsers)
+```
+
+**With** the option, for Flathub's Firefox:
+
+```
+NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot and user/network/IPC namespaces
+CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland /run/.heim_org.h5l.kcm-socket /run/udev:ro xdg-run/speech-dispatcher:ro (README: Firefox-based browsers)
+```
+
+How to read the `CHECK`:
+
+- Every app with the option gets the first part, up to `Gecko-based
+  browsers`. It stands for [cost 1](#1-more-kernel-attack-surface). It is
+  correct for any app that builds its own namespace sandbox. If the app
+  does not, remove the option.
+- The part from `with chroot` on appears only if the app has a grant
+  through which it may reach such a service ([cost
+  2](#2-app-identity-towards-services-that-read-flatpak-info)). The list
+  after `reached through:` names those grants, taken from the profile.
+  `pulseaudio` and `wayland` are the sockets of the table above. Every
+  filesystem grant at `host`, `host-root`, `xdg-run/...` or `/run/...` is
+  listed too, because flatnix cannot tell which socket such a path holds.
+  Firefox's three entries (the Kerberos KCM socket, the udev database,
+  speech-dispatcher) are listed for that reason, not because those
+  services are known to identify clients this way.
+- If the list contains `xdg-run/pipewire-0`, `host` or `host-root`, the
+  PipeWire case applies. That is what the
+  [recommended configuration](#recommended-configuration) avoids. If it
+  contains `wayland`, check that your compositor supports the security
+  context.
+
+The lines are in `report.txt` of `system.build.flatnixReport` (Home
+Manager: `home.flatnixReport`), see [Quick start](#quick-start).
 
 ## Sandboxing CLI tools and coding agents
 
@@ -1386,7 +1772,7 @@ Checks:
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-userns`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
 | `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
 | `vm-theming-qt` | host theming for Qt: sandboxed Qt 5 and Qt 6 (PyQt) apps take the host's qt5ct/qt6ct colour schemes and a Kvantum theme from the host profiles' plugins (pixels), skip a plugin built for another Qt, use the default palette with `hostTheming = false` and follow the portal's dark mode without a platform theme |
