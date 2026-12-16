@@ -25,9 +25,10 @@ Sections are ordered by the highest priority they contain.
 
 ## Export sanitisation (security)
 
-- [ ] **Desktop-entry and D-Bus service key allowlist** — port `allowed_desktop_entry_keys` (Flatpak's CVE-2026-97027 fix). Today all keys other than Exec, TryExec, DBusActivatable and X-Flatpak pass through, and types other than Application and Service are not refused (P1, M) [`wrap.py:1777-1806`; FP `common/flatpak-dir.c:311-360`]
-- [ ] **MIME package rewriting** — drop `<magic>` and force glob weight 5 in exported `share/mime/packages`, as `rewrite_mime_xml` does, so a package cannot take over file-type detection (P1, S) [`wrap.py:151`; FP `common/flatpak-dir.c:8591-8643`]
-- [ ] **Search providers disabled by default** — force `DefaultDisabled=true` in exported `gnome-shell/search-providers/*.ini`, and filter KRunner D-Bus plugins by name prefix and key allowlist, as Flatpak does (P1, S) [FP `common/flatpak-dir.c:400-410,8555-8556`]
+- [x] **Desktop-entry and D-Bus service key allowlist** — Flatpak's `allowed_desktop_entry_keys`, action and D-Bus key lists, `Type` Application/Service, `<Name>.service` file names, strict GKeyFile parsing with canonical output; autostart conditions become `Hidden=true` (arch §5.4.1; `lib/mkprofile/flatnix_mkprofile/exports.py`) (P1, M)
+- [x] **MIME package rewriting** — `<magic>` (and `*-deleteall`) dropped, glob weight 5, DTDs refused, generated database not exported (arch §5.4.1) (P1, S)
+- [x] **Search providers disabled by default** — `DefaultDisabled=true` plus own `DesktopId`/`BusName`; KRunner plugins filtered by name prefix (or owned name), key allowlist and an ownable `X-Plasma-DBusRunner-Service` (arch §5.4.1) (P1, S)
+- [ ] **Key-filter the other launch points** — KDE service menus, file-manager actions and contractor files are rewritten through the launcher but keep all their keys (Flatpak exports none of them) (P2, M) [arch §5.4.1]
 - [ ] **Name filter for icons, MIME and metainfo** — consider an app-ID prefix filter for these, while keeping desktop IDs as they are (P3, M) [arch §5.4]
 
 ## `flatpak` shim and portals that write `flatpak run`

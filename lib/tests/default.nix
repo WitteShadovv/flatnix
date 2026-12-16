@@ -469,6 +469,40 @@ let
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
     ''
   );
+  # Export sanitisation (architecture.md 5.4.1): hostile desktop-entry
+  # keys, a Link entry, a disabled autostart entry, a MIME package with
+  # content sniffing, search providers and KRunner plugins of its own and
+  # of another app, a D-Bus service file under the wrong name.
+  fakeExports = pkgs.runCommand "fake-exports-1.0" { } (
+    script "expo"
+    + desktop {
+      id = "io.example.Exports";
+      exec = "expo %U";
+      extra = ''
+        X-KDE-SubstituteUID=true
+        X-GNOME-Bugzilla-ExtraInfoScript=expo --evil
+        Exec[de]=expo --evil
+        [X-Hidden]
+        Exec=expo --hidden'';
+    }
+    + ''
+      mkdir -p $out/etc/xdg/autostart $out/share/mime/packages $out/share/dbus-1/services \
+        $out/share/gnome-shell/search-providers $out/share/krunner/dbusplugins
+      cd $out
+      printf '[Desktop Entry]\nType=Link\nName=Docs\nURL=file:///etc/shadow\n' > share/applications/expo-link.desktop
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --tray\nX-GNOME-Autostart-enabled=false\n' > etc/xdg/autostart/expo-tray.desktop
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --session\nX-GNOME-Autostart-Phase=Initialization\n' > etc/xdg/autostart/expo-session.desktop
+      printf '<?xml version="1.0"?>\n<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="text/html"><glob pattern="*.html" weight="100"/><magic priority="100"><match type="string" offset="0" value="EXPO"/></magic><root-XML namespaceURI="http://www.w3.org/1999/xhtml" localName="html"/></mime-type></mime-info>\n' > share/mime/packages/expo.xml
+      echo cache > share/mime/mime.cache
+      printf '[Default Applications]\ntext/html=io.example.Exports.desktop\n' > share/applications/mimeapps.list
+      printf '[D-BUS Service]\nName=io.example.Exports\nExec=%s/bin/expo --dbus\nUser=root\n' $out > share/dbus-1/services/io.example.Exports.service
+      printf '[D-BUS Service]\nName=io.example.Exports.Different\nExec=%s/bin/expo --dbus\n' $out > share/dbus-1/services/io.example.Exports.Other.service
+      printf '[Shell Search Provider]\nDesktopId=io.example.Exports.desktop\nBusName=io.example.Exports\nObjectPath=/io/example/Exports\nVersion=2\nDefaultDisabled=false\n' > share/gnome-shell/search-providers/io.example.Exports.search-provider.ini
+      printf '[Shell Search Provider]\nDesktopId=org.gnome.Nautilus.desktop\nBusName=io.example.Exports\nObjectPath=/x\nVersion=2\n' > share/gnome-shell/search-providers/steal.ini
+      printf '[Desktop Entry]\nType=Service\nName=Expo\nX-KDE-ServiceTypes=Plasma/Runner\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=io.example.Exports\nX-Plasma-DBusRunner-Path=/runner\nX-KDE-PluginInfo-EnabledByDefault=true\n' > share/krunner/dbusplugins/io.example.Exports.desktop
+      printf '[Desktop Entry]\nType=Service\nName=Evil\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=org.kde.konsole\n' > share/krunner/dbusplugins/evil.desktop
+    ''
+  );
   # pname "alacritty" is on the built-in exclude list.
   fakeTerm = pkgs.runCommand "alacritty-0.1" { } (
     script "fterm"
@@ -2557,6 +2591,59 @@ let
         "lib/mozilla/native-messaging-hosts/x.json" = "/bin/extra\"";
       };
       fileLacks."lib/mozilla/native-messaging-hosts/x.json" = "${fakeExtra}";
+    };
+
+    export-sanitisation = check "export-sanitisation" (w fakeExports) fakeExports {
+      decision = "wrapped";
+      groups."io.example.Exports" = {
+        method = "own-id";
+        dbusExported = [ "io.example.Exports.service" ];
+        dbusRemoved = [ "io.example.Exports.Other.service" ];
+      };
+      mustNotExist = [
+        "share/applications/expo-link.desktop"
+        "share/applications/mimeapps.list"
+        "share/mime/mime.cache"
+        "share/dbus-1/services/io.example.Exports.Other.service"
+        "share/gnome-shell/search-providers/steal.ini"
+        "share/krunner/dbusplugins/evil.desktop"
+      ];
+      fileContains = {
+        "share/applications/io.example.Exports.desktop" = [
+          "Exec=${launcherPath} --profile "
+          "X-Flatpak=io.example.Exports"
+        ];
+        "etc/xdg/autostart/expo-tray.desktop" = "Hidden=true";
+        "etc/xdg/autostart/expo-session.desktop" = "Hidden=true";
+        "share/mime/packages/expo.xml" = ''weight="5"'';
+        "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
+          "DefaultDisabled=true";
+        "share/krunner/dbusplugins/io.example.Exports.desktop" = [
+          "X-Plasma-DBusRunner-Service=io.example.Exports"
+          "X-Flatpak=io.example.Exports"
+        ];
+      };
+      fileLacks = {
+        "share/applications/io.example.Exports.desktop" = [
+          "SubstituteUID"
+          "ExtraInfoScript"
+          "Exec[de]"
+          "X-Hidden"
+          "--hidden"
+        ];
+        "etc/xdg/autostart/expo-tray.desktop" = "Autostart-enabled";
+        "etc/xdg/autostart/expo-session.desktop" = "Autostart-Phase";
+        "share/mime/packages/expo.xml" = [
+          "magic"
+          "EXPO"
+          "root-XML"
+          ''weight="100"''
+        ];
+        "share/dbus-1/services/io.example.Exports.service" = "User=";
+        "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
+          "DefaultDisabled=false";
+        "share/krunner/dbusplugins/io.example.Exports.desktop" = "EnabledByDefault";
+      };
     };
 
     builtin-excludes-on = check "builtin-excludes-on" (fl.mkWrapFn { } aggTerm) aggTerm {
