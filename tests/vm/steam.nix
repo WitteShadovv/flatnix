@@ -39,7 +39,13 @@
 #     variables reach only the payload; bad usr-fds (non-O_PATH, a file,
 #     reserved /usr) exit 125, and so do a usr-fd and an app-fd of a tree
 #     with a path below it that Steam's sandbox hides (bwrap would mount
-#     the host's tree there; security review).
+#     the host's tree there; security review);
+#   * a nested display server in Steam's sandbox (as gamescope in a launch
+#     option: a fake Xwayland on :43, abstract socket, and a fake Wayland
+#     socket in $XDG_RUNTIME_DIR): a relaunch whose caller passes that
+#     DISPLAY and WAYLAND_DISPLAY reaches it, not the session's (a fake X
+#     server on :42); XAUTHORITY and WAYLAND_SOCKET stay flatnix's; without
+#     them the relaunch gets the session's display (X11 and Wayland).
 #
 # Not covered (needs the network or real hardware; tests/vm/README.md):
 # the Steam client after its first update, steamwebhelper, login, games,
@@ -354,6 +360,55 @@ in
           check(c["status"] == 0 and c["probe"]["ifaces"] == ["lo"], f"NO_NETWORK relaunch: {c}")
           ctxs = c["probe"]["info"].get("Context", {})
           check("network" not in klist(ctxs.get("shared")), f"[Context] shared {ctxs}")
+
+      with subtest("relaunch under a nested display server gets the caller's display"):
+          # A launch option `gamescope -- %command%`: gamescope runs in
+          # Steam's sandbox with its own Xwayland (DISPLAY=:N, abstract
+          # socket in the shared network namespace) and Wayland socket (in
+          # the shared $XDG_RUNTIME_DIR); %command% is pressure-vessel,
+          # which relaunches through Spawn with the caller's whole
+          # environment (steam-runtime-launch-client --pass-env-matching=*).
+          # The relaunch must reach gamescope's display, not the session's.
+          DP = T + "-displayprobe"
+          # display numbers no X server of the VM uses (sway's Xwayland takes a
+          # free low one): the session's is :42, the nested one :43
+          alice(f"{DP} serve session 42 - >/tmp/vmtest-session-x.log 2>&1 &")
+          machine.wait_until_succeeds("grep -q ready /tmp/vmtest-session-x.log", timeout=30)
+          nested = {"argv": [DP, "connect"], "flags": 0,
+                    "env": {"DISPLAY": ":43", "WAYLAND_DISPLAY": "vmtest-nested-0",
+                            "XAUTHORITY": "/tmp/vmtest-caller-xauthority", "WAYLAND_SOCKET": "3"}}
+          plain = {"argv": [DP, "connect"], "flags": 0}
+          script = (
+              f"{DP} serve nested 43 $XDG_RUNTIME_DIR/vmtest-nested-0 >/tmp/vmtest-nested.log 2>&1 & "
+              "for i in $(seq 100); do [ -S $XDG_RUNTIME_DIR/vmtest-nested-0 ] && break; sleep 0.1; done; "
+              f"DISPLAY=:43 WAYLAND_DISPLAY=vmtest-nested-0 {DP} connect; "
+              f"{T}-spawnclient {_shlex.quote(json.dumps(nested))}; "
+              f"{T}-spawnclient {_shlex.quote(json.dumps(plain))}; "
+              "kill %1"
+          )
+          out = alice_run(f"env DISPLAY=:42 {RUN} --profile {PROF_PATH} -- {CFG['bash']}/bin/bash -c "
+                          + _shlex.quote(script), "/tmp/steam-display.err")
+          sh("pkill -f '[d]isplayprobe serve' || true; rm -f /tmp/.X11-unix/X42")
+          lines = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
+          machine.log(json.dumps(lines, indent=1)[:6000] + "\n" + sh("cat /tmp/steam-display.err | tail -n 20"))
+          check(len(lines) == 3, f"display check output: {out}")
+          own, rn, rp = lines[0], lines[1]["calls"][0], lines[2]["calls"][0]
+          # the caller itself reaches its nested servers
+          check(own["x11"] == "nested-x" and own["wayland"] == "nested-wl", f"caller: {own}")
+          check(rn["status"] == 0 and rp["status"] == 0, f"relaunches: {rn} {rp}\n{portal_log()}")
+          pn = json.loads([ln for ln in rn["output"].splitlines() if ln.startswith("{")][0])
+          pp = json.loads([ln for ln in rp["output"].splitlines() if ln.startswith("{")][0])
+          machine.log(f"relaunch with the caller's display: {pn}\nrelaunch without: {pp}")
+          check(pn["DISPLAY"] == ":43" and pn["x11"] == "nested-x",
+                f"the relaunch did not get the caller's X display: {pn}")
+          check(pn["WAYLAND_DISPLAY"] == "vmtest-nested-0" and pn["wayland"] == "nested-wl",
+                f"the relaunch did not get the caller's Wayland display: {pn}")
+          # flatnix's own filtered Xauthority stays (as Flatpak's)
+          check(pn["XAUTHORITY"] == "/run/flatpak/Xauthority", f"XAUTHORITY {pn['XAUTHORITY']}")
+          # without a display of its own the caller's session display stays
+          check(pp["DISPLAY"] == ":42" and pp["x11"] == "session-x", f"plain relaunch: {pp}")
+          check(pp["WAYLAND_DISPLAY"] is not None and pp["WAYLAND_DISPLAY"] != "vmtest-nested-0",
+                f"plain relaunch: the session's Wayland display expected: {pp}")
 
       with subtest("hostile relaunch requests exit 125"):
           for what, extra in [
