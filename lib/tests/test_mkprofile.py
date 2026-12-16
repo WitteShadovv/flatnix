@@ -2511,9 +2511,9 @@ class ExportSanitisation(unittest.TestCase):
         self.assertFalse(hidden(""))
         self.assertFalse(hidden("X-GNOME-Autostart-enabled=true\n"))
         self.assertFalse(hidden("X-GNOME-Autostart-enabled=1 \n"))
-        self.assertFalse(
-            hidden("X-GNOME-Autostart-Phase=Initialization\nX-GNOME-AutoRestart=true\n")
-        )
+        self.assertFalse(hidden("X-GNOME-AutoRestart=true\nX-GNOME-Autostart-Delay=5\n"))
+        self.assertFalse(hidden("X-GNOME-HiddenUnderSystemd=false\n"))
+        self.assertFalse(hidden("X-KDE-autostart-phase=1\n"))
         # dropping these keys would autostart what was disabled or conditional
         self.assertTrue(hidden("X-GNOME-Autostart-enabled=false\n"))
         self.assertTrue(hidden("X-MATE-Autostart-enabled=False\n"))
@@ -2521,6 +2521,11 @@ class ExportSanitisation(unittest.TestCase):
         self.assertTrue(hidden("AutostartCondition=GSettings org.example.app autostart\n"))
         self.assertTrue(hidden("X-KDE-autostart-condition=apprc:General:Autostart:false\n"))
         self.assertTrue(hidden("Hidden=false\nX-GNOME-Autostart-enabled=false\n"))
+        # skipped by the session manager or systemd's xdg-autostart-generator
+        # while the key is there
+        self.assertTrue(hidden("X-GNOME-HiddenUnderSystemd=true\n"))
+        self.assertTrue(hidden("X-GNOME-Autostart-Phase=Initialization\n"))
+        self.assertTrue(hidden("X-GNOME-Autostart-Phase=Applications\n"))
         kf, text, _n = self.desk(
             "[Desktop Entry]\nType=Application\nExec=a\nX-GNOME-Autostart-Phase=Initialization\n"
             "X-GNOME-Autostart-Delay=0\nX-KDE-autostart-phase=0\n",
@@ -2656,7 +2661,9 @@ class ExportSanitisation(unittest.TestCase):
             '<glob pattern="*.html" weight="100"/><glob pattern="*.htm"/>'
             '<magic priority="100"><match type="string" offset="0" value="&lt;html"/></magic>'
             "<magic-deleteall/><glob-deleteall/>"
-            '<sub-class-of type="text/plain"/></mime-type>'
+            '<sub-class-of type="text/plain"/>'
+            '<root-XML namespaceURI="http://www.w3.org/1999/xhtml" localName="html"/>'
+            '<treemagic><treematch path="index.html" type="file"/></treemagic></mime-type>'
             '<mime-type type="application/x-example"><glob pattern="*.ex" weight="80"/>'
             '<x:magic xmlns:x="urn:other"/></mime-type>'
         )
@@ -2666,7 +2673,7 @@ class ExportSanitisation(unittest.TestCase):
         globs = root.findall(f".//{ns}glob")
         self.assertEqual(len(globs), 3)
         self.assertEqual({g.get("weight") for g in globs}, {"5"})
-        for gone in ("magic", "magic-deleteall", "glob-deleteall"):
+        for gone in ("magic", "magic-deleteall", "glob-deleteall", "root-XML", "treemagic"):
             self.assertEqual(root.findall(f".//{ns}{gone}"), [])
         self.assertNotIn("urn:other", text)
         self.assertNotIn("ns0:", text)

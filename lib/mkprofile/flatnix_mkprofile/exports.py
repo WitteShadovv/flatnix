@@ -138,12 +138,19 @@ LOCALISED_KEYS = frozenset(
 # Autostart entries (etc/xdg/autostart; Flatpak exports none, flatnix
 # rewrites them through the launcher). Session managers read keys of
 # their own that the allowlist drops; dropping them must never start
-# more than before: an X-<Desktop>-Autostart-enabled that is not true, or
-# any start condition, hides the entry instead (Hidden=true).
+# more than before: an X-<Desktop>-Autostart-enabled that is not true, any
+# start condition, an X-<Desktop>-HiddenUnderSystemd that is true (the
+# session manager skips the entry when systemd manages the session) or an
+# X-GNOME-Autostart-Phase (systemd's xdg-autostart-generator, which Plasma
+# and other systemd-managed sessions use, skips entries that name a GNOME
+# session phase) hides the entry instead (Hidden=true). Other phase and
+# delay keys only change when an entry starts and are dropped.
 AUTOSTART_ENABLED_RE = re.compile(r"(?i)^X-[A-Za-z0-9]+-Autostart-enabled$")
 AUTOSTART_CONDITION_RE = re.compile(
     r"(?i)^(?:AutostartCondition|X-[A-Za-z0-9]+-autostart-condition)$"
 )
+AUTOSTART_HIDDEN_UNDER_SYSTEMD_RE = re.compile(r"(?i)^X-[A-Za-z0-9]+-HiddenUnderSystemd$")
+AUTOSTART_PHASE_RE = re.compile(r"^X-GNOME-Autostart-Phase$")
 # Exec-like keys never pass through untouched (intent groups are otherwise
 # kept as Flatpak keeps them).
 EXEC_LIKE_RE = re.compile(r"(?i)^(?:Try)?Exec")
@@ -151,9 +158,11 @@ EXEC_LIKE_RE = re.compile(r"(?i)^(?:Try)?Exec")
 KEYFILE_MAX = 1024 * 1024
 MIME_MAX = 4 * 1024 * 1024
 MIME_NS = "http://www.freedesktop.org/standards/shared-mime-info"
-# shared-mime-info elements that are not exported: content sniffing (as in
-# Flatpak) and the *-deleteall markers, which no application package needs.
-MIME_DROPPED = ("magic", "magic-deleteall", "glob-deleteall")
+# shared-mime-info elements that are not exported: content sniffing (<magic>
+# as in Flatpak; flatnix also drops the other content-based matchers,
+# <root-XML> for XML documents and <treemagic> for directory trees) and the
+# *-deleteall markers, which no application package needs.
+MIME_DROPPED = ("magic", "magic-deleteall", "glob-deleteall", "root-XML", "treemagic")
 MIME_GLOB_WEIGHT = "5"
 
 # GKeyFile: g_key_file_is_group_name / g_key_file_is_key_name
@@ -283,6 +292,13 @@ def sanitise_desktop(data, autostart=False, keep_exec=True, extra_keys=()):
             if AUTOSTART_ENABLED_RE.match(base) and unescape(v).strip() not in ("true", "1"):
                 hide.append(f"{k}={v}")
             elif AUTOSTART_CONDITION_RE.match(base):
+                hide.append(f"{k}={v}")
+            elif AUTOSTART_HIDDEN_UNDER_SYSTEMD_RE.match(base) and unescape(v).strip() in (
+                "true",
+                "1",
+            ):
+                hide.append(f"{k}={v}")
+            elif AUTOSTART_PHASE_RE.match(base) and unescape(v).strip():
                 hide.append(f"{k}={v}")
     dropped = set()
     dropped_groups = []
@@ -435,6 +451,7 @@ def rewrite_mime_xml(data):
     namespace, which update-mime-database requires too); <magic> rules are
     removed and every <glob> gets weight 5, so a package cannot take over
     the detection of other file types. flatnix also removes
+    <root-XML> and <treemagic> (content-based matching like <magic>),
     <magic-deleteall/> and <glob-deleteall/> and elements outside the
     shared-mime-info namespace. Returns (text, notes)."""
     if len(data) > MIME_MAX:

@@ -491,7 +491,8 @@ let
       cd $out
       printf '[Desktop Entry]\nType=Link\nName=Docs\nURL=file:///etc/shadow\n' > share/applications/expo-link.desktop
       printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --tray\nX-GNOME-Autostart-enabled=false\n' > etc/xdg/autostart/expo-tray.desktop
-      printf '<?xml version="1.0"?>\n<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="text/html"><glob pattern="*.html" weight="100"/><magic priority="100"><match type="string" offset="0" value="EXPO"/></magic></mime-type></mime-info>\n' > share/mime/packages/expo.xml
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --session\nX-GNOME-Autostart-Phase=Initialization\n' > etc/xdg/autostart/expo-session.desktop
+      printf '<?xml version="1.0"?>\n<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="text/html"><glob pattern="*.html" weight="100"/><magic priority="100"><match type="string" offset="0" value="EXPO"/></magic><root-XML namespaceURI="http://www.w3.org/1999/xhtml" localName="html"/></mime-type></mime-info>\n' > share/mime/packages/expo.xml
       echo cache > share/mime/mime.cache
       printf '[Default Applications]\ntext/html=io.example.Exports.desktop\n' > share/applications/mimeapps.list
       printf '[D-BUS Service]\nName=io.example.Exports\nExec=%s/bin/expo --dbus\nUser=root\n' $out > share/dbus-1/services/io.example.Exports.service
@@ -2535,6 +2536,7 @@ let
           "X-Flatpak=io.example.Exports"
         ];
         "etc/xdg/autostart/expo-tray.desktop" = "Hidden=true";
+        "etc/xdg/autostart/expo-session.desktop" = "Hidden=true";
         "share/mime/packages/expo.xml" = ''weight="5"'';
         "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
           "DefaultDisabled=true";
@@ -2552,9 +2554,11 @@ let
           "--hidden"
         ];
         "etc/xdg/autostart/expo-tray.desktop" = "Autostart-enabled";
+        "etc/xdg/autostart/expo-session.desktop" = "Autostart-Phase";
         "share/mime/packages/expo.xml" = [
           "magic"
           "EXPO"
+          "root-XML"
           ''weight="100"''
         ];
         "share/dbus-1/services/io.example.Exports.service" = "User=";

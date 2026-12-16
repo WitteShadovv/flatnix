@@ -934,9 +934,14 @@ also in the profile's `match.dropped` (and so in the report).
     one flatnix checks and rewrites.
   - Autostart entries: dropping the session managers' keys must never
     start more than before. `X-<Desktop>-Autostart-enabled` with any value
-    but `true`/`1`, `AutostartCondition` or `X-<Desktop>-autostart-condition`
-    make the entry `Hidden=true` (not started at login) instead. Delay and
-    phase keys are dropped (the entry starts in the normal phase).
+    but `true`/`1`, `AutostartCondition`, `X-<Desktop>-autostart-condition`,
+    `X-<Desktop>-HiddenUnderSystemd=true` (gnome-session skips such an entry
+    when systemd manages the session) or any `X-GNOME-Autostart-Phase`
+    (systemd's `xdg-autostart-generator`, used by Plasma and other
+    systemd-managed sessions, skips entries that name a GNOME session
+    phase) make the entry `Hidden=true` (not started at login) instead.
+    Delay keys and other desktops' phase keys only change when an entry
+    starts and are dropped (it starts in the normal phase).
 * **D-Bus session services** (5.4): the file name must be `<Name>.service`
   (Flatpak's export rule; otherwise the file is removed and listed in
   `dbusServices.removed`), only `[D-BUS Service]` with `Name`, `Exec` and
@@ -947,9 +952,12 @@ also in the profile's `match.dropped` (and so in the report).
   shared-mime-info namespace (update-mime-database requires the same).
   `<magic>` rules are removed and every `<glob>` gets `weight="5"`, so a
   package can neither sniff content nor win a glob conflict against the
-  host's types. flatnix also removes `<magic-deleteall/>` and
+  host's types. flatnix also removes `<root-XML>` (matching XML documents
+  by their root element) and `<treemagic>` (matching directory trees such
+  as mounted media), the other content-based rules, so the app's types are
+  recognised by file name only; `<magic-deleteall/>` and
   `<glob-deleteall/>` (no application package needs them) and elements
-  outside the namespace, and refuses any document type declaration (no
+  outside the namespace; and it refuses any document type declaration (no
   entities are expanded or fetched). Everything else under
   `share/mime` (a generated `mime.cache`, `globs2`, `magic`, per-type
   files) is removed: Flatpak exports `share/mime/packages` only, and the
@@ -963,10 +971,12 @@ also in the profile's `match.dropped` (and so in the report).
   a name the app may own (5.4, D-Bus services); otherwise the provider is
   removed (the sandboxed app could not answer on another name). Other
   files in that directory are removed.
-* **KRunner D-Bus plugins** (`share/krunner/dbusplugins/*.desktop`), as in
-  Flatpak: the file name must match `<appId>.*` (Flatpak's wildcard rule:
+* **KRunner D-Bus plugins** (`share/krunner/dbusplugins/*.desktop`): the
+  file name must match `<appId>.*` (Flatpak's wildcard rule:
   `org.example.App`, `org.example.App.Runner`, `org.example.App-runner`)
-  or one of the names the app may own, and the file is sanitised like a
+  or, wider than Flatpak (which accepts only `<appId>.*` there), one of
+  the session bus names the app may own (granted by its Flathub metadata
+  or your overrides), and the file is sanitised like a
   desktop entry (`Type` `Application` or `Service`, key allowlist;
   `X-KDE-PluginInfo-EnabledByDefault` is not on it). flatnix also drops
   `Exec` (KRunner reaches D-Bus runners over the bus) and requires
@@ -987,12 +997,12 @@ false`, which also gives up the sandbox):
 | what | risk without it | default | who is affected | how to choose / recommended | evidence |
 |---|---|---|---|---|---|
 | key allowlist for desktop entries, actions, D-Bus services | a package's entry makes the host run or read something outside the sandbox (`X-KDE-SubstituteUID`, `X-GNOME-Bugzilla-ExtraInfoScript`, `AutostartCondition`, `X-DBUS-ServiceName`, ...) | on | apps whose entries use keys outside Flatpak's list: those features are gone (bug-report scripts, KDE service types other than KRunner's, `DocPath`, legacy `Encoding`) | keep it; the same apps lose the same keys as Flathub builds | `exports.py` `ALLOWED_DESKTOP_ENTRY_KEYS`; `ExportSanitisation.test_desktop_key_allowlist`; lib check `export-sanitisation` |
-| autostart conditions become `Hidden=true` | dropping a condition or `...-Autostart-enabled=false` would start the app at every login | on | apps whose package ships a conditional or disabled `etc/xdg/autostart` entry (for example "start at login" behind a GSettings key): they no longer start at login from that entry | use the app's own "start at login" setting if it writes `~/.config/autostart`, or add your own autostart entry that runs the wrapper in `bin/` | `ExportSanitisation.test_autostart`; lib check `export-sanitisation` |
+| autostart conditions become `Hidden=true` | dropping a condition, `...-Autostart-enabled=false`, `X-GNOME-HiddenUnderSystemd=true` or `X-GNOME-Autostart-Phase` would start the app at every login (or in sessions that skipped it before) | on | apps whose package ships a conditional, disabled or session-phase `etc/xdg/autostart` entry (for example "start at login" behind a GSettings key): they no longer start at login from that entry | use the app's own "start at login" setting if it writes `~/.config/autostart`, or add your own autostart entry that runs the wrapper in `bin/` | `ExportSanitisation.test_autostart`; lib check `export-sanitisation` |
 | localised variants only for display keys | variants of keys that flatnix checks only in their plain form | on | none known (translations of `Name`, `Comment`, `Keywords`, `Icon` stay) | keep it | `test_localised_variants_only_for_display_keys` |
 | `Type` other than Application/Service removed | `Link` entries open arbitrary URLs from the menu; unknown types are not checked | on | packages shipping `Type=Link` menu entries (documentation links): gone from the menu | keep it, as Flatpak | `test_type_refused`; lib check |
 | only `*.desktop` exported from `share/applications` | a package's `mimeapps.list` or `defaults.list` makes it the default handler for file types on the host | on | packages that ship such lists: pick the default app yourself (file manager, Settings, `xdg-mime default`, Home Manager `xdg.mimeApps`) | keep it, as Flatpak | `ExportPlan.test_desktop_entries`; lib check |
 | D-Bus file name must be `<Name>.service` | the file name and the name it activates disagree, so a check by file name and the bus see different services (the D-Bus specification asks for matching names) | on | packages whose service file name differs from its `Name` (the service is not activatable; start the app first) | keep it, as Flatpak | `test_dbus_service_refused` |
-| MIME `<magic>` removed, glob weight 5, generated database removed | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing: their files are recognised by name pattern only | keep it, as Flatpak | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
+| MIME `<magic>` removed, glob weight 5, generated database removed (as Flatpak); `<root-XML>` and `<treemagic>` removed too (stricter) | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing or XML root matching: their files are recognised by name pattern only | keep it | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
 | search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | every shell search sends the typed text to the app | on | GNOME users: enable the app in Settings, Search (once) | keep it, as Flatpak | `test_search_provider`, `ExportPlan.test_search_providers` |
 | KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one | on | KDE users of apps whose plugin file is not named after the app ID or an owned name: no KRunner plugin; enable kept plugins in KRunner's settings if they are off | keep it, as Flatpak | `ExportPlan.test_krunner` |
 | strict parsing, malformed files removed | a file read one way by flatnix and another way by the host | on | packages with malformed key files or MIME XML (rare): that file is missing | keep it; report the malformed file upstream | `test_parser_differentials`, `test_malformed_refused` |

@@ -156,8 +156,10 @@ The first release (v1). Everything below is new.
   canonical form, and must be `Type=Application` or `Service`; a D-Bus
   service file must be named `<Name>.service`; other files in
   `share/applications` (`mimeapps.list`, `defaults.list`) are not exported. Conditional or disabled
-  autostart entries become `Hidden=true` rather than starting at login.
-  Exported MIME packages lose `<magic>` rules and get glob weight 5 (the
+  autostart entries (and those tied to a GNOME session phase or hidden
+  under systemd) become `Hidden=true` rather than starting at login.
+  Exported MIME packages lose `<magic>`, `<root-XML>` and `<treemagic>`
+  rules and get glob weight 5 (the
   generated MIME database is not exported); GNOME Shell search providers
   get `DefaultDisabled=true` and must name the app's own desktop ID and
   bus name; KRunner D-Bus plugins are filtered by name and bus name. The

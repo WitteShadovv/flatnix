@@ -25,9 +25,10 @@ Sections are ordered by the highest priority they contain.
 
 ## Export sanitisation (security)
 
-- [x] **Desktop-entry and D-Bus service key allowlist** — Flatpak's `allowed_desktop_entry_keys`, action and D-Bus key lists, `Type` Application/Service, `<Name>.service` file names, strict GKeyFile parsing with canonical output; autostart conditions become `Hidden=true` (arch §5.4.1; `lib/mkprofile/flatnix_mkprofile/exports.py`). Service menus, file-manager actions and contractor files are still only rewritten, not key-filtered (P1, M)
+- [x] **Desktop-entry and D-Bus service key allowlist** — Flatpak's `allowed_desktop_entry_keys`, action and D-Bus key lists, `Type` Application/Service, `<Name>.service` file names, strict GKeyFile parsing with canonical output; autostart conditions become `Hidden=true` (arch §5.4.1; `lib/mkprofile/flatnix_mkprofile/exports.py`) (P1, M)
 - [x] **MIME package rewriting** — `<magic>` (and `*-deleteall`) dropped, glob weight 5, DTDs refused, generated database not exported (arch §5.4.1) (P1, S)
 - [x] **Search providers disabled by default** — `DefaultDisabled=true` plus own `DesktopId`/`BusName`; KRunner plugins filtered by name prefix (or owned name), key allowlist and an ownable `X-Plasma-DBusRunner-Service` (arch §5.4.1) (P1, S)
+- [ ] **Key-filter the other launch points** — KDE service menus, file-manager actions and contractor files are rewritten through the launcher but keep all their keys (Flatpak exports none of them) (P2, M) [arch §5.4.1]
 - [ ] **Name filter for icons, MIME and metainfo** — consider an app-ID prefix filter for these, while keeping desktop IDs as they are (P3, M) [arch §5.4]
 
 ## `flatpak` shim and portals that write `flatpak run`
