@@ -17,8 +17,8 @@
 # `system.path` or `environment.etc`. `/etc/flatnix/host.json` does read a
 # few `environment.etc` sources, but wrappers never depend on it (they
 # reference the fixed path /etc/flatnix/host.json as a string). Likewise
-# `/etc/flatnix/apps.json` (the `flatpak` shim's index) reads the hooked
-# package lists, and the shim names it only as a fixed path.
+# `/etc/flatnix/apps.json` (the app index) reads the hooked package lists,
+# and flatnix-migrate and the `flatpak` shim name it only as a fixed path.
 {
   config,
   options,
@@ -206,13 +206,14 @@ let
   # HM users with flatnix enabled (possibly while the NixOS side is off):
   # their wrappers point at /etc/flatnix/host.json, so it must exist.
   hmEnabled = lib.any (u: u.security.flatnix.enable or false) (lib.attrValues hmUsers);
-  # The shim's app index: the system packages for everyone, each user's
-  # packages (users.users.<n>.packages, Home Manager's home.packages) for
-  # that user. Keyed by the account name (`users.users.<n>.name`, what the
-  # shim's getpwuid gives), not the attribute name; Home Manager users are
-  # the users.users attributes of the same name. Built from the hooked
+  # The app index (/etc/flatnix/apps.json, modules/app-index.nix): the
+  # system packages for everyone, each user's packages
+  # (users.users.<n>.packages, Home Manager's home.packages) for that user,
+  # keyed by the account name (`users.users.<n>.name`, what getpwuid gives).
+  # The `flatpak` shim and flatnix-migrate read it. Built from the hooked
   # (wrapped) lists; nothing on the apply path reads it.
-  shimIndex = shimWiring.index {
+  appIndex = import ./app-index.nix { inherit lib pkgs; };
+  appIndexFile = appIndex.index {
     apps = config.environment.systemPackages;
     users = lib.zipAttrsWith (_: lib.concatLists) (
       lib.mapAttrsToList (n: u: {
@@ -324,6 +325,13 @@ in
       # $XDG_DATA_DIRS (docs/architecture.md 6.16). Home Manager's own
       # profile links all of share already.
       environment.pathsToLink = [ "/share/flatnix" ];
+    })
+
+    # flatnix-migrate (README.md, "Moving existing app data") and the app
+    # index it reads, for the system's and every user's apps.
+    (mkIf (cfg.enable || hmEnabled) {
+      environment.etc."flatnix/apps.json".source = appIndexFile;
+      environment.systemPackages = [ (appIndex.migrate [ "/etc/flatnix/apps.json" ]) ];
     })
 
     # cli sandboxes: independent of `enable` (which governs GUI wrapping).
@@ -581,8 +589,8 @@ in
         # (users.users.*.packages, Home Manager, `nix profile install`)
         # would otherwise come first, and the portal-written lines would
         # reach it unbound
+        # (/etc/flatnix/apps.json, the shim's index, is the app index above)
         profiles = lib.mkBefore [ "${shimPackage}" ];
-        etc."flatnix/apps.json".source = shimIndex;
       };
     })
     (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {

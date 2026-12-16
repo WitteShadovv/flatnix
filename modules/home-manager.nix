@@ -170,12 +170,21 @@ let
   portalEnabled =
     (config.xdg.portal.enable or false) || (insideNixOS && (osConfig.xdg.portal.enable or false));
 
+  # The app index of the standalone packages (modules/app-index.nix): the
+  # `flatpak` shim and flatnix-migrate read it first, then the system index
+  # of a NixOS host with flatnix. Built from the (wrapped) packages before
+  # them, so nothing refers to itself.
+  appIndex = import ./app-index.nix { inherit lib pkgs; };
+  indexesFor = wrapped: [
+    "${appIndex.index { apps = wrapped; }}"
+    "/etc/flatnix/apps.json"
+  ];
+
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
-  # it is added to home.packages by the `apply` below, with an index of the
-  # (wrapped) packages before it, so nothing refers to itself. `null`: it
-  # yields to a host flatpak found at run time (owner decision: opt-in next
-  # to Flatpak), and activation warns when there is one; when it serves
+  # it is added to home.packages by the `apply` below. `null`: it yields to
+  # a host flatpak found at run time (owner decision: opt-in next to
+  # Flatpak), and activation warns when there is one; when it serves
   # flatnix apps, activation warns if the systemd user manager's PATH does
   # not find it first.
   shimAsked = cfg.flatpakShim.enable;
@@ -185,19 +194,22 @@ let
     wrapped:
     shimWiring.package {
       realFlatpak = null;
-      # a NixOS host with flatnix: its system index next
-      indexes = [
-        "${shimWiring.index { apps = wrapped; }}"
-        "/etc/flatnix/apps.json"
-      ];
+      indexes = indexesFor wrapped;
       hostFlatpak = if shimAsked == true then "dispatch" else "yield";
     };
+
+  # flatnix-migrate (README.md, "Moving existing app data"). Inside NixOS the
+  # NixOS module installs it, and its /etc/flatnix/apps.json indexes
+  # home.packages. Standalone it is added by the `apply` below.
+  migrateFor = wrapped: appIndex.migrate (indexesFor wrapped);
   applyPackages =
     ps:
     let
       wrapped = glue.apply ps;
     in
-    wrapped ++ lib.optional shimOn (shimFor wrapped);
+    wrapped
+    ++ lib.optional shimOn (shimFor wrapped)
+    ++ lib.optional (cfg.enable && !insideNixOS) (migrateFor wrapped);
 in
 {
   options = {
@@ -205,7 +217,8 @@ in
       wrapPackage = common.wrapPackageOption glue.wrap;
     };
 
-    # Hook: only `apply` (wrapping, plus the standalone `flatpak` shim).
+    # Hook: only `apply` (wrapping, plus the standalone `flatpak` shim and
+    # flatnix-migrate).
     home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (

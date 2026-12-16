@@ -117,6 +117,13 @@ repos:
         files: ^launcher/.*\.rs$
         pass_filenames: false
 
+      - id: cargo-fmt-fuzz
+        name: cargo fmt --check (launcher/fuzz)
+        entry: cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
+        language: system
+        files: ^launcher/fuzz/.*\.rs$
+        pass_filenames: false
+
       - id: clang-format
         name: clang-format (seccomp, probe)
         entry: clang-format --dry-run --Werror

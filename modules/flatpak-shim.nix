@@ -7,10 +7,10 @@
 # `bin/flatpak` ahead of any real one, starts flatnix apps with flatnix-run
 # and hands everything else to the real flatpak unchanged.
 #
-# The app index (app id -> profile) is built from the installed packages'
-# share/flatnix/<appId>.profile.json; the shim reads only the indexes its
-# configuration names, and only if they and the profiles they name resolve
-# into the store.
+# The app index (app id -> profile) is modules/app-index.nix's, built from
+# the installed packages' share/flatnix/<appId>.profile.json; the shim reads
+# only the indexes its configuration names, and only if they and the
+# profiles they name resolve into the store.
 {
   lib,
   pkgs,
@@ -18,39 +18,8 @@
 }:
 let
   inherit (builtins) storeDir;
-
-  # The outputs buildEnv would link (outputsToInstall), as store paths.
-  outputsOf =
-    p:
-    let
-      names = p.meta.outputsToInstall or [ (p.outputName or "out") ];
-      outs = map (o: p.${o}) (lib.filter (o: p ? ${o}) names);
-    in
-    map toString (if outs == [ ] then [ p ] else outs);
-  pathsOf = ps: lib.unique (lib.concatMap outputsOf (lib.filter lib.isDerivation ps));
 in
 rec {
-  # The app index of `apps` (every user) and `users` (name -> packages).
-  index =
-    {
-      apps,
-      users ? { },
-    }:
-    pkgs.runCommand "flatnix-apps-index.json"
-      {
-        __structuredAttrs = true;
-        allowSubstitutes = false;
-        preferLocalBuild = true;
-        flatnix = {
-          inherit storeDir;
-          apps = pathsOf apps;
-          users = lib.filterAttrs (_: v: v != [ ]) (lib.mapAttrs (_: pathsOf) users);
-        };
-      }
-      ''
-        ${pkgs.python3}/bin/python3 -I ${./flatpak-shim-index.py} "$NIX_ATTRS_JSON_FILE" "$out"
-      '';
-
   # The shim as `bin/flatpak`, with its configuration in
   # share/flatnix-shim/config.json (that file also marks the package as a
   # shim, so no shim ever takes another for the real flatpak).

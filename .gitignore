@@ -22,3 +22,9 @@ __pycache__/
 .idea/
 *.swp
 *~
+
+# cargo-fuzz (launcher/fuzz/README.md)
+/launcher/fuzz/target/
+/launcher/fuzz/corpus/
+/launcher/fuzz/artifacts/
+/launcher/fuzz/coverage/

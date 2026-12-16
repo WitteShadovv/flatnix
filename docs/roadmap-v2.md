@@ -97,7 +97,7 @@ A binary named `flatpak` placed **before** the real one in `PATH`:
 ### Implementation (2026-12-14)
 
 `launcher/src/shim.rs`, `launcher/src/bin/flatpak-shim.rs`,
-`modules/flatpak-shim.nix`, `modules/flatpak-shim-index.py`; the binding
+`modules/flatpak-shim.nix` (the index: `modules/app-index.nix`); the binding
 description is docs/architecture.md §6.15 and README "Background apps,
 autostart and launchers". Decisions that differ from the design above:
 

@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Build the app index of the `flatpak` shim (docs/architecture.md 6.15):
+# Build the flatnix app index (/etc/flatnix/apps.json, Home Manager's own):
 # app id -> profile, from the share/flatnix/<appId>.profile.json files of
 # the installed packages, for every user ("apps") and per user ("users").
+# flatnix-migrate and the `flatpak` shim read it (README.md, "Moving existing
+# app data"; docs/architecture.md 6.15).
 #
-#   python3 -I flatpak-shim-index.py <attrs.json> <out>
+#   python3 -I app-index.py <attrs.json> <out>
 #
 # <attrs.json> (structured attrs): {"flatnix": {"storeDir": "/nix/store",
 #   "apps": [<package output>...], "users": {"<name>": [<package output>...]}}}
@@ -12,7 +14,7 @@
 # Only profiles whose realpath is in the store, that parse, carry the app id
 # of their file name and are not command-line sandboxes are indexed. An app
 # id that two different profiles claim in the same section is recorded as
-# null: the shim refuses it rather than choosing.
+# null: readers refuse it rather than choosing.
 
 import json
 import os
@@ -65,7 +67,7 @@ def scan(store, outputs, warn):
                 conflicts.add(app_id)
             found.setdefault(app_id, real)
     for app_id in sorted(conflicts):
-        warn(f"{app_id} is provided by more than one package; the shim refuses it")
+        warn(f"{app_id} is provided by more than one package; recorded as ambiguous")
         found[app_id] = None
     return dict(sorted(found.items()))
 

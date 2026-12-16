@@ -79,6 +79,48 @@ def is_valid_app_id(s):
     return isinstance(s, str) and len(s) <= 255 and APP_ID_RE.match(s) is not None
 
 
+def _ascii_control(s):
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in s)
+
+
+def is_keyfile_key_name(k):
+    """The launcher's keyfile::is_key_name: g_key_file_is_key_name narrowed
+    to names that survive g_key_file_to_data and a reload (no ASCII control
+    character, no leading '#'; a [locale] suffix of ASCII alphanumerics and
+    -_.@)."""
+    if _ascii_control(k) or k.startswith("#"):
+        return False
+    end = min([i for i in (k.find("="), k.find("["), k.find("]")) if i >= 0], default=len(k))
+    name, rest = k[:end], k[end:]
+    if not name or name.startswith(" ") or name.endswith(" "):
+        return False
+    if not rest:
+        return True
+    if not (rest.startswith("[") and rest.endswith("]")):
+        return False
+    loc = rest[1:-1]
+    return all((c.isascii() and c.isalnum()) or c in "-_.@" for c in loc)
+
+
+def is_valid_env_name(k):
+    """The launcher's context::is_valid_env_name: a name /.flatpak-info's
+    [Environment] group can hold as written (no '=', no '[')."""
+    return "=" not in k and "[" not in k and is_keyfile_key_name(k)
+
+
+def is_valid_policy_key(key):
+    """The launcher's context::is_valid_policy_key: SUBSYSTEM.KEY that
+    /.flatpak-info's [Policy SUBSYSTEM] group can hold and --add-policy
+    reads back."""
+    sub, sep, k = key.partition(".")
+    if not sep or not sub or "=" in sub:
+        return False
+    group = "Policy " + sub
+    if "[" in group or "]" in group or _ascii_control(group):
+        return False
+    return is_keyfile_key_name(k) and "[" not in k and "]" not in k
+
+
 def verify_dbus_name(name):
     """flatpak_verify_dbus_name: g_dbus_is_name && !unique, optional '.*'."""
     part = name[:-2] if name.endswith(".*") else name
@@ -164,8 +206,10 @@ class Permission:
             if c not in self.conditionals:
                 self.conditionals.append(c)
         self.conditionals.sort()
-        if self.allowed:
-            assert not self.conditionals
+        # An unconditional grant can still carry conditionals here: Flatpak's
+        # deserialization swaps them back in when the bare name repeats
+        # (["if:x11:c", "x11", "x11"]). They are inert while allowed (the
+        # serializers and compute_allowed look at allowed first).
 
 
 class Permissions:
@@ -380,8 +424,10 @@ def unparse_filesystem_flags(path, mode):
         s += ":create"
     elif mode == MODE_NONE:
         s = "!" + s
-        if s.endswith("-reset"):
-            s = s[:-6] + ":reset"
+        # [+] only the host-reset marker is host:reset: a hidden path that
+        # merely ends in -reset is written as itself (the launcher's port)
+        if s == "!host-reset":
+            s = "!host:reset"
     return s
 
 
@@ -581,10 +627,14 @@ class Context:
             k, sep, v = value.partition("=")
             if k == "" or not sep:
                 raise ContextError(f"Invalid env format {value}")
+            if not is_valid_env_name(k):
+                raise ContextError(f"Invalid environment variable name {k!r}")
             self.env[k] = v
         elif opt == "unset-env":
             if "=" in value:
                 raise ContextError(f"Environment variable name must not contain '=': {value}")
+            if not is_valid_env_name(value):
+                raise ContextError(f"Invalid environment variable name {value!r}")
             self.env[value] = None
         elif opt in (
             "own-name",
@@ -611,6 +661,10 @@ class Context:
                 raise ContextError(f"--{opt} arguments must be in the form SUBSYSTEM.KEY=VALUE")
             if pv.startswith("!"):
                 raise ContextError(f'--{opt} values can\'t start with "!"')
+            if not is_valid_policy_key(key):
+                raise ContextError(
+                    f"--{opt}: {key!r} is not a SUBSYSTEM.KEY that /.flatpak-info can hold"
+                )
             self.apply_generic_policy(key, pv if opt == "add-policy" else "!" + pv)
         elif opt == "usb":
             q = parse_usb_query(value)
@@ -940,6 +994,11 @@ def load_db_entry(entry, dropped):
 
     for sub, keys in (entry.get("policy") or {}).items():
         for k, vals in (keys or {}).items():
+            if "." in sub or not is_valid_policy_key(f"{sub}.{k}"):
+                dropped.append(
+                    {"kind": "other", "value": f"policy {sub}.{k}", "reason": "invalid name"}
+                )
+                continue
             for v in vals:
                 ctx.apply_generic_policy(f"{sub}.{k}", v)
 
@@ -957,7 +1016,7 @@ def load_db_entry(entry, dropped):
     # [Environment] layout filter (layer 1 only).
     for k in list(ctx.env):
         v = ctx.env[k]
-        if k == "" or "=" in k or "\n" in k:
+        if not is_valid_env_name(k):
             dropped.append({"kind": "environment", "value": k, "reason": "invalid variable name"})
             del ctx.env[k]
         elif env_value_points_into_runtime(v):
@@ -1106,6 +1165,55 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
         for k, m in ctx.filesystems.items()
         if k in keys and m != MODE_NONE
     ]
+
+
+# Filesystem grants that reach into the home directory, where unsandboxed
+# programs of the same configuration keep their data too (README.md,
+# "Sharing data with unsandboxed programs"). Which host program reads which
+# path is not known at build time, so every writable one an apps.<name>
+# entry adds is listed (`userHomeGrants`) and the report says CHECK.
+# xdg-run (the runtime directory) and the host-os/host-etc trees are not the
+# home directory.
+HOME_FILESYSTEMS = ("home", "host", "host-root")
+
+
+def home_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling) is, or contains,
+    a location in the home directory."""
+    prefix = fs.split("/", 1)[0]
+    return (
+        fs in HOME_FILESYSTEMS
+        or fs.startswith("~/")
+        or prefix in XDG_USER_DIR_PREFIXES
+        or prefix in XDG_DIR_PREFIXES
+    )
+
+
+def writable_home_grants(ctx):
+    """{filesystem: mode} of the writable home grants of `ctx`."""
+    return {
+        k: m
+        for k, m in ctx.filesystems.items()
+        if m in (MODE_RW, MODE_CREATE) and home_filesystem(k)
+    }
+
+
+def runtime_dir_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling) is, or lies in,
+    the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...` or an absolute
+    /run/user/<uid>/... path."""
+    if fs == "xdg-run" or fs.startswith("xdg-run/"):
+        return True
+    return fs.startswith("/") and bool(_RUN_USER_SUB_RE.match(canonical_host_path(fs)))
+
+
+def runtime_dir_grants(ctx):
+    """{filesystem: mode} of the runtime-directory grants of `ctx`, read-only
+    ones included: connect() on a socket works through a read-only bind
+    mount, so `:ro` does not keep an app from a host service's socket."""
+    return {
+        k: m for k, m in ctx.filesystems.items() if m != MODE_NONE and runtime_dir_filesystem(k)
+    }
 
 
 # ---------------------------------------------------------------------------

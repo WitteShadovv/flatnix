@@ -594,7 +594,10 @@ the port of Flatpak's option parser (`flatnix-mkprofile parse-finish-args`):
 `--no-talk-name=`, `--system-own-name=`, `--system-talk-name=`,
 `--system-no-talk-name=`, `--a11y-own-name=`, `--add-policy=S.K=V`,
 `--remove-policy=S.K=V`, `--usb=`, `--nousb=`, `--usb-list=`, and
-`--share-if=`. `--usb-list=` takes Flatpak's list syntax (lines, `#`
+`--share-if=`. Stricter than Flatpak, an `--env`/`--unset-env`
+name or an `S.K` of `--add-policy`/`--remove-policy` must be a name
+`/.flatpak-info` can hold as written (docs/profile-schema.md,
+`environment`). `--usb-list=` takes Flatpak's list syntax (lines, `#`
 comment lines, `;`-separated queries, `!` for a hidden one); an invalid
 query in it is an error (Flatpak skips it), empty items are skipped.
 `--no-desktop` (no value) is accepted and ignored, as Flatpak ignores it.

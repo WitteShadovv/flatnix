@@ -432,6 +432,15 @@ programs (Tk), emacs' GTK 3 build and xscreensaver (GTK 3 forced to X11),
 and apps whose X11 code is loaded in ways the search cannot see
 (avalonia-ilspy, Steam); each needs `apps.<name>.x11 = "flatpak"`.
 
+Code that an app downloads at run time is never in the store when the
+wrapper is built, so the search cannot see it at all: a game launcher that
+fetches LWJGL and its GLFW natives for each game version, a client that
+updates itself, plugins installed from inside the app. Such an app is
+judged by what its package ships (often a JRE or a GUI toolkit with
+Wayland code, so it loses X11); if the downloaded part needs X11, it needs
+`apps.<name>.x11 = "flatpak"`. This is a limit of any build-time decision,
+not a bound that could be raised.
+
 The depth bounds cut only where they hide a file the search would read:
 directories deeper than eight levels (own package) or four (`lib/`, named
 directories) are still listed, without reading, within the 20000

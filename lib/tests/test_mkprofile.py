@@ -95,11 +95,25 @@ class PermissionsFlatpakVectors(unittest.TestCase):
             ([("foo",), (None,)], (True, True, [])),
             ([(None,), ("foo",), (None,)], (True, True, [])),
             ([("foo",), (None,), ("bar",)], (False, False, ["bar", "foo"])),
+            # a repeated bare name swaps the conditionals back (as in Flatpak)
+            ([("foo",), (None,), (None,)], (True, True, ["foo"])),
+            ([("foo",), (None,), (None,), ("bar",)], (False, True, ["bar"])),
         ):
             perm = C.Permission()
             for (cond,) in seq:
                 perm.deserialize(False, cond)
             self.assertEqual((perm.allowed, perm.reset, perm.conditionals), exp)
+
+    def test_merge_allowed_with_inert_conditionals(self):
+        # found by fuzzing (launcher/fuzz, target metadata): merging such a
+        # permission used to fail an assertion
+        p = C.Permissions(C.SOCKETS)
+        p.from_strv(["if:x11:has-wayland", "x11", "x11"])
+        q = C.Permissions(C.SOCKETS)
+        q.from_strv(["if:x11:has-wayland"])
+        q.merge(p)
+        self.assertTrue(q.table["x11"].allowed)
+        self.assertEqual(q.to_strv(True), ["x11"])
 
     def test_fallback_x11(self):
         base = C.Permissions(C.SOCKETS)
@@ -225,9 +239,23 @@ class FinishArgs(unittest.TestCase):
             ["--filesystem=xdg-download:rwx"],
             ["--filesystem=xdg-download:RO"],
             ["--filesystem=~/x:r"],
+            # names /.flatpak-info cannot hold as written (the launcher
+            # refuses a profile with them; found by fuzzing launcher/fuzz)
+            ["--env=A\nB=1"],
+            ["--env=#A=1"],
+            ["--env=A[x]=1"],
+            ["--unset-env="],
+            ["--unset-env=A\n[Application]"],
+            ["--add-policy=.k=v"],
+            ["--add-policy=s.=v"],
+            ["--add-policy=a=b.k=v"],
+            ["--add-policy=s.k\n[x]=v"],
+            ["--remove-policy=s].k=v"],
         ):
             with self.assertRaises(C.ContextError, msg=bad):
                 C.parse_finish_args(bad)
+        ctx = C.parse_finish_args(["--env=A B=1", "--add-policy=s.k=v"])
+        self.assertEqual(ctx.env, {"A B": "1"})
 
     def test_db_suffixes_stay_lenient(self):
         # the Flathub layer keeps Flatpak's behaviour (warning, read-write)
@@ -247,6 +275,12 @@ class FinishArgs(unittest.TestCase):
             self.assertEqual(C.parse_filesystem(i, False)[0], o, i)
         self.assertEqual(C.parse_filesystem("host:reset", True), ("host-reset", C.MODE_NONE))
         self.assertEqual(C.unparse_filesystem_flags("/a:b", C.MODE_RO), "/a\\:b:ro")
+
+    def test_hidden_path_ending_in_reset(self):
+        # found by fuzzing (launcher/fuzz, target metadata): written as
+        # "!/a:reset", which the launcher refuses to parse
+        self.assertEqual(C.unparse_filesystem_flags("/a-reset", C.MODE_NONE), "!/a-reset")
+        self.assertEqual(C.unparse_filesystem_flags("host-reset", C.MODE_NONE), "!host:reset")
 
     def test_host_reset_merge(self):
         base = C.parse_finish_args(["--filesystem=host", "--filesystem=~/x"])
@@ -1873,6 +1907,163 @@ class DisplayPolicyLayer(unittest.TestCase):
             ),
             [],
         )
+
+
+class UserHomeGrants(unittest.TestCase):
+    """build_permissions: the writable home grants that apps.<name> entries
+    add are listed (userHomeGrants) and the report marks them CHECK
+    (README.md, "Sharing data with unsandboxed programs")."""
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.user_home_grants
+
+    def test_writable_home_grants_listed(self):
+        perms = [
+            "--filesystem=~/.local/share/foo",
+            "--filesystem=~/.local/bin:create",
+            "--filesystem=xdg-documents",
+            "--filesystem=xdg-config/bar:ro",  # read-only
+            "--filesystem=/srv/data",  # not the home directory
+            "--filesystem=xdg-run/pipewire-0",  # the runtime directory
+            "--filesystem=host-os",
+            "--filesystem=~/gone",
+            "--nofilesystem=~/gone",  # revoked again
+        ]
+        got = self.build({"fake": {"permissions": perms}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "~/.local/share/foo", "option": "apps.fake.permissions"},
+                {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
+                {"grant": "xdg-documents", "option": "apps.fake.permissions"},
+            ],
+        )
+
+    def test_home_and_host(self):
+        for fs in ("home", "~", "host", "host-root", "home/sub", "xdg-data/x"):
+            got = self.build({"fake": {"permissions": [f"--filesystem={fs}"]}})
+            self.assertEqual(len(got), 1, fs)
+        self.assertEqual(self.build({"fake": {"permissions": ["--filesystem=home:ro"]}}), [])
+
+    def test_option_and_later_entries(self):
+        # the app-ID entry first, the package-name entry after it (override_entries)
+        got = self.build(
+            {
+                "org.example.Fake": {"permissions": ["--filesystem=~/a", "--filesystem=~/b"]},
+                "fake": {"permissions": ["--filesystem=~/a:ro"]},
+            }
+        )
+        self.assertEqual(got, [{"grant": "~/b", "option": "apps.org.example.Fake.permissions"}])
+
+    def test_extra_binds(self):
+        binds = [
+            {"src": "~/shared", "mode": "rw"},
+            {"src": "~/readonly", "mode": "ro"},
+            {"src": "/srv/x", "mode": "rw"},
+        ]
+        got = self.build({"fake": {"extraBinds": binds}})
+        self.assertEqual(got, [{"grant": "~/shared", "option": "apps.fake.extraBinds"}])
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, user_home_check
+
+        self.assertIsNone(user_home_check([]))
+        grants = [
+            {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
+            {"grant": "xdg-data/foo", "option": "apps.fake.permissions"},
+        ]
+        line = user_home_check(grants)
+        self.assertTrue(
+            line.startswith(
+                "CHECK: writable home grant added by apps.fake.permissions"
+                " (~/.local/bin:create xdg-data/foo): unsandboxed programs"
+            ),
+            line,
+        )
+        self.assertIn("Sharing data with unsandboxed programs", line)
+        g = {
+            "appId": "org.example.Fake",
+            "method": "own-id",
+            "source": "flathub",
+            "userHomeGrants": grants,
+        }
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(line, "\n".join(_row_lines(r)))
+        # an unwrapped group has no sandbox to share from
+        r["groups"] = [g | {"passthrough": "excluded"}]
+        self.assertNotIn("writable home grant", "\n".join(_row_lines(r)))
+
+
+class RuntimeDirGrants(unittest.TestCase):
+    """build_permissions: the runtime-directory grants that apps.<name>
+    entries add (host sockets, read-only ones included) are listed
+    (runtimeDirGrants) and the report marks them CHECK."""
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.runtime_dir_grants
+
+    def test_runtime_dir_grants_listed(self):
+        perms = [
+            "--filesystem=xdg-run/example",
+            "--filesystem=xdg-run/other:ro",  # connect() works read-only
+            "--filesystem=/run/user/1000/third",
+            "--filesystem=~/.local/share/foo",  # the home directory
+            "--filesystem=/srv/data",
+            "--filesystem=xdg-run/gone",
+            "--nofilesystem=xdg-run/gone",  # revoked again
+        ]
+        got = self.build({"fake": {"permissions": perms}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "xdg-run/example", "option": "apps.fake.permissions"},
+                {"grant": "xdg-run/other:ro", "option": "apps.fake.permissions"},
+                {"grant": "/run/user/1000/third", "option": "apps.fake.permissions"},
+            ],
+        )
+
+    def test_extra_binds(self):
+        binds = [
+            {"src": "$XDG_RUNTIME_DIR/example", "mode": "ro"},
+            {"src": "/run/user/1000/other", "mode": "rw"},
+            {"src": "~/shared", "mode": "rw"},
+        ]
+        got = self.build({"fake": {"extraBinds": binds}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "$XDG_RUNTIME_DIR/example", "option": "apps.fake.extraBinds"},
+                {"grant": "$XDG_RUNTIME_DIR/other", "option": "apps.fake.extraBinds"},
+            ],
+        )
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, runtime_dir_check
+
+        self.assertIsNone(runtime_dir_check([]))
+        grants = [{"grant": "xdg-run/example:ro", "option": "apps.fake.permissions"}]
+        line = runtime_dir_check(grants)
+        self.assertTrue(
+            line.startswith(
+                "CHECK: runtime-directory grant added by apps.fake.permissions"
+                " (xdg-run/example:ro): the app can connect"
+            ),
+            line,
+        )
+        g = {
+            "appId": "org.example.Fake",
+            "method": "own-id",
+            "source": "flathub",
+            "runtimeDirGrants": grants,
+        }
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(line, "\n".join(_row_lines(r)))
+        r["groups"] = [g | {"passthrough": "excluded"}]
+        self.assertNotIn("runtime-directory grant", "\n".join(_row_lines(r)))
 
 
 class KeyFileAndExec(unittest.TestCase):

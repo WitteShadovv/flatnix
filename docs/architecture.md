@@ -1704,7 +1704,8 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   the first group; an invalid group or key name; an `Encoding` other than
   UTF-8 in the first group), it holds a value `flatpak_context_load_metadata` rejects (an
   invalid D-Bus name, permission syntax, filesystem characters or USB
-  query), it is not UTF-8, or it exists but cannot be read (a directory,
+  query, or a list GLib cannot interpret, such as one with an unknown `\x`
+  escape), it is not UTF-8, or it exists but cannot be read (a directory,
   no read permission). Flatpak also aborts `flatpak run` on the first two;
   it treats a file it cannot read as absent, flatnix does not (see the
   trade-off below). Filesystem entries of an unknown kind are skipped with
@@ -2106,8 +2107,9 @@ Decision per invocation (argv without argv[0]):
    and the rest exits 127. `hostFlatpak = "yield"` (standalone Home
    Manager's default) hands everything to a real flatpak if one exists.
 
-The index (`modules/flatpak-shim-index.py`, built from the installed
-packages' `share/flatnix/<appId>.profile.json`): NixOS writes
+The index is flatnix's app index (`modules/app-index.nix`, also read by
+flatnix-migrate), built from the installed packages'
+`share/flatnix/<appId>.profile.json`: NixOS writes
 `/etc/flatnix/apps.json` with `apps` (`environment.systemPackages`) and
 `users.<name>` (`users.users.<name>.packages` plus Home Manager's
 `home.packages`); standalone Home Manager indexes the packages before the
