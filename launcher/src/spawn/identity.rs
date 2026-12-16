@@ -202,8 +202,13 @@ pub fn identify(req: &Request, env_id: Option<&str>, env_rt: Option<&str>) -> Re
     {
         return Err(refuse("the caller sandbox's /.flatpak-info names another instance"));
     }
-    // The caller's mounts (expose rule 6). A sandbox cannot change its mount
-    // table (no capabilities, the mount syscalls are filtered).
+    // The caller's mounts (expose rule 6), read from the sandbox's first
+    // process. The sandbox cannot change this mount table: it has no
+    // capabilities in the user namespace that owns it, and the mount
+    // syscalls are filtered. With allowUserNamespaces a process can create
+    // a mount namespace of its own (cli sandboxes can also mount there;
+    // GUI apps' `nsnomount` filter still blocks mounting), but that never
+    // changes the first process's mounts.
     let mi = util::open_fd(
         &format!("/proc/{}/mountinfo", child_pid),
         libc::O_RDONLY | libc::O_CLOEXEC,

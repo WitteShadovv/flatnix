@@ -879,6 +879,53 @@ let
             `security.flatnix.landlock`); `null` uses the global value.
           '';
         };
+        allowUserNamespaces = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let the app create user namespaces and `chroot`, for apps that
+            build their own sandbox from them: Gecko-based browsers and
+            mail clients (Firefox, LibreWolf, Thunderbird, ...). Without it
+            (the default, as on Flathub) Gecko keeps its seccomp-bpf filter
+            and file broker, but its content processes share the browser's
+            namespaces and root directory. With it they also get their own
+            user, network and IPC namespaces and a `chroot` into an empty
+            directory.
+
+            What changes: bwrap gets no `--disable-userns`, and the filter
+            is the flatnix-only `nsnomount` variant of the app's filter.
+            `clone(CLONE_NEWUSER)`, `unshare` and `chroot` are allowed;
+            `mount`, `umount`, `umount2`, `pivot_root`, `setns`, `clone3`
+            and the new mount API stay blocked (the cli sandbox's
+            `allowUserNamespaces` also allows the mount calls). Everything
+            else of the sandbox is unchanged.
+
+            What it costs: (1) more kernel attack surface: the app reaches
+            the kernel's user-namespace code, as the browser does without
+            any sandbox. (2) With `chroot` a compromised app can hide or
+            forge its `/.flatpak-info` towards services that identify a
+            directly connected client by `/proc/<pid>/root/.flatpak-info`:
+            PipeWire (`xdg-run/pipewire-0`, `host`, `host-root`: a hidden
+            identity gets a host app's unrestricted access to cameras,
+            microphones and screen-cast streams), PipeWire's PulseAudio
+            server, and Wayland
+            compositors without the security context. Portals, D-Bus,
+            Spawn and compositors with the security context are not
+            affected. Flatpak forbids user namespaces for this class of
+            problem. (3) Spawn requests that would join the app's pid
+            namespace (zypak, `--share-pids`) are refused, and together
+            with `chromiumSandbox = "zypak"` it is a build error.
+
+            Never set automatically. Recommended with
+            `permissions = [ "--nofilesystem=xdg-run/pipewire-0" ]`:
+            camera and screen sharing go through the portals, which hand
+            the app a PipeWire connection of their own (not tested end to
+            end), and sound goes through the PulseAudio socket. The
+            report marks the app with a `CHECK`. See the README section
+            "Firefox-based browsers" for the evidence, a decision table and
+            how to read the `CHECK`.
+          '';
+        };
       };
     }
   );

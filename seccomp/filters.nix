@@ -3,16 +3,20 @@
 # Pre-generated Flatpak seccomp filters for every combination of
 # {devel, multiarch, bluetooth, canbus} (16 files), plus the same 16 with the
 # flatnix-only flag `userns` (cli sandboxes with allowUserNamespaces,
-# docs/cli-sandbox.md 5.10; not a Flatpak filter), so wrappers can do
+# docs/cli-sandbox.md 5.10) and the same 16 with the flatnix-only flag
+# `nsnomount` (GUI apps with apps.<name>.allowUserNamespaces: namespaces and
+# chroot, no mount syscalls); neither is a Flatpak filter. 48 files, so
+# wrappers can do
 #
 #   bwrap ... --seccomp 3 3< ${filters}/<name>.bpf
 #
 # with no runtime generation. File naming:
 #   base.bpf                        (no flags)
 #   <flag>[-<flag>...].bpf          flags in the fixed order
-#                                   devel, multiarch, bluetooth, canbus, userns
+#                                   devel, multiarch, bluetooth, canbus,
+#                                   userns | nsnomount (never both)
 # e.g. devel-multiarch.bpf, bluetooth-canbus.bpf, devel-multiarch-bluetooth-canbus.bpf,
-# userns.bpf, devel-userns.bpf
+# userns.bpf, devel-userns.bpf, nsnomount.bpf, devel-nsnomount.bpf
 #
 # Nix helper: `filters.passthru.pathFor { devel = true; bluetooth = true; }`
 # returns the store path string of the matching .bpf.
@@ -70,13 +74,18 @@ let
     "canbus"
   ];
 
-  # The flatnix-only flag, always last (never part of a Flatpak filter).
-  flatnixFlags = [ "userns" ];
+  # The flatnix-only flags, always last (never part of a Flatpak filter) and
+  # never together: one of them or none.
+  flatnixFlags = [
+    "userns"
+    "nsnomount"
+  ];
   allFlags = flagOrder ++ flatnixFlags;
 
-  # All 16 subsets of flagOrder, preserving order, each also with `userns`.
+  # All 16 subsets of flagOrder, preserving order, each also with `userns`
+  # and with `nsnomount`.
   flatpakSubsets = lib.foldr (f: acc: acc ++ map (s: [ f ] ++ s) acc) [ [ ] ] flagOrder;
-  subsets = flatpakSubsets ++ map (s: s ++ flatnixFlags) flatpakSubsets;
+  subsets = flatpakSubsets ++ lib.concatMap (x: map (s: s ++ [ x ]) flatpakSubsets) flatnixFlags;
 
   nameOf = flags: if flags == [ ] then "base" else lib.concatStringsSep "-" flags;
 
@@ -106,7 +115,8 @@ let
           inherit flagOrder flatnixFlags flatpakArch;
           names = map (s: nameOf (canonical s)) subsets;
           generator = flatnix-seccomp-gen;
-          # pathFor { devel ? false, multiarch ? false, bluetooth ? false, canbus ? false, userns ? false }
+          # pathFor { devel ? false, multiarch ? false, bluetooth ? false, canbus ? false,
+          #           userns ? false, nsnomount ? false }  (userns and nsnomount not both)
           # Unknown keys (e.g. typos like `bluetoth`) are an evaluation error, and
           # values must be booleans, so a mistake can't silently select base.bpf.
           pathFor =
@@ -114,12 +124,16 @@ let
             let
               unknown = lib.subtractLists allFlags (builtins.attrNames attrs);
               nonBool = lib.filter (f: !builtins.isBool attrs.${f}) (builtins.attrNames attrs);
+              both = lib.all (f: attrs.${f} or false == true) flatnixFlags;
             in
             assert lib.assertMsg (unknown == [ ])
               "flatnix-seccomp-filters.pathFor: unknown flag(s) ${lib.concatStringsSep ", " unknown}; expected a subset of ${lib.concatStringsSep ", " allFlags}";
             assert lib.assertMsg (
               nonBool == [ ]
             ) "flatnix-seccomp-filters.pathFor: flag(s) ${lib.concatStringsSep ", " nonBool} must be booleans";
+            assert lib.assertMsg (
+              !both
+            ) "flatnix-seccomp-filters.pathFor: userns and nsnomount exclude each other";
             "${drv}/${nameOf (lib.filter (f: attrs.${f} or false) allFlags)}.bpf";
         };
       }
@@ -127,7 +141,7 @@ let
         mkdir -p $out/pfc
         ${commands}
         n=$(ls $out/*.bpf | wc -l)
-        if [ "$n" != 32 ]; then echo "expected 32 filters, got $n" >&2; exit 1; fi
+        if [ "$n" != 48 ]; then echo "expected 48 filters, got $n" >&2; exit 1; fi
         for f in $out/*.bpf; do
           s=$(stat -c %s "$f")
           # BPF programs are arrays of 8-byte sock_filter structs
