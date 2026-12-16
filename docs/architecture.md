@@ -299,15 +299,21 @@ It re-declares `environment.systemPackages`, `users.users.<n>.packages`,
 (`wrapSystemdPackages`) with only `apply = map wrap`. This is legal because
 nixpkgs declares no `apply` on them (`lib/modules.nix` merges declarations
 and throws only on a second `apply`). The module also writes
-`environment.etc."flatnix/host.json"` and, when Home Manager's NixOS module
-is present, adds the HM module through `home-manager.sharedModules`.
+`environment.etc."flatnix/host.json"`, the generation's permission manifest
+`environment.etc."flatnix/permissions.json"` with an activation script that
+compares it with the running system's (`docs/updates.md` §2), and, when Home
+Manager's NixOS module is present, adds the HM module through
+`home-manager.sharedModules`.
 Options are listed in interfaces.md §5.
 
 Diagnostics (warnings, never errors): programs started by raw store path
 (user units, XDG autostart entries) that bypass a wrapped package;
 `apps.<name>` keys that match no package (with a "did you mean"); installed
 editors, game launchers and admin tools left unsandboxed only by the
-built-in excludes; and `defaultPolicy = "unsandboxed"`.
+built-in excludes; `defaultPolicy = "unsandboxed"`; a Flathub database
+older than `databaseMaxAgeDays`; and, with `permissionChanges.baseline`,
+apps whose Flathub permissions differ from it (an assertion with
+`baselineCheck = "error"`; `docs/updates.md`).
 
 ### 4.5 Home Manager module
 
@@ -1090,6 +1096,15 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
    if a real Flatpak with the same app ID is installed, both share `tmp`,
    `xdg-run` and `~/.var/app/<appId>`. This is intentional (same identity,
    so the data is shared) and documented for users.
+8. **eol-rebase data migration** (`run/appdata.rs`, `docs/updates.md` §3):
+   when the profile's `match.eolRebasedFrom` names the ID that Flathub
+   renamed the app from, the launcher handles `~/.var/app/<old>` before
+   it creates `~/.var/app/<appId>`, as Flatpak's `previous_ids` handling
+   does. If the new directory is missing, it renames the old one and
+   leaves a symlink `<old> -> <appId>`. Every previous directory that
+   exists is exposed read-write. A failure is only a warning. [+] An old ID
+   that is installed as a real Flatpak is skipped: its directory is
+   neither moved nor exposed.
 
 ### 6.2 `/.flatpak-info` content
 
@@ -1829,6 +1844,8 @@ root that each run their own `runScript`).
 | GL extension | **adapted** | host `/run/opengl-driver` (+32) and its closure, always mounted |
 | fonts, icons | **adapted** | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
 | ALSA configuration | **different** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
+| end-of-life apps, eol-rebase | **exact** (data migration) / **different** (notices) | renamed apps get the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
+| permission changes on update | **different** | no "Proceed?" prompt (a declarative switch has no point at which to ask): activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
 | app ID matching | **flatnix-only** | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons and metainfo only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4) |
 | Flatpak override files | **restrictions only** | grants in them are ignored (§6.11) |

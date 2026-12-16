@@ -29,7 +29,7 @@ Ground rules:
 |---|---|---|
 | `schemaVersion` | `1` | format version |
 | `appId` | app ID | the identity in `/.flatpak-info [Application] name`, `FLATPAK_ID`, `~/.var/app/<appId>`, the proxy's implicit `--own=<appId>.*`, the Wayland security context, the document portal `by-app/<appId>`, and the per-app `.flatpak/<appId>/` directory |
-| `match` | object | provenance (§1). Informational for the launcher |
+| `match` | object | provenance (§1). Informational for the launcher, except `eolRebasedFrom` |
 | `command` | object | executables and search paths (§2) |
 | `permissions` | object | the merged Flatpak permissions in normalized metadata form (§3) |
 | `storeClosure` | path | file of store paths to `--ro-bind` (§4) |
@@ -49,7 +49,11 @@ step: `override | metainfo | launchable | desktop-id | alias | heuristic | own-i
 `heuristic` is reserved and never produced: heuristic and prefix matches,
 and desktop/metainfo ID hits that the package's program names do not
 corroborate, are only listed in `heuristicCandidates` (architecture.md §5.2).
-`dbRef`, `dbCommit` and `dbGenerated` identify the DB record. `package`
+`dbRef`, `dbCommit` and `dbGenerated` identify the DB record.
+`eolRebasedFrom` is the ID that Flathub renamed the app from (`eolRebase`).
+It is the one `match` field the launcher acts on: it moves
+`~/.var/app/<eolRebasedFrom>` to `~/.var/app/<appId>` (docs/updates.md §3).
+`package`
 holds the original `name`, `pname`, `version`, `outputs` and `owner` (the
 group owner store path, which differs from `outputs.out` for aggregates).
 `desktopFiles` lists the desktop files sharing the profile, primary first.

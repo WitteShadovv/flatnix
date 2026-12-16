@@ -25,8 +25,34 @@ from the same `xa.data` cache. A full refresh takes about 10 HTTP requests and
 18 MB. The scrape itself takes ~8 s on a fast link (most of it is the 12 MB
 AppStream download, so it can take minutes on a slow one); `--validate` adds
 ~1 min of `flatpak remote-info` calls. You don't need thousands of per-app requests or
-the flathub.org API. The subsummary is checked against the sha256 in
-`summary.idx`. The OSTree objects are content-addressed by sha256.
+the flathub.org API.
+
+### What is verified, and what is not
+
+* Each subsummary is checked against the sha256 that `summary.idx` lists for
+  it, so the per-app metadata is exactly as trustworthy as `summary.idx`.
+* `summary.idx` itself is **not** verified against Flathub's GPG signature
+  (`summary.idx.sig`). It is trusted because it comes from
+  `https://dl.flathub.org` over TLS.
+* The AppStream objects (`.commit`, `.dirtree`, `.filez`) are **not**
+  checksummed. OSTree names its objects by their sha256, but `scrape.py` does
+  not recompute it, so a changed object is not detected. Those objects feed only
+  `desktop-id-index.json` (app ID resolution), never the permissions.
+* `--validate` compares a sample (15 fixed and 20 random apps) with what
+  `flatpak remote-info` reports. Flatpak verifies the remote's signature for
+  its own reads, using the key in `flathub.flatpakrepo`, which is itself fetched
+  over TLS. This is a spot check, not a verification of every entry.
+* Nothing changes the checked-in files without review. The weekly job
+  (`.github/workflows/db-update.yml`) proposes a pull request into
+  `development` that lists the apps whose permissions changed. A person merges
+  it.
+
+The remaining risk is a compromised or impersonated `dl.flathub.org` TLS
+endpoint, or a compromised CI runner, combined with a reviewer who misses the
+change. Verifying the signature of `summary.idx` and the checksums of the
+AppStream objects is planned (TODO.md, "Verify Flathub DB provenance").
+Once you use the data, `docs/updates.md` describes what flatnix shows when it
+changes: the database age, and the permission changes between generations.
 
 GVariant decoding uses the small pure-python deserializer in `gvariant.py`
 (stdlib only), so you don't need the `ostree` CLI, libostree or PyGObject. It

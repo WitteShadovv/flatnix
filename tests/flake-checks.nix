@@ -120,6 +120,11 @@ let
             type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
             default = { };
           };
+          # the permission manifest (docs/updates.md 2)
+          extraBuilderCommands = lib.mkOption {
+            type = lib.types.lines;
+            default = "";
+          };
           # the host-portal check of the default Spawn mode
           activation = lib.mkOption {
             type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
@@ -658,7 +663,10 @@ in
       .config.security.flatnix.spawn.available
     ) "eval-home-manager-stub: spawn.available is wrong";
     assert lib.assertMsg (
-      (hmIntercept "/usr/bin/flatpak").config.home.activation == { }
+      # (the permission diff of docs/updates.md 2 is the only other entry)
+      builtins.attrNames (hmIntercept "/usr/bin/flatpak").config.home.activation == [
+        "flatnixPermissions"
+      ]
     ) "eval-home-manager-stub: host-portal check with interceptFlatpakPortal";
     assert lib.assertMsg (
       lib.filter (a: !a.assertion) (hmIntercept "/usr/bin/flatpak").config.assertions == [ ]
@@ -1117,6 +1125,161 @@ in
         [ "$(cat ${userFailure}/testBuildFailure.exit)" = 1 ]
         touch $out
       '';
+
+  # docs/updates.md 1, 2 (evaluation only): the database age warning and
+  # the permissionChanges.baseline check, and the date arithmetic behind
+  # the age.
+  eval-updates =
+    let
+      glue = import (root + "/modules/wrap.nix") {
+        inherit lib pkgs;
+        cfg = enabled.config.security.flatnix;
+        hostClosures = { };
+      };
+      inherit (glue) daysOf dateOf;
+      withDb =
+        generated: extra:
+        mkSystem {
+          imports = [ extra ];
+          security.flatnix = {
+            enable = true;
+            database = p.flathub-db // {
+              meta' = p.flathub-db.meta' // {
+                inherit generated;
+              };
+            };
+          };
+        };
+      ageWarnings = sys: lib.filter (lib.hasInfix "databaseMaxAgeDays") sys.config.warnings;
+      old = withDb "2001-01-01T00:00:00Z" { };
+      oldOff = withDb "2001-01-01T00:00:00Z" { security.flatnix.databaseMaxAgeDays = null; };
+      calc = p.flathub-db.permissions."org.gnome.Calculator";
+      baseline = builtins.toFile "flatnix-baseline.json" (
+        builtins.toJSON {
+          kind = "flatnix-permissions";
+          schemaVersion = 1;
+          apps = {
+            # unchanged
+            "org.gnome.Calculator" = {
+              appId = "org.gnome.Calculator";
+              source = "flathub";
+              flathub = {
+                inherit (calc) context sessionBus systemBus;
+              };
+            };
+            # recorded without the network: the DB now grants it
+            "org.example.Widened" = {
+              appId = "org.gnome.Calculator";
+              source = "flathub";
+              flathub = {
+                context = calc.context // {
+                  shared = [ "ipc" ];
+                };
+                sessionBus = { };
+                systemBus = { };
+              };
+            };
+            "org.example.Gone" = {
+              appId = "org.example.Gone";
+              source = "flathub";
+              flathub = { };
+            };
+            # not a Flathub-based profile: not checked
+            "org.flatnix.swayimg" = {
+              appId = "org.flatnix.swayimg";
+              source = "strict";
+            };
+          };
+        }
+      );
+      withBaseline =
+        check:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            permissionChanges = {
+              inherit baseline;
+              baselineCheck = check;
+            };
+          };
+        };
+      warned = withBaseline "warn";
+      failed = withBaseline "error";
+      baselineWarnings = sys: lib.filter (lib.hasInfix "permissionChanges.baseline") sys.config.warnings;
+      failedAssertions = lib.filter (a: !a.assertion) failed.config.assertions;
+      text = lib.concatStringsSep "\n" (baselineWarnings warned);
+    in
+    assert lib.assertMsg (daysOf "1970-01-01" == 0) "eval-updates: daysOf epoch";
+    assert lib.assertMsg (daysOf "2000-03-01T00:00:00Z" == 11017) "eval-updates: daysOf 2000-03-01";
+    assert lib.assertMsg (daysOf "20261209" == daysOf "2026-12-09") "eval-updates: compact dates";
+    assert lib.assertMsg (daysOf "nope" == null) "eval-updates: daysOf garbage";
+    assert lib.assertMsg (lib.all (d: dateOf (daysOf d) == d) [
+      "1999-12-31"
+      "2000-02-29"
+      "2024-03-01"
+      "2026-12-14"
+    ]) "eval-updates: dateOf . daysOf is not the identity";
+    assert lib.assertMsg (
+      lib.length (ageWarnings old) == 1
+    ) "eval-updates: no age warning for a 2001 database: ${toString old.config.warnings}";
+    assert lib.assertMsg (ageWarnings oldOff == [ ]) "eval-updates: databaseMaxAgeDays = null warns";
+    # the vendored database is never older than the nixpkgs it is tested with
+    assert lib.assertMsg (ageWarnings enabled == [ ]) "eval-updates: the current database warns";
+    assert lib.assertMsg (
+      lib.length (baselineWarnings warned) == 1
+    ) "eval-updates: baseline warnings: ${toString warned.config.warnings}";
+    assert lib.assertMsg (lib.hasInfix "org.gnome.Calculator: +shared=network" text)
+      "eval-updates: ${text}";
+    assert lib.assertMsg (lib.hasInfix "org.example.Gone: no longer in the Flathub database" text)
+      "eval-updates: ${text}";
+    assert lib.assertMsg (
+      lib.length (lib.filter (lib.hasInfix "org.gnome.Calculator") (lib.splitString "\n" text)) == 1
+    ) "eval-updates: an unchanged app is listed: ${text}";
+    assert lib.assertMsg (!(lib.hasInfix "swayimg" text)) "eval-updates: strict app checked";
+    assert lib.assertMsg (
+      lib.length failedAssertions == 1 && baselineWarnings failed == [ ]
+    ) "eval-updates: baselineCheck = error does not fail exactly one assertion";
+    assert lib.assertMsg (
+      enabled.config.system.activationScripts ? flatnixPermissions
+    ) "eval-updates: no activation script";
+    assert lib.assertMsg (
+      enabled.config.environment.etc ? "flatnix/permissions.json"
+    ) "eval-updates: no /etc/flatnix/permissions.json";
+    evalCheck "eval-updates" enabled.config.system.build.flatnixPermissions.drvPath;
+
+  # docs/updates.md 2 (builds the wrappers of `consumer`): the manifest of
+  # a system and what flatnix-permissions-diff says when an update widens
+  # one app's sandbox and narrows another's.
+  permission-changes =
+    let
+      wider = mkSystem {
+        security.flatnix = {
+          enable = true;
+          apps.swayimg.permissions = [ "--share=network" ];
+          apps.gnome-calculator.permissions = [ "--unshare=network" ];
+        };
+      };
+      m1 = enabled.config.system.build.flatnixPermissions;
+      m2 = wider.config.system.build.flatnixPermissions;
+      tool = "${enabled.config.security.flatnix.package}/bin/flatnix-permissions-diff";
+    in
+    pkgs.runCommand "flatnix-permission-changes-test" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      jq -e '.kind == "flatnix-permissions" and .schemaVersion == 1' ${m1}
+      jq -e '.apps["org.gnome.Calculator"].source == "flathub"' ${m1}
+      jq -e '.apps["org.gnome.Calculator"].flathub.context.shared | index("network")' ${m1}
+      jq -e '[.apps[] | select(.package | startswith("swayimg"))][0].source == "strict"' ${m1}
+      # no store path is left in the manifest
+      ! grep -E '/nix/store/[0-9a-z]{32}-' ${m1}
+      ${tool} ${m1} ${m2} | tee diff.txt
+      grep -E '^  org\.flatnix\..*swayimg.*: WIDENED$' diff.txt
+      grep -A3 'swayimg' diff.txt | grep -F '+ shared=network'
+      grep -E '^  org\.gnome\.Calculator .*: narrowed$' diff.txt
+      grep -F '1 widened, 1 narrowed, 0 other changes, 0 new, 0 removed' diff.txt
+      ! ${tool} --exit-code ${m1} ${m2} >/dev/null
+      ${tool} --exit-code ${m2} ${m2}
+      ${tool} --json ${m1} ${m2} | jq -e 'map(.status) | sort == ["narrowed", "widened"]'
+      touch $out
+    '';
 
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.

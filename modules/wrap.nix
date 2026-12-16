@@ -142,6 +142,10 @@ let
       spawn = {
         inherit (cfg.spawn) available status;
       };
+    }
+    // {
+      # docs/updates.md 1 (reproducible: no current time)
+      databaseAge = databaseAgeWith false;
     };
 
   # The original of a wrapper; anything else (including nixpkgs wrappers that
@@ -267,6 +271,182 @@ let
     else
       "${n} (${appId}): ${lib.concatStringsSep " " kept}";
 
+  # ---------------------------------------------------------------------
+  # Updates and the Flathub DB (docs/updates.md). Pure evaluation has no
+  # clock: the reference date is the date of the nixpkgs the packages come
+  # from (the nixpkgs flake writes it into lib.trivial.versionSuffix,
+  # ".YYYYMMDD.<rev>"), or the current time in an impure evaluation.
+
+  # Days since 1970-01-01 of "YYYY-MM-DD..." or "YYYYMMDD" (days_from_civil,
+  # http://howardhinnant.github.io/date_algorithms.html), or null.
+  daysOf =
+    s:
+    let
+      m = builtins.match "([0-9]{4})-?([0-9]{2})-?([0-9]{2}).*" s;
+      int = i: lib.toIntBase10 (builtins.elemAt m i);
+      y0 = int 0;
+      mo = int 1;
+      d = int 2;
+      y = if mo <= 2 then y0 - 1 else y0;
+      era = y / 400;
+      yoe = y - era * 400;
+      mp = if mo > 2 then mo - 3 else mo + 9;
+      doy = (153 * mp + 2) / 5 + d - 1;
+      doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    in
+    if m == null then null else era * 146097 + doe - 719468;
+  # "YYYY-MM-DD" of a day number (civil_from_days).
+  dateOf =
+    days:
+    let
+      z = days + 719468;
+      era = z / 146097;
+      doe = z - era * 146097;
+      yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+      doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+      mp = (5 * doy + 2) / 153;
+      d = doy - (153 * mp + 2) / 5 + 1;
+      m = if mp < 10 then mp + 3 else mp - 9;
+      y = yoe + era * 400 + (if m <= 2 then 1 else 0);
+      pad = lib.fixedWidthNumber 2;
+    in
+    "${toString y}-${pad m}-${pad d}";
+  # The module system's `lib` carries the flake's date (nixosSystem passes
+  # nixpkgs.lib); `pkgs.lib` of a NixOS system does not ("pre-git"), that of
+  # a Home Manager configuration does.
+  nixpkgsDate = lib.findFirst (m: m != null) null (
+    map (v: builtins.match "\\.([0-9]{8})\\..*" v) [
+      lib.trivial.versionSuffix
+      pkgs.lib.trivial.versionSuffix
+    ]
+  );
+  nixpkgsDay = if nixpkgsDate == null then null else daysOf (builtins.head nixpkgsDate);
+  # Only in an impure evaluation (`builtins.currentTime` is absent in pure mode).
+  nowDay = if builtins ? currentTime then builtins.currentTime / 86400 else null;
+  dbMeta = cfg.database.meta' or { };
+  dbGenerated = dbMeta.generated or null;
+  # The age of the database against a reference date. `impure`: also use
+  # the current time (the warning; the report stays reproducible and uses
+  # the nixpkgs date only).
+  databaseAgeWith =
+    impure:
+    let
+      useNow = impure && nowDay != null && (nixpkgsDay == null || nowDay >= nixpkgsDay);
+      ref =
+        if useNow then
+          {
+            day = nowDay;
+            source = "the current time";
+          }
+        else if nixpkgsDay != null then
+          {
+            day = nixpkgsDay;
+            source = "the date of the nixpkgs you build with";
+          }
+        else
+          null;
+      genDay = if dbGenerated == null then null else daysOf dbGenerated;
+      days = if ref == null || genDay == null then null else ref.day - genDay;
+      maxDays = cfg.databaseMaxAgeDays;
+    in
+    {
+      generated = dbGenerated;
+      inherit days maxDays;
+      reference = if ref == null then null else dateOf ref.day;
+      referenceSource =
+        if ref != null then
+          ref.source
+        else if dbGenerated == null then
+          "the database has no generation date"
+        else
+          "pure evaluation of a nixpkgs without a date in lib.trivial.versionSuffix";
+      stale = days != null && maxDays != null && days > maxDays;
+    };
+
+  # permissionChanges.baseline (docs/updates.md 2): the Flathub permissions
+  # a reviewed manifest recorded against the current database. The keys and
+  # the archOverrides rule are those of launcher/src/permdiff.rs
+  # (flathub_permissions), which writes the manifests.
+  flathubKeys = [
+    "context"
+    "sessionBus"
+    "systemBus"
+    "usb"
+    "policy"
+  ];
+  flathubPermissions =
+    e:
+    let
+      ov = (e.archOverrides or { }).${broadArch} or { };
+    in
+    lib.filterAttrs (_: v: v != null) (
+      # an override's null drops the key (`or` keeps a present null)
+      lib.genAttrs flathubKeys (k: ov.${k} or e.${k} or null)
+    );
+  listDelta =
+    key: old: new:
+    map (x: "+${key}=${toString x}") (lib.subtractLists old new)
+    ++ map (x: "-${key}=${toString x}") (lib.subtractLists new old);
+  busDelta =
+    what: old: new:
+    lib.concatMap (
+      n:
+      let
+        a = old.${n} or "none";
+        b = new.${n} or "none";
+      in
+      lib.optional (a != b) "${what} ${n}: ${a} -> ${b}"
+    ) (lib.unique (builtins.attrNames old ++ builtins.attrNames new));
+  flathubDelta =
+    old: new:
+    let
+      oc = old.context or { };
+      nc = new.context or { };
+    in
+    lib.concatMap (k: listDelta k (oc.${k} or [ ]) (nc.${k} or [ ])) (
+      lib.unique (builtins.attrNames oc ++ builtins.attrNames nc)
+    )
+    ++ busDelta "sessionBus" (old.sessionBus or { }) (new.sessionBus or { })
+    ++ busDelta "systemBus" (old.systemBus or { }) (new.systemBus or { })
+    ++ lib.optional ((old.usb or null) != (new.usb or null)) "usb changed"
+    ++ lib.optional ((old.policy or null) != (new.policy or null)) "policy changed";
+  baselineFile = cfg.permissionChanges.baseline;
+  baselineManifest = if baselineFile == null then null else lib.importJSON baselineFile;
+  baselineChanges =
+    if baselineManifest == null then
+      [ ]
+    else if (baselineManifest.kind or null) != "flatnix-permissions" then
+      [ "${toString baselineFile} is not a flatnix permissions manifest" ]
+    else
+      lib.filter (x: x != null) (
+        lib.mapAttrsToList (
+          key: a:
+          let
+            id = a.appId or key;
+            e = broadDb.${id} or null;
+            delta = flathubDelta a.flathub (flathubPermissions e);
+            renamed = lib.optional (e != null && e ? eolRebase) "renamed on Flathub (${e.eolRebase})";
+          in
+          if (a.source or null) != "flathub" || !(a ? flathub) then
+            null
+          else if e == null then
+            "${id}: no longer in the Flathub database"
+          else if delta == [ ] && renamed == [ ] then
+            null
+          else
+            "${id}: ${lib.concatStringsSep " " (delta ++ renamed)}"
+        ) (baselineManifest.apps or { })
+      );
+
+  baselineMessage = manifestPath: ''
+    security.flatnix: the Flathub permissions of these apps differ from
+    `permissionChanges.baseline` (${toString baselineFile}):
+      ${lib.concatStringsSep "\n  " baselineChanges}
+    Review them (the activation output and `flatnix-permissions-diff` show
+    the effective change of each sandbox), then refresh the baseline from
+    ${manifestPath} of the new generation.
+  '';
+
   # Store-path references in a value (string, list, path, null), as the
   # derivation paths of its string context. Errors count as no reference.
   contextDrvs =
@@ -335,6 +515,84 @@ in
     zypakRequests
     zypakByDefault
     ;
+
+  # docs/updates.md 1: the database age for the warning (with the current
+  # time in an impure evaluation).
+  databaseAge = databaseAgeWith true;
+  # docs/updates.md 2: [ "appId: change ..." ] against permissionChanges.baseline.
+  inherit baselineChanges;
+  # the date arithmetic (tests/flake-checks.nix eval-updates)
+  inherit daysOf dateOf;
+  # The warnings and assertions of both modules (docs/updates.md 1, 2).
+  # `manifestPath`: where the generation's manifest is, for the messages.
+  updateWarnings =
+    manifestPath:
+    let
+      age = databaseAgeWith true;
+    in
+    lib.optional age.stale ''
+      security.flatnix: the Flathub permission database was generated
+      ${age.generated}, ${toString age.days} days before ${age.reference}
+      (${age.referenceSource}); `databaseMaxAgeDays` is ${toString age.maxDays}.
+      Its permissions may no longer match the apps you install (permissions
+      Flathub added or removed since then are missing). Update the flatnix
+      input (e.g. `nix flake update flatnix`) or refresh the database
+      (db/README.md). `security.flatnix.databaseMaxAgeDays = null` turns
+      this check off.
+    ''
+    ++ lib.optional (baselineChanges != [ ] && cfg.permissionChanges.baselineCheck == "warn") (
+      baselineMessage manifestPath
+    );
+  updateAssertions = manifestPath: [
+    {
+      assertion = baselineChanges == [ ] || cfg.permissionChanges.baselineCheck != "error";
+      message = baselineMessage manifestPath;
+    }
+  ];
+
+  # The permission manifest of a generation (docs/updates.md 2): the
+  # profiles of the flatnix wrappers among `packages` (the hooked lists),
+  # written by flatnix-permissions-diff at build time. Only the outputs a
+  # profile can be in (the installed ones) are read.
+  permissionsManifest =
+    packages:
+    let
+      wrappers = lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages;
+      outs =
+        p:
+        let
+          u = p.unwrapped or p;
+        in
+        if p.outputSpecified or false then
+          [ p ]
+        else
+          map (o: p.${o} or p) (u.meta.outputsToInstall or [ (builtins.head (u.outputs or [ "out" ])) ]);
+      roots = lib.unique (map toString (lib.concatMap outs wrappers));
+    in
+    pkgs.runCommand "flatnix-permissions.json"
+      {
+        roots = lib.concatStringsSep "\n" roots + "\n";
+        passAsFile = [ "roots" ];
+        preferLocalBuild = true;
+        allowSubstitutes = false;
+      }
+      ''
+        ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" \
+          --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${broadArch} \
+          ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
+      '';
+  # The command on PATH (passthru.flatnixSkip: never wrapped itself).
+  permissionsDiffTool =
+    pkgs.runCommand "flatnix-permissions-diff"
+      {
+        passthru.flatnixSkip = true;
+        meta.mainProgram = "flatnix-permissions-diff";
+        preferLocalBuild = true;
+      }
+      ''
+        mkdir -p $out/bin
+        ln -s ${cfg.package}/bin/flatnix-permissions-diff $out/bin/
+      '';
 
   # The function used by every `apply` hook. Identity when disabled, and for
   # every element that is not a derivation (strings, paths, mkIf leftovers).

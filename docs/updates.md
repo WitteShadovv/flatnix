@@ -1,0 +1,266 @@
+# Updates and the Flathub database
+
+flatnix takes each app's default permissions from a vendored snapshot of
+Flathub's metadata (`db/`). When you update nixpkgs, flatnix or the
+snapshot, an app's sandbox can change without you asking for it. Flatpak
+covers this with its "New permissions" prompt and its end-of-life handling.
+This document describes what flatnix does instead:
+
+1. how old the database is, shown in the report and as a warning;
+2. which sandboxes a new generation widens or narrows, shown on activation,
+   by `flatnix-permissions-diff`, and optionally checked at evaluation time
+   against a baseline;
+3. what happens to apps that Flathub marks end-of-life or renames (EOL
+   notices, and moving the data in `~/.var/app`).
+
+Which checks are applied to the downloaded data itself is described in
+[`db/README.md`](../db/README.md#what-is-verified-and-what-is-not).
+
+## 1. Database age
+
+**What.** The report (`system.build.flatnixReport`, Home Manager:
+`home.flatnixReport`) starts with a line like this:
+
+```
+Flathub database: generated 2026-12-14T07:41:51Z (4198 apps); 5 days newer than 2026-12-09 (the date of the nixpkgs you build with)
+```
+
+Evaluation warns when the database was generated more than
+`security.flatnix.databaseMaxAgeDays` days (default **90**) before the
+reference date.
+
+**Reference date.** Pure evaluation (flakes) has no clock. The reference is
+the date of the nixpkgs you build with: the nixpkgs flake records it in
+`lib.trivial.versionSuffix` (`.YYYYMMDD.<rev>`). In an impure evaluation
+(`--impure`, or channels without flakes) the current time is used when it is
+later. The report always uses the nixpkgs date, so it stays reproducible. A
+nixpkgs that is not a flake and is evaluated purely gives no reference date.
+The report then says "age unknown" and nothing is checked.
+
+**Risk.** A database that is much older than the apps you install no longer
+describes them. Permissions that Flathub added after the snapshot (an app
+that now needs a portal or a device) are missing, so the app breaks.
+Permissions that Flathub removed are still granted, so the sandbox is wider
+than Flathub's.
+
+**Default and why.** 90 days. CI refreshes the database every week, and a
+reviewed pull request brings each refresh into `development`, so a current
+flatnix is rarely more than a few weeks behind. Ninety days leaves room for
+pinned or slow-moving flatnix inputs, and still warns before the gap between
+the apps and their permissions grows to a whole nixpkgs release (six months).
+
+**Who is affected.** Configurations that update nixpkgs but keep an old
+flatnix input. If you update neither, nothing warns: the apps are as old as
+the database.
+
+**How to choose.**
+
+| setting | when |
+|---|---|
+| `databaseMaxAgeDays = 90;` (default) | most systems |
+| `databaseMaxAgeDays = 30;` | you follow nixos-unstable closely and update flatnix with it |
+| `databaseMaxAgeDays = null;` | you pin flatnix on purpose and review the database yourself |
+
+**Recommended.** Keep the default and update the flatnix input together
+with nixpkgs (`nix flake update`).
+
+**Evidence.** `tests/flake-checks.nix` `eval-updates`: a database dated
+2001 warns, `null` does not, and the vendored database does not warn with the
+nixpkgs it is tested with. The date arithmetic is tested against known dates
+(`daysOf`, `dateOf` in `modules/wrap.nix`). `lib/tests/test_mkprofile.py`
+`UpdateTrust.test_database_lines` tests the report lines.
+
+## 2. Permission changes between generations
+
+### 2.1 The manifest
+
+Every generation records the sandboxes it contains:
+
+- NixOS: `/etc/flatnix/permissions.json`, also
+  `<system>/etc/flatnix/permissions.json` in every generation, for example
+  `/nix/var/nix/profiles/system-42-link` or `./result`, and
+  `system.build.flatnixPermissions`;
+- Home Manager: `<generation>/flatnix-permissions.json`, next to
+  `home-files`.
+
+`flatnix-permissions-diff --write-manifest` writes it at build time from the
+profiles of the generation's wrappers. It reads the wrappers of
+`environment.systemPackages`, `users.users.*.packages` and `home.packages`,
+GUI apps and cli sandboxes alike. Per app it records the merged
+permissions and options that the launcher applies, the base layer
+(`flathub`, `strict`, `empty`) and the package name. For apps based on a
+Flathub entry it also records that entry's own permissions (`flathub`),
+which the baseline check (2.3) uses. Store paths are replaced by
+`/nix/store/<path>`: they change on every update and never widen a sandbox,
+because the store is world-readable. Building the manifest needs no
+network and no import-from-derivation. It costs one small derivation per
+generation.
+
+The manifest is world-readable, like everything in `/etc`. It shows which
+sandboxed apps are installed, including those in `users.users.<name>.packages`,
+and their permissions. Other local users can already see that, because
+`/etc/profiles/per-user/<name>` and the store are world-readable.
+
+### 2.2 On activation, and on demand
+
+With `permissionChanges.onActivation = true` (the default), activation
+compares the running generation's manifest with the new one. This covers
+`nixos-rebuild switch`, `test` and `dry-activate`, and `home-manager
+switch`. It prints the apps whose sandbox changed:
+
+```
+flatnix: sandbox permission changes (/run/current-system -> this generation):
+  org.example.Viewer (viewer-1.2 -> viewer-1.3): WIDENED
+      + shared=network
+      ~ sessionBus org.freedesktop.secrets: (unset) -> talk
+  org.gnome.Calculator (gnome-calculator-49.1): narrowed
+      - shared=network
+  1 widened, 1 narrowed, 0 other changes, 0 new, 0 removed
+```
+
+The rules:
+
+- **Widened**: a grant was added (`+ shared=network`), a restriction was
+  removed (`- filesystems=!~/.ssh`), a bus name was raised
+  (`see < talk < own`), or an option was relaxed. The options that count are
+  `x11` (`deny < wayland-preferred < flatpak`), `spawn`
+  (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
+  (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
+  `hostTheming` and `a11yBus`.
+- **Narrowed** is the opposite.
+- **Changed** means only environment variables, other options, cli sandbox
+  settings or the base layer changed.
+
+Apps that were added or removed are listed as such. An app that Flathub
+renamed (section 3) is compared with its entry under the old ID. A version
+bump alone is not a change. Nothing is printed when nothing changed, on the
+first activation of a generation that has a manifest, and at boot. The
+comparison never fails the activation.
+
+The same comparison works for any two generations, or before you switch:
+
+```sh
+nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
+flatnix-permissions-diff /nix/var/nix/profiles/system-41-link /nix/var/nix/profiles/system-42-link
+flatnix-permissions-diff --json OLD NEW        # machine-readable
+flatnix-permissions-diff --exit-code OLD NEW   # exit 1 if an app was added or widened
+```
+
+`flatnix-permissions-diff` is installed with `security.flatnix.enable`.
+
+**Trade-off.** This is a notice, not Flatpak's "Proceed?" prompt. A
+declarative switch has no point at which to ask. To review before you
+switch, use `dry-activate` or `nixos-rebuild build` with
+`flatnix-permissions-diff`. To make an unreviewed change fail the
+evaluation, use the baseline (2.3).
+
+### 2.3 Baseline check at evaluation time (optional)
+
+```nix
+security.flatnix.permissionChanges = {
+  baseline = ./flatnix-permissions.json;  # a copy of /etc/flatnix/permissions.json
+  baselineCheck = "warn";                 # or "error"
+};
+```
+
+At evaluation time, for every app in the baseline whose base layer is a
+Flathub entry, flatnix compares the Flathub permissions that the baseline
+recorded with the current database's entry for that app ID. It compares
+`context`, `sessionBus`, `systemBus`, `usb` and `policy`, after
+`archOverrides`. It lists every app whose entry changed, was renamed
+(`eolRebase`) or disappeared:
+
+```
+security.flatnix: the Flathub permissions of these apps differ from
+`permissionChanges.baseline` (/nix/store/…-flatnix-permissions.json):
+  org.gnome.Calculator: +shared=network
+```
+
+`baselineCheck = "error"` turns the warning into a failed assertion.
+
+**What it covers and what it does not.** It only reads the database and your
+file, so it works before anything is built, without network and without
+import-from-derivation. Because the app ID of a package is only known at
+build time, it only covers the Flathub layer of the apps in the baseline.
+These changes are not covered, and activation and `flatnix-permissions-diff`
+show them instead:
+
+- changes of your own `apps.*` settings;
+- a package that now resolves to another app ID;
+- newly installed apps;
+- changes of flatnix's own policy layers.
+
+**Who should use it.** Configurations that update flatnix unattended (CI,
+auto-upgrade) and want a Flathub permission change to stop the update until
+someone reviews it. Use `baselineCheck = "error"` for them. Refresh the file
+after the review: copy `/etc/flatnix/permissions.json` of the new
+generation.
+
+**Default.** No baseline, so nothing is checked.
+
+**Evidence.** `tests/flake-checks.nix` `eval-updates` covers a changed
+entry, a removed one, an unchanged one, a strict app that is not checked,
+and `error` mode. `permission-changes` builds two systems and diffs their
+manifests: one app widened, one narrowed, `--exit-code` and `--json`.
+`launcher/src/permdiff.rs` and `launcher/tests/permissions_diff_cli.rs`
+hold the unit tests (classification, store-path normalization,
+`archOverrides`, renamed apps, activation mode).
+
+## 3. End-of-life apps and renamed apps
+
+Flathub marks an app end-of-life (`eol`, with a message), and sometimes
+renames it: the old ID's entry then points to the new one (`eolRebase`).
+When a package matches the old ID, flatnix follows the rename once, so the
+app gets the new ID and the new entry's permissions. The profile records
+`match.eolRebasedFrom`.
+
+### 3.1 Notices in the report
+
+```
+org.example.New  method=desktop-id source=flathub  (NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>); data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch)
+org.example.Gone method=metainfo   source=flathub  (NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
+```
+
+`report.json` has the same data in each group's `eol`
+(`{message, rebasedFrom, rebasedMessage}`).
+
+### 3.2 Data migration
+
+Without migration, a database refresh that renames an app would make its
+data look lost: the app would start with an empty `~/.var/app/<new>`. At
+launch, `flatnix-run` therefore does what Flatpak does
+(`common/flatpak-run.c`, its `previous_ids` handling;
+`launcher/src/run/appdata.rs`):
+
+- When `~/.var/app/<new>` does not exist and `~/.var/app/<old>` does, it
+  renames the old directory to the new name. It leaves a relative symlink
+  `<old> -> <new>` in its place and prints one warning saying so.
+- Every previous directory that exists is exposed read-write in the
+  sandbox, as Flatpak does, so absolute paths that the app stored under the
+  old name keep working.
+- A failed migration is a warning, never a failed launch.
+- An existing `~/.var/app/<new>` is never replaced. A symlink to the new
+  name is never moved again.
+
+**Deviation from Flatpak.** If the old ID is installed as a real Flatpak
+(user or system installation), its directory is neither moved nor exposed.
+Flatpak only ever migrates its own app. Here the old directory can belong
+to an installed Flatpak of the old ID, whose data must stay its own. This is
+the same rule that keeps an unverified app ID from taking over an installed
+Flatpak's identity (`architecture.md` §6.1).
+
+**Risk.** The data moves. Backups or scripts that name `~/.var/app/<old>`
+keep working through the symlink. Tools that do not follow symlinks see a
+link instead of a directory.
+
+**How to opt out for one app.** Pin the old ID:
+`security.flatnix.apps.<name>.appId = "<old ID>";`. An explicit app ID is
+not followed through `eolRebase`, so the app keeps its old ID and data, and
+gets the old entry's (frozen) permissions. To undo a migration, remove the
+symlink and rename the directory back, then pin the old ID.
+
+**Evidence.** The unit tests in `launcher/src/run/appdata.rs` cover moving
+the directory, the relative symlink, an existing new directory, a dangling
+symlink to the new name, the most recent of several previous IDs, an
+installed Flatpak of the old ID, dry runs and invalid IDs.
+`lib/tests/test_mkprofile.py` `UpdateTrust` covers the report notices.

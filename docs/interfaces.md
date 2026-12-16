@@ -449,6 +449,10 @@ names under `security.flatnix`.
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; package compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a Flathub `filesystems=home`/`host`/`host-os`/`host-root` grant not revoked by overrides |
+| `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub DB is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; impure evaluation: the current time when later); `null` = off (updates.md §1) |
+| `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
+| `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current DB (updates.md §2.3) |
+| `permissionChanges.baselineCheck` | enum `"warn"` `"error"` | `"warn"` | a baseline difference is a warning or a failed assertion |
 | `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these (ignores no-gui, system-component and builtin excludes, but not `exclude`). On NixOS they are also added to `environment.systemPackages`; in HM, to `home.packages` |
 | `fhs.enable` | bool | `true` | FHS mode for `buildFHSEnv` packages (architecture.md 5.10); `false` passes them through (reason `fhs-disabled`). NixOS warns when a wrapped multi-arch FHS package is installed without `hardware.graphics.enable32Bit` |
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
@@ -523,6 +527,13 @@ group whose `apps.<name>.spawn` is `sandbox` or `all` is marked
 `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`
 (access from `spawn.defaultAccess` alone is not: the `Spawn:` line covers
 every app).
+`report.json`'s top-level `database` is `{ generated, age }` (`age`:
+`{ generated, days, maxDays, reference, referenceSource, stale }` from the
+modules, or null), and `report.txt` has a `Flathub database: generated …`
+line after the `Spawn:` line, followed by a `CHECK` line when the database is
+older than `databaseMaxAgeDays` (updates.md §1). Each group carries `eol`
+(`{ message, rebasedFrom?, rebasedMessage? }` or null), marked `NOTE` in
+`report.txt` (updates.md §3).
 The NixOS report ends with one section per Home Manager user that loads the flatnix
 module (`=== Home Manager user <name> (…) ===` in `report.txt`, `sections`
 in `report.json`).
@@ -537,6 +548,15 @@ NixOS module behaviour:
   applies).
 * `environment.etc."flatnix/host.json".source`: generated with closureInfo
   roots as in architecture.md §6.4.
+* With `enable`: `environment.etc."flatnix/permissions.json".source` (also
+  `system.build.flatnixPermissions`), the permission manifest of the hooked
+  package lists written by `flatnix-permissions-diff --write-manifest`; the
+  activation script `flatnixPermissions` (`supportsDryActivation`) compares
+  it with `/run/current-system`'s; `flatnix-permissions-diff` in
+  `environment.systemPackages` (updates.md §2). Home Manager links the
+  manifest as `<generation>/flatnix-permissions.json`
+  (`home.extraBuilderCommands`) and compares `$oldGenPath` with
+  `$newGenPath` after `linkGeneration`.
 * `lib.optionalAttrs (options ? home-manager)` adds
   `home-manager.sharedModules = [ ../modules/home-manager.nix ]` with defaults
   taken from the NixOS config.

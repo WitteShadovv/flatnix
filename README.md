@@ -44,6 +44,7 @@ storage therefore work as they do for Flatpak apps.
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Theming](#theming)
 - [Debugging](#debugging)
+- [Updates and permission changes](#updates-and-permission-changes)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
 - [Using the library directly](#using-the-library-directly)
 - [Development](#development)
@@ -682,6 +683,10 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | `false` | one informational warning listing apps that keep a Flathub home/host filesystem grant |
+| `databaseMaxAgeDays` | `90` | warn when the Flathub database is this many days older than the nixpkgs you build with (impure evaluation: the current time); `null` = off ([Updates](#updates-and-permission-changes)) |
+| `permissionChanges.onActivation` | `true` | print the sandboxes a new generation widens, narrows, adds or removes when it is activated |
+| `permissionChanges.baseline` | `null` | a reviewed copy of `/etc/flatnix/permissions.json`: warn at evaluation time when an app's Flathub permissions differ from it |
+| `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a baseline difference |
 | `extraPackagesToWrap` | `[ ]` | force-wrap (and install) these, ignoring heuristics and built-in excludes |
 | `fhs.enable` | `true` | sandbox `buildFHSEnv` packages in FHS mode (`false`: pass them through) |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
@@ -1181,6 +1186,34 @@ override:
 The differential probe in [`tests/probe/`](tests/probe/README.md) compares
 what an app sees under flatnix and under real Flatpak.
 
+## Updates and permission changes
+
+An update of nixpkgs, flatnix or its Flathub database can change an app's
+sandbox. Flatpak asks "New permissions ... Proceed?"; flatnix shows the
+change instead ([`docs/updates.md`](docs/updates.md)):
+
+- The report starts with the database's generation date, and evaluation
+  warns when the database is more than `databaseMaxAgeDays` (90) days older
+  than the nixpkgs you build with.
+- Every generation records its sandboxes in `/etc/flatnix/permissions.json`
+  (Home Manager: `<generation>/flatnix-permissions.json`). Activation prints
+  the apps whose sandbox widened, narrowed, appeared or disappeared, and
+  `flatnix-permissions-diff` compares any two generations. It works before
+  a switch too:
+
+  ```sh
+  nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
+  ```
+
+- Optionally, `permissionChanges.baseline = ./flatnix-permissions.json;`
+  (a reviewed copy of the manifest) makes evaluation warn, or fail with
+  `baselineCheck = "error"`, when an app's Flathub permissions changed.
+- Apps that Flathub marks end-of-life or renames are marked in the report.
+  A renamed app's data in `~/.var/app/<old ID>` moves to the new ID at its
+  first launch, with a symlink left behind, as Flatpak does. The exception
+  is data that belongs to an installed Flatpak of the old ID, which is left
+  alone.
+
 ## Refreshing the Flathub database
 
 `db/*.json` is a vendored snapshot of Flathub's built app metadata, taken
@@ -1192,8 +1225,9 @@ nix run .#flathub-db-update -- db            # scrape and swap in the new files
 nix run .#flathub-db-update -- db --validate # also cross-check a sample against `flatpak remote-info`
 ```
 
-Then review the diff, run `nix flake check`, and commit. The format is
-described in [`db/README.md`](db/README.md). Wrappers read the DB at build
+Then review the diff, run `nix flake check`, and commit. The format, and
+what is and is not verified about the download, are described in
+[`db/README.md`](db/README.md). Wrappers read the DB at build
 time, so a refresh rebuilds all wrappers. They are small.
 
 ## Using the library directly

@@ -1159,6 +1159,89 @@ in
       // dflt [ "warnBroadGrants" ] false null
     );
 
+    databaseMaxAgeDays = mkOption (
+      {
+        type = types.nullOr types.ints.positive;
+        example = 30;
+        description = ''
+          Warn at evaluation time when the Flathub permission database
+          (`database`) was generated more than this many days before the
+          reference date: the date of the nixpkgs you build with (from
+          `lib.trivial.versionSuffix`, set by the nixpkgs flake), or the
+          current time in an impure evaluation, whichever is later. A
+          database that old no longer describes the apps you install:
+          permissions Flathub added or removed since then are missing. The
+          report (${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"})
+          always shows when the database was generated. Without a reference
+          date (pure evaluation of a nixpkgs that is not a flake) nothing is
+          checked. `null` turns the check off. See `docs/updates.md`.
+        '';
+      }
+      // dflt [ "databaseMaxAgeDays" ] 90 null
+    );
+
+    permissionChanges = {
+      onActivation = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Print, when a new generation is activated
+            (${
+              if isNixOS then "`nixos-rebuild switch`, `test` and `dry-activate`" else "`home-manager switch`"
+            }), the sandboxed apps whose permissions were added, widened,
+            narrowed or removed compared with the running generation. The
+            comparison reads the permission manifests of both generations
+            (${
+              if isNixOS then "`/etc/flatnix/permissions.json`" else "`<generation>/flatnix-permissions.json`"
+            }), needs no network and never fails the activation.
+            `flatnix-permissions-diff OLD NEW` shows the same for any two
+            generations or a build result. See `docs/updates.md`.
+          '';
+        }
+        // dflt [ "permissionChanges" "onActivation" ] true null
+      );
+
+      baseline = mkOption (
+        {
+          type = types.nullOr types.path;
+          example = literalExpression "./flatnix-permissions.json";
+          description = ''
+            A permission manifest you reviewed (a copy of
+            ${
+              if isNixOS then "`/etc/flatnix/permissions.json`" else "`<generation>/flatnix-permissions.json`"
+            }, kept with your configuration). At evaluation time, for every
+            app in it whose base layer is a Flathub entry, the Flathub
+            permissions in the current `database` are compared with the
+            ones the baseline recorded, and every app whose Flathub entry
+            changed or disappeared is listed (`baselineCheck`). This catches
+            permission changes that a flatnix or database update brings
+            before anything is built. It covers the Flathub layer only:
+            changes of your own `apps.*` settings, of the app ID that a
+            package resolves to and newly installed apps are shown at
+            activation (`onActivation`) and by `flatnix-permissions-diff`.
+            Refresh the file after reviewing the changes.
+          '';
+        }
+        // dflt [ "permissionChanges" "baseline" ] null null
+      );
+
+      baselineCheck = mkOption (
+        {
+          type = types.enum [
+            "warn"
+            "error"
+          ];
+          description = ''
+            What a Flathub permission change against `baseline` does:
+            `warn` (an evaluation warning) or `error` (a failed assertion,
+            for configurations that must not pick up new permissions
+            unreviewed).
+          '';
+        }
+        // dflt [ "permissionChanges" "baselineCheck" ] "warn" null
+      );
+    };
+
     exclude = mkOption {
       type = types.listOf (types.either types.str types.package);
       default = [ ];
