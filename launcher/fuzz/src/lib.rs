@@ -172,6 +172,31 @@ pub fn keyfile_glib(data: &[u8]) {
     }
 }
 
+/// [feature glib] An override file: `overrides::check_keyfile_syntax`
+/// accepts exactly what `g_key_file_load_from_data` loads (Flatpak's
+/// `flatpak_load_override_keyfile`), so a file that stops `flatpak run`
+/// stops the launch too, and no other; a loaded layer survives the
+/// context round trips.
+#[cfg(feature = "glib")]
+pub fn overrides_glib(data: &[u8]) {
+    let Ok(s) = std::str::from_utf8(data) else { return };
+    if s.contains('\0') {
+        return;
+    }
+    let mine = flatnix::overrides::check_keyfile_syntax(s);
+    let glib = glib_ffi::load(s).is_some();
+    // The one known difference, failing closed: a locale suffix with
+    // non-ASCII letters, which GLib takes (keyfile::is_glib_key_name).
+    let non_ascii_locale = matches!(&mine, Err(e) if e.contains("invalid key name")) && !s.is_ascii();
+    if !(glib && non_ascii_locale) {
+        assert_eq!(mine.is_ok(), glib, "{:?}: {:?}", s, mine);
+    }
+    let mut dropped = Vec::new();
+    if let Ok(c) = flatnix::overrides::load_layer("f", s, &mut dropped) {
+        context_roundtrips(&c);
+    }
+}
+
 /// [feature glib] The typed setters and `to_data` write what libglib's
 /// write, byte for byte, for every name flatnix writes (it refuses more
 /// names than GLib: `keyfile::is_key_name`).

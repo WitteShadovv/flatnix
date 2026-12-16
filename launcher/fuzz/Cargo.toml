@@ -18,7 +18,7 @@ path = "src/lib.rs"
 
 [features]
 # Differential targets against libglib-2.0 itself (keyfile_glib,
-# keyfile_write_glib); the fuzz shell has it. README.md.
+# keyfile_write_glib, overrides_glib); the fuzz shell has it. README.md.
 glib = []
 
 [dependencies]
@@ -121,6 +121,14 @@ required-features = ["glib"]
 [[bin]]
 name = "keyfile_write_glib"
 path = "fuzz_targets/keyfile_write_glib.rs"
+test = false
+doc = false
+bench = false
+required-features = ["glib"]
+
+[[bin]]
+name = "overrides_glib"
+path = "fuzz_targets/overrides_glib.rs"
 test = false
 doc = false
 bench = false
