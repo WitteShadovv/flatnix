@@ -1046,6 +1046,23 @@ ESCAPE_BUS_NAMES = (
     "org.freedesktop.Flatpak",
     # StartTransientUnit on the user manager
     "org.freedesktop.systemd1",
+    # Desktop-shell and compositor services that run code or inject input
+    # for their caller (security audit 2026-12-16). Talking to a name
+    # reaches every interface of the connection that owns it, so the
+    # shell's own name is enough to reach its extension API.
+    # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
+    "org.gnome.Shell",
+    # Mutter remote desktop: keyboard and pointer input into any window
+    "org.gnome.Mutter.RemoteDesktop",
+    # KWin: /Scripting loads scripts that call D-Bus as KWin
+    "org.kde.KWin",
+    "org.kde.kwin",
+    # Plasma shell: evaluateScript
+    "org.kde.plasmashell",
+    # KLauncher: starts programs; KRunner: runs commands
+    "org.kde.klauncher5",
+    "org.kde.klauncher6",
+    "org.kde.krunner",
 )
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
@@ -1054,21 +1071,109 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
-# writable host locations whose contents the host executes later
-_PERSIST_FS_RE = re.compile(
-    r"^(xdg-config|~/\.config)/(autostart|systemd|environment\.d)(/|$)"
-    r"|^(xdg-data|~/\.local/share)/(applications|systemd)(/|$)"
-    r"|^~/\.(bashrc|bash_profile|profile|zshrc|zprofile|zshenv)$"
-)
+# Writable host locations whose contents host programs execute or load
+# later, by base directory: a grant of one of them, of something below one,
+# or of a directory between the base and one of them is an escape. (A grant
+# of a whole base directory, xdg-config or xdg-data or home, is reported as
+# a broad grant instead: BROAD_FILESYSTEMS.)
+PERSIST_LOCATIONS = {
+    "home": (
+        # shell, X and PAM start-up files
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+        ".xprofile",
+        ".xinitrc",
+        ".xsession",
+        ".xsessionrc",
+        ".pam_environment",
+        # on PATH in many setups
+        ".local/bin",
+        # git's pager/fsmonitor/hooksPath, ssh's ProxyCommand/Match exec,
+        # gpg-agent's pinentry-program
+        ".gitconfig",
+        ".ssh",
+        ".gnupg",
+    ),
+    "xdg-config": (
+        "autostart",
+        "systemd",
+        "environment.d",
+        "plasma-workspace",
+        "git",
+        "fish",
+    ),
+    "xdg-data": (
+        "applications",
+        "systemd",
+        # session-bus activation files
+        "dbus-1",
+        "gnome-shell/extensions",
+        # Flatpak's user installation: exports and overrides
+        "flatpak",
+        "kservices5",
+        "kservices6",
+        "kio/servicemenus",
+        "plasma",
+        "kwin",
+        "nautilus/scripts",
+    ),
+}
+
+
+def _home_relative(fs):
+    """(base, relative path) of a filesystem key in the home directory:
+    base is xdg-config, xdg-data (default locations included) or home; None
+    for anything else."""
+    if fs in ("xdg-config", "~/.config"):
+        return "xdg-config", ""
+    if fs in ("xdg-data", "~/.local/share"):
+        return "xdg-data", ""
+    if fs in ("home", "~/.local"):
+        return "home", ""  # whole, or every base at once: broad
+    for pre, base in (
+        ("xdg-config/", "xdg-config"),
+        ("xdg-data/", "xdg-data"),
+        ("~/.config/", "xdg-config"),
+        ("~/.local/share/", "xdg-data"),
+        ("~/", "home"),
+    ):
+        if fs.startswith(pre):
+            return base, fs[len(pre) :]
+    return None
+
+
+def persist_location(fs):
+    """The PERSIST_LOCATIONS entry that grant `fs` reaches (as `base/rel`),
+    or None."""
+    hr = _home_relative(fs)
+    if hr is None or hr[1] == "":
+        return None
+    base, rel = hr
+    locs = list(PERSIST_LOCATIONS[base])
+    if base == "home":
+        locs += [".config/" + x for x in PERSIST_LOCATIONS["xdg-config"]]
+        locs += [".local/share/" + x for x in PERSIST_LOCATIONS["xdg-data"]]
+    for loc in locs:
+        if rel == loc or rel.startswith(loc + "/") or loc.startswith(rel + "/"):
+            return f"{base}/{loc}"
+    return None
 
 
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name` or one of its sub-names."""
-    if granted.endswith(".*"):
-        pre = granted[:-2]
-        return name == pre or name.startswith(pre + ".")
-    return granted == name
+    applies to `name`, to one of its sub-names, or lies below `name`."""
+    pre = granted[:-2] if granted.endswith(".*") else granted
+    if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
+        return True
+    return pre == name or pre.startswith(name + ".")
 
 
 def escape_filesystem_reason(fs, mode):
@@ -1078,8 +1183,10 @@ def escape_filesystem_reason(fs, mode):
         return None
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
-    if mode != MODE_RO and _PERSIST_FS_RE.match(fs):
-        return "writable autostart/systemd/shell start-up location"
+    if mode != MODE_RO:
+        loc = persist_location(fs)
+        if loc:
+            return f"writable location whose contents the host runs or loads ({loc})"
     return None
 
 
@@ -1104,7 +1211,7 @@ def strip_escape_grants(ctx, dropped):
         pol = ctx.session_bus[name]
         if pol in ("talk", "own") and any(_bus_name_covers(name, n) for n in ESCAPE_BUS_NAMES):
             del ctx.session_bus[name]
-            note("bus-name", f"{name}={pol}", "runs commands on the host")
+            note("bus-name", f"{name}={pol}", "runs commands or code on the host")
     for s in ESCAPE_SOCKETS:
         p = ctx.sockets.table.get(s)
         if p is not None and (p.allowed or p.conditionals):
@@ -1123,7 +1230,19 @@ def strip_escape_grants(ctx, dropped):
 # system. Kept (about a quarter of Flathub uses one and many apps need them
 # to open arbitrary files), but listed in the manifest and the report as
 # `broadGrants` so that they can be narrowed with apps.<name>.permissions.
-BROAD_FILESYSTEMS = ("host", "host-os", "host-root", "home")
+# The whole configuration and data directories hold the PERSIST_LOCATIONS
+# too (security audit 2026-12-16).
+BROAD_FILESYSTEMS = (
+    "host",
+    "host-os",
+    "host-root",
+    "home",
+    "xdg-config",
+    "xdg-data",
+    "~/.config",
+    "~/.local",
+    "~/.local/share",
+)
 
 
 def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):

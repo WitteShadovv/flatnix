@@ -445,8 +445,10 @@ $out/
   everything else                   symlinks into the original output (cp -rs semantics; directories are real dirs)
 ```
 
-The result's other outputs (`dev`, `debug`, …) are the original package's
-own outputs (not built or fetched by wrapping). The default profile path
+The result's other outputs (`dev`, `debug`, `doc`, …) are inert mirrors of
+the original package's outputs: links to their documentation, header,
+build-metadata and debug-symbol trees only (architecture.md §5.7), built
+only when a profile selects them, never by wrapping. The default profile path
 used by D-Bus services, autostart entries and units is that of the group that
 owns the file.
 
@@ -521,7 +523,12 @@ listing every candidate package, its decision, reason, app ID, method and
 source. `report.json` also has a top-level `broadGrants` list
 (`[{ package, pname, appId, filesystems }]`): the groups of wrapped packages
 whose manifest `broadGrants` is not empty; `report.txt` marks those groups
-`NOTE` and repeats the list at the end. `unsandboxedComponents`
+`NOTE` and repeats the list at the end. `sharedAppIds`
+(`{ <appId>: [ package, ... ] }`) lists app IDs that sandboxed groups of
+more than one package use without a Flathub match (two unmatched packages
+with the same `pname`, or a package that claims another's own ID): they
+share `~/.var/app/<appId>` and portal permissions, and `report.txt` marks
+them `CHECK` (security audit 2026-12-16). `unsandboxedComponents`
 (`[{ package, owner, evidence, desktopFiles? }]`; `desktopFiles` for a
 component started by launcher entries of another package) and
 `unsandboxedLaunchers`

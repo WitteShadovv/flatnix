@@ -6,7 +6,9 @@
 
 import re
 
-_GROUP_RE = re.compile(r"^\[([^\[\]]+)\]\s*$")
+# GKeyFile skips leading whitespace (g_ascii_isspace) before a group header
+# and accepts only spaces and tabs after its "]".
+_GROUP_RE = re.compile(r"^[ \t\r\n\x0b\x0c]*\[([^\[\]]+)\][ \t]*$")
 
 
 def unescape(value):
@@ -85,8 +87,15 @@ class KeyFile:
                 line = line[:-1]
             m = _GROUP_RE.match(line)
             if m:
-                cur = [m.group(1), []]
-                self.groups.append(cur)
+                # A repeated group header continues the first group of that
+                # name, as in GKeyFile (g_key_file_add_group reuses it; the
+                # last value of a key wins). Keeping it as a second group
+                # would let every reader here see only the first group's
+                # Exec while GLib launches the second one's.
+                cur = self._group(m.group(1))
+                if cur is None:
+                    cur = [m.group(1), []]
+                    self.groups.append(cur)
             elif cur is None:
                 self.header.append(line)
             else:

@@ -225,9 +225,13 @@ in
           ];
         };
         s = hmOnly.config.home-manager.users.alice.security.flatnix.spawn;
+        # security audit 2026-12-16: the silent unsandboxed-app fallback warns
+        w = hmOnly.config.home-manager.users.alice.warnings;
       in
-      !s.available && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
-    ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM";
+      !s.available
+      && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
+      && lib.any (lib.hasInfix "Chromium-family browsers are not wrapped") w
+    ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM and warns";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;
 
   eval-home-manager-standalone =

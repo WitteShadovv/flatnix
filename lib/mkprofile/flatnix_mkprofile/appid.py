@@ -23,12 +23,33 @@ def strip_desktop(s):
     return s[:-8] if s.endswith(".desktop") else s
 
 
+# Bus-name namespaces an app ID that only the package chose (step 6a) must
+# not lie in: the session proxy lets every app own, and so talk to,
+# <appId>.* and org.mpris.MediaPlayer2.<appId>.*, and its D-Bus service
+# files under that name are exported. These namespaces hold the bus itself,
+# the freedesktop.org services (systemd1, Flatpak, portal, secrets,
+# Notifications, ...), the accessibility bus, GLib/GTK's services and
+# flatnix's own IDs (org.flatnix.<pname>, org.flatnix.cli.<name>). Mirrors
+# RESERVED_ID_NAMESPACES in launcher/src/profile.rs, which refuses such a
+# profile at launch (security audit 2026-12-16).
+RESERVED_ID_NAMESPACES = ("org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix")
+
+
+def reserved_namespace(app_id):
+    """The RESERVED_ID_NAMESPACES entry `app_id` lies in, or None."""
+    for ns in RESERVED_ID_NAMESPACES:
+        if app_id == ns or app_id.startswith(ns + "."):
+            return ns
+    return None
+
+
 def sanitize_pname(pname):
-    """architecture.md 5.2 step 6b."""
+    """architecture.md 5.2 step 6b. Never org.flatnix.cli, whose subtree
+    holds the cli sandboxes' IDs."""
     s = re.sub(r"[^A-Za-z0-9_-]", "_", pname or "")
     if s == "":
         s = "app"
-    if s[0].isdigit():
+    if s[0].isdigit() or s == "cli":
         s = "_" + s
     return ("org.flatnix." + s)[:255]
 
@@ -144,6 +165,16 @@ class Database:
         if found is None:
             return None, None
         return self._follow_eol(found)
+
+    def covers_flathub_id(self, app_id):
+        """True if a Flathub app ID lies below `app_id` (io.github.user
+        above io.github.user.App): owning `<app_id>.*` would take that
+        app's bus names."""
+        if not app_id:
+            return False
+        pre = app_id + "."
+        ids = set(self.perms) | set(self.index.get("apps") or {})
+        return any(k.startswith(pre) for k in ids)
 
     def known_flathub_id(self, app_id):
         """True if `app_id` is (or was) a Flathub app ID or one of the
@@ -356,19 +387,30 @@ def resolve(
         res["heuristicCandidates"] = sorted(cands)[:20]
     elif uncorroborated:
         res["heuristicCandidates"] = sorted(uncorroborated)[:20]
+
     # step 6a: own reverse-DNS id, unless it is a Flathub app's: the app ID
     # keys ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id>, the portals'
     # permission store and ID-keyed overrides, so a package must not take over
     # another app's identity (the launcher also refuses IDs of installed
-    # Flatpaks, which the build cannot see).
+    # Flatpaks, which the build cannot see). Nor may it name a reserved
+    # bus-name namespace or lie above a Flathub ID: the app may own
+    # <id>.* on the session bus (security audit 2026-12-16).
+    def own_id_ok(c):
+        if not is_valid_app_id(c) or db.known_flathub_id(c):
+            return False
+        if reserved_namespace(c) or db.covers_flathub_id(c):
+            res.setdefault("refusedOwnIds", []).append(c)
+            return False
+        return True
+
     for _kind, cand in metainfo_cands:
         c = strip_desktop(cand)
-        if is_valid_app_id(c) and not db.known_flathub_id(c):
+        if own_id_ok(c):
             res.update(appId=c, method="own-id", matched=False)
             return res
     for d in desktop_ids:
         c = strip_desktop(d)
-        if is_valid_app_id(c) and not db.known_flathub_id(c):
+        if own_id_ok(c):
             res.update(appId=c, method="own-id", matched=False)
             return res
     # step 6b

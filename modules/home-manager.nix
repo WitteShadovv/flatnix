@@ -320,6 +320,25 @@ in
               section of `home.flatnixReport` lists every app. Set
               `security.flatnix.warnBroadGrants = false` to silence this.
             ''
+            # Inside NixOS with the NixOS module off, Spawn is unavailable
+            # (the NixOS module wires it) and nothing else says what that
+            # does to the automatic chromiumSandbox modes.
+            ++
+              lib.optional
+                (
+                  insideNixOS
+                  && !(osCfg.enable or false)
+                  && lib.any (v: v == null) (lib.attrValues cfg.chromiumSandbox)
+                )
+                ''
+                  security.flatnix: Spawn for flatnix apps is OFF: the NixOS module wires
+                  it, and security.flatnix.enable is off in NixOS. What this affects:
+                  ${lib.concatMapStringsSep "\n" (
+                    b: "  - " + lib.concatStringsSep "\n    " (lib.splitString "\n" b)
+                  ) (spawnWiring.offAffectsChromiumEvaluated (lib.mapAttrs (_: v: v == null) cfg.chromiumSandbox))}
+                  Enable security.flatnix in the NixOS configuration too, or set
+                  security.flatnix.chromiumSandbox here to silence this warning.
+                ''
             ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
               Flathub entry or an `apps.*` override run without any sandbox.
