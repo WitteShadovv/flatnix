@@ -20,9 +20,9 @@ gives bwrap for all 16 combinations of `--allow`/`--disallow` of
 | `src/flatnix-seccomp-gen.c` | the port (CLI generator) |
 | `src/flatpak-syscalls-private.h` | verbatim upstream fallback `__NR_*` numbers |
 | `package.nix` | `flatnix-seccomp-gen` (stdenv + libseccomp) |
-| `filters.nix` | derivation with all 16 flag combinations as `.bpf` (+ `pfc/*.pfc` dumps), plus the same 16 with the flatnix-only `userns` flag |
+| `filters.nix` | derivation with all 16 flag combinations as `.bpf` (+ `pfc/*.pfc` dumps), plus the same 16 with the flatnix-only `userns` flag and the same 16 with the flatnix-only `nsnomount` flag |
 | `default.nix` | standalone entry point: `{ filters, generator }` (the attrset *is* `filters`) |
-| `tests/run.sh` | behavioural tests under bwrap for all 32 filters |
+| `tests/run.sh` | behavioural tests under bwrap for all 48 filters |
 | `tests/probe.py` | syscall probes used by `run.sh` |
 | `tests/compare-with-flatpak.sh` | byte-for-byte comparison with real `flatpak run` (all 16 combinations) |
 | `tests/cli-and-nix.sh` | generator CLI edge cases, `pathFor` validation, optional cross-generation check |
@@ -56,26 +56,40 @@ with a 32-bit arch (allowed personality `PER_LINUX32`). Without it, only
 execs bwrap. Wrappers should do the same if the launching process could have an
 unusual personality, for example `setarch -R`.
 
-## Filters derivation (32 files)
+## Filters derivation (48 files)
 
 Files are named `base.bpf`, or the enabled flags joined with `-` in the fixed
-order `devel, multiarch, bluetooth, canbus, userns`. Examples: `devel.bpf`,
-`multiarch-bluetooth.bpf`, `devel-multiarch-bluetooth-canbus.bpf`,
-`userns.bpf`, `devel-userns.bpf`.
+order `devel, multiarch, bluetooth, canbus`, then `userns` or `nsnomount`
+(never both). Examples: `devel.bpf`, `multiarch-bluetooth.bpf`,
+`devel-multiarch-bluetooth-canbus.bpf`, `userns.bpf`, `devel-userns.bpf`,
+`nsnomount.bpf`, `devel-nsnomount.bpf`.
 
 `userns` is **not** a Flatpak flag. `flatnix-seccomp-gen --userns` leaves out
 exactly the rules for `unshare`, `mount`, `umount`, `umount2`, `pivot_root`,
 `chroot` and `clone(CLONE_NEWUSER)`, so that a tool can start its own nested
 bubblewrap. Everything else (`setns`, `clone3`, the new mount API, `TIOCSTI`,
 `TIOCLINUX`, the socket families) stays. Only cli sandboxes with
-`allowUserNamespaces` use these variants (docs/cli-sandbox.md 5.10); the 16
-Flatpak variants are unchanged and stay byte-identical to Flatpak's.
+`allowUserNamespaces` (docs/cli-sandbox.md 5.10) use these variants.
+
+`nsnomount` is **not** a Flatpak flag either. `flatnix-seccomp-gen
+--nsnomount` leaves out only the rules for `unshare`, `chroot` and
+`clone(CLONE_NEWUSER)`: a process can create namespaces and `chroot`, but
+`mount`, `umount`, `umount2` and `pivot_root` stay blocked, with everything
+`userns` keeps. Apps with `apps.<name>.allowUserNamespaces` use these
+variants (README "Firefox-based browsers"). That is what a browser's own
+sandbox needs: Gecko's content processes
+`clone(CLONE_NEWUSER|CLONE_NEWNET|CLONE_NEWIPC)`, probe with `unshare` and
+`chroot` into an empty directory, and mount nothing; `clone3` returns
+`ENOSYS` and Gecko falls back to `clone`. The generator refuses `--userns`
+together with `--nsnomount`, and so does `pathFor`.
+
+The 16 Flatpak variants are unchanged and stay byte-identical to Flatpak's.
 
 From Nix: `filters.pathFor { devel = true; bluetooth = true; }` gives
 `"/nix/store/...-flatnix-seccomp-filters/devel-bluetooth.bpf"`.
 Unknown keys (for example the typo `bluetoth`) and non-boolean values cause an
 evaluation error, so a mistake cannot silently fall back to `base.bpf`.
-`filters.names` lists all 32 names, and `filters.flatpakArch` gives the
+`filters.names` lists all 48 names, and `filters.flatpakArch` gives the
 `--arch` value the filters were generated for.
 
 Cross-compilation: the generator that runs at build time comes from
@@ -189,7 +203,7 @@ the same name: metadata `features=`, overrides, or `--allow=`):
 ## Testing
 
 ```
-seccomp/tests/run.sh                 # builds filters via nix, tests all 32
+seccomp/tests/run.sh                 # builds filters via nix, tests all 48
 FLATNIX_COMPARE_APP=<installed flatpak app id> seccomp/tests/run.sh   # + byte comparison (16/16)
 seccomp/tests/cli-and-nix.sh         # CLI edge cases + pathFor validation
 FLATNIX_CROSS_CHECK=1 seccomp/tests/cli-and-nix.sh  # + aarch64/i686 cross == native (uses qemu-user)

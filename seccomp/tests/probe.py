@@ -36,6 +36,8 @@ NR = {
         open_tree=428,
         fsopen=430,
         mount=165,
+        umount2=166,
+        pivot_root=155,
         keyctl=250,
         add_key=248,
         modify_ldt=154,
@@ -57,6 +59,8 @@ NR = {
         open_tree=428,
         fsopen=430,
         mount=40,
+        umount2=39,
+        pivot_root=41,
         keyctl=219,
         add_key=217,
         modify_ldt=None,
@@ -71,6 +75,7 @@ NR = {
 }[ARCH]
 
 CLONE_NEWUSER = 0x10000000
+CLONE_NEWNS = 0x00020000
 SIGCHLD = 17
 TIOCLINUX = 0x541C
 
@@ -123,6 +128,30 @@ def clone_newuser():
     return res(r)
 
 
+def in_new_ns(name, *args):
+    """Call syscall `name` in a child that first enters a new user and
+    mount namespace, where it holds the capabilities that mount,
+    umount2, pivot_root and chroot check: with NULL paths they fail with
+    EFAULT when the filter lets them through, and with the filter's errno
+    otherwise. "unshare_<errno>" when the namespaces cannot be created."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        ctypes.set_errno(0)
+        if libc.unshare(ctypes.c_int(CLONE_NEWUSER | CLONE_NEWNS)) != 0:
+            out = "unshare_" + errno.errorcode.get(ctypes.get_errno(), "?")
+        else:
+            out = sc(name, *args)
+        os.write(w, out.encode())
+        os._exit(0)
+    os.close(w)
+    out = os.read(r, 64).decode()
+    os.close(r)
+    os.waitpid(pid, 0)
+    return out or "EXC:child"
+
+
 def pty_ioctl(req, arg):
     m, s = os.openpty()
     try:
@@ -149,11 +178,19 @@ probes = {
     "sock_AF_INET": lambda: sock(socket.AF_INET),
     "sock_AF_INET6": lambda: sock(socket.AF_INET6),
     "sock_AF_NETLINK": lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW, 0),
+    # --- in a new user+mount namespace (the flatnix-only variants allow
+    # creating one). Before unshare_NEWUSER, which moves this process into a
+    # user namespace without a uid mapping, where no further one can be made.
+    "ns_mount": lambda: in_new_ns("mount", 0, 0, 0, 0, 0),
+    "ns_umount2": lambda: in_new_ns("umount2", 0, 0),
+    "ns_pivot_root": lambda: in_new_ns("pivot_root", 0, 0),
+    "ns_chroot": lambda: in_new_ns("chroot", 0),
     # --- always blocked ---
     "clone_CLONE_NEWUSER": clone_newuser,
     "unshare_NEWUSER": lambda: sc("unshare", CLONE_NEWUSER),
     "setns": lambda: sc("setns", -1, 0),
     "mount": lambda: sc("mount", 0, 0, 0, 0, 0),
+    "umount2": lambda: sc("umount2", 0, 0),
     "chroot": lambda: sc("chroot", 0),
     "clone3": lambda: sc("clone3", 0, 0),
     "open_tree": lambda: sc("open_tree", -1, 0, 0),
