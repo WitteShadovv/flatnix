@@ -41,6 +41,8 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Moving existing app data](#moving-existing-app-data)
+- [Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)
 - [Firefox-based browsers](#firefox-based-browsers)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
 - [Theming](#theming)
@@ -290,7 +292,7 @@ entries`, with all their `Exec` lines.
 | themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-dir guard | extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | — |
 | app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
-| Flathub grants that run code on the host | not applied unless you grant them per app | applied |
+| Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from (see "Sharing data with unsandboxed programs") | applied |
 | `flatpak override` / Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
 | X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
@@ -473,6 +475,38 @@ the FileChooser and Documents portals.
   cache; with an older bubblewrap flatnix-run warns and only the first
   game starts (`docs/spawn.md` §5.12 A).
   `exclude = [ "steam" ]` restores the unsandboxed Steam.
+- **Gamescope with a sandboxed Steam.** Run gamescope inside Steam's
+  sandbox, nested in your Wayland session: add it to Steam's FHS
+  environment (`programs.steam.extraPackages = [ pkgs.gamescope ];`) and
+  start a game with the launch option `gamescope <options> -- %command%`.
+  Gamescope is then a Wayland client of your compositor like any window,
+  and the game runs on gamescope's own Xwayland inside the same sandbox.
+  Flathub's Steam does the same (its gamescope extension runs inside the
+  Flatpak sandbox). This is not covered by a VM test (it needs a real GPU)
+  [unverified]. `programs.gamescope.capSysNice` does not apply there: the
+  capability is on a wrapper in `/run/wrappers`, which the sandbox
+  neither contains nor could use (no new privileges), so gamescope runs
+  without raising its own priority.
+  Gamescope does not need your compositor's IPC socket when it is nested,
+  and flatnix adds none for it: do not grant one (`$NIRI_SOCKET`,
+  `$SWAYSOCK`, Hyprland's sockets below `$XDG_RUNTIME_DIR/hypr`). Their
+  commands include starting programs (`niri msg action spawn`,
+  `swaymsg exec`, `hyprctl dispatch exec`), which the compositor runs
+  outside any sandbox with your full rights, so an app that can reach such
+  a socket can leave the sandbox, also through a read-only grant
+  (`connect()` works on a read-only bind). flatnix does not refuse such a
+  grant: an `xdg-run/<x>` grant from Flathub is applied as it is, and one
+  you add (`apps.<name>.permissions`, `extraBinds`) is applied and marked
+  in the report (see "Sharing data with unsandboxed programs").
+  A gamescope login session (`programs.steam.gamescopeSession.enable`) is
+  something else: the display manager starts nixpkgs' `steam-gamescope`
+  script by its store path, unsandboxed, and its gamescope is the session's
+  compositor, unsandboxed like any compositor. The script starts `steam` by
+  name from the session's `PATH`; in the nixpkgs flatnix is tested with
+  that is the flatnix wrapper when `programs.steam` is sandboxed, but this
+  session has no VM test either [unverified]: check with
+  `flatpak ps` (flatnix instances are listed) whether Steam runs sandboxed
+  there, and treat everything else that session starts as unsandboxed.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
   A component that uses only one privileged Wayland protocol (a launcher or
@@ -511,6 +545,12 @@ the FileChooser and Documents portals.
   code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
   `SDL_VIDEODRIVER=x11` in their own environment or Exec line, or link a
   library whose package ships a Wayland window backend they do not use).
+  The detection reads only what is in the Nix store when the wrapper is
+  built. A toolkit or native library that an app downloads at run time
+  (for example a game launcher that fetches LWJGL and its GLFW natives for
+  each game version, or a client that updates itself) is invisible to it,
+  so such an app is judged by what it ships and usually loses X11; if the
+  downloaded part needs X11, set `apps.<name>.x11 = "flatpak"`.
   Each is a report `CHECK` (`x11 -> fallback-x11` or `X11 removed`), and
   `apps.<name>.x11 = "flatpak"` gives it its X11 back (or unset the
   variable with `apps.<name>.environment`). flatnix sets no
@@ -861,6 +901,128 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Moving existing app data
+
+A sandboxed app keeps its settings and data in `~/.var/app/<appId>`, as it
+would under Flatpak: its `$XDG_CONFIG_HOME` is `~/.var/app/<appId>/config`,
+`$XDG_DATA_HOME` is `.../data`, `$XDG_CACHE_HOME` is `.../cache` and
+`$XDG_STATE_HOME` is `.../.local/state`. So every app starts empty the first
+time it runs sandboxed: what it wrote to `~/.config/<x>` before is still
+there, but the app no longer sees it. flatnix does not move or share that
+data by itself. `flatnix-migrate`, installed with the module, copies the
+parts you choose:
+
+```sh
+flatnix-migrate --list                         # the installed flatnix apps
+flatnix-migrate example ~/.config/example      # shows the plan, asks before copying
+flatnix-migrate --yes example ~/.config/example ~/.local/share/example
+```
+
+- **The app** is named by its app ID, its package name or one of its
+  program names, looked up in the app index of your configuration
+  (`/etc/flatnix/apps.json` on NixOS, with a section per user; standalone
+  Home Manager installs its own index and also reads that file). An index
+  or a profile that does not resolve into the Nix store is ignored, so a
+  file planted in your home directory cannot redirect the copy.
+- **Each path goes where the app looks for it**, below
+  `~/.var/app/<appId>`: `$XDG_CONFIG_HOME/<x>` (`~/.config/<x>`) to
+  `config/<x>`, `$XDG_DATA_HOME/<x>` (`~/.local/share/<x>`) to `data/<x>`,
+  `$XDG_CACHE_HOME/<x>` to `cache/<x>`, `$XDG_STATE_HOME/<x>` to
+  `.local/state/<x>`. Another path in your home directory (`~/.<x>`) is
+  accepted only if the app's permissions persist it (`--persist=.<x>`,
+  which keeps it in `~/.var/app/<appId>/.<x>`). `--to <dir>` chooses the
+  destination below `~/.var/app/<appId>` yourself (one path at a time).
+- **Paths the app does not read from its own directory are refused**: one
+  covered by an `xdg-config/<x>` (`xdg-data`, `xdg-cache`) grant, which
+  binds the host's directory over the app's own, and a persisted path of
+  an app with `home` or `host` access, which sees the host's file itself.
+- **It copies.** The host copy is not changed, moved or bound into the
+  sandbox; later changes on either side stay on that side.
+- **It asks.** It prints the plan (what goes where, the number of files,
+  directories and links, the size, existing files) and copies only after
+  you answer `y` on a terminal, or with `--yes`. Without a terminal, or
+  with `--dry-run`, nothing is copied.
+- **Existing files are kept.** The app may have written its own defaults
+  on its first start: a file that exists in the app's directory is
+  replaced only with `--force`, and without it nothing at all is copied.
+  Directories are merged. The check happens before copying: if the copy
+  fails part way (a full disk, or the app writing at the same time), what
+  was copied until then stays, and nothing is rolled back.
+- **Symbolic links are copied as links**, with the same target, and never
+  followed. A link that points outside what is copied (an absolute path,
+  `../..`, a dotfile manager's link into another directory) usually points
+  to something the sandbox does not contain; the plan lists each one. To
+  copy what such a link points to, name the target and choose the
+  destination with `--to`. The app's directory is writable by the app, so
+  nothing there is opened through a symbolic link: a link at
+  `~/.var/app/<appId>` or at one of its `config`, `data`, `cache` or
+  `.local/state` directories is refused; without `--force` a link anywhere
+  in the destination is refused, and with `--force` a link inside the
+  copied tree is replaced (by a directory or a file), never written
+  through.
+- **Close the app first**: copying under a running app can mix old and new
+  files.
+- **Copy from host locations**: the source's directories are resolved when
+  the plan is made and opened without following links when copying, so one
+  that became a symbolic link in between stops the copy. Still, a source
+  that a sandboxed app can write (another app's directory, named with
+  `--to`) holds what that app put there.
+- **The permissions are those of the installed profile**: grants added
+  only at launch (the experimental `runtimeOverrides`) are not seen, so
+  such a path may be copied although the app reads the host's own.
+
+`flatnix-migrate` knows nothing about particular apps: which paths an app
+uses is up to you (its documentation, or what it wrote before).
+
+## Sharing data with unsandboxed programs
+
+A writable filesystem grant lets the sandboxed app change host files that
+other programs, unsandboxed ones included, use as well. If such a program
+trusts what it finds there, the app can change what that program does: a
+script in a directory on your `PATH` (`~/.local/bin`), a plugin,
+extension, theme or configuration that an unsandboxed program loads
+(`~/.local/share/<x>`, `~/.config/<x>`), or a document it opens later. That
+is a way out of the sandbox, under Flatpak as under flatnix.
+
+flatnix leaves out of the Flathub permissions the grants of well-known
+locations the host runs code from by itself (autostart, systemd user
+units, shell start-up files: "Flathub grants of well-known host-run
+locations" above). Flathub's other grants are applied, including narrow
+ones that a particular host program may load code or commands from (a
+desktop shell's extension directory, a compositor's configuration or IPC
+socket); the report lists only the broad ones (`home`, `host`, ...) as
+`NOTE`. Check the Flathub permissions of an app before you trust it, and
+narrow them with `apps.<name>.permissions` (`--nofilesystem=...`). flatnix
+also applies every grant you add yourself. Which unsandboxed program uses which
+path is not known when the configuration is built, so the report marks
+every writable grant into your home directory (`home`, `host`,
+`host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`apps.<name>.permissions` or `apps.<name>.extraBinds` add with
+`CHECK: writable home grant added by apps.<name>...`, and lists them under
+"Writable home grants added by this configuration" (`userHomeGrants` in
+`report.json`). Read-only grants, grants revoked by a later entry and
+grants outside the home directory are not marked; an absolute path into
+the home directory (`--filesystem=/home/...`, an `extraBinds` source
+`/home/...`) is not recognised as one, so spell home paths with `~/`.
+
+Every grant into the runtime directory (`xdg-run/<x>`,
+`/run/user/<uid>/<x>`, an `extraBinds` source in `$XDG_RUNTIME_DIR`) that
+`apps.<name>.permissions` or `apps.<name>.extraBinds` add is marked as
+well, read-only ones included, with `CHECK: runtime-directory grant added
+by apps.<name>...` and listed under "Runtime-directory grants added by this
+configuration" (`runtimeDirGrants` in `report.json`): the sockets there
+belong to host services, a read-only bind does not keep the app from
+connecting to them, and a service that starts programs on request (a
+compositor's IPC socket) is a way out of the sandbox.
+For each marked grant:
+
+- prefer a read-only grant (`:ro`) or the file chooser portal (no grant);
+- grant the narrowest directory the app needs, not its parent;
+- do not grant a directory that an unsandboxed program loads code,
+  plugins or settings from, or one on your `PATH`;
+- to exchange files with another program, use a directory that holds only
+  data, and open what the app wrote there with care.
 
 ## Firefox-based browsers
 
@@ -1727,7 +1889,8 @@ launcher/               flatnix-run (Rust): profile → bwrap argv, instance dir
   fuzz/                 cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/                    wrapPackage & co (Nix) and the wrapper builder flatnix-mkprofile (lib/mkprofile, Python)
   data/                 curated app-ID aliases, built-in excludes, nixpkgs-specific permission fixes
-modules/                NixOS and Home Manager modules (shared options in common-options.nix)
+modules/                NixOS and Home Manager modules (shared options in common-options.nix), the app index
+migrate/                flatnix-migrate (Python): copies existing app data into ~/.var/app/<appId>
 seccomp/                Flatpak's setup_seccomp() ported to a generator; the 16 pre-generated filters
 db/                     Flathub permission DB snapshot, scraper and refresh script
 tests/vm/               NixOS VM tests

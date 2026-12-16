@@ -1695,6 +1695,163 @@ class DisplayPolicyLayer(unittest.TestCase):
         )
 
 
+class UserHomeGrants(unittest.TestCase):
+    """build_permissions: the writable home grants that apps.<name> entries
+    add are listed (userHomeGrants) and the report marks them CHECK
+    (README.md, "Sharing data with unsandboxed programs")."""
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.user_home_grants
+
+    def test_writable_home_grants_listed(self):
+        perms = [
+            "--filesystem=~/.local/share/foo",
+            "--filesystem=~/.local/bin:create",
+            "--filesystem=xdg-documents",
+            "--filesystem=xdg-config/bar:ro",  # read-only
+            "--filesystem=/srv/data",  # not the home directory
+            "--filesystem=xdg-run/pipewire-0",  # the runtime directory
+            "--filesystem=host-os",
+            "--filesystem=~/gone",
+            "--nofilesystem=~/gone",  # revoked again
+        ]
+        got = self.build({"fake": {"permissions": perms}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "~/.local/share/foo", "option": "apps.fake.permissions"},
+                {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
+                {"grant": "xdg-documents", "option": "apps.fake.permissions"},
+            ],
+        )
+
+    def test_home_and_host(self):
+        for fs in ("home", "~", "host", "host-root", "home/sub", "xdg-data/x"):
+            got = self.build({"fake": {"permissions": [f"--filesystem={fs}"]}})
+            self.assertEqual(len(got), 1, fs)
+        self.assertEqual(self.build({"fake": {"permissions": ["--filesystem=home:ro"]}}), [])
+
+    def test_option_and_later_entries(self):
+        # the app-ID entry first, the package-name entry after it (override_entries)
+        got = self.build(
+            {
+                "org.example.Fake": {"permissions": ["--filesystem=~/a", "--filesystem=~/b"]},
+                "fake": {"permissions": ["--filesystem=~/a:ro"]},
+            }
+        )
+        self.assertEqual(got, [{"grant": "~/b", "option": "apps.org.example.Fake.permissions"}])
+
+    def test_extra_binds(self):
+        binds = [
+            {"src": "~/shared", "mode": "rw"},
+            {"src": "~/readonly", "mode": "ro"},
+            {"src": "/srv/x", "mode": "rw"},
+        ]
+        got = self.build({"fake": {"extraBinds": binds}})
+        self.assertEqual(got, [{"grant": "~/shared", "option": "apps.fake.extraBinds"}])
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, user_home_check
+
+        self.assertIsNone(user_home_check([]))
+        grants = [
+            {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
+            {"grant": "xdg-data/foo", "option": "apps.fake.permissions"},
+        ]
+        line = user_home_check(grants)
+        self.assertTrue(
+            line.startswith(
+                "CHECK: writable home grant added by apps.fake.permissions"
+                " (~/.local/bin:create xdg-data/foo): unsandboxed programs"
+            ),
+            line,
+        )
+        self.assertIn("Sharing data with unsandboxed programs", line)
+        g = {
+            "appId": "org.example.Fake",
+            "method": "own-id",
+            "source": "flathub",
+            "userHomeGrants": grants,
+        }
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(line, "\n".join(_row_lines(r)))
+        # an unwrapped group has no sandbox to share from
+        r["groups"] = [g | {"passthrough": "excluded"}]
+        self.assertNotIn("writable home grant", "\n".join(_row_lines(r)))
+
+
+class RuntimeDirGrants(unittest.TestCase):
+    """build_permissions: the runtime-directory grants that apps.<name>
+    entries add (host sockets, read-only ones included) are listed
+    (runtimeDirGrants) and the report marks them CHECK."""
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.runtime_dir_grants
+
+    def test_runtime_dir_grants_listed(self):
+        perms = [
+            "--filesystem=xdg-run/example",
+            "--filesystem=xdg-run/other:ro",  # connect() works read-only
+            "--filesystem=/run/user/1000/third",
+            "--filesystem=~/.local/share/foo",  # the home directory
+            "--filesystem=/srv/data",
+            "--filesystem=xdg-run/gone",
+            "--nofilesystem=xdg-run/gone",  # revoked again
+        ]
+        got = self.build({"fake": {"permissions": perms}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "xdg-run/example", "option": "apps.fake.permissions"},
+                {"grant": "xdg-run/other:ro", "option": "apps.fake.permissions"},
+                {"grant": "/run/user/1000/third", "option": "apps.fake.permissions"},
+            ],
+        )
+
+    def test_extra_binds(self):
+        binds = [
+            {"src": "$XDG_RUNTIME_DIR/example", "mode": "ro"},
+            {"src": "/run/user/1000/other", "mode": "rw"},
+            {"src": "~/shared", "mode": "rw"},
+        ]
+        got = self.build({"fake": {"extraBinds": binds}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "$XDG_RUNTIME_DIR/example", "option": "apps.fake.extraBinds"},
+                {"grant": "$XDG_RUNTIME_DIR/other", "option": "apps.fake.extraBinds"},
+            ],
+        )
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, runtime_dir_check
+
+        self.assertIsNone(runtime_dir_check([]))
+        grants = [{"grant": "xdg-run/example:ro", "option": "apps.fake.permissions"}]
+        line = runtime_dir_check(grants)
+        self.assertTrue(
+            line.startswith(
+                "CHECK: runtime-directory grant added by apps.fake.permissions"
+                " (xdg-run/example:ro): the app can connect"
+            ),
+            line,
+        )
+        g = {
+            "appId": "org.example.Fake",
+            "method": "own-id",
+            "source": "flathub",
+            "runtimeDirGrants": grants,
+        }
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(line, "\n".join(_row_lines(r)))
+        r["groups"] = [g | {"passthrough": "excluded"}]
+        self.assertNotIn("runtime-directory grant", "\n".join(_row_lines(r)))
+
+
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):
         text = (

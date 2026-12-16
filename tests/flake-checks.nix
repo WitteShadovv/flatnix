@@ -729,6 +729,73 @@ in
       "eval-home-manager-stub: realFlatpak without interceptFlatpakPortal is not ignored with a warning";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
+  # flatnix-migrate and the app index (README.md, "Moving existing app
+  # data"): installed with /etc/flatnix/apps.json on NixOS (system and
+  # per-user sections, keyed by account name), with a baked index plus
+  # /etc/flatnix/apps.json in standalone Home Manager, absent when disabled.
+  # The NixOS index is built and read by flatnix-migrate itself (--list, a
+  # dry run by package name).
+  inherit (p) flatnix-migrate;
+  app-index =
+    let
+      sys = mkSystem {
+        security.flatnix.enable = true;
+        users.users.alice = {
+          isNormalUser = true;
+          packages = [ pkgs.swayimg ];
+        };
+      };
+      migrateOf = lib.findFirst (x: lib.getName x == "flatnix-migrate") null;
+      sysMigrate = migrateOf sys.config.environment.systemPackages;
+      hmMigrate = migrateOf hmPkgs;
+      index = sys.config.environment.etc."flatnix/apps.json".source;
+    in
+    assert lib.assertMsg (
+      sysMigrate != null && sysMigrate.indexes == [ "/etc/flatnix/apps.json" ]
+    ) "app-index: NixOS does not install flatnix-migrate reading /etc/flatnix/apps.json";
+    assert lib.assertMsg (
+      migrateOf disabled.config.environment.systemPackages == null
+      && !(disabled.config.environment.etc ? "flatnix/apps.json")
+    ) "app-index: installed with security.flatnix.enable = false";
+    assert lib.assertMsg (
+      hmMigrate != null
+      && builtins.length hmMigrate.indexes == 2
+      && lib.last hmMigrate.indexes == "/etc/flatnix/apps.json"
+    ) "app-index: standalone Home Manager does not install flatnix-migrate with its own index";
+    pkgs.runCommand "flatnix-app-index-test"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        cfg = builtins.toJSON {
+          indexes = [ "${index}" ];
+          inherit (builtins) storeDir;
+        };
+        hmIndex = builtins.head hmMigrate.indexes;
+      }
+      ''
+        python3 -I - ${index} "$hmIndex" <<'PY'
+        import json, os, sys
+        idx = json.load(open(sys.argv[1]))
+        assert idx["schemaVersion"] == 1, idx
+        calc = idx["apps"].get("org.gnome.Calculator")
+        assert calc and calc.startswith("${builtins.storeDir}/") and os.path.isfile(calc), idx
+        assert "org.flatnix.swayimg" in idx["apps"], idx
+        assert "org.flatnix.swayimg" in idx["users"]["alice"], idx
+        assert "org.gnome.Calculator" not in idx["users"]["alice"], idx
+        hm = json.load(open(sys.argv[2]))
+        assert "org.gnome.Calculator" in hm["apps"], hm
+        PY
+        echo "$cfg" > cfg.json
+        export HOME=$TMPDIR/home
+        mkdir -p $HOME/.config/gnome-calculator
+        echo x > $HOME/.config/gnome-calculator/settings
+        migrate=${sysMigrate}/bin/flatnix-migrate
+        $migrate --config cfg.json --list | tee $out
+        grep -E '^org.gnome.Calculator +.*gnome-calculator' $out
+        $migrate --config cfg.json -n gnome-calculator $HOME/.config/gnome-calculator | tee -a $out
+        grep -F -- '-> ~/.var/app/org.gnome.Calculator/config/gnome-calculator' $out
+        test ! -e $HOME/.var
+      '';
+
   # docs/spawn.md 6.4: the chromiumSandbox defaults and the zypak assertion
   # (evaluation only; Chromium is never built). `spec` is the wrapper's
   # flatnix spec for nixpkgs' chromium and element-desktop. The defaults
@@ -1148,6 +1215,51 @@ in
       [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
+      touch $out
+    '';
+
+  # A writable home grant from apps.<name>.permissions is a report CHECK
+  # (README.md, "Sharing data with unsandboxed programs"); a read-only one,
+  # one outside the home directory and Flathub's own grants are not. A
+  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
+  # too: connect() works through a read-only bind.
+  report-user-home-grants =
+    let
+      sys = mkSystem {
+        security.flatnix = {
+          enable = true;
+          apps.swayimg.permissions = [
+            "--filesystem=~/.local/share/example:create"
+            "--filesystem=xdg-pictures:ro"
+            "--filesystem=/srv/example"
+            "--filesystem=xdg-run/example:ro"
+          ];
+        };
+      };
+      r = sys.config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      cat ${r}/report.txt
+      [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: writable home grant added by apps.swayimg.permissions (~/.local/share/example:create)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      python3 -I - ${r}/report.json <<'PY'
+      import json, sys
+      rep = json.load(open(sys.argv[1]))
+      u = rep["userHomeGrants"]
+      assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
+      assert u[0]["grants"] == [
+          {"grant": "~/.local/share/example:create", "option": "apps.swayimg.permissions"}
+      ], u
+      d = rep["runtimeDirGrants"]
+      assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
+      assert d[0]["grants"] == [
+          {"grant": "xdg-run/example:ro", "option": "apps.swayimg.permissions"}
+      ], d
+      PY
       touch $out
     '';
 
