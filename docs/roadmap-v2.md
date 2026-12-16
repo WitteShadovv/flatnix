@@ -493,3 +493,5 @@ see/write the directory). **Recommendation: do.**
    "without the shim" path.)
 7. Should the shim implement `ps`/`kill` itself on systems without real
    flatpak, or require `services.flatpak.enable`?
+
+<!-- throwaway: probes the documentation-only CI path; not to be merged -->
