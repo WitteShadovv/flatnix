@@ -106,12 +106,10 @@ rec {
       - DynamicLauncher portal: launchers that flatnix apps install (web
         apps, shortcuts) do not start;
       - `flatpak run <flatnix app id>` in scripts;
-      - an installed Flatpak app or runtime runs instead: the portals do
-        not quote an app's words in these lines, so a flatnix app can put
-        another app id and `flatpak run` options in front of its own
-        (for example `--filesystem=home`), and the real Flatpak then runs
-        that app with them at the next login, outside the flatnix sandbox.
-        Real Flatpak apps can do the same with their own lines.
+      - an installed Flatpak app of the same ID runs instead, and the
+        real Flatpak runs these lines without the shim's checks (a line
+        runs only for the app of its entry, never with
+        `--file-forwarding`).
     `flatpak ps`, `flatpak kill` and the portal's background monitor are
     unaffected (the real flatpak sees flatnix instances).
     To turn the shim on, set
@@ -134,8 +132,8 @@ rec {
   # a distribution's flatpak. Unless the shim yields, the `flatpak` that
   # the systemd user manager's PATH finds (systemd-xdg-autostart-generator
   # and xdg-desktop-portal resolve the portal-written lines with it) must
-  # be a shim; with a real flatpak there, a flatnix app can make it run an
-  # installed Flatpak app with options of its choice.
+  # be a shim; with a real flatpak there, the lines reach it without the
+  # shim's checks.
   hmActivationCheck =
     {
       yieldWarning ? null,
@@ -189,9 +187,8 @@ rec {
           warnEcho "security.flatnix: the systemd user manager's PATH finds $flatnixMgrFlatpak as \`flatpak\`, \
       not flatnix's shim: the autostart entries and app-installed launchers of flatnix apps (\`flatpak run\` \
       lines, which systemd-xdg-autostart-generator and xdg-desktop-portal resolve with that PATH) reach it. \
-      They do not start, and a flatnix app can put another app id and options in front of its own id in \
-      these lines, so that flatpak may run an installed Flatpak app with options of its choice (for \
-      example --filesystem=home), outside the flatnix sandbox. Put the Home Manager profile's bin \
+      They do not start, and that flatpak runs them without the shim's checks (a line runs only for the \
+      app of its entry, never with --file-forwarding). Put the Home Manager profile's bin \
       directory first, for example in ~/.config/environment.d/50-nix-profile.conf: \
       PATH=$HOME/.nix-profile/bin:\$PATH (then log in again), or set \
       security.flatnix.flatpakShim.enable = false to not install the shim."

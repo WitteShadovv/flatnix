@@ -115,10 +115,9 @@ fn main() {
         }
     };
     let inv = shim::classify(argv);
-    // a portal-written line may carry other words in front of the caller's
-    // app id: the entry it came from decides, before anything is run; with
-    // no entry that names an app, the line must be one the portals wrote
-    // for the requested app
+    // the entry a portal-written line came from decides, before anything is
+    // run; with no entry that names an app, the line must be one the portals
+    // wrote for the requested app
     let dirs = shim::EntryDirs::from_env();
     let origins = shim::launch_origins(&dirs);
     for entry in &origins {

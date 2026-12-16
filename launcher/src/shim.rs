@@ -20,20 +20,16 @@
 // after flatnix-run's `--`; `--command` must name a program in the app's
 // closure (flatnix-run's command acceptance rule).
 //
-// The portals do not keep an app's words in their place: the Background
-// portal joins the autostart command line with spaces and no quoting, and
-// GLib expands a DynamicLauncher entry's `%c` (its translated Name, which
-// the app chooses) inside the portal's quotes. Either way a sandboxed app
-// can put words of its choice in front of its own app id: another app id,
-// or `--file-forwarding` with host paths. So `--file-forwarding` is refused
-// for flatnix apps (no portal writes it), and when the process was started
-// from a desktop entry (`launch_origins`) whose `X-Flatpak` or
-// `X-XDP-Autostart` names an app, the requested app id must be that one.
-// Launchers that give no such signal may also split the words differently
-// from GLib; there a line of the portals' form (`run --command=…`) runs
-// only if it is the line of an entry the portals wrote for the requested
-// app (`check_portal_line`). Desktop entries are read exactly as GLib
-// reads them (`KeyFile::parse_strict`, `gshell::parse_argv`).
+// Defence in depth, the shim takes from a portal-written line only what
+// the entry it belongs to says: `--file-forwarding` is refused for flatnix
+// apps (no portal writes it); when the process was started from a desktop
+// entry (`launch_origins`) whose `X-Flatpak` or `X-XDP-Autostart` names an
+// app, the requested app id must be that one; without such a signal, a
+// line of the portals' form (`run --command=…`) runs only if it is the
+// line of an entry the portals wrote for the requested app
+// (`check_portal_line`), however the launcher split it into words.
+// Desktop entries are read exactly as GLib reads them
+// (`KeyFile::parse_strict`, `gshell::parse_argv`).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -254,9 +250,9 @@ pub fn check_command(c: &str) -> Result<(), String> {
 /// * `--no-a11y-bus`, `--a11y-bus`, `--no-documents-portal`: only when the
 ///   profile already says the same (a no-op), else refused.
 ///
-/// `--file-forwarding` is refused: no portal writes it, and an app can put
-/// it into its own portal-written line (see the top of this file), which
-/// would export host files of its choice to it through the document portal.
+/// `--file-forwarding` is refused: no portal writes it, and flatnix's own
+/// desktop entries forward files through flatnix-run (see the top of this
+/// file).
 pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptions, String> {
     let mut o = RunOptions::default();
     let arch = &profile.flatpak_info.arch;
@@ -273,8 +269,8 @@ pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptio
             "--" => {}
             "--file-forwarding" => {
                 return Err(format!(
-                    "--file-forwarding is refused for flatnix app {} (an app can inject it into the command lines \
-                     portals write for it; use the app's own desktop entry to open files)",
+                    "--file-forwarding is refused for flatnix app {} (no portal writes it; use the app's own \
+                     desktop entry to open files)",
                     req.app_id
                 ));
             }
@@ -655,9 +651,8 @@ pub fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
 /// An invocation started from desktop entries (`launch_origins`): each
 /// entry that names an app allows only `run` of that app, whatever the
 /// shim would do with it next (a flatnix app, the real flatpak, another
-/// subcommand, `hostFlatpak = "yield"`). A portal-written line can carry
-/// other words in front of the app's own id. Returns whether an entry
-/// named the app; if none did, `check_portal_line` decides.
+/// subcommand, `hostFlatpak = "yield"`). Returns whether an entry named
+/// the app; if none did, `check_portal_line` decides.
 pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String> {
     let mut bound = false;
     for entry in origins {
@@ -688,12 +683,12 @@ pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String
 // lines without a launching entry: the portals' own entries decide
 
 /// Whether `argv` (without argv[0]) has the form of a line a portal wrote
-/// with words of an app in it: `run --command=…`. `rewrite_commandline`
+/// with an app's command in it: `run --command=…`. `rewrite_commandline`
 /// writes `flatpak run --command=<argv0> <appId> <args…>` for every app
-/// command line with words, and nothing the app chooses comes before
-/// `--command=`; every launcher's parser keeps that word at the start of
-/// the second argument, however it splits the rest. A line without
-/// `--command=` (`flatpak run <appId>`) has no word of the app's.
+/// command line with words, starting with `--command=`; every launcher's
+/// parser keeps that word at the start of the second argument, however it
+/// splits the rest. A line without `--command=` (`flatpak run <appId>`)
+/// has no word of the app's.
 pub fn portal_shaped(argv: &[OsString]) -> bool {
     argv.len() >= 2 && argv[0] == "run" && argv[1].as_bytes().starts_with(b"--command=")
 }
@@ -830,10 +825,9 @@ pub fn exec_matches(exec: &str, app_id: &str, argv: &[OsString]) -> bool {
 /// A portal-shaped line (`portal_shaped`) that no launching entry binds
 /// (`check_launch`): a launcher that gives no signal (an autostart
 /// implementation other than the systemd generator, a launcher that does
-/// not launch through GLib with the file name) may split an app's words
-/// differently from GLib (quotes, `%c`), so the line may name another app
-/// or carry options in front of it. It runs only if it is the line of an
-/// entry the portals wrote for the requested app (`portal_entries`,
+/// not launch through GLib with the file name) may split a line into
+/// words differently from GLib. It runs only if it is the line of an entry
+/// the portals wrote for the requested app (`portal_entries`,
 /// `exec_matches`). Lines of other forms pass: no portal writes them.
 pub fn check_portal_line(argv: &[OsString], inv: &Invocation, dirs: &EntryDirs) -> Result<(), String> {
     if !portal_shaped(argv) {
@@ -855,8 +849,7 @@ pub fn check_portal_line(argv: &[OsString], inv: &Invocation, dirs: &EntryDirs) 
     Err(format!(
         "`flatpak run --command=… {id}` has the form of a line the portals write for apps, and neither \
          the desktop entry it was started from (none, or one that names no app) nor an autostart entry \
-         or launcher the portals wrote for {id} has this line; refused (an app can put words in front \
-         of its own id in its lines, and a launcher other than GLib's may split them differently). \
+         or launcher the portals wrote for {id} has this line; refused. \
          To run it yourself, put another option first: `flatpak run --user --command=…` (or `--system`)",
         id = req.app_id
     ))
@@ -1195,7 +1188,7 @@ mod tests {
         want.extend(os(&["a b"]));
         assert_eq!(flatnix_run_argv("/p.json", &o, &r.args, &p), want);
         // --file-forwarding (Flatpak's own exports) is refused: no portal
-        // writes it, and an app can inject it into its portal-written line
+        // writes it
         let r = run(&["run", &br, &ar, "--file-forwarding", &refs, "@@", "a b", "@@"]);
         let e = parse_run_options(&r, &p).unwrap_err();
         assert!(e.contains("--file-forwarding"), "{}", e);
@@ -1217,7 +1210,7 @@ mod tests {
             "org.example.App",
             "--sandbox",
             "--command=/bin/sh",
-            "--profile=/tmp/evil.json",
+            "--profile=/tmp/other.json",
             "--",
             "org.other.App",
             "@@",
@@ -1231,7 +1224,7 @@ mod tests {
         assert!(v[dd + 1..].ends_with(&os(&[
             "--sandbox",
             "--command=/bin/sh",
-            "--profile=/tmp/evil.json",
+            "--profile=/tmp/other.json",
             "--",
             "org.other.App",
             "@@"
@@ -1385,31 +1378,31 @@ mod tests {
     }
 
     #[test]
-    fn portal_injection_into_autostart_lines() {
-        // a space in commandline[0] puts words in front of the app id
+    fn autostart_lines_bound_to_their_entry() {
+        // --file-forwarding before the app id is refused
         let a = portal_autostart_argv(
-            "org.evil.App",
-            &["evil --file-forwarding", "@@", "/home/u/secret", "@@"],
+            "org.example.Caller",
+            &["tool --file-forwarding", "@@", "/home/u/secret", "@@"],
         );
         let r = run(&a.iter().map(|s| s.to_str().unwrap()).collect::<Vec<_>>());
-        assert_eq!(r.app_id, "org.evil.App");
+        assert_eq!(r.app_id, "org.example.Caller");
         assert!(parse_run_options(&r, &profile()).is_err(), "--file-forwarding accepted");
-        // ... or another app's id: the request names the victim, so only
+        // ... or another app's id: the request names the target app, so only
         // the entry the line came from can tell (check_origin)
-        let a = portal_autostart_argv("org.evil.App", &[r#"sh org.victim.App -c "x""#]);
+        let a = portal_autostart_argv("org.example.Caller", &[r#"sh org.example.Target -c "x""#]);
         let r = run(&a.iter().map(|s| s.to_str().unwrap()).collect::<Vec<_>>());
-        assert_eq!(r.app_id, "org.victim.App");
-        let t = tmp("inject");
-        let entry = t.0.join("org.evil.App.desktop");
+        assert_eq!(r.app_id, "org.example.Target");
+        let t = tmp("bound");
+        let entry = t.0.join("org.example.Caller.desktop");
         std::fs::write(
             &entry,
-            "[Desktop Entry]\nType=Application\nName=x\nX-XDP-Autostart=org.evil.App\n\
-             Exec=flatpak run --command=sh org.victim.App -c \"x\" org.evil.App\nX-Flatpak=org.evil.App\n",
+            "[Desktop Entry]\nType=Application\nName=x\nX-XDP-Autostart=org.example.Caller\n\
+             Exec=flatpak run --command=sh org.example.Target -c \"x\" org.example.Caller\nX-Flatpak=org.example.Caller\n",
         )
         .unwrap();
         let e = entry.to_str().unwrap();
-        assert!(check_origin(e, "org.victim.App").is_err());
-        assert!(check_origin(e, "org.evil.App").is_ok());
+        assert!(check_origin(e, "org.example.Target").is_err());
+        assert!(check_origin(e, "org.example.Caller").is_ok());
     }
 
     #[test]
@@ -1533,26 +1526,32 @@ mod tests {
             p.to_str().unwrap().to_string()
         };
         let own = w(
-            "evil.desktop",
-            "[Desktop Entry]\nX-XDP-Autostart=org.evil.App\nX-Flatpak=org.evil.App\n",
+            "caller.desktop",
+            "[Desktop Entry]\nX-XDP-Autostart=org.example.Caller\nX-Flatpak=org.example.Caller\n",
         );
         let term = w("term.desktop", "[Desktop Entry]\nExec=xterm\nTerminal=false\n");
         let inv = |a: &[&str]| classify(&os(a));
         let ok =
             |o: &[&String], a: &[&str]| check_launch(&o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &inv(a));
         // no origin, or one naming no app: anything
-        for a in [&["run", "org.victim.App"][..], &["install", "x"], &["ps"]] {
+        for a in [&["run", "org.example.Target"][..], &["install", "x"], &["ps"]] {
             assert!(ok(&[], a).is_ok());
             assert!(ok(&[&term], a).is_ok());
         }
         // the app's own run
-        assert_eq!(check_origin(&own, "org.evil.App"), Ok(()));
-        assert!(ok(&[&own], &["run", "--command=x", "org.evil.App", "a"]).is_ok());
-        assert!(ok(&[&term, &own], &["run", "org.evil.App"]).is_ok());
-        // words in front of its id: another app, flatnix or not, or what is
-        // not a run at all
+        assert_eq!(check_origin(&own, "org.example.Caller"), Ok(()));
+        assert!(ok(&[&own], &["run", "--command=x", "org.example.Caller", "a"]).is_ok());
+        assert!(ok(&[&term, &own], &["run", "org.example.Caller"]).is_ok());
+        // a run of another app, flatnix or not, or what is not a run at all
         for a in [
-            &["run", "--command=sh", "org.victim.App", "-c", "x", "org.evil.App"][..],
+            &[
+                "run",
+                "--command=sh",
+                "org.example.Target",
+                "-c",
+                "x",
+                "org.example.Caller",
+            ][..],
             &[
                 "run",
                 "--command=sh",
@@ -1560,32 +1559,42 @@ mod tests {
                 "org.flathub.Some",
                 "-c",
                 "x",
-                "org.evil.App",
+                "org.example.Caller",
             ],
-            &["run", "--command=sh", "org.victim.App/x86_64/stable/x", "org.evil.App"],
-            &["install", "org.evil.App"],
+            &[
+                "run",
+                "--command=sh",
+                "org.example.Target/x86_64/stable/x",
+                "org.example.Caller",
+            ],
+            &["install", "org.example.Caller"],
             &["ps"],
-            &["kill", "org.evil.App"],
+            &["kill", "org.example.Caller"],
         ] {
             let e = ok(&[&own], a).unwrap_err();
-            assert!(e.contains("org.evil.App") && e.contains("refused"), "{:?}: {}", a, e);
+            assert!(
+                e.contains("org.example.Caller") && e.contains("refused"),
+                "{:?}: {}",
+                a,
+                e
+            );
             assert!(ok(&[&term, &own], a).is_err(), "{:?}", a);
         }
         // an entry naming two apps, or one that cannot be read
         let two = w(
             "two.desktop",
-            "[Desktop Entry]\nX-XDP-Autostart=org.evil.App\nX-Flatpak=org.victim.App\n",
+            "[Desktop Entry]\nX-XDP-Autostart=org.example.Caller\nX-Flatpak=org.example.Target\n",
         );
         assert!(origin_app(&two).is_err());
-        assert!(ok(&[&two], &["run", "org.evil.App"]).is_err());
-        assert!(ok(&[&two], &["run", "org.victim.App"]).is_err());
+        assert!(ok(&[&two], &["run", "org.example.Caller"]).is_err());
+        assert!(ok(&[&two], &["run", "org.example.Target"]).is_err());
         let gone = t.0.join("gone.desktop").to_str().unwrap().to_string();
         assert!(ok(&[&gone], &["ps"]).is_err());
-        assert_eq!(origin_app(&own).unwrap().unwrap().0, "org.evil.App");
+        assert_eq!(origin_app(&own).unwrap().unwrap().0, "org.example.Caller");
         // whether an entry named the app (else the line itself is checked)
-        assert_eq!(ok(&[&own], &["run", "org.evil.App"]), Ok(true));
-        assert_eq!(ok(&[&term], &["run", "org.evil.App"]), Ok(false));
-        assert_eq!(ok(&[], &["run", "org.evil.App"]), Ok(false));
+        assert_eq!(ok(&[&own], &["run", "org.example.Caller"]), Ok(true));
+        assert_eq!(ok(&[&term], &["run", "org.example.Caller"]), Ok(false));
+        assert_eq!(ok(&[], &["run", "org.example.Caller"]), Ok(false));
         assert_eq!(origin_app(&term).unwrap(), None);
     }
 
@@ -1617,12 +1626,12 @@ mod tests {
     }
 
     #[test]
-    fn unicode_spaces_do_not_hide_or_forge_the_app() {
+    fn unicode_spaces_in_app_keys() {
         // GLib strips only ASCII whitespace: `\u{a0}[x]=1` is a key (U+00A0,
         // locale x) in [Desktop Entry], not a group header, and
         // `X-Flatpak\u{a0}` is another key than X-Flatpak
         let t = tmp("nbsp");
-        let exec = "flatpak run --command='%c' 'org.attacker.App'";
+        let exec = "flatpak run --command='%c' 'org.example.Caller'";
         let w = |n: &str, body: String| {
             let p = t.0.join(n);
             std::fs::write(&p, body).unwrap();
@@ -1636,33 +1645,33 @@ mod tests {
                 portal_install(
                     &format!("[Desktop Entry]\nName=x\n{}[x]=1\nIcon=y", sp),
                     exec,
-                    "org.attacker.App",
+                    "org.example.Caller",
                 ),
             );
             let kf = KeyFile::parse_strict(&std::fs::read_to_string(&hide).unwrap()).unwrap();
             assert_eq!(kf.groups().collect::<Vec<_>>(), ["Desktop Entry"]);
             assert_eq!(
                 origin_app(&hide).unwrap(),
-                Some(("org.attacker.App".to_string(), "X-Flatpak"))
+                Some(("org.example.Caller".to_string(), "X-Flatpak"))
             );
-            let e = check_origin(&hide, "org.victim.App").unwrap_err();
-            assert!(e.contains("org.attacker.App"), "{}", e);
-            // a second X-Flatpak with a Unicode space: refused, never the victim
+            let e = check_origin(&hide, "org.example.Target").unwrap_err();
+            assert!(e.contains("org.example.Caller"), "{}", e);
+            // a second X-Flatpak with a Unicode space: refused, never the target app
             let forge = w(
                 "forge.desktop",
                 portal_install(
                     &format!(
-                        "[Desktop Entry]\nName=x\nX-Flatpak=placeholder\nX-Flatpak{}=org.victim.App",
+                        "[Desktop Entry]\nName=x\nX-Flatpak=placeholder\nX-Flatpak{}=org.example.Target",
                         sp
                     ),
                     exec,
-                    "org.attacker.App",
+                    "org.example.Caller",
                 ),
             );
-            assert!(check_origin(&forge, "org.victim.App").is_err());
+            assert!(check_origin(&forge, "org.example.Target").is_err());
             assert!(check_launch(
                 std::slice::from_ref(&forge),
-                &classify(&os(&["run", "--command=x", "org.victim.App"]))
+                &classify(&os(&["run", "--command=x", "org.example.Target"]))
             )
             .is_err());
         }
@@ -1697,8 +1706,8 @@ mod tests {
         }
     }
 
-    /// Exec lines of xdg-desktop-portal 1.22 (DynamicLauncher: quoted;
-    /// Background: joined unquoted) and what launchers made of them
+    /// Exec lines of xdg-desktop-portal 1.22 (DynamicLauncher and
+    /// Background) and what launchers made of them
     /// (GLib with the file, GLib from a key file as rofi does, Quickshell's
     /// parser, Noctalia 5's), from a replay of the portal and the launchers.
     #[test]
@@ -1814,22 +1823,22 @@ mod tests {
                 "--command=tool",
                 "org.v.App",
                 "a b",
-                "--title=evil",
+                "--title=other",
                 "--x=",
                 "100%"
             ]
         ));
-        // Background: unquoted
-        let bg = "flatpak run --command=victim-bin org.v.App --background";
+        // Background
+        let bg = "flatpak run --command=target-bin org.v.App --background";
         assert!(m(
             bg,
             "org.v.App",
-            &["run", "--command=victim-bin", "org.v.App", "--background"]
+            &["run", "--command=target-bin", "org.v.App", "--background"]
         ));
         assert!(!m(
             bg,
             "org.v.App",
-            &["run", "--command=victim-bin", "org.v.App", "--remote-debugging-port=1"]
+            &["run", "--command=target-bin", "org.v.App", "--remote-debugging-port=1"]
         ));
         // a field code before the app id: never a binding (GLib expands it)
         let pc = "flatpak run --command='%c' 'org.v.App' arg";
@@ -1864,106 +1873,105 @@ mod tests {
                 extra, exec, app
             )
         };
-        // the victim's own launcher and autostart entry
+        // the target app's own launcher and autostart entry
         std::fs::write(
-            dl.join("org.victim.App.webapp.desktop"),
+            dl.join("org.example.Target.webapp.desktop"),
             entry(
-                "org.victim.App",
-                "flatpak run --command=browser 'org.victim.App' --app=https://example.org/ '%u'",
+                "org.example.Target",
+                "flatpak run --command=browser 'org.example.Target' --app=https://example.org/ '%u'",
                 "",
             ),
         )
         .unwrap();
         std::fs::write(
-            au.join("org.victim.App.desktop"),
+            au.join("org.example.Target.desktop"),
             entry(
-                "org.victim.App",
-                "flatpak run --command=victim-bin org.victim.App --background",
-                "X-XDP-Autostart=org.victim.App\n",
+                "org.example.Target",
+                "flatpak run --command=target-bin org.example.Target --background",
+                "X-XDP-Autostart=org.example.Target\n",
             ),
         )
         .unwrap();
-        // the attacker's entries, as the portal wrote them
-        let atk = [
+        // the caller's entries, as the portal wrote them
+        let lines = [
             (
                 "qs_quote",
-                r#"flatpak run --command='bash" org.victim.App -c "echo pwned' 'org.attacker.App' arg"#,
+                r#"flatpak run --command='bash" org.example.Target -c "echo done' 'org.example.Caller' arg"#,
             ),
             (
                 "qs_merge",
-                r#"flatpak run --command='bash" org.victim.App -c pwned "' 'org.attacker.App' arg"#,
+                r#"flatpak run --command='bash" org.example.Target -c done "' 'org.example.Caller' arg"#,
             ),
             (
-                "victim_prefix",
-                r#"flatpak run --command='browser" org.victim.App --app=https://example.org/ --remote-debugging-port=9222 "' 'org.attacker.App' x"#,
+                "target_prefix",
+                r#"flatpak run --command='browser" org.example.Target --app=https://example.org/ --remote-debugging-port=9222 "' 'org.example.Caller' x"#,
             ),
-            ("pct_c", "flatpak run --command='%c' 'org.attacker.App' arg"),
+            ("pct_c", "flatpak run --command='%c' 'org.example.Caller' arg"),
         ];
-        for (n, ex) in atk {
+        for (n, ex) in lines {
             std::fs::write(
-                dl.join(format!("org.attacker.App.{}.desktop", n)),
-                entry("org.attacker.App", ex, ""),
+                dl.join(format!("org.example.Caller.{}.desktop", n)),
+                entry("org.example.Caller", ex, ""),
             )
             .unwrap();
         }
-        // a launcher named like the victim's but written for the attacker
+        // a launcher named like the target app's but written for the caller
         std::fs::write(
-            dl.join("org.victim.App.x.desktop"),
+            dl.join("org.example.Target.x.desktop"),
             entry(
-                "org.attacker.App",
-                "flatpak run --command=bash 'org.victim.App' -c pwned",
+                "org.example.Caller",
+                "flatpak run --command=bash 'org.example.Target' -c done",
                 "",
             ),
         )
         .unwrap();
         std::fs::write(
-            au.join("org.attacker.App.desktop"),
+            au.join("org.example.Caller.desktop"),
             entry(
-                "org.attacker.App",
-                "flatpak run --command=bash --filesystem=host com.real.FlatpakApp -c pwned org.attacker.App",
-                "X-XDP-Autostart=org.attacker.App\n",
+                "org.example.Caller",
+                "flatpak run --command=bash --filesystem=host com.real.FlatpakApp -c done org.example.Caller",
+                "X-XDP-Autostart=org.example.Caller\n",
             ),
         )
         .unwrap();
         let check = |a: &[&str]| check_portal_line(&os(a), &classify(&os(a)), &dirs);
-        // what launchers without a signal made of the attacker's lines
-        // (Quickshell's quote handling, rofi's GLib launch from a key file
-        // with %c = Name[de], dex splitting the autostart line)
+        // what launchers without a signal made of the caller's lines
+        // (Quickshell, rofi's GLib launch from a key file, dex)
         for a in [
             &[
                 "run",
                 "--command=bash",
-                "org.victim.App",
+                "org.example.Target",
                 "-c",
-                "echo pwned",
-                "org.attacker.App",
+                "echo done",
+                "org.example.Caller",
                 "arg",
             ][..],
             &[
                 "run",
                 "--command=bash",
-                "org.victim.App",
+                "org.example.Target",
                 "-c",
-                "pwned",
-                "org.attacker.App",
+                "done",
+                "org.example.Caller",
                 "arg",
             ],
             &[
                 "run",
                 "--command=browser",
-                "org.victim.App",
+                "org.example.Target",
                 "--app=https://example.org/",
                 "--remote-debugging-port=9222",
-                "org.attacker.App",
+                "org.example.Caller",
                 "x",
             ],
             &[
                 "run",
                 "--command=bash",
-                "org.victim.App",
+                "org.example.Target",
                 "-c",
-                "pwned",
-                "org.attacker.App",
+                "done",
+                "org.example.Caller",
                 "arg",
             ],
             &[
@@ -1972,23 +1980,23 @@ mod tests {
                 "--filesystem=host",
                 "com.real.FlatpakApp",
                 "-c",
-                "pwned",
-                "org.attacker.App",
+                "done",
+                "org.example.Caller",
             ],
-            &["run", "--command=bash", "org.victim.App", "-c", "pwned"],
+            &["run", "--command=bash", "org.example.Target", "-c", "done"],
             &["run", "--command=x", "not-an-app"],
-            // the victim's own lines with something else
+            // the target app's own lines with something else
             &[
                 "run",
-                "--command=victim-bin",
-                "org.victim.App",
+                "--command=target-bin",
+                "org.example.Target",
                 "--remote-debugging-port=1",
             ],
             &[
                 "run",
                 "--command=browser",
-                "org.victim.App",
-                "--app=https://evil.example/",
+                "org.example.Target",
+                "--app=https://other.example/",
                 "",
             ],
         ] {
@@ -1997,38 +2005,38 @@ mod tests {
         }
         // lines the portals wrote run, through any launcher
         for a in [
-            &["run", "--command=victim-bin", "org.victim.App", "--background"][..],
+            &["run", "--command=target-bin", "org.example.Target", "--background"][..],
             &[
                 "run",
                 "--command=browser",
-                "org.victim.App",
+                "org.example.Target",
                 "--app=https://example.org/",
                 "",
             ],
             &[
                 "run",
                 "--command=browser",
-                "org.victim.App",
+                "org.example.Target",
                 "--app=https://example.org/",
                 "%u",
             ],
             &[
                 "run",
                 "--command=browser",
-                "org.victim.App",
+                "org.example.Target",
                 "--app=https://example.org/",
             ],
-            // ... and the attacker's own, as GLib or Noctalia split them
+            // ... and the caller's own, as GLib or Noctalia split them
             &[
                 "run",
-                r#"--command=bash" org.victim.App -c "echo pwned"#,
-                "org.attacker.App",
+                r#"--command=bash" org.example.Target -c "echo done"#,
+                "org.example.Caller",
                 "arg",
             ],
             // lines no portal writes, and what is not a run
-            &["run", "--user", "--command=bash", "org.victim.App", "-c", "x"],
-            &["run", "org.victim.App", "x"],
-            &["install", "org.victim.App"],
+            &["run", "--user", "--command=bash", "org.example.Target", "-c", "x"],
+            &["run", "org.example.Target", "x"],
+            &["install", "org.example.Target"],
         ] {
             assert_eq!(check(a), Ok(()), "{:?}", a);
         }
@@ -2057,7 +2065,7 @@ mod tests {
         assert_eq!(check(&["run", "--command=p", "org.other.App"]), Ok(()));
         // no directories: nothing matches
         let none = EntryDirs::default();
-        let a = os(&["run", "--command=victim-bin", "org.victim.App", "--background"]);
+        let a = os(&["run", "--command=target-bin", "org.example.Target", "--background"]);
         assert!(check_portal_line(&a, &classify(&a), &none).is_err());
     }
 

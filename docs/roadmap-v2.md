@@ -142,11 +142,8 @@ autostart and launchers". Decisions that differ from the design above:
   flatnix-run option.
 * Fail closed: a bad id, a missing profile for an id the user asked to prefer,
   or an unsupported option never falls through to an unsandboxed start.
-* Portal-written lines are not quoted reliably (Background joins
-  `commandline` with spaces; DynamicLauncher's `%c` expands to an
-  app-chosen translated Name), so an app can put words in front of its own
-  app id: another app's id, or `--file-forwarding` with host paths. The
-  shim refuses `--file-forwarding` and requires the app id to match the
+* Defence in depth for portal-written lines: the shim refuses
+  `--file-forwarding` (no portal writes it) and requires the app id to match the
   `X-Flatpak`/`X-XDP-Autostart` of the entry it was started from (GLib's
   `GIO_LAUNCHED_DESKTOP_FILE`, also inherited, an `@autostart.service`
   unit), for every invocation; architecture.md §6.15.

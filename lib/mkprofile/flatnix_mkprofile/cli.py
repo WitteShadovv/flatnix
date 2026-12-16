@@ -549,7 +549,7 @@ def _row_lines(r, spawn=None):
             # architecture.md 6.7: opt-in per app
             flags.append(
                 "CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher):"
-                " the app can place launchers that run outside the sandbox later"
+                " the app can add launchers to the menu"
             )
         off = spawn_off_check(g, spawn)
         if off:

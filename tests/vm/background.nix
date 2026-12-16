@@ -32,20 +32,17 @@
 #     report), PrepareInstall + Install write a launcher with a
 #     `flatpak run` Exec; Launch (from the portal's PATH) and `gio launch`
 #     (from the session's) start the app sandboxed;
-#   * injection: words a sandboxed app puts in front of its own app id in
-#     its portal-written lines (a space in the autostart commandline[0],
-#     a DynamicLauncher `Exec=%c` with a translated Name) neither start
-#     another flatnix app (also not a shell in it) nor forward host files
-#     (`--file-forwarding`), also with Terminal=true in the launcher (the
-#     terminal runs the line in its child), and do not reach the real
+#   * binding: a portal-written line of an app runs only that app (not
+#     another flatnix app, not a shell in it) and never with
+#     `--file-forwarding`, also with Terminal=true in the launcher (the
+#     terminal runs the line in its child), and does not reach the real
 #     flatpak with another app's id: the launching entry's X-Flatpak must
 #     be the requested app, and --file-forwarding is refused; the entry is
-#     read as GLib reads it (a Unicode space neither hides the portal's
-#     X-Flatpak nor forges another);
+#     read as GLib reads it (also with Unicode spaces in its keys);
 #   * launchers without a signal (Quickshell's Exec parser, GLib's launch
 #     from a key file as rofi does, an autostart runner that splits Exec):
-#     an app's own portal-written lines start it, what they make of an
-#     injected line starts nothing;
+#     an app's own portal-written lines start it, other lines start
+#     nothing;
 #   * planted autostart entries (an unknown or path-like app id,
 #     --command outside the closure or with `..`, a sandbox option, the
 #     portals' `run --command=…` form) run nothing on the host; one with
@@ -409,12 +406,12 @@ in
           REFUSED = "flatpak (flatnix shim)"
 
 
-          def autostart_inject(name: str, cmdline: list[str], expect: str) -> str:
+          def autostart_foreign(name: str, cmdline: list[str], expect: str) -> str:
               """APP (in its sandbox) asks for autostart with `cmdline`; the
               generator's unit is started, the shim refuses it (`expect` in
               its message). Returns the Exec."""
               q = " ".join(_shlex.quote(c) for c in cmdline)
-              out = alice_run(f"{BG} request {q}", f"/tmp/inject-{name}.err")
+              out = alice_run(f"{BG} request {q}", f"/tmp/foreign-{name}.err")
               res = json.loads(out.strip().splitlines()[-1])
               check(res["response"] == 0 and res["results"].get("autostart") is True, f"{name}: {res}")
               ex = parse_keyfile(sh(f"cat {HOME}/.config/autostart/{APP}.desktop"))["Desktop Entry"]["Exec"]
@@ -437,14 +434,14 @@ in
               return ex
 
 
-          def dl_inject(name: str, suffix: str, injected: str, expect: str, lines: tuple[str, ...] = ()) -> None:
+          def dl_foreign(name: str, suffix: str, words: str, expect: str, lines: tuple[str, ...] = ()) -> None:
               """APP installs a launcher with `Exec=%c` whose translated
-              Names are `injected` (and more `lines`), and the portal
+              Names are `words` (and more `lines`), and the portal
               launches it."""
-              names = [f"Name[{lang}]={injected}" for lang in ("en_US.UTF-8", "en_US", "en", "C")]
+              names = [f"Name[{lang}]={words}" for lang in ("en_US.UTF-8", "en_US", "en", "C")]
               extra = "\\n".join(names + list(lines))
               since = sh("date +%s").strip()
-              out = alice_run(f"{BG} dl-install {suffix} %c {_shlex.quote(extra)}", f"/tmp/inject-{name}.err")
+              out = alice_run(f"{BG} dl-install {suffix} %c {_shlex.quote(extra)}", f"/tmp/foreign-{name}.err")
               res = json.loads(out.strip().splitlines()[-1])
               check(res.get("Install") == "ok" and res.get("Launch") == "ok", f"{name}: {res}")
               did = f"{APP}.{suffix}.desktop"
@@ -455,10 +452,10 @@ in
                   timeout=60,
               )
               # the same entry from the session (gio launch)
-              sh(f"rm -f /tmp/inject-{name}.gio")
-              alice(f"gio launch {HOME}/.local/share/applications/{did} 2>/tmp/inject-{name}.gio || true")
+              sh(f"rm -f /tmp/foreign-{name}.gio")
+              alice(f"gio launch {HOME}/.local/share/applications/{did} 2>/tmp/foreign-{name}.gio || true")
               machine.wait_until_succeeds(
-                  f"grep -F '{REFUSED}' /tmp/inject-{name}.gio"
+                  f"grep -F '{REFUSED}' /tmp/foreign-{name}.gio"
                   f" | grep -F -e {_shlex.quote(expect.replace('@DID@', did))}",
                   timeout=60,
               )
@@ -470,74 +467,72 @@ in
               st, out = machine.execute(f"test -e {p} && cat {p}")
               check(st != 0, f"{tag}: {app} ran: {out}")
 
-          with subtest("injection: an app cannot start another flatnix app or forward host files"):
+          with subtest("binding: a line runs only the app of its entry, without --file-forwarding"):
               sh(f"echo TOPSECRET-host-only > {SECRET} && chown {CFG['user']} {SECRET} && chmod 600 {SECRET}")
               for tag, app in (("swapped", UAPP), ("sh", UAPP), ("ff", APP), ("dlswap", UAPP), ("dlff", APP),
-                               ("dlterm", UAPP), ("dlnbsp", UAPP), ("dlforge", UAPP)):
+                               ("dlterm", UAPP), ("dlnbsp", UAPP), ("dlsecond", UAPP)):
                   clear_marker(tag, app)
-              # another app's id after a space in commandline[0]
-              ex = autostart_inject("swap", [f"{UBG} {UAPP} marker swapped"], f"not of {UAPP}")
-              check(ex.startswith(f"flatpak run --command={UBG} {UAPP} "), f"no injection to test: {ex}")
+              # a line that names another app
+              ex = autostart_foreign("swap", [f"{UBG} {UAPP} marker swapped"], f"not of {UAPP}")
+              check(ex.startswith(f"flatpak run --command={UBG} {UAPP} "), f"nothing to test: {ex}")
               no_marker("swapped", UAPP)
               # ... with a shell as the command
-              autostart_inject("sh", [f'sh {UAPP} -c "exec {UBG} marker sh"'], f"not of {UAPP}")
+              autostart_foreign("sh", [f'sh {UAPP} -c "exec {UBG} marker sh"'], f"not of {UAPP}")
               no_marker("sh", UAPP)
               # --file-forwarding with a host file the app cannot see
-              ex = autostart_inject(
+              ex = autostart_foreign(
                   "ff", [f"{BG} --file-forwarding", "marker", "ff", "@@", SECRET, "@@"], "--file-forwarding is refused"
               )
-              check("--file-forwarding" in ex.split(), f"no injection to test: {ex}")
+              check("--file-forwarding" in ex.split(), f"nothing to test: {ex}")
               no_marker("ff", APP)
-              # DynamicLauncher: %c expands to the app's translated Name
-              dl_inject("dlswap", "inject1", f"{UBG} {UAPP} marker dlswap", "@DID@ of " + APP)
+              # DynamicLauncher launchers that name another app
+              dl_foreign("dlswap", "foreign1", f"{UBG} {UAPP} marker dlswap", "@DID@ of " + APP)
               no_marker("dlswap", UAPP)
-              dl_inject(
-                  "dlff", "inject2", f"{BG} --file-forwarding {APP} marker dlff @@ {SECRET} @@", "--file-forwarding is refused"
+              dl_foreign(
+                  "dlff", "foreign2", f"{BG} --file-forwarding {APP} marker dlff @@ {SECRET} @@", "--file-forwarding is refused"
               )
               no_marker("dlff", APP)
               # Terminal=true (kept by the portal): GLib puts a terminal in
               # front, which runs the line in its child, so the shim is not
               # the process GIO_LAUNCHED_DESKTOP_FILE_PID names
               sh("rm -f /tmp/vmtest-terminal.log")
-              dl_inject("dlterm", "inject3", f"{UBG} {UAPP} marker dlterm", "@DID@ of " + APP, ("Terminal=true",))
+              dl_foreign("dlterm", "foreign3", f"{UBG} {UAPP} marker dlterm", "@DID@ of " + APP, ("Terminal=true",))
               no_marker("dlterm", UAPP)
-              did = f"{APP}.inject3.desktop"
+              did = f"{APP}.foreign3.desktop"
               entry = parse_keyfile(sh(f"cat {HOME}/.local/share/xdg-desktop-portal/applications/{did}"))
               check(entry["Desktop Entry"].get("Terminal") == "true", f"Terminal=true not kept: {entry}")
               term = sh("cat /tmp/vmtest-terminal.log")
               check(term.count("flatpak run") >= 2, f"the launches did not go through the terminal: {term}")
-              # the portal keeps the app's own lines byte for byte: a line
-              # that a parser taking U+00A0 for a blank would read as a group
-              # (hiding the portal's X-Flatpak), or a second X-Flatpak with a
-              # U+00A0 in its key, changes nothing
-              dl_inject("dlnbsp", "inject4", f"{UBG} {UAPP} marker dlnbsp", "@DID@ of " + APP, ("\u00a0[x]=1",))
+              # entries with Unicode spaces in their keys are read as GLib
+              # reads them
+              dl_foreign("dlnbsp", "foreign4", f"{UBG} {UAPP} marker dlnbsp", "@DID@ of " + APP, ("\u00a0[x]=1",))
               no_marker("dlnbsp", UAPP)
-              dl_inject(
-                  "dlforge",
-                  "inject5",
-                  f"{UBG} {UAPP} marker dlforge",
+              dl_foreign(
+                  "dlsecond",
+                  "foreign5",
+                  f"{UBG} {UAPP} marker dlsecond",
                   "looks like X-Flatpak",
                   ("X-Flatpak=placeholder", f"X-Flatpak\u00a0={UAPP}"),
               )
-              no_marker("dlforge", UAPP)
-              forged = sh(f"cat {HOME}/.local/share/xdg-desktop-portal/applications/{APP}.inject5.desktop")
-              check(f"X-Flatpak={APP}\n" in forged and f"X-Flatpak\u00a0={UAPP}" in forged, f"not forged: {forged}")
-              # another app's id, not a flatnix app: not passed on to the
-              # real flatpak (which would run a shell in it with
-              # --filesystem=host), nor answered with 127 without one
-              autostart_inject(
+              no_marker("dlsecond", UAPP)
+              entry_text = sh(f"cat {HOME}/.local/share/xdg-desktop-portal/applications/{APP}.foreign5.desktop")
+              check(f"X-Flatpak={APP}\n" in entry_text and f"X-Flatpak\u00a0={UAPP}" in entry_text, f"not as written: {entry_text}")
+              # a line that names an app that is not a flatnix app: not
+              # passed on to the real flatpak, nor answered with 127
+              # without one
+              autostart_foreign(
                   "other",
-                  ['sh --filesystem=host org.example.NotInstalled -c "touch /tmp/vmtest-inject-other"'],
+                  ['sh --filesystem=host org.example.NotInstalled -c "touch /tmp/vmtest-foreign-other"'],
                   "not of org.example.NotInstalled",
               )
-              check(sh("ls /tmp | grep -c vmtest-inject-other || true").strip() == "0", "the injected line ran")
+              check(sh("ls /tmp | grep -c vmtest-foreign-other || true").strip() == "0", "the line ran")
               # nothing of the host file reached a sandbox
               st, out = machine.execute(f"grep -rl TOPSECRET {HOME}/.var/app")
               check(st != 0, f"the host file reached a sandbox: {out}")
               # the app's own lines still run
               clear_marker("after")
               autostart_ok = f"flatpak run --command={BG} {APP} marker after"
-              alice_run(f"{BG} request {BG} marker after", "/tmp/inject-after.err")
+              alice_run(f"{BG} request {BG} marker after", "/tmp/foreign-after.err")
               ex = parse_keyfile(sh(f"cat {HOME}/.config/autostart/{APP}.desktop"))["Desktop Entry"]["Exec"]
               check(ex == autostart_ok, f"autostart Exec: {ex}")
               alice("systemctl --user daemon-reload")
@@ -569,18 +564,18 @@ in
               st, err = nosignal("split", f"{HOME}/.config/autostart/{APP}.desktop", "own-split")
               check(st == 0, f"split: the app's own autostart entry did not run ({st}): {err}")
               wait_marker("after")
-              # rofi: GLib expands %c (the injected Name) from a key file
-              st, err = nosignal("keyfile", f"{DLDIR}/{APP}.inject1.desktop", "rofi")
+              # rofi: GLib's launch from a key file
+              st, err = nosignal("keyfile", f"{DLDIR}/{APP}.foreign1.desktop", "rofi")
               check(st == 125 and REFUSED in err, f"rofi-style launch not refused ({st}): {err}")
               no_marker("dlswap", UAPP)
-              # Quickshell: a `"` ends the portal's '…' around the app's word
+              # Quickshell's Exec parser
               qs = f"'{UBG}\" {UAPP} marker qsswap \"x' y"
-              out = alice_run(f"{BG} dl-install inject6 {_shlex.quote(qs)}", "/tmp/nosig-qs-install.err")
+              out = alice_run(f"{BG} dl-install foreign6 {_shlex.quote(qs)}", "/tmp/nosig-qs-install.err")
               check(json.loads(out.strip().splitlines()[-1]).get("Install") == "ok", f"install: {out}")
-              ex = parse_keyfile(sh(f"cat {DLDIR}/{APP}.inject6.desktop"))["Desktop Entry"]["Exec"]
+              ex = parse_keyfile(sh(f"cat {DLDIR}/{APP}.foreign6.desktop"))["Desktop Entry"]["Exec"]
               machine.log(f"qsswap: Exec={ex}")
-              st, err = nosignal("quickshell", f"{DLDIR}/{APP}.inject6.desktop", "qs")
-              check(f"'--command={UBG}', '{UAPP}'" in err, f"no injection to test: {err}")
+              st, err = nosignal("quickshell", f"{DLDIR}/{APP}.foreign6.desktop", "qs")
+              check(f"'--command={UBG}', '{UAPP}'" in err, f"nothing to test: {err}")
               check(st == 125 and REFUSED in err, f"Quickshell-style launch not refused ({st}): {err}")
               no_marker("qsswap", UAPP)
               # an autostart runner splitting the Background line
@@ -588,8 +583,8 @@ in
               st, err = nosignal("split", f"{HOME}/.config/autostart/{APP}.desktop", "dex")
               check(st == 125 and REFUSED in err and f"{UAPP}" in err, f"dex-style launch not refused ({st}): {err}")
               no_marker("dexswap", UAPP)
-              # a real Flatpak app id with sandbox options (withFlatpak: the
-              # real flatpak would run it; without: 127), from the same line
+              # a line that names a non-flatnix app with sandbox options
+              # (refused before any real flatpak; without one, not 127)
               alice_run(
                   f"{BG} request "
                   + _shlex.quote('sh --filesystem=host org.example.NotInstalled -c "touch /tmp/vmtest-nosig-other"'),
@@ -597,7 +592,7 @@ in
               )
               st, err = nosignal("split", f"{HOME}/.config/autostart/{APP}.desktop", "other")
               check(st == 125 and REFUSED in err, f"pass-through not refused ({st}): {err}")
-              check(sh("ls /tmp | grep -c vmtest-nosig-other || true").strip() == "0", "the injected line ran")
+              check(sh("ls /tmp | grep -c vmtest-nosig-other || true").strip() == "0", "the line ran")
               alice_run(f"{BG} request {BG} marker after", "/tmp/nosig-restore.err")
 
           with subtest("planted autostart entries run nothing on the host"):

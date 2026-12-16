@@ -165,7 +165,7 @@ fn flatnix_app_goes_to_flatnix_run() {
             "--user",
             "--command=app",
             "org.example.App",
-            "--profile=/evil",
+            "--profile=/other",
             "@@",
             "x",
         ],
@@ -173,7 +173,7 @@ fn flatnix_app_goes_to_flatnix_run() {
     assert!(o.status.success(), "{:?}", o);
     assert_eq!(
         lines(&d.0.join("flatnix-run.argv")).unwrap(),
-        ["--profile", &prof, "--", "app", "--profile=/evil", "@@", "x"]
+        ["--profile", &prof, "--", "app", "--profile=/other", "@@", "x"]
     );
     assert!(lines(&d.0.join("flatpak.argv")).is_none(), "the real flatpak ran");
     let _ = std::fs::remove_file(d.0.join("flatnix-run.argv"));
@@ -222,7 +222,7 @@ fn refused_runs_start_nothing() {
         &["run", "--command=../../bin/sh", "org.example.App"],
         &["run", "--command=-c", "org.example.App"],
         &["run", "--arch=notanarch", "org.example.App"],
-        // what an app can inject into its portal-written line
+        // --file-forwarding, which no portal writes
         &[
             "run",
             "--command=x",
@@ -306,8 +306,8 @@ fn the_launching_entry_must_be_for_the_app() {
     let d = tmp("origin");
     let real = stub(&d.0, "flatpak");
     let (cfg, prof) = setup(&d.0, Some(&real), "dispatch");
-    // a DynamicLauncher entry of another app whose %c expanded to
-    // `x org.example.App`: the request names org.example.App
+    // started from a DynamicLauncher entry of another app, the request
+    // names org.example.App
     let other = d.0.join("org.other.App.l.desktop");
     std::fs::write(
         &other,
@@ -359,8 +359,8 @@ fn the_launching_entry_binds_every_invocation() {
     if !have_sh() {
         return;
     }
-    // org.example.App's autostart entry; its line is what the app asked
-    // for, with words in front of its own id
+    // org.example.App's autostart entry; the invocations below name other
+    // apps or subcommands
     for (real, mode) in [(true, "dispatch"), (true, "yield"), (false, "dispatch")] {
         let d = tmp(&format!("bind-{}-{}", real, mode));
         let real = real.then(|| stub(&d.0, "flatpak"));
@@ -494,10 +494,8 @@ fn pass_through_keeps_argv0_and_sigpipe() {
 
 /// A launcher that gives no signal (no GIO_LAUNCHED_DESKTOP_FILE, no
 /// autostart unit) runs what it made of an app's portal-written line.
-/// Quickshell's parser ends a '…' string at a `"`, rofi expands `%c` from a
-/// key file, dex splits a Background line: the argv names another app, or
-/// carries options for the real flatpak. Only the line of an entry the
-/// portals wrote for the requested app runs.
+/// (Quickshell's parser, rofi's launch from a key file, dex): only the line
+/// of an entry the portals wrote for the requested app runs.
 #[test]
 fn launchers_without_a_signal() {
     if !have_sh() {
@@ -514,7 +512,7 @@ fn launchers_without_a_signal() {
             )
         };
         let dl = ".local/share/xdg-desktop-portal/applications";
-        // the victim's own launcher; the attacker's, as the portal wrote them
+        // the target app's own launcher; the caller's, as the portal wrote them
         home_file(
             &cfg,
             &format!("{}/org.example.App.web.desktop", dl),
@@ -525,20 +523,20 @@ fn launchers_without_a_signal() {
         );
         home_file(
             &cfg,
-            &format!("{}/org.attacker.App.qs.desktop", dl),
+            &format!("{}/org.example.Caller.qs.desktop", dl),
             &entry(
-                "org.attacker.App",
-                r#"flatpak run --command='sh" org.example.App -c "echo pwned' 'org.attacker.App' arg"#,
+                "org.example.Caller",
+                r#"flatpak run --command='sh" org.example.App -c "echo done' 'org.example.Caller' arg"#,
             ),
         );
         home_file(
             &cfg,
-            ".config/autostart/org.attacker.App.desktop",
+            ".config/autostart/org.example.Caller.desktop",
             &format!(
-                "{}X-XDP-Autostart=org.attacker.App\n",
+                "{}X-XDP-Autostart=org.example.Caller\n",
                 entry(
-                    "org.attacker.App",
-                    "flatpak run --command=sh --filesystem=host org.flathub.Other -c id org.attacker.App"
+                    "org.example.Caller",
+                    "flatpak run --command=sh --filesystem=host org.flathub.Other -c id org.example.Caller"
                 )
             ),
         );
@@ -549,18 +547,18 @@ fn launchers_without_a_signal() {
                 "--command=sh",
                 "org.example.App",
                 "-c",
-                "echo pwned",
-                "org.attacker.App",
+                "echo done",
+                "org.example.Caller",
                 "arg",
             ][..],
-            // rofi (%c = `sh org.example.App -c pwned`)
+            // rofi
             &[
                 "run",
                 "--command=sh",
                 "org.example.App",
                 "-c",
-                "pwned",
-                "org.attacker.App",
+                "done",
+                "org.example.Caller",
             ],
             // dex, and the same through the real flatpak
             &[
@@ -570,14 +568,14 @@ fn launchers_without_a_signal() {
                 "org.flathub.Other",
                 "-c",
                 "id",
-                "org.attacker.App",
+                "org.example.Caller",
             ],
-            // the victim's own launcher with other words
+            // the target app's own launcher with other words
             &[
                 "run",
                 "--command=app",
                 "org.example.App",
-                "--app=https://evil.example/",
+                "--app=https://other.example/",
                 "",
             ],
             &[
@@ -594,7 +592,7 @@ fn launchers_without_a_signal() {
             assert!(lines(&d.0.join("flatpak.argv")).is_none(), "{} {:?}", mode, args);
             assert!(lines(&d.0.join("flatnix-run.argv")).is_none(), "{} {:?}", mode, args);
         }
-        // the victim's launcher as launchers make of it
+        // the target app's launcher as launchers make of it
         for tail in [&[""][..], &["%u"], &[]] {
             let mut args = vec!["run", "--command=app", "org.example.App", "--app=https://example.org/"];
             args.extend_from_slice(tail);
@@ -625,33 +623,33 @@ fn unicode_spaces_in_a_launching_entry() {
     let d = tmp("nbsp");
     let real = stub(&d.0, "flatpak");
     let (cfg, _) = setup(&d.0, Some(&real), "dispatch");
-    let exec = "Exec=flatpak run --command='%c' 'org.attacker.App'";
+    let exec = "Exec=flatpak run --command='%c' 'org.example.Caller'";
     for (n, body) in [
         (
             "hide",
             format!(
-                "[Desktop Entry]\nName=x\n\u{a0}[x]=1\n{}\nX-Flatpak=org.attacker.App\n",
+                "[Desktop Entry]\nName=x\n\u{a0}[x]=1\n{}\nX-Flatpak=org.example.Caller\n",
                 exec
             ),
         ),
         (
             "hide3000",
             format!(
-                "[Desktop Entry]\nName=x\n\u{3000}[x]=1\n{}\nX-Flatpak=org.attacker.App\n",
+                "[Desktop Entry]\nName=x\n\u{3000}[x]=1\n{}\nX-Flatpak=org.example.Caller\n",
                 exec
             ),
         ),
         (
             "forge",
             format!(
-                "[Desktop Entry]\nName=x\nX-Flatpak=org.attacker.App\nX-Flatpak\u{a0}=org.example.App\n{}\n",
+                "[Desktop Entry]\nName=x\nX-Flatpak=org.example.Caller\nX-Flatpak\u{a0}=org.example.App\n{}\n",
                 exec
             ),
         ),
         (
             "forge85",
             format!(
-                "[Desktop Entry]\nName=x\nX-Flatpak=org.attacker.App\nX-Flatpak\u{85}=org.flathub.Other\n{}\n",
+                "[Desktop Entry]\nName=x\nX-Flatpak=org.example.Caller\nX-Flatpak\u{85}=org.flathub.Other\n{}\n",
                 exec
             ),
         ),
@@ -659,13 +657,13 @@ fn unicode_spaces_in_a_launching_entry() {
         let e = home_file(
             &cfg,
             &format!(
-                ".local/share/xdg-desktop-portal/applications/org.attacker.App.{}.desktop",
+                ".local/share/xdg-desktop-portal/applications/org.example.Caller.{}.desktop",
                 n
             ),
             &body,
         );
         for args in [
-            &["run", "--command=x", "org.example.App", "--evil", "org.attacker.App"][..],
+            &["run", "--command=x", "org.example.App", "--other", "org.example.Caller"][..],
             &[
                 "run",
                 "--command=sh",
@@ -673,7 +671,7 @@ fn unicode_spaces_in_a_launching_entry() {
                 "org.flathub.Other",
                 "-c",
                 "id",
-                "org.attacker.App",
+                "org.example.Caller",
             ],
         ] {
             let o = shim_from_entry(&cfg, &e, true, args);

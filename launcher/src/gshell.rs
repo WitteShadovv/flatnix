@@ -157,12 +157,12 @@ mod tests {
     fn like_g_shell_parse_argv() {
         // what xdg-desktop-portal writes (g_shell_quote: '…', ' as '\'')
         assert_eq!(
-            p("flatpak run --command='bash\" org.victim.App -c \"echo pwned' 'org.attacker.App' arg"),
+            p("flatpak run --command='bash\" org.example.Target -c \"echo done' 'org.example.Caller' arg"),
             [
                 "flatpak",
                 "run",
-                "--command=bash\" org.victim.App -c \"echo pwned",
-                "org.attacker.App",
+                "--command=bash\" org.example.Target -c \"echo done",
+                "org.example.Caller",
                 "arg"
             ]
         );

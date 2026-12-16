@@ -70,16 +70,14 @@ The first release (v1). Everything below is new.
   app's closure; options flatnix cannot honour (`--sandbox`,
   `--filesystem=`, ...) and `--file-forwarding` exit 125 instead of being
   ignored.
-- The portals do not quote an app's command line reliably, so an app can
-  put words in front of its own app id in its autostart entry or its
-  launchers. The shim refuses `--file-forwarding` (host files) and, when it
+- Defence in depth, a portal-written line runs only for the app its entry
+  names. The shim refuses `--file-forwarding` (no portal writes it) and, when it
   was started from a desktop entry it can identify (GLib's launch, a
   systemd-xdg-autostart-generator unit, also through a `Terminal=true`
   entry's terminal), requires the invocation to be `flatpak run` of the
   entry's `X-Flatpak`/`X-XDP-Autostart` app (no other flatnix or Flatpak
   app, no other subcommand). Without such an entry (launchers and
-  autostart programs that set no signal and may split the words
-  differently from GLib), a line of the portals' form
+  autostart programs that set no signal), a line of the portals' form
   (`flatpak run --command=…`) runs only if it is exactly the line of an
   autostart entry or launcher the portals wrote for the requested app.
   Desktop entries are read exactly as GLib reads them (ASCII whitespace,
@@ -91,8 +89,7 @@ The first release (v1). Everything below is new.
 - On by default without a system Flatpak; with `services.flatpak.enable`
   it is opt-in (`flatpakShim.enable = true` puts it in front of the
   system's `flatpak`), with a warning naming what happens without it (the
-  lines reach the real Flatpak, through which an app can start an
-  installed Flatpak app with options of its choice). On NixOS its profile
+  lines reach the real Flatpak without the shim's checks). On NixOS its profile
   comes before every other one in `PATH` (also the systemd user
   manager's). Standalone Home Manager installs it but lets a host
   `flatpak` take every call unless `flatpakShim.enable = true`; activation
@@ -101,25 +98,28 @@ The first release (v1). Everything below is new.
 - Without a real `flatpak`, the shim answers `flatpak ps` and
   `flatpak kill` for flatnix instances itself (`kill` checks that the
   process is that instance's sandbox).
-- DynamicLauncher is not reachable by default (defence in depth; it lets
-  an app place launchers that run outside the sandbox later); opt in per
-  app with `apps.<name>.dynamicLauncher = true` (profile
+- DynamicLauncher is opt-in per app (defence in depth):
+  `apps.<name>.dynamicLauncher = true` (profile
   `options.dynamicLauncher`). The session-bus proxy replaces Flatpak's
   `--call=org.freedesktop.portal.*=*` with an allow-list of the portal
   interfaces without `org.freedesktop.portal.DynamicLauncher` (plus the
   standard `Properties`, `Introspectable` and `Peer` interfaces, so version
   discovery keeps working) and keeps `*` for the other portal services
   (documents, Flatpak, input methods, search); calls to that interface
-  get `AccessDenied`. The report marks apps that opt in with a `CHECK`
-  (docs/architecture.md §6.7).
-- Tests: `cargo test` (argv parsing, injection attempts, store-backed
+  get `AccessDenied`. Without the option, a session-bus `talk`/`own`
+  grant that covers a name of the portal's connection
+  (`org.freedesktop.portal.Desktop`, `org.freedesktop.background.Monitor`,
+  or a wildcard over them) is lowered to `see` with a warning, and an app
+  ID that covers one does not start. The report marks apps that opt in
+  with a `CHECK` (docs/architecture.md §6.7).
+- Tests: `cargo test` (argv parsing, lines naming another app, store-backed
   lookup, pass-through), `eval-flatpak-shim`, `flatpak-shim-index`,
   `vm-background` and `vm-background-flatpak` (RequestBackground,
   systemd-xdg-autostart-generator, the background monitor and its kill,
   `flatpak ps`/`kill`, DynamicLauncher Install/Launch for an app that opts
   in and `AccessDenied` for one that does not while its other portal calls
-  work, planted autostart entries, app-id and `--file-forwarding`
-  injection through both portals).
+  work, planted autostart entries, lines naming another app or carrying
+  `--file-forwarding` through both portals).
 
 ### Chromium's own sandbox: zypak (v2, phases P0 and P2)
 

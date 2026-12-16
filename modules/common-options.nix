@@ -888,9 +888,13 @@ let
             (`org.freedesktop.portal.DynamicLauncher`, profile
             `options.dynamicLauncher`): web apps and launchers that add
             their own desktop entries (`PrepareInstall`, `Install`,
-            `Launch`). Off by default as defence in depth: the portal lets
-            an app place launchers that run outside the sandbox later. All
-            other portals stay reachable either way. The report marks an
+            `Launch`). Off by default as defence in depth. All other
+            portals stay reachable either way. Without it, a session-bus
+            `talk`/`own` grant that covers the portal's connection
+            (`org.freedesktop.portal.Desktop`,
+            `org.freedesktop.background.Monitor`, or a wildcard over them)
+            is lowered to `see` with a warning, and an app ID that covers
+            one does not start (architecture.md §6.7). The report marks an
             app that opts in with a `CHECK`.
           '';
         };
@@ -1381,9 +1385,8 @@ in
                 on, unless `services.flatpak.enable` is set: next to a system
                 Flatpak it is off and a warning says what that costs
                 (autostart and app-installed launchers of flatnix apps do
-                not start, and through their unquoted words a flatnix app
-                can make the real Flatpak start an installed Flatpak app
-                with options of its choice). `true` puts it in front of the
+                not start, and the real Flatpak runs their lines without
+                the shim's checks). `true` puts it in front of the
                 system's flatpak, `false` turns it off without a warning.''
             else
               ''

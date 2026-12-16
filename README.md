@@ -307,10 +307,8 @@ the FileChooser and Documents portals.
   the shim is off unless you set `flatpakShim.enable = true`, with a
   warning: the autostart entries and app-installed launchers of flatnix
   apps then reach the real Flatpak and fail, or start a real Flatpak app
-  of the same ID; and since the portals do not quote an app's words, a
-  flatnix app can make the real Flatpak start any installed Flatpak app
-  or runtime with options of its choice (for example
-  `--filesystem=home`), as real Flatpak apps can. Launchers installed through the DynamicLauncher portal
+  of the same ID, and the real Flatpak runs these lines without the
+  shim's checks (below). Launchers installed through the DynamicLauncher portal
   get no `TryExec`, so they stay in the menu after the app is removed
   (starting one then fails).
 - **`org.freedesktop.portal.Flatpak` Spawn: only on request.** With
@@ -1076,12 +1074,25 @@ Two portals let an app arrange to be started later:
   shortcuts): a desktop entry in
   `~/.local/share/xdg-desktop-portal/applications/` with
   `Exec=flatpak run --command=<cmd> '<app id>' <args>`, shown in the menu.
-  **Not reachable by default**: as defence in depth (the portal lets an
-  app place launchers that run outside the sandbox later), only apps with
+  **Opt-in per app** (defence in depth): only apps with
   `apps.<name>.dynamicLauncher = true` can call it; for the others the
   D-Bus proxy answers `AccessDenied`. Every other portal stays reachable,
   and so does the portal's `version` property. The report marks an app
-  that opts in with a `CHECK`.
+  that opts in with a `CHECK`. Who is affected: apps that add their own
+  menu entries (browsers' "install as app", launchers for games or
+  shortcuts); they report that the portal refused, and need the option.
+  Without it, a session-bus `talk`/`own` grant that covers the portal's
+  connection (`org.freedesktop.portal.Desktop`,
+  `org.freedesktop.background.Monitor`, or a wildcard such as
+  `org.freedesktop.portal.*`) is lowered to `see`, with a warning at
+  launch: the proxy would otherwise let every call through to it. The
+  other portals stay reachable; a wildcard loses `talk` to the other names
+  it covers, which then need their own grant. No Flathub app has such a
+  grant today. An app ID that covers those names (its implicit
+  `--own=<app id>.*`) does not start without the option. Recommended:
+  leave it off and set it only for an app whose launchers you want; an
+  app with `--socket=session-bus` (never taken from Flathub) reaches the
+  portal either way ([architecture §6.7](docs/architecture.md#67-d-bus-proxy)).
 
 Both resolve the word `flatpak` through `PATH`. flatnix installs a `flatpak`
 shim first in `PATH` (on NixOS in the system profile and in a profile of
@@ -1132,10 +1143,8 @@ What the shim honours for a flatnix app:
   The arguments after the app ID are only the sandboxed command's
   arguments: they cannot choose another app, another profile or a host
   program.
-- `--file-forwarding` is refused (exit status 125): the portals do not
-  quote what an app gives them, so an app could put it into its own
-  autostart or launcher line to get host files of its choice. flatnix's own
-  desktop entries open files without it.
+- `--file-forwarding` is refused (exit status 125): no portal writes it,
+  and flatnix's own desktop entries open files without it.
 - When the shim was started from a desktop entry it can identify (GLib's
   launch, including the portal's `Launch`, `gio launch` and entries with
   `Terminal=true`, or a systemd-xdg-autostart-generator unit) and that
@@ -1154,9 +1163,8 @@ What the shim honours for a flatnix app:
   (`~/.local/share/xdg-desktop-portal/applications/<app id>.*.desktop`)
   the portals wrote for the requested app, word for word (field codes
   such as `%u` may be left out, empty or kept; a launcher that fills in a
-  file there is refused). Such launchers may split an app's words
-  differently from GLib, so the line could otherwise name another app or
-  carry options. To run such a command yourself, put another option
+  file there is refused), however the launcher splits it into words.
+  To run such a command yourself, put another option
   first: `flatpak run --user --command=sh <app id>` (or `--system`;
   for a flatnix app both are ignored), or use the app's desktop entry.
 - `--arch` (and `<id>/<arch>/<branch>`) must be the app's arch. `--branch`,

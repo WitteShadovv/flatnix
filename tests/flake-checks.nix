@@ -1204,7 +1204,7 @@ in
         "DynamicLauncher portal"
         "security.flatnix.flatpakShim.enable = true;"
         "security.flatnix.flatpakShim.enable = false;"
-        "outside the flatnix sandbox"
+        "without the shim's checks"
       ]
     ) "eval-flatpak-shim: no (or a wrong) warning next to Flatpak: ${toString fpNull.config.warnings}";
     # ahead of every profile in PATH (a flatpak in a user's profile must
