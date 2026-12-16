@@ -1496,7 +1496,7 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   silently lost. Broken means: GLib's keyfile parser would reject it (a
   line that is not a comment, group header or `key=value`; a key before
   the first group; an invalid group or key name; an `Encoding` other than
-  UTF-8), it holds a value `flatpak_context_load_metadata` rejects (an
+  UTF-8 in the first group), it holds a value `flatpak_context_load_metadata` rejects (an
   invalid D-Bus name, permission syntax, filesystem characters or USB
   query), it is not UTF-8, or it exists but cannot be read (a directory,
   no read permission). Flatpak also aborts `flatpak run` on the first two;
@@ -1511,9 +1511,15 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `/var/lib/flatpak/overrides` made unreadable). Default: refuse.
   Affected: users who have Flatpak override files (Flatseal,
   `flatpak override`) for the app ID or globally; nobody else (a missing
-  file or directory is fine). Choosing: there is no switch; fix the file
+  file or directory is fine; an `overrides` directory that exists but
+  cannot be searched counts as unreadable, since flatnix cannot tell
+  whether a file is in it). Choosing: there is no switch; fix the file
   (Flatpak reports the same parse errors) or remove it
-  (`flatpak override [--user] --reset <appId>`). Why: an unreadable file may hold the only restriction the user
+  (`flatpak override [--user] --reset <appId>`). Recommended: keep
+  override files readable by the users who run the app (`flatpak
+  override` creates them world-readable under the usual umask 022), and
+  check a new restriction with `flatnix-run --show-permissions <appId>`
+  (§6.16). Why: an unreadable file may hold the only restriction the user
   made (`!network`), and starting without it would widen the sandbox
   without notice. Evidence: `launcher/tests/run_info_cli.rs`
   (`malformed_flatpak_override_fails_closed`),

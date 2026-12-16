@@ -402,7 +402,6 @@ in
     ) "eval-desktop-components: report sections without Home Manager";
     evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
 
-  # The aggregated informational warning (eval-time app IDs only).
   # The eval-time check of apps.<name>.permissions (interfaces.md 5.3): the
   # options the build-time parser accepts, and no others.
   eval-finish-arg-type =
@@ -436,6 +435,7 @@ in
     assert lib.assertMsg (wrong == [ ]) "eval-finish-arg-type: misjudged ${toString wrong}";
     evalCheck "eval-finish-arg-type" (toString good);
 
+  # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
     let
       on = broadWarnings (broad { });
