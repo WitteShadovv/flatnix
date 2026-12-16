@@ -65,6 +65,12 @@ fn policy_kv(value: &str, opt: &str) -> Result<(String, String), String> {
     if v.starts_with('!') {
         return Err(format!("--{} values can't start with \"!\"", opt));
     }
+    if !is_valid_policy_key(key) {
+        return Err(format!(
+            "--{}: {:?} is not a SUBSYSTEM.KEY that /.flatpak-info can hold",
+            opt, key
+        ));
+    }
     Ok((key.to_string(), v.to_string()))
 }
 
@@ -156,6 +162,9 @@ impl Context {
                 let v = it.next();
                 match v {
                     Some(v) if !k.is_empty() => {
+                        if !is_valid_env_name(k) {
+                            return Err(format!("Invalid environment variable name {:?}", k));
+                        }
                         self.env.insert(k.to_string(), Some(v.to_string()));
                     }
                     _ => return Err(format!("Invalid env format {}", value)),
@@ -164,6 +173,9 @@ impl Context {
             "unset-env" => {
                 if value.contains('=') {
                     return Err(format!("Environment variable name must not contain '=': {}", value));
+                }
+                if !is_valid_env_name(value) {
+                    return Err(format!("Invalid environment variable name {:?}", value));
                 }
                 self.env.insert(value.to_string(), None);
             }

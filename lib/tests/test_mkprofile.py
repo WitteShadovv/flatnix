@@ -88,11 +88,25 @@ class PermissionsFlatpakVectors(unittest.TestCase):
             ([("foo",), (None,)], (True, True, [])),
             ([(None,), ("foo",), (None,)], (True, True, [])),
             ([("foo",), (None,), ("bar",)], (False, False, ["bar", "foo"])),
+            # a repeated bare name swaps the conditionals back (as in Flatpak)
+            ([("foo",), (None,), (None,)], (True, True, ["foo"])),
+            ([("foo",), (None,), (None,), ("bar",)], (False, True, ["bar"])),
         ):
             perm = C.Permission()
             for (cond,) in seq:
                 perm.deserialize(False, cond)
             self.assertEqual((perm.allowed, perm.reset, perm.conditionals), exp)
+
+    def test_merge_allowed_with_inert_conditionals(self):
+        # found by fuzzing (launcher/fuzz, target metadata): merging such a
+        # permission used to fail an assertion
+        p = C.Permissions(C.SOCKETS)
+        p.from_strv(["if:x11:has-wayland", "x11", "x11"])
+        q = C.Permissions(C.SOCKETS)
+        q.from_strv(["if:x11:has-wayland"])
+        q.merge(p)
+        self.assertTrue(q.table["x11"].allowed)
+        self.assertEqual(q.to_strv(True), ["x11"])
 
     def test_fallback_x11(self):
         base = C.Permissions(C.SOCKETS)
@@ -199,9 +213,23 @@ class FinishArgs(unittest.TestCase):
             ["--filesystem=xdg-download:rwx"],
             ["--filesystem=xdg-download:RO"],
             ["--filesystem=~/x:r"],
+            # names /.flatpak-info cannot hold as written (the launcher
+            # refuses a profile with them; found by fuzzing launcher/fuzz)
+            ["--env=A\nB=1"],
+            ["--env=#A=1"],
+            ["--env=A[x]=1"],
+            ["--unset-env="],
+            ["--unset-env=A\n[Application]"],
+            ["--add-policy=.k=v"],
+            ["--add-policy=s.=v"],
+            ["--add-policy=a=b.k=v"],
+            ["--add-policy=s.k\n[x]=v"],
+            ["--remove-policy=s].k=v"],
         ):
             with self.assertRaises(C.ContextError, msg=bad):
                 C.parse_finish_args(bad)
+        ctx = C.parse_finish_args(["--env=A B=1", "--add-policy=s.k=v"])
+        self.assertEqual(ctx.env, {"A B": "1"})
 
     def test_db_suffixes_stay_lenient(self):
         # the Flathub layer keeps Flatpak's behaviour (warning, read-write)
@@ -221,6 +249,12 @@ class FinishArgs(unittest.TestCase):
             self.assertEqual(C.parse_filesystem(i, False)[0], o, i)
         self.assertEqual(C.parse_filesystem("host:reset", True), ("host-reset", C.MODE_NONE))
         self.assertEqual(C.unparse_filesystem_flags("/a:b", C.MODE_RO), "/a\\:b:ro")
+
+    def test_hidden_path_ending_in_reset(self):
+        # found by fuzzing (launcher/fuzz, target metadata): written as
+        # "!/a:reset", which the launcher refuses to parse
+        self.assertEqual(C.unparse_filesystem_flags("/a-reset", C.MODE_NONE), "!/a-reset")
+        self.assertEqual(C.unparse_filesystem_flags("host-reset", C.MODE_NONE), "!host:reset")
 
     def test_host_reset_merge(self):
         base = C.parse_finish_args(["--filesystem=host", "--filesystem=~/x"])

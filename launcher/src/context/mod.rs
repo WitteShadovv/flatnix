@@ -226,7 +226,10 @@ impl Permission {
             }
         }
         self.conditionals.sort();
-        debug_assert!(!self.allowed || self.conditionals.is_empty());
+        // `allowed` with conditionals is possible: Flatpak's deserialization
+        // swaps them back in when the bare name repeats (["if:x11:c", "x11",
+        // "x11"]). They are inert while allowed (serialize, to_args and
+        // compute_allowed look at `allowed` first).
     }
 
     /// `flatpak_permission_compute_allowed`.
@@ -611,9 +614,11 @@ pub fn unparse_filesystem_flags(path: &str, mode: FsMode) -> String {
         FsMode::ReadWrite => {}
         FsMode::None => {
             s.insert(0, '!');
-            if s.ends_with("-reset") {
-                s.truncate(s.len() - 6);
-                s.push_str(":reset");
+            // [+] only the `host-reset` marker is `host:reset`: a hidden path
+            // that merely ends in `-reset` (`!/a-reset`) is written as itself,
+            // or it would read back as an invalid `:reset` suffix
+            if s == "!host-reset" {
+                s = "!host:reset".to_string();
             }
         }
     }
@@ -761,6 +766,67 @@ pub struct Context {
     pub usb_hidden: Vec<String>,
     /// `[X-DConf]`, copied verbatim (flatnix; not part of FlatpakContext).
     pub dconf: BTreeMap<String, String>,
+}
+
+/// [+] An environment variable name a context can carry: not empty, no
+/// `=`, and a key name of the `[Environment]` group of /.flatpak-info (no
+/// control character, no `[`, `]`, `#` at the start, space at either end:
+/// see `keyfile::is_key_name`). Flatpak takes any name without `=` and
+/// leaves the others out of /.flatpak-info; flatnix refuses them, so that
+/// the sandbox and /.flatpak-info never disagree.
+pub fn is_valid_env_name(k: &str) -> bool {
+    !k.contains('=') && !k.contains('[') && crate::keyfile::is_key_name(k)
+}
+
+/// [+] A generic policy key `SUBSYSTEM.KEY` that /.flatpak-info can hold
+/// (group `[Policy SUBSYSTEM]`, key `KEY`) and that `--add-policy` reads
+/// back: the subsystem not empty, without `.` or `=`, both valid key file
+/// names.
+pub fn is_valid_policy_key(key: &str) -> bool {
+    match key.split_once('.') {
+        Some((sub, k)) => {
+            !sub.is_empty()
+                && !sub.contains('=')
+                && crate::keyfile::is_group_name(&format!("Policy {}", sub))
+                && crate::keyfile::is_key_name(k)
+                && !k.contains(['[', ']'])
+        }
+        None => false,
+    }
+}
+
+/// [+] Drop the entries of permissions whose name has an ASCII control
+/// character: no such permission exists (Flatpak keeps it as an unknown
+/// one), and its name would not survive /.flatpak-info (the bare name is
+/// written too, and a leading form feed is dropped by the reader, so
+/// `\x0cx11` would read back as `x11`). Only the name counts: a condition
+/// with one stays (`x11;if:x11:\x01` is still conditional-only).
+fn printable(v: Vec<String>, key: &str, dropped: &mut Vec<String>) -> Vec<String> {
+    v.into_iter()
+        .filter(|e| {
+            let name = match e.strip_prefix("if:") {
+                Some(r) => r.split(':').next().unwrap_or(""),
+                None => parse_negated(e).0,
+            };
+            let ok = !name.chars().any(|c| c.is_ascii_control());
+            if !ok {
+                dropped.push(format!("{} {:?}: control character in the name", key, e));
+            }
+            ok
+        })
+        .collect()
+}
+
+/// A list that `flatpak_context_load_metadata` requires to be readable
+/// when present: a value GLib cannot interpret fails the load (it is not
+/// skipped: an override's restriction must not silently vanish).
+fn required_list(kf: &KeyFile, group: &str, key: &str) -> Result<Option<Vec<String>>, String> {
+    if !kf.has_key(group, key) {
+        return Ok(None);
+    }
+    kf.get_string_list(group, key)
+        .map(Some)
+        .ok_or_else(|| format!("[{}] {}: the value cannot be interpreted", group, key))
 }
 
 /// Bitmasks computed from a context (`flatpak_run_compute_allowed_*`).
@@ -1055,19 +1121,19 @@ impl Context {
     /// contain invalid characters.
     pub fn load_metadata(&mut self, kf: &KeyFile, dropped: &mut Vec<String>) -> Result<(), String> {
         const C: &str = "Context";
-        if let Some(v) = kf.get_string_list(C, "shared") {
-            self.shares.from_strv(&v)?;
+        if let Some(v) = required_list(kf, C, "shared")? {
+            self.shares.from_strv(&printable(v, "shared", dropped))?;
         }
-        if let Some(v) = kf.get_string_list(C, "sockets") {
-            self.sockets.from_strv(&v)?;
+        if let Some(v) = required_list(kf, C, "sockets")? {
+            self.sockets.from_strv(&printable(v, "sockets", dropped))?;
         }
-        if let Some(v) = kf.get_string_list(C, "devices") {
-            self.devices.from_strv(&v)?;
+        if let Some(v) = required_list(kf, C, "devices")? {
+            self.devices.from_strv(&printable(v, "devices", dropped))?;
         }
-        if let Some(v) = kf.get_string_list(C, "features") {
-            self.features.from_strv(&v)?;
+        if let Some(v) = required_list(kf, C, "features")? {
+            self.features.from_strv(&printable(v, "features", dropped))?;
         }
-        if let Some(v) = kf.get_string_list(C, "filesystems") {
+        if let Some(v) = required_list(kf, C, "filesystems")? {
             for f in v {
                 let (fs, remove) = parse_negated(&f);
                 match parse_filesystem(fs, remove) {
@@ -1077,7 +1143,7 @@ impl Context {
                 }
             }
         }
-        if let Some(v) = kf.get_string_list(C, "persistent") {
+        if let Some(v) = required_list(kf, C, "persistent")? {
             for p in v {
                 self.set_persistent(&p)?;
             }
@@ -1106,12 +1172,20 @@ impl Context {
         }
         if kf.has_group("Environment") {
             for key in kf.keys("Environment") {
+                if !is_valid_env_name(key) {
+                    dropped.push(format!("environment variable {:?}: invalid name", key));
+                    continue;
+                }
                 let v = kf.get_string("Environment", key);
                 self.env.insert(key.to_string(), v);
             }
         }
-        if let Some(vars) = kf.get_string_list(C, "unset-environment") {
+        if let Some(vars) = required_list(kf, C, "unset-environment")? {
             for v in vars {
+                if !is_valid_env_name(&v) {
+                    dropped.push(format!("unset-environment {:?}: invalid name", v));
+                    continue;
+                }
                 self.env.insert(v, None);
             }
         }
@@ -1120,19 +1194,23 @@ impl Context {
             if let Some(subsystem) = g.strip_prefix("Policy ") {
                 for key in kf.keys(g) {
                     let pk = format!("{}.{}", subsystem, key);
+                    if !is_valid_policy_key(&pk) {
+                        dropped.push(format!("[{}] {:?}: invalid policy name", g, key));
+                        continue;
+                    }
                     for v in kf.get_string_list(g, key).unwrap_or_default() {
                         self.apply_generic_policy(&pk, &v);
                     }
                 }
             }
         }
-        if let Some(v) = kf.get_string_list("USB Devices", "enumerable-devices") {
+        if let Some(v) = required_list(kf, "USB Devices", "enumerable-devices")? {
             for q in v {
                 validate_usb_query(&q)?;
                 Self::add_usb(&mut self.usb_enumerable, &q);
             }
         }
-        if let Some(v) = kf.get_string_list("USB Devices", "hidden-devices") {
+        if let Some(v) = required_list(kf, "USB Devices", "hidden-devices")? {
             for q in v {
                 validate_usb_query(&q)?;
                 Self::add_usb(&mut self.usb_hidden, &q);
@@ -1140,6 +1218,10 @@ impl Context {
         }
         if kf.has_group("X-DConf") {
             for key in kf.keys("X-DConf") {
+                if !crate::keyfile::is_key_name(key) {
+                    dropped.push(format!("[X-DConf] {:?}: invalid key name", key));
+                    continue;
+                }
                 if let Some(v) = kf.get_string("X-DConf", key) {
                     self.dconf.insert(key.to_string(), v);
                 }
@@ -1357,7 +1439,7 @@ impl Context {
             }
         }
         for (k, v) in &p.environment {
-            if k.is_empty() || k.contains('=') {
+            if !is_valid_env_name(k) {
                 return Err(format!("invalid environment variable name {:?}", k));
             }
             c.env.insert(k.clone(), v.clone());
@@ -1365,6 +1447,9 @@ impl Context {
         for (sub, keys) in &p.policies {
             for (k, vals) in keys {
                 let pk = format!("{}.{}", sub, k);
+                if sub.contains('.') || !is_valid_policy_key(&pk) {
+                    return Err(format!("invalid policy name {:?}", pk));
+                }
                 for v in vals {
                     c.apply_generic_policy(&pk, v);
                 }
@@ -1377,6 +1462,9 @@ impl Context {
         for q in p.usb.hidden_devices.iter().flatten() {
             validate_usb_query(q)?;
             Self::add_usb(&mut c.usb_hidden, q);
+        }
+        if let Some(k) = p.dconf.keys().find(|k| !crate::keyfile::is_key_name(k)) {
+            return Err(format!("invalid dconf key {:?}", k));
         }
         c.dconf = p.dconf.clone();
         Ok(c)

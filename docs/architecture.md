@@ -1491,6 +1491,19 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   bus policies, hidden USB devices); a grant in an override file never
   widens a flatnix sandbox (an app with home access could write the file).
   Each applied restriction is reported on stderr.
+  A file that does not load (`flatpak_context_load_metadata` fails: an
+  invalid D-Bus name, USB query or permission syntax, a path with control
+  characters, or a list value GLib cannot interpret, such as an unknown
+  `\x` escape) is **skipped with a warning**, and its restrictions do not
+  apply; Flatpak refuses to run the app instead. Who is affected: users
+  whose Flatpak override file for the app is broken, which Flatpak itself
+  reports on every `flatpak run`. The same app ID's Flatpak override
+  file is as writable as the profile is not, so failing closed would let
+  any app with home access stop another flatnix app from starting.
+  Recommended: fix or remove a file the warning names (`flatpak override
+  --reset <appId>`). Evidence: `apply_flatpak_overrides` in
+  launcher/src/run/mod.rs; the reader is tested against libglib by
+  launcher/fuzz (keyfile_glib).
 * `--remount-ro /` as the last mount operation (`options.readOnlyRoot`,
   default true). Flatpak leaves the root tmpfs writable (verified in
   FR §5.3). `$HOME` becomes `--tmpfs`, see §6.3.

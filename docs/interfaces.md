@@ -566,7 +566,10 @@ the port of Flatpak's option parser (`flatnix-mkprofile parse-finish-args`):
 `--env=K=V`, `--unset-env=K`, `--own-name=`, `--talk-name=`,
 `--no-talk-name=`, `--system-own-name=`, `--system-talk-name=`,
 `--system-no-talk-name=`, `--a11y-own-name=`, `--add-policy=S.K=V`,
-`--remove-policy=S.K=V`, `--usb=`, `--nousb=`. Anything else, including
+`--remove-policy=S.K=V`, `--usb=`, `--nousb=`. Stricter than Flatpak, an
+`--env`/`--unset-env` name or an `S.K` of `--add-policy`/`--remove-policy`
+must be a name `/.flatpak-info` can hold as written (docs/profile-schema.md,
+`environment`). Anything else, including
 `--env-fd`, `--usb-list-file` and `--require-version`, is refused: by the
 module option type at evaluation time (`permissions` is a list of "Flatpak
 finish-arg string"), and by the builder as a **build error** that names the
