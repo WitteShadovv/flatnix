@@ -14,6 +14,19 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_flatpak-shim");
 
+/// Tests run in parallel threads. A thread that forks while another thread
+/// still holds a stub open for writing leaks that write fd into its child
+/// until the child execs, and an exec of the stub meanwhile fails with
+/// ETXTBSY (as in spawn_cli.rs). Writing a stub takes this lock
+/// exclusively; running a command (fork and exec) takes it shared.
+static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// `c.output()` under the shared fork lock.
+fn output(c: &mut Command) -> std::process::Output {
+    let _g = FORK.read().unwrap_or_else(|e| e.into_inner());
+    c.output().unwrap()
+}
+
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -31,6 +44,7 @@ fn tmp(name: &str) -> Dir {
 /// A recording stub: its argv, one per line, in `<dir>/<name>.argv`.
 fn stub(d: &Path, name: &str) -> String {
     let p = d.join(name);
+    let _g = FORK.write().unwrap_or_else(|e| e.into_inner());
     let mut f = std::fs::File::create(&p).unwrap();
     writeln!(
         f,
@@ -39,6 +53,7 @@ fn stub(d: &Path, name: &str) -> String {
         n = name
     )
     .unwrap();
+    drop(f);
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p.to_str().unwrap().to_string()
 }
@@ -108,9 +123,8 @@ fn shim(cfg: &str, args: &[&str]) -> std::process::Output {
         .args(args)
         .env("PATH", "")
         .env_remove("GIO_LAUNCHED_DESKTOP_FILE")
-        .env_remove("GIO_LAUNCHED_DESKTOP_FILE_PID")
-        .output()
-        .unwrap()
+        .env_remove("GIO_LAUNCHED_DESKTOP_FILE_PID");
+    output(&mut c)
 }
 
 /// Write `body` to `<test home>/<rel>` (a portal-written entry).
@@ -135,9 +149,8 @@ fn shim_from_entry(cfg: &str, entry: &Path, same_pid: bool, args: &[&str]) -> st
         .arg("--")
         .args(args)
         .env("PATH", "")
-        .env("GIO_LAUNCHED_DESKTOP_FILE", entry)
-        .output()
-        .unwrap()
+        .env("GIO_LAUNCHED_DESKTOP_FILE", entry);
+    output(&mut c)
 }
 
 fn lines(p: &Path) -> Option<Vec<String>> {
@@ -254,13 +267,13 @@ fn without_a_real_flatpak() {
     }
     assert!(lines(&d.0.join("flatnix-run.argv")).is_none());
     // native ps of an empty runtime dir
-    let o = Command::new(BIN)
-        .arg(format!("--flatnix-config={}", cfg))
-        .args(["--", "ps", "--columns=instance,application"])
-        .env("PATH", "")
-        .env("XDG_RUNTIME_DIR", &d.0)
-        .output()
-        .unwrap();
+    let o = output(
+        Command::new(BIN)
+            .arg(format!("--flatnix-config={}", cfg))
+            .args(["--", "ps", "--columns=instance,application"])
+            .env("PATH", "")
+            .env("XDG_RUNTIME_DIR", &d.0),
+    );
     assert!(o.status.success(), "{:?}", o);
     assert_eq!(o.stdout, b"");
     // flatnix apps still run
@@ -293,7 +306,7 @@ fn needs_its_configuration() {
         &["run", "org.example.App"],
         &["--flatnix-config=/nonexistent", "--", "ps"],
     ] {
-        let o = Command::new(BIN).args(args).output().unwrap();
+        let o = output(Command::new(BIN).args(args));
         assert_eq!(o.status.code(), Some(125), "{:?}: {:?}", args, o);
     }
 }
@@ -481,7 +494,7 @@ fn pass_through_keeps_argv0_and_sigpipe() {
                 });
             }
         }
-        let o = c.output().unwrap();
+        let o = output(&mut c);
         assert!(o.status.success(), "{:?}", o);
         let l = lines(&out).unwrap();
         let mask = u64::from_str_radix(l[1].trim(), 16).unwrap();
