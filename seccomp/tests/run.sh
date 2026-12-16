@@ -7,8 +7,9 @@
 #   FILTERS_DIR defaults to building ../default.nix with the nixpkgs of
 #   flake.lock.
 #
-# For each of the 32 pre-generated filters (Flatpak's 16, and the same 16
-# with the flatnix-only `userns` flag) this runs tests/probe.py inside
+# For each of the 48 pre-generated filters (Flatpak's 16, and the same 16
+# with each flatnix-only flag, `userns` and `nsnomount`) this runs
+# tests/probe.py inside
 #   bwrap --ro-bind / / --dev /dev --proc /proc --seccomp 3 3<FILTER
 # and compares every probe against the result expected from Flatpak's rules
 # (allowed probes must match an unfiltered bwrap baseline run).
@@ -53,13 +54,21 @@ always_ok=(exec_subprocess thread fork ioctl_TIOCGWINSZ personality_query_linux
            sock_AF_UNIX sock_AF_INET sock_AF_INET6 sock_AF_NETLINK)
 declare -A always_blocked=(
   [clone_CLONE_NEWUSER]=EPERM [unshare_NEWUSER]=EPERM [setns]=EPERM
-  [mount]=EPERM [chroot]=EPERM [clone3]=ENOSYS [open_tree]=ENOSYS
+  [mount]=EPERM [umount2]=EPERM [chroot]=EPERM [clone3]=ENOSYS [open_tree]=ENOSYS
   [fsopen]=ENOSYS [mount_setattr]=ENOSYS [ioctl_TIOCSTI]=EPERM
   [ioctl_TIOCLINUX]=EPERM [syslog_dmesg]=EPERM [keyctl]=EPERM
   [add_key]=EPERM [acct]=EPERM [set_mempolicy]=EPERM [uselib]=EPERM)
 blocked_families=(sock_AF_PACKET sock_AF_KEY sock_AF_ALG sock_AF_VSOCK sock_AF_XDP)
-# What the flatnix-only `userns` variants allow (and nothing else).
-userns_allowed=(clone_CLONE_NEWUSER unshare_NEWUSER mount chroot)
+# What the flatnix-only variants allow (and nothing else): `userns` (cli
+# sandboxes' nested bubblewrap) also the mount syscalls, `nsnomount` (GUI
+# apps) only namespaces and chroot.
+userns_allowed=(clone_CLONE_NEWUSER unshare_NEWUSER mount umount2 chroot)
+nsnomount_allowed=(clone_CLONE_NEWUSER unshare_NEWUSER chroot)
+# Probes in a new user+mount namespace (probe.py in_new_ns): without either
+# flag the namespace cannot be created; then each syscall is let through
+# (the unfiltered baseline) or blocked with EPERM.
+ns_probes=(ns_mount ns_umount2 ns_pivot_root ns_chroot)
+nsnomount_ns_allowed=(ns_chroot)
 
 for f in "$filters"/*.bpf; do
   name=$(basename "$f" .bpf)
@@ -77,8 +86,21 @@ for f in "$filters"/*.bpf; do
     [[ ${base[$p]} == n/a ]] && continue
     if has userns && [[ " ${userns_allowed[*]} " == *" $p "* ]]; then
       check "$name" "$p" "${got[$p]}" "${base[$p]}"
+    elif has nsnomount && [[ " ${nsnomount_allowed[*]} " == *" $p "* ]]; then
+      check "$name" "$p" "${got[$p]}" "${base[$p]}"
     else
       check "$name" "$p" "${got[$p]}" "${always_blocked[$p]}"
+    fi
+  done
+  for p in "${ns_probes[@]}"; do
+    # no nested user namespace even without a filter: cannot be probed (noted below)
+    [[ ${base[$p]} == unshare_* ]] && continue
+    if has userns || { has nsnomount && [[ " ${nsnomount_ns_allowed[*]} " == *" $p "* ]]; }; then
+      check "$name" "$p" "${got[$p]}" "${base[$p]}"
+    elif has nsnomount; then
+      check "$name" "$p" "${got[$p]}" EPERM
+    else
+      check "$name" "$p" "${got[$p]}" unshare_EPERM
     fi
   done
 
@@ -102,6 +124,11 @@ done
 
 # Inconclusive probes: the unfiltered baseline already returns the errno the
 # filter would, so a pass there does not prove the filter acts.
+for p in "${ns_probes[@]}"; do
+  if [[ ${base[$p]} == unshare_* ]]; then
+    notes=$((notes + 1)); echo "note: $p: no nested user namespace without seccomp on this host (${base[$p]}; not probed)"
+  fi
+done
 for p in syslog_dmesg acct sock_AF_CAN sock_AF_KEY; do
   if [[ ${base[$p]} == EPERM || ${base[$p]} == EAFNOSUPPORT ]]; then
     notes=$((notes + 1)); echo "note: $p is already ${base[$p]} without seccomp on this host (inconclusive)"
@@ -116,6 +143,17 @@ else passes=$((passes + 1)); fi
 if "${BWRAP[@]}" --seccomp 3 unshare -U true 3<"$filters/userns.bpf"; then
   passes=$((passes + 1)); echo "  unshare -U under userns.bpf: works"
 else fails=$((fails + 1)); echo "FAIL unshare -U under userns.bpf"; fi
+# nsnomount: namespaces and chroot as a browser's sandbox uses them, but no
+# mount (tmpfs, overlayfs, ...) in them; userns (nested bwrap) can mount
+if "${BWRAP[@]}" --seccomp 3 unshare -Ur chroot / true 3<"$filters/nsnomount.bpf"; then
+  passes=$((passes + 1)); echo "  unshare -Ur chroot / under nsnomount.bpf: works"
+else fails=$((fails + 1)); echo "FAIL unshare -Ur chroot / under nsnomount.bpf"; fi
+if "${BWRAP[@]}" --seccomp 3 unshare -Urm mount -t tmpfs none /tmp 3<"$filters/devel-nsnomount.bpf" 2>/dev/null; then
+  fails=$((fails + 1)); echo "FAIL unshare -Urm mount -t tmpfs succeeded under devel-nsnomount.bpf"
+else passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under devel-nsnomount.bpf: refused"; fi
+if "${BWRAP[@]}" --seccomp 3 unshare -Urm mount -t tmpfs none /tmp 3<"$filters/userns.bpf"; then
+  passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under userns.bpf: works"
+else fails=$((fails + 1)); echo "FAIL unshare -Urm mount -t tmpfs under userns.bpf"; fi
 if out=$("${BWRAP[@]}" --seccomp 3 sh -c 'ls / >/dev/null && echo hello' 3<"$filters/base.bpf") && [[ $out == hello ]]; then
   passes=$((passes + 1)); echo "  sh/ls: works ($out)"
 else fails=$((fails + 1)); echo "FAIL normal program under filter"; fi

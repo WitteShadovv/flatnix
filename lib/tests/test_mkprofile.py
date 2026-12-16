@@ -702,6 +702,141 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(spawn_off_check(g | {"spawnPerApp": False}, off))
         self.assertIsNone(spawn_off_check({"appId": "org.x.A", "spawn": "all"}, off))
 
+    def test_user_namespaces_opt_in(self):
+        # README "Firefox-based browsers": apps.<name>.allowUserNamespaces,
+        # by app ID or package name key; nothing sets it on its own (a Gecko
+        # engine alone does not), and it excludes zypak.
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, inner=None, gecko=False):
+                self.entries = entries
+                self.mode = "wrap"
+                self.policy = "strict"
+                self._inner = inner
+                self._gecko = gecko
+
+            def override_entries(self, g):
+                return self.entries
+
+            def inner_sandbox_policy(self, g):
+                return self._inner
+
+            def is_gecko(self, g):
+                return self._gecko
+
+        def group():
+            return SimpleNamespace(
+                app_id="org.x.A",
+                passthrough=None,
+                res={"matched": True, "method": "flathub"},
+                inner=None,
+                gecko=False,
+                userns=False,
+            )
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).user_namespaces(g))
+        self.assertFalse(P([("org.x.A", {"allowUserNamespaces": False})]).user_namespaces(g))
+        self.assertTrue(P([("org.x.A", {"allowUserNamespaces": True})]).user_namespaces(g))
+        self.assertTrue(
+            P(
+                [("org.x.A", {"allowUserNamespaces": False}), ("a", {"allowUserNamespaces": True})]
+            ).user_namespaces(g)
+        )
+        # a Gecko app without the option: no user namespaces
+        g1 = group()
+        P([], gecko=True).check_group_policy(g1)
+        self.assertTrue(g1.gecko)
+        self.assertFalse(g1.userns)
+        g2 = group()
+        P([("a", {"allowUserNamespaces": True})], gecko=True).check_group_policy(g2)
+        self.assertTrue(g2.userns)
+        # with zypak: a build error naming both
+        g3 = group()
+        with self.assertRaises(BuildError) as cm:
+            P(
+                [("a", {"allowUserNamespaces": True})],
+                inner=("chromium", "program", None, "zypak"),
+            ).check_group_policy(g3)
+        self.assertIn("allowUserNamespaces", str(cm.exception))
+        self.assertIn("zypak", str(cm.exception))
+        # chromiumSandbox = "disabled": allowed (nothing uses them, but no conflict)
+        g4 = group()
+        P(
+            [("a", {"allowUserNamespaces": True})], inner=("chromium", "program", None, "disabled")
+        ).check_group_policy(g4)
+        self.assertTrue(g4.userns)
+
+    def test_report_user_namespaces(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        def row(**g):
+            return {
+                "package": "app-1",
+                "decision": "wrapped",
+                "reason": None,
+                "groups": [{"appId": "org.x.A", "method": "flathub", "source": "flathub", **g}],
+            }
+
+        check = (
+            "CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack"
+            " surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers"
+        )
+        text = "\n".join(_row_lines(row(userNamespaces=True), None))
+        self.assertIn(check, text)
+        self.assertNotIn("CHECK: user namespaces", "\n".join(_row_lines(row(), None)))
+        gecko = "\n".join(_row_lines(row(gecko=True), None))
+        self.assertIn("namespaces are unavailable (as on Flathub) unless", gecko)
+        self.assertIn("apps.<name>.allowUserNamespaces", gecko)
+        gecko_ns = "\n".join(_row_lines(row(gecko=True, userNamespaces=True), None))
+        self.assertIn("with allowUserNamespaces also its chroot", gecko_ns)
+        self.assertIn(check, gecko_ns)
+        # the identity caveat: named with the grants that reach such a
+        # service, and only then
+        self.assertNotIn(".flatpak-info", text)
+        ident = "\n".join(
+            _row_lines(
+                row(
+                    userNamespaces=True,
+                    userNamespacesIdentity=["pulseaudio", "xdg-run/pipewire-0"],
+                ),
+                None,
+            )
+        )
+        self.assertIn(check, ident)
+        self.assertIn("hide or forge its /.flatpak-info", ident)
+        self.assertIn("reached through: pulseaudio xdg-run/pipewire-0", ident)
+
+    def test_userns_identity_grants(self):
+        # generic: from the profile's sockets and filesystems, not the app
+        from flatnix_mkprofile.wrap import Plan
+
+        def prof(sockets=(), filesystems=()):
+            return {
+                "permissions": {
+                    "context": {"sockets": list(sockets), "filesystems": list(filesystems)}
+                }
+            }
+
+        f = Plan.userns_identity_grants
+        self.assertEqual(f(None), [])
+        self.assertEqual(f(prof(["x11", "fallback-x11", "ssh-auth"], ["home", "xdg-download"])), [])
+        self.assertEqual(
+            f(prof(["wayland", "pulseaudio", "x11"], ["xdg-run/pipewire-0", "xdg-download:ro"])),
+            ["wayland", "pulseaudio", "xdg-run/pipewire-0"],
+        )
+        self.assertEqual(
+            f(prof([], ["host", "xdg-run:ro", "/run/user/1000/pulse:create", "/runx"])),
+            ["host", "xdg-run:ro", "/run/user/1000/pulse:create"],
+        )
+        # host-root binds / under /run/host/root, runtime directory included
+        self.assertEqual(f(prof([], ["host-root:ro", "host-os", "host-etc"])), ["host-root:ro"])
+        # --nofilesystem: not a grant
+        self.assertEqual(f(prof([], ["!xdg-run/pipewire-0"])), [])
+
     def test_report_chromium_spawn_off(self):
         # docs/spawn.md 6.4: while Spawn is off, the report says that zypak
         # needs it instead of offering chromiumSandbox = "zypak" as the fix

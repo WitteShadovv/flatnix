@@ -438,6 +438,9 @@ class Group:
         # (kind, why, helper, mode) or None; docs/spawn.md 6.4
         self.inner = None
         self.gecko = False
+        # apps.<name>.allowUserNamespaces (opt-in only; README "Firefox-based
+        # browsers"): profile options.userNamespaces
+        self.userns = False
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
         self.launcher = False  # entries of a launcher-only package (5.1.2)
@@ -1997,6 +2000,47 @@ class Plan:
             g.passthrough = "chromium-own-sandbox"
             return
         g.gecko = self.is_gecko(g)
+        g.userns = self.user_namespaces(g)
+        if g.userns and g.inner and g.inner[3] == "zypak":
+            # zypak's sub-sandboxes join the app's pid namespace (Spawn
+            # EXPOSE_PIDS), which needs user namespaces disabled in the
+            # app's own one: flatnix-spawn would refuse every request
+            raise BuildError(
+                f'{g.app_id}: allowUserNamespaces and chromiumSandbox = "zypak" exclude each'
+                " other (zypak's sub-sandboxes join the app's namespaces, which then allow"
+                " user namespaces); remove allowUserNamespaces, or set"
+                ' apps.<name>.chromiumSandbox = "disabled"'
+            )
+
+    def user_namespaces(self, g):
+        """`apps.<name>.allowUserNamespaces`: true when an entry that applies
+        to the group (app ID or package name key) sets it. Opt-in only: no
+        app gets it by default, whatever its programs are."""
+        return any(ent.get("allowUserNamespaces") is True for _k, ent in self.override_entries(g))
+
+    @staticmethod
+    def userns_identity_grants(profile):
+        """Grants of a profile through which the app connects directly to a
+        host service that may identify its clients by
+        `/proc/<pid>/root/.flatpak-info` (README "Firefox-based browsers"):
+        the `pulseaudio` and `wayland` sockets, and granted filesystems that
+        may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
+        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
+        `host-root`, whose bind of `/` under `/run/host/root` carries the
+        runtime directory along, as `host` does). With
+        user namespaces a process can chroot to a root without that file, or
+        with a forged one. Generic: from the profile, not from the app."""
+        ctx = (profile or {}).get("permissions", {}).get("context", {})
+        out = [s for s in ctx.get("sockets") or [] if s in ("pulseaudio", "wayland")]
+        for fs in ctx.get("filesystems") or []:
+            if fs.startswith("!"):
+                continue
+            path = re.sub(r":(ro|rw|create)$", "", fs)
+            if path in ("host", "host-root", "xdg-run", "/run") or path.startswith(
+                ("xdg-run/", "/run/")
+            ):
+                out.append(fs)
+        return out
 
     # -- permissions -------------------------------------------------------
 
@@ -2663,6 +2707,12 @@ class Plan:
             # the group's effective policies (per-app keys over the globals)
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
+            if g.userns:
+                # [+] no --disable-userns, the flatnix-only `nsnomount`
+                # seccomp variant (launcher; absent = false)
+                opts["userNamespaces"] = True
+            else:
+                opts.pop("userNamespaces", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3451,6 +3501,14 @@ class Plan:
                 d["engine"] = self.engine_evidence(g)
             if g.gecko and not g.passthrough:
                 d["gecko"] = True
+            if g.userns and not g.passthrough:
+                d["userNamespaces"] = True
+                # the README's identity caveat, for the report's CHECK
+                ctx = getattr(g, "ctx", None)
+                d["userNamespacesIdentity"] = self.userns_identity_grants(
+                    g.profile
+                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None)
+                )
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
                 # builds no fhs profile section
