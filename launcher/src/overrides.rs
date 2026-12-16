@@ -18,7 +18,7 @@
 // (user) and merges it over the profile's already-merged permissions.
 
 use crate::context::Context;
-use crate::keyfile::KeyFile;
+use crate::keyfile::{is_glib_key_name, is_glib_space, KeyFile};
 use crate::util;
 
 /// Files larger than this are refused (Flatpak has no limit; a 64 KiB cap
@@ -64,6 +64,80 @@ fn read_file(path: &str, uid: u32) -> Result<Option<String>, String> {
     Ok(Some(s))
 }
 
+/// Check `data` the way `g_key_file_load_from_data` does before Flatpak
+/// merges an override file (flatpak_load_override_keyfile): every line is a
+/// comment, a blank line, a group header or a `key=value` pair inside a
+/// group. A file that GLib rejects makes `flatpak run` fail, so flatnix
+/// fails too instead of applying the part of it that its lenient
+/// [`KeyFile::parse`] would understand.
+pub fn check_keyfile_syntax(data: &str) -> Result<(), String> {
+    // GLib checks `Encoding` only in the first group of the file
+    // (`key_file->start_group`), also when that group is opened again.
+    let mut first_group: Option<&str> = None;
+    let mut group: Option<&str> = None;
+    let mut lines: Vec<&str> = data.split('\n').collect();
+    if data.ends_with('\n') {
+        lines.pop();
+    }
+    // a `\r` is dropped only before a `\n` (not at the end of a file
+    // without a final newline)
+    let terminated = lines.len() - usize::from(!data.ends_with('\n'));
+    for (n, raw) in lines.iter().enumerate() {
+        let line = if n < terminated {
+            raw.strip_suffix('\r').unwrap_or(raw)
+        } else {
+            raw
+        };
+        let l = line.trim_start_matches(is_glib_space);
+        let bad = |what: &str| Err(format!("line {}: {}: {:?}", n + 1, what, line));
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix('[') {
+            let Some(end) = rest.find(']') else {
+                return bad("not a key-value pair, group or comment");
+            };
+            if !rest[end + 1..].chars().all(|c| c == ' ' || c == '\t') {
+                return bad("not a key-value pair, group or comment");
+            }
+            let g = &rest[..end];
+            if g.is_empty() || g.chars().any(|c| c == '[' || c.is_ascii_control()) {
+                return bad("invalid group name");
+            }
+            first_group.get_or_insert(g);
+            group = Some(g);
+            continue;
+        }
+        let Some(eq) = l.find('=').filter(|e| *e > 0) else {
+            return bad("not a key-value pair, group or comment");
+        };
+        if group.is_none() {
+            return bad("key file does not start with a group");
+        }
+        let key = l[..eq].trim_end_matches(is_glib_space);
+        if !is_glib_key_name(key) {
+            return bad("invalid key name");
+        }
+        let value = l[eq + 1..].trim_start_matches(is_glib_space);
+        if key == "Encoding" && group == first_group && !value.eq_ignore_ascii_case("UTF-8") {
+            return bad("unsupported encoding");
+        }
+    }
+    Ok(())
+}
+
+/// Parse one override file and merge it into a fresh layer, failing like
+/// Flatpak (a GLib parse error or a `flatpak_context_load_metadata` error
+/// aborts the launch). Filesystem entries Flatpak would skip as unknown are
+/// skipped here too and reported in `dropped`.
+pub fn load_layer(path: &str, data: &str, dropped: &mut Vec<String>) -> Result<Context, String> {
+    check_keyfile_syntax(data).map_err(|e| format!("{}: {}", path, e))?;
+    let mut o = Context::new();
+    o.load_metadata(&KeyFile::parse(data), dropped)
+        .map_err(|e| format!("{}: {}", path, e))?;
+    Ok(o)
+}
+
 /// Merge `global` then `<app_id>` from every dir in `dirs` over `ctx`.
 /// Returns the list of files that contributed. A bad file is an error: the
 /// launch fails closed rather than silently ignoring a restriction the user
@@ -77,11 +151,8 @@ pub fn apply(ctx: &mut Context, app_id: &str, dirs: &[String], uid: u32) -> Resu
         for name in ["global", app_id] {
             let path = format!("{}/{}", d, name);
             if let Some(data) = read_file(&path, uid)? {
-                let kf = KeyFile::parse(&data);
-                let mut o = Context::new();
                 let mut dropped = Vec::new();
-                o.load_metadata(&kf, &mut dropped)
-                    .map_err(|e| format!("{}: {}", path, e))?;
+                let o = load_layer(&path, &data, &mut dropped)?;
                 for x in dropped {
                     crate::debug(&format!("override {}: dropped {}", path, x));
                 }
@@ -152,6 +223,68 @@ mod tests {
         assert!(apply(&mut c, "org.example.A", std::slice::from_ref(&d), uid()).is_err());
         put(&d, "org.example.B", "[Context]\nsockets=x11;\n", 0o664);
         assert!(apply(&mut c, "org.example.B", std::slice::from_ref(&d), uid()).is_err());
+    }
+
+    #[test]
+    fn keyfile_syntax_like_glib() {
+        for ok in [
+            "",
+            "\n\n# only comments\n",
+            "[Context]\nshared=network;\n",
+            "[Context]  \t\r\n  shared = network;\r\n",
+            "[Policy a.b]\nk=v\n[Context]\nfilesystems=\n",
+            "[Desktop Entry]\nName[de_DE.UTF-8@euro]=x\nKey With Spaces=1\n",
+            "[Context]\nEncoding=utf-8\n",
+            "[Context]\nno-final-newline=1",
+            // only the first group's Encoding is checked
+            "[Context]\n[Other]\nEncoding=latin1\n",
+        ] {
+            assert!(
+                check_keyfile_syntax(ok).is_ok(),
+                "{:?}: {:?}",
+                ok,
+                check_keyfile_syntax(ok)
+            );
+        }
+        for (bad, why) in [
+            ("shared=network;\n", "does not start with a group"),
+            ("[Context]\njunk\n", "not a key-value pair"),
+            ("[Context]\n=value\n", "not a key-value pair"),
+            ("[Context\nk=v\n", "not a key-value pair"),
+            ("[Context]x\nk=v\n", "not a key-value pair"),
+            ("[]\n", "invalid group name"),
+            ("[a[b]\n", "invalid group name"),
+            ("[a\x01]\n", "invalid group name"),
+            ("[Context]\n k ey [x y]=1\n", "invalid key name"),
+            ("[Context]\nk]=1\n", "invalid key name"),
+            ("[Context]\nk[a]b=1\n", "invalid key name"),
+            // a combining mark in a locale: GLib refuses it (found by the
+            // fuzz target overrides_glib; Rust's is_alphanumeric took it)
+            ("[Context]\nk[\u{1924}]=1\n", "invalid key name"),
+            ("[Context]\nEncoding=latin1\n", "unsupported encoding"),
+            ("[A]\n[B]\n[A]\nEncoding=latin1\n", "unsupported encoding"),
+            // \r only before \n: a last line without one keeps it (found by
+            // the fuzz target overrides_glib)
+            ("[Context]\n[A] \r", "not a key-value pair"),
+        ] {
+            let e = check_keyfile_syntax(bad).unwrap_err();
+            assert!(e.contains(why), "{:?}: {}", bad, e);
+        }
+        // the line number is reported
+        assert!(check_keyfile_syntax("[A]\nk=v\n\nbroken\n")
+            .unwrap_err()
+            .starts_with("line 4:"));
+    }
+
+    #[test]
+    fn malformed_override_fails_closed() {
+        let d = tmp("malformed");
+        put(&d, "global", "[Context]\nshared=!network;\nnot a key\n", 0o644);
+        let mut c = Context::new();
+        let e = apply(&mut c, "org.example.App", std::slice::from_ref(&d), uid()).unwrap_err();
+        assert!(e.contains("global: line 3"), "{}", e);
+        put(&d, "global", "[Session Bus Policy]\nnot a name=talk\n", 0o644);
+        assert!(apply(&mut c, "org.example.App", std::slice::from_ref(&d), uid()).is_err());
     }
 
     #[test]

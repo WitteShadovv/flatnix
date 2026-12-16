@@ -79,6 +79,48 @@ def is_valid_app_id(s):
     return isinstance(s, str) and len(s) <= 255 and APP_ID_RE.match(s) is not None
 
 
+def _ascii_control(s):
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in s)
+
+
+def is_keyfile_key_name(k):
+    """The launcher's keyfile::is_key_name: g_key_file_is_key_name narrowed
+    to names that survive g_key_file_to_data and a reload (no ASCII control
+    character, no leading '#'; a [locale] suffix of ASCII alphanumerics and
+    -_.@)."""
+    if _ascii_control(k) or k.startswith("#"):
+        return False
+    end = min([i for i in (k.find("="), k.find("["), k.find("]")) if i >= 0], default=len(k))
+    name, rest = k[:end], k[end:]
+    if not name or name.startswith(" ") or name.endswith(" "):
+        return False
+    if not rest:
+        return True
+    if not (rest.startswith("[") and rest.endswith("]")):
+        return False
+    loc = rest[1:-1]
+    return all((c.isascii() and c.isalnum()) or c in "-_.@" for c in loc)
+
+
+def is_valid_env_name(k):
+    """The launcher's context::is_valid_env_name: a name /.flatpak-info's
+    [Environment] group can hold as written (no '=', no '[')."""
+    return "=" not in k and "[" not in k and is_keyfile_key_name(k)
+
+
+def is_valid_policy_key(key):
+    """The launcher's context::is_valid_policy_key: SUBSYSTEM.KEY that
+    /.flatpak-info's [Policy SUBSYSTEM] group can hold and --add-policy
+    reads back."""
+    sub, sep, k = key.partition(".")
+    if not sep or not sub or "=" in sub:
+        return False
+    group = "Policy " + sub
+    if "[" in group or "]" in group or _ascii_control(group):
+        return False
+    return is_keyfile_key_name(k) and "[" not in k and "]" not in k
+
+
 def verify_dbus_name(name):
     """flatpak_verify_dbus_name: g_dbus_is_name && !unique, optional '.*'."""
     part = name[:-2] if name.endswith(".*") else name
@@ -164,8 +206,10 @@ class Permission:
             if c not in self.conditionals:
                 self.conditionals.append(c)
         self.conditionals.sort()
-        if self.allowed:
-            assert not self.conditionals
+        # An unconditional grant can still carry conditionals here: Flatpak's
+        # deserialization swaps them back in when the bare name repeats
+        # (["if:x11:c", "x11", "x11"]). They are inert while allowed (the
+        # serializers and compute_allowed look at allowed first).
 
 
 class Permissions:
@@ -380,8 +424,10 @@ def unparse_filesystem_flags(path, mode):
         s += ":create"
     elif mode == MODE_NONE:
         s = "!" + s
-        if s.endswith("-reset"):
-            s = s[:-6] + ":reset"
+        # [+] only the host-reset marker is host:reset: a hidden path that
+        # merely ends in -reset is written as itself (the launcher's port)
+        if s == "!host-reset":
+            s = "!host:reset"
     return s
 
 
@@ -581,10 +627,14 @@ class Context:
             k, sep, v = value.partition("=")
             if k == "" or not sep:
                 raise ContextError(f"Invalid env format {value}")
+            if not is_valid_env_name(k):
+                raise ContextError(f"Invalid environment variable name {k!r}")
             self.env[k] = v
         elif opt == "unset-env":
             if "=" in value:
                 raise ContextError(f"Environment variable name must not contain '=': {value}")
+            if not is_valid_env_name(value):
+                raise ContextError(f"Invalid environment variable name {value!r}")
             self.env[value] = None
         elif opt in (
             "own-name",
@@ -611,6 +661,10 @@ class Context:
                 raise ContextError(f"--{opt} arguments must be in the form SUBSYSTEM.KEY=VALUE")
             if pv.startswith("!"):
                 raise ContextError(f'--{opt} values can\'t start with "!"')
+            if not is_valid_policy_key(key):
+                raise ContextError(
+                    f"--{opt}: {key!r} is not a SUBSYSTEM.KEY that /.flatpak-info can hold"
+                )
             self.apply_generic_policy(key, pv if opt == "add-policy" else "!" + pv)
         elif opt == "usb":
             q = parse_usb_query(value)
@@ -618,6 +672,20 @@ class Context:
         elif opt == "nousb":
             q = parse_usb_query(value)
             self.usb_hidden[q] = True
+        elif opt == "usb-list":
+            # flatpak_usb_parse_usb_list: lines ("#" starts a comment line)
+            # of ";"-separated queries, "!" marking a hidden one. Empty items
+            # are skipped as in Flatpak; an invalid query is an error
+            # (Flatpak skips it silently).
+            for line in value.split("\n"):
+                line = line.removesuffix("\r")
+                if line.startswith("#"):
+                    continue
+                for item in filter(None, line.split(";")):
+                    if item.startswith("!"):
+                        self.usb_hidden[parse_usb_query(item[1:])] = True
+                    else:
+                        self.usb_enumerable[parse_usb_query(item)] = True
         else:
             raise ContextError(f"Unsupported option --{opt}")
 
@@ -740,15 +808,21 @@ ACCEPTED_OPTIONS = [
     "remove-policy",
     "usb",
     "nousb",
+    "usb-list",
 ]
+
+# Options without a value. `--no-desktop` is deprecated and ignored by
+# Flatpak; it is accepted (and ignored) so finish-args copied from a
+# manifest keep working.
+NO_VALUE_OPTIONS = ["no-desktop"]
 
 
 def parse_finish_args(args, refuse=True):
     """Parse finish-args into a fresh Context (one override layer).
 
     Accepts "--opt=value" strings and the two-element form "--opt", "value".
-    Anything not in ACCEPTED_OPTIONS (including --env-fd, --usb-list-file,
-    --require-version) raises ContextError. With refuse=True, filesystems that
+    Anything not in ACCEPTED_OPTIONS or NO_VALUE_OPTIONS (including --env-fd,
+    --usb-list-file, --require-version) raises ContextError. With refuse=True, filesystems that
     flatnix refuses are an error too (user overrides, architecture.md 5.3)."""
     ctx = Context()
     i = 0
@@ -757,6 +831,9 @@ def parse_finish_args(args, refuse=True):
         a = args[i]
         if not isinstance(a, str) or not a.startswith("--"):
             raise ContextError(f"not an option: {a!r}")
+        if a[2:] in NO_VALUE_OPTIONS:
+            i += 1
+            continue
         name, sep, value = a[2:].partition("=")
         if name not in ACCEPTED_OPTIONS:
             raise ContextError(f"unsupported finish-arg {a}")
@@ -917,6 +994,11 @@ def load_db_entry(entry, dropped):
 
     for sub, keys in (entry.get("policy") or {}).items():
         for k, vals in (keys or {}).items():
+            if "." in sub or not is_valid_policy_key(f"{sub}.{k}"):
+                dropped.append(
+                    {"kind": "other", "value": f"policy {sub}.{k}", "reason": "invalid name"}
+                )
+                continue
             for v in vals:
                 ctx.apply_generic_policy(f"{sub}.{k}", v)
 
@@ -934,7 +1016,7 @@ def load_db_entry(entry, dropped):
     # [Environment] layout filter (layer 1 only).
     for k in list(ctx.env):
         v = ctx.env[k]
-        if k == "" or "=" in k or "\n" in k:
+        if not is_valid_env_name(k):
             dropped.append({"kind": "environment", "value": k, "reason": "invalid variable name"})
             del ctx.env[k]
         elif env_value_points_into_runtime(v):

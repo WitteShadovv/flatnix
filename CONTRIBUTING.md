@@ -35,6 +35,8 @@ inside it (or with direnv active).
 | `just test <name>` | one NixOS VM test, e.g. `just test vm-strict` (needs KVM) |
 | `just test-group <group>` | one CI group of VM tests ([`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)), as CI runs it (needs KVM) |
 | `just test-all` | every VM test (needs KVM; slow) |
+| `just fuzz [seconds] [targets]` | the launcher's parser fuzz targets ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)) |
+| `just seccomp-sanitizers` | the seccomp generator under ASan and UBSan |
 
 The seccomp unit tests run bwrap and need unprivileged user namespaces (on
 Ubuntu 24.04: `sysctl kernel.apparmor_restrict_unprivileged_userns=0`).
@@ -195,6 +197,10 @@ user would notice.
 - VM tests run headless in QEMU inside the Nix build sandbox and never touch
   your desktop session. Do not test sandbox behaviour against your own
   session or your own `~/.var/app`.
+- A parser change (key files, profiles, finish-args, D-Bus messages, the
+  shim's and Spawn's argv) should keep `just fuzz` quiet; a bug fuzzing
+  finds gets a unit test next to the code it fixes
+  ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
 - The differential probe ([`tests/probe/README.md`](tests/probe/README.md))
   compares a sandbox with real Flatpak. Its reference captures are scrubbed
   of personal and host-specific data; check a recapture's diff before you

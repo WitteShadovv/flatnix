@@ -99,6 +99,7 @@ py-lint:
 
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
+    cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
     cargo clippy --manifest-path launcher/Cargo.toml --all-targets --all-features -- -D warnings
 
 # seccomp/src/flatpak-syscalls-private.h is a verbatim copy of Flatpak's.
@@ -160,6 +161,16 @@ unit-db:
 unit-seccomp:
     bash seccomp/tests/cli-and-nix.sh
     bash seccomp/tests/run.sh "$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)"
+
+# Fuzz the launcher's parsers: every target, or the ones named, for
+# `seconds` each (launcher/fuzz/README.md; the weekly fuzz workflow).
+fuzz seconds="60" *targets:
+    nix develop .#fuzz --command launcher/fuzz/run.sh {{ seconds }} {{ targets }}
+
+# The seccomp generator under ASan and UBSan, over every filter and the
+# CLI's error paths (seccomp/sanitizers.nix; the weekly fuzz workflow).
+seccomp-sanitizers:
+    nix build -L .#checks.{{ system }}.seccomp-sanitizers
 
 # Build the launcher, the seccomp filters, the Flathub database and the probe (no VM).
 build:

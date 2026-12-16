@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# cargo-fuzz targets for the launcher's parsers (launcher/fuzz/README.md).
+# A workspace of its own, outside the launcher's package build
+# (launcher/package.nix): `nix develop .#fuzz -c just fuzz`.
+[package]
+name = "flatnix-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Differential targets against libglib-2.0 itself (keyfile_glib,
+# keyfile_write_glib, overrides_glib); the fuzz shell has it. README.md.
+glib = []
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+flatnix = { path = ".." }
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "keyfile"
+path = "fuzz_targets/keyfile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyfile_roundtrip"
+path = "fuzz_targets/keyfile_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metadata"
+path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "finish_args"
+path = "fuzz_targets/finish_args.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "filesystem"
+path = "fuzz_targets/filesystem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "profile"
+path = "fuzz_targets/profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shim_argv"
+path = "fuzz_targets/shim_argv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus_message"
+path = "fuzz_targets/dbus_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus_roundtrip"
+path = "fuzz_targets/dbus_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus_address"
+path = "fuzz_targets/dbus_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spawn_request"
+path = "fuzz_targets/spawn_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyfile_glib"
+path = "fuzz_targets/keyfile_glib.rs"
+test = false
+doc = false
+bench = false
+required-features = ["glib"]
+
+[[bin]]
+name = "keyfile_write_glib"
+path = "fuzz_targets/keyfile_write_glib.rs"
+test = false
+doc = false
+bench = false
+required-features = ["glib"]
+
+[[bin]]
+name = "overrides_glib"
+path = "fuzz_targets/overrides_glib.rs"
+test = false
+doc = false
+bench = false
+required-features = ["glib"]
