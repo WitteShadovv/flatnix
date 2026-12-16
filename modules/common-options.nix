@@ -499,8 +499,11 @@ let
           description = ''
             The tool. Its programs (`programs`) are installed as wrappers
             that start them in the sandbox `org.flatnix.cli.${name}`, with
-            priority over an unwrapped copy of the same package. `null`: no
-            programs, a sandbox for `flatnix-shell -s ${name}` only.
+            priority over an unwrapped copy of the same package in the same
+            profile (an unwrapped copy in a profile earlier on `PATH`, such
+            as a per-user one, still wins; docs/cli-sandbox.md §6.1).
+            `null`: no programs, a sandbox for `flatnix-shell -s ${name}`
+            only.
           '';
         };
         programs = mkOption {
@@ -1340,7 +1343,11 @@ in
           `$XDG_DATA_HOME/flatnix/overrides/{global,<appId>}` (the
           `flatpak override` keyfile format) over the profile's permissions.
           The files can grant as well as restrict. The user directory is
-          hidden from every sandbox whether or not this is enabled.
+          hidden from every sandbox whether or not this is enabled; an app
+          with read-write `home` or `xdg-data` can still replace a parent
+          directory and plant files there (docs/roadmap-v2.md section 5,
+          "Limit of the mask"), so enable this only if no sandboxed app you
+          distrust has such a grant.
         '';
       }
       // dflt [ "runtimeOverrides" ] false null

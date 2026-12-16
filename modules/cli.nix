@@ -12,6 +12,8 @@
   nixPackage,
   # NixOS: nix.settings.trusted-users; null (Home Manager) = unknown
   trustedUsers ? null,
+  # NixOS: nix.settings.sandbox; null (Home Manager) = unknown
+  nixSandbox ? null,
 }:
 let
   entries = lib.filterAttrs (_: e: e.enable) cli;
@@ -176,6 +178,16 @@ in
       security.flatnix.cli: ${lib.concatStringsSep ", " offlineDaemon} have
       allowNixDaemon without network: the daemon still downloads (substituters,
       fixed-output derivations) on the tool's behalf, so data can leave through it.
+      Fixed-output builds also run in the host's network namespace: the tool can
+      reach services on the host's loopback and abstract sockets and read their
+      answers in the build log (docs/cli-sandbox.md 5.9).
+    ''
+    ++ lib.optional (daemonEntries != [ ] && nixSandbox != null && nixSandbox != true) ''
+      security.flatnix.cli: ${lib.concatStringsSep ", " daemonEntries} can use the Nix
+      daemon, and nix.settings.sandbox is ${builtins.toJSON nixSandbox}: the tool can
+      build without Nix's build sandbox (with "relaxed", any client may use
+      __noChroot), i.e. run code as a build user that reads world-readable host
+      files and reaches host sockets. Set nix.settings.sandbox = true.
     ''
     ++ lib.optional (daemonEntries != [ ] && (trustedUsers == null || nonRootTrusted != [ ])) ''
       security.flatnix.cli: with allowNixDaemon, a user listed in
