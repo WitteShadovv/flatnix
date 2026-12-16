@@ -2,7 +2,7 @@
 //
 // libglib-2.0 itself as the oracle (feature `glib`): GKeyFile loading,
 // reading and writing, called through its C API. Used by the targets
-// keyfile_glib and keyfile_write_glib (README.md).
+// keyfile_glib, keyfile_write_glib and overrides_glib (README.md).
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
