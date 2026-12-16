@@ -134,7 +134,14 @@ pub fn sandbox_locale_archive(value: &str, realpath: impl Fn(&str) -> Option<Str
 
 /// [+] `XDG_SESSION_TYPE` for the display the sandbox actually has
 /// (architecture.md 6.6 step 6). Call it after the socket logic has set or
-/// unset `DISPLAY`, `WAYLAND_DISPLAY` and `WAYLAND_SOCKET`.
+/// unset `DISPLAY` and `WAYLAND_SOCKET`.
+///
+/// `wayland_socket`: the launch bound a Wayland socket (the session's, or a
+/// relaunch caller's display). `WAYLAND_DISPLAY` alone does not count: an
+/// app granted Wayland on a session without a compositor socket keeps the
+/// host's value, as in Flatpak (`flatpak_run_add_wayland_args`), and it
+/// names nothing. X11 is there when `DISPLAY` is set (the X11 logic unsets
+/// it otherwise).
 ///
 /// Chromium 140 to 156 (Electron 38 to 45) pick their Ozone platform from
 /// `XDG_SESSION_TYPE` alone (`ui/linux/display_server_utils.cc`,
@@ -151,12 +158,16 @@ pub fn sandbox_locale_archive(value: &str, realpath: impl Fn(&str) -> Option<Str
 /// `app_sets_it`: the context `[Environment]` sets or unsets the variable
 /// (Flathub's `--env=`, `apps.<name>.environment`, an override); that value
 /// wins and nothing changes. Returns the previous value when it changed it.
-pub fn match_session_type(env: &mut BTreeMap<String, String>, app_sets_it: bool) -> Option<Option<String>> {
+pub fn match_session_type(
+    env: &mut BTreeMap<String, String>,
+    wayland_socket: bool,
+    app_sets_it: bool,
+) -> Option<Option<String>> {
     if app_sets_it {
         return None;
     }
     let set = |k: &str| env.get(k).is_some_and(|v| !v.is_empty());
-    let wayland = set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET");
+    let wayland = (wayland_socket && set("WAYLAND_DISPLAY")) || set("WAYLAND_SOCKET");
     let x11 = set("DISPLAY");
     let want = match (wayland, x11) {
         (true, false) => "wayland",
@@ -221,14 +232,29 @@ mod tests {
 
     #[test]
     fn session_type_names_the_only_display() {
-        let run = |pairs: &[(&str, &str)], app: bool| {
+        // `socket`: the launch bound a Wayland socket
+        let run = |pairs: &[(&str, &str)], socket: bool, app: bool| {
             let mut e = m(pairs);
-            let old = match_session_type(&mut e, app);
+            let old = match_session_type(&mut e, socket, app);
             (e.get("XDG_SESSION_TYPE").cloned(), old)
         };
         // the bug report: Flathub grants x11 only, the session is Wayland
         assert_eq!(
-            run(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")], false),
+            run(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")], false, false),
+            (Some("x11".into()), Some(Some("wayland".into())))
+        );
+        // Wayland granted but no compositor socket (an X11 session): the
+        // host's WAYLAND_DISPLAY stays set, as in Flatpak, and names nothing
+        assert_eq!(
+            run(
+                &[
+                    ("XDG_SESSION_TYPE", "wayland"),
+                    ("DISPLAY", ":0"),
+                    ("WAYLAND_DISPLAY", "wayland-1")
+                ],
+                false,
+                false
+            ),
             (Some("x11".into()), Some(Some("wayland".into())))
         );
         // the inverse: Wayland only (x11 withheld by the policy) on a
@@ -236,16 +262,16 @@ mod tests {
         for host in [&[("XDG_SESSION_TYPE", "tty")][..], &[("XDG_SESSION_TYPE", "x11")], &[]] {
             let mut p = host.to_vec();
             p.push(("WAYLAND_DISPLAY", "wayland-0"));
-            assert_eq!(run(&p, false).0.as_deref(), Some("wayland"), "{:?}", host);
+            assert_eq!(run(&p, true, false).0.as_deref(), Some("wayland"), "{:?}", host);
         }
         assert_eq!(
-            run(&[("WAYLAND_SOCKET", "3")], false),
+            run(&[("WAYLAND_SOCKET", "3")], false, false),
             (Some("wayland".into()), Some(None))
         );
         // unchanged: already right, both displays (the host's value breaks
         // the tie, as in Chromium 157), no display, empty values
         assert_eq!(
-            run(&[("XDG_SESSION_TYPE", "x11"), ("DISPLAY", ":0")], false),
+            run(&[("XDG_SESSION_TYPE", "x11"), ("DISPLAY", ":0")], false, false),
             (Some("x11".into()), None)
         );
         for t in ["wayland", "x11", "tty"] {
@@ -254,18 +280,20 @@ mod tests {
                 ("DISPLAY", ":0"),
                 ("WAYLAND_DISPLAY", "wayland-0"),
             ];
-            assert_eq!(run(&both, false), (Some(t.into()), None));
-            assert_eq!(run(&[("XDG_SESSION_TYPE", t)], false), (Some(t.into()), None));
+            assert_eq!(run(&both, true, false), (Some(t.into()), None));
+            assert_eq!(run(&[("XDG_SESSION_TYPE", t)], false, false), (Some(t.into()), None));
+            let dangling = [("XDG_SESSION_TYPE", t), ("WAYLAND_DISPLAY", "wayland-0")];
+            assert_eq!(run(&dangling, false, false), (Some(t.into()), None));
             let empty = [("XDG_SESSION_TYPE", t), ("DISPLAY", ""), ("WAYLAND_DISPLAY", "")];
-            assert_eq!(run(&empty, false), (Some(t.into()), None));
+            assert_eq!(run(&empty, true, false), (Some(t.into()), None));
         }
-        assert_eq!(run(&[], false), (None, None));
+        assert_eq!(run(&[], false, false), (None, None));
         // the app's own [Environment] wins (set, or unset: absent here)
         assert_eq!(
-            run(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")], true),
+            run(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")], false, true),
             (Some("wayland".into()), None)
         );
-        assert_eq!(run(&[("DISPLAY", ":0")], true), (None, None));
+        assert_eq!(run(&[("DISPLAY", ":0")], false, true), (None, None));
     }
 
     #[test]

@@ -1495,9 +1495,14 @@ precedence order:
 6. [+] **`XDG_SESSION_TYPE` names the display the sandbox has**
    (`env::match_session_type`, after step 5, also in Spawn sub-sandboxes
    and relaunches): when exactly one display is reachable inside (X11:
-   `DISPLAY` set; Wayland: `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` set), the
-   variable is `x11` resp. `wayland`; with both or neither it keeps the
-   host's value (or stays unset). A value the context `[Environment]` sets
+   `DISPLAY` set; Wayland: the launch bound a Wayland socket, the
+   session's or a relaunch caller's, or `WAYLAND_SOCKET` is inherited),
+   the variable is `x11` resp. `wayland`. A `WAYLAND_DISPLAY` that names
+   no socket does not count: with a Wayland grant on a session without a
+   compositor socket, the host's value stays set, as in Flatpak
+   (`flatpak_run_add_wayland_args` unsets it only without the grant).
+   With both displays or neither, the variable keeps the host's value (or
+   stays unset). A value the context `[Environment]` sets
    or unsets (Flathub's `--env=`, `apps.<name>.environment`, an override
    file) wins and is never changed. `FLATNIX_DEBUG=1` logs
    `session type: XDG_SESSION_TYPE=<old> -> <new>` when it changes.

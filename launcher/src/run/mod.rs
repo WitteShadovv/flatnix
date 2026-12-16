@@ -1640,7 +1640,7 @@ fn prepare_full(
     );
 
     // sockets
-    wayland::add_wayland_args(
+    let mut wayland_socket = wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
         &app_id,
@@ -1661,7 +1661,7 @@ fn prepare_full(
     // over the session's, for the sockets the relaunch is granted
     // (docs/spawn.md 5.6)
     if let Some(r) = &rl {
-        relaunch::apply_caller_display(
+        wayland_socket |= relaunch::apply_caller_display(
             &mut bw,
             &relaunch::caller_display(&r.env, &r.unset_env),
             sockets & SOCKET_X11 != 0,
@@ -1670,7 +1670,7 @@ fn prepare_full(
         );
     }
     // [+] the session type names the display the sandbox has (6.6 step 6)
-    if let Some(old) = env::match_session_type(&mut bw.env, ctx.env.contains_key("XDG_SESSION_TYPE")) {
+    if let Some(old) = env::match_session_type(&mut bw.env, wayland_socket, ctx.env.contains_key("XDG_SESSION_TYPE")) {
         crate::debug(&format!(
             "session type: XDG_SESSION_TYPE={} -> {} (the only display in the sandbox)",
             old.as_deref().unwrap_or("unset"),

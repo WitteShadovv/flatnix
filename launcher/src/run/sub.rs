@@ -519,7 +519,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     }
 
     // ---- sockets ----
-    wayland::add_wayland_args(
+    let wayland_socket = wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
         &app_id,
@@ -538,7 +538,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     sockets::add_socket_args_environment(&mut bw, shares, sockets & SUB_SOCKET_MASK, &hd, None);
     // [+] as in a normal launch (architecture.md 6.6 step 6): the caller's
     // value may describe displays this sub-sandbox does not get
-    env::match_session_type(&mut bw.env, false);
+    env::match_session_type(&mut bw.env, wayland_socket, false);
 
     // ---- systemd scope: always one per sub-instance ----
     if !dry && profile.options.systemd_scope {
