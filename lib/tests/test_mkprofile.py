@@ -170,6 +170,25 @@ class FinishArgs(unittest.TestCase):
             perms["usb"], {"enumerable-devices": ["vnd:0fd9"], "hidden-devices": ["all"]}
         )
 
+    def test_usb_list_and_no_desktop(self):
+        ctx = C.parse_finish_args(
+            [
+                "--no-desktop",
+                "--usb=vnd:0FD9",
+                "--usb-list=# comment;vnd:dead\nvnd:0fd9;!all;;cls:0e:*\r\n!dev:1234+vnd:BEEF",
+            ]
+        )
+        self.assertEqual(
+            ctx.profile_usb(),
+            {
+                "enumerable-devices": ["vnd:0fd9", "cls:0e:*"],
+                "hidden-devices": ["all", "dev:1234+vnd:beef"],
+            },
+        )
+        for bad in (["--usb-list=vnd:0fd9;bogus"], ["--usb-list=!"], ["--no-desktop=1"]):
+            with self.assertRaises(C.ContextError, msg=bad):
+                C.parse_finish_args(bad)
+
     def test_rejections(self):
         for bad in (
             ["--env-fd=3"],

@@ -1619,6 +1619,39 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   bus policies, hidden USB devices); a grant in an override file never
   widens a flatnix sandbox (an app with home access could write the file).
   Each applied restriction is reported on stderr.
+  **A broken override file aborts the launch** (exit 125, naming the file
+  and the line), so that a restriction in it (`shared=!network;`) is never
+  silently lost. Broken means: GLib's keyfile parser would reject it (a
+  line that is not a comment, group header or `key=value`; a key before
+  the first group; an invalid group or key name; an `Encoding` other than
+  UTF-8 in the first group), it holds a value `flatpak_context_load_metadata` rejects (an
+  invalid D-Bus name, permission syntax, filesystem characters or USB
+  query), it is not UTF-8, or it exists but cannot be read (a directory,
+  no read permission). Flatpak also aborts `flatpak run` on the first two;
+  it treats a file it cannot read as absent, flatnix does not (see the
+  trade-off below). Filesystem entries of an unknown kind are skipped with
+  a warning, as Flatpak skips them. The same rules apply to the runtime
+  override files of `options.runtimeOverrides`.
+
+  *Trade-off: fail closed on unreadable override files.* Risk: a launch
+  refused because of a file the user cannot fix without
+  `flatpak override --reset` or root (a system override under
+  `/var/lib/flatpak/overrides` made unreadable). Default: refuse.
+  Affected: users who have Flatpak override files (Flatseal,
+  `flatpak override`) for the app ID or globally; nobody else (a missing
+  file or directory is fine; an `overrides` directory that exists but
+  cannot be searched counts as unreadable, since flatnix cannot tell
+  whether a file is in it). Choosing: there is no switch; fix the file
+  (Flatpak reports the same parse errors) or remove it
+  (`flatpak override [--user] --reset <appId>`). Recommended: keep
+  override files readable by the users who run the app (`flatpak
+  override` creates them world-readable under the usual umask 022), and
+  check a new restriction with `flatnix-run --show-permissions <appId>`
+  (§6.16). Why: an unreadable file may hold the only restriction the user
+  made (`!network`), and starting without it would widen the sandbox
+  without notice. Evidence: `launcher/tests/run_info_cli.rs`
+  (`malformed_flatpak_override_fails_closed`),
+  `launcher/src/overrides.rs` (`keyfile_syntax_like_glib`).
 * `--remount-ro /` as the last mount operation (`options.readOnlyRoot`,
   default true). Flatpak leaves the root tmpfs writable (verified in
   FR §5.3). `$HOME` becomes `--tmpfs`, see §6.3.
@@ -1932,6 +1965,42 @@ cache, SIGSYS without multiarch, nixpkgs' `steam-run`, two launchers of one
 root that each run their own `runScript`).
 
 ---------------------------------------------------------------------------
+### 6.16 Effective permissions (`--show-permissions`, `--file-access`)
+
+`flatnix-run --show-permissions` prints the permissions a launch of the app
+applies, in the format of `flatpak info --show-permissions`
+(`flatpak_context_save_metadata` with flattening, `g_key_file_to_data`):
+the profile's permissions (the Flathub entry or strict base merged with
+the Nix options at build time), then the runtime overrides when
+`options.runtimeOverrides` is on, then the restrictions of Flatpak's
+override files, then the X11 policy. It runs the same function as a launch
+(`run/mod.rs` `apply_overrides`), so a broken override file fails here as
+it fails a launch, and the restrictions are reported on stderr. A profile
+with `[X-DConf]` keys prints that group too.
+
+`flatnix-run --file-access <path>` answers like `flatpak info
+--file-access`: `hidden`, `read-only` or `read-write`, from the exports of
+those permissions (`export_context` in a dry run, nothing created), with
+the app's `~/.var/app/<appId>` visible and the other directories Flatpak
+hides hidden. flatnix's `extraBinds` count too (a bind of a path to itself
+decides for what is below it). The read-only Nix store paths of the app
+and document-portal access are not covered (Flatpak's answer does not
+cover the runtime either). cli profiles are refused: what they see depends
+on the project directory.
+
+The app is named either by `--profile <profile.json>` or by app ID. An app
+ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
+(absolute entries) and `/run/current-system/sw/share`; the first hit must
+resolve into the Nix store. `$XDG_DATA_HOME` is not searched (every app
+with `xdg-data` can write there). The NixOS module adds `/share/flatnix`
+to `environment.pathsToLink`, so the profiles of wrappers in
+`environment.systemPackages` and `users.users.<name>.packages` (also Home
+Manager's `useUserPackages`) are linked into the system and per-user
+profiles; standalone Home Manager links all of `share` anyway. Those
+profiles are built with `ignoreCollisions`: if two installed packages carry
+the same app ID, the lookup sees one of them, so pass `--profile` (the
+wrapper's `exec` line names it) for such an app.
+
 ## 7. Parity table: what is exact and what is different
 
 | area | status | detail |
@@ -1959,7 +2028,8 @@ root that each run their own `runScript`).
 | ALSA configuration | **different** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | app ID matching | **flatnix-only** | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
-| Flatpak override files | **restrictions only** | grants in them are ignored (§6.11) |
+| Flatpak override files | **restrictions only** | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |
+| `flatpak info --show-permissions`, `--file-access` | **same output** | `flatnix-run --show-permissions` / `--file-access`, with every override applied (§6.16) |
 | icon themes from the user's Nix profiles | **flatnix-only** | mounted under `/run/host/profile-share`; their package list is not exposed (§6.4) |
 | runtime `[Environment]` | **omitted** | layout-specific |
 | app `[Environment]` values pointing at `/app`, `/usr`, `/run/host` | **dropped** | unless overridden |

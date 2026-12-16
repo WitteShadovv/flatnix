@@ -96,6 +96,30 @@ fn finish_args_translation() {
 }
 
 #[test]
+fn usb_list_and_no_desktop() {
+    let c = parse_finish_args(&[
+        "--no-desktop",
+        "--usb=vnd:0fd9",
+        "--usb-list=# comment;vnd:dead\nvnd:0fd9;!all;;cls:0e:*\r\n!dev:1234+vnd:beef",
+    ])
+    .unwrap();
+    assert_eq!(c.usb_enumerable, vec!["vnd:0fd9".to_string(), "cls:0e:*".to_string()]);
+    assert_eq!(c.usb_hidden, vec!["all".to_string(), "dev:1234+vnd:beef".to_string()]);
+    // the same as the separate options; `--no-desktop` changes nothing
+    let d = parse_finish_args(&[
+        "--usb=vnd:0fd9",
+        "--nousb=all",
+        "--usb=cls:0e:*",
+        "--nousb=dev:1234+vnd:beef",
+    ])
+    .unwrap();
+    assert_eq!(c, d);
+    for bad in ["--usb-list=vnd:0fd9;bogus", "--usb-list=!", "--no-desktop=1"] {
+        assert!(parse_finish_args(&[bad]).is_err(), "{} should fail", bad);
+    }
+}
+
+#[test]
 fn finish_args_errors() {
     for bad in [
         "--socket=bogus",

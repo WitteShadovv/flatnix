@@ -293,7 +293,7 @@ entries`, with all their `Exec` lines.
 | runtime-dir guard | extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | — |
 | app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
 | Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from (see "Sharing data with unsandboxed programs") | applied |
-| `flatpak override` / Flatseal files | their restrictions apply, their grants do not | both apply |
+| `flatpak override` / Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
 | X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
 | abstract unix sockets, signals | Landlock scopes both to the sandbox (`landlock = "auto"`, Linux 6.12+) | shared with the host netns (`--share=network`); signals only limited by the pid namespace |
@@ -843,23 +843,40 @@ security.flatnix.apps = {
 
 `permissions` accepts the context options of `flatpak override`:
 
-- `--share`, `--socket`, `--device`, `--allow` and their negations and `-if`
-  forms;
+- `--share`, `--socket`, `--device`, `--allow`, their negations
+  (`--unshare`, `--nosocket`, `--nodevice`, `--disallow`) and their `-if`
+  forms (`--share-if`, `--socket-if`, `--device-if`, `--allow-if`);
 - `--filesystem`, `--nofilesystem` and `--persist`;
 - `--env` and `--unset-env`;
 - `--own-name`, `--talk-name` and `--no-talk-name`, plus the `--system-*`
   and `--a11y-own-name` forms;
 - `--add-policy` and `--remove-policy`;
-- `--usb` and `--nousb`.
+- `--usb`, `--nousb` and `--usb-list` (Flatpak's list syntax: `;`-separated
+  queries, `!` for a hidden one, one or more lines);
+- `--no-desktop`, which Flatpak ignores and flatnix ignores too.
 
-Each value is one string `--<option>=<value>`. Anything else, an unknown
+Each value is one string `--<option>=<value>`. `--env-fd` and
+`--usb-list-file` are refused: an fd number means nothing in a Nix
+option (use `--env`), and instead of a list file write
+`"--usb-list=${builtins.readFile ./usb-devices}"`. Anything else, an unknown
 filesystem mode suffix (`:rwx`, `:RO`; only `:ro`, `:rw` and `:create`), or
 a path that would expose flatnix's or Flatpak's bookkeeping, is rejected
 when the configuration is evaluated or built.
 
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID (or globally) also apply to the flatnix app at launch; grants in those
-files do not.
+files do not. If such a file is broken (GLib cannot parse it, or it holds
+an invalid value) the launch stops with exit status 125 and names the file
+and line, as `flatpak run` does: starting without it could drop a
+restriction such as `!network`. flatnix also stops when the file exists but
+cannot be read, where Flatpak would ignore it. Fix the file or remove it
+with `flatpak override --reset <appId>` (`--user` for your own overrides).
+See [architecture.md §6.11](docs/architecture.md#611-hardening-beyond-flatpak-all-)
+for the trade-off.
+
+To see what an app finally gets, after the Flathub entry, your Nix options
+and all override files, see
+[Inspecting the effective permissions](#inspecting-the-effective-permissions).
 
 `extraBinds` refuses destinations and sources that would break the sandbox,
 such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi` and `doc`
@@ -1701,7 +1718,12 @@ $ cat $(command -v gnome-text-editor)
 exec /nix/store/…-flatnix-run-…/bin/flatnix-run --profile /nix/store/…/share/flatnix/org.gnome.TextEditor.profile.json -- /nix/store/…-gnome-text-editor-…/bin/gnome-text-editor "$@"
 ```
 
-Useful commands, with `P` set to that profile path:
+Useful commands, with `P` set to that profile path. `flatnix-run` is the
+launcher named on the `exec` line; it is not installed on `PATH`:
+
+```sh
+alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
+```
 
 ```sh
 # The exact bwrap argv, without starting anything (dry run, no side effects)
@@ -1717,7 +1739,13 @@ FLATNIX_LOG_DBUS=session,system,a11y gnome-text-editor
 # Validate a profile
 flatnix-run --check-profile "$P"
 
-# Inspect the permissions and why they were chosen
+# The effective permissions, as `flatpak info --show-permissions` prints them
+flatnix-run --show-permissions org.gnome.TextEditor
+
+# Can the app reach a host path? (hidden, read-only or read-write)
+flatnix-run --file-access ~/Documents org.gnome.TextEditor
+
+# Why the build chose those permissions (Flathub match, layers, dropped grants)
 jq '.match, .permissions' "$P"
 
 # Running instances (flatnix instances are listed like Flatpak ones)
@@ -1743,6 +1771,29 @@ override:
 
 The differential probe in [`tests/probe/`](tests/probe/README.md) compares
 what an app sees under flatnix and under real Flatpak.
+
+### Inspecting the effective permissions
+
+`flatnix-run --show-permissions <appId>` prints the permissions a launch of
+the app applies, in the format of `flatpak info --show-permissions`: the
+Flathub entry (or the strict profile) with your `apps.<name>` options, then
+the runtime overrides if `runtimeOverrides` is on, then the restrictions
+of your `flatpak override` / Flatseal files, then the X11 policy. It uses
+the launcher's own code, so a broken override file fails here as it fails a
+launch, and restrictions taken from Flatpak's files are listed on stderr.
+
+`flatnix-run --file-access <path> <appId>` answers like `flatpak info
+--file-access`: `hidden`, `read-only` or `read-write` for a host path,
+from those permissions, the app's own `~/.var/app/<appId>` and your
+`extraBinds`. It does not cover the read-only Nix store paths the app runs
+from, nor files the app gets through the FileChooser portal. It is not
+available for cli sandboxes.
+
+The app ID is looked up as `flatnix/<appId>.profile.json` in
+`$XDG_DATA_DIRS` and `/run/current-system/sw/share` (the NixOS module links
+`share/flatnix` into the system and per-user profiles for this);
+`--profile "$P"` names a profile directly, which you need when two
+installed packages carry the same app ID. Both options only read files.
 
 ## Refreshing the Flathub database
 
