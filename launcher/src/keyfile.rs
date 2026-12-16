@@ -90,15 +90,14 @@ pub fn is_group_name(g: &str) -> bool {
     !g.is_empty() && !g.chars().any(|c| c == '[' || c == ']' || c.is_ascii_control())
 }
 
-/// `g_key_file_is_key_name`, narrowed to the names that survive
-/// `to_data` and a reload (GLib's check lets a newline or a leading `#`
-/// through, which would end the line or make it a comment): not empty, no
-/// ASCII control character, no `=`, `[` or `]` before an optional
-/// `[locale]` suffix, no space at either end of the name, no leading `#`.
-pub fn is_key_name(k: &str) -> bool {
-    if k.chars().any(|c| c.is_ascii_control()) || k.starts_with('#') {
-        return false;
-    }
+/// `g_key_file_is_key_name`, as `g_key_file_load_from_data` applies it to
+/// every key: not empty, no `=`, `[` or `]` before an optional `[locale]`
+/// suffix, no space at either end of the name. The locale takes ASCII
+/// letters and digits and `-_.@` only: GLib also takes other Unicode
+/// letters and digits (`g_unichar_isalnum`), which Rust's std cannot tell
+/// from the combining marks GLib refuses, so a file with such a locale is
+/// refused here (real locale names are ASCII).
+pub fn is_glib_key_name(k: &str) -> bool {
     let end = k.find(['=', '[', ']']).unwrap_or(k.len());
     let name = &k[..end];
     if name.is_empty() || name.starts_with(' ') || name.ends_with(' ') {
@@ -114,6 +113,14 @@ pub fn is_key_name(k: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@')),
         None => false,
     }
+}
+
+/// `is_glib_key_name`, narrowed to the names that survive `to_data` and a
+/// reload (GLib's check lets a newline or a leading `#` through, which
+/// would end the line or make it a comment): no ASCII control character,
+/// no leading `#`. The writer's check.
+pub fn is_key_name(k: &str) -> bool {
+    !k.chars().any(|c| c.is_ascii_control()) && !k.starts_with('#') && is_glib_key_name(k)
 }
 
 impl KeyFile {
