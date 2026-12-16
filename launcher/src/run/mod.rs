@@ -497,6 +497,27 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
+/// [+] The session bus's service-file directories as far as the launcher
+/// can tell: `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` (the standard session
+/// service directories) and the NixOS system profile.
+fn session_service_dirs(h: &Host) -> Vec<String> {
+    let xdd = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut dirs: Vec<String> = Vec::new();
+    for d in std::iter::once(h.data_home.as_str())
+        .chain(xdd.split(':'))
+        .chain(std::iter::once("/run/current-system/sw/share"))
+    {
+        let s = format!("{}/dbus-1/services", d.trim_end_matches('/'));
+        if d.starts_with('/') && !dirs.contains(&s) {
+            dirs.push(s);
+        }
+    }
+    dirs
+}
+
 /// [+] realpath of the user's runtime override directory, if it exists.
 fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
@@ -761,6 +782,17 @@ fn prepare_full(
                 "app ID {} of package {} (match {}/{}) covers the bus name {}, which another \
                  program owns; the app could talk to it as its own. Set \
                  security.flatnix.apps.<name>.appId to use another ID",
+                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
+            )));
+        }
+        // [+] Nor may a host service the bus starts on demand have a name
+        // there: talking to it would start that program, unsandboxed.
+        let dirs = session_service_dirs(&h);
+        if let Some(name) = portal::foreign_activatable_in_subtree(&mut session, &app_id, &dirs) {
+            return Err(Error::setup(format!(
+                "app ID {} of package {} (match {}/{}) covers the bus name {}, which the session \
+                 bus starts as another program; the app could start it and talk to it as its own. \
+                 Set security.flatnix.apps.<name>.appId to use another ID",
                 app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
             )));
         }

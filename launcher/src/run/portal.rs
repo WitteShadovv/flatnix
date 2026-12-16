@@ -188,6 +188,86 @@ pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> 
     None
 }
 
+/// [+] A bus name the app could reach through its implicit `--own=<appId>.*`
+/// (or `org.mpris.MediaPlayer2.<appId>.*`) that nobody owns yet but the bus
+/// can start (ListActivatableNames), and whose D-Bus service file in
+/// `service_dirs` starts something other than this app: talking to the name
+/// would start that host program, outside any sandbox, for the app (security
+/// audit 2026-12-16). A service file counts as the app's own when its Exec
+/// runs a launcher with `--profile` P and P's app ID is `app_id`. A name
+/// whose service file is not found in `service_dirs` is not reported (the
+/// bus may read other directories). None if the bus cannot be asked.
+pub fn foreign_activatable_in_subtree(s: &mut Session, app_id: &str, service_dirs: &[String]) -> Option<String> {
+    let c = s.get()?;
+    let m = c
+        .call(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "ListActivatableNames",
+            vec![],
+            vec![],
+            TIMEOUT,
+        )
+        .ok()?;
+    let names: Vec<String> = match m.body.first() {
+        Some(Value::Array(_, v)) => v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        _ => return None,
+    };
+    let mpris = format!("org.mpris.MediaPlayer2.{}", app_id);
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| in_subtree(n, app_id) || in_subtree(n, &mpris))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let files = service_files(service_dirs);
+    names
+        .into_iter()
+        .find(|n| files.iter().any(|(name, exec)| name == n && !exec_is_app(exec, app_id)))
+}
+
+/// (Name, Exec) of every `*.service` file in `dirs` (D-Bus session service
+/// files; the bus reads every file of a directory, whatever its name).
+pub fn service_files(dirs: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("service") {
+                continue;
+            }
+            let Ok(data) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let kf = crate::keyfile::KeyFile::parse(&data);
+            if let Some(name) = kf.get_string("D-BUS Service", "Name") {
+                out.push((name, kf.get_string("D-BUS Service", "Exec").unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
+/// A service file's Exec runs a launcher with a profile of `app_id`
+/// (`<launcher> --profile <P> -- ...`, as lib/mkprofile writes it).
+pub fn exec_is_app(exec: &str, app_id: &str) -> bool {
+    let argv: Vec<&str> = exec.split_whitespace().collect();
+    if argv.get(1) != Some(&"--profile") {
+        return false;
+    }
+    let Some(p) = argv.get(2) else { return false };
+    let Ok(data) = std::fs::read_to_string(p) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&data)
+        .ok()
+        .and_then(|v| v.get("appId").and_then(|a| a.as_str()).map(|a| a == app_id))
+        .unwrap_or(false)
+}
+
 /// `name` is `prefix` or below it (`prefix.*`).
 pub fn in_subtree(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix)
@@ -463,6 +543,45 @@ mod tests {
         assert!(in_subtree("org.example.App", "org.example.App"));
         assert!(in_subtree("org.example.App.Helper", "org.example.App"));
         assert!(!in_subtree("org.example.AppX", "org.example.App"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security audit 2026-12-16 (review): a host service the bus starts on
+    /// demand under the app's own ID is told from the app's own service
+    /// files by the profile its Exec names.
+    #[test]
+    fn activatable_service_owner() {
+        let d = std::env::temp_dir().join(format!("flatnix-svc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let svc = d.join("services");
+        std::fs::create_dir_all(&svc).unwrap();
+        let prof = d.join("profile.json");
+        std::fs::write(&prof, r#"{"appId":"org.example.Term"}"#).unwrap();
+        let p = prof.to_str().unwrap();
+        let ours = format!("/nix/store/x-flatnix-run/bin/flatnix-run --profile {} -- /bin/term", p);
+        std::fs::write(
+            svc.join("a.service"),
+            format!("[D-BUS Service]\nName=org.example.Term.Helper\nExec={}\n", ours),
+        )
+        .unwrap();
+        std::fs::write(
+            svc.join("b.service"),
+            "[D-BUS Service]\nName=org.example.Term\nExec=/usr/bin/term-server\n",
+        )
+        .unwrap();
+        std::fs::write(svc.join("c.txt"), "[D-BUS Service]\nName=org.example.Term.X\nExec=/x\n").unwrap();
+        let files = service_files(&[svc.to_str().unwrap().to_string(), "/nonexistent".into()]);
+        assert_eq!(files.len(), 2, "{:?}", files);
+        assert!(exec_is_app(&ours, "org.example.Term"));
+        assert!(!exec_is_app(&ours, "org.example.Other"));
+        assert!(!exec_is_app("/usr/bin/term-server", "org.example.Term"));
+        assert!(!exec_is_app("/x --profile /nonexistent --", "org.example.Term"));
+        let foreign: Vec<_> = files
+            .iter()
+            .filter(|(n, e)| in_subtree(n, "org.example.Term") && !exec_is_app(e, "org.example.Term"))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(foreign, ["org.example.Term"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

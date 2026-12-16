@@ -167,6 +167,9 @@ UNIT_ALLOWED_KEYS = {
         "TriggerLimitBurst",
     },
 }  # fmt: skip
+# [Socket] addresses; only network ports and abstract sockets are kept
+# (rewrite_unit)
+UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
 # StandardInput/Output/Error values that open no file
 UNIT_STDIO_VALUES = {
     "null", "inherit", "journal", "kmsg", "journal+console", "kmsg+console", "",
@@ -721,6 +724,8 @@ class Plan:
         self.markers = {}  # owner -> [marker]
         self.ignored_markers = []
         self.unit_dep_links = []  # (output, rel, owner of the link target)
+        # in-package symlinks to a drop-in directory: (output, rel, owner)
+        self.unit_dropin_aliases = []
         self.bin_index = {}  # name -> Item (first output wins)
         for o in self.oti:
             root = self.orig[o]
@@ -770,7 +775,13 @@ class Plan:
                             and not os.readlink(p).startswith("/")
                             and os.path.realpath(p).startswith(root + "/")
                         ):
-                            continue  # in-package alias of another drop-in dir
+                            # in-package alias of another drop-in dir: its
+                            # .conf files are checked there; the alias name
+                            # is checked in plan_unit_dropin_aliases
+                            self.unit_dropin_aliases.append(
+                                (o, ud + "/" + fn, self.owner_of(os.path.realpath(p)))
+                            )
+                            continue
                         for c in self._listdir(p):
                             cp = os.path.join(p, c)
                             if not c.endswith(".conf") or not os.path.isfile(cp):
@@ -3074,6 +3085,7 @@ class Plan:
                     self.add_write(it.output, it.rel, kf.to_text())
         self.plan_exports()
         self.plan_unit_dep_links()
+        self.plan_unit_dropin_aliases()
         self.plan_host_loaded()
         self.sweep()
 
@@ -3425,6 +3437,11 @@ class Plan:
     def _unit_of_group(self, g, name):
         """`name` (or its template) is one of the group's own units."""
         names = {u.name for u in g.units if u.dropin_of is None}
+        if "." not in name or name.rsplit(".", 1)[0].endswith("-"):
+            # a prefix drop-in directory (foo-.service.d) also applies to
+            # every unit foo-*.service of the host; a type one (service.d)
+            # to every service
+            return False
         return name in names or unit_template_of(name) in names
 
     def rewrite_unit(self, g, it):
@@ -3503,6 +3520,20 @@ class Plan:
                 )
                 changed = True
                 continue
+            if k in UNIT_LISTEN_KEYS and not v.startswith("@") and ("/" in v or "%" in v):
+                # A socket path: systemd unlinks whatever is there (a
+                # file, or another program's socket, such as an agent's
+                # in the runtime directory) and listens in its place.
+                g.dropped.append(
+                    {
+                        "kind": "systemd-unit",
+                        "value": f"{uname}: [{section}] {k}={v}",
+                        "reason": "socket path removed: systemd would replace a host file or"
+                        " socket there",
+                    }
+                )
+                changed = True
+                continue
             if k == "BusName":
                 bus_name = v
             elif k == "Type":
@@ -3546,6 +3577,30 @@ class Plan:
                     "kind": "systemd-unit",
                     "value": rel,
                     "reason": "unit auto-enablement link removed",
+                }
+            )
+
+    def plan_unit_dropin_aliases(self):
+        """A symlink `<name>.d` to another drop-in directory of a sandboxed
+        group applies that directory's (rewritten) drop-ins to the units
+        `<name>` names: removed unless `<name>` is one of the group's own
+        units (as rewrite_unit drops drop-ins for other units). `foo-.service.d`
+        would reach every host unit foo-*.service, `service.d` every
+        service."""
+        for o, rel, owner in self.unit_dropin_aliases:
+            g = self._live_owner_group(owner)
+            if g is None or self.owner_excluded(owner):
+                continue
+            name = os.path.basename(rel)[:-2]
+            if self._unit_of_group(g, name):
+                continue
+            self.add_remove(o, rel)
+            g.dropped.append(
+                {
+                    "kind": "systemd-unit",
+                    "value": rel,
+                    "reason": f"drop-in directory link for {name}, which is not a unit of"
+                    f" {g.app_id}",
                 }
             )
 

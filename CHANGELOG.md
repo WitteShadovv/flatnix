@@ -355,7 +355,9 @@ The first release (v1). Everything below is new.
   `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
   namespaces or above a Flathub ID (fall back to `org.flatnix.<pname>`);
   `flatnix-run` refuses such a profile and refuses the launch while another
-  program owns a bus name below an unverified ID. The report lists app IDs
+  program owns a bus name below an unverified ID, or while the session bus
+  would start a host program (an activatable name whose service file is not
+  the app's own) for one. The report lists app IDs
   shared by several packages (`sharedAppIds`, CHECK).
 - The Flatpak-compatible second bind of `xdg-*/<sub>` grants at the app's
   own XDG directories follows the export rules (override directory and
@@ -367,7 +369,10 @@ The first release (v1). Everything below is new.
 - Key files merge repeated groups as GKeyFile does; rewritten desktop files
   are read back and must start the launcher in every `Exec`.
 - User units: systemd's own line rules, a directive allowlist, drop-ins
-  only for the group's own units.
+  only for the group's own units (no prefix or type-wide drop-ins, no
+  in-package links naming another unit's drop-in directory), and socket
+  units listen only on ports and abstract sockets (a socket path would
+  replace a host file or another program's socket).
 - Outputs the wrapper does not build (`doc`, `info`, `dev`, `debug`, ...)
   are inert mirrors: documentation, headers, build metadata and debug
   symbols only.

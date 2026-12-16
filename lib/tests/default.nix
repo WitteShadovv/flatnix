@@ -398,6 +398,11 @@ let
       printf '[Service]\nExecStart=%s/bin/unitapp\n' $out > $d/c.service
       printf '[Service]\nExecStart=\nExecStart=%s/bin/unitapp --from-dropin\n' $out > $d/c.service.d/override.conf
       printf '[Service]\nExecSearchPath=%s/bin\nExecStart=unitapp --searched\n' $out > $d/d.service
+      # links that would apply c's drop-in to every host unit app-*.service
+      # and to every service; a socket at another program's path
+      ln -s c.service.d $d/app-.service.d
+      ln -s c.service.d $d/service.d
+      printf '[Socket]\nListenStream=%%t/ssh-agent\nListenStream=@io.example.Units\n' > $d/e.socket
     ''
   );
   # Ships a flatnix marker without being a wrapper: must be wrapped anyway.
@@ -2572,8 +2577,13 @@ let
           "c.service"
           "c.service.d/override.conf"
           "d.service"
+          "e.socket"
         ];
       };
+      mustNotExist = [
+        "lib/systemd/user/app-.service.d"
+        "lib/systemd/user/service.d"
+      ];
       fileContains = {
         "lib/systemd/user/a.service" = "ExecStart=${launcherPath} --profile ";
         "lib/systemd/user/b.service" = [
@@ -2585,8 +2595,10 @@ let
           "ExecStart=${launcherPath} --profile "
         ];
         "lib/systemd/user/d.service" = "ExecStart=${launcherPath} --profile ";
+        "lib/systemd/user/e.socket" = "ListenStream=@io.example.Units";
       };
       fileLacks."lib/systemd/user/d.service" = "ExecSearchPath";
+      fileLacks."lib/systemd/user/e.socket" = "ssh-agent";
     };
 
     marker-not-trusted = check "marker-not-trusted" (w fakeSpoof) fakeSpoof {

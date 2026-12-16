@@ -674,14 +674,27 @@ lies below the chosen ID. So (security audit 2026-12-16):
   ID). This catches desktop services in any namespace (a package that
   claims `org.kde.KWin` or `org.gnome.Mutter` while that service runs)
   without a list of them.
+* **Names the bus starts on demand.** A host service that is not running
+  yet is reachable too: a method call to an activatable name makes the
+  bus start its program, outside any sandbox. So `flatnix-run` also asks
+  for the activatable names (`ListActivatableNames`) and refuses the
+  launch (exit 126) if one equal to or below `<appId>` (or the MPRIS
+  name) has a D-Bus service file whose `Exec` is not a launcher with a
+  profile of the same app ID (`<launcher> --profile <P> -- ...`, as the
+  wrapper writes it). The service files are looked up in
+  `$XDG_DATA_HOME`, `$XDG_DATA_DIRS` and `/run/current-system/sw/share`
+  (`dbus-1/services`); a name whose file is in none of them is not
+  refused, because the launcher cannot tell whose it is (a bus
+  configured with extra service directories is the case this misses).
 
 A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
 warning in the build log); to keep the package's own ID anyway, set
-`apps.<name>.appId`. **Residual risk:** a service in another namespace
-that is activatable but not running when the app starts could still be
-owned (squatted) by the app first, and two unmatched packages with the
-same `pname` get the same synthesized ID and so share `~/.var/app/<id>`
-and portal permissions. Both need a package that the user chose to
+`apps.<name>.appId`. **Residual risk:** a service that starts after the
+app (and so was neither owned nor activatable at launch, or whose service
+file lives outside the directories above) could be owned (squatted) by
+the app first, and two unmatched packages with the same `pname` get the
+same synthesized ID and so share `~/.var/app/<id>` and portal
+permissions. Both need a package that the user chose to
 install; review the report's `CHECK` lines for unknown apps and give
 important unmatched apps an explicit `apps.<name>.appId`.
 
@@ -972,8 +985,27 @@ symlink is replaced by the file).
     an instance of a template it ships). A package's drop-in for a host
     unit (`xdg-desktop-portal.service.d/`), for a target
     (`default.target.d/` with `Wants=`, which would start the package's
-    unit at login) or a type-wide one (`service.d/`) is removed and listed
-    in `match.dropped`.
+    unit at login), a type-wide one (`service.d/`) or a prefix one
+    (`foo-.service.d/`, which systemd applies to every `foo-*.service`,
+    even if the package ships a unit `foo-.service`) is removed and listed
+    in `match.dropped`. The same holds for an in-package symlink that
+    names another drop-in directory (`service.d -> app.service.d`): it is
+    removed unless its own name is a unit of the group.
+  - **Socket paths are removed.** In `[Socket]`, `ListenStream=`,
+    `ListenDatagram=` and `ListenSequentialPacket=` are kept only for
+    network ports and addresses and abstract sockets (`@name`). A path
+    (any value with `/` or a `%` specifier, such as `%t/ssh-agent`) is
+    removed and listed: when the path is taken, systemd unlinks whatever
+    is there (a file of the user's, or another program's socket in the
+    runtime directory, such as an agent's) and listens in its place, so
+    clients of that program would connect to the app. Trade-off: a
+    package whose socket-activated user service listens on a path loses
+    that socket (the service can still be started directly). Who is
+    affected: packages that ship user `.socket` units with a path (rare
+    among GUI apps; listed in `match.dropped` and the report). Recommended:
+    nothing to configure; if such a socket is needed, define the unit in
+    your own configuration (`systemd.user.sockets`) after checking the
+    path.
 * **Code that host programs load** is removed for sandboxed groups (Flatpak
   exports none of it; the app itself runs from its original store paths and
   keeps it): shell start-up and completion scripts (`share/fish`,

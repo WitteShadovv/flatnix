@@ -502,9 +502,11 @@ the FileChooser and Documents portals.
   to) `<appId>.*` on the session bus. Such an ID is never taken in the
   `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
   namespaces or above a Flathub ID, and the launch is refused while another
-  program owns a bus name below it (architecture.md §5.2). Not covered: a
-  service that is activatable but not running when the app starts, and two
-  unmatched packages with the same `pname`, which get the same
+  program owns a bus name below it, or the session bus would start a host
+  program for a name below it (architecture.md §5.2). Not covered: a
+  service that starts after the app or whose D-Bus service file is outside
+  `$XDG_DATA_HOME`/`$XDG_DATA_DIRS`/the system profile, and two unmatched
+  packages with the same `pname`, which get the same
   `org.flatnix.<pname>` ID and share its data and portal permissions. Give
   unmatched apps you rely on an explicit `apps.<name>.appId`.
 - **cli wrappers and per-user profiles.** NixOS installs

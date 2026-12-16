@@ -2674,6 +2674,26 @@ class Audit20261216(unittest.TestCase):
             "[Unit]\nDescription=x\n", dropin_of="t@a.service", units=("t@.service",)
         )
         self.assertIs(res, False)
+        # a prefix drop-in reaches host units too, even if the group ships a
+        # unit of that name (review of the 2026-12-16 fixes)
+        (text, why), _d = self.unit(
+            "[Unit]\nDescription=x\n", dropin_of="app-.service", units=("app-.service",)
+        )
+        self.assertIsNone(text)
+
+    def test_unit_socket_paths_removed(self):
+        """systemd replaces whatever is at a socket path (review of the
+        2026-12-16 fixes): only ports and abstract sockets are kept."""
+        (text, _w), dropped = self.unit(
+            "[Socket]\nListenStream=%t/ssh-agent\nListenStream=/home/u/.bashrc\n"
+            "ListenDatagram=%h/x\nListenStream=@io.example.A\nListenStream=127.0.0.1:8080\n"
+            "ListenSequentialPacket=4711\nAccept=no\n"
+        )
+        for gone in ("ssh-agent", ".bashrc", "%h/x"):
+            self.assertNotIn(gone, text)
+        for kept in ("@io.example.A", "127.0.0.1:8080", "=4711", "Accept=no"):
+            self.assertIn(kept, text)
+        self.assertEqual(len(dropped), 3)
 
 
 class ExportSanitisation(unittest.TestCase):
