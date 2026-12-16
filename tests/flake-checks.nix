@@ -407,6 +407,39 @@ in
     ) "eval-desktop-components: report sections without Home Manager";
     evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
 
+  # The eval-time check of apps.<name>.permissions (interfaces.md 5.3): the
+  # options the build-time parser accepts, and no others.
+  eval-finish-arg-type =
+    let
+      inherit
+        (import ../modules/common-options.nix {
+          inherit lib pkgs;
+          variant = "nixos";
+        })
+        finishArgType
+        ;
+      good = [
+        "--share-if=network:has-wayland"
+        "--socket-if=wayland:true"
+        "--device-if=usb:has-usb-device"
+        "--allow-if=bluetooth:false"
+        "--usb-list=vnd:0fd9;!all;"
+        "--usb-list=# devices\ncls:0e:*\n"
+        "--no-desktop"
+      ];
+      bad = [
+        "--env-fd=3"
+        "--usb-list-file=/x"
+        "--require-version=1.0"
+        "--no-desktop=1"
+        "--share"
+        "--share-if"
+      ];
+      wrong = lib.filter (s: !finishArgType.check s) good ++ lib.filter finishArgType.check bad;
+    in
+    assert lib.assertMsg (wrong == [ ]) "eval-finish-arg-type: misjudged ${toString wrong}";
+    evalCheck "eval-finish-arg-type" (toString good);
+
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
     let

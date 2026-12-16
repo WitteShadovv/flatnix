@@ -39,6 +39,18 @@
 # dlopen and dlmopen, and every <glibc>/etc (64- and 32-bit) must hold
 # the two links and be read-only.
 #
+# Then two runtimes behind one cache path, as Steam's client container and
+# its games: relaunch A (runtime a, the client) regenerates its cache in
+# $XDG_RUNTIME_DIR/pressure-vessel/ldso (ld.so.conf and ld.so.cache, as
+# pv-adverb does) and keeps running; the caller resets that directory
+# before each game; game 1 (runtime b, another library) regenerates its
+# own and keeps running while game 2 (runtime a again, as soldier then
+# sniper) does the same. Later programs in A and in game 1 must still find
+# their library through their own cache, and the caller's shared directory
+# must still hold only pressure-vessel's links (before the fix the games'
+# cache replaced the client's and the client's steam-runtime-launch-client
+# failed to start: only the first game of a Steam session ran).
+#
 # Not covered (needs the network): the Steam client after its update
 # (steamrt64/steam loading steamrt64/steamui.so), see tests/vm/README.md.
 {
@@ -140,14 +152,21 @@ let
   # that only this tree has, in the Debian multiarch directory, and the
   # tree's own etc/ld.so.conf and etc/ld.so.cache (built for the tree's
   # paths as seen at /usr, as a Steam Linux Runtime ships one).
+  # A second runtime (`b/usr`, another library) stands for a game's
+  # runtime next to the client's (vm: "two runtimes, one ld.so cache path").
   rtLib = "libflatnixrt.so.1";
+  rtLibB = "libflatnixrtb.so.1";
   rtTree = pkgs.runCommandCC "flatnix-vmtest-runtime-tree" { } ''
-    mkdir -p $out/usr/lib/x86_64-linux-gnu $out/usr/etc
-    echo 'int flatnix_rt(void) { return 42; }' > rt.c
-    $CC -shared -fPIC -Wl,-soname,${rtLib} -o $out/usr/lib/x86_64-linux-gnu/${rtLib} rt.c
-    echo /usr/lib/x86_64-linux-gnu > $out/usr/etc/ld.so.conf
-    ${pkgs.glibc.bin}/bin/ldconfig -X -r $out -f /usr/etc/ld.so.conf -C /usr/etc/ld.so.cache
-    ${pkgs.glibc.bin}/bin/ldconfig -r $out -C /usr/etc/ld.so.cache -p | grep -F ${rtLib}
+    mk() {
+      mkdir -p $1/usr/lib/x86_64-linux-gnu $1/usr/etc
+      echo 'int flatnix_rt(void) { return 42; }' > rt.c
+      $CC -shared -fPIC -Wl,-soname,$2 -o $1/usr/lib/x86_64-linux-gnu/$2 rt.c
+      echo /usr/lib/x86_64-linux-gnu > $1/usr/etc/ld.so.conf
+      ${pkgs.glibc.bin}/bin/ldconfig -X -r $1 -f /usr/etc/ld.so.conf -C /usr/etc/ld.so.cache
+      ${pkgs.glibc.bin}/bin/ldconfig -r $1 -C /usr/etc/ld.so.cache -p | grep -F $2
+    }
+    mk $out ${rtLib}
+    mk $out/b ${rtLibB}
   '';
 
   mkEnv =
@@ -206,7 +225,7 @@ in
         steamRun = "${nodes.machine.programs.steam.package.run}";
         tools = "${tools}";
         rtTree = "${rtTree}";
-        inherit rtLib;
+        inherit rtLib rtLibB;
       }
       // common.nodeCfg nodes
     )
@@ -348,5 +367,99 @@ in
           for label, p in rt_results.items():
               for call in ("dlopen", "dlmopen"):
                   check(p[call]["path"] == f"/usr/lib/x86_64-linux-gnu/{LIB}", f"{label}: {call} {p[call]}")
+
+      with subtest("two runtimes, one ld.so cache path: each relaunch keeps its own cache"):
+          # Steam's client container (steamrt64) and each game's container
+          # (SteamLinuxRuntime_soldier) are relaunches from Steam's sandbox
+          # whose /etc/ld.so.cache leads to the same
+          # $XDG_RUNTIME_DIR/pressure-vessel/ldso/ld.so.cache: pressure-
+          # vessel in Flatpak mode resets that directory before each
+          # relaunch (bind_runtime_ld_so) and pv-adverb regenerates the
+          # cache inside it (--regenerate-ld.so-cache). Relaunch A (the
+          # client container) regenerates its cache and keeps running;
+          # game 1 (another runtime) does the same and keeps running while
+          # game 2 (runtime a) starts; later programs in A
+          # (steam-runtime-launch-client for the next game) and in game 1
+          # must still load their libraries through their own cache.
+          LIBB = CFG["rtLibB"]
+          L = "$XDG_RUNTIME_DIR/pressure-vessel/ldso"
+          trees = {}
+          for name, src in (("a", f"{CFG['rtTree']}/usr"), ("b", f"{CFG['rtTree']}/b/usr")):
+              rt = f"{RTBASE}/two-{name}"
+              setup = (f"rm -rf {rt} && mkdir -p {rt} && cp -r --no-preserve=mode,ownership {src} {rt}/ "
+                       f"&& mkdir -p {rt}/usr/lib64 && ln -s {G}/lib/ld-linux-x86-64.so.2 {rt}/usr/lib64/ld-linux-x86-64.so.2")
+              for f in ("ld.so.cache", "ld.so.conf"):
+                  setup += (f" && mv {rt}/usr/etc/{f} {rt}/usr/etc/runtime-{f}"
+                            f" && ln -s {XRD}/pressure-vessel/ldso/{f} {rt}/usr/etc/{f}")
+              alice(setup)
+              trees[name] = f"{rt}/usr"
+          # pv-adverb --regenerate-ld.so-cache (adverb.c regenerate_ld_so_cache):
+          # ld.so.conf rewritten from runtime-ld.so.conf (temp file, rename),
+          # ldconfig -f ld.so.conf into new-ld.so.cache, renamed over
+          # ld.so.cache (the runtime's cache if ldconfig fails)
+          regen = (f"cd {L} && {{ echo '# vmtest pv-adverb'; cat runtime-ld.so.conf; }} > ld.so.conf.tmp "
+                   "&& mv -f ld.so.conf.tmp ld.so.conf "
+                   "&& { ldconfig -X -f $PWD/ld.so.conf -C new-ld.so.cache >/dev/null 2>&1 "
+                   "&& echo regen=ldconfig >&2 || { cp /etc/runtime-ld.so.cache new-ld.so.cache && echo regen=cp >&2; }; } "
+                   "&& mv -f new-ld.so.cache ld.so.cache && cd / && ")
+          probe = "/run/parent/usr/bin/flatnix-vmtest-dlprobe"
+          wait_for = lambda f, n: f"for i in $(seq {n}); do [ -e $XDG_RUNTIME_DIR/{f} ] && break; sleep 0.1; done; "  # noqa: E731
+          # the client (runtime a): probes, then waits for both games
+          a_script = ("export PATH=/run/parent/usr/bin; " + regen + f"{probe} {LIB}; "
+                      ": > $XDG_RUNTIME_DIR/vmtest-ldso-a-ready; " + wait_for("vmtest-ldso-b-done", 1200)
+                      + f"ls -l {L} >&2; exec {probe} {LIB}")
+          # game 1 (runtime b): probes, keeps running while game 2 (another
+          # runtime: a) starts and regenerates, then probes again
+          g1_script = ("export PATH=/run/parent/usr/bin; " + regen + f"{probe} {LIBB}; "
+                       ": > $XDG_RUNTIME_DIR/vmtest-ldso-g1-ready; " + wait_for("vmtest-ldso-g2-done", 900)
+                       + f"ls -l {L} >&2; exec {probe} {LIBB}")
+          g2_script = "export PATH=/run/parent/usr/bin; " + regen + f"exec {probe} {LIB}"
+          spec = lambda tree, script, timeout: {  # noqa: E731
+              "argv": ["/run/parent/usr/bin/bash", "-c", script], "cwd": HOME,
+              "flags": EMPTY_APP | SHARE_PIDS | NOTIFY_START, "timeout": timeout,
+              "unset_env": ["LD_LIBRARY_PATH", "LD_PRELOAD"], "usr_fd": {"path": tree}}
+          # pressure-vessel/runtime.c bind_runtime_ld_so, Flatpak mode, in the caller
+          prep = (f"mkdir -p {L} && cd {L} && for f in ld.so.cache ld.so.conf; do "
+                  "rm -rf runtime-$f $f && ln -s /etc/runtime-$f runtime-$f && ln -s runtime-$f $f; done && cd; ")
+          # after the relaunches regenerated: the caller's (shared) directory
+          # still holds only pressure-vessel's links
+          shared_links = (f"for f in ld.so.cache ld.so.conf; do [ -L {L}/$f ] && [ \"$(readlink {L}/$f)\" = runtime-$f ] "
+                          "|| echo shared-ldso-not-a-link:$f; done; ")
+          caller = (
+              "rm -f $XDG_RUNTIME_DIR/vmtest-ldso-*; " + prep
+              + f"{client} {shlex.quote(json.dumps(spec(trees['a'], a_script, 300)))} >/tmp/vmtest-ldso-a.json & "
+              + wait_for("vmtest-ldso-a-ready", 600) + prep
+              + f"{client} {shlex.quote(json.dumps(spec(trees['b'], g1_script, 180)))} >/tmp/vmtest-ldso-g1.json & G1=$!; "
+              + wait_for("vmtest-ldso-g1-ready", 600) + prep
+              + f"{client} {shlex.quote(json.dumps(spec(trees['a'], g2_script, 60)))} >/tmp/vmtest-ldso-g2.json; "
+              + shared_links + ": > $XDG_RUNTIME_DIR/vmtest-ldso-g2-done; wait $G1; "
+              "ls -l " + L + " >&2; : > $XDG_RUNTIME_DIR/vmtest-ldso-b-done; wait; " + shared_links
+              + "cat /tmp/vmtest-ldso-g1.json /tmp/vmtest-ldso-g2.json /tmp/vmtest-ldso-a.json"
+          )
+          status, out = machine.execute(as_alice(
+              f"{run} --profile {prof_path} -- bash -c "
+              + shlex.quote(f"source {init}; source /etc/profile; PATH=''${{PATH#/run/wrappers/bin:}}; {caller}")
+              + " 2>&1"))
+          machine.log(f"===== two runtimes (exit {status}) =====\n{out}")
+          check("shared-ldso-not-a-link" not in out,
+                f"a relaunch regenerated its cache in the caller's shared directory:\n{out}")
+          reps = [json.loads(ln)["calls"][0] for ln in out.splitlines() if ln.startswith('{"')]
+          check(len(reps) == 3, f"expected the two games' and the client's reports: {out}")
+          g1, g2, a = reps
+          for label, c in (("game 1", g1), ("game 2", g2), ("client", a)):
+              machine.log(f"--- {label}: status {c['status']} error {c['error']}\n{c['output']}")
+              check(c["error"] is None and c["status"] == 0, f"{label}: {c}")
+          p2 = probe_line(g2["output"])
+          check(p2["dlopen"]["ok"] and p2["dlopen"]["path"] == f"/usr/lib/x86_64-linux-gnu/{LIB}",
+                f"game 2: {LIB} through its own cache: {p2}")
+          for label, c, lib in (("game 1", g1, LIBB), ("client", a, LIB)):
+              lines = [json.loads(ln) for ln in c["output"].splitlines() if ln.startswith("{")]
+              check(len(lines) == 2, f"{label} output: {c['output']}")
+              before, after = lines
+              check(before["dlopen"]["ok"], f"{label} before the next relaunch: {before}")
+              check(after["dlopen"]["ok"] and after["dlopen"]["path"] == f"/usr/lib/x86_64-linux-gnu/{lib}"
+                    and after["dlmopen"]["ok"],
+                    f"{label} after a later relaunch of another runtime: {lib} no longer found through "
+                    f"its own ld.so cache (another container's cache replaced it): {after}")
     '';
 }

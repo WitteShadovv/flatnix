@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// flatnix-run --show-permissions / --file-access as a program, and the
+// fail-closed handling of override files (README "Inspecting the effective
+// permissions"; docs/architecture.md 6.11, 6.16). Everything runs against a
+// throwaway HOME, XDG_RUNTIME_DIR and Flatpak directories.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
+const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
+const APP: &str = "org.gnome.TextEditor";
+
+struct Env {
+    root: PathBuf,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Env {
+    fn new(name: &str) -> Env {
+        let root = std::env::temp_dir().join(format!("flatnix-info-cli-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [
+            "home",
+            "rt",
+            "fp-user/overrides",
+            "fp-sys/overrides",
+            "data/flatnix/overrides",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::set_permissions(root.join("rt"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = root.canonicalize().unwrap();
+        let e = Env { root };
+        e.profile(|_| {});
+        e
+    }
+
+    fn p(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn home(&self) -> String {
+        self.p("home").to_str().unwrap().to_string()
+    }
+
+    /// Write `profile.json`: the example profile, changed by `f`.
+    fn profile(&self, f: impl FnOnce(&mut serde_json::Value)) {
+        let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        f(&mut v);
+        std::fs::write(self.p("profile.json"), v.to_string()).unwrap();
+    }
+
+    fn put(&self, rel: &str, body: &str) {
+        let p = self.p(rel);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/run/current-system/sw/bin:/usr/bin:/bin")
+            .env("HOME", self.home())
+            .env("XDG_RUNTIME_DIR", self.p("rt"))
+            .env("XDG_DATA_HOME", self.p("data"))
+            .env("XDG_CONFIG_HOME", self.p("home/.config"))
+            .env("XDG_CACHE_HOME", self.p("home/.cache"))
+            .env("XDG_DATA_DIRS", self.p("share"))
+            .env("FLATPAK_USER_DIR", self.p("fp-user"))
+            .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
+            .output()
+            .unwrap()
+    }
+
+    fn show(&self) -> Output {
+        let prof = self.p("profile.json");
+        self.run(&["--profile", prof.to_str().unwrap(), "--show-permissions"])
+    }
+
+    fn access(&self, target: &str) -> String {
+        let prof = self.p("profile.json");
+        let o = self.run(&["--profile", prof.to_str().unwrap(), "--file-access", target]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        stdout(&o).trim_end().to_string()
+    }
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn shows_profile_permissions_in_flatpak_format() {
+    let e = Env::new("plain");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "[Context]\nshared=ipc;\nsockets=fallback-x11;wayland;\ndevices=dri;\n\
+         filesystems=xdg-run/gvfsd;host;xdg-run/gvfs;\n\n\
+         [Session Bus Policy]\norg.freedesktop.FileManager1=talk\norg.gtk.vfs.*=talk\n"
+    );
+}
+
+#[test]
+fn flatpak_overrides_restrict_and_never_grant() {
+    let e = Env::new("fprestrict");
+    e.put("fp-sys/overrides/global", "[Context]\nsockets=!fallback-x11;\n");
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "# a comment\n[Context]\nshared=!ipc;network;\nfilesystems=!host;xdg-download;\n\n\
+         [Session Bus Policy]\norg.gtk.vfs.*=none\norg.example.New=talk\n",
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert_eq!(
+        out,
+        "[Context]\nsockets=wayland;\ndevices=dri;\nfilesystems=xdg-run/gvfsd;xdg-run/gvfs;\n\n\
+         [Session Bus Policy]\norg.freedesktop.FileManager1=talk\n"
+    );
+    assert!(stderr(&o).contains("Flatpak overrides for org.gnome.TextEditor restrict"));
+}
+
+#[test]
+fn malformed_flatpak_override_fails_closed() {
+    let prof_arg = |e: &Env| e.p("profile.json").to_str().unwrap().to_string();
+    for (name, body) in [
+        ("syntax", "[Context]\nshared=!network;\nthis is not a key\n"),
+        ("nogroup", "shared=!network;\n[Context]\n"),
+        ("badgroup", "[Context] trailing\nshared=!network;\n"),
+        ("badkey", "[Context]\nshared =!network;\n bad key[x y]=1\n"),
+        (
+            "dbus",
+            "[Context]\nshared=!network;\n[Session Bus Policy]\nnot a name=talk\n",
+        ),
+        ("perm", "[Context]\nshared=!network;ipc:x;\n"),
+        ("fs", "[Context]\nfilesystems=!~/a\x01;\n"),
+    ] {
+        let e = Env::new(&format!("bad-{}", name));
+        e.put(&format!("fp-user/overrides/{}", APP), body);
+        let o = e.show();
+        assert_eq!(o.status.code(), Some(125), "{}: {}", name, stdout(&o));
+        let err = stderr(&o);
+        assert!(err.contains("Flatpak permission overrides"), "{}: {}", name, err);
+        assert!(err.contains(&format!("overrides/{}", APP)), "{}: {}", name, err);
+        assert!(stdout(&o).is_empty(), "{}", name);
+        // a launch (dry run) refuses the same way, before anything else
+        let o = e.run(&["--profile", &prof_arg(&e), "--print-bwrap-args"]);
+        assert_eq!(o.status.code(), Some(125), "{}", name);
+        assert!(stderr(&o).contains("Flatpak permission overrides"), "{}", name);
+    }
+    // a path that exists but cannot be read as a file
+    let e = Env::new("bad-dir");
+    std::fs::create_dir_all(e.p("fp-sys/overrides/global")).unwrap();
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125));
+    assert!(stderr(&o).contains("cannot read"), "{}", stderr(&o));
+    // not UTF-8
+    let e = Env::new("bad-utf8");
+    std::fs::write(e.p("fp-sys/overrides/global"), b"[Context]\nshared=!network;\xff\n").unwrap();
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125));
+    assert!(stderr(&o).contains("not valid UTF-8"), "{}", stderr(&o));
+    // CRLF, blank lines, leading spaces and a locale key are valid keyfile syntax
+    let e = Env::new("ok-syntax");
+    e.put(
+        "fp-sys/overrides/global",
+        "\r\n  # c\r\n[Context]  \r\n  shared = !ipc;\r\nName[de_DE.UTF-8@euro]=x\r\n",
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("shared="), "{}", stdout(&o));
+}
+
+#[test]
+fn runtime_overrides_are_included_and_fail_closed() {
+    let e = Env::new("runtime");
+    e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
+    e.put(
+        &format!("data/flatnix/overrides/{}", APP),
+        "[Context]\nshared=network;\nfilesystems=!host;~/Notes:ro;\n",
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("shared=ipc;network;\n"), "{}", out);
+    assert!(
+        out.contains("filesystems=xdg-run/gvfsd;xdg-run/gvfs;~/Notes:ro;\n"),
+        "{}",
+        out
+    );
+    // a Flatpak override still restricts what the runtime override granted
+    e.put("fp-user/overrides/global", "[Context]\nshared=!network;\n");
+    let out = stdout(&e.show());
+    assert!(out.contains("shared=ipc;\n"), "{}", out);
+    // a broken runtime override aborts
+    e.put("data/flatnix/overrides/global", "[Context\nshared=!ipc;\n");
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125));
+    assert!(stderr(&o).contains("permission overrides:"), "{}", stderr(&o));
+    // off: the files are not read at all
+    e.profile(|_| {});
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn file_access_answers_like_flatpak() {
+    let e = Env::new("access");
+    let home = e.home();
+    std::fs::create_dir_all(format!("{}/Documents", home)).unwrap();
+    std::fs::create_dir_all(format!("{}/Media/a", home)).unwrap();
+    std::fs::write(format!("{}/Documents/x.txt", home), "").unwrap();
+    std::fs::create_dir_all(format!("{}/.var/app/{}/data", home, APP)).unwrap();
+    std::fs::create_dir_all(format!("{}/.var/app/org.example.Other", home)).unwrap();
+    // home (the test's home is below /tmp, which `host` never exports): it
+    // is read-write, the app's own data dir too, ~/.var/app of others is
+    // hidden
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = serde_json::json!(["home"]));
+    assert_eq!(e.access(&format!("{}/Documents", home)), "read-write");
+    assert_eq!(e.access(&format!("{}/.var/app/{}", home, APP)), "read-write");
+    assert_eq!(e.access(&format!("{}/.var/app/org.example.Other", home)), "hidden");
+    assert_eq!(e.access("/etc/passwd"), "hidden");
+    // narrowed by a Flatpak override
+    e.put(&format!("fp-user/overrides/{}", APP), "[Context]\nfilesystems=!home;\n");
+    assert_eq!(e.access(&format!("{}/Documents", home)), "hidden");
+    assert_eq!(e.access(&format!("{}/.var/app/{}/data", home, APP)), "read-write");
+    // granted read-only through the profile, and through extraBinds
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = serde_json::json!(["~/Documents:ro"]);
+        v["permissions"]["extraBinds"] = serde_json::json!([{ "src": "~/Media", "mode": "rw" }]);
+    });
+    assert_eq!(e.access(&format!("{}/Documents/x.txt", home)), "read-only");
+    assert_eq!(e.access(&format!("{}/Media/a/b", home)), "read-write");
+    assert_eq!(e.access(&format!("{}/Other", home)), "hidden");
+    // both at once: permissions first, then the answer
+    let prof = e.p("profile.json");
+    let docs = format!("{}/Documents", home);
+    let o = e.run(&[
+        "--show-permissions",
+        "--file-access",
+        &docs,
+        "--profile",
+        prof.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).ends_with("filesystems=~/Documents:ro;\n\n[Session Bus Policy]\norg.freedesktop.FileManager1=talk\norg.gtk.vfs.*=talk\nread-only\n"), "{}", stdout(&o));
+}
+
+#[test]
+fn file_access_includes_the_previous_id_of_a_renamed_app() {
+    let e = Env::new("renamed");
+    let home = e.home();
+    let old = format!("{}/.var/app/org.example.OldName", home);
+    std::fs::create_dir_all(&old).unwrap();
+    assert_eq!(e.access(&old), "hidden");
+    // a launch exposes the directory of the ID Flathub renamed the app
+    // from (run/appdata.rs); --file-access says so, and moves nothing
+    e.profile(|v| v["match"]["eolRebasedFrom"] = serde_json::json!("org.example.OldName"));
+    assert_eq!(e.access(&old), "read-write");
+    assert!(std::fs::symlink_metadata(&old).unwrap().is_dir());
+    assert!(!std::path::Path::new(&format!("{}/.var/app/{}", home, APP)).exists());
+    // not when the old ID is an installed Flatpak
+    std::fs::create_dir_all(e.p("fp-user/app/org.example.OldName/current")).unwrap();
+    assert_eq!(e.access(&old), "hidden");
+}
+
+#[test]
+fn app_id_lookup_and_usage_errors() {
+    let e = Env::new("lookup");
+    // found in XDG_DATA_DIRS, but not a store path
+    std::fs::create_dir_all(e.p("share/flatnix")).unwrap();
+    std::fs::copy(e.p("profile.json"), e.p(&format!("share/flatnix/{}.profile.json", APP))).unwrap();
+    let o = e.run(&["--show-permissions", APP]);
+    assert_eq!(o.status.code(), Some(125));
+    assert!(stderr(&o).contains("not a file in the Nix store"), "{}", stderr(&o));
+    let o = e.run(&["--show-permissions", "org.example.Missing"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert!(
+        stderr(&o).contains("no flatnix app org.example.Missing"),
+        "{}",
+        stderr(&o)
+    );
+    let prof = e.p("profile.json");
+    let prof = prof.to_str().unwrap();
+    for args in [
+        vec!["--show-permissions"],
+        vec!["--show-permissions", APP, "extra"],
+        vec!["--show-permissions", "--profile", prof, APP],
+        vec!["--show-permissions", "--profile", prof, "--print-bwrap-args"],
+        vec!["--file-access"],
+    ] {
+        let o = e.run(&args);
+        assert_eq!(o.status.code(), Some(125), "{:?}: {}", args, stdout(&o));
+    }
+    assert!(Path::new(BIN).exists());
+}

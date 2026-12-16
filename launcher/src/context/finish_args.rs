@@ -75,6 +75,10 @@ impl Context {
         let body = arg
             .strip_prefix("--")
             .ok_or_else(|| "not an option (must start with --)".to_string())?;
+        // Deprecated and ignored by Flatpak (a hidden G_OPTION_ARG_NONE).
+        if body == "no-desktop" {
+            return Ok(());
+        }
         let (name, value) = match body.find('=') {
             Some(i) => (&body[..i], &body[i + 1..]),
             None => return Err("option needs a value (--name=value)".into()),
@@ -204,8 +208,40 @@ impl Context {
                 validate_usb_query(value)?;
                 Self::add_usb(&mut self.usb_hidden, value);
             }
+            "usb-list" => self.add_usb_list(value)?,
             other => {
                 return Err(format!("unsupported option --{} (see docs/interfaces.md 5.3)", other));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Context {
+    /// `flatpak_usb_parse_usb_list`: lines (`#` starts a comment line) of
+    /// `;`-separated queries, `!` marking a hidden one. Empty items are
+    /// skipped as in Flatpak; an invalid query is an error (Flatpak skips
+    /// it silently).
+    fn add_usb_list(&mut self, list: &str) -> Result<(), String> {
+        for line in list.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.starts_with('#') {
+                continue;
+            }
+            for item in line.split(';').filter(|i| !i.is_empty()) {
+                let (q, hidden) = match item.strip_prefix('!') {
+                    Some(q) => (q, true),
+                    None => (item, false),
+                };
+                validate_usb_query(q)?;
+                Self::add_usb(
+                    if hidden {
+                        &mut self.usb_hidden
+                    } else {
+                        &mut self.usb_enumerable
+                    },
+                    q,
+                );
             }
         }
         Ok(())

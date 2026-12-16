@@ -16,6 +16,7 @@ import sys
 from . import appid as appid_mod
 from . import component as comp_mod
 from . import engine as engine_mod
+from . import exports as exports_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
@@ -409,6 +410,7 @@ class Item:
         self.dropin_of = None
         self.text = None
         self.unit_owners = set()
+        self.export_notes = []  # what export sanitisation changed
 
 
 class Group:
@@ -508,6 +510,9 @@ class Plan:
         self.primary = None
         self._verified = {}
         self.swept = []  # [{output, rel, action, reason}]
+        # export sanitisation (architecture.md 5.4.1):
+        # [{output, file, action, appId, detail}]
+        self.exports = []
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
         self.chromium = []
@@ -2867,9 +2872,17 @@ class Plan:
                 self.add_write(it.output, it.rel, text)
             # D-Bus services
             for it in g.services:
-                kf = it.kf
-                name = kf.get("D-BUS Service", "Name") if kf else None
-                if not name or not self.service_exportable(g, name):
+                try:
+                    text, notes = exports_mod.sanitise_dbus_service(
+                        self.read_export(it.path), it.name, extra_keys=("SystemdService",)
+                    )
+                except exports_mod.ExportError as e:
+                    self._export_remove(g, it.output, it.rel, f"D-Bus service file removed: {e}")
+                    g.removed_services.append(it.name)
+                    continue
+                kf = it.kf = KeyFile(text)
+                name = kf.get("D-BUS Service", "Name")
+                if not self.service_exportable(g, name):
                     log(
                         f"warning: {it.rel}: removing D-Bus service {name} (not ownable by"
                         f" {g.app_id}); if this package is a desktop service, exclude it"
@@ -2895,6 +2908,7 @@ class Plan:
                 if sd and sd not in g.rewritten_units:
                     kf.remove("D-BUS Service", "SystemdService")
                 self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, notes)
                 g.exported_services.append(it.name)
             exported_names = set()
             for it in g.services:
@@ -2904,7 +2918,7 @@ class Plan:
             for it in g.desktops + g.autostart:
                 try:
                     kf = self.rewrite_desktop(g, it, exported_names)
-                except (ExecParseError, BuildError) as e:
+                except (ExecParseError, BuildError, exports_mod.ExportError) as e:
                     log(f"{it.rel}: removing desktop file: {e}")
                     self.add_remove(it.output, it.rel)
                     g.dropped.append(
@@ -2916,6 +2930,7 @@ class Plan:
                     )
                     continue
                 self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, it.export_notes)
                 if it is g.primary and g.alias:
                     alias = KeyFile(kf.to_text())
                     de = "Desktop Entry"
@@ -2946,6 +2961,7 @@ class Plan:
                     )
                 elif kf is not False:
                     self.add_write(it.output, it.rel, kf.to_text())
+        self.plan_exports()
         self.plan_unit_dep_links()
         self.plan_host_loaded()
         self.sweep()
@@ -3017,7 +3033,12 @@ class Plan:
         return kf if changed else False
 
     def rewrite_desktop(self, g, it, exported_names):
-        kf = KeyFile(it.kf.to_text())
+        # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is
+        # set to the wrapper below or removed
+        text, it.export_notes = exports_mod.sanitise_desktop(
+            self.read_export(it.path), autostart=it.kind == "autostart", extra_keys=("TryExec",)
+        )
+        kf = KeyFile(text)
         de = "Desktop Entry"
         for grp in kf.group_names():
             if grp != de and not grp.startswith("Desktop Action "):
@@ -3045,6 +3066,232 @@ class Plan:
                 kf.remove(de, "DBusActivatable")
         kf.set(de, "X-Flatpak", g.app_id)
         return kf
+
+    # -- export sanitisation (architecture.md 5.4.1) -------------------------
+
+    def read_export(self, path):
+        """Bytes of a file to sanitise (ExportError if it cannot be read)."""
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                raise exports_mod.ExportError("not a regular file")
+            if st.st_size > exports_mod.MIME_MAX:
+                raise exports_mod.ExportError(f"larger than {exports_mod.MIME_MAX} bytes")
+            with open(path, "rb") as f:
+                return f.read(exports_mod.MIME_MAX + 1)
+        except OSError as e:
+            raise exports_mod.ExportError(f"cannot read it: {e}") from e
+
+    def _export_note(self, g, o, rel, notes):
+        if not notes:
+            return
+        detail = "; ".join(notes)
+        log(f"{rel}: export sanitised: {detail}")
+        self.exports.append(
+            {"output": o, "file": rel, "action": "sanitised", "appId": g.app_id, "detail": detail}
+        )
+
+    def _export_remove(self, g, o, rel, why):
+        log(f"{rel}: removing: {why}")
+        self.add_remove(o, rel)
+        g.dropped.append({"kind": "other", "value": rel, "reason": why})
+        self.exports.append(
+            {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+        )
+
+    def _export_group(self, path):
+        """The sandboxed group whose export `path` is, or None (excluded,
+        passthrough or foreign owner: left as it is)."""
+        owner = self.owner_of(path) or SELF
+        if self.owner_excluded(owner):
+            return None
+        return self._live_owner_group(owner)
+
+    def _export_files(self, o, top):
+        """(rel, path, direct child of top) of every file below `top`."""
+        base = self.orig[o]
+        d = os.path.join(base, top)
+        if not os.path.isdir(d):
+            return
+        for dirpath, dirnames, filenames in os.walk(d, followlinks=True):
+            if os.path.relpath(dirpath, d).count("/") > 4:
+                dirnames[:] = []
+            dirnames.sort()
+            for fn in sorted(filenames):
+                p = os.path.join(dirpath, fn)
+                yield os.path.relpath(p, base), p, dirpath == d
+
+    def name_tree_ownable(self, g, base):
+        """True if the app may own every name below `base` (base.*)."""
+        roots = [g.app_id, "org.mpris.MediaPlayer2." + g.app_id]
+        roots += [own[:-2] for own in g.ctx.session_owns() if own.endswith(".*")]
+        return any(base == r or base.startswith(r + ".") for r in roots)
+
+    def plan_exports(self):
+        """Flatpak's export rules for what else a sandboxed group exports:
+        desktop entries that are neither Application nor Service, MIME
+        packages, GNOME Shell search providers and KRunner D-Bus plugins.
+        Desktop entries, autostart entries and D-Bus services of the groups
+        are sanitised where they are rewritten (plan_rewrites)."""
+        grouped = {id(it) for g in self.groups for it in g.desktops + g.autostart}
+        for it in self.items:
+            if it.kind not in ("desktop", "autostart") or id(it) in grouped:
+                continue
+            g = self._export_group(it.path)
+            if g is None:
+                continue
+            typ = it.kf.get("Desktop Entry", "Type") if it.kf else None
+            if typ == "Application":
+                continue
+            if typ == "Service" and it.kind == "desktop":
+                names = {
+                    s.kf.get("D-BUS Service", "Name")
+                    for s in g.services
+                    if s.name in g.exported_services and s.kf is not None
+                }
+                try:
+                    kf = self.rewrite_desktop(g, it, names)
+                except (ExecParseError, BuildError, exports_mod.ExportError) as e:
+                    self._export_remove(g, it.output, it.rel, f"desktop file removed: {e}")
+                    continue
+                self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, it.export_notes)
+                continue
+            why = (
+                "autostart entry removed: Type is not Application"
+                if it.kind == "autostart"
+                else f"desktop file removed: Type={typ} is neither Application nor Service"
+            )
+            self._export_remove(g, it.output, it.rel, why)
+        for o in self.oti:
+            # Flatpak exports only *.desktop from share/applications: a
+            # package's mimeapps.list or defaults.list would pick default
+            # handlers for the host
+            for rel, p, _direct in self._export_files(o, "share/applications"):
+                g = None if rel.endswith(".desktop") else self._export_group(p)
+                if g is not None:
+                    self._export_remove(
+                        g, o, rel, "only *.desktop files are exported from share/applications"
+                    )
+            self._plan_mime(o)
+            self._plan_search_providers(o)
+            self._plan_krunner(o)
+
+    def _plan_mime(self, o):
+        """share/mime: packages/*.xml rewritten (rewrite_mime_xml); the
+        generated database (mime.cache, globs2, magic, per-type files) is
+        removed. Flatpak exports share/mime/packages only."""
+        generated = {}
+        for rel, p, _direct in self._export_files(o, "share/mime"):
+            g = self._export_group(p)
+            if g is None:
+                continue
+            if os.path.dirname(rel) == "share/mime/packages" and rel.endswith(".xml"):
+                try:
+                    text, notes = exports_mod.rewrite_mime_xml(self.read_export(p))
+                except exports_mod.ExportError as e:
+                    self._export_remove(g, o, rel, f"MIME package removed: {e}")
+                    continue
+                self.add_write(o, rel, text)
+                self._export_note(g, o, rel, notes)
+            else:
+                self.add_remove(o, rel)
+                generated.setdefault(id(g), (g, []))[1].append(rel)
+        for g, rels in generated.values():
+            why = (
+                f"MIME database files removed ({len(rels)}): only share/mime/packages/*.xml"
+                " is exported; the profile regenerates the database"
+            )
+            log(f"share/mime: {why}")
+            g.dropped.append({"kind": "other", "value": "share/mime", "reason": why})
+            self.exports.extend(
+                {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+                for rel in rels
+            )
+
+    def _plan_search_providers(self, o):
+        """GNOME Shell search providers: DefaultDisabled=true; the provider
+        must name one of the group's desktop IDs and a bus name it may own."""
+        for rel, p, direct in self._export_files(o, "share/gnome-shell/search-providers"):
+            g = self._export_group(p)
+            if g is None:
+                continue
+            if not direct or not rel.endswith(".ini"):
+                self._export_remove(g, o, rel, "not a search provider (*.ini)")
+                continue
+            try:
+                text, desktop_id, bus = exports_mod.sanitise_search_provider(self.read_export(p))
+            except exports_mod.ExportError as e:
+                self._export_remove(g, o, rel, f"search provider removed: {e}")
+                continue
+            ids = {it.desktop_id for it in g.desktops}
+            if getattr(g, "alias", None):
+                ids.add(g.alias)
+            if desktop_id not in ids:
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"search provider removed: DesktopId {desktop_id} is not {g.app_id}'s",
+                )
+                continue
+            if not self.service_exportable(g, bus):
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"search provider removed: {g.app_id} may not own BusName {bus}",
+                )
+                continue
+            self.add_write(o, rel, text)
+            self._export_note(g, o, rel, ["DefaultDisabled=true"])
+
+    def _plan_krunner(self, o):
+        """KRunner D-Bus plugins: named <appId>.* (or after a name the app
+        may own), sanitised like desktop entries without Exec, and pointing
+        KRunner only at a bus name the app may own."""
+        for rel, p, direct in self._export_files(o, "share/krunner/dbusplugins"):
+            g = self._export_group(p)
+            if g is None:
+                continue
+            fn = os.path.basename(rel)
+            if not direct or not fn.endswith(".desktop"):
+                self._export_remove(g, o, rel, "not a KRunner plugin (*.desktop)")
+                continue
+            prefixes = [g.app_id + ".*", *g.ctx.session_owns()]
+            if not exports_mod.name_matches_one_wildcard_prefix(fn[: -len(".desktop")], prefixes):
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"KRunner plugin removed: the file name is not {g.app_id}.* or a name"
+                    " the app may own",
+                )
+                continue
+            try:
+                text, notes = exports_mod.sanitise_desktop(self.read_export(p), keep_exec=False)
+            except exports_mod.ExportError as e:
+                self._export_remove(g, o, rel, f"KRunner plugin removed: {e}")
+                continue
+            kf = KeyFile(text)
+            svc = (kf.get("Desktop Entry", "X-Plasma-DBusRunner-Service") or "").strip()
+            ok = (
+                self.name_tree_ownable(g, svc[:-2])
+                if svc.endswith(".*")
+                else bool(svc) and self.service_exportable(g, svc)
+            )
+            if not ok:
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"KRunner plugin removed: {g.app_id} may not own"
+                    f" X-Plasma-DBusRunner-Service {svc or '(none)'}",
+                )
+                continue
+            kf.set("Desktop Entry", "X-Flatpak", g.app_id)
+            self.add_write(o, rel, kf.to_text())
+            self._export_note(g, o, rel, notes)
 
     def _is_group_bin_path(self, g, path):
         for it in g.bins:
@@ -3532,6 +3779,7 @@ class Plan:
             "unwrappedBins": self.unwrapped_bins,
             "droppedPropagated": self.dropped_propagated,
             "swept": self.swept,
+            "exports": self.exports,
             "ignoredMarkers": sorted(getattr(self, "ignored_markers", [])),
             "unsandboxedGui": self.unsandboxed_gui,
             "chromiumSandbox": self.chromium,
