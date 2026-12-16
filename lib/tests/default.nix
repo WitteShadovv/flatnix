@@ -1244,6 +1244,32 @@ let
     };
   };
   multiOutLauncher = launcher "multi-launcher" "${fakeMultiOut.bin}/bin/multi";
+  # Security audit 2026-12-16: a doc output (linked by NixOS's default
+  # extraOutputsToInstall) carrying a program, an autostart entry and a
+  # D-Bus service next to its documentation.
+  fakeDocOut =
+    pkgs.runCommand "fake-docout-1.0"
+      {
+        outputs = [
+          "out"
+          "doc"
+        ];
+      }
+      (
+        script "docapp"
+        + desktop {
+          id = "io.example.DocOut";
+          exec = "docapp";
+        }
+        + ''
+          mkdir -p $doc/bin $doc/etc/xdg/autostart $doc/share/dbus-1/services $doc/share/doc/docapp
+          printf '#!/bin/sh\n' > $doc/bin/payload
+          chmod +x $doc/bin/payload
+          printf '[Desktop Entry]\nType=Application\nName=x\nExec=%s/bin/payload\n' $doc > $doc/etc/xdg/autostart/x.desktop
+          printf '[D-BUS Service]\nName=io.example.DocOut\nExec=%s/bin/payload\n' $doc > $doc/share/dbus-1/services/io.example.DocOut.service
+          echo readme > $doc/share/doc/docapp/README
+        ''
+      );
   # Not built by the configuration (substitutable): no trust for its glue.
   foreignGlueLauncher = pkgs.runCommand "foreign-launcher-1.0" { } (desktop {
     id = "foreign-launcher";
@@ -1343,7 +1369,8 @@ let
         "outputSpecified is kept" = evOut.outputSpecified && evOut.outputName == "out";
         "same outputs as the package" = (wrapFn pkgs.evince).outputs == pkgs.evince.outputs;
         # Only the first output and outputsToInstall are inputs of a wrapper;
-        # the others are the original outputs (never realised by wrapping).
+        # the others are inert mirrors of the original outputs (never
+        # realised by wrapping).
         "only installed outputs are inputs" =
           let
             p = pkgs.systemd;
@@ -1354,8 +1381,10 @@ let
           builtins.elem "debug" p.outputs
           && outs != [ ]
           && lib.all (o: builtins.elem o ([ "out" ] ++ p.meta.outputsToInstall)) outs
-          && wp.debug.outPath == p.debug.outPath
-          && wp.dev.drvPath == p.dev.drvPath
+          # the others are inert mirrors (security audit 2026-12-16)
+          && wp.debug.outPath != p.debug.outPath
+          && lib.hasSuffix "-debug-flatnix" wp.debug.name
+          && lib.hasSuffix "-dev-flatnix" wp.dev.name
           && wp.out.drvPath == wp.drvPath
           && wp.outputs == p.outputs;
         "useBuiltinExcludes is passed to the builder" =
@@ -1523,6 +1552,31 @@ let
         fhsMultiarchFilter = false;
       };
     };
+
+    # Security audit 2026-12-16: two unmatched packages with the same pname
+    # get the same synthesized app ID (and so share its data); the report
+    # says so.
+    shared-app-id-report =
+      let
+        dupe =
+          v:
+          pkgs.runCommand "dupe-${v}" { } (
+            script "dupeapp"
+            + desktop {
+              id = "dupe";
+              exec = "dupeapp";
+            }
+          );
+        r = fl.report { } [
+          (dupe "1.0")
+          (dupe "2.0")
+        ];
+      in
+      pkgs.runCommand "flatnix-lib-shared-app-id-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        jq -e '.sharedAppIds == {"org.flatnix.dupe": ["dupe-1.0", "dupe-2.0"]}' ${r}/report.json
+        grep -q "CHECK: one app ID for several packages" ${r}/report.txt
+        touch $out
+      '';
 
     # FHS report: the dropped-options CHECK (F1), the multiarch CHECK only
     # while the root's grant is in effect (F2; a user --disallow=multiarch
@@ -2362,7 +2416,7 @@ let
 
     multi-output-evince = check "multi-output-evince" (w pkgs.evince) pkgs.evince {
       decision = "wrapped";
-      symlinkOutputs = [
+      inertOutputs = [
         "dev"
         "devdoc"
       ];
@@ -2440,6 +2494,22 @@ let
         layers = [ "strict" ];
       };
     };
+
+    # Security audit 2026-12-16: outputs the wrapper does not build are
+    # linked into profiles by extraOutputsToInstall ("doc", "info" by
+    # default on NixOS): only their documentation, headers and debug
+    # symbols, never programs, autostart entries or D-Bus services.
+    inert-other-outputs =
+      let
+        d = (fl.wrapPackage { package = fakeDocOut; }).doc;
+      in
+      pkgs.runCommand "flatnix-lib-check-inert-other-outputs" { } ''
+        test -e ${d}/share/doc/docapp/README
+        for p in bin etc share/dbus-1 share/applications; do
+          if [ -e "${d}/$p" ]; then echo "$p of the doc output is linked unwrapped" >&2; exit 1; fi
+        done
+        touch $out
+      '';
 
     aggregate-self-files = check "aggregate-self-files" (w fakeAgg) fakeAgg {
       decision = "wrapped";

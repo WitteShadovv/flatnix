@@ -121,6 +121,55 @@ EXEC_KEYS = (
     "ExecStopPost",
     "ExecCondition",
 )
+# Directives a sandboxed group's unit (or a drop-in of one of its units)
+# keeps (architecture.md 5.4). Everything else is removed: settings such as
+# Environment=LD_PRELOAD=..., EnvironmentFile=, BindPaths=, RootDirectory=,
+# OpenFile= or StandardOutput=append:<file> apply to the launcher process
+# itself, before any sandboxing, or let the unit write host files.
+# [Unit] and [Install] only relate units to each other and are kept whole;
+# X-* sections are ignored by systemd.
+UNIT_KEEP_SECTIONS = ("Unit", "Install")
+UNIT_ALLOWED_KEYS = {
+    "Service": {
+        "Type", "ExitType", "RemainAfterExit", "GuessMainPID", "PIDFile", "BusName",
+        "Restart", "RestartMode", "RestartSec", "RestartSteps", "RestartMaxDelaySec",
+        "RestartPreventExitStatus", "RestartForceExitStatus", "SuccessExitStatus",
+        "TimeoutSec", "TimeoutStartSec", "TimeoutStopSec", "TimeoutAbortSec",
+        "TimeoutStartFailureMode", "TimeoutStopFailureMode", "RuntimeMaxSec",
+        "RuntimeRandomizedExtraSec", "WatchdogSec", "NotifyAccess", "Sockets",
+        "FileDescriptorStoreMax", "FileDescriptorStorePreserve", "OOMPolicy",
+        "ReloadSignal", "KillMode", "KillSignal", "RestartKillSignal", "SendSIGHUP",
+        "SendSIGKILL", "FinalKillSignal", "WatchdogSignal", "Slice", "Nice",
+        "CPUWeight", "StartupCPUWeight", "CPUQuota", "MemoryLow", "MemoryHigh",
+        "MemoryMax", "MemorySwapMax", "TasksMax", "IOWeight", "StartupIOWeight",
+        "SyslogIdentifier", "SyslogFacility", "SyslogLevel", "SyslogLevelPrefix",
+        "LogLevelMax", "LogRateLimitIntervalSec", "LogRateLimitBurst",
+        "WorkingDirectory", "UnsetEnvironment", "StandardOutput", "StandardError",
+        "StandardInput",
+    },
+    "Socket": {
+        "ListenStream", "ListenDatagram", "ListenSequentialPacket", "Accept", "Service",
+        "SocketMode", "DirectoryMode", "RemoveOnStop", "FileDescriptorName", "Backlog",
+        "MaxConnections", "MaxConnectionsPerSource", "PassCredentials", "PassSecurity",
+        "TriggerLimitIntervalSec", "TriggerLimitBurst", "PollLimitIntervalSec",
+        "PollLimitBurst", "TimeoutSec",
+    },
+    "Timer": {
+        "OnActiveSec", "OnBootSec", "OnStartupSec", "OnUnitActiveSec", "OnUnitInactiveSec",
+        "OnCalendar", "AccuracySec", "RandomizedDelaySec", "RandomizedOffsetSec",
+        "FixedRandomDelay", "OnClockChange", "OnTimezoneChange", "Unit", "Persistent",
+        "WakeSystem", "RemainAfterElapse",
+    },
+    "Path": {
+        "PathExists", "PathExistsGlob", "PathChanged", "PathModified", "DirectoryNotEmpty",
+        "Unit", "MakeDirectory", "DirectoryMode", "TriggerLimitIntervalSec",
+        "TriggerLimitBurst",
+    },
+}  # fmt: skip
+# StandardInput/Output/Error values that open no file
+UNIT_STDIO_VALUES = {
+    "null", "inherit", "journal", "kmsg", "journal+console", "kmsg+console", "",
+}  # fmt: skip
 STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
 FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]$")
@@ -386,6 +435,62 @@ def is_executable_file(path):
 
 
 # ---------------------------------------------------------------------------
+
+
+def unit_lines(text):
+    """Logical lines of a unit file, split and joined the way systemd's
+    config parser does (read_line, config_parse):
+
+    - a line ends at "\n", "\r" or "\0"; one end-of-line sequence holds
+      each of these characters at most once ("\r\n" is one end);
+    - a line that starts (after whitespace) with "#" or ";" is a comment
+      and skipped, also in the middle of a continuation;
+    - a line continues on the next only if its last backslash is not
+      itself escaped (escapes are counted over the joined text): "X=a\\\\"
+      ends there, "X=a\\" continues; the backslash becomes a space.
+
+    Returns the logical lines (comments dropped)."""
+    raw = []
+    cur = []
+    seen = set()
+    for c in text:
+        if c in "\n\r\0":
+            if c in seen:
+                raw.append("".join(cur))
+                cur = []
+                seen = set()
+            elif not seen:
+                raw.append("".join(cur))
+                cur = []
+            seen.add(c)
+            continue
+        seen = set()
+        cur.append(c)
+    if cur:
+        raw.append("".join(cur))
+    out = []
+    cont = None
+    for line in raw:
+        if line.lstrip(" \t\n\r")[:1] in ("#", ";"):
+            continue
+        p = line if cont is None else cont + line
+        escaped = False
+        for ch in p:
+            escaped = (not escaped) and ch == "\\"
+        if escaped:
+            cont = p[:-1] + " "
+            continue
+        cont = None
+        out.append(p)
+    if cont is not None:
+        out.append(cont)
+    return out
+
+
+def unit_template_of(name):
+    """foo@bar.service -> foo@.service (None if `name` is no instance)."""
+    m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)$", name)
+    return m.group(1) + "@" + m.group(2) if m else None
 
 
 class Item:
@@ -1954,6 +2059,12 @@ class Plan:
                 program_names=program_names,
                 adopt=not g.launcher_default,
             )
+            for c in g.res.get("refusedOwnIds", []):
+                log(
+                    f"warning: {self.pkg['name']}: not using its own ID {c} as app ID: it is in a"
+                    " reserved bus-name namespace or above a Flathub app's ID (using"
+                    f" {g.res['appId']}; set apps.<name>.appId to choose one)"
+                )
         g.app_id = g.res["appId"]
 
     def merge_same_appid(self):
@@ -2994,6 +3105,18 @@ class Plan:
             if stem not in exported_names:
                 kf.remove(de, "DBusActivatable")
         kf.set(de, "X-Flatpak", g.app_id)
+        # Read the result back as a host program would: every Exec that a
+        # desktop environment can run must now start the launcher.
+        check = KeyFile(kf.to_text())
+        for grp in check.group_names():
+            if grp != de and not grp.startswith("Desktop Action "):
+                continue
+            ex = check.get(grp, "Exec")
+            if ex is None:
+                continue
+            argv = parse_exec(ex)
+            if argv[:2] != [self.launcher, "--profile"]:
+                raise BuildError(f"[{grp}] Exec does not start the launcher after rewriting")
         return kf
 
     def _is_group_bin_path(self, g, path):
@@ -3002,61 +3125,92 @@ class Plan:
                 return True
         return False
 
+    def _unit_of_group(self, g, name):
+        """`name` (or its template) is one of the group's own units."""
+        names = {u.name for u in g.units if u.dropin_of is None}
+        return name in names or unit_template_of(name) in names
+
     def rewrite_unit(self, g, it):
         """Return (new text, None) to rewrite, (None, reason) to drop the unit
         or drop-in, (False, None) to leave it.
 
-        Every command line (Exec*= in any section, drop-ins included) is
-        routed through the launcher as a whole (`launcher --profile P --
-        <line>`), so `sh -c "exec <app>"`, `env X=1 <app>` and inline host
-        commands (`/bin/sh -c '<payload>'`) run in the app's sandbox. Only
-        `kill`/`true`/`false` from the host's own bin directories stay
-        unwrapped (ExecReload=kill -HUP $MAINPID). A `|` (shell) line drops
-        the unit. ExecSearchPath= entries into the group are removed."""
+        The file is read with systemd's own line rules (unit_lines) and
+        written back normalised, so that what systemd runs is what was
+        checked here. Every command line (Exec*= in any section, drop-ins
+        included) is routed through the launcher as a whole (`launcher
+        --profile P -- <line>`), so `sh -c "exec <app>"`, `env X=1 <app>`
+        and inline host commands (`/bin/sh -c '<payload>'`) run in the app's
+        sandbox. Only `kill`/`true`/`false` from the host's own bin
+        directories stay unwrapped (ExecReload=kill -HUP $MAINPID). A `|`
+        (shell) line drops the unit. Directives outside UNIT_ALLOWED_KEYS
+        are removed (they would apply to the launcher before it sandboxes
+        anything, or write host files), and a drop-in for a unit the group
+        does not ship is dropped: it would change a host unit or start this
+        group's units from a host target."""
+        uname = it.name if it.dropin_of is None else it.dropin_of + ".d/" + it.name
+        if it.dropin_of is not None and not self._unit_of_group(g, it.dropin_of):
+            return None, f"drop-in for {it.dropin_of}, which is not a unit of {g.app_id}"
         roots = self.group_roots(g)
         bin_names = {b.name for b in g.bins}
-        lines = it.text.split("\n")
         changed = False
         bus_name = None
         unit_type = None
         out = []
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            # join continuation lines
-            while line.endswith("\\") and i + 1 < len(lines):
-                i += 1
-                line = line[:-1] + " " + lines[i]
-            i += 1
+        section = None
+        for line in unit_lines(it.text):
             s = line.strip()
-            if not s or s.startswith(("#", ";", "[")) or "=" not in s:
-                out.append(line)
+            if not s:
+                out.append("")
                 continue
+            if s.startswith("["):
+                section = s[1:-1] if s.endswith("]") else None
+                out.append(s)
+                continue
+            if "=" not in s or section is None:
+                continue  # systemd ignores it
             k, v = s.split("=", 1)
             k = k.strip()
             v = v.strip()
+            if section in UNIT_KEEP_SECTIONS or section.startswith("X-"):
+                out.append(f"{k}={v}")
+                continue
+            allowed = UNIT_ALLOWED_KEYS.get(section)
+            if k in EXEC_KEYS and allowed is not None:
+                if v:
+                    pm = re.match(r"^([-@:+!|]*)(.*)$", v)
+                    prefix, rest = pm.group(1), pm.group(2).lstrip()
+                    words = rest.split()
+                    first = words[0] if words else ""
+                    if not _unit_cmd_harmless(first, bin_names, roots):
+                        if "|" in prefix:
+                            return None, f"{k}={v} runs through a shell and cannot be sandboxed"
+                        if "@" in prefix:
+                            parts = rest.split(None, 2)
+                            rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
+                            prefix = prefix.replace("@", "")
+                        v = f"{prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
+                        changed = True
+                out.append(f"{k}={v}")
+                continue
+            if (
+                allowed is None
+                or k not in allowed
+                or (k.startswith("Standard") and v not in UNIT_STDIO_VALUES)
+            ):
+                g.dropped.append(
+                    {
+                        "kind": "systemd-unit",
+                        "value": f"{uname}: [{section}] {k}=",
+                        "reason": "unit directive removed: it would apply outside the sandbox",
+                    }
+                )
+                changed = True
+                continue
             if k == "BusName":
                 bus_name = v
             elif k == "Type":
                 unit_type = v
-            elif k == "ExecSearchPath" and mentions(v, roots):
-                changed = True
-                continue
-            elif k in EXEC_KEYS and v:
-                pm = re.match(r"^([-@:+!|]*)(.*)$", v)
-                prefix, rest = pm.group(1), pm.group(2).lstrip()
-                words = rest.split()
-                first = words[0] if words else ""
-                if not _unit_cmd_harmless(first, bin_names, roots):
-                    if "|" in prefix:
-                        return None, f"{k}={v} runs through a shell and cannot be sandboxed"
-                    if "@" in prefix:
-                        parts = rest.split(None, 2)
-                        rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
-                        prefix = prefix.replace("@", "")
-                    line = f"{k}={prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
-                    changed = True
-            out.append(line)
+            out.append(f"{k}={v}")
         if (
             unit_type == "dbus"
             and bus_name
@@ -3064,9 +3218,10 @@ class Plan:
             and not self.service_exportable(g, bus_name)
         ):
             return None, f"Type=dbus BusName not ownable by {g.app_id}"
-        if not changed:
+        text = "\n".join(out).strip("\n") + "\n"
+        if not changed and text == it.text:
             return False, None
-        return "\n".join(out), None
+        return text, None
 
     # -- host-loaded code and unit auto-enablement --------------------------
 

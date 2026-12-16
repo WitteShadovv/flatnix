@@ -638,6 +638,19 @@ def cmd_report(argv):
         and g.get("launcher")
         and g["passthrough"] != "launcher:already-wrapped"
     ]
+    # One app ID used by sandboxed groups of different packages (security
+    # audit 2026-12-16): they share ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id>
+    # and the portals' permissions. Two unmatched packages with the same
+    # pname get the same synthesized ID; a package can also claim another's
+    # own ID. Two builds of one Flathub app (both corroborated) are expected.
+    by_id = {}
+    for r in rows:
+        if r["decision"] != "wrapped":
+            continue
+        for g in r["groups"]:
+            if not g.get("passthrough") and g.get("source") != "flathub":
+                by_id.setdefault(g["appId"], set()).add(r["package"])
+    shared = {i: sorted(p) for i, p in sorted(by_id.items()) if len(p) > 1}
     included = []
     for sec in sections:
         try:
@@ -658,6 +671,7 @@ def cmd_report(argv):
                 "broadGrants": broad,
                 "unsandboxedComponents": components,
                 "unsandboxedLaunchers": launchers,
+                "sharedAppIds": shared,
                 "sections": [{"label": lbl, "report": rep} for lbl, rep, _t in included],
             },
             f,
@@ -686,6 +700,13 @@ def cmd_report(argv):
             for on, label in ((True, "on"), (False, "off")):
                 if theming[on]:
                     f.write("    {:<4}{}\n".format(label + ":", " ".join(sorted(set(theming[on])))))
+        if shared:
+            f.write(
+                "\nCHECK: one app ID for several packages (they share ~/.var/app/<id> and"
+                " portal permissions; give one an apps.<name>.appId):\n"
+            )
+            for i, pk in shared.items():
+                f.write("    {!s:<40} {}\n".format(i, " ".join(pk)))
         if broad:
             f.write(
                 "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"

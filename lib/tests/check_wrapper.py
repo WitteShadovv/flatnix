@@ -66,11 +66,37 @@ E = CASE.get("expect", {})
 launcher = CASE["launcher"]
 
 # --- outputs -----------------------------------------------------------------
+# Outputs the wrapper does not build are inert mirrors (wrapPackage.nix
+# inertOutput, security audit 2026-12-16): only links into the original's
+# documentation, header, build-metadata and debug trees.
+INERT_TREES = {
+    "share/man",
+    "share/info",
+    "share/doc",
+    "share/gtk-doc",
+    "share/devhelp",
+    "share/licenses",
+    "include",
+    "lib/pkgconfig",
+    "share/pkgconfig",
+    "lib/cmake",
+    "share/aclocal",
+    "lib/debug",
+}
 for o, path in W.items():
-    if o in E.get("symlinkOutputs", []):
-        # not built by the wrapper (the original output itself), or a symlink
-        if path != ORIG[o] and (not os.path.islink(path) or os.readlink(path) != ORIG[o]):
-            err(f"output {o} should be the original {ORIG[o]}")
+    if o in E.get("inertOutputs", []):
+        if path == ORIG[o]:
+            err(f"output {o} is the original {ORIG[o]}, not an inert mirror")
+            continue
+        for dirpath, dirnames, filenames in os.walk(path):
+            for f in dirnames + filenames:
+                p = os.path.join(dirpath, f)
+                rel = os.path.relpath(p, path)
+                if os.path.islink(p):
+                    if rel not in INERT_TREES or os.readlink(p) != os.path.join(ORIG[o], rel):
+                        err(f"output {o}: unexpected link {rel} -> {os.readlink(p)}")
+                elif not any(t.startswith(rel + "/") for t in INERT_TREES):
+                    err(f"output {o}: unexpected entry {rel}")
 
 if E.get("decision") == "passthrough":
     for o, path in W.items():
