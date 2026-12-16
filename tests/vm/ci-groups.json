@@ -1,0 +1,77 @@
+{
+  "prebuild": [
+    "flatnix-run",
+    "seccomp-filters",
+    "flathub-db",
+    "mkprofile",
+    "zypak",
+    "probe"
+  ],
+  "aliases": {
+    "nixos-basic": "vm-sandbox"
+  },
+  "elsewhere": {
+    "seccomp-sanitizers": ".github/workflows/fuzz.yml (weekly)"
+  },
+  "groups": [
+    {
+      "name": "zypak",
+      "parallel": 1,
+      "tests": ["vm-zypak"]
+    },
+    {
+      "name": "electron",
+      "parallel": 1,
+      "tests": ["vm-electron", "vm-electron-inner-sandbox"]
+    },
+    {
+      "name": "chromium-gecko",
+      "parallel": 1,
+      "tests": ["vm-zypak-off", "vm-userns"]
+    },
+    {
+      "name": "spawn-cli",
+      "parallel": 2,
+      "tests": ["vm-spawn", "vm-spawn-intercept", "vm-cli", "vm-cli-grants"]
+    },
+    {
+      "name": "fhs-gpu",
+      "parallel": 2,
+      "tests": ["vm-steam-fhs", "vm-fhs-libs", "vm-fhs-env", "vm-gpu"]
+    },
+    {
+      "name": "display",
+      "parallel": 2,
+      "tests": [
+        "vm-theming-qt",
+        "vm-theming",
+        "vm-wayland",
+        "vm-sockets",
+        "vm-x11-policy"
+      ]
+    },
+    {
+      "name": "session",
+      "parallel": 2,
+      "tests": [
+        "vm-sandbox",
+        "vm-sandbox-dbus-daemon",
+        "vm-strict",
+        "vm-basic",
+        "vm-process"
+      ]
+    },
+    {
+      "name": "dbus-landlock-hm",
+      "parallel": 2,
+      "tests": [
+        "vm-landlock",
+        "vm-landlock-unavailable",
+        "vm-home-manager-nixos",
+        "vm-home-manager-standalone",
+        "vm-dbus-precedence-broker",
+        "vm-dbus-precedence-dbus-daemon"
+      ]
+    }
+  ]
+}

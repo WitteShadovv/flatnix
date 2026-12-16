@@ -14,9 +14,10 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 files := "git ls-files --cached --others --exclude-standard --"
 system := `nix eval --impure --raw --expr builtins.currentSystem`
 
-# Every VM test (checks.<system>.<name>; tests/vm/README.md). nixos-basic is
-# an alias of vm-sandbox and not repeated here.
-vm_tests := "vm-basic vm-sandbox vm-sandbox-dbus-daemon vm-strict vm-process vm-wayland vm-gpu vm-sockets vm-theming vm-theming-qt vm-dbus-precedence-broker vm-dbus-precedence-dbus-daemon vm-electron vm-electron-inner-sandbox vm-fhs-env vm-steam-fhs vm-fhs-libs vm-x11-policy vm-landlock vm-landlock-unavailable vm-cli vm-cli-grants vm-spawn vm-spawn-intercept vm-zypak vm-zypak-off vm-userns vm-home-manager-nixos vm-home-manager-standalone"
+# Every VM test (checks.<system>.<name>; tests/vm/README.md), from the CI
+# groups in tests/vm/ci-groups.json (`just hygiene` checks that each VM test
+# is in exactly one). nixos-basic is an alias of vm-sandbox and not repeated.
+vm_tests := `jq -r '[.groups[].tests[]] | join(" ")' tests/vm/ci-groups.json`
 
 [private]
 default:
@@ -54,13 +55,51 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
-    # the VM tests `just test-all` runs must be the ones CI runs
-    ci=$(sed -n '/^  vm-tests-x86_64:/,/^  [a-z]/s/^          - \(vm-[a-z0-9-]*\)$/\1/p' .github/workflows/ci.yml | sort)
-    local=$(tr ' ' '\n' <<< "{{ vm_tests }}" | sort)
-    if [ "$ci" != "$local" ]; then
-        echo "VM test lists differ (justfile vm_tests vs ci.yml matrix):"
-        diff <(echo "$local") <(echo "$ci") || true
+    # every VM test (checks.*.vm-*) is in exactly one CI group, and the
+    # groups name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
+    groups=tests/vm/ci-groups.json
+    vm=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[] | select(startswith("vm-"))' | sort)
+    grouped=$(jq -r '.groups[].tests[]' "$groups" | sort)
+    if dup=$(uniq -d <<< "$grouped") && [ -n "$dup" ]; then
+        echo "$groups: in more than one group:" $dup; rc=1
+    fi
+    if [ "$vm" != "$(sort -u <<< "$grouped")" ]; then
+        echo "$groups: the groups differ from the VM tests (< tests/vm, > groups):"
+        diff <(echo "$vm") <(sort -u <<< "$grouped") || true
         rc=1
+    fi
+    if dup=$(jq -r '.groups[].name' "$groups" | sort | uniq -d) && [ -n "$dup" ]; then
+        echo "$groups: group names used twice:" $dup; rc=1
+    fi
+    if ! jq -e '[.groups[] | (.name | test("^[a-z0-9-]+$")) and (.parallel | type == "number" and . >= 1)] | all' "$groups" > /dev/null; then
+        echo "$groups: every group needs a name of [a-z0-9-] and a parallel >= 1"; rc=1
+    fi
+    pkgs=$(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+    for p in $(jq -r '.prebuild[]' "$groups"); do
+        grep -qxF "$p" <<< "$pkgs" || { echo "$groups: prebuild: no package $p"; rc=1; }
+    done
+    # scripts/ci-build skips the aliases and the checks built elsewhere: an
+    # alias must be the very derivation of the VM test it names, and both
+    # lists must name checks (not VM tests, which only the groups run)
+    checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+    for c in $(jq -r '(.aliases | keys[]), (.elsewhere | keys[])' "$groups"); do
+        grep -qxF "$c" <<< "$checks" || { echo "$groups: no check $c"; rc=1; }
+        [[ $c != vm-* ]] || { echo "$groups: $c is a VM test: put it in a group"; rc=1; }
+    done
+    aliases=$(jq -c '.aliases' "$groups")
+    same=$(nix eval --json .#checks.x86_64-linux --apply 'c: builtins.mapAttrs (a: t: (c.${a} or { }).drvPath or "" == (c.${t} or { }).drvPath or null) (builtins.fromJSON '"''$aliases''"')')
+    for a in $(jq -r 'to_entries[] | select(.value != true) | .key' <<< "$same"); do
+        echo "$groups: alias $a is not the same derivation as $(jq -r --arg a "$a" '.[$a]' <<< "$aliases")"; rc=1
+    done
+    # scripts/ci-docs-only lets a pull request that changes only Markdown
+    # skip the builds and VM tests: nothing may read a .md file or anything
+    # under docs/ but docs/examples (Nix paths, include_str!, file reads)
+    readers=$({{ files }} '*.nix' | xargs -r grep -nE '(\.\.?/|")[^" ;]*(docs\b|\.md\b)' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true
+        {{ files }} '*.rs' | xargs -r grep -nE '(include_(str|bytes)!|read_to_string|fs::read|File::open)\([^)]*(docs/|\.md)' || true
+        {{ files }} '*.py' | xargs -r grep -nE '(open|read_text|read_bytes|Path)\([^)]*(docs/|\.md)' || true)
+    if readers=$(grep -v 'docs/examples' <<< "$readers") && [ -n "$readers" ]; then
+        echo "documentation read by a build or test (scripts/ci-docs-only would skip it):"
+        echo "$readers"; rc=1
     fi
     exit $rc
 
@@ -110,7 +149,17 @@ json-lint:
     check-jsonschema --schemafile launcher/profile.schema.json docs/examples/*.profile.json
 
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
-check: lint unit
+check: lint unit flake-eval
+
+# The pre-push hook: scripts/check-changed picks the recipes from the files
+# changed since the merge base with origin/development (FLATNIX_FULL_CHECK=1:
+# all of `check`).
+# The parts of `check` that the changed files need.
+check-changed:
+    scripts/check-changed
+
+# Every output of the flake evaluates (nothing is built).
+flake-eval:
     nix flake check --no-build
 
 # Unit tests that need neither a VM nor Flatpak.
@@ -161,6 +210,11 @@ test name="vm-basic":
 # Run every VM test. Needs KVM.
 test-all:
     nix build -L {{ prepend(".#checks." + system + ".", vm_tests) }}
+
+# e.g. `just test-group session`; NIXPKGS_BRANCH=26.11 for the stable release.
+# Run one CI group of VM tests (tests/vm/ci-groups.json) as CI does. Needs KVM.
+test-group name:
+    scripts/ci-vm-group {{ name }}
 
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
