@@ -173,8 +173,10 @@ See the final report of the last run; summary:
 
 * Every test in the table above runs against the module and launcher in
   this tree, with no instrumented copies. CI (`.github/workflows/ci.yml`)
-  runs the same list as the `justfile`'s `vm_tests`; `just test-all` runs
-  them locally.
+  runs them in the groups of `ci-groups.json` (`just test-group <group>`
+  runs one locally; `just test-all` runs them all, and `just hygiene`
+  checks that every `vm-*` check is in exactly one group;
+  CONTRIBUTING.md, CI).
 * `vm-process` (added with the launcher's supervisor, architecture.md
   §6.12) passes together with `vm-basic` and `vm-sandbox`; against the
   previous exec-after-`setpgid` launcher only its exit-code subtest passed.

@@ -2013,11 +2013,13 @@ nix flake check --option allow-import-from-derivation false   # also proves eval
 nix build .#checks.x86_64-linux.vm-sandbox -L                 # one check
 nix fmt                              # nixfmt
 just                                 # lists the lint, unit-test and VM-test tasks (inside the dev shell)
+just check-changed                   # what the pre-push hook runs: the checks your changes need
+just test-group session              # one CI group of VM tests (tests/vm/ci-groups.json)
 just fuzz 60                         # every fuzz target of the launcher's parsers for 60 s (launcher/fuzz/README.md)
 ```
 
-How to contribute (dev shell, git hooks, branches, commit messages) is in
-[`CONTRIBUTING.md`](CONTRIBUTING.md); how to report a vulnerability is in
+How to contribute (dev shell, git hooks, branches, commit messages, how CI
+is laid out) is in [`CONTRIBUTING.md`](CONTRIBUTING.md); how to report a vulnerability is in
 [`SECURITY.md`](SECURITY.md). Changes are listed in
 [`CHANGELOG.md`](CHANGELOG.md).
 
