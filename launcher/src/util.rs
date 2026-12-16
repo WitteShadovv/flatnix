@@ -168,6 +168,20 @@ pub fn readlink(path: &str) -> Option<String> {
         .and_then(|p| p.to_str().map(|s| s.to_string()))
 }
 
+/// `readlinkat(dirfd, name)`: the target of the symlink `name` below
+/// `dirfd` (never followed), if it is one and the target is UTF-8.
+pub fn readlink_at(dirfd: RawFd, name: &str) -> Option<String> {
+    let c = CString::new(name).ok()?;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: valid pointers; the length is the buffer's.
+    let n = unsafe { libc::readlinkat(dirfd, c.as_ptr(), buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+    if n < 0 || n as usize >= buf.len() {
+        return None;
+    }
+    buf.truncate(n as usize);
+    String::from_utf8(buf).ok()
+}
+
 /// `flatpak_resolve_link`: one level of symlink, relative targets are
 /// interpreted relative to the link's directory (not canonicalized).
 pub fn resolve_link(path: &str) -> Option<String> {
@@ -420,6 +434,19 @@ pub fn lstat(path: &str) -> Option<libc::stat> {
         Some(st)
     } else {
         None
+    }
+}
+
+/// lstat, with the errno on failure (`lstat` maps every failure to None).
+pub fn lstat_errno(path: &str) -> std::result::Result<libc::stat, i32> {
+    let c = CString::new(path).map_err(|_| libc::EINVAL)?;
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointers.
+    if unsafe { libc::lstat(c.as_ptr(), &mut st) } == 0 {
+        Ok(st)
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
     }
 }
 

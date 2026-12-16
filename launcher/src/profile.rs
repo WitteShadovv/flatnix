@@ -183,6 +183,36 @@ impl Cli {
     }
 }
 
+/// [+] Bus-name namespaces of the D-Bus and freedesktop.org specifications,
+/// the accessibility bus, GLib/GTK's own services and flatnix itself
+/// (security audit 2026-12-16; mirrors `appid.RESERVED_ID_NAMESPACES` in
+/// lib/mkprofile). The session proxy lets every app own, and so talk to,
+/// `<appId>.*` and `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only
+/// the package chose must therefore not lie in a namespace that holds host
+/// services (org.freedesktop.systemd1, org.freedesktop.Flatpak,
+/// org.freedesktop.secrets, org.a11y.Bus, ...). A Flathub match or an
+/// explicit `appId` is not checked here.
+pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix"];
+
+/// The reserved namespace an unverified app ID lies in, if any. flatnix's
+/// own IDs are allowed: `org.flatnix.<name>` synthesized from a package
+/// name (one component, never `cli`) and `org.flatnix.cli.<name>` of cli
+/// sandboxes.
+pub fn reserved_app_id_namespace(app_id: &str, method: &str) -> Option<&'static str> {
+    let ns = RESERVED_ID_NAMESPACES
+        .iter()
+        .find(|ns| app_id == **ns || app_id.strip_prefix(**ns).is_some_and(|r| r.starts_with('.')))?;
+    if *ns == "org.flatnix" {
+        let rest = &app_id["org.flatnix.".len().min(app_id.len())..];
+        let synthesized = method == "synthesized" && !rest.contains('.') && rest != "cli";
+        let cli = method == "cli" && rest.starts_with("cli.");
+        if synthesized || cli {
+            return None;
+        }
+    }
+    Some(ns)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Match {
@@ -416,6 +446,18 @@ pub struct Options {
     /// Landlock IPC scoping (docs/wayland-only.md 3): auto | require | off.
     #[serde(default = "default_landlock")]
     pub landlock: String,
+    /// [+] Let the app reach the DynamicLauncher portal
+    /// (`org.freedesktop.portal.DynamicLauncher`; architecture.md 6.7).
+    /// Off unless the profile says so: the session-bus proxy then allows
+    /// every portal interface but that one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_launcher: bool,
+    /// [+] Allow user namespaces for a GUI app (`apps.<name>.allowUserNamespaces`,
+    /// README "Firefox-based browsers"): no `--disable-userns`, the
+    /// flatnix-only `nsnomount` seccomp variant (namespaces and chroot, but
+    /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_namespaces: bool,
 }
 
 fn default_x11() -> String {
@@ -481,6 +523,29 @@ impl Profile {
     pub fn load(path: &str) -> Result<Profile, String> {
         let data = std::fs::read_to_string(path).map_err(|e| format!("cannot read profile {}: {}", path, e))?;
         Profile::from_json(&data).map_err(|e| format!("{}: {}", path, e))
+    }
+
+    /// Whether the sandbox allows user namespaces: `cli.userNamespaces`
+    /// (cli profiles) or `options.userNamespaces` (GUI apps). Then the
+    /// bwrap argv has no `--disable-userns` and the seccomp file is a
+    /// flatnix-only variant (invariant I4 exception, `userns_seccomp_flag`).
+    pub fn user_namespaces(&self) -> bool {
+        self.userns_seccomp_flag().is_some()
+    }
+
+    /// The flatnix-only seccomp flag of the sandbox (seccomp/README.md):
+    /// `userns` for `cli.userNamespaces` (a nested bubblewrap needs the
+    /// mount syscalls too), `nsnomount` for `options.userNamespaces`
+    /// (namespaces and chroot, as a browser's own sandbox uses them; mount,
+    /// umount, umount2 and pivot_root stay blocked), else none.
+    pub fn userns_seccomp_flag(&self) -> Option<&'static str> {
+        if self.cli.as_ref().is_some_and(|c| c.user_namespaces) {
+            Some("userns")
+        } else if self.options.user_namespaces {
+            Some("nsnomount")
+        } else {
+            None
+        }
     }
 
     /// Schema-level and semantic checks that do not touch the filesystem.
@@ -662,6 +727,16 @@ impl Profile {
                 return Err(format!("invalid policy subsystem {:?}", k));
             }
         }
+        if self.match_.source != "flathub" && self.match_.method != "override" {
+            if let Some(ns) = reserved_app_id_namespace(&self.app_id, &self.match_.method) {
+                return Err(format!(
+                    "app ID {} (match {}/{}) lies in the reserved bus-name namespace {}.*: an app \
+                     may own and talk to <appId>.* on the session bus, which would reach host \
+                     services there. Set security.flatnix.apps.<name>.appId to choose an ID",
+                    self.app_id, self.match_.source, self.match_.method, ns
+                ));
+            }
+        }
         match (&self.cli, self.match_.source.as_str()) {
             (Some(c), "cli") if self.match_.method == "cli" => c.validate(&self.app_id)?,
             (None, s) if s != "cli" && self.match_.method != "cli" => {}
@@ -688,6 +763,39 @@ mod tests {
         // round trip keeps everything
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(Profile::from_json(&s).unwrap(), p);
+    }
+
+    #[test]
+    fn unverified_app_ids_stay_out_of_reserved_namespaces() {
+        for (id, method) in [
+            ("org.freedesktop.systemd1", "own-id"),
+            ("org.freedesktop.Flatpak", "own-id"),
+            ("org.freedesktop.secrets", "synthesized"),
+            ("org.a11y.Bus", "own-id"),
+            ("org.mpris.MediaPlayer2.x", "own-id"),
+            ("org.gtk.vfs.Daemon", "own-id"),
+            ("org.flatnix.victim", "own-id"),
+            ("org.flatnix.cli.git", "own-id"),
+            ("org.flatnix.cli", "synthesized"),
+            ("org.flatnix.a.b", "synthesized"),
+        ] {
+            assert!(reserved_app_id_namespace(id, method).is_some(), "{} {}", id, method);
+        }
+        for (id, method) in [
+            ("org.flatnix.swayimg", "synthesized"),
+            ("org.flatnix.cli.git", "cli"),
+            ("org.freedesktopx.App", "own-id"),
+            ("io.example.App", "own-id"),
+        ] {
+            assert!(reserved_app_id_namespace(id, method).is_none(), "{} {}", id, method);
+        }
+        // the profile check: refused unless Flathub matched it or the user chose it
+        let mut v: serde_json::Value = serde_json::from_str(EX2).unwrap();
+        v["appId"] = serde_json::json!("org.freedesktop.systemd1");
+        v["match"]["method"] = serde_json::json!("own-id");
+        assert!(Profile::from_json(&v.to_string()).unwrap_err().contains("reserved"));
+        v["match"]["method"] = serde_json::json!("override");
+        assert!(Profile::from_json(&v.to_string()).is_ok());
     }
 
     #[test]
@@ -722,12 +830,70 @@ mod tests {
     }
 
     #[test]
+    fn user_namespaces_opt_in() {
+        const CLI: &str = include_str!("../../docs/examples/org.flatnix.cli.my-agent.profile.json");
+        // absent (every profile without the opt-in): off, and not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.user_namespaces && !p.user_namespaces());
+        assert!(!serde_json::to_string(&p).unwrap().contains("userNamespaces"));
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["userNamespaces"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.user_namespaces && p.user_namespaces());
+        // a GUI app: namespaces and chroot, no mount syscalls
+        assert_eq!(p.userns_seccomp_flag(), Some("nsnomount"));
+        assert_eq!(Profile::from_json(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        v["options"]["userNamespaces"] = serde_json::json!("yes");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        // cli profiles: cli.userNamespaces, or the GUI option
+        let mut c: serde_json::Value = serde_json::from_str(CLI).unwrap();
+        assert!(!Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        assert_eq!(Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(), None);
+        c["cli"]["userNamespaces"] = serde_json::json!(true);
+        assert!(Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        // the cli sandbox's nested bubblewrap: the full `userns` variant,
+        // also when the GUI option is set as well
+        assert_eq!(
+            Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(),
+            Some("userns")
+        );
+        c["options"]["userNamespaces"] = serde_json::json!(true);
+        assert_eq!(
+            Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(),
+            Some("userns")
+        );
+        c["cli"]["userNamespaces"] = serde_json::json!(false);
+        assert!(Profile::from_json(&c.to_string()).unwrap().user_namespaces());
+        assert_eq!(
+            Profile::from_json(&c.to_string()).unwrap().userns_seccomp_flag(),
+            Some("nsnomount")
+        );
+    }
+
+    #[test]
     fn host_theming_default_on() {
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["options"].as_object_mut().unwrap().remove("hostTheming");
         assert!(Profile::from_json(&v.to_string()).unwrap().options.host_theming);
         v["options"]["hostTheming"] = serde_json::json!(false);
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.host_theming);
+    }
+
+    #[test]
+    fn dynamic_launcher_default_off() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.dynamic_launcher);
+        // absent when off, so older launchers still read the profile
+        assert!(serde_json::to_value(&p).unwrap()["options"]
+            .get("dynamicLauncher")
+            .is_none());
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["dynamicLauncher"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.dynamic_launcher);
+        assert_eq!(serde_json::to_value(&p).unwrap()["options"]["dynamicLauncher"], true);
+        v["options"]["dynamicLauncher"] = serde_json::json!("yes");
+        assert!(Profile::from_json(&v.to_string()).is_err());
     }
 
     #[test]

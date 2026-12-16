@@ -117,6 +117,13 @@ repos:
         files: ^launcher/.*\.rs$
         pass_filenames: false
 
+      - id: cargo-fmt-fuzz
+        name: cargo fmt --check (launcher/fuzz)
+        entry: cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
+        language: system
+        files: ^launcher/fuzz/.*\.rs$
+        pass_filenames: false
+
       - id: clang-format
         name: clang-format (seccomp, probe)
         entry: clang-format --dry-run --Werror
@@ -137,19 +144,13 @@ repos:
             check-jsonschema --check-metaschema launcher/profile.schema.json &&
             check-jsonschema --schemafile launcher/profile.schema.json docs/examples/*.profile.json
 
-      # Push gate: clippy over the launcher, every linter over the whole tree,
-      # the unit tests, and the flake evaluates.
-      - id: cargo-clippy
-        name: cargo clippy -D warnings (launcher)
-        entry: cargo clippy --manifest-path launcher/Cargo.toml --all-targets --all-features -- -D warnings
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
-
-      - id: just-check
-        name: just check
-        entry: just check
+      # Push gate: the parts of `just check` that the changed files need
+      # (scripts/check-changed: which files trigger which checks; any file
+      # it has no rule for runs all of `just check`, as does
+      # FLATNIX_FULL_CHECK=1 git push). CI runs everything regardless.
+      - id: check-changed
+        name: just check-changed (FLATNIX_FULL_CHECK=1 for all of just check)
+        entry: scripts/check-changed
         language: system
         pass_filenames: false
         always_run: true

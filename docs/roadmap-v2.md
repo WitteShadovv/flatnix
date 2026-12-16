@@ -1,10 +1,12 @@
 # flatnix v2 roadmap: portals that generate `flatpak run`
 
-Status: feasibility study, 2026-12-13. Nothing here changes v1 behaviour
-by default. Two prototypes exist: the shim (section 0, built as
-`flatpak-shim` but not installed as `flatpak` nor wired into the modules)
-and runtime overrides (section 5, behind `security.flatnix.runtimeOverrides`,
-default `false`). Upstream references are to the sources studied for this
+Status: feasibility study, 2026-12-13; updated 2026-12-14. **Sections 0, 1,
+2 and the native `ps`/`kill` of section 4 are implemented** (the `flatpak`
+shim, `security.flatnix.flatpakShim.enable`, docs/architecture.md §6.15,
+tests `vm-background` and `vm-background-flatpak`); the design text below is
+kept, with the decisions noted where they differ. Runtime overrides
+(section 5) are a prototype behind `security.flatnix.runtimeOverrides`,
+default `false`. Upstream references are to the sources studied for this
 study: flatpak @ the architecture.md pin (`common/`, `portal/`,
 `app/`) and xdg-desktop-portal (`desktop-portal/`, `shared/`). Statements
 marked **[unverified]** come from memory or inference and need a check before
@@ -18,12 +20,12 @@ The full list of gaps compared with Flatpak, with priorities, is in
 
 | # | feature | v1 | what is missing | effort | recommendation |
 |---|---|---|---|---|---|
-| 0 | `flatpak` shim (`flatpak run <flatnix id>` dispatcher) | none | binary + profile index + module wiring | S (prototype exists) | **do first**: it is the enabler of 1 and 2 |
-| 1 | Background portal / autostart | broken (the written Exec runs real flatpak or fails) | shim; nothing in the portal | S after 0 | do |
-| 2 | Dynamic-launcher portal | same | shim | S after 0 | do |
+| 0 | `flatpak` shim (`flatpak run <flatnix id>` dispatcher) | **done** | | | on by default without Flatpak, opt-in next to it |
+| 1 | Background portal / autostart | **done** (through 0) | | | VM-tested with the generator and the background monitor |
+| 2 | Dynamic-launcher portal | **done** (through 0) | no `TryExec` | | |
 | 3a | `flatpak-spawn --host` (session helper) | probably works, untested | a test, `flatpak-spawn` in the closure | S | document, add a VM test |
 | 3b | portal `Spawn` (same-app instance and `--sandbox` sub-sandbox; zypak, Steam pressure-vessel) | `--sandbox` sub-sandboxes, relaunches (`usr-fd`/`app-fd`) and Steam implemented (spawn.md §12, §13); zypak pending | portal service wired to the shim, launcher sub-sandbox mode, fd passing, more `.flatpak-info` keys | L (2-4 weeks) | defer; do only if Electron/Steam demand justifies it |
-| 4 | `flatpak ps/kill/enter` | `ps` tested; `kill`/`enter` should work | tests; native fallback when no real flatpak | S | add tests; shim-native `ps`/`kill` optional |
+| 4 | `flatpak ps/kill/enter` | `ps`, `kill` tested (real and shim-native) | `enter` test | S | |
 | 5 | per-user overrides (`flatpak override`, Flatseal) | build-time only | launcher reads override files | S (prototype exists) | do; keep flatnix's own directory, optional flatpak compatibility |
 
 Order: 0, 5, 1+2 (they come for free with 0), 4 tests, 3a test, then decide on 3b.
@@ -58,7 +60,8 @@ existing hook for pointing it at a different binary (section 3b).
 A binary named `flatpak` placed **before** the real one in `PATH`:
 
 1. `flatpak run [opts] APP[/arch/branch] args...` where `APP` has a flatnix
-   profile: `exec flatnix-run --profile <P> [--file-forwarding] -- [<command>] args...`.
+   profile: `exec flatnix-run --profile <P> -- [<command>] args...`
+   (`--file-forwarding` is refused: see Security).
 2. `run` for a non-flatnix id, and every other subcommand
    (`install`, `list`, `override`, ...): `exec` the real flatpak
    (`FLATNIX_REAL_FLATPAK`, baked in by the module; else the next `flatpak`
@@ -91,27 +94,42 @@ A binary named `flatpak` placed **before** the real one in `PATH`:
    installed alone (then `ps`/`kill`/`override` fall back to native
    implementations, sections 4 and 5, or fail with a clear message).
 
-### Prototype
+### Implementation (2026-12-14)
 
-`launcher/src/shim.rs` (parser and lookup, 5 unit tests) and
-`launcher/src/bin/flatpak-shim.rs` (binary, registered in `Cargo.toml`).
-Built by the launcher package as `bin/flatpak-shim`; not installed as
-`flatpak` and not wired into the modules. Behaviour checked with a stub
-`flatnix-run` and a stub real flatpak (see "Evidence" in the track report):
-portal-style lines go to flatnix-run, other ids and subcommands go to the real
-flatpak, `--sandbox` of a flatnix app exits 125, `--sandbox` of another app is
-passed through.
+`launcher/src/shim.rs`, `launcher/src/bin/flatpak-shim.rs`,
+`modules/flatpak-shim.nix` (the index: `modules/app-index.nix`); the binding
+description is docs/architecture.md §6.15 and README "Background apps,
+autostart and launchers". Decisions that differ from the design above:
+
+* **Profile index:** a generated, store-backed index, not `XDG_DATA_DIRS`.
+  NixOS writes `/etc/flatnix/apps.json` (`apps` from the system packages,
+  `users.<name>` from `users.users.<name>.packages` and Home Manager's
+  `home.packages`); standalone Home Manager bakes a store index into its
+  shim. The index and each profile must resolve into the store; an app id
+  two packages provide is refused (open question 2).
+* **Option parsing** follows `flatpak_builtin_run`: the first argument not
+  starting with `-` is the ref (a separate `--command X` makes `X` the
+  ref, as in Flatpak). `--branch`/`--installation`/`--user`/`--system` are
+  accepted and ignored (documented), `--arch` must match, `--no-a11y-bus`,
+  `--a11y-bus`, `--no-documents-portal` only when the profile agrees.
+* **Collision with a real Flatpak (item 5):** there is no `prefer` option.
+  With the shim on, a flatnix app id is always the flatnix app (the user
+  installed it through Nix); the owner decision is that the shim is
+  **opt-in** next to a system Flatpak (`flatpakShim.enable = true`), with
+  a warning while no choice is made (open question 1).
+* **NixOS wiring:** the shim package carries `meta.priority = -10` in
+  `environment.systemPackages` instead of a `symlinkJoin` over
+  `services.flatpak.package`; Flatpak's own units and exports keep their
+  absolute `flatpak` path.
+* **Native `ps`/`kill`** without a real flatpak (open question 7): yes,
+  flatnix instances only; `kill` checks `/proc/<pid>/root/.flatpak-info`.
 
 ### Security
 
 * The shim is host-side and runs with the caller's rights; it only chooses
-  between two programs the user already trusts. The trust root is "files in
-  the store-backed profile directories". The prototype's `find_profile` does
-  not enforce that yet: it takes the first `flatnix/<id>.profile.json` in any
-  `XDG_DATA_DIRS` entry, and some entries can be user-writable (for example
-  `~/.nix-profile/share` or Flatpak's exports). Before the shim is installed
-  as `flatpak`, the lookup must require that the profile's `realpath` is in
-  `/nix/store`.
+  between two programs the user already trusts. The trust root is the
+  store: the indexes named by the shim's own (store) configuration, and the
+  profiles they name, must resolve into `/nix/store`.
 * An app that can write `~/.config/autostart` or `~/.local/share/applications`
   (Flatpak's rules apply here as well: needs `xdg-config/autostart` or `home`)
   gets the same thing as in Flatpak: its own appid with its own permissions,
@@ -124,6 +142,11 @@ passed through.
   flatnix-run option.
 * Fail closed: a bad id, a missing profile for an id the user asked to prefer,
   or an unsupported option never falls through to an unsandboxed start.
+* Defence in depth for portal-written lines: the shim refuses
+  `--file-forwarding` (no portal writes it) and requires the app id to match the
+  `X-Flatpak`/`X-XDP-Autostart` of the entry it was started from (GLib's
+  `GIO_LAUNCHED_DESKTOP_FILE`, also inherited, an `@autostart.service`
+  unit), for every invocation; architecture.md §6.15.
 
 ---------------------------------------------------------------------------
 ## 1. Background portal / autostart
@@ -156,9 +179,10 @@ only by file name; the desktop id is the same, so there is no double start.
 space or hyphen, background.c:1034). The result is the same as in Flatpak: the
 app can autostart itself, nothing else.
 
-**Effort:** S once 0 exists (module wiring, VM test: app calls
-`RequestBackground`, assert the file content, run the Exec line in the session,
-assert that a sandboxed instance appears). **Recommendation: do.**
+**Status: done** (`vm-background`: `RequestBackground` writes the entry,
+systemd-xdg-autostart-generator's unit and the login shell run it through
+the shim, the app runs sandboxed; `BackgroundApps`/`SetStatus`, the
+monitor's kill without permission, `flatpak kill`).
 
 ---------------------------------------------------------------------------
 ## 2. Dynamic-launcher portal
@@ -188,7 +212,8 @@ the app controls a file that is later executed by the host with
 `flatpak` from `PATH`; the shim must therefore resolve the app id strictly from
 the trusted profile dirs (section 0), never from the desktop file.
 
-**Effort:** S after 0. **Recommendation: do** (together with 1).
+**Status: done** (`vm-background`: `PrepareInstall`/`Install` write the
+launcher, the portal's `Launch` and `gio launch` start the app sandboxed).
 
 ---------------------------------------------------------------------------
 ## 3. `org.freedesktop.portal.Flatpak` Spawn and `flatpak-spawn`
@@ -322,8 +347,10 @@ deploy:
   requires root (it is `sudo flatpak enter`), and takes the environment from
   `/proc/<pid>/environ`.
 
-So with a real flatpak installed these should work already; `enter` and
-`kill` are not asserted by a test. **Actions:** add `kill` and `enter` to the
+So with a real flatpak installed these work; `vm-background-flatpak`
+asserts `ps` and `kill` through the shim and the real flatpak,
+`vm-background` the shim's native `ps`/`kill` (implemented, flatnix
+instances only). `enter` is still not asserted by a test. **Actions:** add `kill` and `enter` to the
 VM test (S). If the shim is installed **without** a real flatpak, `ps` and
 `kill` can be implemented natively in about 100 lines from `run/instance.rs`
 (`ps`: scan, print instance/pid/app; `kill`: SIGKILL the child pid). `enter`
@@ -425,6 +452,14 @@ shim.**
   layer. A later split (`allowUserOverrides`, written to
   `/etc/flatnix/host.json`, for managed machines) is still open.
   Enabling it is the same trust as `flatpak override --user`.
+* **Mirrors of xdg-* subpath grants** (security audit 2026-12-16): Flatpak
+  binds an `xdg-data/<sub>` (config, cache) grant a second time at the
+  app's own `~/.var/app/<id>/data/<sub>`, which is the sandbox's
+  `$XDG_DATA_HOME`. That second bind now follows the same rules: a source
+  in or inside this directory (or Flatpak's user directory) is refused, and
+  for a parent (`xdg-data/flatnix`) a tmpfs covers the directory at the
+  mirrored path too. Before, the mirror showed the real directory there,
+  read-write.
 * **Limit of the mask**: an app with read-write `home` (or `xdg-data`) can
   still rename a *parent* of the directory (`~/.local/share/flatnix`; only
   the mount point itself is busy) and create a new `overrides` directory

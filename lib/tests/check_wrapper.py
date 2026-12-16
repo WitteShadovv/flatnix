@@ -66,11 +66,37 @@ E = CASE.get("expect", {})
 launcher = CASE["launcher"]
 
 # --- outputs -----------------------------------------------------------------
+# Outputs the wrapper does not build are inert mirrors (wrapPackage.nix
+# inertOutput, security audit 2026-12-16): only links into the original's
+# documentation, header, build-metadata and debug trees.
+INERT_TREES = {
+    "share/man",
+    "share/info",
+    "share/doc",
+    "share/gtk-doc",
+    "share/devhelp",
+    "share/licenses",
+    "include",
+    "lib/pkgconfig",
+    "share/pkgconfig",
+    "lib/cmake",
+    "share/aclocal",
+    "lib/debug",
+}
 for o, path in W.items():
-    if o in E.get("symlinkOutputs", []):
-        # not built by the wrapper (the original output itself), or a symlink
-        if path != ORIG[o] and (not os.path.islink(path) or os.readlink(path) != ORIG[o]):
-            err(f"output {o} should be the original {ORIG[o]}")
+    if o in E.get("inertOutputs", []):
+        if path == ORIG[o]:
+            err(f"output {o} is the original {ORIG[o]}, not an inert mirror")
+            continue
+        for dirpath, dirnames, filenames in os.walk(path):
+            for f in dirnames + filenames:
+                p = os.path.join(dirpath, f)
+                rel = os.path.relpath(p, path)
+                if os.path.islink(p):
+                    if rel not in INERT_TREES or os.readlink(p) != os.path.join(ORIG[o], rel):
+                        err(f"output {o}: unexpected link {rel} -> {os.readlink(p)}")
+                elif not any(t.startswith(rel + "/") for t in INERT_TREES):
+                    err(f"output {o}: unexpected entry {rel}")
 
 if E.get("decision") == "passthrough":
     for o, path in W.items():
@@ -185,9 +211,14 @@ else:
                 got = {kk: (got or {}).get(kk) for kk in val} if isinstance(got, dict) else got
             if got != val:
                 err(f"{app_id}: x11.{k} = {got}, expected {val}")
+        # null in the expectation: absent
         for k, val in ex.get("options", {}).items():
-            if prof["options"][k] != val:
-                err("{}: options.{} = {}, expected {}".format(app_id, k, prof["options"][k], val))
+            if prof["options"].get(k) != val:
+                err(
+                    "{}: options.{} = {}, expected {}".format(
+                        app_id, k, prof["options"].get(k), val
+                    )
+                )
         if "dbusExported" in ex and sorted(g["dbusServices"]["exported"]) != sorted(
             ex["dbusExported"]
         ):
@@ -246,7 +277,7 @@ else:
             )
         # manifest group fields of the engine detection (docs/spawn.md 6.5);
         # null in the expectation: absent
-        for k in ("chromiumKind", "gecko"):
+        for k in ("chromiumKind", "gecko", "userNamespaces"):
             if k in ex and g.get(k) != ex[k]:
                 err(f"{app_id}: manifest {k} {g.get(k)} != {ex[k]}")
         for want in ex.get("closureIncludes", []):

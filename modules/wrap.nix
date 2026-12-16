@@ -59,6 +59,8 @@ let
       hostTheming
       x11
       landlock
+      dynamicLauncher
+      allowUserNamespaces
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -188,11 +190,17 @@ let
   # builder's report has the authoritative list, see cli.py cmd_report).
   # Only app IDs fixed at evaluation time are known here: the `apps.<pname>`
   # appId override, else the curated pname alias.
+  # Mirrors context.py BROAD_FILESYSTEMS.
   broadFilesystems = [
     "host"
     "host-os"
     "host-root"
     "home"
+    "xdg-config"
+    "xdg-data"
+    "~/.config"
+    "~/.local"
+    "~/.local/share"
   ];
   # "host:ro" -> "host", "~" -> "home" (context.py parse_filesystem)
   fsKey =

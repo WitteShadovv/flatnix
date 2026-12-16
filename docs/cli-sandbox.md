@@ -301,7 +301,7 @@ project root or another writable mount refuses the launch (§5.5).
 
 | grant | what the tool can then do |
 |---|---|
-| `allowNixDaemon` | build and realise arbitrary derivations through the host's daemon. Builds are sandboxed by Nix, but fixed-output derivations and substituters fetch from the network, **even with `network = false`**, so it is an exfiltration channel. It can fill the disk and read the whole `/nix/store`. **If your user is in `nix.settings.trusted-users`, this grant is equivalent to root** (a trusted client can disable the build sandbox and add substituters), and the module warns (§5.9) |
+| `allowNixDaemon` | build and realise arbitrary derivations through the host's daemon. Builds are sandboxed by Nix only when the host's `nix.settings.sandbox` is `true` (with `"relaxed"` any client may opt out with `__noChroot`; the NixOS module warns). Fixed-output derivations and substituters fetch from the network, **even with `network = false`**, so it is an exfiltration channel; fixed-output builds also run in the host's network namespace, so the tool can talk to services on the host's loopback (`127.0.0.1`) and abstract sockets and read their answers through the build log, **even with `network = false`** and outside Landlock's scope (§5.9). It can fill the disk and read the whole `/nix/store`. **If your user is in `nix.settings.trusted-users`, this grant is equivalent to root** (a trusted client can disable the build sandbox and add substituters), and the module warns (§5.9) |
 | `allowSshAgent` | use (not read) every key in your agent, for any host, for as long as it runs. Prefer an agent with only a deploy key, or confirm-on-use keys (`ssh-add -c`) |
 | `allowUserNamespaces` | create user, mount, pid and network namespaces: the kernel's user-namespace attack surface (historically a frequent source of local privilege escalations), and a flatnix-only seccomp variant instead of Flatpak's filter. It cannot undo the outer sandbox's mounts (they are locked in a nested namespace) |
 | `portals` | call xdg-desktop-portal interfaces as app `org.flatnix.cli.<name>` (open URLs, notifications, the file chooser). Each portal applies its own consent |
@@ -473,8 +473,21 @@ walks the path from the root (C4):
   instead of a directory, is bound read-only at itself. When `.git` is a
   file (a linked worktree, a submodule checkout), `.git/config` thus
   protects the `.git` file: the tool cannot point it at a git directory
-  of its own. The git directory it names is outside the project in
-  those layouts and then not visible at all (§11);
+  of its own. In a linked worktree or a submodule checkout the git
+  directory it names is outside the project and then not visible at all
+  (§11). **Not covered:** a git directory that the `.git` file names
+  *inside* the project, as in the bare-repository layout (`.bare/` plus a
+  `.git` file with `gitdir: ./.bare`, worktrees in subdirectories) or
+  after `git init --separate-git-dir=<directory in the project>`. Its
+  `config` and `hooks` stay writable, and no notice is printed, because
+  the launcher parses no file. Users of such a layout add those paths
+  to `projectReadOnly` (e.g. `[ ".bare/config" ".bare/hooks" ]`);
+* a path that cannot be checked because a directory on the way is not
+  searchable (`EACCES`), or any other error than "does not exist",
+  refuses the launch (exit 125) with the path and the directory's mode,
+  for both options. Before the security audit of 2026-12-16 such a path
+  counted as missing, so a tool could `chmod 000 .git` in one session and
+  have the next one start without any `.git` protection;
 * if a component is missing: for `projectReadOnly` the first missing one
   gets an empty read-only directory (`--tmpfs` followed by
   `--remount-ro`), so neither it nor anything below it can be created;
@@ -715,8 +728,29 @@ Off by default. When on:
 * `nix develop`, `nix build` and `nix-shell` then work from inside, and
   the devshell's `shellHook` runs inside the sandbox.
 
+**Reach of daemon builds.** The daemon builds outside the tool's sandbox,
+so `network = false` and Landlock scoping (§5.12) do not apply to them.
+A fixed-output derivation (one with `outputHash`) is built in the host's
+network namespace even with `sandbox = true`, and its builder's output
+streams back to the client as the build log: a tool can build one whose
+builder connects to `127.0.0.1:<port>` or a host abstract socket, sends
+requests and prints the answers, and read them, repeatedly (Nix gives
+fixed-output builds no private network namespace, so that they can
+fetch; reported in the security audit of 2026-12-16). Who is
+affected: hosts that run unauthenticated services on loopback (databases,
+dev servers, a Docker TCP API, Jupyter, Syncthing's GUI port).
+Recommended: do not combine `allowNixDaemon` with such services, or run
+the tool as a separate user. With `nix.settings.sandbox = false` every
+build, and with `"relaxed"` any build marked `__noChroot`, runs without
+Nix's sandbox as a build user in the host's mount and network namespaces:
+it can read world-readable host files and use world-accessible sockets
+(e.g. `/tmp/.X11-unix/X0` where local X clients are allowed); the NixOS
+module warns unless it is `true`.
+
 Module warnings: always one line naming the entry and the risk (§4.4);
-with `network = false`, that the daemon still fetches; on NixOS, when
+with `network = false`, that the daemon still fetches and reaches the
+host's loopback; on NixOS, when `nix.settings.sandbox` is not `true`, that
+builds may run unsandboxed; on NixOS, when
 `nix.settings.trusted-users` has an entry other than `root`, that a
 trusted user with this grant is root-equivalent (the module cannot know
 which user will run the tool, so it names the setting). Home Manager
@@ -735,10 +769,20 @@ Off by default. When on:
   (`ENOSYS`, glibc falls back to `clone`), the new mount API, `TIOCSTI`,
   `TIOCLINUX` and the socket families. The 16 Flatpak variants stay
   byte-identical; the 16 `userns` variants are documented as flatnix-only.
+  (GUI apps with `apps.<name>.allowUserNamespaces` get the narrower
+  flatnix-only `nsnomount` variants instead, which keep the mount
+  syscalls blocked; README "Firefox-based browsers".)
   If the VM test (§8.3) shows that bwrap needs one of the new mount
   syscalls, that syscall is allowed in this variant and the document
   says so;
 * the report marks the entry `CHECK: user namespaces allowed`.
+
+GUI apps have the same switch as `apps.<name>.allowUserNamespaces`
+(profile `options.userNamespaces`, README "Firefox-based browsers"), for
+apps such as Gecko-based browsers that build their own namespace sandbox.
+There the Chromium/Electron handling below does not change:
+`chromiumSandbox` keeps deciding, and zypak together with the option is a
+build error (zypak's sub-sandboxes would join the app's user namespace).
 
 The existing generic Chromium/Electron detection of the wrapper builder
 (the engine signatures of docs/spawn.md §6.5, architecture.md §8.3) runs
@@ -853,9 +897,19 @@ which only governs GUI wrapping):
 Also `security.flatnix.cliShell.default` (nullOr str, default `null`).
 
 Outputs: NixOS adds the wrapper derivations (`lib.hiPrio`, so they shadow
-an unwrapped copy of the same package elsewhere in the profile) and
+an unwrapped copy of the same package elsewhere in the same profile) and
 `flatnix-shell` to `environment.systemPackages`; Home Manager adds them to
-`home.packages`. The wrappers carry `flatnixWrapped = true`, so the GUI hook
+`home.packages`. **Limit:** priority only decides inside one profile. On
+NixOS the per-user profiles (`/etc/profiles/per-user/$USER`, filled by
+`users.users.<u>.packages` and Home Manager's `useUserPackages`),
+`~/.nix-profile` and `~/.local/state/nix/profile` come before
+`/run/current-system/sw` on `PATH`, so an unwrapped copy of the tool there
+(or in `~/.local/bin`) runs instead of the sandbox wrapper, without a
+warning: flatnix cannot see every place a user installs programs. Who is
+affected: a user who installs the tool both as a NixOS cli entry and in a
+per-user profile (e.g. a Home Manager module that enables the same tool).
+Recommended: install it only through the cli entry, or declare the cli
+entry in that user's Home Manager configuration. The wrappers carry `flatnixWrapped = true`, so the GUI hook
 leaves them alone. `exclude`, the built-in excludes and `apps.*` do not
 apply to cli entries. The report lists every entry with its grants, `CHECK`
 for `allowNixDaemon`, `allowUserNamespaces` and `nixStore = "all"`, and
@@ -1028,7 +1082,9 @@ terminfo (a test package installs it there) loads that entry through the rewritt
   profiles, and that the removed options are unknown profile keys.
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are
   unchanged byte for byte; each `userns` variant allows exactly the listed
-  syscalls and keeps every other rule.
+  syscalls and keeps every other rule, and each `nsnomount` variant allows
+  only `unshare`, `chroot` and `clone(CLONE_NEWUSER)` (mount, umount2 and
+  pivot_root in a new namespace stay EPERM).
 * `lib-tests`: a cli wrapper's profile passes `--check-profile`; `programs`
   selection; completions not exported; no `lib/data` or DB file is read
   (the spec has no such paths); the builder adds no path of its own (no

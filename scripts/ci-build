@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build flake outputs for this system, the way CI does (.github/workflows/ci.yml).
+#
+#   scripts/ci-build prebuild       what the VM tests use from this flake
+#                                   (tests/vm/ci-groups.json "prebuild")
+#   scripts/ci-build rest           every other package, and every check that
+#                                   is not a VM test (vm-*, or an alias of one)
+#                                   or built elsewhere (ci-groups.json "elsewhere")
+#   scripts/ci-build all            both: everything but the VM tests
+#   scripts/ci-build attrs KIND.NAME...   e.g. checks.vm-basic packages.probe
+#
+# NIXPKGS_BRANCH (default: unstable) selects nixpkgs: `unstable` is the lock
+# file; any other value is nixos-<branch>, with Home Manager (a checks-only
+# input) from its release-<branch>. CI resolves those two branches once per
+# run (job `changes`) and passes the commits in PIN_BRANCH, PIN_NIXPKGS and
+# PIN_HOME_MANAGER, so that every job of the run builds the same revisions
+# even if a branch moves meanwhile (and the VM tests substitute what
+# build-x86_64 built instead of building it again).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+groups=tests/vm/ci-groups.json
+branch=${NIXPKGS_BRANCH:-unstable}
+
+override=()
+if [ "$branch" != unstable ]; then
+    nixpkgs=nixos-$branch home_manager=release-$branch
+    if [ "${PIN_BRANCH:-}" = "$branch" ]; then
+        for rev in "${PIN_NIXPKGS:-}" "${PIN_HOME_MANAGER:-}"; do
+            [[ $rev =~ ^[0-9a-f]{40}$ ]] || { echo "$0: PIN_BRANCH=$branch, but '$rev' is not a commit" >&2; exit 2; }
+        done
+        nixpkgs=$PIN_NIXPKGS home_manager=$PIN_HOME_MANAGER
+    fi
+    override=(
+        --override-input nixpkgs "github:NixOS/nixpkgs/$nixpkgs"
+        --override-input home-manager "github:nix-community/home-manager/$home_manager"
+    )
+fi
+system=$(nix eval --impure --raw --expr builtins.currentSystem)
+
+names() { # the attribute names of packages.<system> or checks.<system>
+    nix eval "${override[@]}" --json ".#$1.$system" --apply builtins.attrNames | jq -r '.[]'
+}
+
+# Every list is read into a variable first: `set -e` does not see a failure
+# inside `< <(...)`, and a failed `nix eval` must fail the job, not leave it
+# green with nothing built.
+attrs=()
+case "${1:-}" in
+    prebuild | rest | all)
+        set_=$1
+        prebuild=$(jq -r '.prebuild[]' "$groups")
+        # aliases (nixos-basic) are the same derivation as the VM test they
+        # name; `elsewhere` checks are built by another workflow (`just
+        # hygiene` checks both lists)
+        skip=$(jq -r '(.aliases | keys[]), (.elsewhere | keys[])' "$groups")
+        if [ "$set_" != rest ]; then
+            while IFS= read -r p; do attrs+=("packages.$p"); done <<< "$prebuild"
+        fi
+        if [ "$set_" != prebuild ]; then
+            pkgs=$(names packages)
+            checks=$(names checks)
+            [ -n "$pkgs" ] && [ -n "$checks" ] || { echo "$0: no packages or no checks for $system" >&2; exit 1; }
+            while IFS= read -r p; do
+                grep -qxF "$p" <<< "$prebuild" || attrs+=("packages.$p")
+            done <<< "$pkgs"
+            # VM tests are named vm-* (tests/vm/ci-groups.json)
+            while IFS= read -r c; do
+                [[ $c == vm-* ]] || grep -qxF "$c" <<< "$skip" || attrs+=("checks.$c")
+            done <<< "$checks"
+        fi
+        ;;
+    attrs)
+        shift
+        attrs=("$@")
+        ;;
+    *)
+        echo "usage: $0 prebuild|rest|all|attrs KIND.NAME..." >&2
+        exit 2
+        ;;
+esac
+[ ${#attrs[@]} -gt 0 ] || { echo "$0: nothing to build" >&2; exit 2; }
+
+installables=()
+for a in "${attrs[@]}"; do installables+=(".#${a%%.*}.$system.${a#*.}"); done
+echo "nixpkgs $branch${nixpkgs:+ ($nixpkgs)}, $system: ${attrs[*]}"
+# --fallback: build locally what a substituter fails to deliver (a Cachix
+# timeout once failed whole runs)
+exec nix build -L --no-link --fallback "${override[@]}" "${installables[@]}"

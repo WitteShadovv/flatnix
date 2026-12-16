@@ -193,7 +193,7 @@ in
   inherit (p) options-doc;
 
   # ------------------------------------------------------------- seccomp
-  # The 32 filters (16 Flatpak, 16 flatnix-only userns), then tests/run.sh's behavioural checks of every filter
+  # The 48 filters (16 Flatpak, 16 flatnix-only userns, 16 flatnix-only nsnomount), then tests/run.sh's behavioural checks of every filter
   # under bwrap inside the build sandbox (needs unprivileged userns in the
   # builder, which the Nix sandbox provides).
   inherit (p) seccomp-filters;
@@ -212,6 +212,12 @@ in
       ''
         bash ${root + "/seccomp/tests"}/run.sh ${p.seccomp-filters} | tee $out
       '';
+  # The generator under ASan and UBSan (seccomp/sanitizers.nix); built by
+  # the weekly fuzz workflow, not by every CI run.
+  seccomp-sanitizers = pkgs.callPackage (root + "/seccomp/sanitizers.nix") {
+    flatnix-seccomp-gen = p.seccomp-gen;
+    flatnix-seccomp-filters = p.seccomp-filters;
+  };
 
   # ------------------------------------------------------------------ db
   inherit (p) flathub-db;
@@ -401,6 +407,39 @@ in
       enabled.config.system.build.flatnixReport.flatnix.sections == [ ]
     ) "eval-desktop-components: report sections without Home Manager";
     evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
+
+  # The eval-time check of apps.<name>.permissions (interfaces.md 5.3): the
+  # options the build-time parser accepts, and no others.
+  eval-finish-arg-type =
+    let
+      inherit
+        (import ../modules/common-options.nix {
+          inherit lib pkgs;
+          variant = "nixos";
+        })
+        finishArgType
+        ;
+      good = [
+        "--share-if=network:has-wayland"
+        "--socket-if=wayland:true"
+        "--device-if=usb:has-usb-device"
+        "--allow-if=bluetooth:false"
+        "--usb-list=vnd:0fd9;!all;"
+        "--usb-list=# devices\ncls:0e:*\n"
+        "--no-desktop"
+      ];
+      bad = [
+        "--env-fd=3"
+        "--usb-list-file=/x"
+        "--require-version=1.0"
+        "--no-desktop=1"
+        "--share"
+        "--share-if"
+      ];
+      wrong = lib.filter (s: !finishArgType.check s) good ++ lib.filter finishArgType.check bad;
+    in
+    assert lib.assertMsg (wrong == [ ]) "eval-finish-arg-type: misjudged ${toString wrong}";
+    evalCheck "eval-finish-arg-type" (toString good);
 
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
@@ -658,7 +697,7 @@ in
       .config.security.flatnix.spawn.available
     ) "eval-home-manager-stub: spawn.available is wrong";
     assert lib.assertMsg (
-      (hmIntercept "/usr/bin/flatpak").config.home.activation == { }
+      lib.attrNames (hmIntercept "/usr/bin/flatpak").config.home.activation == [ "flatnixFlatpakShim" ]
     ) "eval-home-manager-stub: host-portal check with interceptFlatpakPortal";
     assert lib.assertMsg (
       lib.filter (a: !a.assertion) (hmIntercept "/usr/bin/flatpak").config.assertions == [ ]
@@ -689,6 +728,73 @@ in
       )
       "eval-home-manager-stub: realFlatpak without interceptFlatpakPortal is not ignored with a warning";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
+
+  # flatnix-migrate and the app index (README.md, "Moving existing app
+  # data"): installed with /etc/flatnix/apps.json on NixOS (system and
+  # per-user sections, keyed by account name), with a baked index plus
+  # /etc/flatnix/apps.json in standalone Home Manager, absent when disabled.
+  # The NixOS index is built and read by flatnix-migrate itself (--list, a
+  # dry run by package name).
+  inherit (p) flatnix-migrate;
+  app-index =
+    let
+      sys = mkSystem {
+        security.flatnix.enable = true;
+        users.users.alice = {
+          isNormalUser = true;
+          packages = [ pkgs.swayimg ];
+        };
+      };
+      migrateOf = lib.findFirst (x: lib.getName x == "flatnix-migrate") null;
+      sysMigrate = migrateOf sys.config.environment.systemPackages;
+      hmMigrate = migrateOf hmPkgs;
+      index = sys.config.environment.etc."flatnix/apps.json".source;
+    in
+    assert lib.assertMsg (
+      sysMigrate != null && sysMigrate.indexes == [ "/etc/flatnix/apps.json" ]
+    ) "app-index: NixOS does not install flatnix-migrate reading /etc/flatnix/apps.json";
+    assert lib.assertMsg (
+      migrateOf disabled.config.environment.systemPackages == null
+      && !(disabled.config.environment.etc ? "flatnix/apps.json")
+    ) "app-index: installed with security.flatnix.enable = false";
+    assert lib.assertMsg (
+      hmMigrate != null
+      && builtins.length hmMigrate.indexes == 2
+      && lib.last hmMigrate.indexes == "/etc/flatnix/apps.json"
+    ) "app-index: standalone Home Manager does not install flatnix-migrate with its own index";
+    pkgs.runCommand "flatnix-app-index-test"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        cfg = builtins.toJSON {
+          indexes = [ "${index}" ];
+          inherit (builtins) storeDir;
+        };
+        hmIndex = builtins.head hmMigrate.indexes;
+      }
+      ''
+        python3 -I - ${index} "$hmIndex" <<'PY'
+        import json, os, sys
+        idx = json.load(open(sys.argv[1]))
+        assert idx["schemaVersion"] == 1, idx
+        calc = idx["apps"].get("org.gnome.Calculator")
+        assert calc and calc.startswith("${builtins.storeDir}/") and os.path.isfile(calc), idx
+        assert "org.flatnix.swayimg" in idx["apps"], idx
+        assert "org.flatnix.swayimg" in idx["users"]["alice"], idx
+        assert "org.gnome.Calculator" not in idx["users"]["alice"], idx
+        hm = json.load(open(sys.argv[2]))
+        assert "org.gnome.Calculator" in hm["apps"], hm
+        PY
+        echo "$cfg" > cfg.json
+        export HOME=$TMPDIR/home
+        mkdir -p $HOME/.config/gnome-calculator
+        echo x > $HOME/.config/gnome-calculator/settings
+        migrate=${sysMigrate}/bin/flatnix-migrate
+        $migrate --config cfg.json --list | tee $out
+        grep -E '^org.gnome.Calculator +.*gnome-calculator' $out
+        $migrate --config cfg.json -n gnome-calculator $HOME/.config/gnome-calculator | tee -a $out
+        grep -F -- '-> ~/.var/app/org.gnome.Calculator/config/gnome-calculator' $out
+        test ! -e $HOME/.var
+      '';
 
   # docs/spawn.md 6.4: the chromiumSandbox defaults and the zypak assertion
   # (evaluation only; Chromium is never built). `spec` is the wrapper's
@@ -796,6 +902,57 @@ in
       }
     ) "eval-chromium-sandbox: explicit browsers = disabled ${builtins.toJSON espec.chromiumSandbox}";
     evalCheck "eval-chromium-sandbox" (builtins.toJSON dflt.chromiumSandbox);
+
+  # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"; opt-in
+  # only): the option reaches only that app's wrapper spec, every other
+  # wrapper (also another Gecko browser, firefox next to librewolf) has it
+  # off, it is false by default, and the module adds no warning or
+  # assertion for it (evaluation only: nothing is built).
+  eval-allow-userns =
+    let
+      specOf = sys: p: (sys.config.security.flatnix.wrapPackage p).flatnixSpec;
+      withBrowsers =
+        apps:
+        mkSystem (
+          { pkgs, ... }:
+          {
+            security.flatnix = {
+              enable = true;
+              inherit apps;
+            };
+            environment.systemPackages = [
+              pkgs.librewolf
+              pkgs.firefox
+            ];
+          }
+        );
+      on = withBrowsers { librewolf.allowUserNamespaces = true; };
+      off = withBrowsers { };
+      failed = map (a: a.message) (lib.filter (a: !a.assertion) on.config.assertions);
+      ov = spec: lib.mapAttrs (_: e: e.allowUserNamespaces) spec.overrides;
+      lw = specOf on pkgs.librewolf;
+      others = map ov [
+        (specOf on pkgs.firefox)
+        (specOf on pkgs.gnome-calculator)
+        (specOf off pkgs.librewolf)
+        (specOf off pkgs.firefox)
+      ];
+      appOpts = enabled.options.security.flatnix.apps.type.getSubOptions [ ];
+    in
+    assert lib.assertMsg (
+      appOpts.allowUserNamespaces.default == false
+    ) "eval-allow-userns: apps.<name>.allowUserNamespaces is not false by default";
+    assert lib.assertMsg (
+      ov lw == { librewolf = true; }
+    ) "eval-allow-userns: librewolf overrides ${builtins.toJSON (ov lw)}";
+    assert lib.assertMsg (lib.all (
+      o: lib.all (v: v == false) (lib.attrValues o)
+    ) others) "eval-allow-userns: set for another app: ${builtins.toJSON others}";
+    assert lib.assertMsg (failed == [ ]) "eval-allow-userns: assertions fail: ${toString failed}";
+    assert lib.assertMsg (
+      on.config.warnings == off.config.warnings
+    ) "eval-allow-userns: new warnings: ${toString on.config.warnings}";
+    evalCheck "eval-allow-userns" (builtins.toJSON (ov lw));
 
   # The standalone Home Manager host-portal check, run: a foreign
   # org.freedesktop.portal.Flatpak.service in $XDG_DATA_DIRS is found, the
@@ -1061,6 +1218,51 @@ in
       touch $out
     '';
 
+  # A writable home grant from apps.<name>.permissions is a report CHECK
+  # (README.md, "Sharing data with unsandboxed programs"); a read-only one,
+  # one outside the home directory and Flathub's own grants are not. A
+  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
+  # too: connect() works through a read-only bind.
+  report-user-home-grants =
+    let
+      sys = mkSystem {
+        security.flatnix = {
+          enable = true;
+          apps.swayimg.permissions = [
+            "--filesystem=~/.local/share/example:create"
+            "--filesystem=xdg-pictures:ro"
+            "--filesystem=/srv/example"
+            "--filesystem=xdg-run/example:ro"
+          ];
+        };
+      };
+      r = sys.config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      cat ${r}/report.txt
+      [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: writable home grant added by apps.swayimg.permissions (~/.local/share/example:create)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      python3 -I - ${r}/report.json <<'PY'
+      import json, sys
+      rep = json.load(open(sys.argv[1]))
+      u = rep["userHomeGrants"]
+      assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
+      assert u[0]["grants"] == [
+          {"grant": "~/.local/share/example:create", "option": "apps.swayimg.permissions"}
+      ], u
+      d = rep["runtimeDirGrants"]
+      assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
+      assert d[0]["grants"] == [
+          {"grant": "xdg-run/example:ro", "option": "apps.swayimg.permissions"}
+      ], d
+      PY
+      touch $out
+    '';
+
   # Default Spawn mode on NixOS, a Flatpak portal from a package without
   # services.flatpak.enable (docs/spawn.md 2.2, 12): the system's build-time
   # check fails with the choices, for a user's packages (built for real:
@@ -1117,6 +1319,246 @@ in
         [ "$(cat ${userFailure}/testBuildFailure.exit)" = 1 ]
         touch $out
       '';
+
+  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
+  # default without a system Flatpak (no warning); with
+  # services.flatpak.enable off unless chosen, with one warning that names
+  # what it costs and both settings; `true` puts it in front of the
+  # system's flatpak (meta.priority) with that flatpak as its real one;
+  # `false` is silent. Standalone Home Manager: installed, yielding to a
+  # host flatpak with an activation warning (`null`), dispatching (`true`)
+  # or not at all (`false`); inside NixOS it is the NixOS module's.
+  eval-flatpak-shim =
+    let
+      flatpakSys =
+        shim:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            spawn.enable = false;
+          }
+          // lib.optionalAttrs (shim != null) { flatpakShim.enable = shim; };
+          services.flatpak.enable = true;
+        };
+      shimOf = ps: lib.findFirst (x: lib.getName x == "flatnix-flatpak-shim") null ps;
+      configOf = s: builtins.fromJSON (builtins.unsafeDiscardStringContext s.config);
+      shimWarnings =
+        sys: lib.filter (lib.hasInfix "`flatpak` shim for flatnix apps is OFF") sys.config.warnings;
+      on = shimOf enabled.config.environment.systemPackages;
+      fpNull = flatpakSys null;
+      fpTrue = flatpakSys true;
+      fpFalse = flatpakSys false;
+      fpShim = shimOf fpTrue.config.environment.systemPackages;
+      hmShim = hm: shimOf hm.config.home.packages;
+      hmTrue = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = true; } ]; };
+      hmFalse = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; };
+      hmCheck = (hmActivation hmStub).flatnixFlatpakShim.data or "";
+      # an account whose name is not its attribute name
+      renamed =
+        (enabled.extendModules {
+          modules = [
+            (
+              { pkgs, ... }:
+              {
+                users.users.attrname = {
+                  isNormalUser = true;
+                  name = "account";
+                  packages = [ pkgs.hello ];
+                };
+              }
+            )
+          ];
+        }).config.environment.etc."flatnix/apps.json".source.flatnix.users;
+    in
+    # NixOS without Flatpak: on, first in PATH, never wrapped, with its index
+    assert lib.assertMsg (
+      on != null
+      && on.meta.priority < 5
+      && on.flatnixSkip
+      && enabled.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: no shim with priority in a system without Flatpak";
+    assert lib.assertMsg (
+      enabled.config.environment.etc ? "flatnix/apps.json"
+      &&
+        configOf on == {
+          schemaVersion = 1;
+          flatnixRun = "${enabled.config.security.flatnix.package}/bin/flatnix-run";
+          realFlatpak = null;
+          indexes = [ "/etc/flatnix/apps.json" ];
+          inherit (builtins) storeDir;
+          hostFlatpak = "dispatch";
+        }
+    ) "eval-flatpak-shim: wrong configuration without Flatpak: ${on.config}";
+    # the index's user sections are keyed by the account name (getpwuid)
+    assert lib.assertMsg (renamed ? account && !(renamed ? attrname))
+      "eval-flatpak-shim: index user sections keyed by attribute name: ${toString (lib.attrNames renamed)}";
+    # services.flatpak.enable, no choice: off with one warning (the app
+    # index /etc/flatnix/apps.json stays, for flatnix-migrate)
+    assert lib.assertMsg (
+      shimOf fpNull.config.environment.systemPackages == null
+      && !fpNull.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: the shim is on next to Flatpak without a choice";
+    assert lib.assertMsg (
+      builtins.length (shimWarnings fpNull) == 1
+      && lib.all (t: lib.hasInfix t (builtins.head (shimWarnings fpNull))) [
+        "services.flatpak.enable is on"
+        "Background portal"
+        "DynamicLauncher portal"
+        "security.flatnix.flatpakShim.enable = true;"
+        "security.flatnix.flatpakShim.enable = false;"
+        "without the shim's checks"
+      ]
+    ) "eval-flatpak-shim: no (or a wrong) warning next to Flatpak: ${toString fpNull.config.warnings}";
+    # ahead of every profile in PATH (a flatpak in a user's profile must
+    # not come first), only when on
+    assert lib.assertMsg
+      (
+        builtins.head enabled.config.environment.profiles == "${on}"
+        && builtins.head fpTrue.config.environment.profiles == "${fpShim}"
+        &&
+          lib.hasPrefix "PATH=\"/run/wrappers/bin:${on}/bin:"
+            enabled.config.environment.etc."environment.d/50-systemd-path.conf".text
+        && !(lib.any (lib.hasInfix "flatnix-flatpak-shim") fpNull.config.environment.profiles)
+      )
+      "eval-flatpak-shim: the shim's profile is not first: ${toString enabled.config.environment.profiles}";
+    # opt-in: in front of the system's flatpak, which gets every other call
+    assert lib.assertMsg (
+      fpShim != null
+      &&
+        fpShim.meta.priority
+        < (lib.findFirst (x: lib.getName x == "flatpak") null fpTrue.config.environment.systemPackages)
+        .meta.priority or 5
+      && (configOf fpShim).realFlatpak == "${fpTrue.config.services.flatpak.package}/bin/flatpak"
+      && shimWarnings fpTrue == [ ]
+      && fpTrue.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: flatpakShim.enable = true next to Flatpak is not wired";
+    assert lib.assertMsg (
+      shimOf fpFalse.config.environment.systemPackages == null && shimWarnings fpFalse == [ ]
+    ) "eval-flatpak-shim: flatpakShim.enable = false";
+    # standalone Home Manager
+    assert lib.assertMsg (
+      hmShim hmStub != null
+      && (configOf (hmShim hmStub)).hostFlatpak == "yield"
+      && (configOf (hmShim hmStub)).realFlatpak == null
+      && lib.hasPrefix builtins.storeDir (builtins.head (configOf (hmShim hmStub)).indexes)
+      && lib.all (t: lib.hasInfix t hmCheck) [
+        "share/flatnix-shim/config.json"
+        "warnEcho"
+        "a host flatpak is installed"
+        "security.flatnix.flatpakShim.enable = true;"
+        "systemd user manager's PATH"
+      ]
+    ) "eval-flatpak-shim: standalone Home Manager default";
+    assert lib.assertMsg (
+      (configOf (hmShim hmTrue)).hostFlatpak == "dispatch"
+      && lib.hasInfix "systemd user manager's PATH" (hmActivation hmTrue).flatnixFlatpakShim.data
+      && !(lib.hasInfix "a host flatpak is installed" (hmActivation hmTrue).flatnixFlatpakShim.data)
+    ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = true";
+    assert lib.assertMsg (
+      hmShim hmFalse == null && !hmFalse.config.security.flatnix.flatpakShim.active
+    ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = false";
+    evalCheck "eval-flatpak-shim" (
+      on.drvPath
+      + " "
+      + fpShim.drvPath
+      + " "
+      + (hmShim hmStub).drvPath
+      + " "
+      + fpTrue.config.system.build.toplevel.drvPath
+    );
+
+  # The shim's app index, built: store profiles are indexed by app id (a
+  # system and a per-user section), an app id two packages claim is null
+  # (refused), and profiles of command-line sandboxes, with a wrong appId,
+  # an invalid name or outside the store are not indexed. The shim runs
+  # against it: the duplicate is refused, an unknown id reaches the real
+  # flatpak (none here: 127), nothing runs flatnix-run.
+  flatpak-shim-index =
+    let
+      wiring = import ../modules/flatpak-shim.nix {
+        inherit lib pkgs;
+        cfg.package = p.flatnix-run;
+      };
+      example = lib.importJSON ../docs/examples/org.gnome.TextEditor.profile.json;
+      mkApp =
+        name: profiles:
+        pkgs.runCommand name { } (
+          ''
+            mkdir -p $out/share/flatnix
+          ''
+          + lib.concatStrings (
+            lib.mapAttrsToList (file: v: ''
+              cat > $out/share/flatnix/${file}.profile.json <<'EOF'
+              ${builtins.toJSON v}
+              EOF
+            '') profiles
+          )
+        );
+      a = mkApp "flatnix-index-a" {
+        "org.example.A" = example // {
+          appId = "org.example.A";
+        };
+        "org.example.Dup" = example // {
+          appId = "org.example.Dup";
+        };
+        "org.example.Wrong" = example // {
+          appId = "org.example.Other";
+        };
+        "not-an-id" = example // {
+          appId = "not-an-id";
+        };
+        "org.flatnix.cli.x" = example // {
+          appId = "org.flatnix.cli.x";
+          cli = { };
+        };
+      };
+      b = mkApp "flatnix-index-b" {
+        "org.example.Dup" = example // {
+          appId = "org.example.Dup";
+          storeClosure = "${builtins.storeDir}/00000000000000000000000000000000-other";
+        };
+        "org.example.B" = example // {
+          appId = "org.example.B";
+        };
+      };
+      outside = pkgs.runCommand "flatnix-index-outside" { } ''
+        mkdir -p $out/share/flatnix
+        ln -s /tmp/planted.profile.json $out/share/flatnix/org.example.Planted.profile.json
+      '';
+      # the app index the modules install (modules/app-index.nix)
+      index = (import ../modules/app-index.nix { inherit lib pkgs; }).index {
+        apps = [
+          a
+          b
+          outside
+        ];
+        users.alice = [ b ];
+      };
+      shim = wiring.package {
+        realFlatpak = null;
+        indexes = [ "${index}" ];
+      };
+    in
+    pkgs.runCommand "flatnix-flatpak-shim-index" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      set -euo pipefail
+      cat ${index}
+      jq -e '.apps == {
+        "org.example.A": "${a}/share/flatnix/org.example.A.profile.json",
+        "org.example.B": "${b}/share/flatnix/org.example.B.profile.json",
+        "org.example.Dup": null
+      }' ${index}
+      jq -e '.users == { "alice": {
+        "org.example.B": "${b}/share/flatnix/org.example.B.profile.json",
+        "org.example.Dup": "${b}/share/flatnix/org.example.Dup.profile.json"
+      } }' ${index}
+      rc=0; PATH=/nonexistent ${shim}/bin/flatpak run org.example.Dup 2>err || rc=$?
+      [ "$rc" = 125 ] && grep -q 'more than one' err || { cat err; echo "duplicate not refused ($rc)"; exit 1; }
+      rc=0; PATH=/nonexistent ${shim}/bin/flatpak run org.example.Nope 2>err || rc=$?
+      [ "$rc" = 127 ] && grep -q 'no real flatpak' err || { cat err; echo "unknown id ($rc)"; exit 1; }
+      rc=0; PATH=/nonexistent ${shim}/bin/flatpak run --filesystem=host org.example.A 2>err || rc=$?
+      [ "$rc" = 125 ] || { cat err; echo "--filesystem accepted ($rc)"; exit 1; }
+      touch $out
+    '';
 
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.

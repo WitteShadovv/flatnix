@@ -16,6 +16,7 @@ import sys
 from . import appid as appid_mod
 from . import component as comp_mod
 from . import engine as engine_mod
+from . import exports as exports_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
@@ -32,8 +33,11 @@ from .context import (
     load_db_entry,
     parse_finish_args,
     refused_filesystem_reason,
+    runtime_dir_grants,
     strict_context,
     strip_escape_grants,
+    unparse_filesystem_flags,
+    writable_home_grants,
     x11_fallback_applies,
     x11_grants,
 )
@@ -121,6 +125,58 @@ EXEC_KEYS = (
     "ExecStopPost",
     "ExecCondition",
 )
+# Directives a sandboxed group's unit (or a drop-in of one of its units)
+# keeps (architecture.md 5.4). Everything else is removed: settings such as
+# Environment=LD_PRELOAD=..., EnvironmentFile=, BindPaths=, RootDirectory=,
+# OpenFile= or StandardOutput=append:<file> apply to the launcher process
+# itself, before any sandboxing, or let the unit write host files.
+# [Unit] and [Install] only relate units to each other and are kept whole;
+# X-* sections are ignored by systemd.
+UNIT_KEEP_SECTIONS = ("Unit", "Install")
+UNIT_ALLOWED_KEYS = {
+    "Service": {
+        "Type", "ExitType", "RemainAfterExit", "GuessMainPID", "PIDFile", "BusName",
+        "Restart", "RestartMode", "RestartSec", "RestartSteps", "RestartMaxDelaySec",
+        "RestartPreventExitStatus", "RestartForceExitStatus", "SuccessExitStatus",
+        "TimeoutSec", "TimeoutStartSec", "TimeoutStopSec", "TimeoutAbortSec",
+        "TimeoutStartFailureMode", "TimeoutStopFailureMode", "RuntimeMaxSec",
+        "RuntimeRandomizedExtraSec", "WatchdogSec", "NotifyAccess", "Sockets",
+        "FileDescriptorStoreMax", "FileDescriptorStorePreserve", "OOMPolicy",
+        "ReloadSignal", "KillMode", "KillSignal", "RestartKillSignal", "SendSIGHUP",
+        "SendSIGKILL", "FinalKillSignal", "WatchdogSignal", "Slice", "Nice",
+        "CPUWeight", "StartupCPUWeight", "CPUQuota", "MemoryLow", "MemoryHigh",
+        "MemoryMax", "MemorySwapMax", "TasksMax", "IOWeight", "StartupIOWeight",
+        "SyslogIdentifier", "SyslogFacility", "SyslogLevel", "SyslogLevelPrefix",
+        "LogLevelMax", "LogRateLimitIntervalSec", "LogRateLimitBurst",
+        "WorkingDirectory", "UnsetEnvironment", "StandardOutput", "StandardError",
+        "StandardInput",
+    },
+    "Socket": {
+        "ListenStream", "ListenDatagram", "ListenSequentialPacket", "Accept", "Service",
+        "SocketMode", "DirectoryMode", "RemoveOnStop", "FileDescriptorName", "Backlog",
+        "MaxConnections", "MaxConnectionsPerSource", "PassCredentials", "PassSecurity",
+        "TriggerLimitIntervalSec", "TriggerLimitBurst", "PollLimitIntervalSec",
+        "PollLimitBurst", "TimeoutSec",
+    },
+    "Timer": {
+        "OnActiveSec", "OnBootSec", "OnStartupSec", "OnUnitActiveSec", "OnUnitInactiveSec",
+        "OnCalendar", "AccuracySec", "RandomizedDelaySec", "RandomizedOffsetSec",
+        "FixedRandomDelay", "OnClockChange", "OnTimezoneChange", "Unit", "Persistent",
+        "WakeSystem", "RemainAfterElapse",
+    },
+    "Path": {
+        "PathExists", "PathExistsGlob", "PathChanged", "PathModified", "DirectoryNotEmpty",
+        "Unit", "MakeDirectory", "DirectoryMode", "TriggerLimitIntervalSec",
+        "TriggerLimitBurst",
+    },
+}  # fmt: skip
+# [Socket] addresses; only network ports and abstract sockets are kept
+# (rewrite_unit)
+UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
+# StandardInput/Output/Error values that open no file
+UNIT_STDIO_VALUES = {
+    "null", "inherit", "journal", "kmsg", "journal+console", "kmsg+console", "",
+}  # fmt: skip
 STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
 FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]$")
@@ -388,6 +444,62 @@ def is_executable_file(path):
 # ---------------------------------------------------------------------------
 
 
+def unit_lines(text):
+    """Logical lines of a unit file, split and joined the way systemd's
+    config parser does (read_line, config_parse):
+
+    - a line ends at "\n", "\r" or "\0"; one end-of-line sequence holds
+      each of these characters at most once ("\r\n" is one end);
+    - a line that starts (after whitespace) with "#" or ";" is a comment
+      and skipped, also in the middle of a continuation;
+    - a line continues on the next only if its last backslash is not
+      itself escaped (escapes are counted over the joined text): "X=a\\\\"
+      ends there, "X=a\\" continues; the backslash becomes a space.
+
+    Returns the logical lines (comments dropped)."""
+    raw = []
+    cur = []
+    seen = set()
+    for c in text:
+        if c in "\n\r\0":
+            if c in seen:
+                raw.append("".join(cur))
+                cur = []
+                seen = set()
+            elif not seen:
+                raw.append("".join(cur))
+                cur = []
+            seen.add(c)
+            continue
+        seen = set()
+        cur.append(c)
+    if cur:
+        raw.append("".join(cur))
+    out = []
+    cont = None
+    for line in raw:
+        if line.lstrip(" \t\n\r")[:1] in ("#", ";"):
+            continue
+        p = line if cont is None else cont + line
+        escaped = False
+        for ch in p:
+            escaped = (not escaped) and ch == "\\"
+        if escaped:
+            cont = p[:-1] + " "
+            continue
+        cont = None
+        out.append(p)
+    if cont is not None:
+        out.append(cont)
+    return out
+
+
+def unit_template_of(name):
+    """foo@bar.service -> foo@.service (None if `name` is no instance)."""
+    m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)$", name)
+    return m.group(1) + "@" + m.group(2) if m else None
+
+
 class Item:
     """A file found in the package (desktop, autostart, service, unit, bin, metainfo)."""
 
@@ -409,6 +521,7 @@ class Item:
         self.dropin_of = None
         self.text = None
         self.unit_owners = set()
+        self.export_notes = []  # what export sanitisation changed
 
 
 class Group:
@@ -428,6 +541,8 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        self.user_home_grants = []
+        self.runtime_dir_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -438,6 +553,9 @@ class Group:
         # (kind, why, helper, mode) or None; docs/spawn.md 6.4
         self.inner = None
         self.gecko = False
+        # apps.<name>.allowUserNamespaces (opt-in only; README "Firefox-based
+        # browsers"): profile options.userNamespaces
+        self.userns = False
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
         self.launcher = False  # entries of a launcher-only package (5.1.2)
@@ -505,6 +623,9 @@ class Plan:
         self.primary = None
         self._verified = {}
         self.swept = []  # [{output, rel, action, reason}]
+        # export sanitisation (architecture.md 5.4.1):
+        # [{output, file, action, appId, detail}]
+        self.exports = []
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
         self.chromium = []
@@ -608,6 +729,8 @@ class Plan:
         self.markers = {}  # owner -> [marker]
         self.ignored_markers = []
         self.unit_dep_links = []  # (output, rel, owner of the link target)
+        # in-package symlinks to a drop-in directory: (output, rel, owner)
+        self.unit_dropin_aliases = []
         self.bin_index = {}  # name -> Item (first output wins)
         for o in self.oti:
             root = self.orig[o]
@@ -657,7 +780,13 @@ class Plan:
                             and not os.readlink(p).startswith("/")
                             and os.path.realpath(p).startswith(root + "/")
                         ):
-                            continue  # in-package alias of another drop-in dir
+                            # in-package alias of another drop-in dir: its
+                            # .conf files are checked there; the alias name
+                            # is checked in plan_unit_dropin_aliases
+                            self.unit_dropin_aliases.append(
+                                (o, ud + "/" + fn, self.owner_of(os.path.realpath(p)))
+                            )
+                            continue
                         for c in self._listdir(p):
                             cp = os.path.join(p, c)
                             if not c.endswith(".conf") or not os.path.isfile(cp):
@@ -1954,6 +2083,12 @@ class Plan:
                 program_names=program_names,
                 adopt=not g.launcher_default,
             )
+            for c in g.res.get("refusedOwnIds", []):
+                log(
+                    f"warning: {self.pkg['name']}: not using its own ID {c} as app ID: it is in a"
+                    " reserved bus-name namespace or above a Flathub app's ID (using"
+                    f" {g.res['appId']}; set apps.<name>.appId to choose one)"
+                )
         g.app_id = g.res["appId"]
 
     def merge_same_appid(self):
@@ -1997,6 +2132,47 @@ class Plan:
             g.passthrough = "chromium-own-sandbox"
             return
         g.gecko = self.is_gecko(g)
+        g.userns = self.user_namespaces(g)
+        if g.userns and g.inner and g.inner[3] == "zypak":
+            # zypak's sub-sandboxes join the app's pid namespace (Spawn
+            # EXPOSE_PIDS), which needs user namespaces disabled in the
+            # app's own one: flatnix-spawn would refuse every request
+            raise BuildError(
+                f'{g.app_id}: allowUserNamespaces and chromiumSandbox = "zypak" exclude each'
+                " other (zypak's sub-sandboxes join the app's namespaces, which then allow"
+                " user namespaces); remove allowUserNamespaces, or set"
+                ' apps.<name>.chromiumSandbox = "disabled"'
+            )
+
+    def user_namespaces(self, g):
+        """`apps.<name>.allowUserNamespaces`: true when an entry that applies
+        to the group (app ID or package name key) sets it. Opt-in only: no
+        app gets it by default, whatever its programs are."""
+        return any(ent.get("allowUserNamespaces") is True for _k, ent in self.override_entries(g))
+
+    @staticmethod
+    def userns_identity_grants(profile):
+        """Grants of a profile through which the app connects directly to a
+        host service that may identify its clients by
+        `/proc/<pid>/root/.flatpak-info` (README "Firefox-based browsers"):
+        the `pulseaudio` and `wayland` sockets, and granted filesystems that
+        may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
+        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
+        `host-root`, whose bind of `/` under `/run/host/root` carries the
+        runtime directory along, as `host` does). With
+        user namespaces a process can chroot to a root without that file, or
+        with a forged one. Generic: from the profile, not from the app."""
+        ctx = (profile or {}).get("permissions", {}).get("context", {})
+        out = [s for s in ctx.get("sockets") or [] if s in ("pulseaudio", "wayland")]
+        for fs in ctx.get("filesystems") or []:
+            if fs.startswith("!"):
+                continue
+            path = re.sub(r":(ro|rw|create)$", "", fs)
+            if path in ("host", "host-root", "xdg-run", "/run") or path.startswith(
+                ("xdg-run/", "/run/")
+            ):
+                out.append(fs)
+        return out
 
     # -- permissions -------------------------------------------------------
 
@@ -2052,6 +2228,14 @@ class Plan:
             layers.append("nix-chromium:" + why)
         extra_binds = []
         passthrough_env = []
+        # writable home grants the apps.<name> entries add: filesystem ->
+        # the option that added it first; rw extraBinds of home paths
+        user_home = {}
+        user_home_binds = []
+        # runtime-directory grants (sockets of host services) the entries
+        # add, read-only ones included
+        runtime_dir = {}
+        runtime_dir_binds = []
         for key, ent in entries:
             perms = ent.get("permissions") or []
             env = ent.get("environment") or {}
@@ -2070,12 +2254,21 @@ class Plan:
                     v = env[k]
                     args.append(f"--unset-env={k}" if v is None else f"--env={k}={v}")
                 try:
-                    ctx.merge(parse_finish_args(args))
+                    layer = parse_finish_args(args)
+                    ctx.merge(layer)
                 except ContextError as e:
                     raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                for fs in writable_home_grants(layer):
+                    user_home.setdefault(fs, f"apps.{key}.permissions")
+                for fs in runtime_dir_grants(layer):
+                    runtime_dir.setdefault(fs, f"apps.{key}.permissions")
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
+                if extra_binds[-1]["mode"] == "rw" and extra_binds[-1]["src"].startswith("~/"):
+                    user_home_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
+                if extra_binds[-1]["src"].startswith("$XDG_RUNTIME_DIR"):
+                    runtime_dir_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
             for n in ent.get("envPassthrough") or []:
                 if not ENV_NAME_RE.match(n):
                     raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
@@ -2093,6 +2286,21 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        # ... and the writable home grants the user added that are still
+        # writable after every layer (README.md, "Sharing data with
+        # unsandboxed programs")
+        still = writable_home_grants(ctx)
+        g.user_home_grants = [
+            {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
+            for fs, opt in user_home.items()
+            if fs in still
+        ] + [{"grant": src, "option": opt} for src, opt in user_home_binds]
+        still = runtime_dir_grants(ctx)
+        g.runtime_dir_grants = [
+            {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
+            for fs, opt in runtime_dir.items()
+            if fs in still
+        ] + [{"grant": src, "option": opt} for src, opt in runtime_dir_binds]
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
     def app_option(self, entries, key, allowed, default):
@@ -2663,6 +2871,18 @@ class Plan:
             # the group's effective policies (per-app keys over the globals)
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
+            # architecture.md 6.7: the DynamicLauncher portal, opt-in only
+            # (absent when off)
+            if self.dynamic_launcher(g):
+                opts["dynamicLauncher"] = True
+            else:
+                opts.pop("dynamicLauncher", None)
+            if g.userns:
+                # [+] no --disable-userns, the flatnix-only `nsnomount`
+                # seccomp variant (launcher; absent = false)
+                opts["userNamespaces"] = True
+            else:
+                opts.pop("userNamespaces", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -2817,9 +3037,17 @@ class Plan:
                 self.add_write(it.output, it.rel, text)
             # D-Bus services
             for it in g.services:
-                kf = it.kf
-                name = kf.get("D-BUS Service", "Name") if kf else None
-                if not name or not self.service_exportable(g, name):
+                try:
+                    text, notes = exports_mod.sanitise_dbus_service(
+                        self.read_export(it.path), it.name, extra_keys=("SystemdService",)
+                    )
+                except exports_mod.ExportError as e:
+                    self._export_remove(g, it.output, it.rel, f"D-Bus service file removed: {e}")
+                    g.removed_services.append(it.name)
+                    continue
+                kf = it.kf = KeyFile(text)
+                name = kf.get("D-BUS Service", "Name")
+                if not self.service_exportable(g, name):
                     log(
                         f"warning: {it.rel}: removing D-Bus service {name} (not ownable by"
                         f" {g.app_id}); if this package is a desktop service, exclude it"
@@ -2845,6 +3073,7 @@ class Plan:
                 if sd and sd not in g.rewritten_units:
                     kf.remove("D-BUS Service", "SystemdService")
                 self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, notes)
                 g.exported_services.append(it.name)
             exported_names = set()
             for it in g.services:
@@ -2854,7 +3083,7 @@ class Plan:
             for it in g.desktops + g.autostart:
                 try:
                     kf = self.rewrite_desktop(g, it, exported_names)
-                except (ExecParseError, BuildError) as e:
+                except (ExecParseError, BuildError, exports_mod.ExportError) as e:
                     log(f"{it.rel}: removing desktop file: {e}")
                     self.add_remove(it.output, it.rel)
                     g.dropped.append(
@@ -2866,6 +3095,7 @@ class Plan:
                     )
                     continue
                 self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, it.export_notes)
                 if it is g.primary and g.alias:
                     alias = KeyFile(kf.to_text())
                     de = "Desktop Entry"
@@ -2896,7 +3126,9 @@ class Plan:
                     )
                 elif kf is not False:
                     self.add_write(it.output, it.rel, kf.to_text())
+        self.plan_exports()
         self.plan_unit_dep_links()
+        self.plan_unit_dropin_aliases()
         self.plan_host_loaded()
         self.sweep()
 
@@ -2967,7 +3199,12 @@ class Plan:
         return kf if changed else False
 
     def rewrite_desktop(self, g, it, exported_names):
-        kf = KeyFile(it.kf.to_text())
+        # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is
+        # set to the wrapper below or removed
+        text, it.export_notes = exports_mod.sanitise_desktop(
+            self.read_export(it.path), autostart=it.kind == "autostart", extra_keys=("TryExec",)
+        )
+        kf = KeyFile(text)
         de = "Desktop Entry"
         for grp in kf.group_names():
             if grp != de and not grp.startswith("Desktop Action "):
@@ -2994,7 +3231,245 @@ class Plan:
             if stem not in exported_names:
                 kf.remove(de, "DBusActivatable")
         kf.set(de, "X-Flatpak", g.app_id)
+        # Read the result back as a host program would: every Exec that a
+        # desktop environment can run must now start the launcher.
+        check = KeyFile(kf.to_text())
+        for grp in check.group_names():
+            if grp != de and not grp.startswith("Desktop Action "):
+                continue
+            ex = check.get(grp, "Exec")
+            if ex is None:
+                continue
+            argv = parse_exec(ex)
+            if argv[:2] != [self.launcher, "--profile"]:
+                raise BuildError(f"[{grp}] Exec does not start the launcher after rewriting")
         return kf
+
+    # -- export sanitisation (architecture.md 5.4.1) -------------------------
+
+    def read_export(self, path):
+        """Bytes of a file to sanitise (ExportError if it cannot be read)."""
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                raise exports_mod.ExportError("not a regular file")
+            if st.st_size > exports_mod.MIME_MAX:
+                raise exports_mod.ExportError(f"larger than {exports_mod.MIME_MAX} bytes")
+            with open(path, "rb") as f:
+                return f.read(exports_mod.MIME_MAX + 1)
+        except OSError as e:
+            raise exports_mod.ExportError(f"cannot read it: {e}") from e
+
+    def _export_note(self, g, o, rel, notes):
+        if not notes:
+            return
+        detail = "; ".join(notes)
+        log(f"{rel}: export sanitised: {detail}")
+        self.exports.append(
+            {"output": o, "file": rel, "action": "sanitised", "appId": g.app_id, "detail": detail}
+        )
+
+    def _export_remove(self, g, o, rel, why):
+        log(f"{rel}: removing: {why}")
+        self.add_remove(o, rel)
+        g.dropped.append({"kind": "other", "value": rel, "reason": why})
+        self.exports.append(
+            {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+        )
+
+    def _export_group(self, path):
+        """The sandboxed group whose export `path` is, or None (excluded,
+        passthrough or foreign owner: left as it is)."""
+        owner = self.owner_of(path) or SELF
+        if self.owner_excluded(owner):
+            return None
+        return self._live_owner_group(owner)
+
+    def _export_files(self, o, top):
+        """(rel, path, direct child of top) of every file below `top`."""
+        base = self.orig[o]
+        d = os.path.join(base, top)
+        if not os.path.isdir(d):
+            return
+        for dirpath, dirnames, filenames in os.walk(d, followlinks=True):
+            if os.path.relpath(dirpath, d).count("/") > 4:
+                dirnames[:] = []
+            dirnames.sort()
+            for fn in sorted(filenames):
+                p = os.path.join(dirpath, fn)
+                yield os.path.relpath(p, base), p, dirpath == d
+
+    def name_tree_ownable(self, g, base):
+        """True if the app may own every name below `base` (base.*)."""
+        roots = [g.app_id, "org.mpris.MediaPlayer2." + g.app_id]
+        roots += [own[:-2] for own in g.ctx.session_owns() if own.endswith(".*")]
+        return any(base == r or base.startswith(r + ".") for r in roots)
+
+    def plan_exports(self):
+        """Flatpak's export rules for what else a sandboxed group exports:
+        desktop entries that are neither Application nor Service, MIME
+        packages, GNOME Shell search providers and KRunner D-Bus plugins.
+        Desktop entries, autostart entries and D-Bus services of the groups
+        are sanitised where they are rewritten (plan_rewrites)."""
+        grouped = {id(it) for g in self.groups for it in g.desktops + g.autostart}
+        for it in self.items:
+            if it.kind not in ("desktop", "autostart") or id(it) in grouped:
+                continue
+            g = self._export_group(it.path)
+            if g is None:
+                continue
+            typ = it.kf.get("Desktop Entry", "Type") if it.kf else None
+            if typ == "Application":
+                continue
+            if typ == "Service" and it.kind == "desktop":
+                names = {
+                    s.kf.get("D-BUS Service", "Name")
+                    for s in g.services
+                    if s.name in g.exported_services and s.kf is not None
+                }
+                try:
+                    kf = self.rewrite_desktop(g, it, names)
+                except (ExecParseError, BuildError, exports_mod.ExportError) as e:
+                    self._export_remove(g, it.output, it.rel, f"desktop file removed: {e}")
+                    continue
+                self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, it.export_notes)
+                continue
+            why = (
+                "autostart entry removed: Type is not Application"
+                if it.kind == "autostart"
+                else f"desktop file removed: Type={typ} is neither Application nor Service"
+            )
+            self._export_remove(g, it.output, it.rel, why)
+        for o in self.oti:
+            # Flatpak exports only *.desktop from share/applications: a
+            # package's mimeapps.list or defaults.list would pick default
+            # handlers for the host
+            for rel, p, _direct in self._export_files(o, "share/applications"):
+                g = None if rel.endswith(".desktop") else self._export_group(p)
+                if g is not None:
+                    self._export_remove(
+                        g, o, rel, "only *.desktop files are exported from share/applications"
+                    )
+            self._plan_mime(o)
+            self._plan_search_providers(o)
+            self._plan_krunner(o)
+
+    def _plan_mime(self, o):
+        """share/mime: packages/*.xml rewritten (rewrite_mime_xml); the
+        generated database (mime.cache, globs2, magic, per-type files) is
+        removed. Flatpak exports share/mime/packages only."""
+        generated = {}
+        for rel, p, _direct in self._export_files(o, "share/mime"):
+            g = self._export_group(p)
+            if g is None:
+                continue
+            if os.path.dirname(rel) == "share/mime/packages" and rel.endswith(".xml"):
+                try:
+                    text, notes = exports_mod.rewrite_mime_xml(self.read_export(p))
+                except exports_mod.ExportError as e:
+                    self._export_remove(g, o, rel, f"MIME package removed: {e}")
+                    continue
+                self.add_write(o, rel, text)
+                self._export_note(g, o, rel, notes)
+            else:
+                self.add_remove(o, rel)
+                generated.setdefault(id(g), (g, []))[1].append(rel)
+        for g, rels in generated.values():
+            why = (
+                f"MIME database files removed ({len(rels)}): only share/mime/packages/*.xml"
+                " is exported; the profile regenerates the database"
+            )
+            log(f"share/mime: {why}")
+            g.dropped.append({"kind": "other", "value": "share/mime", "reason": why})
+            self.exports.extend(
+                {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+                for rel in rels
+            )
+
+    def _plan_search_providers(self, o):
+        """GNOME Shell search providers: DefaultDisabled=true; the provider
+        must name one of the group's desktop IDs and a bus name it may own."""
+        for rel, p, direct in self._export_files(o, "share/gnome-shell/search-providers"):
+            g = self._export_group(p)
+            if g is None:
+                continue
+            if not direct or not rel.endswith(".ini"):
+                self._export_remove(g, o, rel, "not a search provider (*.ini)")
+                continue
+            try:
+                text, desktop_id, bus = exports_mod.sanitise_search_provider(self.read_export(p))
+            except exports_mod.ExportError as e:
+                self._export_remove(g, o, rel, f"search provider removed: {e}")
+                continue
+            ids = {it.desktop_id for it in g.desktops}
+            if getattr(g, "alias", None):
+                ids.add(g.alias)
+            if desktop_id not in ids:
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"search provider removed: DesktopId {desktop_id} is not {g.app_id}'s",
+                )
+                continue
+            if not self.service_exportable(g, bus):
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"search provider removed: {g.app_id} may not own BusName {bus}",
+                )
+                continue
+            self.add_write(o, rel, text)
+            self._export_note(g, o, rel, ["DefaultDisabled=true"])
+
+    def _plan_krunner(self, o):
+        """KRunner D-Bus plugins: named <appId>.* (or after a name the app
+        may own), sanitised like desktop entries without Exec, and pointing
+        KRunner only at a bus name the app may own."""
+        for rel, p, direct in self._export_files(o, "share/krunner/dbusplugins"):
+            g = self._export_group(p)
+            if g is None:
+                continue
+            fn = os.path.basename(rel)
+            if not direct or not fn.endswith(".desktop"):
+                self._export_remove(g, o, rel, "not a KRunner plugin (*.desktop)")
+                continue
+            prefixes = [g.app_id + ".*", *g.ctx.session_owns()]
+            if not exports_mod.name_matches_one_wildcard_prefix(fn[: -len(".desktop")], prefixes):
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"KRunner plugin removed: the file name is not {g.app_id}.* or a name"
+                    " the app may own",
+                )
+                continue
+            try:
+                text, notes = exports_mod.sanitise_desktop(self.read_export(p), keep_exec=False)
+            except exports_mod.ExportError as e:
+                self._export_remove(g, o, rel, f"KRunner plugin removed: {e}")
+                continue
+            kf = KeyFile(text)
+            svc = (kf.get("Desktop Entry", "X-Plasma-DBusRunner-Service") or "").strip()
+            ok = (
+                self.name_tree_ownable(g, svc[:-2])
+                if svc.endswith(".*")
+                else bool(svc) and self.service_exportable(g, svc)
+            )
+            if not ok:
+                self._export_remove(
+                    g,
+                    o,
+                    rel,
+                    f"KRunner plugin removed: {g.app_id} may not own"
+                    f" X-Plasma-DBusRunner-Service {svc or '(none)'}",
+                )
+                continue
+            kf.set("Desktop Entry", "X-Flatpak", g.app_id)
+            self.add_write(o, rel, kf.to_text())
+            self._export_note(g, o, rel, notes)
 
     def _is_group_bin_path(self, g, path):
         for it in g.bins:
@@ -3002,61 +3477,111 @@ class Plan:
                 return True
         return False
 
+    def _unit_of_group(self, g, name):
+        """`name` (or its template) is one of the group's own units."""
+        names = {u.name for u in g.units if u.dropin_of is None}
+        if "." not in name or name.rsplit(".", 1)[0].endswith("-"):
+            # a prefix drop-in directory (foo-.service.d) also applies to
+            # every unit foo-*.service of the host; a type one (service.d)
+            # to every service
+            return False
+        return name in names or unit_template_of(name) in names
+
     def rewrite_unit(self, g, it):
         """Return (new text, None) to rewrite, (None, reason) to drop the unit
         or drop-in, (False, None) to leave it.
 
-        Every command line (Exec*= in any section, drop-ins included) is
-        routed through the launcher as a whole (`launcher --profile P --
-        <line>`), so `sh -c "exec <app>"`, `env X=1 <app>` and inline host
-        commands (`/bin/sh -c '<payload>'`) run in the app's sandbox. Only
-        `kill`/`true`/`false` from the host's own bin directories stay
-        unwrapped (ExecReload=kill -HUP $MAINPID). A `|` (shell) line drops
-        the unit. ExecSearchPath= entries into the group are removed."""
+        The file is read with systemd's own line rules (unit_lines) and
+        written back normalised, so that what systemd runs is what was
+        checked here. Every command line (Exec*= in any section, drop-ins
+        included) is routed through the launcher as a whole (`launcher
+        --profile P -- <line>`), so `sh -c "exec <app>"`, `env X=1 <app>`
+        and inline host commands (`/bin/sh -c '<payload>'`) run in the app's
+        sandbox. Only `kill`/`true`/`false` from the host's own bin
+        directories stay unwrapped (ExecReload=kill -HUP $MAINPID). A `|`
+        (shell) line drops the unit. Directives outside UNIT_ALLOWED_KEYS
+        are removed (they would apply to the launcher before it sandboxes
+        anything, or write host files), and a drop-in for a unit the group
+        does not ship is dropped: it would change a host unit or start this
+        group's units from a host target."""
+        uname = it.name if it.dropin_of is None else it.dropin_of + ".d/" + it.name
+        if it.dropin_of is not None and not self._unit_of_group(g, it.dropin_of):
+            return None, f"drop-in for {it.dropin_of}, which is not a unit of {g.app_id}"
         roots = self.group_roots(g)
         bin_names = {b.name for b in g.bins}
-        lines = it.text.split("\n")
         changed = False
         bus_name = None
         unit_type = None
         out = []
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            # join continuation lines
-            while line.endswith("\\") and i + 1 < len(lines):
-                i += 1
-                line = line[:-1] + " " + lines[i]
-            i += 1
+        section = None
+        for line in unit_lines(it.text):
             s = line.strip()
-            if not s or s.startswith(("#", ";", "[")) or "=" not in s:
-                out.append(line)
+            if not s:
+                out.append("")
                 continue
+            if s.startswith("["):
+                section = s[1:-1] if s.endswith("]") else None
+                out.append(s)
+                continue
+            if "=" not in s or section is None:
+                continue  # systemd ignores it
             k, v = s.split("=", 1)
             k = k.strip()
             v = v.strip()
+            if section in UNIT_KEEP_SECTIONS or section.startswith("X-"):
+                out.append(f"{k}={v}")
+                continue
+            allowed = UNIT_ALLOWED_KEYS.get(section)
+            if k in EXEC_KEYS and allowed is not None:
+                if v:
+                    pm = re.match(r"^([-@:+!|]*)(.*)$", v)
+                    prefix, rest = pm.group(1), pm.group(2).lstrip()
+                    words = rest.split()
+                    first = words[0] if words else ""
+                    if not _unit_cmd_harmless(first, bin_names, roots):
+                        if "|" in prefix:
+                            return None, f"{k}={v} runs through a shell and cannot be sandboxed"
+                        if "@" in prefix:
+                            parts = rest.split(None, 2)
+                            rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
+                            prefix = prefix.replace("@", "")
+                        v = f"{prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
+                        changed = True
+                out.append(f"{k}={v}")
+                continue
+            if (
+                allowed is None
+                or k not in allowed
+                or (k.startswith("Standard") and v not in UNIT_STDIO_VALUES)
+            ):
+                g.dropped.append(
+                    {
+                        "kind": "systemd-unit",
+                        "value": f"{uname}: [{section}] {k}=",
+                        "reason": "unit directive removed: it would apply outside the sandbox",
+                    }
+                )
+                changed = True
+                continue
+            if k in UNIT_LISTEN_KEYS and not v.startswith("@") and ("/" in v or "%" in v):
+                # A socket path: systemd unlinks whatever is there (a
+                # file, or another program's socket, such as an agent's
+                # in the runtime directory) and listens in its place.
+                g.dropped.append(
+                    {
+                        "kind": "systemd-unit",
+                        "value": f"{uname}: [{section}] {k}={v}",
+                        "reason": "socket path removed: systemd would replace a host file or"
+                        " socket there",
+                    }
+                )
+                changed = True
+                continue
             if k == "BusName":
                 bus_name = v
             elif k == "Type":
                 unit_type = v
-            elif k == "ExecSearchPath" and mentions(v, roots):
-                changed = True
-                continue
-            elif k in EXEC_KEYS and v:
-                pm = re.match(r"^([-@:+!|]*)(.*)$", v)
-                prefix, rest = pm.group(1), pm.group(2).lstrip()
-                words = rest.split()
-                first = words[0] if words else ""
-                if not _unit_cmd_harmless(first, bin_names, roots):
-                    if "|" in prefix:
-                        return None, f"{k}={v} runs through a shell and cannot be sandboxed"
-                    if "@" in prefix:
-                        parts = rest.split(None, 2)
-                        rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
-                        prefix = prefix.replace("@", "")
-                    line = f"{k}={prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
-                    changed = True
-            out.append(line)
+            out.append(f"{k}={v}")
         if (
             unit_type == "dbus"
             and bus_name
@@ -3064,9 +3589,10 @@ class Plan:
             and not self.service_exportable(g, bus_name)
         ):
             return None, f"Type=dbus BusName not ownable by {g.app_id}"
-        if not changed:
+        text = "\n".join(out).strip("\n") + "\n"
+        if not changed and text == it.text:
             return False, None
-        return "\n".join(out), None
+        return text, None
 
     # -- host-loaded code and unit auto-enablement --------------------------
 
@@ -3094,6 +3620,30 @@ class Plan:
                     "kind": "systemd-unit",
                     "value": rel,
                     "reason": "unit auto-enablement link removed",
+                }
+            )
+
+    def plan_unit_dropin_aliases(self):
+        """A symlink `<name>.d` to another drop-in directory of a sandboxed
+        group applies that directory's (rewritten) drop-ins to the units
+        `<name>` names: removed unless `<name>` is one of the group's own
+        units (as rewrite_unit drops drop-ins for other units). `foo-.service.d`
+        would reach every host unit foo-*.service, `service.d` every
+        service."""
+        for o, rel, owner in self.unit_dropin_aliases:
+            g = self._live_owner_group(owner)
+            if g is None or self.owner_excluded(owner):
+                continue
+            name = os.path.basename(rel)[:-2]
+            if self._unit_of_group(g, name):
+                continue
+            self.add_remove(o, rel)
+            g.dropped.append(
+                {
+                    "kind": "systemd-unit",
+                    "value": rel,
+                    "reason": f"drop-in directory link for {name}, which is not a unit of"
+                    f" {g.app_id}",
                 }
             )
 
@@ -3362,6 +3912,20 @@ class Plan:
                 default = bool(ent["hostTheming"])
         return default
 
+    def dynamic_launcher(self, g):
+        """`options.dynamicLauncher`: on when an `apps.<key>.dynamicLauncher`
+        of the group (appId- or pname-keyed) or the global option says so."""
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        on = defaults.get("dynamicLauncher")
+        if on not in (None, True, False):
+            raise BuildError(f"options.dynamicLauncher: invalid value {on!r}")
+        for key, ent in self.override_entries(g):
+            v = ent.get("dynamicLauncher")
+            if v not in (None, True, False):
+                raise BuildError(f"apps.{key}.dynamicLauncher: invalid value {v!r}")
+            on = on or v
+        return bool(on)
+
     def group_host_theming(self, g):
         """For the manifest and the report: the profile's value, or (classify
         runs, no profile options) the value it would get."""
@@ -3406,10 +3970,14 @@ class Plan:
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
                 "broadGrants": list(g.broad_grants),
+                "userHomeGrants": list(g.user_home_grants),
+                "runtimeDirGrants": list(g.runtime_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),
                 "landlock": getattr(g, "landlock", None),
+                # profile options.dynamicLauncher (architecture.md 6.7)
+                "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "launcherDefault": g.launcher_default,
@@ -3433,6 +4001,14 @@ class Plan:
                 d["engine"] = self.engine_evidence(g)
             if g.gecko and not g.passthrough:
                 d["gecko"] = True
+            if g.userns and not g.passthrough:
+                d["userNamespaces"] = True
+                # the README's identity caveat, for the report's CHECK
+                ctx = getattr(g, "ctx", None)
+                d["userNamespacesIdentity"] = self.userns_identity_grants(
+                    g.profile
+                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None)
+                )
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
                 # builds no fhs profile section
@@ -3456,6 +4032,7 @@ class Plan:
             "unwrappedBins": self.unwrapped_bins,
             "droppedPropagated": self.dropped_propagated,
             "swept": self.swept,
+            "exports": self.exports,
             "ignoredMarkers": sorted(getattr(self, "ignored_markers", [])),
             "unsandboxedGui": self.unsandboxed_gui,
             "chromiumSandbox": self.chromium,

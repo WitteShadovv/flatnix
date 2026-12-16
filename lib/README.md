@@ -94,8 +94,11 @@ small DB in the same shape, used for edge cases.
   as the package's own ID (step 6a).
 * Host-escape grants of the Flathub entry (`context.strip_escape_grants`:
   `org.freedesktop.Flatpak`/`systemd1` on the session bus, `session-bus` and
-  `system-bus` sockets, container/VM engine sockets, writable
-  autostart/systemd/shell start-up locations) are dropped with a
+  `system-bus` sockets, container/VM engine sockets, writable locations a
+  host program runs or loads code from: start-up files, compositor, GTK,
+  dconf, git/ssh/gpg configs, shell extensions, browser profiles and
+  native-messaging manifests, the user's Flatpak and Steam client trees;
+  docs/architecture.md 5.3) are dropped with a
   `host-escape grant` reason; `apps.<name>.permissions` can grant them back.
 * An unknown filesystem mode suffix in a user override is a build error
   (Flatpak only warns and grants read-write); the DB layer keeps Flatpak's
@@ -129,6 +132,13 @@ small DB in the same shape, used for edge cases.
   the group's bins are pointed at the wrapper script, others are removed.
   Everything removed is listed in the manifest's `swept` and the profile's
   `match.dropped`.
+* Export sanitisation (architecture.md 5.4.1, `exports.py`): Flatpak's
+  export rules for what a sandboxed group exports. Desktop entries,
+  autostart entries and D-Bus services keep only Flatpak's allowed keys
+  (strict GKeyFile parsing, canonical output), `Type` must be Application
+  or Service, MIME packages lose `<magic>` and get glob weight 5, search
+  providers get `DefaultDisabled=true`, KRunner plugins are filtered by
+  name and bus name. Listed in the manifest's `exports`.
 * Electron apps (architecture.md 8.3), with `chromiumSandbox = "disabled"`:
   a layer `nix-electron:<reason>` adds `ELECTRON_DISABLE_SANDBOX=1` after
   nix-overrides when the Flathub `base` is

@@ -14,6 +14,7 @@
 #
 # Only the build-time subset is ported: nothing here touches the host.
 
+import fnmatch
 import re
 
 SHARES = ["network", "ipc"]
@@ -77,6 +78,48 @@ class ContextError(Exception):
 
 def is_valid_app_id(s):
     return isinstance(s, str) and len(s) <= 255 and APP_ID_RE.match(s) is not None
+
+
+def _ascii_control(s):
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in s)
+
+
+def is_keyfile_key_name(k):
+    """The launcher's keyfile::is_key_name: g_key_file_is_key_name narrowed
+    to names that survive g_key_file_to_data and a reload (no ASCII control
+    character, no leading '#'; a [locale] suffix of ASCII alphanumerics and
+    -_.@)."""
+    if _ascii_control(k) or k.startswith("#"):
+        return False
+    end = min([i for i in (k.find("="), k.find("["), k.find("]")) if i >= 0], default=len(k))
+    name, rest = k[:end], k[end:]
+    if not name or name.startswith(" ") or name.endswith(" "):
+        return False
+    if not rest:
+        return True
+    if not (rest.startswith("[") and rest.endswith("]")):
+        return False
+    loc = rest[1:-1]
+    return all((c.isascii() and c.isalnum()) or c in "-_.@" for c in loc)
+
+
+def is_valid_env_name(k):
+    """The launcher's context::is_valid_env_name: a name /.flatpak-info's
+    [Environment] group can hold as written (no '=', no '[')."""
+    return "=" not in k and "[" not in k and is_keyfile_key_name(k)
+
+
+def is_valid_policy_key(key):
+    """The launcher's context::is_valid_policy_key: SUBSYSTEM.KEY that
+    /.flatpak-info's [Policy SUBSYSTEM] group can hold and --add-policy
+    reads back."""
+    sub, sep, k = key.partition(".")
+    if not sep or not sub or "=" in sub:
+        return False
+    group = "Policy " + sub
+    if "[" in group or "]" in group or _ascii_control(group):
+        return False
+    return is_keyfile_key_name(k) and "[" not in k and "]" not in k
 
 
 def verify_dbus_name(name):
@@ -164,8 +207,10 @@ class Permission:
             if c not in self.conditionals:
                 self.conditionals.append(c)
         self.conditionals.sort()
-        if self.allowed:
-            assert not self.conditionals
+        # An unconditional grant can still carry conditionals here: Flatpak's
+        # deserialization swaps them back in when the bare name repeats
+        # (["if:x11:c", "x11", "x11"]). They are inert while allowed (the
+        # serializers and compute_allowed look at allowed first).
 
 
 class Permissions:
@@ -380,8 +425,10 @@ def unparse_filesystem_flags(path, mode):
         s += ":create"
     elif mode == MODE_NONE:
         s = "!" + s
-        if s.endswith("-reset"):
-            s = s[:-6] + ":reset"
+        # [+] only the host-reset marker is host:reset: a hidden path that
+        # merely ends in -reset is written as itself (the launcher's port)
+        if s == "!host-reset":
+            s = "!host:reset"
     return s
 
 
@@ -581,10 +628,14 @@ class Context:
             k, sep, v = value.partition("=")
             if k == "" or not sep:
                 raise ContextError(f"Invalid env format {value}")
+            if not is_valid_env_name(k):
+                raise ContextError(f"Invalid environment variable name {k!r}")
             self.env[k] = v
         elif opt == "unset-env":
             if "=" in value:
                 raise ContextError(f"Environment variable name must not contain '=': {value}")
+            if not is_valid_env_name(value):
+                raise ContextError(f"Invalid environment variable name {value!r}")
             self.env[value] = None
         elif opt in (
             "own-name",
@@ -611,6 +662,10 @@ class Context:
                 raise ContextError(f"--{opt} arguments must be in the form SUBSYSTEM.KEY=VALUE")
             if pv.startswith("!"):
                 raise ContextError(f'--{opt} values can\'t start with "!"')
+            if not is_valid_policy_key(key):
+                raise ContextError(
+                    f"--{opt}: {key!r} is not a SUBSYSTEM.KEY that /.flatpak-info can hold"
+                )
             self.apply_generic_policy(key, pv if opt == "add-policy" else "!" + pv)
         elif opt == "usb":
             q = parse_usb_query(value)
@@ -618,6 +673,20 @@ class Context:
         elif opt == "nousb":
             q = parse_usb_query(value)
             self.usb_hidden[q] = True
+        elif opt == "usb-list":
+            # flatpak_usb_parse_usb_list: lines ("#" starts a comment line)
+            # of ";"-separated queries, "!" marking a hidden one. Empty items
+            # are skipped as in Flatpak; an invalid query is an error
+            # (Flatpak skips it silently).
+            for line in value.split("\n"):
+                line = line.removesuffix("\r")
+                if line.startswith("#"):
+                    continue
+                for item in filter(None, line.split(";")):
+                    if item.startswith("!"):
+                        self.usb_hidden[parse_usb_query(item[1:])] = True
+                    else:
+                        self.usb_enumerable[parse_usb_query(item)] = True
         else:
             raise ContextError(f"Unsupported option --{opt}")
 
@@ -740,15 +809,21 @@ ACCEPTED_OPTIONS = [
     "remove-policy",
     "usb",
     "nousb",
+    "usb-list",
 ]
+
+# Options without a value. `--no-desktop` is deprecated and ignored by
+# Flatpak; it is accepted (and ignored) so finish-args copied from a
+# manifest keep working.
+NO_VALUE_OPTIONS = ["no-desktop"]
 
 
 def parse_finish_args(args, refuse=True):
     """Parse finish-args into a fresh Context (one override layer).
 
     Accepts "--opt=value" strings and the two-element form "--opt", "value".
-    Anything not in ACCEPTED_OPTIONS (including --env-fd, --usb-list-file,
-    --require-version) raises ContextError. With refuse=True, filesystems that
+    Anything not in ACCEPTED_OPTIONS or NO_VALUE_OPTIONS (including --env-fd,
+    --usb-list-file, --require-version) raises ContextError. With refuse=True, filesystems that
     flatnix refuses are an error too (user overrides, architecture.md 5.3)."""
     ctx = Context()
     i = 0
@@ -757,6 +832,9 @@ def parse_finish_args(args, refuse=True):
         a = args[i]
         if not isinstance(a, str) or not a.startswith("--"):
             raise ContextError(f"not an option: {a!r}")
+        if a[2:] in NO_VALUE_OPTIONS:
+            i += 1
+            continue
         name, sep, value = a[2:].partition("=")
         if name not in ACCEPTED_OPTIONS:
             raise ContextError(f"unsupported finish-arg {a}")
@@ -917,6 +995,11 @@ def load_db_entry(entry, dropped):
 
     for sub, keys in (entry.get("policy") or {}).items():
         for k, vals in (keys or {}).items():
+            if "." in sub or not is_valid_policy_key(f"{sub}.{k}"):
+                dropped.append(
+                    {"kind": "other", "value": f"policy {sub}.{k}", "reason": "invalid name"}
+                )
+                continue
             for v in vals:
                 ctx.apply_generic_policy(f"{sub}.{k}", v)
 
@@ -934,7 +1017,7 @@ def load_db_entry(entry, dropped):
     # [Environment] layout filter (layer 1 only).
     for k in list(ctx.env):
         v = ctx.env[k]
-        if k == "" or "=" in k or "\n" in k:
+        if not is_valid_env_name(k):
             dropped.append({"kind": "environment", "value": k, "reason": "invalid variable name"})
             del ctx.env[k]
         elif env_value_points_into_runtime(v):
@@ -964,6 +1047,23 @@ ESCAPE_BUS_NAMES = (
     "org.freedesktop.Flatpak",
     # StartTransientUnit on the user manager
     "org.freedesktop.systemd1",
+    # Desktop-shell and compositor services that run code or inject input
+    # for their caller (security audit 2026-12-16). Talking to a name
+    # reaches every interface of the connection that owns it, so the
+    # shell's own name is enough to reach its extension API.
+    # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
+    "org.gnome.Shell",
+    # Mutter remote desktop: keyboard and pointer input into any window
+    "org.gnome.Mutter.RemoteDesktop",
+    # KWin: /Scripting loads scripts that call D-Bus as KWin
+    "org.kde.KWin",
+    "org.kde.kwin",
+    # Plasma shell: evaluateScript
+    "org.kde.plasmashell",
+    # KLauncher: starts programs; KRunner: runs commands
+    "org.kde.klauncher5",
+    "org.kde.klauncher6",
+    "org.kde.krunner",
 )
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
@@ -972,21 +1072,178 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
-# writable host locations whose contents the host executes later
-_PERSIST_FS_RE = re.compile(
-    r"^(xdg-config|~/\.config)/(autostart|systemd|environment\.d)(/|$)"
-    r"|^(xdg-data|~/\.local/share)/(applications|systemd)(/|$)"
-    r"|^~/\.(bashrc|bash_profile|profile|zshrc|zprofile|zshenv)$"
+# Writable host locations whose contents host programs execute or load
+# later, by base directory: a grant of one of them, of something below one,
+# or of a directory between the base and one of them is an escape. (A grant
+# of a whole base directory, xdg-config or xdg-data or home, is reported as
+# a broad grant instead: BROAD_FILESYSTEMS.)
+PERSIST_LOCATIONS = {
+    "home": (
+        # shell, X and PAM start-up files
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+        ".xprofile",
+        ".xinitrc",
+        ".xsession",
+        ".xsessionrc",
+        ".pam_environment",
+        # on PATH in many setups
+        ".local/bin",
+        # git's pager/fsmonitor/hooksPath, ssh's ProxyCommand/Match exec,
+        # gpg-agent's pinentry-program
+        ".gitconfig",
+        ".ssh",
+        ".gnupg",
+        # more shell start-up files, programs on PATH in many setups
+        ".bashrc.d",
+        ".kshrc",
+        ".mkshrc",
+        "bin",
+        # browser and mail client profiles (extensions, native-messaging
+        # manifests, user.js)
+        ".mozilla",
+        ".librewolf",
+        ".waterfox",
+        ".floorp",
+        ".thunderbird",
+        # window manager configuration with exec lines
+        ".i3",
+    ),
+    "xdg-config": (
+        "autostart",
+        "systemd",
+        "environment.d",
+        "plasma-workspace",
+        "git",
+        "fish",
+        "autostart-scripts",
+        "uwsm",
+        # GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell
+        # extensions)
+        "gtk-3.0",
+        "xsettingsd",
+        "dconf",
+        "gnupg",
+        # compositor and window manager configuration with exec lines
+        "sway",
+        "niri",
+        "hypr",
+        "labwc",
+        "river",
+        "i3",
+        "openbox",
+        "wayfire.ini",
+        # audio, VR and overlay configuration that runs programs or loads
+        # libraries
+        "pipewire",
+        "wireplumber",
+        "openxr",
+        "openvr",
+        "MangoHud",
+        "libinput-gestures.conf",
+        # browser profiles (extensions, native-messaging manifests)
+        "chromium",
+        "chrome",
+        "google-chrome*",
+        "BraveSoftware",
+        "microsoft-edge*",
+        "vivaldi*",
+        "opera*",
+        "mozilla",
+        "librewolf",
+    ),
+    "xdg-data": (
+        "applications",
+        "systemd",
+        # session-bus activation files
+        "dbus-1",
+        "gnome-shell/extensions",
+        # Flatpak's user installation: exports and overrides
+        "flatpak",
+        "kservices5",
+        "kservices6",
+        "kio/servicemenus",
+        "plasma",
+        "kwin",
+        "nautilus/scripts",
+        # shell and file manager extensions, shell completions
+        "gnome-shell",
+        "cinnamon",
+        "nautilus-python",
+        "bash-completion",
+        "zsh",
+    ),
+}
+
+# Grants that reach a location the host runs code from wherever they are:
+# native-messaging manifests (also under another app's ~/.var/app/<id>),
+# and the Steam client's own tree (steam.sh and the client), not its
+# libraries.
+_PERSIST_ANYWHERE_RE = re.compile(
+    r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)$"
 )
+
+
+def _home_relative(fs):
+    """(base, relative path) of a filesystem key in the home directory:
+    base is xdg-config, xdg-data (default locations included) or home; None
+    for anything else."""
+    if fs in ("xdg-config", "~/.config"):
+        return "xdg-config", ""
+    if fs in ("xdg-data", "~/.local/share"):
+        return "xdg-data", ""
+    if fs in ("home", "~/.local"):
+        return "home", ""  # whole, or every base at once: broad
+    for pre, base in (
+        ("xdg-config/", "xdg-config"),
+        ("xdg-data/", "xdg-data"),
+        ("~/.config/", "xdg-config"),
+        ("~/.local/share/", "xdg-data"),
+        ("~/", "home"),
+    ):
+        if fs.startswith(pre):
+            return base, fs[len(pre) :]
+    return None
+
+
+def persist_location(fs):
+    """The PERSIST_LOCATIONS entry that grant `fs` reaches (as `base/rel`),
+    or None."""
+    hr = _home_relative(fs)
+    if hr is None or hr[1] == "":
+        return None
+    base, rel = hr
+    locs = list(PERSIST_LOCATIONS[base])
+    if base == "home":
+        locs += [".config/" + x for x in PERSIST_LOCATIONS["xdg-config"]]
+        locs += [".local/share/" + x for x in PERSIST_LOCATIONS["xdg-data"]]
+    parts = rel.split("/")
+    for loc in locs:
+        lp = loc.split("/")
+        n = min(len(parts), len(lp))
+        # the location, something below it, or a directory above it (a
+        # `*` in a location matches within one path component)
+        if all(fnmatch.fnmatchcase(parts[i], lp[i]) for i in range(n)):
+            return f"{base}/{loc}"
+    return None
 
 
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name` or one of its sub-names."""
-    if granted.endswith(".*"):
-        pre = granted[:-2]
-        return name == pre or name.startswith(pre + ".")
-    return granted == name
+    applies to `name`, to one of its sub-names, or lies below `name`."""
+    pre = granted[:-2] if granted.endswith(".*") else granted
+    if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
+        return True
+    return pre == name or pre.startswith(name + ".")
 
 
 def escape_filesystem_reason(fs, mode):
@@ -996,8 +1253,12 @@ def escape_filesystem_reason(fs, mode):
         return None
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
-    if mode != MODE_RO and _PERSIST_FS_RE.match(fs):
-        return "writable autostart/systemd/shell start-up location"
+    if mode != MODE_RO:
+        loc = persist_location(fs)
+        if loc:
+            return f"writable location whose contents the host runs or loads ({loc})"
+        if _PERSIST_ANYWHERE_RE.match(fs):
+            return "writable location whose contents the host runs or loads"
     return None
 
 
@@ -1022,7 +1283,7 @@ def strip_escape_grants(ctx, dropped):
         pol = ctx.session_bus[name]
         if pol in ("talk", "own") and any(_bus_name_covers(name, n) for n in ESCAPE_BUS_NAMES):
             del ctx.session_bus[name]
-            note("bus-name", f"{name}={pol}", "runs commands on the host")
+            note("bus-name", f"{name}={pol}", "runs commands or code on the host")
     for s in ESCAPE_SOCKETS:
         p = ctx.sockets.table.get(s)
         if p is not None and (p.allowed or p.conditionals):
@@ -1041,7 +1302,19 @@ def strip_escape_grants(ctx, dropped):
 # system. Kept (about a quarter of Flathub uses one and many apps need them
 # to open arbitrary files), but listed in the manifest and the report as
 # `broadGrants` so that they can be narrowed with apps.<name>.permissions.
-BROAD_FILESYSTEMS = ("host", "host-os", "host-root", "home")
+# The whole configuration and data directories hold the PERSIST_LOCATIONS
+# too (security audit 2026-12-16).
+BROAD_FILESYSTEMS = (
+    "host",
+    "host-os",
+    "host-root",
+    "home",
+    "xdg-config",
+    "xdg-data",
+    "~/.config",
+    "~/.local",
+    "~/.local/share",
+)
 
 
 def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
@@ -1052,6 +1325,55 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
         for k, m in ctx.filesystems.items()
         if k in keys and m != MODE_NONE
     ]
+
+
+# Filesystem grants that reach into the home directory, where unsandboxed
+# programs of the same configuration keep their data too (README.md,
+# "Sharing data with unsandboxed programs"). Which host program reads which
+# path is not known at build time, so every writable one an apps.<name>
+# entry adds is listed (`userHomeGrants`) and the report says CHECK.
+# xdg-run (the runtime directory) and the host-os/host-etc trees are not the
+# home directory.
+HOME_FILESYSTEMS = ("home", "host", "host-root")
+
+
+def home_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling) is, or contains,
+    a location in the home directory."""
+    prefix = fs.split("/", 1)[0]
+    return (
+        fs in HOME_FILESYSTEMS
+        or fs.startswith("~/")
+        or prefix in XDG_USER_DIR_PREFIXES
+        or prefix in XDG_DIR_PREFIXES
+    )
+
+
+def writable_home_grants(ctx):
+    """{filesystem: mode} of the writable home grants of `ctx`."""
+    return {
+        k: m
+        for k, m in ctx.filesystems.items()
+        if m in (MODE_RW, MODE_CREATE) and home_filesystem(k)
+    }
+
+
+def runtime_dir_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling) is, or lies in,
+    the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...` or an absolute
+    /run/user/<uid>/... path."""
+    if fs == "xdg-run" or fs.startswith("xdg-run/"):
+        return True
+    return fs.startswith("/") and bool(_RUN_USER_SUB_RE.match(canonical_host_path(fs)))
+
+
+def runtime_dir_grants(ctx):
+    """{filesystem: mode} of the runtime-directory grants of `ctx`, read-only
+    ones included: connect() on a socket works through a read-only bind
+    mount, so `:ro` does not keep an app from a host service's socket."""
+    return {
+        k: m for k, m in ctx.filesystems.items() if m != MODE_NONE and runtime_dir_filesystem(k)
+    }
 
 
 # ---------------------------------------------------------------------------
