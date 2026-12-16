@@ -51,11 +51,14 @@ tests/probe/                      sandbox probe and the differential harness
 ```
 flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
 flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
+flatnix-run --show-permissions [--file-access <path>] (--profile <profile.json> | <appId>)
+flatnix-run --file-access <path> (--profile <profile.json> | <appId>)
 flatnix-run --check-profile <profile.json>...
 flatnix-run --version | --help
 ```
 
-* `--profile` is required. If no `<cmd>` is given, `profile.command.default`
+* `--profile` is required, except with `--show-permissions` and
+  `--file-access`. If no `<cmd>` is given, `profile.command.default`
   is used. A `<cmd>` without `/` is resolved against `command.path`. The
   command must pass the acceptance rule in profile-schema.md §2.
 * `--file-forwarding` works as in `flatpak run --file-forwarding`. Arguments
@@ -67,6 +70,19 @@ flatnix-run --version | --help
   `cli` object, cli-sandbox.md §6.3); otherwise exit 125. It overrides the
   profile's project rule for this launch (relative to the cwd); the C1
   refusals still apply. `flatnix-shell DIR` passes it.
+* `--show-permissions` prints the effective permissions in the format of
+  `flatpak info --show-permissions` (a keyfile on stdout): the profile's,
+  then the runtime overrides (when enabled), the restrictions of Flatpak's
+  override files and the X11 policy, applied by the launch's own code.
+  `--file-access <path>` prints `hidden`, `read-only` or `read-write` like
+  `flatpak info --file-access` (relative paths from the cwd; refused for
+  cli profiles). Both together print the permissions first. The app is
+  given by `--profile` or by app ID, looked up as
+  `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS` and
+  `/run/current-system/sw/share` (it must resolve into the Nix store). No
+  other option is accepted with them. Nothing is created on the host; a
+  broken override file is exit 125 as for a launch (architecture.md §6.11,
+  §6.16).
 * Exit status: when the launch succeeds, the status is the sandboxed
   command's (bwrap passes it through; 128+N if it died of signal N). The
   launcher stays running as bwrap's parent, forwards SIGTERM, SIGINT,
@@ -248,12 +264,15 @@ of the wrapper's primary output):
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
       },
-      "landlock": "auto"               // effective options.landlock
+      "landlock": "auto",              // effective options.landlock
+      // "userNamespaces": true        // apps.<name>.allowUserNamespaces (absent: off)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "droppedPropagated": [],
   "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
+  "exports": [],                      // export sanitisation (architecture.md 5.4.1):
+                                      //  [{ output, file, action: "sanitised"|"removed", appId, detail }]
   "ignoredMarkers": [],               // system-component marker files that start nothing of the package
   "unsandboxedGui": [],               // passthrough system or desktop component: its qualifying desktop entries
   "chromiumSandbox": [],              // where a Chromium/Electron sandbox helper was found
@@ -290,6 +309,7 @@ of the wrapper's primary output):
     , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
     , x11 ? null                  # X11 policy of this app (null: options.x11)
     , landlock ? null             # Landlock scoping of this app (null: options.landlock)
+    , allowUserNamespaces ? false # profile options.userNamespaces (README "Firefox-based browsers"); opt-in only
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
@@ -366,7 +386,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
-    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; }; };
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; allowUserNamespaces; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { … }; };
@@ -441,7 +461,7 @@ names under `security.flatnix`.
 | `enable` | bool | `false` | turn on wrapping |
 | `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` and `bin/flatnix-spawn` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
-| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` variants |
+| `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` and 16 flatnix-only `nsnomount` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
 | `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
 | `userLaunchers` | list of packages | `[ ]` | launcher packages the configuration wrote (architecture.md §5.1.2), compared by store path; Home Manager adds its `xdg.desktopEntries` (in the Home Manager module the NixOS list comes first) |
@@ -484,6 +504,7 @@ names under `security.flatnix`.
 | `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
+| `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; README "Firefox-based browsers"); never set by flatnix; a build error with `chromiumSandbox = "zypak"`; report `CHECK` |
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
 enabled `cli` entry with its grants (`CHECK` for the Nix daemon, user
@@ -566,11 +587,18 @@ the port of Flatpak's option parser (`flatnix-mkprofile parse-finish-args`):
 `--env=K=V`, `--unset-env=K`, `--own-name=`, `--talk-name=`,
 `--no-talk-name=`, `--system-own-name=`, `--system-talk-name=`,
 `--system-no-talk-name=`, `--a11y-own-name=`, `--add-policy=S.K=V`,
-`--remove-policy=S.K=V`, `--usb=`, `--nousb=`. Stricter than Flatpak, an
-`--env`/`--unset-env` name or an `S.K` of `--add-policy`/`--remove-policy`
-must be a name `/.flatpak-info` can hold as written (docs/profile-schema.md,
-`environment`). Anything else, including
-`--env-fd`, `--usb-list-file` and `--require-version`, is refused: by the
+`--remove-policy=S.K=V`, `--usb=`, `--nousb=`, `--usb-list=`, and
+`--share-if=`. Stricter than Flatpak, an `--env`/`--unset-env`
+name or an `S.K` of `--add-policy`/`--remove-policy` must be a name
+`/.flatpak-info` can hold as written (docs/profile-schema.md,
+`environment`). `--usb-list=` takes Flatpak's list syntax (lines, `#`
+comment lines, `;`-separated queries, `!` for a hidden one); an invalid
+query in it is an error (Flatpak skips it), empty items are skipped.
+`--no-desktop` (no value) is accepted and ignored, as Flatpak ignores it.
+Anything else, including `--env-fd` (an fd number means nothing in a Nix
+option; use `--env=`), `--usb-list-file` (read the file at evaluation
+time instead: `"--usb-list=${builtins.readFile ./usb-devices}"`) and
+`--require-version`, is refused: by the
 module option type at evaluation time (`permissions` is a list of "Flatpak
 finish-arg string"), and by the builder as a **build error** that names the
 offending app and string (e.g. for direct `wrapPackage` calls). Refused filesystems (architecture.md
@@ -661,7 +689,8 @@ implementation.
 
 * per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
   `chromiumKind`: `"chromium"` \| `"electron"` \| absent; `gecko`: `true` \|
-  absent (report `NOTE`); `engine`: the evidence of the engine detection
+  absent (report `NOTE`); `userNamespaces`: `true` \| absent
+  (`apps.<name>.allowUserNamespaces`, report `CHECK`); `engine`: the evidence of the engine detection
   (spawn.md §6.5) or absent;
   `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
 * new passthrough reason `chromium-own-sandbox` (policy

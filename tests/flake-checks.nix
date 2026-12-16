@@ -193,7 +193,7 @@ in
   inherit (p) options-doc;
 
   # ------------------------------------------------------------- seccomp
-  # The 32 filters (16 Flatpak, 16 flatnix-only userns), then tests/run.sh's behavioural checks of every filter
+  # The 48 filters (16 Flatpak, 16 flatnix-only userns, 16 flatnix-only nsnomount), then tests/run.sh's behavioural checks of every filter
   # under bwrap inside the build sandbox (needs unprivileged userns in the
   # builder, which the Nix sandbox provides).
   inherit (p) seccomp-filters;
@@ -407,6 +407,39 @@ in
       enabled.config.system.build.flatnixReport.flatnix.sections == [ ]
     ) "eval-desktop-components: report sections without Home Manager";
     evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
+
+  # The eval-time check of apps.<name>.permissions (interfaces.md 5.3): the
+  # options the build-time parser accepts, and no others.
+  eval-finish-arg-type =
+    let
+      inherit
+        (import ../modules/common-options.nix {
+          inherit lib pkgs;
+          variant = "nixos";
+        })
+        finishArgType
+        ;
+      good = [
+        "--share-if=network:has-wayland"
+        "--socket-if=wayland:true"
+        "--device-if=usb:has-usb-device"
+        "--allow-if=bluetooth:false"
+        "--usb-list=vnd:0fd9;!all;"
+        "--usb-list=# devices\ncls:0e:*\n"
+        "--no-desktop"
+      ];
+      bad = [
+        "--env-fd=3"
+        "--usb-list-file=/x"
+        "--require-version=1.0"
+        "--no-desktop=1"
+        "--share"
+        "--share-if"
+      ];
+      wrong = lib.filter (s: !finishArgType.check s) good ++ lib.filter finishArgType.check bad;
+    in
+    assert lib.assertMsg (wrong == [ ]) "eval-finish-arg-type: misjudged ${toString wrong}";
+    evalCheck "eval-finish-arg-type" (toString good);
 
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
@@ -802,6 +835,57 @@ in
       }
     ) "eval-chromium-sandbox: explicit browsers = disabled ${builtins.toJSON espec.chromiumSandbox}";
     evalCheck "eval-chromium-sandbox" (builtins.toJSON dflt.chromiumSandbox);
+
+  # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"; opt-in
+  # only): the option reaches only that app's wrapper spec, every other
+  # wrapper (also another Gecko browser, firefox next to librewolf) has it
+  # off, it is false by default, and the module adds no warning or
+  # assertion for it (evaluation only: nothing is built).
+  eval-allow-userns =
+    let
+      specOf = sys: p: (sys.config.security.flatnix.wrapPackage p).flatnixSpec;
+      withBrowsers =
+        apps:
+        mkSystem (
+          { pkgs, ... }:
+          {
+            security.flatnix = {
+              enable = true;
+              inherit apps;
+            };
+            environment.systemPackages = [
+              pkgs.librewolf
+              pkgs.firefox
+            ];
+          }
+        );
+      on = withBrowsers { librewolf.allowUserNamespaces = true; };
+      off = withBrowsers { };
+      failed = map (a: a.message) (lib.filter (a: !a.assertion) on.config.assertions);
+      ov = spec: lib.mapAttrs (_: e: e.allowUserNamespaces) spec.overrides;
+      lw = specOf on pkgs.librewolf;
+      others = map ov [
+        (specOf on pkgs.firefox)
+        (specOf on pkgs.gnome-calculator)
+        (specOf off pkgs.librewolf)
+        (specOf off pkgs.firefox)
+      ];
+      appOpts = enabled.options.security.flatnix.apps.type.getSubOptions [ ];
+    in
+    assert lib.assertMsg (
+      appOpts.allowUserNamespaces.default == false
+    ) "eval-allow-userns: apps.<name>.allowUserNamespaces is not false by default";
+    assert lib.assertMsg (
+      ov lw == { librewolf = true; }
+    ) "eval-allow-userns: librewolf overrides ${builtins.toJSON (ov lw)}";
+    assert lib.assertMsg (lib.all (
+      o: lib.all (v: v == false) (lib.attrValues o)
+    ) others) "eval-allow-userns: set for another app: ${builtins.toJSON others}";
+    assert lib.assertMsg (failed == [ ]) "eval-allow-userns: assertions fail: ${toString failed}";
+    assert lib.assertMsg (
+      on.config.warnings == off.config.warnings
+    ) "eval-allow-userns: new warnings: ${toString on.config.warnings}";
+    evalCheck "eval-allow-userns" (builtins.toJSON (ov lw));
 
   # The standalone Home Manager host-portal check, run: a foreign
   # org.freedesktop.portal.Flatpak.service in $XDG_DATA_DIRS is found, the

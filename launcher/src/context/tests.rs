@@ -96,6 +96,30 @@ fn finish_args_translation() {
 }
 
 #[test]
+fn usb_list_and_no_desktop() {
+    let c = parse_finish_args(&[
+        "--no-desktop",
+        "--usb=vnd:0fd9",
+        "--usb-list=# comment;vnd:dead\nvnd:0fd9;!all;;cls:0e:*\r\n!dev:1234+vnd:beef",
+    ])
+    .unwrap();
+    assert_eq!(c.usb_enumerable, vec!["vnd:0fd9".to_string(), "cls:0e:*".to_string()]);
+    assert_eq!(c.usb_hidden, vec!["all".to_string(), "dev:1234+vnd:beef".to_string()]);
+    // the same as the separate options; `--no-desktop` changes nothing
+    let d = parse_finish_args(&[
+        "--usb=vnd:0fd9",
+        "--nousb=all",
+        "--usb=cls:0e:*",
+        "--nousb=dev:1234+vnd:beef",
+    ])
+    .unwrap();
+    assert_eq!(c, d);
+    for bad in ["--usb-list=vnd:0fd9;bogus", "--usb-list=!", "--no-desktop=1"] {
+        assert!(parse_finish_args(&[bad]).is_err(), "{} should fail", bad);
+    }
+}
+
+#[test]
 fn finish_args_errors() {
     for bad in [
         "--socket=bogus",
@@ -274,6 +298,36 @@ fn seccomp_names() {
     assert_eq!(
         seccomp_filter_name(FEATURE_DEVEL | FEATURE_MULTIARCH | FEATURE_BLUETOOTH | FEATURE_CANBUS),
         "devel-multiarch-bluetooth-canbus"
+    );
+}
+
+#[test]
+fn seccomp_names_userns() {
+    // the flatnix-only flag, last in the order (seccomp/filters.nix); off:
+    // exactly Flatpak's name
+    for f in [0, FEATURE_DEVEL, FEATURE_MULTIARCH | FEATURE_CANBUS] {
+        assert_eq!(seccomp_filter_name_userns(f, None), seccomp_filter_name(f));
+    }
+    assert_eq!(seccomp_filter_name_userns(0, Some("userns")), "userns");
+    assert_eq!(
+        seccomp_filter_name_userns(FEATURE_PER_APP_DEV_SHM, Some("userns")),
+        "userns"
+    );
+    assert_eq!(
+        seccomp_filter_name_userns(FEATURE_DEVEL, Some("userns")),
+        "devel-userns"
+    );
+    assert_eq!(
+        seccomp_filter_name_userns(
+            FEATURE_DEVEL | FEATURE_MULTIARCH | FEATURE_BLUETOOTH | FEATURE_CANBUS,
+            Some("userns")
+        ),
+        "devel-multiarch-bluetooth-canbus-userns"
+    );
+    assert_eq!(seccomp_filter_name_userns(0, Some("nsnomount")), "nsnomount");
+    assert_eq!(
+        seccomp_filter_name_userns(FEATURE_DEVEL, Some("nsnomount")),
+        "devel-nsnomount"
     );
 }
 

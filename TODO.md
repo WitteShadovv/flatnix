@@ -25,9 +25,10 @@ Sections are ordered by the highest priority they contain.
 
 ## Export sanitisation (security)
 
-- [ ] **Desktop-entry and D-Bus service key allowlist** — port `allowed_desktop_entry_keys` (Flatpak's CVE-2026-97027 fix). Today all keys other than Exec, TryExec, DBusActivatable and X-Flatpak pass through, and types other than Application and Service are not refused (P1, M) [`wrap.py:1777-1806`; FP `common/flatpak-dir.c:311-360`]
-- [ ] **MIME package rewriting** — drop `<magic>` and force glob weight 5 in exported `share/mime/packages`, as `rewrite_mime_xml` does, so a package cannot take over file-type detection (P1, S) [`wrap.py:151`; FP `common/flatpak-dir.c:8591-8643`]
-- [ ] **Search providers disabled by default** — force `DefaultDisabled=true` in exported `gnome-shell/search-providers/*.ini`, and filter KRunner D-Bus plugins by name prefix and key allowlist, as Flatpak does (P1, S) [FP `common/flatpak-dir.c:400-410,8555-8556`]
+- [x] **Desktop-entry and D-Bus service key allowlist** — Flatpak's `allowed_desktop_entry_keys`, action and D-Bus key lists, `Type` Application/Service, `<Name>.service` file names, strict GKeyFile parsing with canonical output; autostart conditions become `Hidden=true` (arch §5.4.1; `lib/mkprofile/flatnix_mkprofile/exports.py`) (P1, M)
+- [x] **MIME package rewriting** — `<magic>` (and `*-deleteall`) dropped, glob weight 5, DTDs refused, generated database not exported (arch §5.4.1) (P1, S)
+- [x] **Search providers disabled by default** — `DefaultDisabled=true` plus own `DesktopId`/`BusName`; KRunner plugins filtered by name prefix (or owned name), key allowlist and an ownable `X-Plasma-DBusRunner-Service` (arch §5.4.1) (P1, S)
+- [ ] **Key-filter the other launch points** — KDE service menus, file-manager actions and contractor files are rewritten through the launcher but keep all their keys (Flatpak exports none of them) (P2, M) [arch §5.4.1]
 - [ ] **Name filter for icons, MIME and metainfo** — consider an app-ID prefix filter for these, while keeping desktop IDs as they are (P3, M) [arch §5.4]
 
 ## `flatpak` shim and portals that write `flatpak run`
@@ -55,14 +56,15 @@ Sections are ordered by the highest priority they contain.
 
 ## Permissions and overrides
 
-- [ ] **Effective-permissions view** — a launch-time equivalent of `flatpak info --show-permissions` (and `--file-access`) that includes runtime and Flatpak overrides (P1, S) [arch §6.10]
-- [ ] **Fail closed on malformed Flatpak override files** — today a broken file is ignored with a warning, so a user's restriction (for example `!network`) is silently lost. Flatpak aborts the launch (P2, S) [`launcher/src/run/mod.rs:1533-1536`]
-- [ ] **Accept `--share-if` in the Nix option type** — add it to `acceptedFinishArgs` so README:400 ("-if forms") is true (P2, S) [`modules/common-options.nix:44-71`]
+- [x] **Effective-permissions view** — `flatnix-run --show-permissions` and `--file-access` (arch §6.16)
+- [ ] **`flatpak info --show-permissions` / `--file-access` in the flatpak shim** — map the app ID through the shim's index and run `flatnix-run --profile <p> --show-permissions [--file-access <path>]`; `flatnix-run` itself is not on `PATH` (P2, S) [after `feat/flatpak-shim`; arch §6.16]
+- [x] **Fail closed on malformed Flatpak override files** — a broken or unreadable file aborts the launch (arch §6.11)
+- [x] **Accept `--share-if` in the Nix option type** — and `--usb-list`, `--no-desktop` (`eval-finish-arg-type`)
 - [ ] **Graduate runtime overrides** — add the `host.json` switch, the shim `override` subcommand with `--show`/`--reset`, and decide on Flatpak-dir compatibility. Then reconsider the default (P2, M) [rm2 §5]
 - [ ] **Override writer / Flatseal grants** — a supported way for users to grant per app without a rebuild. Today Flatseal cannot list flatnix apps and its grants are ignored (P2, M) [rm2 §5, open questions]
 - [ ] **Per-run CLI options** — `--command`, context options, `--cwd`, `--die-with-parent`, `--devel` and per-run bus toggles in `flatnix-run` and the shim, where they do not weaken the declarative policy (P2, M) [`launcher/src/bin/flatnix-run.rs:38-95`]
 - [ ] **Document portal file access** — the FileChooser check asks the installed Flatpak of the same ID, not flatnix. Provide a flatnix answer (P2, M) [README Known gaps]
-- [ ] **Remaining finish-args** — `env-fd`, `usb-list`, `usb-list-file` and `no-desktop` in the launcher parser (P3, S) [`launcher/src/context/finish_args.rs:91-207`]
+- [x] **Remaining finish-args** — `usb-list` and `no-desktop` are accepted; `env-fd` and `usb-list-file` are refused by design (docs/interfaces.md 5.3)
 - [ ] **Global permissions option** — `security.flatnix.overrides` generating `/etc/flatnix/overrides/global` (P3, S) [rm2:358]
 - [ ] **Per-app `no-a11y-bus` and `no-documents-portal`** — today these are global options. Also align a11y proxying with Flatpak when there is no session bus (P3, S) [`modules/common-options.nix:774-788`; arch §6.10]
 - [ ] **Permission-store CLI** — test that `flatpak permission-*` and `document-*` work for flatnix IDs, then document them or add a thin wrapper (P3, S)
