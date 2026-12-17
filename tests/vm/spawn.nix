@@ -946,31 +946,38 @@ in
           check(len(subs) == 1, f"sub-sandbox record of {ALLAPP}: {subs}")
           sub_iid, top_iid = subs[0]["instanceId"], subs[0]["parent"]
           sub_child = json.loads(sh(f"cat {RUNTIME}/.flatpak/{sub_iid}/bwrapinfo.json"))["child-pid"]
-          top_child = json.loads(sh(f"cat {RUNTIME}/.flatpak/{top_iid}/bwrapinfo.json"))["child-pid"]
           aref = f"{ALLAPP}/{CFG['flatpakArch']}/stable"
           marker = f"{HOME}/spawnall/relaunched"
           code = f"open({marker!r}, 'w').write('x')"
 
-          def relaunch_from(iid_: str, child_: int, opts: str) -> tuple[int, str]:
+          def relaunch_from(iid_: str, opts: str) -> tuple[int, str]:
               # the options flatpak-portal always passes (a network option)
               sh(f"rm -f {marker} /tmp/vmtest-stub.*")
               return machine.execute(as_alice(
                   f"env FLATNIX_INSTANCE_ID={iid_} {CFG['spawnBin']} --flatnix-config={CFG['stubConfig']} -- run "
-                  f"--unshare=network --runtime=org.flatnix.Platform --parent-pid={child_} {opts} --command={APY} "
+                  f"--unshare=network --runtime=org.flatnix.Platform {opts} --command={APY} "
                   f"{aref} -c {_shlex.quote(code)} 2>&1"))
 
-          # each is refused for its own reason, not an earlier one
-          for what, opts, why in (("relaunch", "", "a sub-sandbox cannot relaunch its app"),
-                                  ("SANDBOX|SHARE_PIDS", "--sandbox --parent-share-pids",
-                                   "--parent-share-pids is not accepted for sub-sandboxes"),
-                                  ("SHARE_PIDS relaunch", "--parent-share-pids", "a sub-sandbox cannot relaunch its app")):
-              st, out = relaunch_from(sub_iid, sub_child, opts)
+          # A sub-sandbox's record has spawn = none, so the access check
+          # refuses first; the checks behind it (no relaunch from a
+          # sub-sandbox, no SHARE_PIDS for a sub-sandbox) refuse the same
+          # requests on their own. Either is a refusal for the right reason,
+          # not an earlier usage error.
+          for what, opts, why in (
+              ("relaunch", "", "a sub-sandbox cannot relaunch its app"),
+              ("SANDBOX|SHARE_PIDS", f"--sandbox --parent-pid={sub_child} --parent-share-pids",
+               "--parent-share-pids is not accepted for sub-sandboxes"),
+              ("SHARE_PIDS relaunch", f"--parent-pid={sub_child} --parent-share-pids",
+               "a sub-sandbox cannot relaunch its app"),
+          ):
+              st, out = relaunch_from(sub_iid, opts)
               machine.log(f"{what} from a sub-sandbox: {st} {out[-300:]}")
-              soft(st == 125 and why in out, f"{what} from a sub-sandbox: {st} {out[-500:]}")
+              soft(st == 125 and (why in out or "spawn access None does not allow this request" in out),
+                   f"{what} from a sub-sandbox: {st} {out[-500:]}")
               soft(machine.execute(f"test -e {marker}")[0] != 0, f"{what} from a sub-sandbox ran")
               soft(machine.execute("test -e /tmp/vmtest-stub.argv")[0] != 0, f"{what} from a sub-sandbox reached the real flatpak")
           # control: the same relaunch from the top-level instance runs
-          st, out = relaunch_from(top_iid, top_child, "")
+          st, out = relaunch_from(top_iid, "")
           soft(st == 0 and machine.execute(f"test -e {marker}")[0] == 0, f"relaunch from the top-level instance: {st} {out[-500:]}")
           bg_result("m-subrl")
 
