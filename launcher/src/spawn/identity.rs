@@ -94,11 +94,16 @@ pub fn check_runtime_dir(run_user: &str, rt: Option<&str>, uid: u32) -> Result<S
     Ok(real)
 }
 
+/// Open `name` below `dir` without following any link. Files are opened
+/// O_NONBLOCK: a FIFO put in place of a file is opened (and then refused by
+/// its type) instead of blocking the open; regular files ignore the flag
+/// (and openat2 refuses it with O_PATH).
 fn open_beneath(dir: &OwnedFd, name: &str, flags: i32) -> std::io::Result<OwnedFd> {
+    let nonblock = if flags & libc::O_PATH == 0 { libc::O_NONBLOCK } else { 0 };
     sys::openat2(
         dir.as_raw_fd(),
         name,
-        flags | libc::O_NOFOLLOW,
+        flags | libc::O_NOFOLLOW | nonblock,
         sys::RESOLVE_BENEATH_NOLINKS,
     )
 }
@@ -209,7 +214,7 @@ pub fn identify_in(host: &Host, req: &Request, env_id: Option<&str>, env_rt: Opt
     // bwrapinfo.json -> pidfd -> /proc/<pid>/root/.flatpak-info
     let bi =
         open_beneath(&inst, "bwrapinfo.json", libc::O_RDONLY).map_err(|e| refuse(format!("bwrapinfo.json: {}", e)))?;
-    let bi_data = sys::read_bounded(bi.as_raw_fd(), 64 << 10).map_err(|e| refuse(e.to_string()))?;
+    let bi_data = read_own_file(&bi, "bwrapinfo.json", Some(uid), 64 << 10)?;
     let child_pid = parse_child_pid(&bi_data)?;
     if let Some(pp) = req.parent_pid {
         if pp != child_pid {
@@ -226,7 +231,7 @@ pub fn identify_in(host: &Host, req: &Request, env_id: Option<&str>, env_rt: Opt
     let fi = sys::openat2(
         root.as_raw_fd(),
         "/.flatpak-info",
-        libc::O_RDONLY | libc::O_NOFOLLOW,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         sys::RESOLVE_CONFINED,
     )
     .map_err(|e| refuse(format!("caller /.flatpak-info: {}", e)))?;

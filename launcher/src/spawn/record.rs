@@ -216,10 +216,12 @@ pub fn read(real_rt: &str, id: &str) -> Result<Record> {
         return Err(Error::usage(format!("invalid instance id {:?}", id)));
     }
     let d = open_dir(real_rt, false).map_err(|e| Error::usage(format!("no instance records: {}", e)))?;
+    // O_NONBLOCK: a FIFO in place of the record is refused by its type
+    // below instead of blocking the open.
     let fd = sys::openat2(
         d.as_raw_fd(),
         &format!("{}.json", id),
-        libc::O_RDONLY | libc::O_NOFOLLOW,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         sys::RESOLVE_BENEATH_NOLINKS,
     )
     .map_err(|e| Error::usage(format!("instance {} has no record: {}", id, e)))?;

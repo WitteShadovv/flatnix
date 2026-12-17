@@ -156,8 +156,11 @@ pub fn parse_mountinfo(data: &[u8]) -> Result<Vec<String>> {
         let mut i = 0;
         while i < f.len() {
             if f[i] == b'\\' {
+                // exactly three octal digits (from_str_radix alone would
+                // also take a sign, as in `\+77`)
                 let oct = f
                     .get(i + 1..i + 4)
+                    .filter(|o| o.iter().all(|b| (b'0'..=b'7').contains(b)))
                     .and_then(|o| std::str::from_utf8(o).ok())
                     .and_then(|o| u8::from_str_radix(o, 8).ok())
                     .ok_or_else(|| refuse("caller mountinfo: bad escape"))?;
