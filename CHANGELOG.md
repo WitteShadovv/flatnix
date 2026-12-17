@@ -151,6 +151,16 @@ The first release (v1). Everything below is new.
   under `x11 = "deny"` (`apps.<name>.landlock = "off"` accepts the risk),
   and under `wayland-preferred` the launcher warns that the X server's
   abstract socket stays reachable.
+- On Linux 6.12 or later, where upstream Landlock has ABI 6, a launch
+  without Landlock warns on stderr and names the cause: Landlock is built
+  in but missing from `lsm=` (on NixOS, from `security.lsm`), the kernel
+  has no Landlock syscalls (built without `CONFIG_SECURITY_LANDLOCK`, or
+  a seccomp filter blocks them), or another probe error. On older
+  kernels, where running without Landlock is the normal case, it is a
+  debug line. The errors of `require` and of
+  `x11 = "deny"` with the network name the same cause, and
+  `landlock = "off"` silences the warning (security-tradeoffs.md 1.2;
+  `vm-landlock-unavailable`).
 - FHS mode for `buildFHSEnv` packages (`fhs.enable`, default on). flatnix
   builds the package's FHS root inside its own sandbox instead of running
   the package's bubblewrap script, without the host `/etc` or host
@@ -161,6 +171,15 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see [Steam](#steam)).
   The other game launchers stay excluded for now, and `steam-run` is
   sandboxed on request (`extraPackagesToWrap`).
+- The report says `CHECK` for every app whose profile turns on the
+  `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
+  filtered), not only for multi-arch FHS roots. It names the layers that
+  granted the filter: the matched Flathub entry, `nix-overrides`, the FHS
+  root or `apps.<name>.permissions` (manifest: `multiarch.from`). A
+  Flathub grant was written for Flathub's build, and the nixpkgs build may
+  be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
+  removes the filter and the `CHECK`
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -176,10 +195,22 @@ The first release (v1). Everything below is new.
   - The report marks such apps with a `CHECK` that also names the grants
     (`wayland`, `pulseaudio`, `xdg-run/pipewire-0` and others) through
     which a chrooted process could hide or forge its `/.flatpak-info`
-    towards services that identify clients by it.
+    towards services that identify clients by it. Only grants that reach
+    PipeWire, its PulseAudio server or a plain Wayland socket at their
+    default names are named; other paths under `/run` or the runtime
+    directory, such as `/run/udev`, are not. The `wayland` socket is left
+    out with `wayland.securityContext = "require"`.
   - Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`,
     `SHARE_PIDS`) are refused, and setting it together with
     `chromiumSandbox = "zypak"` is a build error.
+  - The decision advice (docs/apps.md, security-tradeoffs.md 1.1, the
+    option description) does not hinge on whether the host allows
+    unprivileged user namespaces: every flatnix host does, because the
+    NixOS module refuses `security.allowUserNamespaces = false` and a zero
+    `user.max_user_namespaces` or `kernel.unprivileged_userns_clone`. The
+    choice is the app's own content-process isolation against more kernel
+    surface for the whole app. The `eval-host-userns` check pins those
+    assertions.
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
@@ -594,6 +625,18 @@ The first release (v1). Everything below is new.
 - `db/README.md` states what is verified about the downloaded Flathub
   data: `summary.idx` is not signature-checked and the AppStream objects
   are not checksummed.
+- `just check-aliases` (`db/check_aliases.py`) checks the alias table
+  `lib/data/aliases.json` against Flathub (targets that are gone, end of
+  life or renamed) and the locked nixpkgs (pnames, desktop files and
+  programs that no longer exist, and unrelated packages behind a key). The
+  weekly database update pull request includes its report. Its first run
+  fixed 33 entries. Thunderbird now gets `org.mozilla.thunderbird`, the
+  release app, instead of following the old ID's rename to
+  `org.mozilla.thunderbird_esr`. Nheko gets `im.nheko.Nheko`, and `zoom`,
+  a Z-machine interpreter, no longer gets the Zoom client's ID through
+  `bin/zoom`. The `ark` pname alias is gone: it gave `ark`, posit-dev's
+  Jupyter kernel, KDE Ark's ID, and `kdePackages.ark` gets `org.kde.ark`
+  from its own AppStream file.
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling
@@ -718,6 +761,18 @@ Hardening against hostile packages:
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
   security context.
+- Some desktop shells serve several well-known names on one session-bus
+  connection, and xdg-dbus-proxy applies talk rights per connection.
+  Session-bus grants of these names are now narrowed to `see` plus call
+  and signal rules on the named service's own object paths, whoever wrote
+  the grant. This covers names of gnome-shell with mutter, kwin_wayland,
+  plasmashell and cinnamon with muffin, for example
+  `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver`,
+  `org.freedesktop.Notifications`, `com.canonical.Unity` and
+  `org.cinnamon.ScreenSaver`. An app ID whose implicit `--own=<appId>.*`
+  covers one of these names is refused at launch. `org.Cinnamon` and
+  `org.cinnamon.Muffin.RemoteDesktop` join the bus names that are not
+  taken from Flathub.
 - The X11 policy documentation
   ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
   the configuration guide, the `x11` option description) says that
@@ -730,3 +785,14 @@ Hardening against hostile packages:
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
   per-user profiles and of daemon builds on the host's loopback are
   documented.
+- Wayland without `wp_security_context_v1`: with
+  `wayland.securityContext = "auto"` the launcher still falls back to the
+  raw compositor socket, as Flatpak does, but now warns once per launch
+  when that socket offers privileged globals (screen capture, clipboard
+  access without focus, virtual input, layer shell, window and output
+  control) and names them. Compositors that offer none of them (GNOME,
+  Weston) and `"off"` print nothing; `"require"` still refuses to start.
+  The list holds protocol names only
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+  Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
+  headless cage next to sway.

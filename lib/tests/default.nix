@@ -1566,6 +1566,7 @@ let
         fhsCheck = true;
         # the root's metadata turned the multiarch filter on (report CHECK)
         fhsMultiarchFilter = fhsMulti;
+        multiarchFrom = if fhsMulti then [ "nix-fhs:multiarch" ] else null;
         closureExcludes = [ "${pkgs.bubblewrap}" ];
       };
       fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.launchers}/bin/fake-fhs \"$@\"";
@@ -1587,6 +1588,7 @@ let
         ];
         fhsCheck = true;
         fhsMultiarchFilter = false;
+        multiarchFrom = null;
       };
     };
 
@@ -1638,11 +1640,61 @@ let
         fi
         ${lib.optionalString fhsMulti ''
           jq -e '.packages[0].groups[0].fhs.multiarchFilter == true' ${r}/report.json
-          grep "io.example.FakeFhs " ${r}/report.txt | grep -qF "${multi}"
+          jq -e '.packages[0].groups[0].multiarch.from == ["nix-fhs:multiarch"]' ${r}/report.json
+          grep "io.example.FakeFhs " ${r}/report.txt | grep -qF "${multi} (granted by: nix-fhs:multiarch;"
+          # one multiarch CHECK per group
+          [ "$(grep "io.example.FakeFhs " ${r}/report.txt | grep -oF "multiarch seccomp filter is on" | wc -l)" = 1 ]
           grep -qF "socket families NOT filtered" ${r}/report.txt
         ''}
+        jq -e '.packages[1].groups[0].multiarch == null' ${r}/report.json
         jq -e '.packages[0].groups[0].fhs.multiarchFilter == false' ${rOff}/report.json
+        jq -e '.packages[0].groups[0].multiarch == null' ${rOff}/report.json
         if grep -qF "${multi}" ${rOff}/report.txt; then
+          echo "multiarch CHECK although the user removed the filter" >&2; exit 1
+        fi
+        touch $out
+      '';
+
+    # docs/security-tradeoffs.md 1.3: the multiarch CHECK also for a
+    # non-FHS package whose matched Flathub entry declares `multiarch`
+    # (RetroArch), naming the Flathub entry; a user --disallow=multiarch
+    # removes filter and CHECK; a match without the feature (VS Code) and
+    # an unknown app on the strict profile get none.
+    multiarch-report =
+      let
+        fakeRetro = pkgs.runCommand "fake-retroarch-1.0" { } (
+          script "retroarch"
+          + desktop {
+            id = "org.libretro.RetroArch";
+            exec = "retroarch %f";
+          }
+        );
+        r = fl.report { } [
+          fakeRetro
+          fakeCode
+          fakeOwnId
+        ];
+        rOff = fl.report {
+          overrides.fake-retroarch.permissions = [ "--disallow=multiarch" ];
+        } [ fakeRetro ];
+        multi = "CHECK: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch;";
+      in
+      pkgs.runCommand "flatnix-lib-multiarch-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        cat ${r}/report.txt ${rOff}/report.txt
+        g='.packages[0].groups[0]'
+        jq -e "$g.appId == \"org.libretro.RetroArch\" and $g.source == \"flathub\"" ${r}/report.json
+        jq -e "$g.multiarch.from == [\"flathub:org.libretro.RetroArch\"]" ${r}/report.json
+        grep "org.libretro.RetroArch" ${r}/report.txt | grep -qF "${multi}"
+        grep -qF "socket families NOT filtered" ${r}/report.txt
+        if grep -qF "FHS multi-arch root" ${r}/report.txt; then
+          echo "FHS wording for a package that is not FHS" >&2; exit 1
+        fi
+        # only the RetroArch group, once
+        [ "$(grep -oF "multiarch seccomp filter is on" ${r}/report.txt | wc -l)" = 1 ]
+        jq -e '.packages[1].groups[0].appId == "com.visualstudio.code" and .packages[1].groups[0].multiarch == null' ${r}/report.json
+        jq -e '.packages[2].groups[0].source == "strict" and .packages[2].groups[0].multiarch == null' ${r}/report.json
+        jq -e "$g.multiarch == null" ${rOff}/report.json
+        if grep -qF "multiarch seccomp filter" ${rOff}/report.txt; then
           echo "multiarch CHECK although the user removed the filter" >&2; exit 1
         fi
         touch $out
@@ -2991,6 +3043,56 @@ let
           };
         };
 
+    # The library refuses the binds the modules refuse (architecture.md
+    # 6.11): without the check, the profile would mount the raw session bus
+    # or X11 socket after the proxies. Evaluation only; the allowed
+    # `~/Games` bind is the `overrides` check above, which builds.
+    bind-refusals =
+      let
+        refusedDrv = w: !(builtins.tryEval w.drvPath).success;
+        bus = [ { src = "$XDG_RUNTIME_DIR/bus"; } ];
+        direct = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = bus;
+        };
+        viaOverrides = fl.mkWrapFn { overrides.swayimg.extraBinds = bus; } pkgs.swayimg;
+        # an app ID key applies to every wrapper
+        viaAppId = fl.mkWrapFn {
+          overrides."org.example.Other".extraBinds = bus;
+        } pkgs.swayimg;
+        x11 = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = [ { src = "/tmp/.X11-unix/X0"; } ];
+        };
+        tmpAncestor = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = [
+            {
+              src = "/tmp";
+              dest = "/mnt/tmp";
+            }
+          ];
+        };
+        allowed = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = [
+            {
+              src = "~/Games";
+              mode = "rw";
+            }
+          ];
+        };
+      in
+      assert lib.assertMsg (refusedDrv direct) "bind-refusals: wrapPackage binds $XDG_RUNTIME_DIR/bus";
+      assert lib.assertMsg (refusedDrv viaOverrides)
+        "bind-refusals: mkWrapFn overrides.<pname> binds $XDG_RUNTIME_DIR/bus";
+      assert lib.assertMsg (refusedDrv viaAppId)
+        "bind-refusals: mkWrapFn overrides.<appId> binds $XDG_RUNTIME_DIR/bus";
+      assert lib.assertMsg (refusedDrv x11) "bind-refusals: wrapPackage binds /tmp/.X11-unix/X0";
+      assert lib.assertMsg (refusedDrv tmpAncestor) "bind-refusals: wrapPackage binds /tmp";
+      assert lib.assertMsg (!refusedDrv allowed) "bind-refusals: wrapPackage refuses ~/Games";
+      pkgs.runCommand "flatnix-lib-bind-refusals" { } "touch $out";
+
     appid-override =
       check "appid-override"
         (fl.wrapPackage {
@@ -3676,6 +3778,24 @@ let
             ];
           };
         } [ fakeGecko ];
+        # paths under /run or the runtime directory that hold no sound or
+        # compositor socket are not named
+        rUsernsNoise = fl.report {
+          overrides.fake-gecko = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--socket=wayland"
+              "--filesystem=/run/udev:ro"
+              "--filesystem=xdg-run/speech-dispatcher:ro"
+            ];
+          };
+        } [ fakeGecko ];
+        # waylandSecurityContext = "require": the plain compositor socket is
+        # never passed, so the wayland socket is not an identity channel
+        rUsernsRequire = fl.report {
+          options.waylandSecurityContext = "require";
+          overrides.fake-gecko.allowUserNamespaces = true;
+        } [ fakeGecko ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
@@ -3695,10 +3815,18 @@ let
         grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (docs/apps.md: Firefox-based browsers)" ${rUserns}/report.txt
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (only without the security context) (docs/apps.md: Firefox-based browsers)" ${rUserns}/report.txt
         cat ${rUsernsIdent}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
         grep -q "reached through: pulseaudio xdg-run/pipewire-0 (docs/apps.md" ${rUsernsIdent}/report.txt
+        cat ${rUsernsNoise}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUsernsNoise}/report.json
+        grep -q "reached through: wayland (only without the security context) (docs/apps.md" ${rUsernsNoise}/report.txt
+        (! grep -o "reached through: [^(]*" ${rUsernsNoise}/report.txt | grep -q "udev\|speech-dispatcher")
+        cat ${rUsernsRequire}/report.txt
+        jq -e '.packages[0].groups[0].userNamespaces == true and (.packages[0].groups[0].userNamespacesIdentity // []) == []' ${rUsernsRequire}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces)" ${rUsernsRequire}/report.txt
+        (! grep -q "with chroot" ${rUsernsRequire}/report.txt)
         jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json

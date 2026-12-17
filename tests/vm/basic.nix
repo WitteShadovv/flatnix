@@ -17,8 +17,9 @@
 #     sources only with a covering tmpfs; instance dir --ro-bind;
 #     --remount-ro / last before the --setenv block);
 #   * a package's user unit (inline command, default.target.wants) and fish
-#     script do not run unsandboxed; evolution-data-server and GNOME Online
-#     Accounts keep their D-Bus services; the user profile exposes only icon
+#     script do not run unsandboxed, also when the package is in
+#     `systemd.packages` (/etc/systemd/user); evolution-data-server and
+#     GNOME Online Accounts keep their D-Bus services; the user profile exposes only icon
 #     themes, never its package list;
 #   * /etc/flatnix/host.json and system.build.flatnixReport.
 {
@@ -51,6 +52,9 @@ in
         pkgs.hello
         common.evilApp
       ];
+      # its user unit reaches /etc/systemd/user through the systemd.packages
+      # hook (modules/nixos.nix)
+      systemd.packages = [ common.evilApp ];
       users.users.${common.user}.packages = [
         pkgs.swayimg
         common.iconTheme
@@ -223,6 +227,11 @@ in
               for q in ("/run/current-system/sw/share/systemd/user/default.target.wants/flatnix-vmtest-evil.service",
                         "/run/current-system/sw/share/fish/vendor_conf.d/evil.fish"):
                   sh(f"test ! -e {q}")
+              # systemd.packages: the unit in /etc/systemd/user (which takes
+              # precedence over the profile's share/systemd/user) is the
+              # wrapper's
+              etc_unit = sh("cat /etc/systemd/user/flatnix-vmtest-evil.service")
+              check("flatnix-run --profile" in etc_unit, f"/etc/systemd/user unit not routed through the launcher:\n{etc_unit}")
               # started by hand it runs in the app's sandbox (private /tmp)
               machine.execute(as_alice("systemctl --user start flatnix-vmtest-evil.service"))
               sh("test ! -e /tmp/flatnix-vmtest-evil-ran")
