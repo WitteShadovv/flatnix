@@ -553,8 +553,8 @@ class Group:
         # (kind, why, helper, mode) or None; docs/spawn.md 6.4
         self.inner = None
         self.gecko = False
-        # apps.<name>.allowUserNamespaces (opt-in only; README "Firefox-based
-        # browsers"): profile options.userNamespaces
+        # apps.<name>.allowUserNamespaces (opt-in only; docs/apps.md,
+        # "Firefox-based browsers"): profile options.userNamespaces
         self.userns = False
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
@@ -1684,7 +1684,7 @@ class Plan:
         entry's own path, all chosen by whoever wrote the entry, and the
         deprecated codes (%d %D %n %N %v %m) are desktop-specific. A
         launcher entry could otherwise pass arguments of its own while
-        repeating the target's command (security review)."""
+        repeating the target's command."""
         try:
             argv = parse_exec(ex)
         except ExecParseError:
@@ -2154,7 +2154,8 @@ class Plan:
     def userns_identity_grants(profile):
         """Grants of a profile through which the app connects directly to a
         host service that may identify its clients by
-        `/proc/<pid>/root/.flatpak-info` (README "Firefox-based browsers"):
+        `/proc/<pid>/root/.flatpak-info` (docs/apps.md, "Firefox-based
+        browsers"):
         the `pulseaudio` and `wayland` sockets, and granted filesystems that
         may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
         `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
@@ -2287,8 +2288,8 @@ class Plan:
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
         # ... and the writable home grants the user added that are still
-        # writable after every layer (README.md, "Sharing data with
-        # unsandboxed programs")
+        # writable after every layer (docs/configuration.md, "Sharing data
+        # with unsandboxed programs")
         still = writable_home_grants(ctx)
         g.user_home_grants = [
             {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
@@ -2593,7 +2594,8 @@ class Plan:
         ld.so.conf directories (glibc's libc.so.6 names its own ld.so, 64-
         and 32-bit). That ld.so reads <its store path>/etc/ld.so.cache
         (nixpkgs' glibc), where nixpkgs' FHS bwrap links the root's cache.
-        Found from the files, not from store names (owner rule)."""
+        Found from the files, not from store names (no per-package
+        knowledge, docs/cli-sandbox.md 2)."""
         closure = set(closure)
         roots = set()
         budget = FHS_INTERP_SCAN_MAX
@@ -2643,8 +2645,9 @@ class Plan:
         check = False
         for a in fe.get("extraBwrapArgs") or []:
             # no entry is treated as known or harmless: which options a
-            # package sets is package knowledge (owner rule: no per-tool
-            # tables), so every one is listed and makes the report say CHECK
+            # package sets is package knowledge (no per-tool tables,
+            # docs/cli-sandbox.md 2), so every one is listed and makes the
+            # report say CHECK
             norm = " ".join(a.split())
             check = True
             out.append(
@@ -4021,7 +4024,8 @@ class Plan:
                 d["gecko"] = True
             if g.userns and not g.passthrough:
                 d["userNamespaces"] = True
-                # the README's identity caveat, for the report's CHECK
+                # the identity caveat of docs/apps.md, "Firefox-based
+                # browsers", for the report's CHECK
                 ctx = getattr(g, "ctx", None)
                 d["userNamespacesIdentity"] = self.userns_identity_grants(
                     g.profile

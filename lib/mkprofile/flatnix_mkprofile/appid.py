@@ -31,7 +31,7 @@ def strip_desktop(s):
 # Notifications, ...), the accessibility bus, GLib/GTK's services and
 # flatnix's own IDs (org.flatnix.<pname>, org.flatnix.cli.<name>). Mirrors
 # RESERVED_ID_NAMESPACES in launcher/src/profile.rs, which refuses such a
-# profile at launch (security audit 2026-12-16).
+# profile at launch.
 RESERVED_ID_NAMESPACES = ("org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix")
 
 
@@ -394,7 +394,7 @@ def resolve(
     # another app's identity (the launcher also refuses IDs of installed
     # Flatpaks, which the build cannot see). Nor may it name a reserved
     # bus-name namespace or lie above a Flathub ID: the app may own
-    # <id>.* on the session bus (security audit 2026-12-16).
+    # <id>.* on the session bus.
     def own_id_ok(c):
         if not is_valid_app_id(c) or db.known_flathub_id(c):
             return False

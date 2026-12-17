@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// eol-rebase data migration (docs/updates.md 4, architecture.md 6.1): an app
+// eol-rebase data migration (docs/updates.md 3.2, architecture.md 6.1): an app
 // that Flathub renamed (`eolRebase` in the DB; the profile's
 // `match.eolRebasedFrom`) finds its data where the old ID kept it.
 // A port of the `previous_ids` handling in Flatpak's common/flatpak-run.c
