@@ -1007,7 +1007,10 @@ in
   wrapPackageOption =
     wrap:
     mkOption {
-      type = types.functionTo types.raw;
+      # functionTo raw renders as "function that evaluates to a(n) raw value"
+      type = types.functionTo types.raw // {
+        description = "function from a package to that package, wrapped or unchanged";
+      };
       readOnly = true;
       default = wrap;
       defaultText = literalExpression "<flatnix wrap function configured by these options>";
