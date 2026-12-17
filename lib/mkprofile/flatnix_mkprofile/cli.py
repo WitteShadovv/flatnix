@@ -405,7 +405,7 @@ def spawn_off_check(g, spawn):
 
 def eol_flags(g):
     """The report notes of a group whose Flathub entry is end-of-life or
-    was renamed (eol-rebase; docs/updates.md 3)."""
+    was rebased to another ID (eol-rebase; docs/updates.md 3)."""
     e = g.get("eol")
     if not e or g.get("passthrough"):
         return []
@@ -420,6 +420,12 @@ def eol_flags(g):
                 e["rebasedFrom"],
                 g["appId"],
             )
+        )
+    if e.get("rebasedTo"):
+        out.append(
+            "NOTE: Flathub moved {0} to {1} (end-of-life rebase); this package"
+            " still uses {0}, so it keeps {0}, that entry's permissions and"
+            " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
     if e.get("message"):
         out.append(

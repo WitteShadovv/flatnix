@@ -696,8 +696,9 @@ Other markings in `report.txt`:
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
   Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
   covers every app.
-- Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage? }` or
-  null), marked `NOTE` (updates.md §3).
+- Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage?,
+  rebasedTo? }` or null), marked `NOTE` (updates.md §3). `rebasedTo` is the
+  ID Flathub's `eolRebase` points to when the package kept its own ID.
 
 The NixOS report ends with one section per Home Manager user that loads
 the flatnix module: `=== Home Manager user <name> (...) ===` in

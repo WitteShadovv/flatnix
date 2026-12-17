@@ -2051,6 +2051,7 @@ class Plan:
                 "method": "synthesized",
                 "matched": False,
                 "eolRebasedFrom": None,
+                "eolRebaseNotFollowed": None,
                 "heuristicCandidates": [],
             }
         else:
@@ -3951,19 +3952,23 @@ class Plan:
 
     def eol_notice(self, g):
         """The group's end-of-life data in the Flathub DB (docs/updates.md 3):
-        the `eol` message of its entry and, when Flathub renamed the app
-        (eol-rebase), the old ID and that entry's message. None when there
-        is neither."""
+        the `eol` message of its entry; when the package was recognised as
+        a rename (eol-rebase), the old ID and that entry's message; when it
+        kept an ID that Flathub rebased, the eolRebase target. None when
+        there is none of these."""
         if g.passthrough or not g.app_id or not g.res:
             return None
         reb = g.res.get("eolRebasedFrom")
+        kept = g.res.get("eolRebaseNotFollowed")
         ent = self.db.entry(g.app_id) or {}
-        if not ent.get("eol") and not reb:
+        if not ent.get("eol") and not reb and not kept:
             return None
         out = {"message": ent.get("eol")}
         if reb:
             out["rebasedFrom"] = reb
             out["rebasedMessage"] = (self.db.entry(reb) or {}).get("eol")
+        if kept:
+            out["rebasedTo"] = kept
         return out
 
     def manifest(self):

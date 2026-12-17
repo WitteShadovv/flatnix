@@ -56,6 +56,7 @@ running as your user are trusted.
   - [4.6 Flatpak override files: restrictions only, fail closed](#46-flatpak-override-files-restrictions-only-fail-closed)
   - [4.7 `runtimeOverrides` (experimental)](#47-runtimeoverrides-experimental)
   - [4.8 Permission changes on update: shown, not prompted](#48-permission-changes-on-update-shown-not-prompted)
+  - [4.9 Apps that Flathub rebased: the package's ID wins](#49-apps-that-flathub-rebased-the-packages-id-wins)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -97,6 +98,7 @@ Options are under `security.flatnix`.
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
 | permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
+| app ID of an app that Flathub rebased | the ID the package ships | `apps.<name>.appId` | [4.9](#49-apps-that-flathub-rebased-the-packages-id-wins) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
@@ -907,6 +909,47 @@ Options are under `security.flatnix`.
   `permission-changes`; `launcher/src/permdiff.rs`,
   `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
   `lib/tests/test_mkprofile.py` `UpdateTrust`.
+
+### 4.9 Apps that Flathub rebased: the package's ID wins
+
+- **What.** Flathub's `eolRebase` points an end-of-life app ID to another
+  ID, both for renames and for apps that another program supersedes. A
+  package that matches the old ID keeps it, with the old entry's
+  permissions and `~/.var/app/<old>`; the report notes where Flathub
+  points. A package that matches the new ID and itself declares the old
+  one (metainfo `<replaces>` or `<provides>`, a launchable or a desktop
+  file under the old name) is a rename: it gets the new ID, and its data
+  in `~/.var/app/<old>` moves at its first launch. Pin either ID with
+  `apps.<name>.appId`.
+- **Why.** The database does not say whether a rebase is a rename. Taking
+  the target would run a superseded program under its successor's ID,
+  with the successor's permissions and data directory. A renamed app
+  whose package still uses the old ID in its own code would lose its
+  GApplication and MPRIS bus names, which the session-bus proxy allows
+  only below the app ID.
+- **Risk.** The old entry's permissions are frozen at end-of-life. When
+  the program needs a grant that only the new entry has, the app misses
+  it until it is added with `apps.<name>.permissions`; when the new entry
+  dropped a grant, the app keeps it. A rename to a package version that
+  does not declare its old ID moves no data: the app starts with an empty
+  `~/.var/app/<new>`, and the old directory stays where it was.
+- **Default.** As described; no switch.
+- **Who is affected.** Packages whose Flathub match has an `eolRebase`;
+  the report marks them `NOTE: Flathub moved <old> to <new>`. When a
+  package update changes the ID, the permission-changes summary
+  (4.8) lists it.
+- **How to decide.** Is the new ID the same program, and does the package
+  version you run use it? Then pin the new ID. A pinned ID does not move
+  data, so move `~/.var/app/<old>` yourself if you want to keep it.
+- **Recommended.** The default. Review the app's permissions when the
+  report shows the note.
+- **Evidence.** [updates.md §3](updates.md#3-end-of-life-apps-and-renamed-apps);
+  `lib/mkprofile/flatnix_mkprofile/appid.py` `Database.eol_identity`;
+  `lib/tests/test_mkprofile.py` `EolRebaseIdentity` (real database
+  entries: superseded apps, renamed apps whose package still ships the old
+  ID, a declared rename, and a successor that declares nothing).
+  `launcher/src/run/appdata.rs` holds the migration tests. No VM test
+  launches a rebased app.
 
 ## 5. What stays unsandboxed
 

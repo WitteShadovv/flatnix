@@ -692,14 +692,18 @@ target package's own resolution, never a guessed Flathub match.
 ### 5.2 App ID resolution (per group)
 
 Each step yields candidate IDs. Candidates are looked up in the Flathub database
-(direct key, `byMetainfoId`, `byDesktopId`, and `eolRebase` followed once). The
+(direct key, `byMetainfoId`, `byDesktopId`). `eolRebase` never moves a
+match to another ID: a package that matches an ID with an `eolRebase`
+keeps that ID, and a match is a rename (`match.eolRebasedFrom`) only when
+the package itself declares the ID that Flathub rebased to it
+(`docs/updates.md` §3). The
 first step with a database hit wins, except that steps 2 and 3 need
 corroboration (below).
 
 | step | source | notes |
 |---|---|---|
 | 1 | per-package override: `apps.<name>.appId` (matched by `pname`) or `wrapPackage { appId = …; }` | also used when not in the Flathub database: an explicit ID always wins, and its permissions come from the database if it is there, else strict |
-| 2 | metainfo `<id>` (strip `.desktop`), `<launchable type="desktop-id">`, `<provides><id>` from `share/metainfo/*.xml` and `share/appdata/*.xml` of the group | component `type` should be `desktop-application` or `desktop`; other types are ignored |
+| 2 | metainfo `<id>` (strip `.desktop`), `<launchable type="desktop-id">`, `<provides><id>` (`<replaces><id>` only marks a rename, never an identity) from `share/metainfo/*.xml` and `share/appdata/*.xml` of the group | component `type` should be `desktop-application` or `desktop`; other types are ignored |
 | 3 | desktop file basenames of the group (primary first), through `byDesktopId` and the prefix match | |
 | 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`) | |
 | 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
