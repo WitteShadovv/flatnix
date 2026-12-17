@@ -218,6 +218,25 @@ def check(cond: bool, msg: str) -> None:
         raise AssertionError(msg)
 
 
+def wait_gone(fn: Any, timeout: float = 30) -> list[Any]:
+    """Poll `fn()` (what is left: processes, records) every 0.5 s until it
+    returns an empty list or `timeout` seconds pass; return the last list, so
+    that the caller reports it (soft or check). On a timeout the host's
+    process table is logged too."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        left = fn()
+        if not left or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if left:
+        ps = machine.execute("ps -eo pid,ppid,user,stat,etimes,args --forest")[1]  # noqa: F821
+        machine.log(f"wait_gone: still there after {timeout} s: {left}\nprocess table:\n{ps}")  # noqa: F821
+    return left
+
+
 def wrapper_script(bin_path: str) -> tuple[str, str, str]:
     """Parse a wrapped bin/ entry: (flatnix-run path, profile path, original program)."""
     text = sh(f"cat {shlex.quote(bin_path)}")

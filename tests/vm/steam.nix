@@ -87,6 +87,12 @@ let
       n=$(sed -n 's/^name=//p' /proc/$p/root/.flatpak-info 2>/dev/null | head -n1)
       st=$(grep -E '^(Seccomp|NoNewPrivs):' /proc/$p/status 2>/dev/null | tr '\n\t' '  ')
       f=$(od -An -tx1 -j4 -N1 /proc/$p/exe 2>/dev/null | tr -d ' ')
+      # a process that exits between pgrep and these reads leaves empty
+      # fields: no record rather than an incomplete one (whose empty
+      # status would fail the Seccomp check)
+      [ -n "$st" ] && [ -n "$f" ] || continue
+      # and one that exited after its last read is not reported either
+      [ -e /proc/$p ] || continue
       echo "$p|$n|$st|$f|$c"
     done
     exit 0
@@ -381,6 +387,7 @@ in
           script = (
               f"{DP} serve nested 43 $XDG_RUNTIME_DIR/vmtest-nested-0 >/tmp/vmtest-nested.log 2>&1 & "
               "for i in $(seq 100); do [ -S $XDG_RUNTIME_DIR/vmtest-nested-0 ] && break; sleep 0.1; done; "
+              "[ -S $XDG_RUNTIME_DIR/vmtest-nested-0 ] || echo WAIT-TIMEOUT:vmtest-nested-0; "
               f"DISPLAY=:43 WAYLAND_DISPLAY=vmtest-nested-0 {DP} connect; "
               f"{T}-spawnclient {_shlex.quote(json.dumps(nested))}; "
               f"{T}-spawnclient {_shlex.quote(json.dumps(plain))}; "
@@ -391,6 +398,8 @@ in
           sh("pkill -f '[d]isplayprobe serve' || true; rm -f /tmp/.X11-unix/X42")
           lines = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
           machine.log(json.dumps(lines, indent=1)[:6000] + "\n" + sh("cat /tmp/steam-display.err | tail -n 20"))
+          check("WAIT-TIMEOUT" not in out, f"the nested Wayland server did not start: {out}\n"
+                + sh("cat /tmp/vmtest-nested.log || true"))
           check(len(lines) == 3, f"display check output: {out}")
           own, rn, rp = lines[0], lines[1]["calls"][0], lines[2]["calls"][0]
           # the caller itself reaches its nested servers
@@ -457,8 +466,17 @@ in
                   pid, name, st, cls, cmd = (line.split("|", 4) + [""] * 5)[:5]
                   if "flatnix-run" in cmd or "systemd-run" in cmd or not cmd.strip():
                       continue
-                  seen.setdefault(cmd.strip(), {"pid": pid, "name": name, "status": st, "elfclass": cls})
-              if any(re.search(r"ubuntu12_32/steam(\s|$)", k) for k in seen):
+                  # a process that exited while it was read: procScan skips
+                  # it, and an incomplete line is never recorded either
+                  if not st.strip() or not cls.strip():
+                      continue
+                  rec = {"pid": pid, "name": name, "status": st, "elfclass": cls}
+                  prev = seen.get(cmd.strip())
+                  # the first complete record of a command line is kept
+                  if prev is None or not (prev["status"].strip() and prev["elfclass"].strip()):
+                      seen[cmd.strip()] = rec
+              if any(re.search(r"ubuntu12_32/steam(\s|$)", k) and v["status"].strip() and v["elfclass"].strip()
+                     for k, v in seen.items()):
                   break
               if t0 + 30 < time.time() and alice("systemctl --user is-active vmtest-steam || true").strip() != "active":
                   break
