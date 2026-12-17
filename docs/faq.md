@@ -1,0 +1,197 @@
+# Frequently asked questions
+
+Short answers, with links to the full explanation.
+
+- [Does my GPU work? What about NVIDIA?](#does-my-gpu-work-what-about-nvidia)
+- [Does it work with Home Manager on another distribution?](#does-it-work-with-home-manager-on-another-distribution)
+- [Do browser extensions that talk to native programs work, such as password managers?](#do-browser-extensions-that-talk-to-native-programs-work-such-as-password-managers)
+- [Does it work with `programs.firefox`?](#does-it-work-with-programsfirefox)
+- [How do I turn it off for one app?](#how-do-i-turn-it-off-for-one-app)
+- [How much slower do apps start?](#how-much-slower-do-apps-start)
+- [Can I keep `services.flatpak` next to it?](#can-i-keep-servicesflatpak-next-to-it)
+- [What about Chromium and Electron apps?](#what-about-chromium-and-electron-apps)
+- [Can I try it on one app first?](#can-i-try-it-on-one-app-first)
+
+## Does my GPU work? What about NVIDIA?
+
+An app with `--device=dri` (3698 of the 4199 Flathub apps in the vendored
+database have it or `all`, and so does the strict profile) gets
+the same device nodes as under Flatpak, if they exist on the host:
+`/dev/dri`, `/dev/udmabuf`, `/dev/mali`, `/dev/mali0`, `/dev/umplock`,
+`/dev/nvidiactl`, `/dev/nvidia-modeset`, `/dev/nvidia-uvm`,
+`/dev/nvidia-uvm-tools`, `/dev/kfd` and `/dev/nvidia0` to `/dev/nvidia19`
+(`launcher/src/run/mod.rs`, `DRI_DEVICES` and the loop that binds them).
+`/dev/ntsync` is bound for every app when it exists.
+
+The driver libraries come from the host: flatnix mounts
+`/run/opengl-driver` (and `/run/opengl-driver-32`) with their closure in
+every app ([`architecture.md`](architecture.md) §6.4). That is where NixOS
+puts the drivers of `hardware.graphics`, including NVIDIA's.
+
+Only Mesa's software renderers are tested: `vm-gpu` runs `eglinfo` and
+`vulkaninfo` against llvmpipe and lavapipe on a virtual GPU
+(`tests/vm/README.md`). No real GPU, and no NVIDIA driver, has been tested
+(README, "Known gaps", "Not yet exercised in tests").
+
+If your GPU does not work in a sandboxed app, open a bug report with:
+
+- `FLATNIX_DEBUG=1 <app> 2>&1` (remove personal paths first);
+- `flatnix-run --profile <profile> --print-bwrap-args`, which shows the
+  device nodes and driver paths that are bound (README, "Debugging");
+- `ls -l /dev/dri /dev/nvidia*` on the host, and your `hardware.graphics`
+  and `hardware.nvidia` settings.
+
+## Does it work with Home Manager on another distribution?
+
+It should, but only the standalone Home Manager module on a NixOS VM is
+tested (`vm-home-manager-standalone`). What it needs:
+
+- **Unprivileged user namespaces.** bwrap cannot start without them. On
+  NixOS the module checks this; elsewhere nothing checks it for you.
+  Ubuntu 24.04 restricts them through AppArmor; `CONTRIBUTING.md` notes
+  `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
+  restriction for every program on the machine, not just for flatnix.
+- **An xdg-desktop-portal with a backend for your desktop.** Without the
+  document portal, apps on the strict profile cannot open files, and the
+  launcher warns at start-up (README, "Quick start").
+- **Drivers and fonts.** Without `/etc/flatnix/host.json` the launcher
+  computes the host closures with `nix-store -qR` and caches them (README,
+  "Quick start", Home Manager). The GPU drivers come from
+  `/run/opengl-driver`, which other distributions usually do not have;
+  flatnix brings no drivers of its own.
+
+## Do browser extensions that talk to native programs work, such as password managers?
+
+Not tested. What the code does:
+
+- **Flathub grants that write native-messaging manifests are not
+  applied.** Some password managers' Flathub entries grant write access to
+  browsers' `NativeMessagingHosts` directories so that they can install
+  their browser integration. A program there runs whenever the browser
+  starts it, so flatnix drops these grants. Bitwarden is one of the apps
+  affected ([`architecture.md`](architecture.md) §5.3, the "Trade-off"
+  paragraph). `apps.<name>.permissions` grants one back, for a package
+  you trust.
+- **Manifests a sandboxed package ships are rewritten.** If the manifest's
+  `"path"` is one of the package's programs, it is pointed at the flatnix
+  wrapper, so the native host runs in that app's sandbox; other manifests
+  that would start the package's programs are removed
+  ([`lib/README.md`](../lib/README.md), "Other launch points").
+- **A sandboxed browser cannot start another flatnix app.** The launcher
+  refuses to run inside a sandbox (`/.flatpak-info exists`,
+  `launcher/src/run/mod.rs`). A native host that is part of the browser's
+  own package (such as one added with
+  `programs.firefox.nativeMessagingHosts.packages`, which builds it into
+  the Firefox package) runs inside the browser's sandbox, with the
+  browser's permissions. To talk to the password manager it then needs
+  the socket that the password manager listens on; grant that path with
+  `apps.<name>.permissions`. The report marks such a grant (README,
+  "Sharing data with unsandboxed programs").
+
+If you get this working, or it fails, please open an issue with what you
+granted.
+
+## Does it work with `programs.firefox`?
+
+Yes, as far as the package goes: `programs.firefox` adds its final package
+to `environment.systemPackages`, and flatnix wraps it like any other
+package, matched to Flathub's `org.mozilla.firefox`
+(`lib/data/aliases.json`). Firefox from the binary cache is run in
+`vm-userns` (installed directly, not through `programs.firefox`).
+Settings that the module builds into the package (`autoConfig`,
+`nativeMessagingHosts.packages`) are part of its store closure, so they
+are in the sandbox too.
+
+`programs.firefox.policies` (and `preferences` and `languagePacks`, which
+the module turns into policies) are written to
+`/etc/firefox/policies/policies.json`. The sandbox has its own small `/etc`
+(README, "Deliberately different"), so Firefox does not see that file
+unless you bind it in:
+
+```nix
+security.flatnix.apps.firefox.extraBinds = [
+  { src = "/etc/firefox"; mode = "ro"; }
+];
+```
+
+A read-only `extraBinds` of an `environment.etc` directory is re-created in
+the sandbox with the store files behind it
+([`architecture.md`](architecture.md) §6.11). `vm-sandbox` tests this with
+a `policies.json` from `environment.etc`; Firefox reading it is not tested.
+
+Firefox's own content sandbox and `allowUserNamespaces` are explained in
+the README, "Firefox-based browsers".
+
+## How do I turn it off for one app?
+
+Any of these (README, "Options", escape hatches):
+
+```nix
+security.flatnix.apps.gimp.enable = false;   # by package name
+security.flatnix.exclude = [ "gimp" ];      # names or packages
+```
+
+or `passthru.flatnixSkip = true` on the package. The report then lists the
+app as not wrapped. Turning an app off is also the first step to find out
+whether the sandbox causes a problem (README, "Debugging").
+
+## How much slower do apps start?
+
+Measured on a NixOS desktop with a warm cache: 45 to 100 ms from
+`flatnix-run` to the app's `exec` for gnome-calculator, GIMP and
+LibreOffice, against about 1 ms for a plain exec. Most of it is bwrap
+setting up one mount per store path. The first launch after boot takes
+200 to 700 ms ([`architecture.md`](architecture.md) §8, item 5).
+`FLATNIX_DEBUG=1` prints millisecond timestamps if you want to measure
+your own apps.
+
+## Can I keep `services.flatpak` next to it?
+
+Yes. flatnix then turns off its Spawn portal and its `flatpak` shim, with a
+warning, and leaves Flatpak alone. A Flatpak and a flatnix app with the
+same app ID share `~/.var/app/<appId>`. The consequences for Chromium,
+Electron and Steam, and the options that bring Spawn back, are in
+[`migrating.md`](migrating.md#keeping-servicesflatpak-next-to-flatnix).
+
+## What about Chromium and Electron apps?
+
+They are sandboxed, and by default they keep Chromium's own sandbox:
+flatnix starts them through zypak, which runs every renderer in a Spawn
+sub-sandbox (README, "Known gaps", Chromium; [`spawn.md`](spawn.md) §6).
+`vm-zypak` checks the renderers of chromium, element-desktop and
+signal-desktop (Chromium's seccomp filter on top of flatnix's, their own
+pid and network namespaces), and that chromium's chrome://sandbox page
+says "You are adequately sandboxed".
+
+Without Spawn (next to `services.flatpak`, unless
+`spawn.interceptFlatpakPortal` is set) browsers are left unsandboxed and
+Electron apps run with Chromium's sandbox switched off. The report marks
+both with `CHECK`. `chromiumSandbox.browsers = "disabled"` keeps browsers
+sandboxed in that case.
+
+## Can I try it on one app first?
+
+Yes. Without enabling the module, wrap one package with the library and
+install the result:
+
+```nix
+environment.systemPackages = [
+  (flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.gnome-calculator; })
+];
+```
+
+(README, "Using the library directly"; `flake.nix`, `lib.wrapPackage`.)
+This is how `tests/probe/PARITY.md` compared four apps with their Flathub
+builds.
+
+Without the module you get the sandbox, but not the rest:
+
+- no report and no `flatnix-migrate` index;
+- no Spawn portal, so a Chromium-based browser is not wrapped and an
+  Electron app runs with Chromium's sandbox off (the library's defaults,
+  `lib/wrapPackage.nix`, `defaultChromiumSandbox`);
+- no `/etc/flatnix/host.json`, so the first launch computes the GPU and
+  font closures with `nix-store -qR`.
+
+When you then enable the module, the module does not wrap the package a
+second time (`lib/README.md`, "already wrapped").
