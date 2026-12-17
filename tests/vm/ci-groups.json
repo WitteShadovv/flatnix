@@ -75,7 +75,8 @@
         "vm-home-manager-nixos",
         "vm-home-manager-standalone",
         "vm-dbus-precedence-broker",
-        "vm-dbus-precedence-dbus-daemon"
+        "vm-dbus-precedence-dbus-daemon",
+        "vm-dbus-names"
       ]
     }
   ]

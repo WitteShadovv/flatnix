@@ -333,6 +333,49 @@ in
       database = p.flathub-db;
     }).all;
 
+  # ------------------------------------------------------------------ dbus
+  # D-Bus proxy parity with Flatpak (tests/proxy_parity.py): for every app of
+  # the Flathub database, the launcher's xdg-dbus-proxy rules are Flatpak's
+  # but for the documented differences, and the real proxy answers a sample
+  # of apps' bus-name requests as it does under Flatpak's rules. The tray
+  # case: an app (com.protonvpn.www) whose tray item name lies outside its
+  # Flathub grants, from a real wrapper, without and with an --own-name
+  # grant for that name.
+  proxy-parity =
+    let
+      fl = self.lib.${system};
+      trayApp = pkgs.runCommand "flatnix-parity-tray-1" { } ''
+        mkdir -p $out/bin $out/share/applications
+        printf '#!/bin/sh\n' > $out/bin/parity-tray
+        chmod +x $out/bin/parity-tray
+        printf '[Desktop Entry]\nType=Application\nName=tray\nExec=parity-tray\n' \
+          > $out/share/applications/parity-tray.desktop
+      '';
+      wrapTray =
+        permissions:
+        fl.wrapPackage {
+          package = trayApp;
+          appId = "com.protonvpn.www";
+          inherit permissions;
+        };
+      profileOf = w: "${w}/share/flatnix/com.protonvpn.www.profile.json";
+      py = pkgs.python3.withPackages (ps: [
+        ps.dbus-python
+        ps.pygobject3
+      ]);
+    in
+    pkgs.runCommand "flatnix-proxy-parity" { nativeBuildInputs = [ py ]; } ''
+      python3 -I -B ${root + "/tests/proxy_parity.py"} \
+        --mkprofile ${p.mkprofile}/lib/flatnix-mkprofile \
+        --db ${p.flathub-db}/share/flatnix \
+        --launcher ${p.flatnix-run}/bin/flatnix-run \
+        --profile ${profileOf (wrapTray [ ])} \
+        --granted-profile ${
+          profileOf (wrapTray [ "--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*" ])
+        } \
+        --dbus-daemon ${pkgs.dbus}/bin/dbus-daemon | tee $out
+    '';
+
   # -------------------------------------------------------------- modules
   # Evaluation checks. Run `nix flake check --option allow-import-from-derivation false`
   # to also prove that evaluating them needs no IFD.
