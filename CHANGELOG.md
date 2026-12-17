@@ -727,6 +727,18 @@ Hardening against hostile packages:
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
   security context.
+- Some desktop shells serve several well-known names on one session-bus
+  connection, and xdg-dbus-proxy applies talk rights per connection.
+  Session-bus grants of these names are now narrowed to `see` plus call
+  and signal rules on the named service's own object paths, whoever wrote
+  the grant. This covers names of gnome-shell with mutter, kwin_wayland,
+  plasmashell and cinnamon with muffin, for example
+  `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver`,
+  `org.freedesktop.Notifications`, `com.canonical.Unity` and
+  `org.cinnamon.ScreenSaver`. An app ID whose implicit `--own=<appId>.*`
+  covers one of these names is refused at launch. `org.Cinnamon` and
+  `org.cinnamon.Muffin.RemoteDesktop` join the bus names that are not
+  taken from Flathub.
 - The X11 policy documentation
   ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
   the configuration guide, the `x11` option description) says that
