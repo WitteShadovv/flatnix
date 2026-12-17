@@ -1286,7 +1286,7 @@ Which services are affected:
 | Service and socket | How it identifies a sandboxed client | Affected |
 |---|---|---|
 | PipeWire, `$XDG_RUNTIME_DIR/pipewire-0` (needs a grant that reaches it: `xdg-run/pipewire-0`, or `host` or `host-root`, which carry the host's `/run` along under `/run/host/root`): cameras, microphones, screen-cast streams, all audio and video nodes | `/proc/<pid>/root/.flatpak-info` of the connecting process | **yes** (measured, below) |
-| PipeWire's PulseAudio server (`pipewire-pulse`), `sockets=pulseaudio`: sound playback and recording | the same check, in the same code | **yes**, the same mechanism (not measured, below) |
+| PipeWire's PulseAudio server (`pipewire-pulse`), `sockets=pulseaudio`: sound playback and recording | the same check, in the same code | the same mechanism, but it gains nothing there: any client of this socket can ask for full access (measured, below) |
 | A Wayland compositor that is not given the security context, `sockets=wayland` | some compositors read the same file | **yes**, if the compositor does |
 | A Wayland compositor with `wp_security_context_v1` (flatnix uses it when the compositor offers it, `wayland.securityContext`) | the launcher sets the app ID on the connection | no |
 | X11 | the X server does not identify apps at all | nothing to hide: an app with X11 access has all of it, with or without the option |
@@ -1329,26 +1329,56 @@ What this means:
   session manager or a policy that grants by app ID would hand the
   forging app the permissions of the app it claims to be.
 
-**What was not measured (PulseAudio, microphone).** `pipewire-pulse` runs
-the same `/.flatpak-info` check on each client of the PulseAudio socket.
-The socket is bound at `/run/flatpak/pulse/native`, outside the writable
-runtime directory, but as described above that does not keep a chrooted
-process away from it. flatnix has not measured `pipewire-pulse`'s verdict
-for such a client, nor what a hidden or forged identity changes there for
-recording from the microphone. From `pipewire-pulse`'s
-source: a client it recognises as Flatpak with `devices=all` already gets
-full sound access. Flathub's Firefox and Thunderbird have `devices=all`,
-so for them there is little left to gain on this socket. For an app
-without it (Flathub's LibreWolf has `devices=dri`), a hidden identity
-would turn the session manager's Flatpak rules into a host app's
-unrestricted access.
+**What was measured (PulseAudio).** `pipewire-pulse` runs the same
+`/.flatpak-info` check on each client of the PulseAudio socket. The socket
+is bound at `/run/flatpak/pulse/native`, outside the writable runtime
+directory, but as described above that does not keep a chrooted process
+away from it. `vm-sockets` connects to it from inside test apps with the
+option, one with `devices=all` and one with `devices=dri`, and from an app
+without the option. A process in the sandbox does `unshare` and `chroot`
+into a directory under the sandbox's `$XDG_RUNTIME_DIR` (no mount), keeps
+its working directory at `/run/flatpak/pulse` and connects to `native`.
+On the host, PipeWire classifies the client, and the client tries to mute
+the test's sink (a change to an object that is not its own) and to record
+from the sink's monitor:
+
+| Client | PipeWire's `pipewire.access`, app ID | `media.category` | Muting the sink | Recording |
+|---|---|---|---|---|
+| the sandbox's root, profile without `devices=all` | `flatpak`, the real app ID | none | refused | works |
+| the sandbox's root, profile with `devices=all` | `flatpak`, the real app ID | `Manager` | allowed | works |
+| the sandbox's root, the client sets `media.category=Manager` itself | `flatpak`, the real app ID | `Manager` | allowed | works |
+| a root without `.flatpak-info` | `unrestricted`, none | none | allowed | works |
+| a root with a forged `.flatpak-info` (`devices=all`) | `flatpak`, the forged ID | `Manager` | allowed | works |
+
+`pipewire-pulse` sets `media.category=Manager` itself for a client whose
+`.flatpak-info` says `devices=all`. The session manager, WirePlumber 0.5,
+then gives a `Manager` client and a host client all permissions on every
+PipeWire object, and any other Flatpak client read and execute
+permissions only (from WirePlumber's source; the mute is the measured
+difference).
+
+What this means:
+
+- **Hiding or forging gains nothing on this socket.** Any client of the
+  PulseAudio socket can get full access by declaring itself a sound
+  manager: it sets `media.category=Manager` in its client properties when
+  it connects. Some Flathub apps do this on purpose, for example
+  pavucontrol through `PULSE_PROP_media.category=Manager` in its profile.
+  This holds under Flatpak too, and in flatnix with or without the option.
+- **Full access** here means control over the sound objects of other apps
+  and of the system: other apps' streams and volumes, the devices and
+  which ones are the defaults (the test measures muting a sink).
+- **Playing and recording** work for every client of the socket, whatever
+  the verdict (the test records from a monitor source; a microphone is a
+  source of the same kind). The microphone is protected only by not
+  granting the socket.
 
 **What it means for Flathub's Gecko profiles.** Flathub's Firefox,
 LibreWolf and Thunderbird profiles grant neither `xdg-run/pipewire-0` nor
 `host` nor `host-root`. So the PipeWire case does not apply unless you add
-such a grant. They do have `pulseaudio` (see above) and `wayland`. The
-Wayland part does not apply when your compositor supports the security
-context.
+such a grant. They do have `pulseaudio`, where the option changes nothing
+(see above), and `wayland`. The Wayland part does not apply when your
+compositor supports the security context.
 
 #### 3. Spawn requests that would join the app's namespaces are refused
 
@@ -1419,13 +1449,11 @@ has not tested screen sharing or the camera end to end.
 
 **The PulseAudio socket.** Keep it (`sockets=pulseaudio`, from the Flathub
 profile): the browser plays sound through it, not through `pipewire-0`, so
-`--nofilesystem=xdg-run/pipewire-0` does not affect sound. The caveat
-above applies. `pipewire-pulse` identifies its clients the same way, and a
-chrooted process can still reach the socket. flatnix has not measured
-`pipewire-pulse`'s verdict for such a client, or what a hidden or forged
-identity changes for recording. For an app with `devices=all` (Firefox,
-Thunderbird) there is little left to gain there. If you need
-neither sound nor the microphone, add `"--nosocket=pulseaudio"`.
+`--nofilesystem=xdg-run/pipewire-0` does not affect sound. The option
+changes nothing there ([measured above](#2-app-identity-towards-services-that-read-flatpak-info)):
+any client of the socket can play, record and ask for full access, with
+or without it, as under Flatpak. If the app needs neither sound nor the
+microphone, add `"--nosocket=pulseaudio"`.
 
 **Wayland.** Leave `security.flatnix.wayland.securityContext` at `"auto"`,
 or set it to `"require"` so that apps refuse to start without the security
@@ -1458,7 +1486,9 @@ How to read the `CHECK`:
   through which it may reach such a service ([cost
   2](#2-app-identity-towards-services-that-read-flatpak-info)). The list
   after `reached through:` names those grants, taken from the profile.
-  `pulseaudio` and `wayland` are the sockets of the table above. Every
+  `pulseaudio` and `wayland` are the sockets of the table above
+  (`pulseaudio` is listed because `pipewire-pulse` reads the file, though
+  the option gains an app nothing there). Every
   filesystem grant at `host`, `host-root`, `xdg-run/...` or `/run/...` is
   listed too, because flatnix cannot tell which socket such a path holds.
   Firefox's three entries (the Kerberos KCM socket, the udev database,

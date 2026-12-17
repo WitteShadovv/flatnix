@@ -124,10 +124,16 @@ process running as your user are trusted.
      connected client by `/proc/<pid>/root/.flatpak-info`. Measured for
      PipeWire (`pipewire-0`): a hidden identity is treated like a host app
      (every camera, microphone and screen-cast stream without a portal
-     dialog), a forged one is believed. PipeWire's PulseAudio server uses the
-     same check (not measured), and so do some Wayland compositors for
-     clients without the security context. Portals, Spawn and compositors with the
-     security context are not affected.
+     dialog), a forged one is believed. PipeWire's PulseAudio server
+     (`pipewire-pulse`, `sockets=pulseaudio`) runs the same check, also
+     measured (`vm-sockets`): a hidden identity gets full access, as a
+     host app; a forged file is believed, ID and `devices` line both. But
+     this gains nothing on that socket: any client of it can get full
+     access anyway by declaring itself a sound manager
+     (`media.category=Manager`, which some Flathub apps such as
+     pavucontrol set on purpose), and every client can play and record. Some Wayland compositors read the
+     same file for clients without the security context. Portals, Spawn
+     and compositors with the security context are not affected.
   3. Spawn requests that would join the app's namespaces (`EXPOSE_PIDS`
      for zypak, `SHARE_PIDS` for relaunches such as Steam's) are refused,
      so the option and `chromiumSandbox = "zypak"` together are a build
@@ -151,16 +157,22 @@ process running as your user are trusted.
   security.flatnix.apps.firefox = {
     allowUserNamespaces = true;
     permissions = [ "--nofilesystem=xdg-run/pipewire-0" ];
+    # sound needs sockets=pulseaudio (Flathub profile): keep it; add
+    # "--nosocket=pulseaudio" if the app needs neither sound nor the microphone
   };
   # and keep wayland.securityContext at "auto" (or "require")
   ```
 
 - **Evidence.** README
   [Firefox-based browsers](../README.md#firefox-based-browsers) (all of
-  the above, with measurements); invariant I4 in
+  the above, with measurements; the PulseAudio socket in "What was
+  measured (PulseAudio)" and "The PulseAudio socket"); invariant I4 in
   [architecture.md §1](architecture.md#1-goal-and-threat-model);
   `vm-userns` (namespace inodes and seccomp state of every Firefox
-  process, the filter variant, the argv difference), `seccomp-behaviour`
+  process, the filter variant, the argv difference), `vm-sockets`
+  (PipeWire's verdict and whether the client may mute a sink and record,
+  for a genuine, self-declared manager, hidden and forged identity, with
+  `devices=all` and `devices=dri`), `seccomp-behaviour`
   (probes against every filter), `eval-allow-userns`,
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
   `test_userns_identity_grants`), the build error in

@@ -250,6 +250,15 @@ The first release (v1). Everything below is new.
   identify clients by it. Spawn requests that join their pid namespace
   (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused, and setting it together with
   `chromiumSandbox = "zypak"` is a build error.
+- `vm-sockets` measures what a hidden or forged `/.flatpak-info` changes on
+  the PulseAudio socket under `allowUserNamespaces`, for apps with
+  `devices=all` and `devices=dri`: `pipewire-pulse` believes either, but
+  this gains nothing there, because any client of the socket can declare
+  itself a sound manager and get full access, and every client can play
+  and record. README "Firefox-based browsers" and
+  docs/security-tradeoffs.md 1.1 now say so and recommend
+  `--nosocket=pulseaudio` for apps that need neither sound nor the
+  microphone.
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
   in `environment.systemPackages`, `users.users.<name>.packages` and
   `home.packages` starts in a bubblewrap sandbox built the way `flatpak run`

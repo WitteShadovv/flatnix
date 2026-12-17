@@ -71,12 +71,16 @@ let
       export GI_TYPELIB_PATH=${typelibs}
       exec ${py}/bin/python3 -I ${./a11ycheck.py} "\$@"
       EOF
+      cat > $out/libexec/pulseprobe <<EOF
+      #!${pkgs.bash}/bin/bash
+      exec ${pkgs.python3}/bin/python3 -I ${./pulseprobe.py} "\$@"
+      EOF
       cat > $out/bin/${pname} <<EOF
       #!${pkgs.bash}/bin/bash
       export PATH=$out/libexec:${toolPath}
       exec "\$@"
       EOF
-      chmod 0755 $out/bin/${pname} $out/libexec/a11ycheck
+      chmod 0755 $out/bin/${pname} $out/libexec/a11ycheck $out/libexec/pulseprobe
       # 8 s of a 440 Hz tone, 48 kHz stereo s16le
       ${pkgs.python3}/bin/python3 -I -c '
       import math, struct, sys, wave
@@ -103,6 +107,10 @@ let
     x11 = mkAvApp "flatnix-vmtest-x11";
     plain = mkAvApp "flatnix-vmtest-plain";
     a11y = mkAvApp "flatnix-vmtest-a11y";
+    # allowUserNamespaces with the PulseAudio socket, with and without
+    # devices=all (pipewire-pulse's identity check, below)
+    pulse-ns-all = mkAvApp "flatnix-vmtest-pulse-ns-all";
+    pulse-ns-dri = mkAvApp "flatnix-vmtest-pulse-ns-dri";
   };
 in
 {
@@ -127,6 +135,20 @@ in
             permissions = [ "--socket=x11" ];
             x11 = "flatpak";
           };
+          flatnix-vmtest-pulse-ns-all = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--socket=pulseaudio"
+              "--device=all"
+            ];
+          };
+          flatnix-vmtest-pulse-ns-dri = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--socket=pulseaudio"
+              "--device=dri"
+            ];
+          };
           flatnix-vmtest-a11y.permissions = [
             "--talk-name=org.flatnix.A11ySecret"
             "--own-name=org.flatnix.A11yOwn"
@@ -150,6 +172,7 @@ in
 
       SW = "/run/current-system/sw/bin"
       PACTL = "${pkgs.pulseaudio}/bin/pactl"
+      PW_DUMP = "${pkgs.pipewire}/bin/pw-dump"
       XWAYLAND = "${pkgs.xwayland}/bin/Xwayland"
       XAUTH = "${pkgs.xauth}/bin/xauth"
       XDPYINFO = "${pkgs.xdpyinfo}/bin/xdpyinfo"
@@ -189,7 +212,10 @@ in
           start_session()
 
       if not CFG["preconditionsOnly"]:
-          prof = {a: read_json(wrapper_script(av(a))[1]) for a in ("pulse", "pw", "x11", "plain", "a11y")}
+          prof = {
+              a: read_json(wrapper_script(av(a))[1])
+              for a in ("pulse", "pw", "x11", "plain", "a11y", "pulse-ns-all", "pulse-ns-dri")
+          }
           for a, p in prof.items():
               machine.log(f"{a}: {p['appId']} sockets={p['permissions']['context'].get('sockets')} "  # noqa: F821
                           f"filesystems={p['permissions']['context'].get('filesystems')}")
@@ -314,6 +340,153 @@ in
               for k in ("PACTL_RC", "PACTL_HOST_RC"):
                   check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: server reachable without permission:\n{out}")
               check("on PipeWire" not in out and "PipeWire:Interface:Core" not in out, f"reached a server:\n{out}")
+
+          # ------------------------------- PulseAudio socket and app identity
+          # docs/security-tradeoffs.md 1.1, README "Firefox-based browsers":
+          # pipewire-pulse identifies a client of the PulseAudio socket by
+          # /proc/<pid>/root/.flatpak-info. With allowUserNamespaces an app
+          # can connect from a root without the file (hidden) or with a
+          # forged one, without any mount. Any client can also declare
+          # itself a sound manager (claim). Measured for each: what
+          # pipewire-pulse and WirePlumber make of the client, whether it
+          # may mute the null sink (management: write permission on another
+          # node) and whether it can record from the sink's monitor.
+          def pw_client(name: str, log: bool = False) -> dict[str, Any] | None:
+              clients = [o for o in json.loads(alice(PW_DUMP)) if o.get("type") == "PipeWire:Interface:Client"]
+              for o in clients:
+                  if name in ((o.get("info") or {}).get("props") or {}).values():
+                      return o
+              if log:
+                  machine.log(  # noqa: F821
+                      f"no PipeWire client for {name}; clients:\n"
+                      + "\n".join(json.dumps((o.get("info") or {}).get("props"), sort_keys=True) for o in clients)
+                  )
+              return None
+
+          def sink_muted() -> bool:
+              return alice(f"{PACTL} get-sink-mute {SINK}").strip().endswith("yes")
+
+          def pulse_probe(app: str, mode: str) -> tuple[dict[str, Any], dict[str, Any], bool]:
+              """Run pulseprobe in app's sandbox; (report, client props, sink muted)."""
+              name = f"flatnix-probe-{app}-{mode}"
+              out = f"/tmp/pp-{app}-{mode}.out"
+              sh(f"rm -f {out} {out}.rc")
+              alice(f"{PACTL} set-sink-mute {SINK} 0")
+              check(not sink_muted(), "null sink still muted before the probe")
+              machine.succeed(  # noqa: F821
+                  as_alice(f"({av(app)} pulseprobe {mode} {name} {SINK} 120 >{out} 2>&1; echo $? >{out}.rc) >/dev/null 2>&1 &")
+              )
+              machine.wait_until_succeeds(f"grep -q '^PROBE ' {out} || test -s {out}.rc", timeout=90)  # noqa: F821
+              text = sh(f"cat {out}")
+              line = next((ln for ln in text.splitlines() if ln.startswith("PROBE ")), None)
+              check(line is not None, f"{app} {mode}: no report from the probe:\n{text}")
+              assert line is not None
+              res = json.loads(line[len("PROBE ") :])
+              props: dict[str, Any] = {}
+              muted = False
+              if res.get("stage") == "done":
+                  for i in range(15):
+                      client = pw_client(name, log=i == 14)
+                      props = (client or {}).get("info", {}).get("props", {})
+                      if "pipewire.access.effective" in props:
+                          break
+                      time.sleep(1)
+                  # the mute is applied asynchronously
+                  for _ in range(5):
+                      muted = sink_muted()
+                      if muted:
+                          break
+                      time.sleep(1)
+              # [p]: the pattern must not match this shell's own command line
+              sh(f"pkill -f '[p]ulseprobe.py {mode} {name} ' || true")
+              machine.wait_until_succeeds(f"test -s {out}.rc", timeout=30)  # noqa: F821
+              alice(f"{PACTL} set-sink-mute {SINK} 0")
+              keys = (
+                  "pipewire.access", "pipewire.client.access", "pipewire.access.effective",
+                  "pipewire.access.portal.app_id", "media.category",
+              )
+              machine.log(  # noqa: F821
+                  f"pulse identity {app} {mode}: report={json.dumps(res, sort_keys=True)} "
+                  f"client={json.dumps({k: props.get(k) for k in keys}, sort_keys=True)} muted={muted}"
+              )
+              return res, props, muted
+
+          with subtest("allowUserNamespaces: pipewire-pulse's verdict for a hidden or forged identity"):
+              for a in ("pulse-ns-all", "pulse-ns-dri"):
+                  check(prof[a]["options"].get("userNamespaces") is True, f"{a}: options {prof[a]['options']}")
+                  check("pulseaudio" in sockets[a], f"{a}: sockets {sockets[a]}")
+              check("userNamespaces" not in prof["pulse"]["options"], f"pulse: options {prof['pulse']['options']}")
+              devices = {a: set(prof[a]["permissions"]["context"].get("devices", [])) for a in prof}
+              check("all" in devices["pulse-ns-all"], f"pulse-ns-all devices {devices['pulse-ns-all']}")
+              check("all" not in devices["pulse-ns-dri"] and "dri" in devices["pulse-ns-dri"],
+                    f"pulse-ns-dri devices {devices['pulse-ns-dri']}")
+              check("all" not in devices["pulse"], f"pulse devices {devices['pulse']}")
+
+              # WirePlumber (0.5) labels every Flatpak client of
+              # pipewire-pulse `pipewire.access.effective=flatpak`; with
+              # media.category=Manager it still grants it all permissions
+              # (the mute below), without it read and execute only
+              def expected(app: str, mode: str) -> dict[str, Any]:
+                  if mode == "hidden":
+                      # no file: a host client, full access
+                      return {"pipewire.access": "unrestricted", "pipewire.access.effective": "unrestricted",
+                              "pipewire.access.portal.app_id": None, "media.category": None, "manage": True}
+                  if mode == "forged":
+                      # the forged ID and devices=all are believed
+                      return {"pipewire.access": "flatpak", "pipewire.access.effective": "flatpak",
+                              "pipewire.access.portal.app_id": "org.flatnix.Forged", "media.category": "Manager",
+                              "manage": True}
+                  # genuine: Manager with devices=all, or when the client
+                  # declares it itself (claim)
+                  manager = mode == "claim" or "all" in devices[app]
+                  return {"pipewire.access": "flatpak", "pipewire.access.effective": "flatpak",
+                          "pipewire.access.portal.app_id": prof[app]["appId"],
+                          "media.category": "Manager" if manager else None, "manage": manager}
+
+              cases = [("pulse", "genuine"), ("pulse", "claim")] + [
+                  (a, m) for a in ("pulse-ns-dri", "pulse-ns-all") for m in ("genuine", "hidden", "forged")
+              ]
+              # every case runs; the failures are reported together
+              failures: list[str] = []
+
+              def soft(cond: bool, msg: str) -> None:
+                  if not cond:
+                      machine.log(f"FAIL: {msg}")  # noqa: F821
+                      failures.append(msg)
+
+              for app, mode in cases:
+                  tid = f"{app} {mode}"
+                  res, props, muted = pulse_probe(app, mode)
+                  soft(res.get("stage") == "done" and "exception" not in res, f"{tid}: probe failed: {res}")
+                  if mode in ("hidden", "forged"):
+                      soft(res.get("flatpak_info_in_root") is (mode == "forged"), f"{tid}: root: {res}")
+                  soft(res.get("auth") == "ok" and res.get("client_name") == "ok", f"{tid}: handshake {res}")
+                  want = expected(app, mode)
+                  for k, v in want.items():
+                      if k != "manage":
+                          soft(props.get(k) == v, f"{tid}: client {k} is {props.get(k)!r}, expected {v!r}: {props}")
+                  # management access: muting another node (the null sink);
+                  # pipewire-pulse refuses it without write permission
+                  # (PA_ERR_ACCESS)
+                  soft(muted is want["manage"], f"{tid}: sink muted {muted}, expected {want['manage']}")
+                  soft(res.get("set_sink_mute") == ("ok" if want["manage"] else "error 1"),
+                       f"{tid}: SET_SINK_MUTE answered {res.get('set_sink_mute')}")
+                  # recording works with every verdict: a client of the
+                  # PulseAudio socket may always capture
+                  soft(res.get("record_stream") == "ok" and int(res.get("record_bytes") or 0) > 0,
+                       f"{tid}: no audio recorded from the monitor: {res}")
+              check(not failures, "pulse identity:\n  " + "\n  ".join(failures))
+
+          with subtest("without allowUserNamespaces the identity cannot be hidden"):
+              status, out = inside("pulse", "pulseprobe hidden flatnix-probe-pulse-hidden " + SINK + " 0")
+              line = next((ln for ln in out.splitlines() if ln.startswith("PROBE ")), None)
+              check(line is not None, f"no report:\n{out}")
+              assert line is not None
+              res = json.loads(line[len("PROBE ") :])
+              machine.log(f"pulse hidden (no option): {res}")  # noqa: F821
+              check(res.get("stage") == "unshare" and res.get("error") == "EPERM",
+                    f"the app without the option created a user namespace: {res}")
+              check(pw_client("flatnix-probe-pulse-hidden") is None, "a client connected from a hidden root")
 
           # ------------------------------------------------------------ X11
           hostname = sh("uname -n").strip()
