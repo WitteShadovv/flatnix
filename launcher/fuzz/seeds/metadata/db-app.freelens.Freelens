@@ -1,0 +1,32 @@
+[Application]
+name=app.freelens.Freelens
+runtime=org.freedesktop.Platform/x86_64/26.08
+sdk=org.freedesktop.Sdk/x86_64/26.08
+command=freelens
+base=app/org.electronjs.Electron2.BaseApp/x86_64/26.08
+
+[Context]
+devices=dri;
+filesystems=~/.kube;
+persistent=.freelens;
+shared=ipc;network;
+sockets=fallback-x11;wayland;
+
+[Session Bus Policy]
+org.freedesktop.Flatpak=talk
+org.freedesktop.PowerManagement=talk
+org.freedesktop.ScreenSaver=talk
+org.freedesktop.secrets=talk
+org.gnome.SessionManager=talk
+org.kde.StatusNotifierWatcher=talk
+
+[System Bus Policy]
+org.freedesktop.login1=talk
+
+[Environment]
+XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons
+
+[Extension app.freelens.Freelens.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true

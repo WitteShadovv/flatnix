@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[de]=Texteditor
+Name[sr@latin]=Uređivač
+Comment=Edit text files
+Exec=gnome-text-editor %U
+Icon=org.gnome.TextEditor
+Terminal=false
+Categories=GNOME;GTK;Utility;TextEditor;
+MimeType=text/plain;
+Actions=new-window;
+Keywords=write;notepad;\s;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=gnome-text-editor --new-window

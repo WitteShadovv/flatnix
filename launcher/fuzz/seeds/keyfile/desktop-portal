@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=App
+Exec=flatpak run --branch=stable --arch=x86_64 --command=app --file-forwarding org.example.App @@u %u @@
+X-Flatpak=org.example.App
+X-Flatpak-Tags=proprietary;

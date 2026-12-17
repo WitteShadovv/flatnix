@@ -18,9 +18,13 @@ pkgs.mkShell {
     deadnix
     statix
 
-    # Python (lib/mkprofile, db, tests); jsonschema for the schema tests
+    # Python (lib/mkprofile, db, tests); jsonschema for the schema tests,
+    # PyGObject for the tests that check against GLib itself
     ruff
-    (python3.withPackages (ps: [ ps.jsonschema ]))
+    (python3.withPackages (ps: [
+      ps.jsonschema
+      ps.pygobject3
+    ]))
     check-jsonschema
 
     # Rust (launcher/)
@@ -30,6 +34,8 @@ pkgs.mkShell {
     rustfmt
     rust-analyzer
     pkg-config
+    # libglib: the fuzz crate's differential tests (launcher/fuzz, feature glib)
+    glib
 
     # C (seccomp/, tests/probe): clang-format
     clang-tools
