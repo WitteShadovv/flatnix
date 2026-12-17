@@ -1390,7 +1390,8 @@ security.flatnix.apps.firefox.allowUserNamespaces = true;
 ```
 
 The same works for `librewolf`, `thunderbird` and other Gecko-based apps.
-Keep the Wayland setting below as it is.
+Leave `security.flatnix.wayland.securityContext` at `"auto"` or set it to
+`"require"` (see **Wayland** below).
 
 #### The PipeWire socket is withheld
 
