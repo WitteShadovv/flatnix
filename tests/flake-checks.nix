@@ -322,6 +322,49 @@ in
       database = p.flathub-db;
     }).all;
 
+  # ------------------------------------------------------------------ dbus
+  # D-Bus proxy parity with Flatpak (tests/proxy_parity.py): for every app of
+  # the Flathub database, the launcher's xdg-dbus-proxy rules are Flatpak's
+  # but for the documented differences, and the real proxy answers a sample
+  # of apps' bus-name requests as it does under Flatpak's rules. The tray
+  # case: an app (com.protonvpn.www) whose tray item name lies outside its
+  # Flathub grants, from a real wrapper, without and with an --own-name
+  # grant for that name.
+  proxy-parity =
+    let
+      fl = self.lib.${system};
+      trayApp = pkgs.runCommand "flatnix-parity-tray-1" { } ''
+        mkdir -p $out/bin $out/share/applications
+        printf '#!/bin/sh\n' > $out/bin/parity-tray
+        chmod +x $out/bin/parity-tray
+        printf '[Desktop Entry]\nType=Application\nName=tray\nExec=parity-tray\n' \
+          > $out/share/applications/parity-tray.desktop
+      '';
+      wrapTray =
+        permissions:
+        fl.wrapPackage {
+          package = trayApp;
+          appId = "com.protonvpn.www";
+          inherit permissions;
+        };
+      profileOf = w: "${w}/share/flatnix/com.protonvpn.www.profile.json";
+      py = pkgs.python3.withPackages (ps: [
+        ps.dbus-python
+        ps.pygobject3
+      ]);
+    in
+    pkgs.runCommand "flatnix-proxy-parity" { nativeBuildInputs = [ py ]; } ''
+      python3 -I -B ${root + "/tests/proxy_parity.py"} \
+        --mkprofile ${p.mkprofile}/lib/flatnix-mkprofile \
+        --db ${p.flathub-db}/share/flatnix \
+        --launcher ${p.flatnix-run}/bin/flatnix-run \
+        --profile ${profileOf (wrapTray [ ])} \
+        --granted-profile ${
+          profileOf (wrapTray [ "--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*" ])
+        } \
+        --dbus-daemon ${pkgs.dbus}/bin/dbus-daemon | tee $out
+    '';
+
   # -------------------------------------------------------------- modules
   # Evaluation checks. Run `nix flake check --option allow-import-from-derivation false`
   # to also prove that evaluating them needs no IFD.
@@ -804,6 +847,148 @@ in
         grep -F -- '-> ~/.var/app/org.gnome.Calculator/config/gnome-calculator' $out
         test ! -e $HOME/.var
       '';
+
+  # The `flatnix` command (flatnix list/info/report): on PATH with the app
+  # indexes and the reports, never wrapped itself (and reported as not
+  # wrapped); /etc/flatnix/report.{txt,json} linked on NixOS, the data
+  # directory in standalone Home Manager. The binary is run on the real
+  # index and report of a small system.
+  inspect-command =
+    let
+      sys = enabled;
+      commandOf = lib.findFirst (x: lib.getName x == "flatnix-command") null;
+      cmd = commandOf sys.config.environment.systemPackages;
+      hmCmd = commandOf hmPkgs;
+      etc = sys.config.environment.etc;
+      report = sys.config.system.build.flatnixReport;
+    in
+    assert lib.assertMsg (
+      cmd != null
+      && cmd.flatnixSkip
+      && !isWrapped cmd
+      && cmd.indexes == [ "/etc/flatnix/apps.json" ]
+      && cmd.reportDirs == [ "/etc/flatnix" ]
+      && cmd.meta.mainProgram == "flatnix"
+    ) "inspect-command: NixOS does not install the flatnix command (unwrapped, reading /etc/flatnix)";
+    assert lib.assertMsg (
+      etc."flatnix/report.txt".source == "${report}/report.txt"
+      && etc."flatnix/report.json".source == "${report}/report.json"
+    ) "inspect-command: the report is not linked into /etc/flatnix";
+    assert lib.assertMsg (
+      commandOf disabled.config.environment.systemPackages == null
+      && !(disabled.config.environment.etc ? "flatnix/report.txt")
+    ) "inspect-command: installed with security.flatnix.enable = false";
+    assert lib.assertMsg
+      (
+        hmCmd != null
+        && hmCmd.flatnixSkip
+        && !isWrapped hmCmd
+        && builtins.length hmCmd.indexes == 2
+        && lib.last hmCmd.indexes == "/etc/flatnix/apps.json"
+        &&
+          hmCmd.reportDirs == [
+            "/home/stub/.local/share/flatnix"
+            "/etc/flatnix"
+          ]
+        &&
+          hmStub.config.xdg.dataFile."flatnix/report.txt".source
+          == "${hmStub.config.home.flatnixReport}/report.txt"
+      )
+      "inspect-command: standalone Home Manager does not install the flatnix command with its index and report";
+    pkgs.runCommand "flatnix-inspect-command-test"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        cfg = builtins.toJSON {
+          schemaVersion = 1;
+          indexes = [ "${etc."flatnix/apps.json".source}" ];
+          reportDirs = [ "${report}" ];
+          inherit (builtins) storeDir;
+        };
+        passAsFile = [ "cfg" ];
+      }
+      ''
+        export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR/rt
+        mkdir -p $HOME $XDG_RUNTIME_DIR
+        # the command itself is in the report, not wrapped
+        python3 -I - ${report}/report.json <<'PY'
+        import json, sys
+        rows = [r for r in json.load(open(sys.argv[1]))["packages"] if r["pname"] == "flatnix-command"]
+        assert [r["decision"] for r in rows] == ["not-wrapped"], rows
+        PY
+        flatnix() { ${cmd}/bin/flatnix "$@"; }
+        raw() { ${sys.config.security.flatnix.package}/bin/flatnix --flatnix-config="$cfgPath" -- "$@"; }
+        flatnix --version | grep -E '^flatnix [0-9]'
+        raw list --columns=application | tee $out
+        grep -Fx org.gnome.Calculator $out
+        raw info org.gnome.Calculator | tee -a $out
+        grep -E '^ +ID: org.gnome.Calculator$' $out
+        raw info --show-permissions org.gnome.Calculator | tee -a $out
+        grep -Fx '[Context]' $out
+        raw info --file-access /etc/shadow org.gnome.Calculator | tee -a $out
+        raw report > report.txt
+        cmp report.txt ${report}/report.txt
+        raw report --json > report.json
+        cmp report.json ${report}/report.json
+        # an app that is not installed, and a bad command line
+        raw info --show-permissions org.example.Missing && exit 1
+        raw info --show-metadata org.gnome.Calculator && exit 1
+        true
+      '';
+
+  # Unmatched `exclude` strings (typos, app IDs) are warned about, with
+  # hints, as unmatched `apps.<name>` keys are; matching entries and
+  # packages are not.
+  eval-exclude-typos =
+    let
+      sys = mkSystem (
+        { pkgs, ... }:
+        {
+          security.flatnix = {
+            enable = true;
+            exclude = [
+              "htop"
+              "swayimgg"
+              "org.gnome.Calculator"
+              pkgs.hello
+            ];
+          };
+        }
+      );
+      excludeWarnings = w: lib.filter (lib.hasInfix "`exclude` entries match no") w;
+      hm = hmStub.extendModules {
+        modules = [ { security.flatnix.exclude = [ "ripgreb" ]; } ];
+      };
+      one = w: builtins.length (excludeWarnings w) == 1;
+      text = w: builtins.head (excludeWarnings w);
+    in
+    assert lib.assertMsg (
+      one sys.config.warnings
+      && lib.hasInfix ''"swayimgg" (did you mean "swayimg"'' (text sys.config.warnings)
+      && lib.hasInfix ''"org.gnome.Calculator" (an app ID?'' (text sys.config.warnings)
+      && !(lib.hasInfix ''"htop"'' (text sys.config.warnings))
+    ) "eval-exclude-typos: NixOS: ${toString sys.config.warnings}";
+    assert lib.assertMsg (
+      one hm.config.warnings
+      && lib.hasInfix ''"ripgreb" (did you mean "ripgrep"'' (text hm.config.warnings)
+    ) "eval-exclude-typos: Home Manager: ${toString hm.config.warnings}";
+    # the modules declare their class: the Home Manager module is refused
+    # in a NixOS evaluation (and accepted without a class, as hmStub is)
+    assert lib.assertMsg (
+      let
+        asNixOS = lib.evalModules {
+          class = "nixos";
+          specialArgs = { inherit pkgs; };
+          modules = [
+            self.homeManagerModules.default
+            hmStubOptions
+          ];
+        };
+      in
+      !(builtins.tryEval asNixOS.config.warnings).success
+    ) "eval-exclude-typos: the Home Manager module is accepted in a NixOS evaluation";
+    evalCheck "eval-exclude-typos" (
+      sys.config.system.build.toplevel.drvPath + hm.config.home.flatnixReport.drvPath
+    );
 
   # docs/spawn.md 6.4: the chromiumSandbox defaults and the zypak assertion
   # (evaluation only; Chromium is never built). `spec` is the wrapper's
@@ -1761,4 +1946,46 @@ in
       on.config.warnings == [ ]
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
+}
+// import ./eval/extra-binds.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/assertions.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/warnings.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/systemd-packages.nix { inherit pkgs mkSystem evalCheck; }
+// import ./eval/plumbing.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    evalCheck
+    ;
+}
+// import ./eval/spawn-portal.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
 }

@@ -40,6 +40,12 @@ path = "src/bin/flatnix-spawn.rs"
 name = "flatpak-shim"
 path = "src/bin/flatpak-shim.rs"
 
+# Inspect the installed flatnix apps: `flatnix list`, `flatnix info`,
+# `flatnix report` (installed by the modules with their app indexes).
+[[bin]]
+name = "flatnix"
+path = "src/bin/flatnix.rs"
+
 [features]
 default = []
 # Honour FLATNIX_PROBE / FLATNIX_PROBE_DIR (tests only; docs/interfaces.md 2.4).
