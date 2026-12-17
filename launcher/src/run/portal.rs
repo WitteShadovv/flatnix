@@ -95,12 +95,12 @@ pub fn request_session(s: &mut Session) -> Option<SessionData> {
 
 /// [+] The trusted part of a RequestSession reply. flatpak-session-helper
 /// answers with `<runtime dir>/.flatpak-helper/monitor` (a directory) and
-/// `<runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid>` (a socket); both
-/// are bound into the sandbox, so anything else is dropped: whoever owns
-/// the name must not choose host paths to mount (security audit
-/// 2026-12-16). Each path is checked without following symlinks, must be
-/// owned by `uid` and directly inside the user's `.flatpak-helper`
-/// directory, itself a directory of `uid`. Returns the checked paths.
+/// `<runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid>` (a socket); both are
+/// bound into the sandbox, so anything else is dropped: whoever owns the name
+/// must not choose host paths to mount. Each path is checked without
+/// following symlinks, must be owned by `uid` and directly inside the user's
+/// `.flatpak-helper` directory, itself a directory of `uid`. Returns the
+/// checked paths.
 pub fn checked_session_data(sd: SessionData, real_rt: &str, uid: u32) -> SessionData {
     let helper_dir = format!("{}/.flatpak-helper", real_rt);
     let dir_ok = match util::lstat(&helper_dir) {
@@ -144,8 +144,8 @@ pub fn instance_app_id(pid: u32) -> Option<String> {
 /// (or `org.mpris.MediaPlayer2.<appId>.*`) that some other connection owns
 /// now: a host service, or another app whose ID lies below this one. Names
 /// owned by instances of the same app (their sandbox's `/.flatpak-info`
-/// names `app_id`) are fine. Used for app IDs that only the package chose
-/// (security audit 2026-12-16); None if the bus cannot be asked.
+/// names `app_id`) are fine. Used for app IDs that only the package chose.
+/// None if the bus cannot be asked.
 pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> {
     let c = s.get()?;
     let m = c
@@ -192,11 +192,11 @@ pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> 
 /// (or `org.mpris.MediaPlayer2.<appId>.*`) that nobody owns yet but the bus
 /// can start (ListActivatableNames), and whose D-Bus service file in
 /// `service_dirs` starts something other than this app: talking to the name
-/// would start that host program, outside any sandbox, for the app (security
-/// audit 2026-12-16). A service file counts as the app's own when its Exec
-/// runs a launcher with `--profile` P and P's app ID is `app_id`. A name
-/// whose service file is not found in `service_dirs` is not reported (the
-/// bus may read other directories). None if the bus cannot be asked.
+/// would start that host program, outside any sandbox, for the app. A service
+/// file counts as the app's own when its Exec runs a launcher with
+/// `--profile` P and P's app ID is `app_id`. A name whose service file is not
+/// found in `service_dirs` is not reported (the bus may read other
+/// directories). None if the bus cannot be asked.
 pub fn foreign_activatable_in_subtree(s: &mut Session, app_id: &str, service_dirs: &[String]) -> Option<String> {
     let c = s.get()?;
     let m = c
@@ -499,8 +499,8 @@ pub fn run_in_transient_unit(uid: u32, app_id: &str, instance_id: &str) -> Resul
 mod tests {
     use super::*;
 
-    /// Security audit 2026-12-16: only flatpak-session-helper's own paths
-    /// in the user's .flatpak-helper directory are bound into the sandbox.
+    /// Only flatpak-session-helper's own paths in the user's .flatpak-helper
+    /// directory are bound into the sandbox.
     #[test]
     fn session_helper_reply_is_checked() {
         let d = std::env::temp_dir().join(format!("flatnix-fsh-{}", std::process::id()));
@@ -546,9 +546,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Security audit 2026-12-16 (review): a host service the bus starts on
-    /// demand under the app's own ID is told from the app's own service
-    /// files by the profile its Exec names.
+    /// A host service the bus starts on demand under the app's own ID is told
+    /// from the app's own service files by the profile its Exec names.
     #[test]
     fn activatable_service_owner() {
         let d = std::env::temp_dir().join(format!("flatnix-svc-{}", std::process::id()));

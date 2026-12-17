@@ -611,8 +611,8 @@ mod tests {
         assert!(config_dir_ops(&format!("{}/.config/gtk-3.0", home), "/s/gtk-3.0", &cfg, &ent).is_err());
     }
 
-    /// Security review F1: a checked source is opened without following
-    /// any symlink, and only as a directory or a regular file.
+    /// A checked source is opened without following any symlink, and only as a
+    /// directory or a regular file.
     #[test]
     fn open_source_follows_no_links() {
         use std::os::unix::net::UnixListener;
@@ -638,8 +638,8 @@ mod tests {
         assert!(!guarded("/run/user/10000", &g) && !guarded("/home/u/.themes/X", &g));
     }
 
-    /// Security review F3: a path in a configuration brings in a regular
-    /// file of a store path, never a profile, the system or a directory.
+    /// A path in a configuration brings in a regular file of a store path,
+    /// never a profile, the system or a directory.
     #[test]
     fn store_files_named_by_configuration() {
         let t = tmp("storefile");

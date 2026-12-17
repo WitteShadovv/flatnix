@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# flatnix-migrate: copy existing host data of an app into its flatnix
-# per-app directory, ~/.var/app/<appId> (README.md, "Moving existing app
+# flatnix-migrate: copy existing host data of an app into its flatnix per-app
+# directory, ~/.var/app/<appId> (docs/configuration.md, "Moving existing app
 # data"). A sandboxed app starts empty: its XDG directories are below
 # ~/.var/app/<appId>, as under Flatpak. This copies chosen host paths there.
 #
@@ -170,7 +170,8 @@ class App:
 
 
 def resolve_app(name, config, home):
-    """App for an app ID or a package/program name (README.md)."""
+    """App for an app ID or a package/program name (docs/configuration.md,
+    "Choosing the app and the paths")."""
     store = config.get("storeDir", "/nix/store")
     apps = load_apps(config, current_user())
     if name in apps:

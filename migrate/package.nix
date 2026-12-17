@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # flatnix-migrate (Python, stdlib only): copies existing host data of an app
-# into its flatnix directory ~/.var/app/<appId> (README.md, "Moving existing
-# app data"). The modules install it with the app indexes of their
-# configuration; `indexes` are read in order and must resolve into the store.
+# into its flatnix directory ~/.var/app/<appId> (docs/configuration.md,
+# "Moving existing app data"). The modules install it with the app indexes of
+# their configuration; `indexes` are read in order and must resolve into the
+# store.
 {
   lib,
   runCommand,

@@ -428,7 +428,7 @@ mod tests {
 
     /// The most specific entry decides (a `:ro` or hidden path below an rw
     /// grant), and a directory with a hidden or (for rw) non-rw entry below
-    /// it is refused (security review: exposes showed the host's tree).
+    /// it is refused: otherwise an expose would show the host's tree.
     #[test]
     fn nested_entries() {
         let r = rec(

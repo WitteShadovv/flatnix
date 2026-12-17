@@ -184,12 +184,12 @@ impl Cli {
 }
 
 /// [+] Bus-name namespaces of the D-Bus and freedesktop.org specifications,
-/// the accessibility bus, GLib/GTK's own services and flatnix itself
-/// (security audit 2026-12-16; mirrors `appid.RESERVED_ID_NAMESPACES` in
-/// lib/mkprofile). The session proxy lets every app own, and so talk to,
-/// `<appId>.*` and `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only
-/// the package chose must therefore not lie in a namespace that holds host
-/// services (org.freedesktop.systemd1, org.freedesktop.Flatpak,
+/// the accessibility bus, GLib/GTK's own services and flatnix itself (mirrors
+/// `appid.RESERVED_ID_NAMESPACES` in lib/mkprofile). The session proxy lets
+/// every app own, and so talk to, `<appId>.*` and
+/// `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only the package chose
+/// must therefore not lie in a namespace that holds host services
+/// (org.freedesktop.systemd1, org.freedesktop.Flatpak,
 /// org.freedesktop.secrets, org.a11y.Bus, ...). A Flathub match or an
 /// explicit `appId` is not checked here.
 pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix"];
@@ -453,7 +453,7 @@ pub struct Options {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_launcher: bool,
     /// [+] Allow user namespaces for a GUI app (`apps.<name>.allowUserNamespaces`,
-    /// README "Firefox-based browsers"): no `--disable-userns`, the
+    /// docs/apps.md, "Firefox-based browsers"): no `--disable-userns`, the
     /// flatnix-only `nsnomount` seccomp variant (namespaces and chroot, but
     /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

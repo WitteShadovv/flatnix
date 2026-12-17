@@ -496,7 +496,7 @@ fn unquote(v: &str) -> String {
 /// Read a configuration file (bounded). `path` is a realpath: it is opened
 /// without following any symlink and without blocking, and must be a
 /// regular file, so a file swapped for a link or a FIFO after it was
-/// checked is not read (security review F5).
+/// checked is not read.
 pub fn read_conf(path: &str) -> Option<String> {
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -1093,8 +1093,8 @@ mod tests {
         assert!(incompatibility(&found[0], &app6).unwrap().contains("6.11"));
     }
 
-    /// Security review F4: the plugin must be linked against the qtbase
-    /// build the app runs, not just one of the same version.
+    /// The plugin must be linked against the qtbase build the app runs, not
+    /// just one of the same version.
     #[test]
     fn plugin_needs_the_apps_qtbase_build() {
         const H2: &str = "1123456789abcdfghijklmnpqrsvwxyz"; // pragma: allowlist secret (a store hash)
@@ -1135,9 +1135,8 @@ mod tests {
         assert_eq!(incompatibility(&p5, &split), None);
     }
 
-    /// Security review F2: only the host selects; the app's environment
-    /// narrows that, never widens it, and a key no chosen plugin has names
-    /// no directory.
+    /// Only the host selects; the app's environment narrows that, never widens
+    /// it, and a key no chosen plugin has names no directory.
     #[test]
     fn app_env_only_narrows_the_host_selection() {
         let s = Selection::from_host(Some("mytheme"), Some("fancy"), None, None);
@@ -1177,8 +1176,8 @@ mod tests {
         assert!(plugin_keys(&[]).is_empty());
     }
 
-    /// Security review F5: a configuration file swapped for a FIFO or a
-    /// symlink is not read (and never blocks the launcher).
+    /// A configuration file swapped for a FIFO or a symlink is not read (and
+    /// never blocks the launcher).
     #[test]
     fn read_conf_refuses_fifos_and_links() {
         let t = std::env::temp_dir().join(format!("flatnix-qtconf-{}", std::process::id()));
