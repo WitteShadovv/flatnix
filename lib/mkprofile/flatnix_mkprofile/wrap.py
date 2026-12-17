@@ -29,13 +29,12 @@ from .context import (
     broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
+    flathub_base_context,
     is_valid_app_id,
-    load_db_entry,
     parse_finish_args,
     refused_filesystem_reason,
     runtime_dir_grants,
     strict_context,
-    strip_escape_grants,
     unparse_filesystem_flags,
     writable_home_grants,
     x11_fallback_applies,
@@ -317,6 +316,39 @@ FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
 FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 
 
+def multiarch_layer(ctx):
+    """How one permission layer (a parsed context, before it is merged)
+    sets the `multiarch` feature, as a copy, or None if the layer does not
+    mention it: what multiarch_granted_by needs to know of the layer."""
+    p = ctx.features.table.get("multiarch")
+    return p.dup() if p is not None else None
+
+
+def multiarch_granted_by(layers, ctx):
+    """The layers that turned the multiarch seccomp filter on, when it is
+    still on in the merged context `ctx` (as in the profile: `multiarch` or
+    `if:multiarch:...`); [] when it is off. `layers` is the merge order of
+    (name, multiarch_layer(...)) pairs. A layer that withdraws the feature
+    (`--disallow=multiarch`, `!multiarch`) drops the grants before it, as
+    Flatpak's merge does; every later layer that grants it, outright or
+    conditionally, is named. The report names these layers in its CHECK
+    (seccomp/README.md: with the filter on, socket families are no longer
+    filtered)."""
+    if not any(
+        f == "multiarch" or f.startswith("if:multiarch:") for f in ctx.features.profile_list()
+    ):
+        return []
+    out = []
+    for name, p in layers:
+        if p is None:
+            continue
+        if p.reset and not p.allowed:
+            out = []
+        if (p.allowed or p.conditionals) and name not in out:
+            out.append(name)
+    return out
+
+
 class BuildError(Exception):
     pass
 
@@ -541,6 +573,8 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        # layers that turned the multiarch seccomp filter on (report CHECK)
+        self.multiarch_from = []
         self.user_home_grants = []
         self.runtime_dir_grants = []
         self.exported_services = []
@@ -553,8 +587,8 @@ class Group:
         # (kind, why, helper, mode) or None; docs/spawn.md 6.4
         self.inner = None
         self.gecko = False
-        # apps.<name>.allowUserNamespaces (opt-in only; README "Firefox-based
-        # browsers"): profile options.userNamespaces
+        # apps.<name>.allowUserNamespaces (opt-in only; docs/apps.md,
+        # "Firefox-based browsers"): profile options.userNamespaces
         self.userns = False
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
@@ -1684,7 +1718,7 @@ class Plan:
         entry's own path, all chosen by whoever wrote the entry, and the
         deprecated codes (%d %D %n %N %v %m) are desktop-specific. A
         launcher entry could otherwise pass arguments of its own while
-        repeating the target's command (security review)."""
+        repeating the target's command."""
         try:
             argv = parse_exec(ex)
         except ExecParseError:
@@ -2154,7 +2188,8 @@ class Plan:
     def userns_identity_grants(profile):
         """Grants of a profile through which the app connects directly to a
         host service that may identify its clients by
-        `/proc/<pid>/root/.flatpak-info` (README "Firefox-based browsers"):
+        `/proc/<pid>/root/.flatpak-info` (docs/apps.md, "Firefox-based
+        browsers"):
         the `pulseaudio` and `wayland` sockets, and granted filesystems that
         may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
         `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
@@ -2182,13 +2217,17 @@ class Plan:
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
+        # (layer, its own multiarch setting): who turned the multiarch
+        # seccomp filter on, for the report (multiarch_granted_by)
+        multiarch = []
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
         elif g.res["matched"]:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
-            ctx = strip_escape_grants(load_db_entry(entry, dropped), dropped)
+            ctx = flathub_base_context(entry, dropped)
             source, layers = "flathub", ["flathub:" + g.app_id]
+            multiarch.append(("flathub:" + g.app_id, multiarch_layer(ctx)))
             flathub_broad = {k for k, m in ctx.filesystems.items() if m != MODE_NONE} & set(
                 BROAD_FILESYSTEMS
             )
@@ -2201,15 +2240,19 @@ class Plan:
         nix_ov = self.nix_overrides.get(g.app_id)
         if nix_ov:
             try:
-                ctx.merge(parse_finish_args(nix_ov))
+                layer = parse_finish_args(nix_ov)
+                ctx.merge(layer)
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+            multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
-            ctx.merge(parse_finish_args(FHS_MULTIARCH_ARGS))
+            layer = parse_finish_args(FHS_MULTIARCH_ARGS)
+            ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
+            multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2259,6 +2302,7 @@ class Plan:
                 except ContextError as e:
                     raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                multiarch.append((f"apps.{key}.permissions", multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
                     user_home.setdefault(fs, f"apps.{key}.permissions")
                 for fs in runtime_dir_grants(layer):
@@ -2286,9 +2330,11 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        # the layers whose multiarch grant survives every layer
+        g.multiarch_from = multiarch_granted_by(multiarch, ctx)
         # ... and the writable home grants the user added that are still
-        # writable after every layer (README.md, "Sharing data with
-        # unsandboxed programs")
+        # writable after every layer (docs/configuration.md, "Sharing data
+        # with unsandboxed programs")
         still = writable_home_grants(ctx)
         g.user_home_grants = [
             {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
@@ -2593,7 +2639,8 @@ class Plan:
         ld.so.conf directories (glibc's libc.so.6 names its own ld.so, 64-
         and 32-bit). That ld.so reads <its store path>/etc/ld.so.cache
         (nixpkgs' glibc), where nixpkgs' FHS bwrap links the root's cache.
-        Found from the files, not from store names (owner rule)."""
+        Found from the files, not from store names (no per-package
+        knowledge, docs/cli-sandbox.md 2)."""
         closure = set(closure)
         roots = set()
         budget = FHS_INTERP_SCAN_MAX
@@ -2643,8 +2690,9 @@ class Plan:
         check = False
         for a in fe.get("extraBwrapArgs") or []:
             # no entry is treated as known or harmless: which options a
-            # package sets is package knowledge (owner rule: no per-tool
-            # tables), so every one is listed and makes the report say CHECK
+            # package sets is package knowledge (no per-tool tables,
+            # docs/cli-sandbox.md 2), so every one is listed and makes the
+            # report say CHECK
             norm = " ".join(a.split())
             check = True
             out.append(
@@ -3987,6 +4035,11 @@ class Plan:
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
                 "broadGrants": list(g.broad_grants),
+                # the multiarch seccomp filter and the layers that granted
+                # it (seccomp/README.md; the report says CHECK); null: off
+                "multiarch": {"from": list(g.multiarch_from)}
+                if g.multiarch_from and not g.passthrough
+                else None,
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
@@ -4021,7 +4074,8 @@ class Plan:
                 d["gecko"] = True
             if g.userns and not g.passthrough:
                 d["userNamespaces"] = True
-                # the README's identity caveat, for the report's CHECK
+                # the identity caveat of docs/apps.md, "Firefox-based
+                # browsers", for the report's CHECK
                 ctx = getattr(g, "ctx", None)
                 d["userNamespacesIdentity"] = self.userns_identity_grants(
                     g.profile

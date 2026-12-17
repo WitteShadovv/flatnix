@@ -12,7 +12,7 @@
 # modules/home-environment.nix declares it without one). It is hooked
 # whatever `home-manager.useUserPackages` says, because with useUserPackages
 # the NixOS side only sees the aggregate `home-manager-path`, which the NixOS
-# hook deliberately leaves alone.
+# hook does not wrap.
 {
   config,
   options,
@@ -131,6 +131,7 @@ let
   # keys are checked; the NixOS module checks its keys against every user.
   candidates = glue.unwrapped config.home.packages;
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
+  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
@@ -193,11 +194,11 @@ let
 
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
-  # it is added to home.packages by the `apply` below. `null`: it yields to
-  # a host flatpak found at run time (owner decision: opt-in next to
-  # Flatpak), and activation warns when there is one; when it serves
-  # flatnix apps, activation warns if the systemd user manager's PATH does
-  # not find it first.
+  # it is added to home.packages by the `apply` below. With `null` it yields
+  # to a host flatpak found at run time (next to Flatpak the shim is
+  # opt-in), and activation warns when there is one. When it serves flatnix
+  # apps, activation warns if the systemd user manager's PATH does not find
+  # it first.
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
@@ -209,10 +210,23 @@ let
       hostFlatpak = if shimAsked == true then "dispatch" else "yield";
     };
 
-  # flatnix-migrate (README.md, "Moving existing app data"). Inside NixOS the
-  # NixOS module installs it, and its /etc/flatnix/apps.json indexes
-  # home.packages. Standalone it is added by the `apply` below.
+  # flatnix-migrate (docs/configuration.md, "Moving existing app data") and the
+  # `flatnix` command. Inside NixOS the NixOS module installs them, and its
+  # /etc/flatnix/apps.json indexes home.packages. Standalone they are added
+  # by the `apply` below; the command shows this configuration's report
+  # (linked into the data directory below), then a NixOS host's.
   migrateFor = wrapped: appIndex.migrate (indexesFor wrapped);
+  reportDir = "${config.xdg.dataHome or "${config.home.homeDirectory}/.local/share"}/flatnix";
+  commandFor =
+    wrapped:
+    appIndex.command {
+      launcher = cfg.package;
+      indexes = indexesFor wrapped;
+      reportDirs = [
+        reportDir
+        "/etc/flatnix"
+      ];
+    };
   applyPackages =
     ps:
     let
@@ -220,9 +234,14 @@ let
     in
     wrapped
     ++ lib.optional shimOn (shimFor wrapped)
-    ++ lib.optional (cfg.enable && !insideNixOS) (migrateFor wrapped);
+    ++ lib.optionals (cfg.enable && !insideNixOS) [
+      (migrateFor wrapped)
+      (commandFor wrapped)
+    ];
 in
 {
+  _class = "homeManager";
+
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;
@@ -292,6 +311,13 @@ in
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {
+          # The report `flatnix report` prints (standalone; inside NixOS the
+          # system's /etc/flatnix/report.txt has this configuration's section).
+          xdg.dataFile = lib.mkIf (!insideNixOS) {
+            "flatnix/report.txt".source = "${config.home.flatnixReport}/report.txt";
+            "flatnix/report.json".source = "${config.home.flatnixReport}/report.json";
+          };
+
           home = {
             # On NixOS the system module already installs the NixOS list.
             packages =
@@ -376,6 +402,22 @@ in
                       " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
                 ) unmatchedApps}
               Use the package name shown in `home.flatnixReport`, or the app ID.
+            ''
+            ++ lib.optional (unmatchedExcludes != [ ]) ''
+              security.flatnix: these `exclude` entries match no package in
+              `home.packages` (they are compared with `lib.getName`) and have no
+              effect:
+                ${lib.concatMapStringsSep "\n  " (
+                  u:
+                  "\"${u.key}\""
+                  +
+                    lib.optionalString (u.hints != [ ])
+                      " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
+                  + lib.optionalString (
+                    u.hints == [ ] && lib.hasInfix "." u.key
+                  ) " (an app ID? `exclude` takes package names)"
+                ) unmatchedExcludes}
+              Use the package name shown in `home.flatnixReport`.
             ''
             ++ lib.optional (excludedApps != [ ]) ''
               security.flatnix: these packages in `home.packages` are left UNSANDBOXED

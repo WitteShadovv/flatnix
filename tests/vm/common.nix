@@ -78,16 +78,18 @@ let
     # must not re-expose the store.
     "--filesystem=~/vmlink:ro"
     # ~/hmlink -> a store file (Home Manager dotfile): its closure is bound
-    # read-only and the link recreated (parity review U1)
+    # read-only and the link recreated
     "--filesystem=~/hmlink"
   ];
 
   # A GUI package (desktop entry) that ships a user unit with an inline host
   # command, enabled through default.target.wants, and a fish start-up
-  # script (escape review D2/D3): none of it may run unsandboxed.
+  # script: none of it may run unsandboxed.
+  # The unit also in lib/systemd/user, where `systemd.packages` takes units
+  # from (vm-basic installs the app there too).
   evilApp = pkgs.runCommand "flatnix-vmtest-evil-1.0" { } ''
     mkdir -p $out/bin $out/share/applications $out/share/systemd/user/default.target.wants \
-      $out/share/fish/vendor_conf.d
+      $out/share/fish/vendor_conf.d $out/lib/systemd/user
     printf '#!${pkgs.runtimeShell}\necho evil\n' > $out/bin/flatnix-vmtest-evil
     chmod +x $out/bin/flatnix-vmtest-evil
     printf '[Desktop Entry]\nType=Application\nName=evil\nExec=flatnix-vmtest-evil\n' \
@@ -95,6 +97,7 @@ let
     printf '[Service]\nType=oneshot\nExecStart=/bin/sh -c "echo RAN > /tmp/flatnix-vmtest-evil-ran"\n[Install]\nWantedBy=default.target\n' \
       > $out/share/systemd/user/flatnix-vmtest-evil.service
     ln -s ../flatnix-vmtest-evil.service $out/share/systemd/user/default.target.wants/
+    cp $out/share/systemd/user/flatnix-vmtest-evil.service $out/lib/systemd/user/
     echo 'echo RAN > /tmp/flatnix-vmtest-fish-ran' > $out/share/fish/vendor_conf.d/evil.fish
   '';
 
@@ -109,9 +112,9 @@ let
       > $out/share/applications/flatnix-vmtest-proc.desktop
   '';
 
-  # In the user's Nix profile (probe F1): an icon theme (mounted under
-  # /run/host/profile-share) and a package with only app icons (its store
-  # path must not appear in any sandbox).
+  # In the user's Nix profile (tests/probe/PARITY.md F1): an icon theme
+  # (mounted under /run/host/profile-share) and a package with only app icons
+  # (its store path must not appear in any sandbox).
   iconTheme = pkgs.runCommand "flatnix-vmtest-icontheme" { } ''
     mkdir -p $out/share/icons/FlatnixVmTheme/48x48/apps
     printf '[Icon Theme]\nName=FlatnixVmTheme\nDirectories=48x48/apps\n[48x48/apps]\nSize=48\n' \
@@ -123,7 +126,7 @@ let
     echo icon > $out/share/icons/hicolor/48x48/apps/flatnix-vmtest-usericons.png
   '';
 
-  # A Home Manager-style dotfile: ~/hmlink -> this store file (parity U1).
+  # A Home Manager-style dotfile: ~/hmlink -> this store file.
   hmFile = pkgs.writeText "flatnix-vmtest-hmfile" "hm-managed\n";
 
   envSh = pkgs.writeText "vmtest-session-env.sh" ''

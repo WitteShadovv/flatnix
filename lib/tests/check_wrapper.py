@@ -67,8 +67,8 @@ launcher = CASE["launcher"]
 
 # --- outputs -----------------------------------------------------------------
 # Outputs the wrapper does not build are inert mirrors (wrapPackage.nix
-# inertOutput, security audit 2026-12-16): only links into the original's
-# documentation, header, build-metadata and debug trees.
+# inertOutput): only links into the original's documentation, header,
+# build-metadata and debug trees.
 INERT_TREES = {
     "share/man",
     "share/info",
@@ -310,6 +310,13 @@ else:
                 f"{app_id}: manifest fhs {g.get('fhs')},"
                 f" expected multiarchFilter={ex['fhsMultiarchFilter']}"
             )
+        # the layers that turned the multiarch seccomp filter on (null: off;
+        # docs/security-tradeoffs.md 1.3)
+        if "multiarchFrom" in ex and (g.get("multiarch") or {}).get("from") != ex["multiarchFrom"]:
+            err(
+                f"{app_id}: manifest multiarch {g.get('multiarch')},"
+                f" expected from={ex['multiarchFrom']}"
+            )
         if "closureInfo" in ex:
             with open(ex["closureInfo"]) as f:
                 want = set(f.read().split())
@@ -406,8 +413,8 @@ else:
                     err(f"{sub}/{n} has no X-Flatpak")
         # units and drop-ins: every command line naming a group store path
         # goes through the launcher; units of a group (rewritten files or
-        # links into a group) run nothing else outside it either (escape
-        # review D2), and none is enabled by a .wants/.requires link.
+        # links into a group) run nothing else outside it either, and none is
+        # enabled by a .wants/.requires link.
         for ud in UNIT_DIRS:
             d = os.path.join(wpath, ud)
             for dirpath, _dn, filenames in os.walk(d, followlinks=True):
@@ -445,7 +452,6 @@ else:
                                 " does not go through the launcher"
                             )
         # code that unsandboxed host programs load from every profile
-        # (escape review D3)
         for t in HOST_LOADED:
             for top in [t] if not t.endswith("*") else _glob_prefix(wpath, t[:-1]):
                 d = os.path.join(wpath, top)

@@ -1048,9 +1048,13 @@ ESCAPE_BUS_NAMES = (
     # StartTransientUnit on the user manager
     "org.freedesktop.systemd1",
     # Desktop-shell and compositor services that run code or inject input
-    # for their caller (security audit 2026-12-16). Talking to a name
-    # reaches every interface of the connection that owns it, so the
-    # shell's own name is enough to reach its extension API.
+    # for their caller. Talking to a name reaches every interface of the
+    # connection that owns it, so the shell's own name is enough to reach its
+    # extension API. The other names these processes serve on the same
+    # connection are not dropped here: the launcher narrows a grant of one
+    # of them, from any layer, to that service's own object paths
+    # (launcher/src/run/proxy.rs SHARED_CONNECTIONS, architecture.md 6.7).
+    # Its shell names must be in this list (a launcher unit test checks).
     # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
     "org.gnome.Shell",
     # Mutter remote desktop: keyboard and pointer input into any window
@@ -1060,6 +1064,9 @@ ESCAPE_BUS_NAMES = (
     "org.kde.kwin",
     # Plasma shell: evaluateScript
     "org.kde.plasmashell",
+    # Cinnamon's shell and Muffin's remote desktop, as for GNOME above
+    "org.Cinnamon",
+    "org.cinnamon.Muffin.RemoteDesktop",
     # KLauncher: starts programs; KRunner: runs commands
     "org.kde.klauncher5",
     "org.kde.klauncher6",
@@ -1298,12 +1305,20 @@ def strip_escape_grants(ctx, dropped):
     return ctx
 
 
+def flathub_base_context(entry, dropped):
+    """The base layer of a Flathub-matched app: the database entry (already
+    for one architecture: entry_for_arch) without its host-escape grants.
+    tests/proxy_parity.py compares the D-Bus proxy rules this gives with
+    Flatpak's."""
+    return strip_escape_grants(load_db_entry(entry, dropped), dropped)
+
+
 # Flathub grants that expose the whole home directory or the host file
 # system. Kept (about a quarter of Flathub uses one and many apps need them
 # to open arbitrary files), but listed in the manifest and the report as
 # `broadGrants` so that they can be narrowed with apps.<name>.permissions.
 # The whole configuration and data directories hold the PERSIST_LOCATIONS
-# too (security audit 2026-12-16).
+# too.
 BROAD_FILESYSTEMS = (
     "host",
     "host-os",
@@ -1328,12 +1343,12 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 
 
 # Filesystem grants that reach into the home directory, where unsandboxed
-# programs of the same configuration keep their data too (README.md,
-# "Sharing data with unsandboxed programs"). Which host program reads which
-# path is not known at build time, so every writable one an apps.<name>
-# entry adds is listed (`userHomeGrants`) and the report says CHECK.
-# xdg-run (the runtime directory) and the host-os/host-etc trees are not the
-# home directory.
+# programs of the same configuration keep their data too
+# (docs/configuration.md, "Sharing data with unsandboxed programs"). Which
+# host program reads which path is not known at build time, so every writable
+# one an apps.<name> entry adds is listed (`userHomeGrants`) and the report
+# says CHECK. xdg-run (the runtime directory) and the host-os/host-etc trees
+# are not the home directory.
 HOME_FILESYSTEMS = ("home", "host", "host-root")
 
 

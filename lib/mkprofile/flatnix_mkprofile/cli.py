@@ -19,6 +19,7 @@ from . import fhs as fhs_mod
 from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
+    FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
     BuildError,
@@ -314,6 +315,31 @@ def x11_flags(g):
     return out
 
 
+def multiarch_check(g):
+    """The CHECK for a group whose profile turns the multiarch seccomp
+    filter on, naming the layers that granted it (the group's `multiarch`;
+    architecture.md 5.10, seccomp/README.md): Flatpak's multiarch filter
+    allows the 32-bit syscall ABI, through whose socketcall the socket
+    families are no longer filtered. A Flathub entry's grant was written
+    for Flathub's build, not for the nixpkgs one; an FHS root's comes from
+    the root's metadata. None when the filter is off."""
+    ma = g.get("multiarch") or {}
+    src = ma.get("from") or []
+    if not src or g.get("passthrough"):
+        return None
+    head = (
+        "FHS multi-arch root; the multiarch seccomp filter is on"
+        if FHS_MULTIARCH_LAYER in src
+        else "the multiarch seccomp filter is on"
+    )
+    return (
+        f"CHECK: {head} (granted by: {', '.join(src)}; 32-bit syscalls allowed,"
+        " socket families NOT filtered: AF_ALG, AF_VSOCK, AF_PACKET, ... reach the"
+        ' kernel); remove it with apps.<name>.permissions = [ "--disallow=multiarch" ]'
+        " if no 32-bit program runs"
+    )
+
+
 GROUP_KEYS = (
     "appId",
     "method",
@@ -323,6 +349,7 @@ GROUP_KEYS = (
     "passthrough",
     "escapeGrantsDropped",
     "broadGrants",
+    "multiarch",
     "eol",
     "userHomeGrants",
     "runtimeDirGrants",
@@ -482,9 +509,9 @@ def database_json(db):
 
 def user_home_check(grants):
     """The CHECK of the writable home grants an apps.<name> entry added
-    (README.md, "Sharing data with unsandboxed programs"), or None. Which
-    unsandboxed program uses which path is not known at build time, so
-    every such grant is marked."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs"), or
+    None. Which unsandboxed program uses which path is not known at build
+    time, so every such grant is marked."""
     if not grants:
         return None
     by_option = {}
@@ -493,8 +520,8 @@ def user_home_check(grants):
     return (
         "CHECK: writable home grant added by {}: unsandboxed programs that use"
         " the same paths read what the sandboxed app writes there (configuration,"
-        " scripts, plugins: a way out of the sandbox); see README.md, Sharing data"
-        " with unsandboxed programs".format(
+        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
+        " Sharing data with unsandboxed programs".format(
             "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
         )
     )
@@ -502,9 +529,10 @@ def user_home_check(grants):
 
 def runtime_dir_check(grants):
     """The CHECK of the runtime-directory grants an apps.<name> entry added
-    (README.md, "Sharing data with unsandboxed programs"), or None. Which
-    socket there belongs to which host service, and what its protocol
-    allows, is not known at build time, so every such grant is marked."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs"), or
+    None. Which socket there belongs to which host service, and what its
+    protocol allows, is not known at build time, so every such grant is
+    marked."""
     if not grants:
         return None
     by_option = {}
@@ -514,7 +542,7 @@ def runtime_dir_check(grants):
         "CHECK: runtime-directory grant added by {}: the app can connect to the"
         " host sockets there even read-only; a host service that starts programs"
         " on request (a compositor's IPC socket) is a way out of the sandbox; see"
-        " README.md, Sharing data with unsandboxed programs".format(
+        " docs/configuration.md, Sharing data with unsandboxed programs".format(
             "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
         )
     )
@@ -678,7 +706,7 @@ def _row_lines(r, spawn=None):
                 "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
                 " active inside flatnix; its chroot and user/network/IPC"
                 " namespaces are unavailable (as on Flathub) unless"
-                " apps.<name>.allowUserNamespaces is set (README: Firefox-based browsers)"
+                " apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)"
             )
         if g.get("userNamespaces"):
             ident = g.get("userNamespacesIdentity") or []
@@ -689,7 +717,7 @@ def _row_lines(r, spawn=None):
                     "; with chroot it can also hide or forge its /.flatpak-info towards"
                     " services that identify a directly connected client by it (PipeWire"
                     " and its PulseAudio server, Wayland compositors without the security"
-                    " context), reached through: {} (README: Firefox-based browsers)".format(
+                    " context), reached through: {} (docs/apps.md: Firefox-based browsers)".format(
                         " ".join(ident)
                     )
                     if ident
@@ -715,17 +743,9 @@ def _row_lines(r, spawn=None):
                     "; ".join(fhs.get("dropped", []))
                 )
             )
-        if fhs.get("multiarchFilter"):
-            # architecture.md 5.10, seccomp/README.md: granted from the
-            # root's metadata; Flatpak's multiarch filter cannot filter
-            # socket families (i386 socketcall)
-            flags.append(
-                "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
-                " (32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
-                " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
-                ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
-                " 32-bit program runs"
-            )
+        check = multiarch_check(g)
+        if check:
+            flags.append(check)
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"
@@ -826,11 +846,11 @@ def cmd_report(argv):
         and g.get("launcher")
         and g["passthrough"] != "launcher:already-wrapped"
     ]
-    # One app ID used by sandboxed groups of different packages (security
-    # audit 2026-12-16): they share ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id>
-    # and the portals' permissions. Two unmatched packages with the same
-    # pname get the same synthesized ID; a package can also claim another's
-    # own ID. Two builds of one Flathub app (both corroborated) are expected.
+    # One app ID used by sandboxed groups of different packages: they share
+    # ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and the portals' permissions.
+    # Two unmatched packages with the same pname get the same synthesized ID;
+    # a package can also claim another's own ID. Two builds of one Flathub app
+    # (both corroborated) are expected.
     by_id = {}
     for r in rows:
         if r["decision"] != "wrapped":
@@ -913,8 +933,8 @@ def cmd_report(argv):
         if user_home:
             f.write(
                 "\nWritable home grants added by this configuration (CHECK: shared with"
-                " unsandboxed programs that use the same paths; README.md, Sharing data"
-                " with unsandboxed programs):\n"
+                " unsandboxed programs that use the same paths; docs/configuration.md,"
+                " Sharing data with unsandboxed programs):\n"
             )
             for u in user_home:
                 f.write(
@@ -927,8 +947,8 @@ def cmd_report(argv):
         if runtime_dir:
             f.write(
                 "\nRuntime-directory grants added by this configuration (CHECK: host"
-                " sockets the app can connect to; README.md, Sharing data with"
-                " unsandboxed programs):\n"
+                " sockets the app can connect to; docs/configuration.md, Sharing data"
+                " with unsandboxed programs):\n"
             )
             for u in runtime_dir:
                 f.write(
