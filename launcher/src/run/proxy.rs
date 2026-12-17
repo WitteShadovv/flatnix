@@ -11,7 +11,7 @@
 //   Copyright © 2014-2019 Red Hat, Inc
 
 use std::ffi::CString;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use super::bwrap::{Bwrap, FdSource};
 use crate::context::{Context, Policy, SOCKET_SESSION_BUS, SOCKET_SYSTEM_BUS};
@@ -502,9 +502,28 @@ fn fds_to_close(open: &[RawFd], inherit: &[RawFd]) -> Vec<RawFd> {
 /// Termination signals the proxy ignores (see `start`).
 const PROXY_IGNORED: &[libc::c_int] = &[libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 
+/// A pipe with both ends close-on-exec.
+fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
+    let mut p = [0 as RawFd; 2];
+    // SAFETY: p is a valid 2-element array.
+    if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+        return Err(Error::setup(format!("pipe: {}", std::io::Error::last_os_error())));
+    }
+    // SAFETY: fresh fds from pipe2.
+    Ok(unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) })
+}
+
 /// Spawn `bwrap --args N -- xdg-dbus-proxy --args=M` detached (double
 /// fork like g_spawn_async without DO_NOT_REAP_CHILD), then wait until the
 /// proxy writes one byte to the sync pipe.
+///
+/// [+] Flatpak waits for that byte or for the end of the pipe. The end
+/// never comes when another process holds a copy of the write end: the
+/// Wayland compositor does (the pipe's write end is the security
+/// context's close_fd), so a proxy that died without writing left the
+/// launch waiting forever. Here the launch also ends, with the same
+/// error, when the proxy's bwrap exits before the byte arrived (a pidfd
+/// of it, taken while the intermediate child still holds it unreaped).
 pub fn start(
     pw: Bwrap,
     bwrap_path: &str,
@@ -541,6 +560,10 @@ pub fn start(
     // relaunch's proxy; they must not stay open in a host process.
     let devnull = util::open_fd("/dev/null", libc::O_RDONLY | libc::O_CLOEXEC, 0)
         .map_err(|e| Error::setup(format!("/dev/null: {}", e)))?;
+    // the intermediate child reports the proxy bwrap's pid on `report`,
+    // then waits for `gate` to close (in `close`: the proxy gets neither)
+    let (report_r, report_w) = cloexec_pipe()?;
+    let (gate_r, gate_w) = cloexec_pipe()?;
     let close = fds_to_close(&open_fds(), &inherit);
 
     extern "C" {
@@ -557,6 +580,15 @@ pub fn start(
         unsafe {
             let pid2 = libc::fork();
             if pid2 != 0 {
+                if pid2 > 0 {
+                    // keep the proxy's bwrap unreaped (its pid cannot be
+                    // reused) until the launcher has a pidfd of it
+                    libc::close(gate_w.as_raw_fd());
+                    let v = pid2.to_ne_bytes();
+                    libc::write(report_w.as_raw_fd(), v.as_ptr() as *const libc::c_void, v.len());
+                    let mut b = [0u8; 1];
+                    libc::read(gate_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1);
+                }
                 libc::_exit(if pid2 < 0 { 1 } else { 0 });
             }
             libc::setpgid(0, 0);
@@ -593,6 +625,10 @@ pub fn start(
             libc::_exit(127);
         }
     }
+    drop(report_w);
+    drop(gate_r);
+    let proxy_pidfd = read_pid(&report_r).and_then(pidfd_open);
+    drop(gate_w);
     let mut status = 0;
     // SAFETY: reap the intermediate child.
     unsafe { libc::waitpid(pid, &mut status, 0) };
@@ -604,6 +640,11 @@ pub fn start(
     drop(sync_write);
     let mut x = [0u8; 1];
     loop {
+        if let Some(pfd) = &proxy_pidfd {
+            if !wait_readable_or_exit(sync_read, pfd.as_raw_fd()) {
+                return Err(Error::setup("Failed to sync with dbus proxy"));
+            }
+        }
         // SAFETY: valid buffer, our read end.
         let n = unsafe { libc::read(sync_read, x.as_mut_ptr() as *mut libc::c_void, 1) };
         if n == 1 {
@@ -616,9 +657,111 @@ pub fn start(
     }
 }
 
+/// The pid the intermediate child wrote on `r` (None if it could not fork).
+fn read_pid(r: &OwnedFd) -> Option<libc::pid_t> {
+    let mut v = [0u8; std::mem::size_of::<libc::pid_t>()];
+    let mut got = 0;
+    while got < v.len() {
+        // SAFETY: valid buffer, our read end.
+        let n = unsafe { libc::read(r.as_raw_fd(), v[got..].as_mut_ptr() as *mut libc::c_void, v.len() - got) };
+        if n < 0 && util::errno() == libc::EINTR {
+            continue;
+        }
+        if n <= 0 {
+            return None;
+        }
+        got += n as usize;
+    }
+    Some(libc::pid_t::from_ne_bytes(v)).filter(|p| *p > 0)
+}
+
+/// pidfd_open(2); None where the kernel lacks it (then only the end of
+/// the sync pipe tells that the proxy is gone, as in Flatpak).
+fn pidfd_open(pid: libc::pid_t) -> Option<OwnedFd> {
+    // SAFETY: plain syscall.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    // SAFETY: a fresh fd we own.
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Wait until `sync_read` is readable (a byte or the end of the pipe):
+/// true. False if the process behind `pidfd` exits first and the pipe still
+/// has nothing to read.
+fn wait_readable_or_exit(sync_read: RawFd, pidfd: RawFd) -> bool {
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: sync_read,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: pidfd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: valid array of two pollfds.
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if r < 0 {
+            if util::errno() == libc::EINTR {
+                continue;
+            }
+            // poll itself failed: fall back to the blocking read
+            return true;
+        }
+        if fds[0].revents != 0 {
+            return true;
+        }
+        if fds[1].revents != 0 {
+            // the proxy's bwrap is gone; a byte written just before is
+            // still readable
+            let mut last = [libc::pollfd {
+                fd: sync_read,
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            // SAFETY: valid pollfd.
+            return unsafe { libc::poll(last.as_mut_ptr(), 1, 0) } > 0 && last[0].revents & libc::POLLIN != 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [+] A proxy that exits without writing the sync byte fails the
+    /// launch also while another process (the Wayland compositor, which
+    /// gets the write end as the security context's close_fd) keeps a copy
+    /// of the write end, so the pipe never ends.
+    #[test]
+    fn proxy_exit_fails_the_launch_while_the_sync_fd_is_shared() {
+        let dir = std::env::temp_dir().join(format!("flatnix-proxy-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-bwrap");
+        std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let (r, w) = cloexec_pipe().unwrap();
+        // the compositor's copy of the write end
+        // SAFETY: dup of our own fd.
+        let held = unsafe { OwnedFd::from_raw_fd(libc::fcntl(w.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0)) };
+        let px = ProxyArgs::new(false, "/nonexistent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fake_s = fake.to_string_lossy().into_owned();
+        let read = r.as_raw_fd();
+        std::thread::spawn(move || {
+            let res = start(Bwrap::new(false), &fake_s, "/nonexistent/proxy", &px, w, read);
+            let _ = tx.send(res.map_err(|e| e.msg));
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the launch waits forever for a proxy that is gone");
+        assert_eq!(res, Err("Failed to sync with dbus proxy".to_string()));
+        drop(held);
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn proxy_gets_only_its_fds() {
