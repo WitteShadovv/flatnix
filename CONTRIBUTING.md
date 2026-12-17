@@ -115,7 +115,7 @@ Before pushing a change that cuts across components, run
 |---|---|
 | `launcher`, `spawn-units`, `launcher-probe` | the Rust launcher with `cargo test`; `spawn-units` is the same build, named for the Spawn tests; `launcher-probe` is the launcher built with the probe hook |
 | `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap`; on x86_64 the multiarch ones also through the i386 ABI |
-| `seccomp-golden` | the 16 Flatpak variants keep the sha256 of the build compared with Flatpak's BPF, per libseccomp version (`seccomp/tests/golden-x86_64.json`; x86_64 only) |
+| `seccomp-golden` | the 16 Flatpak variants keep their recorded sha256, per libseccomp version (`seccomp/tests/golden-x86_64.json`, whose `_provenance` says which entries were compared with Flatpak's BPF; x86_64 only) |
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the Flathub database package; the parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |

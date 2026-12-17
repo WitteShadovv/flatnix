@@ -4,8 +4,9 @@
 # combination of devel, multiarch, bluetooth, canbus; not the flatnix-only
 # userns and nsnomount variants) must keep the sha256 recorded in
 # golden-<flatpak arch>.json for the libseccomp version that generated them.
-# Those hashes are of filters that are byte-identical to what `flatpak run`
-# hands to bwrap (README.md; tests/compare-with-flatpak.sh), so a change to
+# An entry compared with Flatpak holds filters byte-identical to what
+# `flatpak run` hands to bwrap (README.md; tests/compare-with-flatpak.sh);
+# `_provenance` in the JSON file says how each entry was taken. A change to
 # the generator or the build that changes a single byte fails here, not
 # silently in every sandbox.
 #
