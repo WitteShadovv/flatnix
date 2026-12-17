@@ -322,6 +322,7 @@ GROUP_KEYS = (
     "heuristicCandidates",
     "passthrough",
     "escapeGrantsDropped",
+    "escapeTrayNamesKept",
     "broadGrants",
     "eol",
     "userHomeGrants",
@@ -644,6 +645,13 @@ def _row_lines(r, spawn=None):
             flags.append(
                 "CHECK: host-escape grants not applied: {}; grant them with"
                 " apps.<name>.permissions if intended".format(" ".join(g["escapeGrantsDropped"]))
+            )
+        if g.get("escapeTrayNamesKept"):
+            flags.append(
+                "CHECK: tray names kept from the dropped wildcards: {}; a tray item"
+                " under another name is refused: find it with FLATNIX_LOG_DBUS=session"
+                " and grant that exact name with apps.<name>.permissions"
+                ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
             )
         if g.get("broadGrants") and not g.get("passthrough"):
             flags.append(

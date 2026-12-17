@@ -3988,6 +3988,14 @@ class Plan:
                     for d in g.dropped
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
+                "escapeTrayNamesKept": list(
+                    dict.fromkeys(
+                        k
+                        for d in g.dropped
+                        if d.get("reason", "").startswith("host-escape grant")
+                        for k in d.get("kept", [])
+                    )
+                ),
                 "broadGrants": list(g.broad_grants),
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),

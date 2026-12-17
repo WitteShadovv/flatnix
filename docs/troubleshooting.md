@@ -43,6 +43,7 @@ Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
 | `CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files)` | No Flathub match, so the app has the strict profile. | Grant what it needs with `apps.<name>.permissions`, or exclude it. If your configuration wrote this launcher, list its package in `security.flatnix.userLaunchers`. |
 | `CHECK: possible Flathub match <appIds>` | A Flathub entry may fit, but flatnix never adopts a guess. | Add an alias, or set `apps.<name>.appId`. |
 | `CHECK: host-escape grants not applied: <grants>` | Flathub grants that flatnix does not take from the database ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). | Grant them with `apps.<name>.permissions` if you want Flatpak's behaviour for this app. |
+| `CHECK: tray names kept from the dropped wildcards: <names>` | A dropped wildcard such as `org.kde.*=own` covered the tray names; flatnix keeps those ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if the tray icon shows. Otherwise find the refused name ([An app fails when it asks for a bus name](#an-app-fails-when-it-asks-for-a-bus-name)) and grant that exact name. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps a `filesystems=home`, `host`, `host-os` or `host-root` grant of its Flathub entry. flatnix applies these as Flatpak does. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=host" ]` if the app does not need it. |
 | `CHECK: writable home grant added by apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `CHECK: runtime-directory grant added by apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. | The same. |
@@ -148,6 +149,14 @@ place of the PID. Such an app often fails only when a tray is running,
 because it first checks for a StatusNotifierWatcher on the bus. Flathub
 builds of these apps either grant the name or are patched to use a name
 under the app ID.
+
+Some Flathub entries grant the tray with `--own-name=org.kde.*`. flatnix
+does not take that grant, because `org.kde.*` covers KWin and Plasma, but
+keeps the tray names it covers: `org.kde.StatusNotifierWatcher` (talk) and
+`org.kde.StatusNotifierItem-2-1` to `org.kde.StatusNotifierItem-2-4`
+(own). The report lists them. A tray item that a second process of the app
+registers carries that process's PID and is still refused; grant its exact
+name as below.
 
 To find the name, run the app with the proxy's log and look for the refused
 request:
