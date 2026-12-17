@@ -31,7 +31,8 @@ NixOS and with Home Manager. The NixOS VM tests and the full check suite run
 on x86_64. On aarch64 the flake evaluates and the seccomp filters are
 generated natively, but flatnix has not been tested on aarch64 hardware.
 There are no seccomp filters for i386: only the x86_64 and aarch64 filters
-and their multiarch variants are pre-generated.
+and their multiarch variants are pre-generated. flatnix has one author and
+has had no outside security review.
 
 [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover and
 what they do not.
@@ -67,9 +68,21 @@ The design and every difference from Flatpak are in
 ## Requirements
 
 - NixOS, or Home Manager on any Linux distribution.
-- Unprivileged user namespaces (the NixOS default).
+- Nix with flakes enabled. flatnix is distributed as a flake.
+- Unprivileged user namespaces (the NixOS default). Ubuntu 23.10 and later
+  restrict them with AppArmor (`kernel.apparmor_restrict_unprivileged_userns`),
+  so standalone Home Manager there needs that sysctl set to 0 or an
+  AppArmor profile for the store `bwrap`.
+  [Unprivileged user namespaces](docs/security-tradeoffs.md#14-host-requirement-unprivileged-user-namespaces)
+  compares the two.
 - xdg-desktop-portal with a backend for your desktop. Without a portal, apps
   on the strict profile cannot open files.
+
+CI tests nixos-unstable (this flake's `flake.lock`) and the NixOS release
+named by `BRANCH` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
+currently nixos-26.11. The VM tests run on x86_64 only; aarch64 is only
+built. Other releases are best effort, and flatnix is built locally for
+them.
 
 ## Quick start
 
@@ -87,10 +100,15 @@ The design and every difference from Flatpak are in
       modules = [
         ./configuration.nix
         flatnix.nixosModules.default
-        {
+        ({ pkgs, ... }: {
           security.flatnix.enable = true;
-          xdg.portal.enable = true; # plus a backend for your desktop
-        }
+          # GNOME and KDE Plasma set up the portal already
+          xdg.portal = {
+            enable = true;
+            extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+            config.common.default = "*";
+          };
+        })
       ];
     };
   };
@@ -99,11 +117,34 @@ The design and every difference from Flatpak are in
 
 Rebuild, then start any GUI app as usual.
 
+### After the first rebuild
+
+- Each app keeps its settings and data in `~/.var/app/<appId>`, as under
+  Flatpak, so apps start with empty settings. Copy what you want to keep
+  with `flatnix-migrate`, for example `flatnix-migrate firefox ~/.mozilla`
+  ([Moving existing app data](docs/configuration.md#moving-existing-app-data)).
+- A Flathub Flatpak with the same app ID uses the same directory.
+- `apps.<name>.enable = false` undoes it for one app, and
+  `security.flatnix.enable = false` for all. Nothing is deleted.
+- Read the report ([Checking what flatnix did](#checking-what-flatnix-did)).
+
 ### Home Manager
 
 Inside NixOS nothing else is needed. When Home Manager's NixOS module is
 imported, flatnix adds its Home Manager module to
 `home-manager.sharedModules`, and it inherits the NixOS settings.
+
+If your flake has a `home-manager` input, let flatnix's input of that name
+follow it, so that your `flake.lock` has one Home Manager. Without Home
+Manager, use `""` ([below](#the-home-manager-flake-input)).
+
+```nix
+inputs.flatnix = {
+  url = "github:WitteShadovv/flatnix";
+  inputs.nixpkgs.follows = "nixpkgs";
+  inputs.home-manager.follows = "home-manager";
+};
+```
 
 For standalone Home Manager:
 
@@ -141,13 +182,34 @@ nix.settings = {
 };
 ```
 
+`nix.settings` takes effect only after a rebuild. For the first rebuild,
+pass the cache on the command line:
+
+```sh
+sudo nixos-rebuild switch --flake .#myhost \
+  --option extra-substituters https://flatnix.cachix.org \
+  --option extra-trusted-public-keys flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988=
+```
+
 The cache holds builds against the nixpkgs revisions CI uses: this flake's
-`flake.lock` (nixos-unstable) and nixos-26.11. With
-`inputs.nixpkgs.follows = "nixpkgs"`, as above, flatnix is built against
-your nixpkgs, and the cache helps only when that revision is one CI has
-built. Drop the `follows` to always get cache hits, at the cost of a second
-nixpkgs in your closure. The wrappers themselves are small and always built
-locally.
+`flake.lock` (nixos-unstable) and the nixos-26.11 revision current when CI
+last ran. The modules build the launcher, the seccomp filters and zypak
+from your system's `pkgs`, so you get cache hits only when your nixpkgs
+revision is one of these, with or without `inputs.nixpkgs.follows`. To
+always get cache hits, remove that `follows` and take the packages from
+flatnix's own outputs. This adds a second glibc and its dependencies to
+your closure:
+
+```nix
+# in flake.nix, where `flatnix` is in scope
+security.flatnix = {
+  package = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.flatnix-run;
+  seccompFilters = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.seccomp-filters;
+  zypakPackage = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.zypak;
+};
+```
+
+The wrappers themselves are small and always built locally.
 
 The flake declares no `nixConfig`. Nix would ask whether to trust it on
 every `nix develop`, which hangs non-interactive callers such as direnv, and
@@ -230,10 +292,36 @@ The app is untrusted. Everything outside the sandbox is trusted: the
 launcher, bubblewrap, xdg-dbus-proxy, the portals, your Nix configuration
 and other processes running as your user.
 
+flatnix protects against an app:
+
+- reading or writing host files it has no filesystem grant for;
+- using the network, audio, devices or D-Bus names it has no grant for;
+- seeing or signalling processes outside its sandbox;
+- reading the Nix store beyond its own closure, or reaching the Nix
+  daemon;
+- taking host-escape grants, such as `flatpak-spawn --host`, from its
+  Flathub entry.
+
+It does not protect against:
+
+- kernel exploits: the sandbox shares the host kernel, as Flatpak does;
+- apps that keep a `home` or `host` grant: they can change your files,
+  including shell start-up files;
+- X11 apps reading each other's input and windows;
+- malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
+  it does not review it;
+- apps installed or started imperatively ([What is not sandboxed](#what-is-not-sandboxed));
+- desktop components that stay unsandboxed, such as bars, shells and
+  portal backends.
+
 flatnix gives an app roughly the confinement it would have as a Flathub
 Flatpak. The guarantee is no stronger than the permissions: an app that
 Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, as it can under Flatpak.
+Some apps keep such a `home` or `host` grant from Flathub:
+`gnome-text-editor`, for example, has `filesystems=host` and can write
+`~/.ssh`. Set `security.flatnix.warnBroadGrants = true` to list them, and
+narrow one as in the [per-app override example](docs/configuration.md#per-app-overrides).
 
 An app without a Flathub match gets the strict profile:
 `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is a
