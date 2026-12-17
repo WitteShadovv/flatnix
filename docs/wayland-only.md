@@ -872,9 +872,12 @@ portal). `vm-landlock` tests exactly that (§6, item 4).
 
 `runtimeOverrides` files can grant, unlike Flatpak and Flatseal override
 files, which are restricted to narrowing. The launcher therefore applies
-the X11 policy again after all overrides (`Context::apply_x11_policy`) and
-writes `/.flatpak-info` from that context. The profile itself is still
-refused when it contradicts its policy.
+the X11 policy again after the runtime overrides, before the Flatpak
+override files, and once more after them (`Context::apply_x11_policy`),
+and writes `/.flatpak-info` from that context. The Flatpak override files
+narrow the context the policy produced, so removing `wayland` there cannot
+turn the resulting `fallback-x11` back into `x11`. The profile itself is
+still refused when it contradicts its policy.
 
 ### 8.3 The `policy:x11=<mode>` layer
 

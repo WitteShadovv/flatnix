@@ -1443,7 +1443,15 @@ package's script.
   returns `EAFNOSUPPORT`. While the grant is in effect after the user's
   overrides the manifest has `fhs.multiarchFilter = true` and the report
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
+  removes it (32-bit programs then die of SIGSYS). The `CHECK` is not
+  limited to FHS mode: whenever the filter is on after every layer, the
+  group's `multiarch.from` lists the layers that granted it
+  (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
+  `apps.<name>.permissions`; a `--disallow=multiarch` drops the layers
+  before it) and the report names them in one `CHECK` per group
+  (security-tradeoffs.md 1.3). A Flathub entry's grant was written for
+  Flathub's build; the nixpkgs build that receives it may be 64-bit
+  only. The profile's `fhs`
   object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
   with the host's multiarch triplet, for example `aarch64-linux-gnu`, where
   `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
@@ -1940,6 +1948,19 @@ D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
 `vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
+The flake check `proxy-parity` (`tests/proxy_parity.py`) holds the rules to
+Flatpak's. For every app and architecture of the Flathub database it
+computes Flatpak's proxy argv from Flatpak's source and compares it with
+the argv the launcher prints for the app's Flathub base layer. The only
+differences it accepts are the escape grants and sockets that flatnix does
+not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
+and the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in)).
+It then runs the real proxy with both argvs for a sample of apps, and
+every probe name must get the same reply to `RequestName`, `NameHasOwner`
+and a method call. Like Flatpak, the launcher grants no bus name beyond
+these rules: an app that asks for a name outside them gets the error it
+gets under Flatpak ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+
 [+] **DynamicLauncher is opt-in per app.** flatnix blocks it by default as
 defence in depth: with it, an app can add menu entries that run
 `flatpak run` of itself. An app opts in with `options.dynamicLauncher`
@@ -2015,11 +2036,17 @@ then calls `create_listener(listen_fd, close_fd=<sync write end>)`,
 done in-process (Rust `wayland-client`); there is no helper binary.
 `profile.tools.waylandSecurityContext` is `"builtin"`. Fallback when the
 global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
+Unlike Flatpak, `auto` then warns once per launch when the compositor's
+registry, already read for the bind attempt, offers privileged globals
+(`PRIVILEGED_GLOBALS`, protocol names only), and names them
+([security-tradeoffs.md 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
 error. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
-and with weston (no protocol: the fallback). The sandbox engine name is `org.flatpak`,
-not `org.flatnix`, so that compositors apply their Flatpak policy.
+and with weston and cage (no protocol: the fallback; cage offers
+privileged globals, so `auto` warns there, `vm-wayland`). The sandbox
+engine name is `org.flatpak`, not `org.flatnix`, so that compositors apply
+their Flatpak policy.
 
 ### 6.9 X11
 
@@ -2074,6 +2101,7 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   The document portal's own permission check for `AS_NEEDED_BY_APP` exports
   (FileChooser) asks the *installed Flatpak* of that app ID
   (`flatpak info --file-access`, metadata fallback), not the flatnix profile.
+  Without such a Flatpak, the `flatpak` shim answers from the profile.
   If a Flathub copy with broader filesystem access is installed, the portal
   may return a raw host path that the flatnix sandbox cannot open; it can
   never grant more than the flatnix profile mounts. A file `--file-forwarding` argument between `@@`
@@ -2102,7 +2130,18 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   shares, sockets, devices and features, lowered or hidden filesystems,
   lowered bus policies, hidden USB devices. A grant in an override file
   never widens a flatnix sandbox, because an app with home access could
-  write the file. Each applied restriction is reported on stderr.
+  write the file. Conditional permissions are compared by what they can
+  evaluate to, not by their spelling: the result keeps only conditions
+  that both the profile and the override have, and an unconditional grant
+  can become conditional. So `devices=!all;if:all:true;` over
+  `if:all:!has-input-device` leaves `all` off, where Flatpak, which
+  applies grants, would turn it on. The `x11` that `fallback-x11` allows is
+  narrowed as well, so removing `fallback-x11` from `x11;fallback-x11;`
+  does not leave `x11` on under Wayland. The X11 policy is applied before
+  the override files as well as after them, so the files narrow the
+  context a launch would get without them: `!wayland` does not undo the
+  `fallback-x11` the policy made of a runtime override's `x11`. Each
+  applied restriction is reported on stderr.
 
   **A broken override file aborts the launch** (exit 125, naming the file
   and the line), so that a restriction in it (`shared=!network;`) is never
@@ -2156,10 +2195,13 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `/nix/store` (except ro store paths). No source or destination under
   `.flatpak`, `.flatpak-helper`, `.dbus-proxy` or `.flatnix`. `dev` mode
   only for `/dev/*`. Paths are canonicalised first (`//`, `/./`; `/var/run`
-  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules refuse more
+  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules
+  and the Nix library (`wrapPackage`, `mkWrapFn` overrides) refuse more
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
-  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`, each with
+  every directory above it (a source `/tmp` or `/nix` is refused, whatever
+  the destination); and `~/.var`.
 * Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
   store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
   directory is a real directory of links to `/etc/static/...`; in the
