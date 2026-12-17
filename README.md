@@ -201,7 +201,8 @@ flatnix's own outputs. This adds a second glibc and its dependencies to
 your closure:
 
 ```nix
-# in flake.nix, where `flatnix` is in scope
+# in a module in flake.nix, such as the one in Quick start, where
+# `flatnix` and `pkgs` are in scope
 security.flatnix = {
   package = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.flatnix-run;
   seccompFilters = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.seccomp-filters;

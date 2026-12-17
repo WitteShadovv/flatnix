@@ -278,9 +278,10 @@ Options are under `security.flatnix`.
   the seccomp filter).
 - **Default.** flatnix changes no host setting. On NixOS nothing is
   needed.
-- **Who is affected.** Standalone Home Manager on Ubuntu 23.10 and later,
-  and on other systems that restrict unprivileged user namespaces (for
-  example `user.max_user_namespaces = 0`).
+- **Who is affected.** Standalone Home Manager on Ubuntu 23.10 and later.
+  Other systems can turn unprivileged user namespaces off in other ways,
+  for example with `user.max_user_namespaces = 0`. An AppArmor profile does
+  not help there: that setting must be raised above 0.
 - **How to decide.** On a single-user desktop, option 1 is simple and
   matches NixOS. If other people use the machine, or you want to keep
   Ubuntu's restriction for other programs, use option 2 with the exact
