@@ -1460,6 +1460,55 @@ let
 
     eval-rules = evalChecks;
 
+    # Negative and differential tests (lib/tests/test_builder_negatives.py):
+    # Exec escaping, DB entry drops, override precedence, validator
+    # anchoring, g_shell_parse_argv and GKeyFile parity (PyGObject), the
+    # shared parser vectors, check_profile and wrap-cli refusals, ELF input.
+    negatives =
+      pkgs.runCommand "flatnix-mkprofile-negatives"
+        {
+          nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ];
+          FLATNIX_REQUIRE_GLIB = "1";
+          FLATNIX_APP_INDEX_PY = ../../modules/app-index.py;
+          FLATNIX_MIGRATE_PY = ../../migrate/flatnix_migrate.py;
+        }
+        ''
+          python3 -I -B ${./test_builder_negatives.py} ${mkprofileLib} \
+            ${../../tests/fixtures/flatpak-vectors.json} 2>&1 | tee $out
+        '';
+
+    # wrapCli refuses an invalid entry at build time, naming the option
+    # (docs/cli-sandbox.md 6.1); the builder's checks, end to end.
+    cli-bad-args =
+      let
+        cases = {
+          "cli.bad.binds: 'rel' must be absolute or start with ~/".binds = [ { src = "rel"; } ];
+          "cli.bad.binds: mode 'rwx' is not ro or rw".binds = [
+            {
+              src = "~/x";
+              mode = "rwx";
+            }
+          ];
+          "cli.bad.env: invalid variable name 'A=B'".env."A=B" = "x";
+          "cli.bad.envPassthrough: invalid variable name '1A'".envPassthrough = [ "1A" ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-cli-bad-args" { } (
+        lib.concatStrings (
+          lib.mapAttrsToList (
+            msg: args:
+            let
+              f = expectBuildFailure (fl.wrapCli ({ name = "bad"; } // args));
+            in
+            ''
+              cat ${f}/testBuildFailure.log
+              grep -qF ${lib.escapeShellArg msg} ${f}/testBuildFailure.log
+            ''
+          ) cases
+        )
+        + "touch $out\n"
+      );
+
     gnome-text-editor = check "gnome-text-editor" (w pkgs.gnome-text-editor) pkgs.gnome-text-editor {
       decision = "wrapped";
       groups."org.gnome.TextEditor" = {

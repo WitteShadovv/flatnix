@@ -1,0 +1,792 @@
+{
+  "_comment": [
+    "Shared parser vectors: lib/tests/test_builder_negatives.py (the Python",
+    "builder), launcher/tests/flatpak_vectors.rs (the launcher's Rust port)",
+    "and the context-parity flake check (tests/context-parity.py) all read",
+    "this file.",
+    "",
+    "\"flatpak\": the tables of Flatpak 1.18.6 tests/test-exports.c",
+    "(not_filesystems, filesystems) and tests/test-context.c (invalid_path_args,",
+    "the bus policy arguments, and the arguments and results of",
+    "flatpak_usb_parse_usb_rule and flatpak_usb_parse_usb), copied verbatim",
+    "(modes and error codes without their C prefixes; printed: the",
+    "flatpak_usb_*_print result the test checks, or null).",
+    "",
+    "\"flatnix\": finish-args with what accepts them (\"ok\") or refuses them",
+    "(\"error\"): \"flatpak\" is `flatpak override` 1.18.6, \"flatnix\" both of",
+    "flatnix's ports of its parser (the launcher's context::parse_finish_args",
+    "and the builder's context.parse_finish_args(refuse=False)), \"override\"",
+    "a flatnix per-app override (context.parse_finish_args: strict :mode",
+    "suffixes, refused paths); \"expect\": a subset of the profile permissions",
+    "when accepted."
+  ],
+  "_license": [
+    "The \"flatpak\" section is data from Flatpak (https://github.com/flatpak/flatpak),",
+    "tests/test-exports.c: Copyright © 2020 Collabora Ltd.;",
+    "tests/test-context.c: Copyright © 2021 Collabora Ltd.;",
+    "licensed under the GNU Lesser General Public License, version 2.1 or",
+    "(at your option) any later version, and distributed here under",
+    "GPL-3.0-or-later as permitted by section 3 of the LGPL-2.1."
+  ],
+  "flatpak": {
+    "version": "1.18.6",
+    "notFilesystems": [
+      [
+        "",
+        "FAILED"
+      ],
+      [
+        "homework",
+        "FAILED"
+      ],
+      [
+        "xdg-download/foo/bar/..",
+        "BAD_VALUE"
+      ],
+      [
+        "xdg-download/../foo/bar",
+        "BAD_VALUE"
+      ],
+      [
+        "xdg-download/foo/../bar",
+        "BAD_VALUE"
+      ],
+      [
+        "xdg-run",
+        "FAILED"
+      ],
+      [
+        "/",
+        "BAD_VALUE"
+      ],
+      [
+        "/////././././././//////",
+        "BAD_VALUE"
+      ],
+      [
+        "host:reset",
+        "FAILED"
+      ],
+      [
+        "host-reset",
+        "FAILED"
+      ],
+      [
+        "host-reset:rw",
+        "FAILED"
+      ],
+      [
+        "host-reset:reset",
+        "FAILED"
+      ],
+      [
+        "!host-reset:reset",
+        "FAILED"
+      ],
+      [
+        "/foo:reset",
+        "FAILED"
+      ],
+      [
+        "!/foo:reset",
+        "FAILED"
+      ]
+    ],
+    "filesystems": [
+      [
+        "home",
+        "read-write",
+        null
+      ],
+      [
+        "host",
+        "read-write",
+        null
+      ],
+      [
+        "host-etc",
+        "read-write",
+        null
+      ],
+      [
+        "host-os",
+        "read-write",
+        null
+      ],
+      [
+        "host:ro",
+        "read-only",
+        "host"
+      ],
+      [
+        "home:rw",
+        "read-write",
+        "home"
+      ],
+      [
+        "~/Music",
+        "read-write",
+        null
+      ],
+      [
+        "/srv/obs/debian\\:sid\\:main:create",
+        "create",
+        "/srv/obs/debian:sid:main"
+      ],
+      [
+        "/srv/c\\:\\\\Program Files\\\\Steam",
+        "read-write",
+        "/srv/c:\\Program Files\\Steam"
+      ],
+      [
+        "/srv/escaped\\unnecessarily",
+        "read-write",
+        "/srv/escapedunnecessarily"
+      ],
+      [
+        "xdg-desktop",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-desktop/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-documents",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-documents/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-download",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-download/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-music",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-music/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-pictures",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-pictures/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-public-share",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-public-share/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-templates",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-templates/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-videos",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-videos/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-data",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-data/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-cache",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-cache/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-config",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-config/Stuff",
+        "read-write",
+        null
+      ],
+      [
+        "xdg-config/././///.///././.",
+        "read-write",
+        "xdg-config"
+      ],
+      [
+        "xdg-config/////",
+        "read-write",
+        "xdg-config"
+      ],
+      [
+        "xdg-run/dbus",
+        "read-write",
+        null
+      ],
+      [
+        "~",
+        "read-write",
+        "home"
+      ],
+      [
+        "~/.",
+        "read-write",
+        "home"
+      ],
+      [
+        "~/",
+        "read-write",
+        "home"
+      ],
+      [
+        "~///././//",
+        "read-write",
+        "home"
+      ],
+      [
+        "home/",
+        "read-write",
+        "home"
+      ],
+      [
+        "home/Projects",
+        "read-write",
+        "~/Projects"
+      ],
+      [
+        "!home",
+        "none",
+        "home"
+      ],
+      [
+        "!host:reset",
+        "none",
+        "host-reset"
+      ],
+      [
+        "!host-reset",
+        "none",
+        "host-reset"
+      ]
+    ],
+    "usbRules": [
+      [
+        "all",
+        true,
+        "all"
+      ],
+      [
+        "all:09",
+        false,
+        null
+      ],
+      [
+        "cls:09:03",
+        true,
+        "cls:09:03"
+      ],
+      [
+        "cls:09:*",
+        true,
+        "cls:09:*"
+      ],
+      [
+        "cls:00:00",
+        true,
+        null
+      ],
+      [
+        "cls:0009:0003",
+        false,
+        null
+      ],
+      [
+        "cls:*:03",
+        false,
+        null
+      ],
+      [
+        "cls:*:*",
+        false,
+        null
+      ],
+      [
+        "cls:*",
+        false,
+        null
+      ],
+      [
+        "cls",
+        false,
+        null
+      ],
+      [
+        "dev:0060",
+        true,
+        "dev:0060"
+      ],
+      [
+        "dev:0000",
+        true,
+        null
+      ],
+      [
+        "dev:00",
+        false,
+        null
+      ],
+      [
+        "dev:*",
+        false,
+        null
+      ],
+      [
+        "dev",
+        false,
+        null
+      ],
+      [
+        "vnd:0fd9",
+        true,
+        "vnd:0fd9"
+      ],
+      [
+        "vnd:0000",
+        true,
+        null
+      ],
+      [
+        "vnd:00",
+        false,
+        null
+      ],
+      [
+        "vnd:*",
+        false,
+        null
+      ],
+      [
+        "vnd",
+        false,
+        null
+      ]
+    ],
+    "usbQueries": [
+      [
+        "all",
+        true,
+        "all"
+      ],
+      [
+        "cls:03:*",
+        true,
+        "cls:03:*"
+      ],
+      [
+        "vnd:0fd9",
+        true,
+        "vnd:0fd9"
+      ],
+      [
+        "all:0123",
+        false,
+        null
+      ],
+      [
+        "",
+        false,
+        null
+      ],
+      [
+        "vnd:0fd9+dev:0063",
+        true,
+        "vnd:0fd9+dev:0063"
+      ],
+      [
+        "vnd:0fd9+dev:0063+cls:09:*",
+        true,
+        "vnd:0fd9+dev:0063+cls:09:*"
+      ],
+      [
+        "dev:0063",
+        false,
+        null
+      ],
+      [
+        "all+dev:0063",
+        false,
+        null
+      ],
+      [
+        "all+vnd:0fd+dev:0063",
+        false,
+        null
+      ]
+    ],
+    "invalidPathArgs": [
+      "--filesystem=/\u001b[J:ro",
+      "--filesystem=/\u001b[J",
+      "--persist=\u001b[J"
+    ],
+    "busPolicyArgs": [
+      "--own-name=org.example.Own",
+      "--talk-name=org.example.Talk",
+      "--no-talk-name=org.example.NoTalk",
+      "--system-own-name=org.example.SystemOwn",
+      "--system-talk-name=org.example.SystemTalk",
+      "--system-no-talk-name=org.example.SystemNoTalk"
+    ]
+  },
+  "flatnix": {
+    "finishArgs": [
+      {
+        "args": [
+          "--nofilesystem=host-reset:ro"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": "host-reset takes no suffix"
+      },
+      {
+        "args": [
+          "--filesystem=host-reset"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": "host-reset only with --nofilesystem"
+      },
+      {
+        "args": [
+          "--filesystem=home:reset"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": ":reset only with --nofilesystem"
+      },
+      {
+        "args": [
+          "--nofilesystem=home:reset"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": ":reset only on host"
+      },
+      {
+        "args": [
+          "--nofilesystem=host:reset"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "filesystems": [
+            "!host:reset",
+            "!host"
+          ]
+        }
+      },
+      {
+        "args": [
+          "--filesystem=~/x:rw"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "filesystems": [
+            "~/x"
+          ]
+        }
+      },
+      {
+        "args": [
+          "--filesystem=~/x:rwx"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "error",
+        "expect": {
+          "filesystems": [
+            "~/x"
+          ]
+        },
+        "why": "Flatpak warns and grants read-write; a flatnix override refuses the typo"
+      },
+      {
+        "args": [
+          "--filesystem=~/x:RO"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "error",
+        "expect": {
+          "filesystems": [
+            "~/x"
+          ]
+        },
+        "why": "Flatpak warns and grants read-write; a flatnix override refuses the typo"
+      },
+      {
+        "args": [
+          "--filesystem=xdg-run/.flatpak"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "error",
+        "expect": {
+          "filesystems": [
+            "xdg-run/.flatpak"
+          ]
+        },
+        "why": "flatnix refuses instance and proxy state (architecture.md 5.3)"
+      },
+      {
+        "args": [
+          "--filesystem=/run/user/1000/.flatnix:ro"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "error",
+        "expect": {
+          "filesystems": [
+            "/run/user/1000/.flatnix:ro"
+          ]
+        },
+        "why": "flatnix refuses instance and proxy state (architecture.md 5.3)"
+      },
+      {
+        "args": [
+          "--usb=cls:zz:00"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--usb=cls:0e"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--usb=vnd:12345"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--usb=all:x"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--usb=vnd:1234+vnd:5678"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": "one rule of each type"
+      },
+      {
+        "args": [
+          "--usb=a:b:c:d"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--usb=cls:*:*"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--usb=dev:0063"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": "dev needs vnd"
+      },
+      {
+        "args": [
+          "--usb=all+dev:0063"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": "all stands alone"
+      },
+      {
+        "args": [
+          "--usb=vnd:0FD9+dev:0063"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "usb": {
+            "enumerable-devices": [
+              "vnd:0fd9+dev:0063"
+            ]
+          }
+        }
+      },
+      {
+        "args": [
+          "--nousb=cls:09:*"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "usb": {
+            "hidden-devices": [
+              "cls:09:*"
+            ]
+          }
+        }
+      },
+      {
+        "args": [
+          "--talk-name=org.a.b\n"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error",
+        "why": "no trailing newline in a bus name"
+      },
+      {
+        "args": [
+          "--own-name=org.a.b\njunk"
+        ],
+        "flatpak": "error",
+        "flatnix": "error",
+        "override": "error"
+      },
+      {
+        "args": [
+          "--talk-name=org.a.*"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "sessionBus": {
+            "org.a.*": "talk"
+          }
+        }
+      },
+      {
+        "args": [
+          "--env=A=B=C"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "environment": {
+            "A": "B=C"
+          }
+        }
+      },
+      {
+        "args": [
+          "--socket-if=x11:has-wayIand"
+        ],
+        "flatpak": "ok",
+        "flatnix": "error",
+        "override": "error",
+        "why": "an unknown condition is never true in Flatpak: flatnix refuses the typo"
+      },
+      {
+        "args": [
+          "--device-if=all:!has-input-device"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "devices": [
+            "if:all:!has-input-device"
+          ]
+        }
+      },
+      {
+        "args": [
+          "--persist=x/"
+        ],
+        "flatpak": "ok",
+        "flatnix": "ok",
+        "override": "ok",
+        "expect": {
+          "persistent": [
+            "x"
+          ]
+        },
+        "why": "flatnix drops trailing slashes"
+      }
+    ]
+  }
+}
