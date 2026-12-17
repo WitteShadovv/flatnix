@@ -46,8 +46,14 @@ only python3.
 ## Data
 
 - `data/aliases.json`: `{ byPname, byDesktopId, byBinary }`, mapping
-  nixpkgs names to Flathub IDs (step 4 of app ID resolution). Every target
-  was checked to exist in the Flathub database.
+  nixpkgs names to Flathub IDs (step 4 of app ID resolution). The
+  `db-consistency` check requires every target to be in the Flathub
+  database. `just check-aliases` (`db/check_aliases.py`) also checks that
+  no target is end of life or renamed, that every key still names a
+  package, desktop file or program at the locked nixpkgs, and that the
+  packages behind a key are the Flathub app. The weekly database update
+  pull request includes its report. See
+  [Checking the alias table](../db/README.md#checking-the-alias-table).
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
 - `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`. It is
   currently empty.
@@ -219,6 +225,13 @@ derivation, `multiArch`, and the package's bwrap options.
 - A multi-arch root adds the layer `nix-fhs:multiarch`. While it is in
   effect, the manifest's `fhs.multiarchFilter` and a report `CHECK` say so,
   because that filter has no socket-family filtering.
+- The report's multiarch `CHECK` is not limited to FHS mode
+  (docs/security-tradeoffs.md 1.3). Whichever layer grants `multiarch`
+  (the matched Flathub entry, nix-overrides, `nix-fhs:multiarch`,
+  `apps.<name>.permissions`), the group's `multiarch.from` in the manifest
+  lists the layers that granted it while it is in effect
+  (`wrap.multiarch_granted_by`; a `--disallow=multiarch` drops the layers
+  before it). The report says `CHECK` once per group and names them.
 - The profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`,
   `glibcEtc`, `multiArch` and `dropped`. `dropped` holds the package's
   bwrap options, which are never applied; any of them makes the report say

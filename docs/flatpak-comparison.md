@@ -123,8 +123,9 @@ model and its invariants.
   `--file-forwarding`.
 - The Wayland security context (`wp_security_context_v1`, engine
   `org.flatpak`). When the compositor lacks it, flatnix falls back to the
-  raw socket, as Flatpak does. `wayland.securityContext = "require"`
-  refuses to start instead
+  raw socket, as Flatpak does, and warns when that socket offers
+  privileged globals such as screen capture or input injection.
+  `wayland.securityContext = "require"` refuses to start instead
   ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - Broad grants. `filesystems=host` and `host-root` expose the raw session
   bus and Wayland sockets, as in Flatpak
@@ -602,7 +603,7 @@ Abbreviations in the Evidence column:
 | `per-app-dev-shm` | per-app `/dev/shm` | HAVE (untested) | | `run/instance.rs:285` |
 | conditional permissions (`-if`) | true, false, has-input-device, has-usb-device, has-wayland, has-usb-portal | HAVE | Same constants and the same always-true set. | `ctx/mod.rs:45-94`; `FP:common/flatpak-context.c:101-115` |
 | D-Bus proxy (session, system, a11y) | xdg-dbus-proxy in a `bwrap` with `/.flatpak-info` | HAVE | Fails closed. The implicit own rule, the portal call and broadcast rules and the a11y rules are ported. | arch §1 I1-I2, §6.7; `run/proxy.rs`; `vm-sandbox`, `vm-sockets` |
-| Wayland security context | `wp_security_context_v1` | HAVE | In-process, engine `org.flatpak`. Can be made mandatory. | `run/wayland.rs`; `opts:749-763`; `vm-wayland` |
+| Wayland security context | `wp_security_context_v1` | HAVE | In-process, engine `org.flatpak`. Can be made mandatory. Without it, a warning names the privileged globals of the raw socket (Flatpak prints none). | `run/wayland.rs`; `opts:749-763`; `vm-wayland` |
 | X11 | filtered Xauthority | BETTER (Xwayland tested) | Same cookie filtering. The [X11 policy](#x11-policy) withholds X11 from apps that declare Wayland. With Landlock (Linux 6.12 and later) the abstract X socket is out of reach of network apps; without it, it is reachable with `shared=network`, the same weakness as Flatpak. | `run/x11.rs`; `run/landlock.rs`; PARITY; `vm-x11-policy`, `vm-landlock` |
 | abstract sockets, signals | shared with the host's network namespace; signals limited by the pid namespace | BETTER (Linux 6.12 and later) | [Landlock IPC scoping](#landlock-ipc-scoping). | `run/landlock.rs`; `vm-landlock`, `vm-landlock-unavailable` |
 | PulseAudio, PipeWire | pulse socket, `xdg-run/pipewire-0` | HAVE | Tested with pipewire-pulse and native PipeWire. Real PulseAudio is untested. | `run/sockets.rs:121`; `tests/vm/sockets.nix:205-293` |

@@ -1,0 +1,102 @@
+{
+  "_comment": "A small world for db/tests/test_check_aliases.py: an alias table, a Flathub DB and summary table, one nixpkgs release (packages, store paths, aliases.nix) and binary cache listings.",
+  "aliases": {
+    "byPname": {
+      "beta": "org.example.Beta",
+      "editor": "org.example.Editor",
+      "gone": "org.example.Gone",
+      "kate": "org.kde.kate",
+      "mailer": "org.example.Mailer",
+      "oldname": "org.example.Old",
+      "removed": "org.example.Editor",
+      "renamed": "org.example.Editor",
+      "talk": "org.example.Talk",
+      "viewer-qt": "org.example.Viewer"
+    },
+    "byDesktopId": {
+      "editor.desktop": "org.example.Editor",
+      "talk.desktop": "org.example.Talk",
+      "viewer.desktop": "org.example.Viewer"
+    },
+    "byBinary": {
+      "editor": "org.example.Editor",
+      "talk": "org.example.Talk",
+      "viewer": "org.example.Viewer"
+    }
+  },
+  "permissions": {
+    "org.example.Beta": {"arches": ["x86_64"], "command": "beta"},
+    "org.example.Editor": {"arches": ["x86_64", "aarch64"], "command": "editor"},
+    "org.example.Gone": {"arches": ["x86_64", "aarch64"], "command": "gone", "eol": "No longer maintained."},
+    "org.example.Mailer": {"arches": ["x86_64", "aarch64"], "command": "mailer", "eol": "Replaced.", "eolRebase": "app/org.example.mailer_esr/x86_64/stable"},
+    "org.example.mailer": {"arches": ["x86_64", "aarch64"], "command": "mailer"},
+    "org.example.mailer_esr": {"arches": ["x86_64", "aarch64"], "command": "mailer"},
+    "org.example.Old": {"arches": ["x86_64", "aarch64"], "command": "old", "eol": "Switched IDs.", "eolRebase": "app/org.example.New/x86_64/stable"},
+    "org.example.New": {"arches": ["x86_64", "aarch64"], "command": "new"},
+    "org.example.Talk": {"arches": ["x86_64", "aarch64"], "command": "talk"},
+    "org.example.Viewer": {"arches": ["x86_64", "aarch64"], "command": "viewer"},
+    "org.kde.kate": {"arches": ["x86_64", "aarch64"], "command": "kate"}
+  },
+  "index": {
+    "apps": {
+      "org.example.Beta": {"homepage": "https://beta.example.net/", "name": "Beta"},
+      "org.example.Editor": {"homepage": "https://editor.example.org/", "name": "Editor", "desktopIds": ["org.example.Editor.desktop"]},
+      "org.example.mailer": {"homepage": "https://mailer.example.org/", "name": "Mailer"},
+      "org.example.mailer_esr": {"homepage": "https://mailer.example.org/", "name": "Mailer ESR"},
+      "org.example.New": {"homepage": "https://github.com/example/oldname", "name": "Old"},
+      "org.example.Talk": {"homepage": "https://talk.example.com", "name": "Talk"},
+      "org.example.Viewer": {"homepage": "https://viewer.example.org", "name": "Viewer"},
+      "org.kde.kate": {"homepage": "https://apps.kde.org/kate/", "name": "Kate"}
+    },
+    "byDesktopId": {"talk.desktop": "org.example.Talk"},
+    "byMetainfoId": {},
+    "byBinary": {}
+  },
+  "packages": {
+    "beta": {"name": "beta-1.0", "pname": "beta", "meta": {"homepage": "https://beta.example.net", "mainProgram": "beta"}},
+    "editor": {"name": "editor-2.0", "pname": "editor", "meta": {"homepage": "https://editor.example.org", "mainProgram": "editor"}},
+    "editor-renamed": {"name": "editor-ng-2.0", "pname": "editor-ng", "meta": {"homepage": "https://editor.example.org"}},
+    "renamed": {"name": "editor-2.0", "pname": "editor", "meta": {"homepage": "https://editor.example.org", "mainProgram": "editor"}},
+    "emacsPackages.editor": {"name": "emacs-editor-0.1", "pname": "editor", "meta": {"homepage": "https://elpa.gnu.org/packages/editor.html"}},
+    "gone": {"name": "gone-1", "pname": "gone", "meta": {"homepage": "https://gone.example.org"}},
+    "kate": {"name": "kate-25.0", "pname": "kate", "meta": {"homepage": "https://invent.kde.org/utilities/kate", "mainProgram": "kate"}},
+    "mailer": {"name": "mailer-9", "pname": "mailer", "meta": {"homepage": "https://mailer.example.org", "mainProgram": "mailer"}},
+    "oldname": {"name": "oldname-3", "pname": "oldname", "meta": {"homepage": "https://github.com/Example/oldname"}},
+    "haskellPackages.talk": {"name": "talk-0.1", "pname": "talk", "meta": {"homepage": "https://hackage.haskell.org/package/talk"}},
+    "talk-cli": {"name": "talk-cli-1", "pname": "talk-cli", "meta": {"homepage": "https://talkcli.dev/", "mainProgram": "talk"}},
+    "talk-free": {"name": "talk-free-1", "pname": "talk-free", "meta": {"homepage": "https://free.chat.dev/", "mainProgram": "talk"}},
+    "viewer-qt": {"name": "viewer-1.5", "pname": "viewer", "meta": {"homepage": "https://viewer.example.org", "mainProgram": "viewer-qt"}},
+    "viewer-gtk": {"name": "viewer-1.5", "pname": "viewer", "meta": {"homepage": "https://viewer.example.org", "mainProgram": "viewer-gtk"}},
+    "zz-unfree": {"name": "zz-1", "pname": "zz", "meta": {"homepage": "https://zz.example.org", "unfree": true}},
+    "noversion": {"name": "noversion-unstable-2024-01-01", "meta": {}}
+  },
+  "storePaths": [
+    "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-editor-2.0",
+    "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor-2.0-unwrapped",
+    "/nix/store/cccccccccccccccccccccccccccccccc-viewer-1.5",
+    "/nix/store/dddddddddddddddddddddddddddddddd-talk-free-1"
+  ],
+  "listings": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"root": {"type": "directory", "entries": {
+      "bin": {"type": "directory", "entries": {"editor": {"type": "regular"}}},
+      "share": {"type": "directory", "entries": {
+        "applications": {"type": "symlink", "target": "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor-2.0-unwrapped/share/applications"}
+      }}
+    }}},
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {"root": {"type": "directory", "entries": {
+      "share": {"type": "directory", "entries": {
+        "applications": {"type": "directory", "entries": {
+          "org.example.Editor.desktop": {"type": "regular"},
+          "editor-print.desktop": {"type": "symlink", "target": "org.example.Editor.desktop"}
+        }}
+      }}
+    }}},
+    "cccccccccccccccccccccccccccccccc": {"root": {"type": "directory", "entries": {
+      "bin": {"type": "directory", "entries": {"viewer-qt": {"type": "regular"}}}
+    }}},
+    "dddddddddddddddddddddddddddddddd": {"root": {"type": "directory", "entries": {
+      "bin": {"type": "directory", "entries": {"talk-free": {"type": "regular"}}}
+    }}}
+  },
+  "aliasesNix": "  editor-old = editor; # Added 2026-01-01\n  removed = throw \"'removed' has been removed, as it relied on gtk2\"; # Added 2026-02-02\n  renamedApp = lib.warnOnInstantiate \"'renamedApp' has been renamed to 'editor-renamed'\"\n    editor-renamed; # Added 2026-03-03\n  talk = throw \"'talk' was archived upstream\"; # Added 2026-04-04\n"
+}

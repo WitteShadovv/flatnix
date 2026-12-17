@@ -1443,7 +1443,15 @@ package's script.
   returns `EAFNOSUPPORT`. While the grant is in effect after the user's
   overrides the manifest has `fhs.multiarchFilter = true` and the report
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
+  removes it (32-bit programs then die of SIGSYS). The `CHECK` is not
+  limited to FHS mode: whenever the filter is on after every layer, the
+  group's `multiarch.from` lists the layers that granted it
+  (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
+  `apps.<name>.permissions`; a `--disallow=multiarch` drops the layers
+  before it) and the report names them in one `CHECK` per group
+  (security-tradeoffs.md 1.3). A Flathub entry's grant was written for
+  Flathub's build; the nixpkgs build that receives it may be 64-bit
+  only. The profile's `fhs`
   object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
   with the host's multiarch triplet, for example `aarch64-linux-gnu`, where
   `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
@@ -2028,11 +2036,17 @@ then calls `create_listener(listen_fd, close_fd=<sync write end>)`,
 done in-process (Rust `wayland-client`); there is no helper binary.
 `profile.tools.waylandSecurityContext` is `"builtin"`. Fallback when the
 global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
+Unlike Flatpak, `auto` then warns once per launch when the compositor's
+registry, already read for the bind attempt, offers privileged globals
+(`PRIVILEGED_GLOBALS`, protocol names only), and names them
+([security-tradeoffs.md 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
 error. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
-and with weston (no protocol: the fallback). The sandbox engine name is `org.flatpak`,
-not `org.flatnix`, so that compositors apply their Flatpak policy.
+and with weston and cage (no protocol: the fallback; cage offers
+privileged globals, so `auto` warns there, `vm-wayland`). The sandbox
+engine name is `org.flatpak`, not `org.flatnix`, so that compositors apply
+their Flatpak policy.
 
 ### 6.9 X11
 
