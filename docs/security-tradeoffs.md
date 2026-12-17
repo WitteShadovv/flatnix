@@ -370,9 +370,11 @@ Options are under `security.flatnix`.
   [architecture.md §6.7](architecture.md#67-d-bus-proxy). Unit tests in
   `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher` and the
   grant tests) and `launcher/src/profile.rs`
-  (`dynamic_launcher_default_off`). Check: `vm-background`
+  (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
-  "an installed launcher starts the app sandboxed").
+  "an installed launcher starts the app sandboxed"); `proxy-parity` (the
+  portal rules are the only other difference from Flatpak's proxy rules
+  across the database).
 
 ### 3.2 Spawn: on by default, and what happens next to Flatpak
 
@@ -735,14 +737,21 @@ Options are under `security.flatnix`.
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
 - **How to decide.** Re-grant one only for a package you trust.
-- **Recommended.** The default. To re-grant, for example
-  `apps.<name>.permissions = [ "--own-name=org.kde.*" ]`.
+- **Recommended.** The default. For a tray icon, grant only the tray
+  item's name, for example
+  `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
+  ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+  Re-grant a whole namespace such as `--own-name=org.kde.*` only for a
+  package you trust: it covers `org.kde.KWin`.
 - **Evidence.** [architecture.md §5.3](architecture.md#53-permission-merge-mkprofile);
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_whole_database`,
-  `test_flathub_escape_grants_cover_desktop_shells`).
+  `test_flathub_escape_grants_cover_desktop_shells`). Check:
+  `proxy-parity` (`tests/proxy_parity.py`: these drops are the only bus
+  differences from Flatpak's proxy rules across the database, apart from
+  3.1).
 
 ### 4.4 App IDs that only the package chose
 
@@ -806,8 +815,18 @@ Options are under `security.flatnix`.
 
 - **What.** The launcher reads `flatpak override` and Flatseal files for
   the app ID, and the global one, at launch. Their restrictions apply,
-  their grants do not. A broken file stops the launch (exit 125), as in
-  Flatpak. An unreadable one also stops it, where Flatpak would ignore it.
+  their grants do not. A conditional permission is narrowed by what it can
+  evaluate to, not by how it is spelled: the override can drop conditions
+  of the profile or make an unconditional grant conditional, but a
+  condition the profile does not have is never adopted.
+  `devices=!all;if:all:true;` over `if:all:!has-input-device` leaves `all`
+  off, where Flatpak would grant it, and removing `fallback-x11` does not
+  widen `x11`. The X11 policy (2.1) is applied before the override files
+  as well as after them, so the files narrow what the launch would get
+  without them: removing `wayland` does not turn the `fallback-x11` the
+  policy made of a `runtimeOverrides` `x11` grant (4.7) back into `x11`.
+  A broken file stops the launch (exit 125), as in Flatpak. An unreadable
+  one also stops it, where Flatpak would ignore it.
 - **Why.** An app with home access could write the user's override file
   and grant itself more.
 - **Risk.** A launch can be refused because of a file you cannot fix
@@ -820,9 +839,15 @@ Options are under `security.flatnix`.
   `flatnix-run --show-permissions <appId>`, and make grants in
   `apps.<name>.permissions`.
 - **Evidence.** [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-).
-  Test in `launcher/tests/run_info_cli.rs`
-  (`malformed_flatpak_override_fails_closed`). Check: `vm-strict`
-  ("Flatpak override files: restrictions apply, grants do not").
+  Tests in `launcher/tests/run_info_cli.rs`
+  (`malformed_flatpak_override_fails_closed`,
+  `flatpak_override_cannot_grant_through_a_conditional`,
+  `flatpak_override_restriction_cannot_undo_the_x11_policy`) and
+  `launcher/src/context/tests.rs` (`restrict_to_never_grants_*`: no
+  permission bit is gained for any profile, override and outcome of the
+  host conditions; `restrict_to_cannot_undo_the_x11_policy`: the same with
+  runtime overrides and every X11 policy). Check: `vm-strict` ("Flatpak
+  override files: restrictions apply, grants do not").
 
 ### 4.7 `runtimeOverrides` (experimental)
 

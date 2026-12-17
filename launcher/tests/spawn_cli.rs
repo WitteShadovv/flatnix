@@ -200,3 +200,33 @@ fn no_real_flatpak_refuses_foreign_callers() {
     .unwrap();
     assert_eq!(o.status.code(), Some(125));
 }
+
+#[test]
+fn help_and_version() {
+    for (arg, want) in [
+        ("--help", "usage:\n  flatnix-spawn "),
+        ("-h", "usage:\n  flatnix-spawn "),
+    ] {
+        let o = forking(|| Command::new(BIN).arg(arg).output().unwrap());
+        assert_eq!(o.status.code(), Some(0), "{}", arg);
+        assert!(String::from_utf8_lossy(&o.stdout).starts_with(want), "{}", arg);
+        assert!(o.stderr.is_empty(), "{}", arg);
+    }
+    let o = forking(|| Command::new(BIN).arg("--version").output().unwrap());
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        format!("flatnix-spawn {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    // only as the first argument: after `--` it belongs to the request
+    let d = tmp("help-late");
+    let cfg = config(&d.0, None);
+    let o = forking(|| {
+        Command::new(BIN)
+            .arg(format!("--flatnix-config={}", cfg))
+            .args(["--", "run", "--help"])
+            .output()
+            .unwrap()
+    });
+    assert!(!String::from_utf8_lossy(&o.stdout).starts_with("usage:"));
+}
