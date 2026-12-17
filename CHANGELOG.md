@@ -161,6 +161,15 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see [Steam](#steam)).
   The other game launchers stay excluded for now, and `steam-run` is
   sandboxed on request (`extraPackagesToWrap`).
+- The report says `CHECK` for every app whose profile turns on the
+  `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
+  filtered), not only for multi-arch FHS roots. It names the layers that
+  granted the filter: the matched Flathub entry, `nix-overrides`, the FHS
+  root or `apps.<name>.permissions` (manifest: `multiarch.from`). A
+  Flathub grant was written for Flathub's build, and the nixpkgs build may
+  be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
+  removes the filter and the `CHECK`
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -751,3 +760,14 @@ Hardening against hostile packages:
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
   per-user profiles and of daemon builds on the host's loopback are
   documented.
+- Wayland without `wp_security_context_v1`: with
+  `wayland.securityContext = "auto"` the launcher still falls back to the
+  raw compositor socket, as Flatpak does, but now warns once per launch
+  when that socket offers privileged globals (screen capture, clipboard
+  access without focus, virtual input, layer shell, window and output
+  control) and names them. Compositors that offer none of them (GNOME,
+  Weston) and `"off"` print nothing; `"require"` still refuses to start.
+  The list holds protocol names only
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+  Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
+  headless cage next to sway.

@@ -223,26 +223,60 @@ Options are under `security.flatnix`.
 - **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
   x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
-  kernel. In FHS mode a multi-arch root turns this filter on, so a
-  package's metadata decides it. Filters for i386 hosts are not
-  pre-generated.
+  kernel. Four layers of an app's profile can turn this filter on:
+  - the matched Flathub entry (50 entries declare `multiarch`, mostly game
+    launchers, Wine front-ends and emulators);
+  - `lib/data/nix-overrides.json`;
+  - a multi-arch FHS root, so in FHS mode the package's metadata decides
+    it;
+  - your own `apps.<name>.permissions`.
+
+  A Flathub entry's grant was written for the Flathub build of the app.
+  The nixpkgs package that receives it is a different binary and may be
+  64-bit only. Filters for i386 hosts are not pre-generated.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
   Flathub.
-- **Risk.** A package with a multi-arch FHS root reaches socket families
-  that the default filter blocks, as a Flathub app with `multiarch` does.
-- **Default.** Multi-arch FHS roots get the `multiarch` filter, and the
-  report says `CHECK`.
-- **Who is affected.** FHS packages with 32-bit libraries: Steam, and
-  `steam-run` when you sandbox it with `extraPackagesToWrap`. i386-only
-  systems are not supported.
-- **How to decide.** If the package runs no 32-bit programs, remove the
-  filter.
+- **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
+  process in the sandbox can use it, a 64-bit-only one included, and so
+  reach socket families that the default filter blocks, as a Flathub app
+  with `multiarch` does. For a package that runs no 32-bit code, the grant
+  only adds kernel attack surface.
+- **Default.** The filter is on when a layer above grants it and no later
+  layer removes it. Whenever it is on, the report says `CHECK` once for the
+  app and names the layers that granted it, for example `granted by:
+  flathub:org.libretro.RetroArch` or `granted by:
+  flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
+  records the same list as the group's `multiarch.from`.
+- **Who is affected.**
+  - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
+    for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
+    Reader, Android Studio, Bitwig Studio, Unity Hub, Wine and itch.
+    Several game launchers are in the built-in excludes and are sandboxed
+    only when you add them with `extraPackagesToWrap`.
+  - FHS packages with 32-bit libraries. In nixpkgs these are `steam`,
+    `steam-run` when you sandbox it with `extraPackagesToWrap`, `lutris`,
+    `bottles`, `immersed` and `am2rlauncher`.
+  - i386-only systems are not supported.
+- **How to decide.** Ask whether the package runs 32-bit programs. Steam's
+  client, Wine prefixes with 32-bit Windows programs and emulators with
+  32-bit cores do. A 64-bit-only nixpkgs build of an archiver, a PDF
+  reader or an IDE does not, even if its Flathub entry declares
+  `multiarch`. Launchers such as itch, Lutris and the Wine front-ends
+  download 32-bit code at run time, so the package's files alone do not
+  answer the question for them. If nothing 32-bit runs, remove the filter.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  for FHS packages that run no 32-bit code.
+  for every package that runs no 32-bit code, FHS or not. The `CHECK`
+  then disappears. A 32-bit program in that sandbox dies of `SIGSYS`.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
   [Status](../README.md#status) in the README;
-  [`seccomp/README.md`](../seccomp/README.md). Checks: `seccomp-filters`,
-  `seccomp-behaviour`, `vm-fhs-env` (runs a 32-bit program).
+  [`seccomp/README.md`](../seccomp/README.md);
+  [architecture.md §5.10](architecture.md#510-fhs-mode-buildfhsenv-packages).
+  Checks: `seccomp-filters`, `seccomp-behaviour`, `vm-fhs-env` (runs a
+  32-bit program); the lib checks `multiarch-report` (a package matched to
+  a Flathub entry with `multiarch` gets the `CHECK` with `flathub:<id>`,
+  `--disallow=multiarch` removes it, single-arch packages get none) and
+  `fhs-report`; the `MultiarchGrants` unit tests in
+  `lib/tests/test_mkprofile.py`.
 
 ## 2. Display
 
@@ -362,18 +396,60 @@ Options are under `security.flatnix`.
   shell; the security context hides all of them. Compositors that identify
   such clients by `/proc/<pid>/root/.flatpak-info` can be misled by an app
   with `allowUserNamespaces` (1.1).
-- **Default.** `auto`.
+- **Default.** `auto`. When `auto` falls back to the raw socket and that
+  socket offers privileged globals, the launcher prints one warning per
+  launch that names them. The warning goes to stderr, and so to the
+  journal for apps started from the desktop:
+
+  ```
+  flatnix-run: warning: compositor has no wp_security_context_v1: <app ID>
+  gets the raw Wayland socket, with zwlr_screencopy_manager_v1, ...
+  (see docs/security-tradeoffs.md 2.3)
+  ```
+
+  The launcher compares the globals with a fixed list of protocol names
+  (`PRIVILEGED_GLOBALS` in `launcher/src/run/wayland.rs`). The list covers
+  screen and window capture, clipboard access without focus, virtual
+  keyboard and pointer, input methods, layer shell, session lock, listing
+  and controlling other windows, and output configuration, power and
+  gamma, with their KDE and Hyprland equivalents. Sway also hides some
+  globals that give no such capability (`zxdg_output_manager_v1`,
+  keyboard-shortcuts inhibit, transient seats, workspaces, DRM leases);
+  the warning does not name them. `"require"` does not warn, because it
+  refuses to start instead. `"off"` does not warn either: the launcher
+  does not query the compositor, because you chose the raw socket.
 - **Who is affected.** Users of compositors without
-  `wp_security_context_v1`.
+  `wp_security_context_v1`. On wlroots compositors without it (cage, and
+  other wlroots compositors that do not create the manager), the warning
+  appears on every launch of an app with Wayland access. GNOME's mutter
+  and Weston offer none of the listed globals on the raw socket, so their
+  users see no warning: there the raw socket gives the app nothing that a
+  security context would have hidden. Spawn sub-sandboxes set up Wayland
+  the same way and get the same warning.
 - **How to decide.** Check whether your compositor supports the protocol.
   If it does, `auto` uses it, and `"require"` makes apps refuse to start
-  without it.
+  without it. If you see the warning, the app can capture the screen, read
+  the clipboard or inject input through the globals it names. Switch to a
+  compositor with `wp_security_context_v1`, set `"require"` (the app then
+  does not start on that compositor), or accept the exposure on that
+  compositor. The warning stops by itself once the compositor supports
+  the protocol.
 - **Recommended.** A compositor that supports the protocol;
   `wayland.securityContext = "require"` where you want the guarantee.
-- **Evidence.** [Same as Flatpak](flatpak-comparison.md#same-as-flatpak).
+- **Evidence.** [Same as Flatpak](flatpak-comparison.md#same-as-flatpak),
+  except for the warning, which Flatpak does not print.
   Check: `vm-wayland` ("sandboxed client: security context, privileged
   globals hidden", "control: the raw socket (waylandSecurityContext = off)
-  shows everything").
+  shows everything", "auto under sway: security context, no raw-socket
+  warning", "compositor without wp_security_context_v1 (cage): auto warns,
+  naming the exposed globals"). Under headless cage, `auto` binds the raw
+  socket and the warning names exactly the privileged globals that the
+  sandboxed `wayland-info` sees; `"require"` refuses to start without the
+  warning, and `"off"` prints nothing. Unit tests in
+  `launcher/src/run/wayland.rs`: a sway-like global list produces the
+  warning with its privileged globals, mutter-like and Weston lists do
+  not, ordinary globals are never flagged, and the list covers every
+  global that `vm-wayland` requires sway to hide.
 
 ## 3. Portals and process creation
 

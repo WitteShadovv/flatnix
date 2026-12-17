@@ -103,7 +103,9 @@ nor the microphone, add `"--nosocket=pulseaudio"`.
 Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
 `"require"` so that apps refuse to start without the security context.
 With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`.
+`/.flatpak-info`. On a compositor without the protocol, `"auto"` prints a
+warning at launch that names the privileged globals (screen capture,
+clipboard, input injection and similar) the app gets on the raw socket.
 
 ### Gecko's content sandbox
 
@@ -588,6 +590,12 @@ inside its own sandbox.
   Here the package's metadata turns the filter on, so the report says
   `CHECK`. `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes
   it.
+- The same `CHECK` appears for any app whose profile turns the filter on,
+  FHS or not, and names the layer that granted it. A nixpkgs package
+  matched to a Flathub entry that declares `multiarch` (Steam, Lutris,
+  RetroArch, PeaZip and others) gets the filter from Flathub, although
+  the nixpkgs build may be 64-bit only
+  ([Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - The package's own bubblewrap options (`extraBwrapArgs`,
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and
