@@ -294,7 +294,7 @@ in
                       check("not using Landlock" not in err and NOTE not in err, f"{n}: spurious warning:\n{err}")
                   else:
                       check(
-                          "flatnix-run: warning: not using Landlock" in err and "lsm=" in err and NOTE in err,
+                          re.search(r"^flatnix-run\[[^]]+\]: warning: not using Landlock", err, re.M) and "lsm=" in err and NOTE in err,
                           f"{n}: no warning naming lsm=:\n{err}",
                       )
                       check(err.count("not using Landlock") == 1, f"{n}: repeated warning:\n{err}")
