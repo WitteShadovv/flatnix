@@ -1452,7 +1452,10 @@ in
           window on a Wayland session. The report marks every rewritten app
           `CHECK`, and `apps.<name>.x11 = "flatpak"` keeps its X11. Apps
           without Wayland keep X11 (the report flags them). The policy never
-          adds Wayland (grant it with `apps.<name>.permissions`).
+          adds Wayland (grant it with `apps.<name>.permissions`). For an app
+          that shares the network, withholding X11 needs Landlock (see
+          `landlock`): without it the X server's abstract socket stays
+          reachable and the launcher only warns.
 
           `deny`: no app gets the X11 socket or `DISPLAY`. X11-only apps do
           not start, and apps that share the network refuse to start without
