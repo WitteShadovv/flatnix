@@ -4152,7 +4152,8 @@ let
               echo "case ${n}: build unexpectedly succeeded"; exit 1
             fi
             cat err-${n}
-            grep -q "apps.swayimg.permissions (swayimg-5.7): invalid finish-arg" err-${n}
+            # named after where it came from (wrap.py option_name)
+            grep -q "^flatnix-mkprofile: error: flatnix.lib.wrapPackage argument permissions (swayimg-5.7): invalid finish-arg" err-${n}
           '') cases
         )
         + "touch $out\n"
