@@ -588,6 +588,14 @@ The first release (v1). Everything below is new.
   override files, in the output format of `flatpak info
   --show-permissions` and `--file-access`. On NixOS, `share/flatnix` is
   linked into the system and per-user profiles so the app ID is found.
+- The `flatnix` command, installed with the modules: `flatnix list`,
+  `flatnix info <appId> [--show-permissions] [--file-access <path>]` and
+  `flatnix report`. The report is linked to `/etc/flatnix/report.txt`
+  and `report.json` (standalone Home Manager: `~/.local/share/flatnix`).
+  The `flatpak` shim answers `flatpak info` for flatnix apps, and `flatpak
+  list` when there is no real flatpak.
+- Unmatched string entries of `exclude` give a warning with
+  did-you-mean hints, as unmatched `apps.<name>` keys do.
 - A static sandbox probe and a differential comparison against real Flatpak
   (`tests/probe/`).
 - NixOS VM tests for the sandbox invariants, D-Bus activation with

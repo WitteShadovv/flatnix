@@ -13,7 +13,7 @@ flake.nix                         packages, lib, modules, overlay, checks, devSh
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse/merge/evaluate/serialize, finish-args parser
@@ -25,6 +25,7 @@ launcher/                         Cargo package, crate "flatnix"
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals as a program
   src/shim.rs  src/bin/flatpak-shim.rs  the `flatpak` shim (architecture.md §6.15)
   tests/shim_cli.rs               the shim's dispatch, pass-through and refusals as a program
+  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report`, and the shim's `flatpak list/info`
   src/bin/flatnix-profile-tool.rs debug: parse-finish-args / check-profile through the Rust code
 lib/default.nix                   wrapPackage & co
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules

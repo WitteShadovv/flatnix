@@ -1921,6 +1921,15 @@ $ cat $(command -v gnome-text-editor)
 exec /nix/store/…-flatnix-run-…/bin/flatnix-run --profile /nix/store/…/share/flatnix/org.gnome.TextEditor.profile.json -- /nix/store/…-gnome-text-editor-…/bin/gnome-text-editor "$@"
 ```
 
+The modules install the `flatnix` command for inspecting installed apps:
+
+```sh
+flatnix list                                        # the flatnix apps installed for you
+flatnix info org.gnome.TextEditor                   # ref, package, profile path
+flatnix info org.gnome.TextEditor --show-permissions
+flatnix report                                      # this configuration's flatnixReport
+```
+
 Useful commands, with `P` set to that profile path. `flatnix-run` is the
 launcher named on the `exec` line; it is not installed on `PATH`:
 
@@ -1943,10 +1952,10 @@ FLATNIX_LOG_DBUS=session,system,a11y gnome-text-editor
 flatnix-run --check-profile "$P"
 
 # The effective permissions, as `flatpak info --show-permissions` prints them
-flatnix-run --show-permissions org.gnome.TextEditor
+flatnix info org.gnome.TextEditor --show-permissions
 
 # Can the app reach a host path? (hidden, read-only or read-write)
-flatnix-run --file-access ~/Documents org.gnome.TextEditor
+flatnix info org.gnome.TextEditor --file-access ~/Documents
 
 # Why the build chose those permissions (Flathub match, layers, dropped grants)
 jq '.match, .permissions' "$P"
@@ -2003,6 +2012,12 @@ The app ID is looked up as `flatnix/<appId>.profile.json` in
 `share/flatnix` into the system and per-user profiles for this);
 `--profile "$P"` names a profile directly, which you need when two
 installed packages carry the same app ID. Both options only read files.
+
+`flatnix info <appId> --show-permissions` and `--file-access <path>`, and
+the `flatpak` shim's `flatpak info --show-permissions` and
+`--file-access=<path>` for a flatnix app, print the same answers. They find
+the app in the app index (`/etc/flatnix/apps.json`, as `flatpak run`
+does); `flatnix info` then also looks in `$XDG_DATA_DIRS`.
 
 ## Updates and permission changes
 
