@@ -4,6 +4,8 @@ about: An app gets the wrong Flathub match, the strict profile although Flathub 
 labels: profile
 ---
 
+<!-- Apps known to work, and known issues: https://github.com/WitteShadovv/flatnix/blob/main/docs/compatibility.md -->
+
 **The app**
 - package (nixpkgs attribute and version):
 - the Flathub app ID it should match, if any:
