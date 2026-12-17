@@ -314,6 +314,11 @@ def flathub_from_summary(net, cache):
                 f"the Flathub summary lists {len(table)} apps (expected at least "
                 f"{MIN_FLATHUB_APPS}): its format may have changed"
             )
+        if not any(r.get("eol") for r in table.values()):
+            # hundreds are: renamed metadata keys would pass every EOL app
+            raise CheckFailed(
+                "no app in the Flathub summary is end of life: its metadata keys may have changed"
+            )
         cache.write_json(rel, table)
         cache.prune("flathub", KEEP_FLATHUB, lambda n: n.startswith("apps-"))
     else:

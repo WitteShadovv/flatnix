@@ -318,7 +318,8 @@ are `skip` and do not change the exit status: 0 nothing to report, 1 an
 error, 2 warnings only, 3 the check could not run. A failed download, a
 Flathub summary with fewer than 1,000 apps, or a package list or
 store-path list with fewer than 20,000 entries exits 3, so a format change
-cannot pass as a clean report.
+cannot pass as a clean report. So does a summary in which no app is end
+of life.
 
 ```sh
 just check-aliases                                   # nix run .#check-aliases

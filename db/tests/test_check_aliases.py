@@ -421,6 +421,23 @@ class SummaryCacheTest(Tmp):
         self.assertIsNone(self.cache.read("flathub/summary.idx"))
         self.assertIsNone(self.cache.read("flathub/summary.idx.etag"))
 
+    def test_no_eol_app_fails(self):
+        # renamed metadata keys: every EOL app would look live
+        net = FakeNet({ca.FLATHUB + "summary.idx": (200, {}, b"IDX")})
+
+        def iter_refs(refs, _meta):
+            yield "app/org.example.Old/x86_64/stable", "00", {"end-of-life": ("s", "x")}, None
+
+        with (
+            mock.patch.object(
+                ca.scrape, "load_summary_index", lambda f: ({a: a * 32 for a in ca.ARCHES}, {})
+            ),
+            mock.patch.object(ca.scrape, "load_subsummary", lambda f, d: ([d], {})),
+            mock.patch.object(ca.scrape, "iter_ref_metadata", iter_refs),
+            self.assertRaisesRegex(ca.CheckFailed, "end of life"),
+        ):
+            ca.flathub_from_summary(net, self.cache)
+
     def test_too_few_apps_fails(self):
         with mock.patch.object(ca, "MIN_FLATHUB_APPS", 10):
             with self.assertRaisesRegex(ca.CheckFailed, "2 apps"):
