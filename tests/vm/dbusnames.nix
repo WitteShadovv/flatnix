@@ -149,9 +149,8 @@ in
               )
               # the proxy writes its log until it exits, after the app
               refused = "Filtering message due to arg0 org.kde.StatusNotifierItem-proton.vpn.app.gtk-2"
-              status, _ = machine.execute(
-                  f"timeout 30 sh -c 'until grep -qF {shlex.quote(refused)} /tmp/tray.log; do sleep 1; done'"
-              )
+              wait = f"until grep -qF {shlex.quote(refused)} /tmp/tray.log /tmp/tray-log.err; do sleep 1; done"
+              status, _ = machine.execute(f"timeout 30 sh -c {shlex.quote(wait)}")
               proxy_log = sh("cat /tmp/tray.log /tmp/tray-log.err")
               check(status == 0, f"no refused RequestName in the proxy log:\n{proxy_log[-3000:]}")
 
