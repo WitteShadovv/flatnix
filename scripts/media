@@ -114,6 +114,7 @@ profile=$(grep -oE -- "--profile[ =]'?[^' ]+" "$wrapper" | head -n1 | sed -E "s/
 [ -x "$run" ] && [ -f "$profile" ] || { echo "media: $wrapper is not a flatnix wrapper" >&2; exit 1; }
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
+mkdir -m 0700 "$home/run"
 app_id=$(jq -r .appId "$profile")
 {
     echo "\$ flatnix-run --show-permissions $app_id"

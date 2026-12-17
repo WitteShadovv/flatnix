@@ -121,11 +121,13 @@ in
           return acc
 
 
-      def wait_views(pred, what, timeout):
+      def views_reach(pred, timeout):
           end = time.monotonic() + timeout
           while not pred(len(views())):
-              check(time.monotonic() < end, f"timed out waiting for {what}: {[v.get('app_id') for v in views()]}")
+              if time.monotonic() >= end:
+                  return False
               machine.sleep(1)
+          return True
 
 
       def mem(pids):
@@ -264,20 +266,36 @@ in
           with subtest("screenshot: the portal's file chooser over a wrapped app"):
 
               def chooser(pid):
-                  check(len(views()) == 1, "the editor's window is not the only one")
-                  alice(f"{WTYPE} -M ctrl o -m ctrl")
-                  wait_views(lambda n: n >= 2, "the file chooser", 60)
+                  check(len(views()) == 1, "the app's window is not the only one")
+                  # headless sway has no keyboard: wtype's virtual keyboard
+                  # exists only while it runs, so it first waits for the app
+                  # to bind the new keyboard and get the focus (-s, in ms)
+                  for _ in range(3):
+                      alice(f"{WTYPE} -s 2000 -M ctrl -s 300 o -m ctrl -s 300")
+                      if views_reach(lambda n: n >= 2, 20):
+                          break
+                  else:
+                      return None
                   machine.sleep(3)
                   ids = sorted(v.get("app_id") or "" for v in views())
                   png = "/tmp/bench-filechooser.png"
                   alice(f"{GRIM} {png}")
                   machine.copy_from_machine(png)
-                  alice(f"{WTYPE} -k Escape")
-                  wait_views(lambda n: n <= 1, "the file chooser to close", 30)
+                  alice(f"{WTYPE} -s 1000 -k Escape -s 300")
+                  views_reach(lambda n: n <= 1, 20)
                   return ids
 
-              _, ids = window_run(f"{SW}/gnome-text-editor", "shot", chooser)
-              machine.log(f"screenshot windows: {ids}")
-              check(any("portal" in i for i in ids), f"the file chooser is not the portal's: {ids}")
+              # Ctrl+O opens the file chooser in both (the second app only
+              # if the first one's never shows up)
+              shot = None
+              for name in ("gnome-text-editor", "evince"):
+                  _, ids = window_run(f"{SW}/{name}", f"shot-{name}", chooser)
+                  machine.log(f"screenshot: {name}: windows {ids}")
+                  if ids:
+                      shot = (name, ids)
+                      break
+              check(shot is not None, "no file chooser appeared")
+              assert shot is not None
+              check(any("portal" in i for i in shot[1]), f"the file chooser is not the portal's: {shot}")
     '';
 }
