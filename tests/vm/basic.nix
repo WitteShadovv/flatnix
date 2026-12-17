@@ -191,7 +191,7 @@ in
                   rc, err = out.split("\n", 1)
                   check(rc == "141" and err == "", f"--print-bwrap-args={fmt} into a closed pipe: {rc}\n{err}")
                   st, out = machine.execute(as_alice(f"{run} --profile {prof_path} --print-bwrap-args={fmt} 2>&1 >/dev/full"))
-                  check(st == 1 and "flatnix-run: stdout: No space left on device" in out and "panicked" not in out,
+                  check(st == 1 and "flatnix-run[org.gnome.TextEditor]: stdout: No space left on device" in out and "panicked" not in out,
                         f"--print-bwrap-args={fmt} >/dev/full: {st}\n{out}")
               out = alice(f"{closed} {run} --show-permissions --profile {prof_path}")
               check(out == "141\n", f"--show-permissions into a closed pipe: {out}")

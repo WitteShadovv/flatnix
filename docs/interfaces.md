@@ -123,7 +123,7 @@ Launcher errors before exec:
 | 126 | setup failure: D-Bus proxy, instance directory, bwrap missing |
 | 127 | command not found |
 | 141 | `--help`, `--version`, `--check-profile`, `--show-permissions`, `--file-access` or `--print-bwrap-args`: stdout is a closed pipe (128 + SIGPIPE, no message) |
-| 1 | the same modes: another stdout write error, such as a full disk (`flatnix-run: stdout: <error>`) |
+| 1 | the same modes: another stdout write error, such as a full disk (message `stdout: <error>`) |
 
 Messages go to stderr with the prefix `flatnix-run: `, or
 `flatnix-run[<appId>]: ` once the profile is loaded.
