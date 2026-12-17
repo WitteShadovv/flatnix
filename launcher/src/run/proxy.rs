@@ -1369,7 +1369,9 @@ mod tests {
                 "io.example.Player",
                 &[
                     ("org.mpris.MediaPlayer2.player.*", Policy::Own),
-                    ("org.freedesktop.Notifications", Policy::Talk),
+                    // not a SHARED_CONNECTIONS service, whose grants are
+                    // narrowed on purpose (shared_connection_* tests)
+                    ("org.freedesktop.secrets", Policy::Talk),
                 ][..],
             ),
             (
@@ -2143,6 +2145,27 @@ mod tests {
         });
         if shell_py.is_none() {
             eprintln!("lib/mkprofile not found: ESCAPE_BUS_NAMES not compared");
+        }
+        // tests/proxy_parity.py's copy of the services, likewise
+        if let Ok(py) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/proxy_parity.py")) {
+            let start = py
+                .find("SHARED_SERVICE_NAMES = (")
+                .expect("SHARED_SERVICE_NAMES in proxy_parity.py");
+            let block = &py[start..start + py[start..].find("\n)\n").unwrap()];
+            let mut got: Vec<&str> = block
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with('"'))
+                .map(|l| l.trim_end_matches(',').trim_matches('"'))
+                .collect();
+            let mut want: Vec<&str> = SHARED_CONNECTIONS
+                .iter()
+                .flat_map(|c| c.services.iter().map(|s| s.0))
+                .collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            want.dedup();
+            assert_eq!(got, want, "tests/proxy_parity.py SHARED_SERVICE_NAMES");
         }
         let mut seen: Vec<(&str, &[&str])> = vec![];
         for c in SHARED_CONNECTIONS {

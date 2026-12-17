@@ -1951,7 +1951,9 @@ computes Flatpak's proxy argv from Flatpak's source and compares it with
 the argv the launcher prints for the app's Flathub base layer. The only
 differences it accepts are the escape grants and sockets that flatnix does
 not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
-and the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in)).
+the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in))
+and the narrowed grants of names on a desktop shell's connection
+([4.9](security-tradeoffs.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
 It then runs the real proxy with both argvs for a sample of apps, and
 every probe name must get the same reply to `RequestName`, `NameHasOwner`
 and a method call. Like Flatpak, the launcher grants no bus name beyond

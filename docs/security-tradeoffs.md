@@ -712,7 +712,7 @@ Options are under `security.flatnix`.
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
   `proxy-parity` (`tests/proxy_parity.py`: these drops are the only bus
   differences from Flatpak's proxy rules across the database, apart from
-  3.1).
+  3.1 and 4.9).
 
 ### 4.4 App IDs that only the package chose
 
@@ -938,7 +938,9 @@ Options are under `security.flatnix`.
   `app_id_covering_a_shared_connection_is_refused`); `vm-sockets`
   ("session bus: names on a desktop shell's connection reach only their
   objects": the launcher's proxy against a host process that owns such
-  names on one connection, by the granted and by the unique name). Runs
+  names on one connection, by the granted and by the unique name);
+  `proxy-parity` accepts these narrowed grants, and no other change, as a
+  difference from Flatpak's proxy rules. Runs
   of xdg-dbus-proxy 0.1.9 against the same kind of service also showed
   that the services' own signals still arrive and those of other objects
   do not.
