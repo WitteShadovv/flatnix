@@ -598,10 +598,11 @@ in
     );
 
   # The library without the module (docs/configuration.md, "Using the
-  # library without the modules"): a flatnix.lib.wrapPackage wrapper in environment.systemPackages, with
-  # the module imported but disabled and without the module. The list holds
-  # that very wrapper; the disabled module adds nothing to the system and
-  # warns about what it would add, the system without it has no warning.
+  # library without the modules"): a flatnix.lib.wrapPackage wrapper in
+  # environment.systemPackages, with the module imported but disabled and
+  # without the module. The list holds that very wrapper; the disabled
+  # module adds nothing to the system and warns about what it would add,
+  # the system without it has no warning.
   # vm-compat-lib-* run the wrapper.
   eval-library-without-module =
     let

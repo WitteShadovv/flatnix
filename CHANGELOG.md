@@ -219,6 +219,11 @@ The first release (v1). Everything below is new.
     its runtime starts) stays unsandboxed.
   - The report lists the entries left alone with all their `Exec` lines,
     and marks `CHECK` those the configuration did not write.
+- A package whose desktop entries start bubblewrap themselves (nixpak and
+  similar tools) is passed through instead of nested, because bubblewrap
+  cannot run inside flatnix's sandbox. The other tool's sandbox applies, and
+  the report marks the package `CHECK`
+  ([security-tradeoffs.md §7.3](docs/security-tradeoffs.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
 
 #### Configuration
 
@@ -621,6 +626,16 @@ The first release (v1). Everything below is new.
   (PipeWire and its pulse server), X11 under Xwayland, the accessibility
   bus, apps installed through Home Manager, and Electron and Chromium
   apps.
+- A flake template, `nix flake init -t github:WitteShadovv/flatnix`: a
+  NixOS system with flatnix, xdg-desktop-portal and one sample app that
+  builds as a VM (`template-default` checks it).
+- Compatibility checks: `programs.firefox` and `programs.thunderbird` (and
+  Home Manager's `programs.firefox`) get their packages wrapped
+  (`eval-programs-modules`, `eval-home-manager-firefox`); Firefox applies
+  `programs.firefox` policies with an `extraBinds` entry of `/etc/firefox`
+  (`vm-compat`); `flatnix.lib.wrapPackage` wrappers run sandboxed without
+  the module (`vm-compat-lib-*`), and a disabled module warns about what
+  it leaves out.
 - Supported on `x86_64-linux` and `aarch64-linux`. The VM tests run on
   x86_64 only.
 - cargo-fuzz targets for the launcher's parsers (key files, metadata and
