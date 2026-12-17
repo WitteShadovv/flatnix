@@ -56,6 +56,7 @@ running as your user are trusted.
   - [4.6 Flatpak override files: restrictions only, fail closed](#46-flatpak-override-files-restrictions-only-fail-closed)
   - [4.7 `runtimeOverrides` (experimental)](#47-runtimeoverrides-experimental)
   - [4.8 Permission changes on update: shown, not prompted](#48-permission-changes-on-update-shown-not-prompted)
+  - [4.9 Grants of names that share a desktop shell's connection are narrowed](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -94,6 +95,7 @@ Options are under `security.flatnix`.
 | the `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](#35-the-flatpak-shim) |
 | broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](#43-host-escape-grants-are-not-taken-from-flathub) |
+| grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
 | permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
@@ -177,8 +179,8 @@ Options are under `security.flatnix`.
 - **What.** With `landlock = "auto"` the launcher scopes abstract Unix
   sockets and signals to the sandbox (Landlock ABI 6, Linux 6.12 or
   later). Where the kernel lacks it (an older kernel, Landlock not in
-  `lsm=`, a setuid `bwrap`), `auto` goes on without it and logs a debug line,
-  or a warning for a setuid `bwrap`.
+  `lsm=`, a setuid `bwrap`), `auto` goes on without it. Whether it warns
+  depends on whether the kernel should have had it (see Default).
 - **Why.** Under Flatpak an app with `--share=network` shares every
   abstract socket of the host: the X server's `@/tmp/.X11-unix/X0`, other
   sandboxes' sockets, legacy D-Bus or IBus sockets. Taking X11 away from
@@ -194,18 +196,39 @@ Options are under `security.flatnix`.
   signal scope, because libxcb does not fall back to the path socket. And
   two instances of one network app cannot reach each other's abstract
   sockets.
-- **Default.** `auto`. The launcher warns at each launch when the X11
-  policy withheld X11, the app has the network, `DISPLAY` is local and no
-  scope applies. Under `x11 = "deny"` an app with the network refuses to
-  start without Landlock: `auto` acts as `require` (exit 126). The report
+- **Default.** `auto`. On Linux 6.12 or later without working Landlock,
+  the launcher warns at each launch and names the cause. Upstream,
+  every such kernel has Landlock ABI 6, so something left it out: Landlock is built
+  in but not in `lsm=` (the probe returns `EOPNOTSUPP`), the kernel has no
+  Landlock syscalls (`ENOSYS`: built without `CONFIG_SECURITY_LANDLOCK`,
+  or a seccomp filter of a container or outer sandbox blocks them), or
+  the probe failed with another error. On older kernels, where running
+  without Landlock is Flatpak's behaviour, the launcher logs a debug line
+  only. A setuid `bwrap` always warns. The errors of `require` and of
+  `x11 = "deny"` (below) name the same cause. `landlock = "off"` is
+  silent. Sub-sandboxes started through Spawn log at debug level, because
+  the app's own launch already warned. The launcher also warns at each
+  launch when the X11 policy withheld X11, the app has the network,
+  `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
+  with the network refuses to start without Landlock: `auto` acts as
+  `require` (exit 126). The report
   marks `landlock = "off"` with a `CHECK`.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
-  Landlock enabled; 2593 Flathub apps share the network. Apps that rely on
+  Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
+  later host without Landlock, every launch warns until Landlock is
+  enabled or `landlock = "off"` is set. Apps that rely on
   abstract sockets of the host or of their own other instances need
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
-  Flatpak's behaviour.
+  Flatpak's behaviour. If you left Landlock out of `lsm=` on purpose, set
+  `landlock = "off"` to silence the warning; that accepts the risk above.
+- **How to verify.** `FLATNIX_DEBUG=1 <app>` prints
+  `landlock: ABI N, scoped abstract-unix-socket,signal (...)` on stderr
+  when Landlock is in use. The dry run
+  (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
+  shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
+  without it.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
   `"require"` on hosts where you want a guarantee.
@@ -214,7 +237,12 @@ Options are under `security.flatnix`.
   [architecture.md §6.9](architecture.md#69-x11);
   [wayland-only.md §3](wayland-only.md). Checks: `vm-landlock` (abstract
   sockets refused, signals refused, X11 and network get only the signal
-  scope, a second instance), `vm-landlock-unavailable`.
+  scope, a second instance; no app warns), `vm-landlock-unavailable` (a
+  6.12 or later kernel booted with `lsm=` without `landlock`: each launch
+  warns and names `lsm=`, `landlock = "off"` does not, and the errors of
+  `require` and `x11 = "deny"` name it); the unit tests
+  `missing_cause_by_release_and_errno` and
+  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`.
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
@@ -781,7 +809,9 @@ Options are under `security.flatnix`.
     `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
     grant instead (4.2).
 
-  This is a denylist of known mechanisms, so it cannot be complete.
+  This is a denylist of known mechanisms, so it cannot be complete. Grants
+  of the other names those desktop processes own on the same connection
+  are narrowed at launch instead (4.9).
 - **Why.** Each of these grants lets the app run code on the host, outside
   any sandbox. A package can claim a Flathub identity by naming its
   program after the entry's command (4.4), so whatever the database grants
@@ -818,7 +848,7 @@ Options are under `security.flatnix`.
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
   `proxy-parity` (`tests/proxy_parity.py`: these drops are the only bus
   differences from Flatpak's proxy rules across the database, apart from
-  3.1).
+  3.1 and 4.9).
 
 ### 4.4 App IDs that only the package chose
 
@@ -983,6 +1013,73 @@ Options are under `security.flatnix`.
   `permission-changes`; `launcher/src/permdiff.rs`,
   `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
   `lib/tests/test_mkprofile.py` `UpdateTrust`.
+
+### 4.9 Grants of names that share a desktop shell's connection are narrowed
+
+- **What.** Some desktop shells and compositors serve several well-known
+  names on one D-Bus connection, including names that 4.3 never takes
+  from Flathub. A session-bus `talk` or `own` grant of one of their other
+  names is lowered to `see` plus call and signal rules for that service's
+  own object paths. This covers gnome-shell with
+  mutter, kwin_wayland, plasmashell and cinnamon with muffin, for example
+  `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` and
+  `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
+  Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
+  `org.kde.kglobalaccel`. It applies whoever wrote the grant. The app's
+  implicit `--own=<appId>.*` cannot be narrowed, so an app ID that covers
+  one of these names, or lies below one of the shells' own names, is
+  refused at launch. This is stricter than Flatpak, which passes the
+  grant to the whole connection.
+- **Why.** xdg-dbus-proxy applies talk rights per connection, not per
+  name, so a grant of one name would cover the rest of the shell's
+  connection. 4.3's filter only removes grants of the shell's own names,
+  and only from Flathub.
+- **Risk.** Security: the table lists known processes (versions read in
+  architecture.md §6.7) and cannot be complete. Another shell, or a
+  plugin that registers a name inside one of these processes, is not
+  covered. Functionality: an app reaches only the service's objects, not
+  other objects of the process. A grant of a wildcard above one of these
+  names (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole and
+  loses `talk` to every other name it covers, with a warning at launch.
+  `own` of one of these names becomes `see`. An app whose ID covers one
+  of these names (for example `org.kde.klipper`) does not start (exit
+  status 126) until it gets another `apps.<name>.appId`.
+- **Default.** On, for every app and whoever wrote the grant (Flathub,
+  `apps.<name>.permissions`, override files), whichever process owns the
+  name at run time.
+- **Who is affected.** In the vendored database 494 apps have a grant
+  that is narrowed, mostly `org.freedesktop.Notifications` (392) and
+  `org.freedesktop.ScreenSaver` (115), then
+  `org.gnome.Mutter.IdleMonitor` (30), `com.canonical.Unity` (17) and
+  `org.cinnamon.ScreenSaver` (8). None has a wildcard above one of these
+  names, and no Flathub app ID is refused. One app's `org.Cinnamon` grant
+  is removed by 4.3. Notifications, idle inhibition, idle time, global
+  shortcuts and the other services keep working, because their clients
+  call the service's own objects. An app that used another interface of
+  the shell through such a name stops working there (`AccessDenied`).
+- **How to decide.** Keep the default. Grant the whole connection only
+  to an app you trust as much as the shell itself, by granting the
+  shell's own name, for example `apps.<name>.permissions = [
+  "--talk-name=org.kde.plasmashell" ]`; this is a 4.3 host-escape grant.
+  Replace a wildcard such as `org.freedesktop.*` with the names the app
+  needs.
+- **Recommended.** The default; no configuration.
+- **Evidence.** [architecture.md §6.7](architecture.md#67-d-bus-proxy)
+  (the table, with object paths and sources);
+  `launcher/src/run/proxy.rs` `SHARED_CONNECTIONS` and its unit tests
+  (`shared_connection_grants_reach_only_their_service`,
+  `shared_connection_grants_keep_their_signals`,
+  `shared_connection_explicit_and_unrelated_grants_unchanged`,
+  `shared_connection_wildcards_lowered`, `shared_connection_table`,
+  `app_id_covering_a_shared_connection_is_refused`); `vm-sockets`
+  ("session bus: names on a desktop shell's connection reach only their
+  objects": the launcher's proxy against a host process that owns such
+  names on one connection, by the granted and by the unique name);
+  `proxy-parity` accepts these narrowed grants, and no other change, as a
+  difference from Flatpak's proxy rules. Runs
+  of xdg-dbus-proxy 0.1.9 against the same kind of service also showed
+  that the services' own signals still arrive and those of other objects
+  do not.
 
 ## 5. What stays unsandboxed
 

@@ -15,7 +15,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-process`](#vm-process) | `process.nix` | exit status, signals and the terminal |
 | [`vm-wayland`](#vm-wayland) | `wayland.nix` | `wp_security_context_v1`, ALSA configuration |
 | [`vm-gpu`](#vm-gpu) | `gpu.nix` | GPU devices and the host's driver closure |
-| [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus |
+| [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus, names on a desktop shell's session-bus connection |
 | [`vm-theming`](#vm-theming) | `theming.nix` | host theming for GTK |
 | [`vm-theming-qt`](#vm-theming-qt) | `theming-qt.nix` | host theming for Qt |
 | [`vm-dbus-precedence-*`](#vm-dbus-precedence-broker-vm-dbus-precedence-dbus-daemon) | `precedence.nix` | D-Bus activation with `wrapServicePackages = false` |
@@ -351,6 +351,16 @@ well-known name besides the bus and the registry, and Introspect/Ping on the
 registry, Ping of the secret (well-known and unique name) and `RequestName`
 are refused. With `options.a11yBus = false` no a11y socket and no
 `AT_SPI_BUS_ADDRESS`.
+
+Session bus, names on a desktop shell's connection (architecture.md §6.7):
+a host helper owns `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop`,
+`org.gnome.Mutter.IdleMonitor`, `org.kde.plasmashell` and
+`org.freedesktop.Notifications` on one connection. An app with talk to
+`IdleMonitor` and `Notifications` gets `--see` plus the `--call` and
+`--broadcast` rules of their object paths (no `--talk`). Inside,
+`GetIdletime` and `GetCapabilities` work, while calls on the connection's
+other objects are refused (`AccessDenied`) by the granted names and by
+the unique name; the host reaches all of them.
 
 ### `vm-theming`
 
@@ -815,6 +825,8 @@ and `x11`, the host's value for `flatpak` (both displays) and `deny-xo`
 File: `landlock.nix`.
 
 Landlock IPC scoping (docs/wayland-only.md §3) on the 6.18 test kernel.
+No app's launch warns "not using Landlock", and `FLATNIX_DEBUG=1` prints
+`landlock: ABI N, scoped abstract-unix-socket,signal`.
 
 Dry runs: `{"abi": >= 6, "scoped": ["abstract-unix-socket", "signal"]}` for
 network apps, `null` with `landlock = "off"`, `["signal"]` for an app
@@ -858,9 +870,11 @@ has `CHECK: X11 withheld, but network + home access` in the report.
 
 File: `landlock.nix` (`withLandlock = false`).
 
-The same VM booted with `lsm=` without `landlock`: apps start without it
-(`FLATNIX_DEBUG` says "Landlock unavailable", the dry run has `"landlock":
-null`, the host's abstract socket is reachable as in Flatpak, abstract
+The same VM booted with `lsm=` without `landlock` (the test checks that
+the kernel is 6.12 or later): apps start without it, and each launch warns
+once "not using Landlock" and names `lsm=` (not with `landlock = "off"`;
+the errors of `require` and `denynet` name it too). The dry run has
+`"landlock": null`, the host's abstract socket is reachable as in Flatpak, abstract
 sockets inside work), and `apps.<n>.landlock = "require"` refuses to start
 with exit 126, as does `denynet` (`x11 = "deny"` with the network fails
 closed); a network app with a local `DISPLAY` and `denyoff` start with the
@@ -1200,6 +1214,7 @@ manager's `PATH`, which finds the shim).
 | `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
+| `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
 | `hostcheck.py` | host-side helpers: fcntl lock test, store roots of icon-farm symlink targets, store roots of `realpath`, store roots of every symlink hop |
 | `helpers.py` | the test-script prelude: session start-up plus host control run, wrapper and profile parsing, and the shared assertions |
 | `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, to evaluate the tests and run their session preconditions without the real module. With it, nothing is sandboxed |
