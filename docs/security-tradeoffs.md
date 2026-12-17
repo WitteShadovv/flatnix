@@ -370,9 +370,11 @@ Options are under `security.flatnix`.
   [architecture.md §6.7](architecture.md#67-d-bus-proxy). Unit tests in
   `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher` and the
   grant tests) and `launcher/src/profile.rs`
-  (`dynamic_launcher_default_off`). Check: `vm-background`
+  (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
-  "an installed launcher starts the app sandboxed").
+  "an installed launcher starts the app sandboxed"); `proxy-parity` (the
+  portal rules are the only other difference from Flatpak's proxy rules
+  across the database).
 
 ### 3.2 Spawn: on by default, and what happens next to Flatpak
 
@@ -692,14 +694,21 @@ Options are under `security.flatnix`.
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
 - **How to decide.** Re-grant one only for a package you trust.
-- **Recommended.** The default. To re-grant, for example
-  `apps.<name>.permissions = [ "--own-name=org.kde.*" ]`.
+- **Recommended.** The default. For a tray icon, grant only the tray
+  item's name, for example
+  `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
+  ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+  Re-grant a whole namespace such as `--own-name=org.kde.*` only for a
+  package you trust: it covers `org.kde.KWin`.
 - **Evidence.** [architecture.md §5.3](architecture.md#53-permission-merge-mkprofile);
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_whole_database`,
-  `test_flathub_escape_grants_cover_desktop_shells`).
+  `test_flathub_escape_grants_cover_desktop_shells`). Check:
+  `proxy-parity` (`tests/proxy_parity.py`: these drops are the only bus
+  differences from Flatpak's proxy rules across the database, apart from
+  3.1).
 
 ### 4.4 App IDs that only the package chose
 
