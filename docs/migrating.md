@@ -41,12 +41,16 @@ To try flatnix on one app before you turn it on for all of them, see
 
 ### Do not stack the two sandboxes
 
-Use one sandbox per app. flatnix does not recognise a nixpak or
-nix-bwrapper wrapper as a sandbox. If it wraps one, the inner bubblewrap
-cannot set up its namespaces: flatnix starts the app with
-`--disable-userns`, and its seccomp filter blocks `unshare` and
-`clone(CLONE_NEWUSER)` (README, "Firefox-based browsers", "Gecko's content
-sandbox"). The app is therefore expected to fail at start.
+Use one sandbox per app. A bubblewrap inside flatnix's sandbox cannot set
+up its namespaces: flatnix starts the app with `--disable-userns`, and its
+seccomp filter blocks `unshare` and `clone(CLONE_NEWUSER)` (README,
+"Firefox-based browsers", "Gecko's content sandbox"). So flatnix leaves a
+package alone whose desktop entries start bubblewrap themselves (nixpak's
+shape): the other tool's sandbox applies, and the report marks the package
+`CHECK` ([`security-tradeoffs.md`](security-tradeoffs.md) §7.3). A
+`buildFHSEnv` package (nix-bwrapper's shape) runs in FHS mode instead:
+flatnix runs its root in its own sandbox and does not apply the package's
+bubblewrap options (§7.1).
 
 For each app, choose one:
 
@@ -59,9 +63,8 @@ For each app, choose one:
   `security.flatnix.apps.<name>.enable = false;` with the package's name.
   The report then lists it as not wrapped.
 
-Neither this failure nor what flatnix does with a nixpak or nix-bwrapper
-package that you forget to exclude has a test yet. Check its line in the
-report.
+`vm-compat` tests both shapes with small stand-ins, not with the real
+tools. Check the package's line in the report.
 
 ### Mapping the options
 

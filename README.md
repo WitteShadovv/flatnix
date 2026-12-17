@@ -983,17 +983,6 @@ systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
 
-The sandbox's `/etc` holds only what flatnix puts there. Files that a module
-writes to `environment.etc` for an app are not visible inside, for example
-the policies of `programs.firefox.policies` (`/etc/firefox/policies`) and
-`programs.thunderbird.policies` (`/etc/thunderbird/policies`). Bind them
-read-only (`vm-compat` checks that Firefox applies its policies only with
-this entry):
-
-```nix
-security.flatnix.apps.firefox.extraBinds = [ { src = "/etc/firefox"; mode = "ro"; } ];
-```
-
 ## Moving existing app data
 
 A sandboxed app keeps its settings and data in `~/.var/app/<appId>`, as it
