@@ -782,10 +782,11 @@ in
           got = sh("cat /tmp/vmtest-stub.argv").splitlines()
           check(got == [CFG["stub"]] + args, f"pass-through argv {got}")
           stub_env, caller_env = (
-              [e for e in sh(f"cat /tmp/vmtest-{w}.env").splitlines() if not e.startswith("_=")]
+              [e for e in sh(f"cat /tmp/vmtest-{w}.env").splitlines() if not e.startswith(("_=", "SHLVL="))]
               for w in ("stub", "caller"))
           check("VMTEST_MARK=1" in stub_env, "pass-through env")
-          # (the shell sets `_` to the program it runs: not compared)
+          # (the shell sets `_` to the program it runs and lowers SHLVL on
+          # exec: not compared)
           soft(stub_env == caller_env, "pass-through env differs from the caller's: "
                f"+{sorted(set(stub_env) - set(caller_env))} -{sorted(set(caller_env) - set(stub_env))}")
           stub_fds, caller_fds = (sh(f"cat /tmp/vmtest-{w}.fds").splitlines() for w in ("stub", "caller"))
@@ -951,19 +952,23 @@ in
           code = f"open({marker!r}, 'w').write('x')"
 
           def relaunch_from(iid_: str, child_: int, opts: str) -> tuple[int, str]:
+              # the options flatpak-portal always passes (a network option)
               sh(f"rm -f {marker} /tmp/vmtest-stub.*")
               return machine.execute(as_alice(
                   f"env FLATNIX_INSTANCE_ID={iid_} {CFG['spawnBin']} --flatnix-config={CFG['stubConfig']} -- run "
-                  f"--runtime=org.flatnix.Platform --parent-pid={child_} {opts} --command={APY} {aref} "
-                  f"-c {_shlex.quote(code)} 2>&1"))
+                  f"--unshare=network --runtime=org.flatnix.Platform --parent-pid={child_} {opts} --command={APY} "
+                  f"{aref} -c {_shlex.quote(code)} 2>&1"))
 
-          for what, opts in (("relaunch", ""), ("SANDBOX|SHARE_PIDS", "--sandbox --parent-share-pids"),
-                             ("SHARE_PIDS relaunch", "--parent-share-pids")):
+          # each is refused for its own reason, not an earlier one
+          for what, opts, why in (("relaunch", "", "a sub-sandbox cannot relaunch its app"),
+                                  ("SANDBOX|SHARE_PIDS", "--sandbox --parent-share-pids",
+                                   "--parent-share-pids is not accepted for sub-sandboxes"),
+                                  ("SHARE_PIDS relaunch", "--parent-share-pids", "a sub-sandbox cannot relaunch its app")):
               st, out = relaunch_from(sub_iid, sub_child, opts)
-              soft(st == 125, f"{what} from a sub-sandbox: {st} {out[-500:]}")
+              machine.log(f"{what} from a sub-sandbox: {st} {out[-300:]}")
+              soft(st == 125 and why in out, f"{what} from a sub-sandbox: {st} {out[-500:]}")
               soft(machine.execute(f"test -e {marker}")[0] != 0, f"{what} from a sub-sandbox ran")
               soft(machine.execute("test -e /tmp/vmtest-stub.argv")[0] != 0, f"{what} from a sub-sandbox reached the real flatpak")
-          machine.log(f"relaunch from a sub-sandbox: {out[-300:]}")
           # control: the same relaunch from the top-level instance runs
           st, out = relaunch_from(top_iid, top_child, "")
           soft(st == 0 and machine.execute(f"test -e {marker}")[0] == 0, f"relaunch from the top-level instance: {st} {out[-500:]}")
@@ -1040,7 +1045,10 @@ in
               for ln in open("/.flatpak-info"):
                   if ln.startswith("instance-id="):
                       print("IID " + ln.split("=", 1)[1].strip(), flush=True)
-              os.kill(-1, signal.SIGKILL)
+              try:
+                  os.kill(-1, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass  # nothing else to signal in its pid namespace
               os.kill(0, signal.SIGKILL)
           """)
           rep = spawn({"argv": [PY, "-c", killer], "flags": SANDBOX | NO_NETWORK})
