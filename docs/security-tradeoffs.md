@@ -1206,8 +1206,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **What.** Only apps with `apps.<name>.dynamicLauncher = true` can call
   the DynamicLauncher portal (menu launchers, web apps). For every other
   app the D-Bus proxy answers `AccessDenied`. Every other portal, and the
-  portal's `version` property, stays reachable. Without the option, a
-  session-bus `talk` or `own` grant that covers xdg-desktop-portal's
+  portal's `version` property, stays reachable, including interfaces of a
+  host portal newer than flatnix's list: the launcher reads them from the
+  host's interface files at launch (never DynamicLauncher, and never the
+  Flatpak portal's own interface, whose `Spawn` follows
+  [3.3](#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+  Without the option, a session-bus `talk` or `own` grant that covers xdg-desktop-portal's
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
@@ -1232,8 +1236,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Recommended.** Leave it off, and set it per app.
 - **Evidence.** [The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in);
   [architecture.md §6.7](architecture.md#67-d-bus-proxy). Unit tests in
-  `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher` and the
-  grant tests) and `launcher/src/profile.rs`
+  `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher`,
+  `portal_rules_follow_the_hosts_portal_interfaces` and the grant tests)
+  and `launcher/src/profile.rs`
   (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
   "an installed launcher starts the app sandboxed"); `proxy-parity` (the

@@ -2263,6 +2263,22 @@ xdg-dbus-proxy has no deny rule, so the launcher replaces Flatpak's
   object path. Version discovery (`Properties.Get`/`GetAll`, also of
   `DynamicLauncher`'s `version`), introspection, `Request` and `Session`
   objects keep working;
+* the same rule for every portal interface the host's xdg-desktop-portal
+  installs that the fixed list does not have
+  (`host_portal_interfaces`: `org.freedesktop.portal.<X>.xml` in
+  `$XDG_DATA_DIRS/dbus-1/interfaces` and
+  `/run/current-system/sw/share/dbus-1/interfaces`, valid interface names
+  only, never `DynamicLauncher` and never `org.freedesktop.portal.Flatpak`,
+  whose file flatpak installs next to the portal's and whose `Spawn` has
+  its own rule, below). The portal runs on the host, so its
+  version comes from the user's system, not from flatnix's nixpkgs. Without
+  this, an interface of a newer portal (upstream's next release adds
+  `org.freedesktop.portal.experimental.Credential`) would get
+  `AccessDenied` while its `version` property says it exists. A file
+  planted in one of those directories only allows calls on an interface
+  name, which reach nothing the portal does not implement; the flake check
+  `portal-interfaces` fails when nixpkgs' portal has an interface the fixed
+  list misses;
 * `--call=<name>=*` for the other services of the namespace, which
   xdg-desktop-portal does not own and which export interfaces outside the
   portal API: `org.freedesktop.portal.Documents`, `.IBus`, `.Fcitx` and

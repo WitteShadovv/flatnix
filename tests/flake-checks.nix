@@ -212,6 +212,25 @@ in
   # The Spawn unit and CLI tests (launcher/src/spawn, launcher/tests) are
   # part of the launcher's cargo test; named separately for docs/spawn.md 10.1.
   spawn-units = p.flatnix-run;
+  # The launcher's fixed portal allow-list (PORTAL_INTERFACES in
+  # launcher/src/run/proxy.rs) lists every portal interface of nixpkgs'
+  # xdg-desktop-portal but DynamicLauncher. At launch the launcher adds the
+  # host's newer ones (host_portal_interfaces); the fixed list is what a
+  # host without interface files gets, and this fails when a nixpkgs bump
+  # brings a portal interface the list misses.
+  portal-interfaces = pkgs.runCommand "flatnix-portal-interfaces" { } ''
+    missing=0
+    for f in ${pkgs.xdg-desktop-portal}/share/dbus-1/interfaces/org.freedesktop.portal.*.xml; do
+      i=$(basename "$f" .xml)
+      [ "$i" = org.freedesktop.portal.DynamicLauncher ] && continue
+      if ! grep -qF "\"$i\"," ${root + "/launcher/src/run/proxy.rs"}; then
+        echo "PORTAL_INTERFACES misses $i (xdg-desktop-portal ${pkgs.xdg-desktop-portal.version})"
+        missing=1
+      fi
+    done
+    [ "$missing" = 0 ]
+    echo ok > $out
+  '';
   launcher-probe = p.flatnix-run-probe;
   inherit (p) mkprofile; # the build imports the CLI once
   inherit (p) options-doc;
