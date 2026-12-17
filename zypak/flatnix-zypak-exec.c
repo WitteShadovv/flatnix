@@ -32,8 +32,8 @@
 // usable sandbox and aborts (flatnix adds no --no-sandbox in zypak mode).
 //
 // These are names of Chromium's own runtime files, the same in every
-// Chromium-based app, a deliberate exception to flatnix's "generic signals,
-// never names" rule (docs/spawn.md 6.5): the builder recognises the engine
+// Chromium-based app. They are an exception to flatnix's "generic signals,
+// never names" rule (docs/spawn.md 6.5). The builder recognises the engine
 // by the strings its code reads (engine.py), but at exec time this hook
 // decides from the file system alone, in every exec of every wrapper, and
 // scanning a 200 MiB binary there would be neither fast nor simple. No app,
