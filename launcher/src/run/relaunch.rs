@@ -549,7 +549,8 @@ pub fn add_usr_args(
 /// /run/parent"): the caller's /usr (the FHS root's for FHS apps, else an
 /// empty directory), its /etc for FHS apps, the usr-merge links, and on
 /// NixOS the store and the graphics drivers the caller's libraries resolve
-/// to ([unverified] for pressure-vessel's graphics-driver translation).
+/// to. Whether this is enough for pressure-vessel's graphics-driver
+/// translation is not tested.
 pub fn add_parent_args(
     bw: &mut Bwrap,
     parent_fhs: Option<&Fhs>,

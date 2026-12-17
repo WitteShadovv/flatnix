@@ -1,135 +1,146 @@
-# flatnix architecture (binding contract)
+# flatnix architecture
 
-Status: v1, 2026-12-13, **synced with the implementation**. This file,
+This document describes how flatnix turns a package into a sandboxed app:
+the threat model, the decisions the wrapper builder makes at build time and
+the decisions the launcher makes at launch time. Together with
 `docs/profile-schema.md`, `launcher/profile.schema.json` and
-`docs/interfaces.md` describe what the code does. Where the implementation
-deliberately departs from the original design, the text says so and gives
-the reason (look for "**Deviation**"). If code and these documents disagree,
-that is a bug in one of them: fix it or raise it, do not silently diverge.
+`docs/interfaces.md` it describes what the code does. Where flatnix departs
+from Flatpak, the text says so and gives the reason. If code and these
+documents disagree, that is a bug in one of them: fix it or report it.
 
-License of this repository: **GPL-3.0-or-later** (`LICENSE`).
-Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
-headers and is distributed under GPL-3.0-or-later as LGPL-2.1 section 3
-permits. The one exception is `seccomp/src/flatpak-syscalls-private.h`, a
-verbatim upstream copy that keeps its LGPL-2.1-or-later notice
+flatnix is licensed under GPL-3.0-or-later (`LICENSE`). Code ported from
+Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright headers and is
+distributed under GPL-3.0-or-later, as section 3 of the LGPL-2.1 permits.
+The one exception is `seccomp/src/flatpak-syscalls-private.h`, a verbatim
+upstream copy that keeps its LGPL-2.1-or-later notice
 (`seccomp/COPYING.LGPL-2.1`). Do not copy code from NixPak (EUPL-1.2),
-nix-bwrapper (GPL-3) or jail.nix (GPL-3).
-Reimplementing ideas from them is fine.
+nix-bwrapper (GPL-3) or jail.nix (GPL-3). Reimplementing their ideas is
+fine.
 
-Upstream pin for "Flatpak behaviour": flatpak @ `7f83d9ed987b3bc00aeff005cca4ff7df09f635a`
-(1.19.5 dev). Where 1.18.6 (the release the reference host ran) differs,
-this document says which one we follow. "FR §n" references point to
-sections of the design research on `flatpak-run.c`, `flatpak-run-dbus.c`
-and `flatpak-context.c` at that commit; the research notes themselves are
-not part of the repository.
+"Flatpak behaviour" means Flatpak at commit
+`7f83d9ed987b3bc00aeff005cca4ff7df09f635a` (1.19.5 development). Where the
+1.18.6 release differs, the text says which one flatnix follows. Upstream
+code is cited by file and function at that commit (`common/flatpak-run.c`,
+`common/flatpak-run-dbus.c`, `common/flatpak-context.c`).
 
----------------------------------------------------------------------------
 ## 1. Goal and threat model
 
 `security.flatnix.enable = true` makes every GUI application installed through
 `environment.systemPackages`, `users.users.*.packages` or Home Manager
-`home.packages` start in a bubblewrap sandbox that is **equivalent to
-`flatpak run`**:
+`home.packages` start in a bubblewrap sandbox that is equivalent to
+`flatpak run`:
 
-* the same bwrap namespaces, mount layout and argument order;
+* the same `bwrap` namespaces, mount layout and argument order;
 * Flatpak's seccomp filter, byte-identical;
-* a D-Bus proxy (session, system and a11y buses) running in its own bwrap
+* a D-Bus proxy (session, system and a11y buses) running in its own `bwrap`
   that carries the same `/.flatpak-info`;
 * a full `/.flatpak-info`, plus a real instance directory in
   `$XDG_RUNTIME_DIR/.flatpak/<numeric id>/`, so xdg-desktop-portal, mutter or
   gnome-shell and `flatpak ps` treat the app as a Flatpak;
-* per-app data in `~/.var/app/<appid>`;
+* per-app data in `~/.var/app/<appId>`;
 * permissions taken from the app's Flathub build metadata;
-* a strict default profile for apps that do not match.
+* the strict profile for apps without a Flathub match.
 
 The applications themselves are not rebuilt. flatnix adds one small wrapper
 derivation per package.
 
 Attacker model: the application code is untrusted. Everything outside the
-sandbox is trusted: the launcher, bwrap, xdg-dbus-proxy, the portals, and
+sandbox is trusted: the launcher, `bwrap`, xdg-dbus-proxy, the portals, and
 other host processes running as the same user. Anything a host process could
 already do as the user is not a flatnix vulnerability. Examples: running
 `flatnix-run` with a custom profile, or claiming an app ID towards the
 portals.
 
-The *contents* of a sandboxed package are treated as app code too: a package
-that the module sandboxes must not get code run outside the sandbox through
+The contents of a sandboxed package count as app code too. A package that
+the module sandboxes must not get code run outside the sandbox through the
 files it ships (units, autostart entries, shell start-up scripts, plugins
-that host programs load), and must not pick its own identity or permissions.
-Flatpak ties an app ID to the remote that signed the app; flatnix cannot, so
-(§5.2, §5.3, §5.4):
-* a Flathub entry is adopted only when the package's own program names
+that host programs load), and must not pick its own identity or
+permissions. Flatpak ties an app ID to the remote that signed the app.
+flatnix cannot, so it applies these rules (§5.2, §5.3, §5.4):
+
+* A Flathub entry is adopted only when the package's own program names
   corroborate it, and an ID that belongs to a Flathub app is never taken as
-  a package's "own" ID; a package's own ID must not lie in a reserved
-  bus-name namespace (`org.freedesktop`, ...) or above a Flathub ID, and at
-  launch an ID that only the package claims is refused while a real Flatpak
-  with that ID is installed or while another program owns a bus name below
-  it (the app may own `<appId>.*`);
-* the grants in the Flathub database that amount to running code on the
-  host, as listed in §5.3 (`org.freedesktop.Flatpak`,
+  a package's own ID. A package's own ID must not lie in a reserved
+  bus-name namespace (`org.freedesktop` and others, §5.2) or above a
+  Flathub ID. At launch, an ID that only the package claims is refused
+  while a real Flatpak with that ID is installed, or while another program
+  owns a bus name below it (the app may own `<appId>.*`).
+* Grants in the Flathub database that amount to running code on the host
+  are not taken from it (§5.3): `org.freedesktop.Flatpak`,
   `org.freedesktop.systemd1`, desktop-shell and compositor services on the
-  session bus, unfiltered buses, container/VM engine sockets, writable
-  locations whose contents host programs run or load) are not taken from
-  it; they need an explicit `apps.<name>.permissions` entry and the report
-  flags them. That list is a denylist of known host-side mechanisms, so it
-  cannot be complete: review the report's `NOTE`/`CHECK` lines for apps you
-  do not trust;
-* `filesystems=home`/`host` read-write, and whole `xdg-config`/`xdg-data`
-  read-write, remain as powerful as in Flatpak (the app can edit the user's
-  shell start-up files); the report lists them as broad grants.
+  session bus, unfiltered buses, container and VM engine sockets, and
+  writable locations whose contents host programs run or load. They need
+  an explicit `apps.<name>.permissions` entry, and the report flags them.
+  The list is a denylist of known host-side mechanisms, so it cannot be
+  complete: review the report's `NOTE` and `CHECK` lines for apps you do
+  not trust.
+* `filesystems=home` or `host` read-write, and whole `xdg-config` or
+  `xdg-data` read-write, remain as powerful as in Flatpak: the app can edit
+  the user's shell start-up files. The report lists them as broad grants.
 
-Host theming (§6.13, on by default) is a deliberate deviation in the other
-direction: every sandbox can *read* the host's GTK themes, KDE colour
-schemes, the theme data of the selected Qt plugins, the icon and cursor themes in the home directory and the
-toolkit configuration (`gtk-3.0`, `gtk-4.0`, `kdeglobals`, the selected Qt
-configuration), which Flatpak shows only with a `--filesystem` grant, and a
-Qt app loads the platform-theme/style plugins the host selects from the
-store paths of the host's Nix profiles. It is read-only, follows symlinks
-only into the store and the user's theme directories, takes code only from
-the store, and leaves out GTK's private state (`bookmarks`, `servers`).
-`hostTheming = false` is Flatpak's behaviour.
+Host theming (§6.13, on by default) departs from Flatpak in the other
+direction. Every sandbox can read the host's GTK themes, KDE colour
+schemes, the theme data of the selected Qt plugins, the icon and cursor
+themes in the home directory, and the toolkit configuration (`gtk-3.0`,
+`gtk-4.0`, `kdeglobals`, the selected Qt configuration). Flatpak shows
+these only with a `--filesystem` grant. A Qt app also loads the
+platform-theme and style plugins the host selects, from the store paths of
+the host's Nix profiles. All of it is read-only. Symlinks are followed only
+into the store and the user's theme directories, code comes only from the
+store, and GTK's private state (`bookmarks`, `servers`) is left out.
+`hostTheming = false` gives Flatpak's behaviour.
 
-What remains author-controlled is the system-component decision (§5.1 rule
-3): a package that ships a session file, a portal backend, a system D-Bus
-service, a pkexec action or a system unit *that starts its own programs* is
-not sandboxed. The build log and the report flag such packages when they
-also have launcher entries. The desktop-component decision (§5.1.1) has the
-same property: its signals (privileged Wayland protocol client code, a
-graphical-session user unit, a session-infrastructure D-Bus service) are
-declared by the package, so a malicious package could use them to stay
-unsandboxed. The units and D-Bus services must start the package's own
-programs; the Wayland signal is read from the programs the package runs,
-which may include another package's program that one of its scripts names
-(the evidence then shows that chain), and two interface names in a binary
-are trivial to forge. The mitigations are the same kind: every detected
-component is listed with its evidence in a section of its own in the
-report, and `desktopComponents = "report-only"` sandboxes them anyway
+Three decisions rest on what a package declares, so the package author
+controls them.
+
+The system-component decision (§5.1 rule 3): a package that ships a session
+file, a portal backend, a system D-Bus service, a pkexec action or a system
+unit that starts its own programs is not sandboxed. The build log and the
+report flag such packages when they also have launcher entries.
+
+The desktop-component decision (§5.1.1) works the same way. Its signals
+are privileged Wayland protocol client code, a graphical-session user unit
+and a session-infrastructure D-Bus service. The package declares all of
+them, so a malicious package could use them to stay unsandboxed. The units
+and D-Bus services must start the package's own programs. The Wayland
+signal is read from the programs the package runs, which may include
+another package's program that one of its scripts names (the evidence then
+shows that chain). Two interface names in a binary are trivial to forge.
+The mitigations are of the same kind: the report lists every detected
+component with its evidence in a section of its own, and
+`desktopComponents = "report-only"` sandboxes them anyway
 (`extraPackagesToWrap` does so for one package).
 
-The Chromium-family decision (§8.3 item 3, spawn.md §6.5) is
-author-controlled in the same way. Its signal is two names that Chromium's
-setuid-sandbox host reads (`CHROME_DEVEL_SANDBOX` and `SBX_CHROME_API_PRV`)
-in a program the group runs, and they are trivial to forge. Under
+The Chromium-family decision (§8.3, spawn.md §6.5) is the third. Its
+signal is two names that Chromium's setuid-sandbox host reads
+(`CHROME_DEVEL_SANDBOX` and `SBX_CHROME_API_PRV`) in a program the group
+runs, and they are trivial to forge. Under
 `chromiumSandbox.browsers = "unsandboxed-app"` such a group is not wrapped
-(reason `chromium-own-sandbox`), and that is the default whenever
-`spawn.available` is false: Home Manager without Spawn, library users, a
-NixOS host with `services.flatpak.enable` and no explicit Spawn choice
-(spawn.md §6.4), and Home Manager inside NixOS when the NixOS side has
-`security.flatnix.enable = false` (the Home Manager module then warns at
-evaluation). The
-programs a group runs are its executables, its entries' `Exec` targets and
-the store paths their wrappers exec. A path a wrapper only names (an
-environment value, an argument) is not one. A binary wrapper's exec
+(reason `chromium-own-sandbox`). That is the default whenever
+`spawn.available` is false:
+
+* Home Manager without Spawn;
+* library users;
+* a NixOS host with `services.flatpak.enable` and no explicit Spawn choice
+  (spawn.md §6.4);
+* Home Manager inside NixOS when the NixOS side has
+  `security.flatnix.enable = false` (the Home Manager module then warns at
+  evaluation).
+
+The programs a group runs are its executables, its entries' `Exec` targets
+and the store paths their wrappers exec. A path that a wrapper only names
+(an environment value, an argument) is not one. A binary wrapper's exec
 target is the first argument of the `makeCWrapper` command that
-makeBinaryWrapper embeds in it; without that command its `setenv()`
-values cannot be told apart from its exec target, so they count.
-A large program of the package's own outputs counts too when a program of
-that chain names its file name after a `/` (vendor launch scripts:
-`"$HERE/brave"`). With `zypak` or `disabled`, a forged signal weakens
-nothing: the group stays wrapped, and zypak only adds Spawn `sandbox`
-sub-sandboxes, which are a subset of the caller (spawn.md §5). The
-mitigations: the report marks every such passthrough `CHECK`, and the
-manifest's `engine` field gives the evidence (signature and exec chain);
+makeBinaryWrapper embeds in it. Without that command, its `setenv()` values
+cannot be told apart from its exec target, so they count. A large program
+of the package's own outputs also counts when a program of that chain
+names its file name after a `/` (vendor launch scripts: `"$HERE/brave"`).
+
+With `zypak` or `disabled`, a forged signal weakens nothing: the group
+stays wrapped, and zypak only adds Spawn `sandbox` sub-sandboxes, which are
+a subset of the caller (spawn.md §5). The mitigations: the report marks
+every such passthrough `CHECK`, and the manifest's `engine` field gives the
+evidence (signature and exec chain).
 `chromiumSandbox.browsers = "disabled"` (or `"zypak"`) keeps every
 detected browser wrapped, and `apps.<name>.chromiumSandbox` does so for
 one app.
@@ -137,98 +148,114 @@ one app.
 Launcher-only packages (§5.1.2) are the opposite case: a package's own
 attributes never make it trusted. A launcher entry gets an app's identity,
 or is left alone because its target is not sandboxed, only when every
-command it runs (main `Exec` and every action) is one of that target
-package's own entries' commands, so it can do nothing the target's own
-entries cannot. Anything more is trusted only when the user's configuration
-vouches for the launcher: Home Manager's `xdg.desktopEntries` (matched by
-name, only for a local-only `makeDesktopItem` output, and only if the entry
-says what the configuration wrote: its commands, `Name`, `Icon` and
-`Path`) or `security.flatnix.userLaunchers` (matched by store path).
-`preferLocalBuild`, `allowSubstitutes` and the derivation name are
-package-declared and say nothing about who wrote a package. Entries left
-alone on package-level facts alone (not the configuration's) are marked
-`CHECK` in the report.
+command it runs (main `Exec` and every action) is one of the target
+package's own entries' commands. It can then do nothing the target's own
+entries cannot. Anything more is trusted only when the user's
+configuration vouches for the launcher:
 
-Every trade-off and owner decision of this model (what it is, the risk,
-the default, who is affected, how to choose, the recommended configuration
-and the evidence) is summarised in
-[`security-tradeoffs.md`](security-tradeoffs.md); a trade-off added to
-this document belongs there too.
+* Home Manager's `xdg.desktopEntries`, matched by name, only for a
+  local-only `makeDesktopItem` output, and only if the entry says what the
+  configuration wrote (its commands, `Name`, `Icon` and `Path`);
+* `security.flatnix.userLaunchers`, matched by store path.
 
-Security invariants. Every component must keep these. Tests check them.
+`preferLocalBuild`, `allowSubstitutes` and the derivation name are declared
+by the package and say nothing about who wrote it. The report marks `CHECK`
+every entry left alone on package-level facts alone, without the
+configuration vouching for it.
+
+Every trade-off of this model (what it is, the risk, the default, who is
+affected, how to choose, the recommended configuration and the evidence)
+has an entry in [`security-tradeoffs.md`](security-tradeoffs.md). A
+trade-off added to this document belongs there too.
+
+Every component keeps these security invariants, and tests check them:
 
 | # | invariant |
 |---|---|
 | I1 | No sandbox gets a D-Bus socket (session, system or a11y) unless its `/.flatpak-info` and `bwrapinfo.json` are in place. This is fail-closed: on error, abort the launch. Never drop to an unproxied or unidentified bus. |
-| I2 | xdg-dbus-proxy always runs inside its own bwrap that carries `/.flatpak-info` (FR §4.2). A bare host proxy would make the portal treat the app as a host app. |
+| I2 | xdg-dbus-proxy always runs inside its own `bwrap` that carries `/.flatpak-info` (Flatpak's `add_bwrap_wrapper` in `common/flatpak-run-dbus.c`). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
-| I4 | `--unshare-user --disable-userns` whenever bwrap is not setuid, unless the profile is a cli profile with `cli.userNamespaces = true` or a GUI profile with `options.userNamespaces = true` (`apps.<name>.allowUserNamespaces`, opt-in only, README "Firefox-based browsers"); then `--disable-userns` is omitted and the seccomp file is a flatnix-only variant: `userns` for cli profiles (namespaces, `chroot` and the mount syscalls a nested bubblewrap needs, docs/cli-sandbox.md 5.10), `nsnomount` for GUI profiles (namespaces and `chroot` only; `mount`, `umount`, `umount2` and `pivot_root` stay blocked). The cost of the GUI option, kernel attack surface and an app identity that a chrooted process can hide or forge towards services that read `/proc/<pid>/root/.flatpak-info`, is documented with its evidence in README "Firefox-based browsers". Sub-instances that would join such a sandbox's user namespace (Spawn `EXPOSE_PIDS`/`SHARE_PIDS`) are refused, since `--assert-userns-disabled` cannot hold there. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
+| I4 | `--unshare-user --disable-userns` whenever `bwrap` is not setuid, except for the user-namespace profiles below. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
 | I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`, unless the profile is a cli profile with `cli.nixStore = "all"`; then `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.14). |
-| I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs bwrap, and bwrap holds it from `--lock-file` on. |
+| I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs `bwrap`, and `bwrap` holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
 | I8 | When the wrapper builder cannot classify something, the result is "sandboxed with the strict profile" or "passthrough with a recorded reason". A wrapper must never run an app unsandboxed while claiming that it sandboxes it. |
 
+The exception to I4: a cli profile with `cli.userNamespaces = true`, or a
+GUI profile with `options.userNamespaces = true`
+(`apps.<name>.allowUserNamespaces`, opt-in only), omits `--disable-userns`
+and loads a flatnix-only seccomp variant instead of Flatpak's filter:
+
+* `userns` for cli profiles: namespaces, `chroot` and the mount syscalls a
+  nested bubblewrap needs (docs/cli-sandbox.md 5.10);
+* `nsnomount` for GUI profiles: namespaces and `chroot` only; `mount`,
+  `umount`, `umount2` and `pivot_root` stay blocked.
+
+The GUI option costs kernel attack surface and an app identity that a
+chrooted process can hide or forge towards services that read
+`/proc/<pid>/root/.flatpak-info`.
+[Firefox-based browsers](apps.md#firefox-based-browsers) weighs this with
+its evidence. Sub-instances that would join such a sandbox's user
+namespace (Spawn `EXPOSE_PIDS` or `SHARE_PIDS`) are refused, since
+`--assert-userns-disabled` cannot hold there.
+
 Sandboxes for command-line tools (`security.flatnix.cli.*`, a profile with
-a `cli` object) follow the same launcher and invariants, with the two scoped
-exceptions above and the invariants C1-C5 of
-[`cli-sandbox.md`](cli-sandbox.md) §4.5 (project-root refusals, no session
+a `cli` object) use the same launcher and invariants, with the two scoped
+exceptions above (I4, I5) and the invariants C1-C5 of
+[`cli-sandbox.md`](cli-sandbox.md) §4.5: project-root refusals, no session
 access unless granted, private homes hidden from other sandboxes,
-read-only project paths, environment allowlist). That document is binding for
-cli mode.
+read-only project paths and an environment allowlist. That document
+specifies cli mode.
 
----------------------------------------------------------------------------
-## 2. Components and ownership
+## 2. Components
 
-| path | component | language | owner (builder) | status |
-|---|---|---|---|---|
 | path | component | language |
 |---|---|---|
 | `launcher/` | `flatnix-run` (runtime launcher) and `flatnix-profile-tool` (debug: the Rust finish-args parser and a semantic profile check). One Cargo package, crate `flatnix`, with the library module `context` (a port of flatpak-context.c). | Rust |
 | `launcher/profile.schema.json` | JSON Schema of the profile | JSON |
-| `lib/` | `wrapPackage` and friends (Nix), curated data in `lib/data/*.json`, and the build-time wrapper builder `flatnix-mkprofile` in `lib/mkprofile/` | Nix, Python (stdlib only) |
+| `lib/` | `wrapPackage` and related functions (Nix), curated data in `lib/data/*.json`, and the wrapper builder `flatnix-mkprofile` in `lib/mkprofile/` | Nix, Python (standard library only) |
 | `modules/nixos.nix` | NixOS module `security.flatnix` | Nix |
 | `modules/home-manager.nix` | Home Manager module | Nix |
-| `modules/common-options.nix`, `modules/wrap.nix` | option declarations and the wrap/warning glue shared by both modules | Nix |
-| `seccomp/` | port of Flatpak's `setup_seccomp()`, 16 pre-generated `.bpf` files | C, Nix |
-| `db/` | Flathub permission database and scraper | Python, JSON |
+| `modules/common-options.nix`, `modules/wrap.nix` | option declarations and the wrap and warning code shared by both modules | Nix |
+| `seccomp/` | port of Flatpak's `setup_seccomp()`, 48 pre-generated `.bpf` files (Flatpak's 16, plus 16 each with the flatnix-only flags `userns` and `nsnomount`) | C, Nix |
+| `db/` | Flathub database and scraper | Python, JSON |
 | `tests/vm/` | NixOS VM tests | Nix, Python |
 | `tests/probe/` | static probe and `compare.py` differential harness | C, Python |
-| `tests/flake-checks.nix` | integration checks (seccomp behaviour, DB consistency, lib suite, module evaluation, consumer system) | Nix |
+| `tests/flake-checks.nix` | integration checks (seccomp behaviour, database consistency, lib suite, module evaluation, consumer system) | Nix |
 | `flake.nix` | wiring | Nix |
 
-**Deviation (builder language).** The original design had one Rust crate
-with both binaries, so that the launcher and the profile generator would
-share one context parser. The generator is implemented in Python instead
-(`lib/mkprofile`, stdlib only): a wrapper build then needs only `python3`,
-not the compiled launcher, and the rewriting code (desktop files, units,
-keyfiles) is much shorter. Both ports of `flatpak-context.c` mirror
-Flatpak's own permission test cases, and the lib test suite runs
+The wrapper builder is written in Python (`lib/mkprofile`, standard library
+only), not in Rust next to the launcher. A wrapper build then needs only
+`python3`, not the compiled launcher, and the rewriting code (desktop
+files, units, key files) is much shorter. The cost is two ports of
+`flatpak-context.c` instead of one shared parser. Both mirror Flatpak's own
+permission test cases, and the lib test suite runs
 `flatnix-run --check-profile` on generated profiles.
 
 The other directories define these interfaces:
 
 * **seccomp**: `seccomp/filters.nix` builds a directory containing
   `base.bpf`, or the enabled flags joined with `-` in the fixed order
-  `devel, multiarch, bluetooth, canbus` (examples: `devel.bpf`,
-  `multiarch-bluetooth.bpf`, `devel-multiarch-bluetooth-canbus.bpf`).
-  `passthru.pathFor { devel = true; ... }` and `passthru.flatpakArch` are
-  available. The launcher computes the file name from the context features
-  using **exactly this rule** (§6.5).
+  `devel, multiarch, bluetooth, canbus`, followed by at most one of the
+  flatnix-only flags `userns` and `nsnomount` (examples: `devel.bpf`,
+  `multiarch-bluetooth.bpf`, `devel-multiarch-bluetooth-canbus.bpf`,
+  `devel-nsnomount.bpf`). `passthru.pathFor { devel = true; ... }` and
+  `passthru.flatpakArch` are available. The launcher computes the file name
+  from the context features with the same rule (§6.5).
 * **db**: `pkgs.callPackage ./db {}` gives a derivation with
   `$out/share/flatnix/{flathub-permissions,flathub-runtimes,desktop-id-index,flathub-permissions.meta}.json`.
   The entry schema is in `db/README.md` (schemaVersion 1). flatnix reads the
-  JSON files **at build time** in `flatnix-mkprofile`. Nix never parses them at
+  JSON files at build time in `flatnix-mkprofile`. Nix never parses them at
   eval time on the wrapping path (4 MB `fromJSON` per evaluation is too slow,
   and it is not needed). The modules' diagnostic warnings (§4.4) are the one
-  exception: they read the DB only when `warnings` is evaluated.
+  exception: they read the Flathub database only when `warnings` is evaluated.
 * **probe**: `pkgsStatic.callPackage ./tests/probe/package.nix {}`.
   `run-flatnix.sh` exports `FLATNIX_PROBE` and `FLATNIX_PROBE_DIR`. See the
   probe hook in `docs/interfaces.md` §2.4.
 
----------------------------------------------------------------------------
 ## 3. Data flow
 
-```
+```text
  EVAL (pure, no IFD)                    BUILD (one runCommand per package)                       LAUNCH (host, per start)
  ───────────────────                    ───────────────────────────────────                     ─────────────────────────
  environment.systemPackages ─┐          wrapper drv "flatnix wrapper of <pkg.name>"             $out/bin/<x> (sh script)
@@ -256,15 +283,14 @@ Properties:
   only attributes: `name`, `pname`, `outputs`, `meta`, `passthru`,
   `propagatedUserEnvPkgs`.
 * **No app rebuilds.** The wrapper is a function of the package's outputs, the
-  db, the launcher, the seccomp filters and the override spec. Changing the
+  Flathub database, the launcher, the seccomp filters and the override spec. Changing the
   module's `apps.*` rebuilds every wrapper, but each one is a tiny
   runCommand. That cost is accepted (§5.9).
 * **Host state is not baked into wrappers.** GPU, font, icon and other
   host-dependent paths come from `/etc/flatnix/host.json` (§6.4), which is
-  generated by the module and read at launch. Changing drivers or fonts
-  therefore does not rebuild any wrapper.
+  generated by the module and read at launch. So changing drivers or fonts
+  rebuilds no wrapper.
 
----------------------------------------------------------------------------
 ## 4. Component specifications (summary; details in interfaces.md)
 
 ### 4.1 `flatnix-run` (launcher)
@@ -279,13 +305,13 @@ Responsibilities, in this order:
 1. Parse the CLI. Load the profile and check `schemaVersion`. Load the host
    index file(s).
 2. Refuse to run if `/.flatpak-info` exists (nested use is unsupported, and
-   bwrap would fail anyway) or if `$XDG_RUNTIME_DIR` is unset.
+   `bwrap` would fail anyway) or if `$XDG_RUNTIME_DIR` is unset.
 3. Port `flatpak_context` semantics (`launcher/src/context/`): parse the
    profile's context lists, including `!x` and `if:x:cond`, evaluate
    conditions, compute shares/sockets/devices/features bitmasks, filesystems
-   and exports, and serialize back into keyfile form for `.flatpak-info`.
+   and exports, and serialise back into keyfile form for `.flatpak-info`.
 4. Instance lifecycle (§6.1), proxy (§6.7), Wayland (§6.8), X11 (§6.9),
-   document portal (§6.10), argv assembly (§6.3), then start bwrap as a
+   document portal (§6.10), argv assembly (§6.3), then start `bwrap` as a
    supervised child (§6.12).
 
 Debug output: `FLATNIX_DEBUG=1` logs every decision to stderr.
@@ -294,8 +320,8 @@ Debug output: `FLATNIX_DEBUG=1` logs every decision to stderr.
 
 ### 4.2 `flatnix-mkprofile` (build-time)
 
-A stdlib-only Python program in `lib/mkprofile` (see the deviation note in
-§2). It is the `builder` of every wrapper derivation, so running it is the
+A Python program in `lib/mkprofile` that uses only the standard library
+(§2). It is the `builder` of every wrapper derivation, so running it is the
 only way profiles are created. Subcommands (interfaces.md §3): `wrap` (does
 everything for one wrapper), `classify` (JSON verdict only), `report`,
 `parse-finish-args` (validates override strings) and `check-profile`
@@ -305,10 +331,13 @@ the Rust code, for cross-checking.
 
 ### 4.3 `lib/` (`wrapPackage`)
 
-`lib/default.nix` returns
-`{ wrapPackage, wrapPackages, mkWrapFn, strictContext, builtinExcludes }`
-(interfaces.md §4). It builds the wrapper derivation described in §5 and
-interfaces.md §4.2.
+`lib/default.nix` returns `wrapPackage`, `wrapPackages`, `mkWrapFn`,
+`mkProfile`, `resolveAppId`, `parseFinishArgs`, `report`,
+`reportWithSections`, `builtinExcludes`, `defaultChromiumSandbox` and
+`strictContext`, the CLI sandbox functions `wrapCli` and `mkCliShell`
+([cli-sandbox.md](cli-sandbox.md)), and the packages `mkprofile` and
+`zypak` (interfaces.md §4). `wrapPackage` builds the wrapper derivation
+described in §5 and interfaces.md §4.2.
 
 ### 4.4 NixOS module
 
@@ -317,21 +346,25 @@ It re-declares `environment.systemPackages`, `users.users.<n>.packages`,
 (`wrapSystemdPackages`) with only `apply = map wrap`. This is legal because
 nixpkgs declares no `apply` on them (`lib/modules.nix` merges declarations
 and throws only on a second `apply`). The module also writes
-`environment.etc."flatnix/host.json"`, the generation's permission manifest
-`environment.etc."flatnix/permissions.json"` with an activation script that
-compares it with the running system's (`docs/updates.md` §2), and, when Home
-Manager's NixOS module is present, adds the HM module through
-`home-manager.sharedModules`.
-Options are listed in interfaces.md §5.
+`environment.etc."flatnix/host.json"` and the generation's permission
+manifest `environment.etc."flatnix/permissions.json"`, with an activation
+script that compares it with the running system's (`docs/updates.md` §2).
+When Home Manager's NixOS module is present, it adds the Home Manager
+module through `home-manager.sharedModules`. Options are listed in
+interfaces.md §5.
 
-Diagnostics (warnings, never errors): programs started by raw store path
-(user units, XDG autostart entries) that bypass a wrapped package;
-`apps.<name>` keys that match no package (with a "did you mean"); installed
-editors, game launchers and admin tools left unsandboxed only by the
-built-in excludes; `defaultPolicy = "unsandboxed"`; a Flathub database
-older than `databaseMaxAgeDays`; and, with `permissionChanges.baseline`,
-apps whose Flathub permissions differ from it (an assertion with
-`baselineCheck = "error"`; `docs/updates.md`).
+Diagnostics are warnings, never errors, except where noted. The modules
+warn about:
+
+* programs started by raw store path (user units, XDG autostart entries)
+  that bypass a wrapped package;
+* `apps.<name>` keys that match no package (with a "did you mean");
+* installed editors, game launchers and admin tools left unsandboxed only
+  by the built-in excludes;
+* `defaultPolicy = "unsandboxed"`;
+* a Flathub database older than `databaseMaxAgeDays`;
+* with `permissionChanges.baseline`, apps whose Flathub permissions differ
+  from it (an assertion with `baselineCheck = "error"`; `docs/updates.md`).
 
 ### 4.5 Home Manager module
 
@@ -342,67 +375,85 @@ options and has no host index: the launcher then falls back to
 
 ### 4.6 Tests
 
-* Flake checks (`nix flake check`, see README "Development"): `launcher`
-  (`cargo test` in the package build), `seccomp-behaviour` (every filter
-  under bwrap), `db-units`, `db-consistency`, `profile-schema` (the examples
-  validate against the JSON Schema), `lib-tests` (the wrapper-builder suite:
-  real wrappers of several apps, each profile accepted by
-  `flatnix-run --check-profile`), `eval-nixos`, `eval-nixos-disabled`,
-  `eval-home-manager-stub`, `eval-graphics-32bit`,
-  `eval-home-manager-{nixos,standalone}` and `home-manager-standalone` (the
-  real Home Manager, from the checks-only flake input `home-manager`),
-  `consumer` (a minimal NixOS system using the module builds), and the VM
-  tests `vm-basic`, `vm-sandbox`, `vm-sandbox-dbus-daemon`, `vm-strict`,
-  `vm-process`, `vm-wayland`, `vm-gpu`, `vm-sockets` (PipeWire/pulse, X11
-  under Xwayland, the a11y bus), `vm-theming` and `vm-theming-qt` (host
-  theming, §6.13, with screenshots), `vm-dbus-precedence-{broker,dbus-daemon}`,
-  `vm-electron`, `vm-electron-inner-sandbox`, `vm-fhs-env` and
-  `vm-home-manager-{nixos,standalone}` (`nixos-basic` is an alias of
-  `vm-sandbox`): enable the module, start wrapped apps (under a headless
-  compositor where the test needs a display), run the probe, and assert the
-  invariants in §1. There is no golden-argv suite; the VM tests check the
-  argv of real launches instead.
-* Differential test (not a flake check; it needs a real Flatpak):
-  `tests/probe/compare.py flatpak-<id>.json flatnix-<id>.json --fail-on-more-permissive`
-  must report **no MORE PERMISSIVE** differences for the reference apps
-  (org.mozilla.firefox, io.github.Hexchat, org.gnome.TextEditor). LESS
-  PERMISSIVE and NEUTRAL differences must each be explained by a row of §7.
+The flake checks (`nix flake check`; how to run them is in
+[CONTRIBUTING.md](../CONTRIBUTING.md)):
 
----------------------------------------------------------------------------
+| area | checks |
+|---|---|
+| packages | `launcher` (`cargo test` in the package build), `launcher-probe`, `mkprofile`, `options-doc`, `flatnix-migrate`, `probe` |
+| seccomp | `seccomp-filters`, `seccomp-behaviour` (every filter under `bwrap`), `seccomp-sanitizers` |
+| Flathub database | `flathub-db`, `db-units`, `db-consistency` |
+| profiles and wrapper builder | `profile-schema` (the examples validate against the JSON Schema), `lib-tests` (the wrapper-builder suite: real wrappers of several apps, each profile accepted by `flatnix-run --check-profile`), `report-user-home-grants`, `app-index`, `flatpak-shim-index` |
+| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-allow-userns`, `eval-broad-grants`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version` |
+| Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
+| Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
+| consumer system | `consumer` (a minimal NixOS system using the module builds) |
+
+The VM tests enable the module, start wrapped apps (under a headless
+compositor where the test needs a display), run the probe and assert the
+invariants of §1. There is no golden-argv suite: the VM tests check the
+argv of real launches instead. `tests/vm/README.md` describes each
+one. The VM tests are:
+
+`vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`,
+`vm-strict`, `vm-process`, `vm-wayland`, `vm-x11-policy`, `vm-landlock`,
+`vm-landlock-unavailable`, `vm-gpu`, `vm-sockets` (PipeWire and
+PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
+`vm-theming-qt` (host theming, §6.13, with screenshots),
+`vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`,
+`vm-electron`, `vm-electron-inner-sandbox`, `vm-zypak`, `vm-zypak-off`,
+`vm-userns`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
+`vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
+`vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
+`vm-home-manager-standalone`.
+
+The differential test is not a flake check, because it needs a real
+Flatpak. For each reference app, this command must report no
+`MORE PERMISSIVE` differences:
+
+```sh
+tests/probe/compare.py flatpak-<id>.json flatnix-<id>.json --fail-on-more-permissive
+```
+
+The reference apps are `org.mozilla.firefox`, `io.github.Hexchat` and
+`org.gnome.TextEditor`. Each `LESS PERMISSIVE` and `NEUTRAL` difference
+must be explained by a row of §7.
+
 ## 5. Build-time decisions (wrapper, classification, app ID)
 
 ### 5.1 What gets wrapped (classification)
 
-Eval-time **identity** (no wrapper derivation is created) when any of these
+Eval-time identity (no wrapper derivation is created) when any of these
 hold:
 * the element is not a derivation (`!lib.isDerivation p`);
 * `p.flatnixSkip or p.passthru.flatnixSkip or false` (passthru attributes
   appear at the top level of a derivation);
 * `p.flatnixWrapped or false` (already wrapped);
 * `p.name == "home-manager-path"` or `lib.hasPrefix "home-manager-path" p.name`
-  (HM's aggregate env; its members are wrapped by the HM module, §5.6);
+  (Home Manager's aggregate environment; the Home Manager module wraps its
+  members, §5.6);
 * `lib.getName p` is in the `exclude` list or in the built-in excludes, unless
   `p` is in `extraPackagesToWrap`;
 * the app is disabled through `apps.<name>.enable = false` with
   `<name> == lib.getName p`.
 
-Everything else becomes a wrapper derivation. **The wrapper builder** then
+Everything else becomes a wrapper derivation. The wrapper builder then
 classifies the package, using `flatnix-mkprofile classify` rules:
 
 1. Collect desktop entries from `share/applications/**/*.desktop` and
    `etc/xdg/autostart/*.desktop` in every output in `outputsToInstall`. An
-   entry **qualifies as an app entry** if `Type=Application`,
+   entry *qualifies as an app entry* if `Type=Application`,
    `Hidden!=true`, `Terminal!=true`, and either `NoDisplay!=true`, or it has
    a `MimeType=`, or it has `DBusActivatable=true`. (Example: swayimg ships
    `NoDisplay=true` together with MimeTypes. It is still a launchable app.)
-2. If there are no qualifying entries, the result is **passthrough**
+2. If there are no qualifying entries, the result is passthrough
    (reason `no-gui-entry`). Terminal-only packages (htop, nvim) pass through.
 3. **System-component heuristic.** The result is passthrough (reason
    `system-component:<marker>`) if any output contains, in
    `share/wayland-sessions`, `share/xsessions`,
    `share/xdg-desktop-portal/portals`, `share/dbus-1/system-services`,
    `share/polkit-1/actions` (pkexec actions only) or `lib/systemd/system`, a
-   file that **starts something of the package**: it names one of the
+   file that starts something of the package: it names one of the
    package's store paths, an `Exec*=` program is one of its executables, or
    (portal files) its `DBusName=` is a D-Bus service the package ships. An
    empty or unrelated marker file is ignored (recorded in the manifest's
@@ -423,7 +474,8 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    flatnix wrappers are left untouched: `<owner>/nix-support/flatnix-manifest.json`
    must exist as the owner's own file, say `wrapped`, and every executable,
    desktop entry and D-Bus service of that store path must go through
-   `flatnix-run` (the marker is only trusted after this verification). The remaining owners form **groups**. A single normal package
+   `flatnix-run` (the marker is only trusted after this verification).
+   The remaining owners form *groups*. A single normal package
    is one group (owner = the package). A buildEnv or symlinkJoin of several
    apps gives several groups, and each group gets its own app ID, profile and
    closure. Each group's closure is the sub-closure of its owner, computed
@@ -444,7 +496,7 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    dolphin, thunar, nemo, pcmanfm), system tools (gparted, gnome-disk-utility,
    virt-manager, seahorse, networkmanagerapplet, blueman), IDEs
    and editors that are used as CLI tools (vim-full, emacs*, vscode*), Nix and
-   flatpak tools, and the FHS-env launchers other than Steam. These are
+   Flatpak tools, and the FHS-env launchers other than Steam. These are
    eval-time identity. The list is data so that users can see it. The
    classifier also reports it. FHS-env launchers stay excluded although FHS
    mode (§5.10) can sandbox them: each needs its own profile check and VM
@@ -478,12 +530,12 @@ own files count:
   session lock, window management (foreign toplevel, workspaces), screen
   capture, output control (output management, power, gamma) and input
   injection (virtual keyboard/pointer, input method v2, transient seat).
-  Client code of **two or more families** marks a component. Names in a
+  Client code of two or more families marks a component. Names in a
   file reached as a program (the owner's executables, its entries' `Exec`
   targets, the programs their wrappers exec) count in full, and so do names
   in a library of the owner's own outputs or of the same package as the
-  program that loads it. A library of another package adds **at most one
-  family**, and only one the programs did not already have.
+  program that loads it. A library of another package adds at most one
+  family, and only one the programs did not already have.
   * One family is not enough: toolkits and apps compile in optional support
     for one protocol (gpui-based Zed and KDE apps through LayerShellQt
     carry the layer shell).
@@ -536,7 +588,7 @@ own files count:
   `org.freedesktop.ScreenSaver`, `org.a11y.Bus` or
   `org.freedesktop.impl.portal.*` whose `Exec=` (or `SystemdService=`)
   starts the owner's programs. None of these is an own-name of any Flathub
-  app (a lib test checks the DB). `org.freedesktop.secrets` is not a
+  app (a lib test checks the Flathub database). `org.freedesktop.secrets` is not a
   signal: KeePassXC and Enpass own it sandboxed on Flathub.
 
 A component package passes through (reason `desktop-component`; its
@@ -563,7 +615,7 @@ and the target's package is classified as if it were installed itself
 carries as `launcherOverrides` for local-only packages and user
 launchers).
 
-An entry **repeats the target's own commands** when every `Exec` line of
+An entry *repeats the target's own commands* when every `Exec` line of
 it, the main one and every `[Desktop Action]`, starts without an `env`
 prefix the very program (same `realpath`) of one of the target package's
 own desktop entries or actions, with the same arguments apart from the
@@ -573,7 +625,7 @@ matches: the desktop expands `%c` to the entry's `Name`, `%i` to
 and the deprecated codes are desktop-specific. Such an entry can do
 nothing the target's own entries cannot.
 
-An entry is **written by the configuration** (`spec.package.userLauncher`)
+An entry is *written by the configuration* (`spec.package.userLauncher`)
 when the module vouches for it: the package is in
 `security.flatnix.userLaunchers` (compared by store path), or, in the Home
 Manager module, it is a local-only derivation named `<key>.desktop` for a
@@ -584,8 +636,8 @@ key of `xdg.desktopEntries` (Home Manager builds each with
 action exactly (no other action has an `Exec`), and its `Name`, `Icon`
 and `Path` (`settings` override the options, as in `makeDesktopItem`). Its
 commands may use no field code but `%f %F %u %U %c %i`, and with `%c` or
-`%i` it may have no translated `Name`/`Icon`. A package that only takes
-the name thus runs nothing but the configuration's commands. Package
+`%i` it may have no translated `Name`/`Icon`. So a package that only takes
+the name runs nothing but the configuration's commands. Package
 attributes such as `preferLocalBuild`, `allowSubstitutes` and the
 derivation name are never trust: any flake or overlay package built with a
 trivial builder has them. An entry named like one but saying something
@@ -607,7 +659,7 @@ else is classified as any other (rule 5), and the report says why.
    wrapper's programs (they sandbox themselves), or the configuration
    wrote it. The report does not list these as unsandboxed.
 3. The target is an app (its classification is `wrapped`): the entry is
-   sandboxed **as that app** (its metainfo, desktop IDs, Flathub entry,
+   sandboxed as that app (its metainfo, desktop IDs, Flathub entry,
    `apps` entries, closure) if it repeats the commands of one of the app's
    groups (that group's identity), or the configuration wrote it (the
    group whose entry or program starts the same file). A Home Manager
@@ -639,20 +691,20 @@ target package's own resolution, never a guessed Flathub match.
 
 ### 5.2 App ID resolution (per group)
 
-Each step yields candidate IDs. Candidates are looked up in the DB (direct
-key, `byMetainfoId`, `byDesktopId`, and `eolRebase` followed once). **The
-first step with a DB hit wins**, except that steps 2 and 3 need
-**corroboration** (below).
+Each step yields candidate IDs. Candidates are looked up in the Flathub database
+(direct key, `byMetainfoId`, `byDesktopId`, and `eolRebase` followed once). The
+first step with a database hit wins, except that steps 2 and 3 need
+corroboration (below).
 
 | step | source | notes |
 |---|---|---|
-| 1 | per-package override: `apps.<name>.appId` (matched by `pname`) or `wrapPackage { appId = …; }` | also used when not in the DB: an explicit ID always wins, and its permissions come from the DB if it is there, else strict |
+| 1 | per-package override: `apps.<name>.appId` (matched by `pname`) or `wrapPackage { appId = …; }` | also used when not in the Flathub database: an explicit ID always wins, and its permissions come from the database if it is there, else strict |
 | 2 | metainfo `<id>` (strip `.desktop`), `<launchable type="desktop-id">`, `<provides><id>` from `share/metainfo/*.xml` and `share/appdata/*.xml` of the group | component `type` should be `desktop-application` or `desktop`; other types are ignored |
 | 3 | desktop file basenames of the group (primary first), through `byDesktopId` and the prefix match | |
 | 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`) | |
-| 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == DB `command`; ∈ `desktopIndex.byBinary`; normalized `meta.homepage` == `apps.*.homepage` | **never adopted** (deviation, see below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
-| 6a | **unmatched, own ID**: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is **not a Flathub app's ID** (not a DB key, not in the desktop-ID index), **not in a reserved bus-name namespace** and **not above a Flathub ID** (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries |
-| 6b | **unmatched, synthesized**: `org.flatnix.<sanitized pname>` | strict profile. Sanitize: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
+| 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
+| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace and not above a Flathub ID (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries |
+| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
 
 **Own IDs and the session bus (security).** The session-bus proxy lets
 every app own, and therefore talk to, `<appId>.*` and
@@ -660,20 +712,20 @@ every app own, and therefore talk to, `<appId>.*` and
 also matches `<appId>` itself. For a Flathub ID or an ID the user chose that
 is harmless. For an ID that only the package chose (step 6a) it is not: a
 package that ships `org.freedesktop.systemd1.desktop` would get
-`--own=org.freedesktop.systemd1.*`, i.e. method calls to the systemd user
+`--own=org.freedesktop.systemd1.*`, that is, method calls to the systemd user
 manager (`StartTransientUnit` runs a command on the host), and the same
 holds for `org.freedesktop.Flatpak` and every other host service whose name
-lies below the chosen ID. So (security audit 2026-12-16):
+lies below the chosen ID. So flatnix checks an own ID in four ways:
 
 * **Reserved namespaces.** Step 6a never adopts an ID equal to or below
   `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
   (the bus and freedesktop.org specifications, the accessibility bus,
-  GLib/GTK's own services, flatnix's synthesized and cli IDs). These are
+  GLib/GTK's own services, flatnix's synthesised and cli IDs). These are
   namespaces, not app names: no app is listed. `flatnix-run` refuses a
   profile whose unverified ID (match source not `flathub`, method not
   `override`) lies in one, so an older or hand-written profile cannot do it
   either; the only exceptions are flatnix's own `org.flatnix.<name>`
-  (synthesized) and `org.flatnix.cli.<name>` (cli) IDs.
+  (synthesised) and `org.flatnix.cli.<name>` (cli) IDs.
 * **Above a Flathub ID.** Step 6a never adopts an ID that is a dotted
   prefix of a Flathub app's ID (`io.github.user` above
   `io.github.user.App`): owning `<id>.*` would take that app's
@@ -700,24 +752,29 @@ lies below the chosen ID. So (security audit 2026-12-16):
   configured with extra service directories is the case this misses).
 
 A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
-warning in the build log); to keep the package's own ID anyway, set
-`apps.<name>.appId`. **Residual risk:** a service that starts after the
-app (and so was neither owned nor activatable at launch, or whose service
-file lives outside the directories above) could be owned (squatted) by
-the app first, and two unmatched packages with the same `pname` get the
-same synthesized ID and so share `~/.var/app/<id>` and portal
-permissions. Both need a package that the user chose to
-install; review the report's `CHECK` lines for unknown apps and give
-important unmatched apps an explicit `apps.<name>.appId`.
+warning in the build log). To keep the package's own ID anyway, set
+`apps.<name>.appId`.
 
-**Deviation (security).** The original design adopted a unique heuristic
-hit (step 5) and the longest-dotted-prefix match. Both are disabled: they
-gave unrelated packages another app's identity and its Flathub grants (a
-binary named `drive` matched `io.kapsa.drive` and got `filesystems=host`).
-Such groups fall through to step 6 (own ID or synthesized, strict profile).
-The fix for a real app is an entry in `lib/data/aliases.json` or an
-`apps.<name>.appId` override. The `match.method` enum still lists
-`heuristic`, but it is never produced.
+**Residual risk.** Two cases remain:
+
+* A service that starts after the app (and so was neither owned nor
+  activatable at launch, or whose service file lives outside the
+  directories above) could be owned (squatted) by the app first.
+* Two unmatched packages with the same `pname` get the same synthesised
+  ID, and so share `~/.var/app/<id>` and portal permissions.
+
+Both need a package that the user chose to install. Review the report's
+`CHECK` lines for unknown apps, and give important unmatched apps an
+explicit `apps.<name>.appId`.
+
+**Heuristic matches (security).** Step 5 and longest-dotted-prefix
+matching are disabled: they gave unrelated packages another app's identity
+and its Flathub grants (a binary named `drive` matched `io.kapsa.drive` and
+got `filesystems=host`). Such groups fall through to step 6 (own ID or
+synthesised, strict profile). The fix for a real app is an entry in
+`lib/data/aliases.json` or an `apps.<name>.appId` override. The
+`match.method` enum still lists `heuristic`, but the builder never produces
+it.
 
 **Corroboration (security).** A package chooses its desktop file names and
 metainfo IDs, so a package that ships `com.visualstudio.code.desktop` would
@@ -725,7 +782,7 @@ otherwise get that app's identity and Flathub grants. A step-2 or step-3 hit
 is adopted only when one of the group's program names (desktop `Exec`
 programs, `bin/*`, `meta.mainProgram`, `pname`; compared case-insensitively
 without a leading `.`, a `-wrapped` suffix or launcher suffixes such as
-`-wrapper`, `.sh`) equals the DB entry's `command`, a binary the desktop-ID
+`-wrapper`, `.sh`) equals the database entry's `command`, a binary the desktop-ID
 index lists for the app, or the app ID's last component. Otherwise the hit
 is only a candidate (`match.heuristicCandidates`, `CHECK` in the report), and
 since the ID belongs to Flathub, step 6a does not take it either (6b:
@@ -740,7 +797,7 @@ Primary desktop file of a group, used for step-3 order, the alias file and
 `meta.mainProgram`; (d) visible (NoDisplay!=true) over hidden; (e)
 lexicographic.
 
-**Multi-.desktop packages:** one profile per group, keyed by the primary app
+**Multi-.desktop packages.** One profile per group, keyed by the primary app
 ID. All other desktop files of the group share it (LibreOffice: writer, calc
 and the rest all run as `org.libreoffice.LibreOffice`). Flatpak does the same
 with `<appid>.*.desktop` exports.
@@ -760,60 +817,68 @@ merging follows `flatpak_context_merge` (a later `!x` cancels an earlier `x`;
 a later filesystem mode replaces an earlier one; bus policies are replaced per
 name).
 
-1. **Base**: the DB entry (`context`, `sessionBus`, `systemBus`,
+1. **Base**: the Flathub database entry (`context`, `sessionBus`, `systemBus`,
    `environment`, `policy`, `usb`, `dconf`) if matched. Otherwise the
-   **strict context**:
+   strict context:
    `shared=ipc; sockets=wayland;fallback-x11; devices=dri;` with nothing else.
    This gives a window, GPU and X11 MIT-SHM. There is no network, audio, file
    access or bus name. Files come through the FileChooser and Documents
    portals; GLib and GTK use portals automatically because `/.flatpak-info`
    exists.
-   With `replacePermissions = true` the base is an **empty** context.
-2. **Runtime environment: not merged.** Deliberately different from Flatpak:
-   the runtime `[Environment]` describes the runtime's `/usr` layout, which
+   With `replacePermissions = true` the base is an empty context.
+2. **Runtime environment**: not merged, unlike Flatpak. The
+   runtime `[Environment]` describes the runtime's `/usr` layout, which
    flatnix does not have. Nix wrappers set their own environment.
 3. **nix-overrides**: `lib/data/nix-overrides.json`
    `{ "<appId>": ["--allow=multiarch", ...] }`. These are flatnix-curated
-   adjustments for nixpkgs builds, e.g. `multiarch` for apps that ship i686
+   adjustments for nixpkgs builds, for example `multiarch` for apps that ship i686
    parts (Steam, Wine): without it the non-multiarch filter kills the first
-   i386 syscall (seccomp README).
+   i386 syscall (`seccomp/README.md`).
    Generated layers follow: `nix-fhs:multiarch` (§5.10) and, for an app
-   with `apps.<name>.allowUserNamespaces`, `nix-userns:pipewire`, which
-   withholds `xdg-run/pipewire-0` and `xdg-run/pipewire-0-manager` when the
-   layers above grant them (in any mode), so that a chrooted app cannot
-   hide or forge its identity towards PipeWire (README "Firefox-based
-   browsers"). User overrides come after both and can undo them.
+   with `apps.<name>.allowUserNamespaces`, `nix-userns:pipewire`. That
+   layer withholds `xdg-run/pipewire-0` and `xdg-run/pipewire-0-manager`
+   when the layers above grant them, in any mode, so that a chrooted app
+   cannot hide or forge its identity towards PipeWire
+   ([Firefox-based browsers](apps.md#firefox-based-browsers)). User
+   overrides come after both and can undo them.
 4. **User overrides**: `apps.<name>.permissions` (finish-args strings in
    `flatpak override` syntax, interfaces.md §5.3), then
    `apps.<name>.environment` (as `--env`/`--unset-env`), applied in list
    order.
 5. **X11 policy** (`policy:x11=<mode>`, docs/wayland-only.md §2), only when
-   it changes the context. `options.x11` (per app `apps.<name>.x11`, else
-   the global `x11`): `flatpak` leaves the sockets as declared;
-   `wayland-preferred` (default) turns any `x11` grant of an app that has
-   `wayland` (unconditionally or through `--socket-if`) into
-   `fallback-x11` (X11 only `if:!has-wayland`, evaluated at launch) and
-   keeps X11 for apps without `wayland`; `deny` removes `x11`
-   and `fallback-x11`. Under a `wayland-preferred` that no per-app key
-   sets, an app keeps its X11 as declared only on X11-only evidence
-   (docs/wayland-only.md §2.6, fail-closed): no program of the group (bins
-   and entry Exec targets, through the programs their wrappers exec), no
-   library in its `DT_NEEDED` closure or named for `dlopen()` and found
-   in a `RUNPATH`, no ELF file of the package of such a program, no
-   shared object under `lib/` of the package of such a library and none
-   in a library directory a wrapper of the group names carries
-   xdg-shell client code (`xdg_wm_base` in `.rodata`;
-   `component.ExecScanner.wayland_window`), that search was complete, and
-   a program of the group, an ELF file of its package or a library
-   directly in its `DT_NEEDED` list imports an X11 connection call
-   (`XOpenDisplay`, `xcb_connect`, the X Toolkit's; undefined in `.dynsym`;
-   `ExecScanner.x11_client`). Then the profile's `options.x11` becomes
-   `flatpak` and the report has a `CHECK: X11 kept`; every other case is
-   rewritten. The layer only takes grants away: it never adds
-   `wayland` and sets no toolkit-specific variables or arguments (an
-   x11-only app gets Wayland only from `apps.<name>.permissions`). It runs
-   after the user layer, so an explicit `--socket=x11` is rewritten too;
-   only the per-app key keeps raw X11.
+   it changes the context. The mode is `options.x11` (per app
+   `apps.<name>.x11`, else the global `x11`):
+   * `flatpak` leaves the sockets as declared.
+   * `wayland-preferred` (the default) turns any `x11` grant of an app that
+     has `wayland` (unconditionally or through `--socket-if`) into
+     `fallback-x11`: X11 only `if:!has-wayland`, evaluated at launch. Apps
+     without `wayland` keep X11.
+   * `deny` removes `x11` and `fallback-x11`.
+
+   Under a `wayland-preferred` that no per-app key sets, an app keeps its
+   X11 as declared only on X11-only evidence (docs/wayland-only.md §2.6,
+   fail-closed). All three must hold:
+   * No file carries xdg-shell client code (`xdg_wm_base` in `.rodata`;
+     `component.ExecScanner.wayland_window`). The files searched are the
+     programs of the group (bins and entry `Exec` targets, through the
+     programs their wrappers exec), the libraries in their `DT_NEEDED`
+     closure or named for `dlopen()` and found in a `RUNPATH`, the ELF
+     files of the package of such a program, the shared objects under
+     `lib/` of the package of such a library, and the shared objects in a
+     library directory that a wrapper of the group names.
+   * That search was complete.
+   * A program of the group, an ELF file of its package or a library
+     directly in its `DT_NEEDED` list imports an X11 connection call
+     (`XOpenDisplay`, `xcb_connect`, the X Toolkit's; undefined in
+     `.dynsym`; `ExecScanner.x11_client`).
+
+   Then the profile's `options.x11` becomes `flatpak` and the report has a
+   `CHECK: X11 kept`. In every other case the grant is rewritten. The layer
+   only takes grants away: it never adds `wayland` and sets no
+   toolkit-specific variables or arguments (an x11-only app gets Wayland
+   only from `apps.<name>.permissions`). It runs after the user layer, so an
+   explicit `--socket=x11` is rewritten too. Only the per-app key keeps raw
+   X11.
 
 The profile, the report and `/.flatpak-info` all come from this final
 context; the launcher refuses a profile whose context contradicts its
@@ -822,8 +887,8 @@ context; the launcher refuses a profile whose context contradicts its
 Post-merge filters. Each removed item is recorded in `match.dropped` with a
 reason.
 
-* **Host-escape grants** (applies to layer 1 only, i.e. the Flathub entry;
-  overrides are the user's explicit decision). Removed (context.py
+* **Host-escape grants** (layer 1 only, the Flathub entry; overrides
+  are the user's explicit choice). Removed (context.py
   `ESCAPE_BUS_NAMES`, `PERSIST_LOCATIONS`):
   * session-bus `talk` or `own` of a name, of a name below it, or of a
     wildcard covering it: `org.freedesktop.Flatpak` (Development.HostCommand,
@@ -873,49 +938,54 @@ reason.
     client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
     `root`, `debian-installation`; not its library subdirectories).
 
-  The reason starts with `host-escape grant`; the manifest lists them as
-  `escapeGrantsDropped` and the report marks the group `CHECK`. Re-granting
-  one with `apps.<name>.permissions` restores Flatpak's behaviour for that
-  app. **Trade-off (security audit 2026-12-16).** What: these grants are
-  dropped although the real Flathub app has them. Risk addressed: a package
-  can claim a Flathub identity by naming its binary after the entry's
-  command (corroboration, §5.2), so whatever the database grants that
-  identity runs on the host. Who is affected: in the vendored database
-  82 apps lose a grant to the names and locations added on 2026-12-16
-  (beyond the older `org.freedesktop.Flatpak`, container-socket and
-  autostart/systemd/shell cases), e.g. the GNOME extension managers, KDE apps with
-  `org.kde.*=own` lose their tray icon, GnuPG and SSH front ends, apps with
-  `~/.local/share/flatpak`. The locations of the "Also" list (from the
-  `flatpak` shim's PR, #41) drop a grant of 60 more apps, e.g. Steam front
-  ends and tools (Heroic, Protontricks, ProtonUp-Qt and others lose writes
-  to `~/.steam` or `~/.local/share/Steam`), password and download managers
-  (Bitwarden, KeyGuard, OneKeePass: their browser integration writes
-  native-messaging manifests), GTK 3 theming tools and Inkscape
-  (`gtk-3.0`), MangoHud front ends, `sway` and WiVRn configuration tools.
-  Default: dropped. How to choose: re-grant one
-  only for a package you trust, e.g.
+  The reason starts with `host-escape grant`. The manifest lists the
+  dropped grants as `escapeGrantsDropped`, and the report marks the group
+  `CHECK`. Re-granting one with `apps.<name>.permissions` restores
+  Flatpak's behaviour for that app.
+
+  *Trade-off.* What: these grants are dropped although the real Flathub
+  app has them. Risk addressed: a package can claim a Flathub identity by
+  naming its binary after the entry's command (corroboration, §5.2), so
+  whatever the database grants that identity runs on the host. Who is
+  affected: in the database snapshot in `db/`, 82 apps lose a grant to the
+  desktop-shell and compositor names or to the first list of locations,
+  beyond the older `org.freedesktop.Flatpak`, container-socket and
+  autostart, systemd and shell start-up cases. Examples: the GNOME
+  extension managers; KDE apps with `org.kde.*=own`, which lose their tray
+  icon; GnuPG and SSH front ends; apps with `~/.local/share/flatpak`. The
+  locations of the "Also" list drop a grant of 60 more apps. Examples:
+  Steam front ends and tools (Heroic, Protontricks, ProtonUp-Qt and others
+  lose writes to `~/.steam` or `~/.local/share/Steam`); password and
+  download managers (Bitwarden, KeyGuard, OneKeePass), whose browser
+  integration writes native-messaging manifests; GTK 3 theming tools and
+  Inkscape (`gtk-3.0`); MangoHud front ends; `sway` and WiVRn
+  configuration tools. Default: dropped. How to choose: re-grant one only
+  for a package you trust, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
   `[ "--filesystem=~/.gnupg:create" ]`. Evidence: the vendored
-  `db/flathub-permissions.json` (counted with `strip_escape_grants`;
+  `db/flathub-permissions.json` (counted with `strip_escape_grants`);
   `lib/tests` checks the whole database against an independent list of
-  these locations). The
-  list names host-side mechanisms, not apps; it is a denylist and cannot
-  be complete (`ca.desrt.dconf` writes, which some desktops turn into
-  commands through custom key bindings, is not on it because hundreds of
-  apps need it to store their settings).
+  these locations.
+
+  The list names host-side mechanisms, not apps. It is a denylist and
+  cannot be complete. Writes to `ca.desrt.dconf`, which some desktops turn
+  into commands through custom key bindings, are not on it, because
+  hundreds of apps need them to store their settings.
+
   `filesystems=home`, `host`, `host-os`, `host-root`, and whole
-  `xdg-config`, `~/.config`, `xdg-data`, `~/.local/share` are equally broad
-  but are kept (about a quarter of Flathub uses one, mostly to open
-  arbitrary files): the manifest lists those that survive the overrides as
+  `xdg-config`, `~/.config`, `xdg-data` and `~/.local/share` are equally
+  broad but are kept: about a quarter of Flathub uses one, mostly to open
+  arbitrary files. The manifest lists those that survive the overrides as
   `broadGrants`, the report marks the group `NOTE` and collects them in a
   `broadGrants` section, and the opt-in module option `warnBroadGrants`
-  repeats them in one evaluation warning for app IDs known at evaluation time.
+  repeats them in one evaluation warning for app IDs known at evaluation
+  time.
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,
   `/lib32`, `/lib64`, `/bin` or `/sbin`, or which starts with `/run/host/`,
   or which contains `/run/flatpak/ld.so`. Keep plain flags
-  (`ELECTRON_TRASH=gio`) and paths valid in our layout (`/var/data/...`,
+  (`ELECTRON_TRASH=gio`) and paths valid in flatnix's layout (`/var/data/...`,
   `/var/config/...`, `/var/cache/...`, `/tmp`, `~`-relative values). Keep
   `KEY=` (empty) and unset (null) entries as they are.
 * **Refused filesystems.** Any `xdg-run/<sub>` whose first component of
@@ -927,9 +997,9 @@ reason.
   paths expose other instances' `info` files and proxy sockets, and that
   would let the app change its own identity or impersonate another app.
 * **Conditional permissions** stay in `if:<perm>:<cond>` form in the profile
-  and are evaluated at launch exactly as Flatpak does: `has-input-device` and
+  and are evaluated at launch as Flatpak does: `has-input-device` and
   `has-usb-device` are TRUE (flatnix implements `--device=input` and `usb`),
-  so `if:all:!has-input-device` is FALSE and `all` is **not** granted.
+  so `if:all:!has-input-device` is FALSE and `all` is not granted.
   `has-wayland` is evaluated live. `has-usb-portal` is evaluated live
   (`org.freedesktop.portal.Desktop` property
   `org.freedesktop.portal.Usb.version` readable). `true` and `false` are
@@ -939,13 +1009,13 @@ reason.
   (`dconf`, `policies`) and from there into `/.flatpak-info`. Portals read
   `[Policy entitlement]` and `[Policy Usb*]`, and GLib reads X-DConf
   migration hints. The dconf defaults/locks binds
-  (`flatpak_run_add_dconf_args`) are **not implemented in v1** (§7).
+  (`flatpak_run_add_dconf_args`) are not implemented (§7).
 * **`[USB Devices]`** is copied (`usb`) and written to `.flatpak-info` for
   the USB portal.
 
 Every value that ends up in the profile has passed `flatpak_context`
-validation. Invalid DB values (unknown tokens) are dropped with a reason,
-which is how Flatpak treats metadata. Invalid **user** overrides are a build
+validation. Invalid database values (unknown tokens) are dropped with a reason,
+which is how Flatpak treats metadata. Invalid user overrides are a build
 error. That includes an unknown filesystem mode suffix (`:rwx`, `:RO`):
 Flatpak only warns and grants read-write, which in a declarative
 configuration would silently widen access.
@@ -955,8 +1025,8 @@ configuration would silently widen access.
 All rewriting is done by `flatnix-mkprofile wrap` on real copies (the
 symlink is replaced by the file).
 
-* **Desktop files** keep their **original file name/ID** (favourites, MIME
-  defaults and `mimeapps.list` keep working).
+* **Desktop files** keep their original file name and desktop ID
+  (favourites, MIME defaults and `mimeapps.list` keep working).
   - `Exec=` (and `Exec=` in every `[Desktop Action *]`) becomes
     `<flatnix-run> --profile <P> --file-forwarding -- <orig-prog> <args...>`.
     `<orig-prog>` is resolved: a bare name in a group `bin/` becomes the
@@ -967,7 +1037,7 @@ symlink is replaced by the file).
     kept.
   - `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
     else removed.
-  - `X-Flatpak=<appId>` is added to **every** rewritten desktop file (Flatpak
+  - `X-Flatpak=<appId>` is added to every rewritten desktop file (Flatpak
     exports do this; KDE and gnome-shell use it to map windows to apps).
   - `DBusActivatable=true` is kept only if the group's D-Bus service for
     `<desktop basename>` is exported (see below). Otherwise it is removed, so
@@ -981,13 +1051,13 @@ symlink is replaced by the file).
   exports only names equal to `<appId>` or prefixed `<appId>.`. flatnix
   exports these and also names the merged context gives `own` for (exact or
   wildcard). They are rewritten as
-  `Exec=<flatnix-run> --profile <P> -- <orig exec argv>`. **Other service
-  files are removed** from the wrapper output and recorded in the manifest.
+  `Exec=<flatnix-run> --profile <P> -- <orig exec argv>`. Other service
+  files are removed from the wrapper output and recorded in the manifest.
   If one were activated, the sandboxed app could not own that name, and
   activation would hang until the bus timeout. `SystemdService=` lines are
   kept only if the named unit is rewritten in the same wrapper.
 * **systemd user units** (`lib/systemd/user`, `share/systemd/user`,
-  `etc/xdg/systemd/user`) and their drop-ins (`<unit>.d/*.conf`): **every**
+  `etc/xdg/systemd/user`) and their drop-ins (`<unit>.d/*.conf`): every
   `Exec*=` line in any section is routed whole through the launcher (this
   covers `sh -c "exec app"`, `env X=1 app` and inline host commands such as
   `/bin/sh -c '<payload>'`, which now run in the app's sandbox). Only `kill`,
@@ -1000,14 +1070,14 @@ symlink is replaced by the file).
   service files. `<unit>.wants/`, `.requires/` and `.upholds/` links of a
   sandboxed group are removed: they would start the unit at login with no
   user action (Flatpak exports no units at all).
-  Since the security audit of 2026-12-16:
+  Units are also checked as follows:
   - **systemd's own line rules.** Units are read the way systemd's parser
     reads them (wrap.py `unit_lines`): a line ends at `\n`, `\r` or `\0`;
     comment lines are skipped even inside a continuation; a line continues
     only if its last backslash is not itself escaped (`X=a\\` does not
     continue). The unit is written back in that normalised form, so the
-    file systemd reads is the one that was checked; before, a line ending in
-    `\\` hid the next `ExecStart=` from the rewrite.
+    file systemd reads is the one that was checked, and a line ending in
+    `\\` cannot hide the next `ExecStart=` from the rewrite.
   - **Directive allowlist.** A unit or drop-in of a sandboxed group keeps
     `[Unit]` and `[Install]` (relations between units) and, in `[Service]`,
     `[Socket]`, `[Timer]` and `[Path]`, only the directives of wrap.py
@@ -1069,11 +1139,11 @@ symlink is replaced by the file).
 * **Key-file parsing** follows GKeyFile: a repeated group header
   continues the first group of that name (the last value of a key wins),
   and a header may be preceded by whitespace. The rewritten desktop file is
-  read back and every `Exec` in `[Desktop Entry]` and `[Desktop Action *]`
-  must start the launcher, else the file is removed. Before the security
-  audit of 2026-12-16 a second `[Desktop Entry]` group kept an unwrapped
-  `Exec` that GLib would run.
-* **Other launch points** (beyond the original design): KDE service menus,
+  read back, and every `Exec` in `[Desktop Entry]` and `[Desktop Action *]`
+  must start the launcher, else the file is removed. So a second
+  `[Desktop Entry]` group cannot keep an unwrapped `Exec` that GLib would
+  run.
+* **Other launch points**: KDE service menus,
   file-manager actions and contractor files are rewritten through the
   launcher. A final fail-closed sweep over small text files in `share/`,
   `etc/` and `lib/**/native-messaging-hosts` removes anything with an
@@ -1221,7 +1291,7 @@ false`, which also gives up the sandbox):
 
 ### 5.5 Propagated user-env packages
 
-`nix-support/propagated-user-env-packages` is **not** mirrored. The wrapper
+`nix-support/propagated-user-env-packages` is not mirrored. The wrapper
 writes a new file that lists `map wrap (p.propagatedUserEnvPkgs or [])`.
 Those wrappers are computed at eval time and recursively, so propagated GUI
 apps are sandboxed too. Store paths in the original file that are not covered
@@ -1233,41 +1303,46 @@ never sandboxing.
 
 * `passthru.flatnixSkip = true` is respected everywhere. It is the
   documented escape hatch for package authors.
-* `home-manager-path` is identity in the NixOS hook. The HM module wraps
+* `home-manager-path` is identity in the NixOS hook. The Home Manager module wraps
   `home.packages` itself, whatever `useUserPackages` says. If the NixOS
   module sees `options ? home-manager` and
-  `security.flatnix.homeManager.enable` (default true), it injects the HM
-  module into `home-manager.sharedModules`. Without that, HM apps installed
-  through `useUserPackages` stay unwrapped, and a **warning** is emitted.
+  `security.flatnix.homeManager.enable` (default true), it injects the Home Manager
+  module into `home-manager.sharedModules`. Without that, Home Manager apps installed
+  through `useUserPackages` stay unwrapped, and the module warns.
 * Other aggregates (buildEnv and symlinkJoin of several apps) are handled at
-  build time by grouping (§5.1.4), not refused.
+  build time by grouping (§5.1 rule 4), not refused.
 
 ### 5.7 Wrapper output layout
 
-See interfaces.md §4.2 for the exact tree. In summary: the wrapper builds
-the package's first output and its `outputsToInstall`; those are a `cp -rs`
-mirror plus the rewritten files, `share/flatnix/` and
-`nix-support/flatnix-manifest.json`. The result's other outputs (`dev`,
-`debug`, `doc`, `info`, …) are **inert mirrors** of the original outputs
-(wrapPackage.nix `inertOutput`): links to their `share/{man,info,doc,gtk-doc,devhelp,licenses}`,
-`include`, `lib/pkgconfig`, `share/pkgconfig`, `lib/cmake`,
-`share/aclocal` and `lib/debug`, nothing else. They are built only when a
-profile selects them, so wrapping still never builds or fetches them.
-Rationale (security audit 2026-12-16): buildEnv links
-`environment.extraOutputsToInstall` outputs (on NixOS `doc` and `info` by
-default, `debug` with `enableDebugInfo`, `devdoc`/`devman`/`devinfo` with
-`documentation.dev`) into the system and per-user profiles, so an original
-`doc` output could put an unwrapped `bin/`, autostart entry, D-Bus service
-or unit into `/run/current-system/sw`. Trade-off: a program or data file
-outside those trees of a non-installed output (e.g. a `dev` output's
-`bin/foo-config`) is not in the profile. If one is needed, list the
-package in `security.flatnix.exclude` (it then runs unsandboxed) or install
-that output through a profile flatnix does not wrap. Debuggers may still load scripts that debug information names
-(`lib/debug`), as for any package. `name`,
-`pname`, `version`, `meta` (with the same `outputsToInstall` and `priority`)
-and passthru attributes are preserved, plus `unwrapped = pkg`,
-`flatnixWrapped = true` and `flatnixSpec` (the builder input). `bin/<x>` is a
-2-line shell script (`pkgs.runtimeShell`, i.e. bash):
+interfaces.md §4.2 has the exact tree. The wrapper builds the package's
+first output and its `outputsToInstall`. Those are a `cp -rs` mirror plus
+the rewritten files, `share/flatnix/` and
+`nix-support/flatnix-manifest.json`.
+
+The result's other outputs (`dev`, `debug`, `doc`, `info` and others) are
+*inert mirrors* of the original outputs (wrapPackage.nix `inertOutput`):
+links to their `share/{man,info,doc,gtk-doc,devhelp,licenses}`, `include`,
+`lib/pkgconfig`, `share/pkgconfig`, `lib/cmake`, `share/aclocal` and
+`lib/debug`, nothing else. They are built only when a profile selects
+them, so wrapping still never builds or fetches them. They are inert
+because buildEnv links `environment.extraOutputsToInstall` outputs into the
+system and per-user profiles (on NixOS `doc` and `info` by default, `debug`
+with `enableDebugInfo`, `devdoc`, `devman` and `devinfo` with
+`documentation.dev`). An original `doc` output could otherwise put an
+unwrapped `bin/`, autostart entry, D-Bus service or unit into
+`/run/current-system/sw`.
+
+Trade-off: a program or data file outside those trees of a non-installed
+output (for example a `dev` output's `bin/foo-config`) is not in the
+profile. If one is needed, list the package in `security.flatnix.exclude`
+(it then runs unsandboxed) or install that output through a profile
+flatnix does not wrap. Debuggers may still load scripts that debug
+information names (`lib/debug`), as for any package.
+
+`name`, `pname`, `version`, `meta` (with the same `outputsToInstall` and
+`priority`) and passthru attributes are preserved, plus `unwrapped = pkg`,
+`flatnixWrapped = true` and `flatnixSpec` (the builder input). `bin/<x>` is
+a 2-line shell script (`pkgs.runtimeShell`, which is bash):
 
 ```sh
 #!/nix/store/…-bash-…/bin/bash
@@ -1284,31 +1359,33 @@ of: the group's owner output(s) in `outputsToInstall`, the `/bin/sh` provider
 (`pkgs.bash`), `coreutils` (for `/usr/bin/env`) and `flatpak-xdg-utils`
 (`xdg-open` and `xdg-email` through the portal on `PATH`). It is computed by
 `exportReferencesGraph` in the same derivation (no extra closureInfo
-derivation). It **excludes** the launcher, bwrap and xdg-dbus-proxy, which run
+derivation). It excludes the launcher, `bwrap` and xdg-dbus-proxy, which run
 outside the sandbox.
 
 ### 5.9 Overrides keyed by app ID
 
-App IDs are only known at build time. The module therefore serializes the
-relevant `apps.*` entries into each wrapper's `spec.json`: entries whose key
-== `lib.getName p`, plus all entries whose key looks like an app ID (contains
-a `.`). The builder applies the entry whose key == the resolved app ID, then
-the one keyed by pname (pname wins on conflict). Cost: adding or changing an
-app-ID-keyed override (even one that matches nothing) rebuilds **every**
-wrapper (small runCommands, but on a desktop about 200 derivations including
-the system manuals, against about 17 for a package-name key). This is
-accepted for simplicity and correctness; the README recommends package-name
-keys.
+App IDs are only known at build time. The module therefore serialises the
+relevant `apps.*` entries into each wrapper's `spec.json`: entries whose
+key == `lib.getName p`, plus all entries whose key looks like an app ID
+(contains a `.`). The builder applies the entry whose key == the resolved
+app ID, then the one keyed by pname (pname wins on conflict).
+
+Cost: adding or changing an app-ID-keyed override (even one that matches
+nothing) rebuilds every wrapper. These are small runCommands, but on a
+desktop about 200 derivations including the system manuals, against about
+17 for a package-name key. flatnix accepts this cost for simplicity and
+correctness. The user documentation recommends package-name keys
+([Per-app overrides](configuration.md#per-app-overrides)).
 
 ### 5.10 FHS mode (`buildFHSEnv` packages)
 
-Design: `docs/spawn.md` §7 (branch `feat/spawn-portal`); this section is
-what the code does. A `buildFHSEnv` package (nixpkgs
-`build-fhsenv-bubblewrap`) is a script that execs **bubblewrap** with an FHS
-root. Inside flatnix bwrap cannot create a user namespace, and allowing it
-would let the app rearrange its own mounts and replace `/.flatpak-info`.
-flatnix therefore builds the FHS root inside its single bwrap (§6.14) and
-never runs the package's script.
+The design is in `docs/spawn.md` §7; this section describes what the code
+does. A `buildFHSEnv` package (nixpkgs `build-fhsenv-bubblewrap`) is a
+script that execs bubblewrap with an FHS root. Inside flatnix, `bwrap`
+cannot create a user namespace, and allowing it would let the app
+rearrange its own mounts and replace `/.flatpak-info`. flatnix therefore
+builds the FHS root inside its single `bwrap` (§6.14) and never runs the
+package's script.
 
 * **Detection (evaluation, no IFD).** `passthru.fhsenv` (a derivation) and
   `passthru.args` (set by `build-fhsenv-bubblewrap`), or
@@ -1319,7 +1396,7 @@ never runs the package's script.
   and `launchers` are added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
   `disabled` and the builder passes the package through (reason
   `fhs-disabled`, also with `force`: a normal wrapper would only start a
-  nested bwrap that fails).
+  nested `bwrap` that fails).
 * **Init script** (`init`, an eval-time `writeShellScript`, so it is in
   the closure): `/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache`
   (the root's ldconfig, the 32-bit one for multi-arch roots, as in nixpkgs),
@@ -1342,7 +1419,7 @@ never runs the package's script.
   its `/init`, with `PATH=${PATH#/run/wrappers/bin:}` after each
   `source /etc/profile` (the root's profile puts the host's setuid wrapper
   directory first; it never exists in the sandbox, I5), and
-  `launchers.json` (launcher → script). A launcher with no `/init` entry, or several, cannot
+  `launchers.json` (launcher to script). A launcher with no `/init` entry, or several, cannot
   be told apart from the others, and an `/init` that is not a bash or sh
   script (`#!` line) or has not exactly one line naming `/etc/profile`, a
   plain `source /etc/profile`, cannot be copied: such a launcher is listed
@@ -1375,7 +1452,7 @@ never runs the package's script.
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
   object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
-  with the host's multiarch triplet, e.g. `aarch64-linux-gnu`, where
+  with the host's multiarch triplet, for example `aarch64-linux-gnu`, where
   `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
   `multiArch`. `glibcEtc` is found from the files, not from store names:
   the `PT_INTERP` (dynamic loader) of every ELF file in the root's
@@ -1388,25 +1465,22 @@ never runs the package's script.
   the store and are skipped. An empty result is logged as a warning; more
   than 8 loaders (the launcher's limit) fail the build. The manifest group gets
   `fhs = { rootfs, multiArch, dropped, check, multiarchFilter }`.
-* **The package's own bwrap options are never applied.** **Deviation
-  (security) from `docs/spawn.md` §7.4**, which translates
-  `--bind[-try]`/`--ro-bind[-try]` from `extraBwrapArgs` into `extraBinds`:
-  those strings are part of the package (`passthru.args`), and a package
-  must not pick its own grants (§1). Every entry is listed in `fhs.dropped`
-  with the reason. flatnix keeps no list of "known" options (which ones a
-  launcher sets is per-package knowledge), so every entry and every
-  non-empty `extraPreBwrapCmds` makes the report say `CHECK`. Users
-  grant what is needed with `apps.<name>.extraBinds` or `permissions`.
-  `privateTmp`, `unshare*`, `dieWithParent` and `chdirToPwd` are ignored:
-  flatnix's per-app `/tmp`, namespaces and cwd rules apply.
+* **The package's own `bwrap` options are never applied.** `extraBwrapArgs`
+  and `extraPreBwrapCmds` are part of the package (`passthru.args`), and a
+  package must not pick its own grants (§1, `docs/spawn.md` §7.4). Every
+  entry is listed in `fhs.dropped` with the reason. flatnix keeps no list of
+  "known" options, because which ones a launcher sets is per-package
+  knowledge. So every entry, and every non-empty `extraPreBwrapCmds`, makes
+  the report say `CHECK`. Grant what is needed with
+  `apps.<name>.extraBinds` or `permissions`. `privateTmp`, `unshare*`,
+  `dieWithParent` and `chdirToPwd` are ignored: flatnix's per-app `/tmp`,
+  namespaces and cwd rules apply.
 * **Excludes.** Lutris, Heroic, Bottles, itch, appimage-run and
   steam-run stay in the built-in excludes (§5.1 rule 5); Steam is wrapped
-  (§9.3). `steam-run`'s job
-  is to run arbitrary programs, which a sandbox without home access cannot
-  do usefully; `extraPackagesToWrap` sandboxes it (strict profile plus the
-  user's grants, `vm-fhs-env`).
+  (§9.3). `steam-run`'s job is to run arbitrary programs, which a sandbox
+  without home access cannot do usefully. `extraPackagesToWrap` sandboxes
+  it (strict profile plus the user's grants, `vm-fhs-env`).
 
----------------------------------------------------------------------------
 ## 6. Launch-time decisions
 
 ### 6.1 Instance ID and directories (shared with real Flatpak)
@@ -1422,44 +1496,44 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
 2. **Allocate**: loop: `id = getrandom u32` as decimal; `mkdir(base/id, 0755)`;
    on `EEXIST` retry, on anything else fail. Create `id/.ref` (O_CREAT,
    0644, empty) and take `F_SETLK F_RDLCK` on it, held on an fd that is
-   `O_CLOEXEC`. The launcher releases it once bwrap has exec'd (§6.12;
-   fcntl locks are not inherited by the forked child), and bwrap's
+   `O_CLOEXEC`. The launcher releases it once `bwrap` has exec'd (§6.12;
+   fcntl locks are not inherited by the forked child), and `bwrap`'s
    `--lock-file` takes it again. The window is safe because of the 3-second mtime grace in
-   step 1, which Flatpak relies on too. Numeric IDs are deliberate: flatnix
-   instances are then indistinguishable from Flatpak instances to the portal,
+   step 1, which Flatpak relies on too. flatnix uses numeric IDs so that its
+   instances are indistinguishable from Flatpak instances to the portal,
    the Background portal, `flatpak ps` and Flatpak's GC.
 3. `id-private/` (0700) holds `run-environ` (0400, the caller's environ,
    NUL-separated), as in Flatpak.
 4. `id/info`: the full keyfile (§6.2), 0644, written atomically. Two fds
    opened O_RDONLY on it are used for `--file` and `--ro-bind-data`.
-5. `id/bwrapinfo.json`: `open(O_RDWR|O_CREAT|O_TRUNC, 0644)` → `--info-fd`.
-6. `id/pid`: bwrap's pid (the launcher's child, §6.12), as in Flatpak's
+5. `id/bwrapinfo.json`: `open(O_RDWR|O_CREAT|O_TRUNC, 0644)`, passed as `--info-fd`.
+6. `id/pid`: `bwrap`'s pid (the launcher's child, §6.12), as in Flatpak's
    spawn path.
 7. **Per-app directory** `base/<appId>/` with `.ref`, `tmp/`, `xdg-run/` and
-   `dev-shm/` (if `per-app-dev-shm`), exactly as
-   `flatpak_instance_ensure_per_app_*`. The runtime-dir members are created
-   **on the host** as symlinks inside `xdg-run/` (`.flatpak`, `flatpak-info`,
-   `bus`, `wayland-N`, `pulse`, `doc`, `app`, `p11-kit` →
-   `../../flatpak/<m>`; `flatpak-info → ../../../.flatpak-info`). Coexistence:
+   `dev-shm/` (if `per-app-dev-shm`), as
+   `flatpak_instance_ensure_per_app_*` does. The runtime directory members
+   are created on the host as symlinks inside `xdg-run/` (`.flatpak`, `flatpak-info`,
+   `bus`, `wayland-N`, `pulse`, `doc`, `app`, `p11-kit` link to
+   `../../flatpak/<m>`; `flatpak-info` to `../../../.flatpak-info`). Coexistence:
    if a real Flatpak with the same app ID is installed, both share `tmp`,
-   `xdg-run` and `~/.var/app/<appId>`. This is intentional (same identity,
-   so the data is shared) and documented for users.
-8. **eol-rebase data migration** (`run/appdata.rs`, `docs/updates.md` §3):
-   when the profile's `match.eolRebasedFrom` names the ID that Flathub
-   renamed the app from, the launcher handles `~/.var/app/<old>` before
-   it creates `~/.var/app/<appId>`, as Flatpak's `previous_ids` handling
-   does. If the new directory is missing, it renames the old one and
-   leaves a symlink `<old> -> <appId>`. Every previous directory that
-   exists is exposed read-write. A failure is only a warning. [+] An old ID
-   that is installed as a real Flatpak is skipped: its directory is
-   neither moved nor exposed.
+   `xdg-run` and `~/.var/app/<appId>`. This is intended: the same identity
+   shares the same data, and the user documentation says so.
+8. **eol-rebase data migration** (`run/appdata.rs`, `docs/updates.md` §3).
+   When the profile's `match.eolRebasedFrom` names the ID that Flathub
+   renamed the app from, the launcher handles `~/.var/app/<old>` before it
+   creates `~/.var/app/<appId>`, as Flatpak's `previous_ids` handling does.
+   If the new directory is missing, it renames the old one and leaves a
+   symlink `<old> -> <appId>`. Every previous directory that exists is
+   exposed read-write. A failure is only a warning. [+] An old ID that is
+   installed as a real Flatpak is skipped: its directory is neither moved
+   nor exposed.
 
 ### 6.2 `/.flatpak-info` content
 
 Written with a port of `flatpak_context_save_metadata(flatten=TRUE)` plus the
 app-info groups. Groups and keys:
 
-```
+```ini
 [Application]
 name=<appId>
 runtime=runtime/org.flatnix.Platform/<arch>/<nixos release, e.g. 26.11>
@@ -1477,7 +1551,7 @@ flatnix-version=<launcher version>      (extra key; ignored by every reader)
 ```
 
 `app-path`, `runtime-path`, `original-app-path`, `app-commit` and
-`runtime-commit` are **omitted**. With these keys absent, xdg-desktop-portal's
+`runtime-commit` are omitted. With these keys absent, xdg-desktop-portal's
 `remap_path` passes paths through unchanged, which is correct because store
 paths sit at the same location inside and outside. `extra-args`, `sandbox`,
 `build` and `devel` are omitted.
@@ -1486,12 +1560,14 @@ paths sit at the same location inside and outside. `extra-args`, `sandbox`,
 
 All arguments go into a sealed memfd and are passed as `--args <fd>`
 (NUL-separated, `flatpak_bwrap_bundle_args`). The final exec is
-`execve(bwrap, ["bwrap","--args",N,"--",cmd,args…], envp=[])`. Every fd that
-is not explicitly passed is O_CLOEXEC. Section letters follow FR §1 and §2;
-**[=]** means identical to Flatpak, **[≈]** adapted for the Nix store,
-**[+]** flatnix-only, **[−]** omitted.
+`execve(bwrap, ["bwrap","--args",N,"--",cmd,args…], envp=[])`. Every fd
+that is not explicitly passed is O_CLOEXEC. The section letters A to P
+follow the order of Flatpak's `flatpak_run_app()` (`common/flatpak-run.c`),
+and `launcher/src/run/mod.rs` marks the same sections. The tags: `[=]`
+identical to Flatpak, `[≈]` adapted for the Nix store, `[+]` flatnix only,
+`[−]` omitted.
 
-```
+```text
 A  --clearenv                                                    [=] (1.18.6 default; cosmetic, envp is empty anyway)
    --ro-bind P P   for every P in sorted(storeClosure ∪ host closures ∪ icon dirs)    [≈ replaces --ro-bind-fd /usr, /app, extensions]
                    (icon dirs: <target>/share/icons of each link target of the *system* profile's icon farm, never the farm root; §6.4)
@@ -1529,7 +1605,7 @@ D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.fl
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]
    --setenv container flatpak --ro-bind-data <fd> /run/host/container-manager ("flatpak\n") --info-fd <fd>   [=]
 E  --bind <base>/<appId>/xdg-run /run/user/<uid>                                           [=]
-F  dconf defaults/locks                                                                    [−] v1
+F  dconf defaults/locks                                                                    [−] not implemented
 G  --bind <doc mount>/by-app/<appId> /run/flatpak/doc   (if Documents.GetMountPoint works) [=]
 H  flatpak_run_add_environment_args port, same internal order:                             [=]
      ipc/net unshare; devices; exports incl. /tmp → --bind <base>/<appId>/tmp /tmp;
@@ -1551,9 +1627,9 @@ J  gssproxy / systemd-resolved varlink (with network); journal socket + stdout  
 K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as Flatpak);  [≈]
           [+] these and $XDG_DATA_HOME/icons are bound like host theming's sources: --ro-bind-fd of a
           directory opened without following symlinks; the path itself may be a symlink only into the
-          store; nothing in, below or above the runtime directory (security audit 2026-12-16: an app
-          with xdg-cache or xdg-data write access could otherwise replace ~/.cache/fontconfig with a
-          link to the session bus socket or $HOME for the next sandbox). Trade-off: a user's own link
+          store; nothing in, below or above the runtime directory (so a link that an app with
+          xdg-cache or xdg-data write access planted there cannot choose what the next sandbox
+          mounts). Trade-off: a user's own link
           elsewhere (e.g. ~/.local/share/fonts -> a synced folder) is not mounted, with a warning: the
           launcher cannot tell it from a planted one; use a real directory or extraBinds
           --ro-bind-data /run/host/font-dirs.xml ; --ro-bind-data /run/flatnix/fonts.conf
@@ -1610,24 +1686,25 @@ Launcher algorithm for every host path it exposes (`/run/opengl-driver`,
 `/run/opengl-driver-32`, `/etc/fonts`, `/etc/alsa`, `/etc/asound.conf`,
 `LOCALE_ARCHIVE`):
 1. `S = store root of realpath(path)`.
-2. If `S` is a key in an index → bind every path in that closure.
-3. Else, if `hostClosures.fallback == "nix-store"` → run
+2. If `S` is a key in an index, bind every path in that closure.
+3. Else, if `hostClosures.fallback == "nix-store"`, run
    `<tools.nixStore> -qR S`. Cache the result in
    `$XDG_RUNTIME_DIR/.flatnix/cache/v2/closures/<basename S>`. Store paths
    are immutable, so the cache is never invalidated; it lives on a tmpfs and
    starts empty after a reboot.
 4. Else bind `S` alone and warn.
 
-**Deviation (cache location, security).** The original design cached in
-`$XDG_CACHE_HOME/flatnix`. Any app with home access could write there and
-make the launcher bind arbitrary store paths into later sandboxes. The cache
-is therefore `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}` (dirs
-0700, files 0600), which is on the export guard list and the `extraBinds`
-source guard, so no sandbox can reach it. Reads use `O_NOFOLLOW`; writes go
-to an `O_EXCL|O_NOFOLLOW` temporary file that is then renamed. Entries are
-re-validated on read (a closure must contain its own root; a farm entry must
-be `<root>/share/icons`). A `~/.cache/flatnix` left by early development
-builds is ignored and can be deleted.
+**Cache location (security).** The cache is
+`$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}` (directories 0700,
+files 0600), not `$XDG_CACHE_HOME/flatnix`: any app with home access could
+write there and make the launcher bind arbitrary store paths into later
+sandboxes. The runtime-directory path is on the export guard list and the
+`extraBinds` source guard, so no sandbox can reach it. Reads use
+`O_NOFOLLOW`. Writes go to an `O_EXCL|O_NOFOLLOW` temporary file that is
+then renamed. Entries are validated again on read: a closure must contain
+its own root, and a farm entry must be `<root>/share/icons`. A
+`~/.cache/flatnix` from older versions is ignored and can be
+deleted.
 
 **Store binds never follow links.** Every store path bound from a closure,
 the host index, the cache or an icon farm is checked with `lstat` first: a
@@ -1644,14 +1721,14 @@ the same rule). The result is cached keyed by `realpath(farm root)`.
 `$XDG_DATA_HOME/icons` is mounted at `/run/host/user-share/icons` but not
 walked. Per-user profiles (`/etc/profiles/per-user/$USER/share`,
 `~/.nix-profile/share`) are used only when their realpath is in the store,
-and they are **not walked** either: binding the targets of their icon farms
+and they are not walked either: binding the targets of their icon farms
 would list the user's Home Manager / `nix profile` packages under
 `/nix/store` and in `/proc/self/mountinfo` (Flatpak exposes no such list).
 Only their icon themes are mounted: every `share/icons/<theme>` with an
 `index.theme`, other than `hicolor` and `locolor` (where apps install their
 icons), whose realpath is a directory of one package (not one the profile
-merged), at `/run/host/profile-share/<n>/icons/<theme>`. Themes installed
-with Home Manager thus apply in the sandbox; other apps' icons from those
+merged), at `/run/host/profile-share/<n>/icons/<theme>`. So themes installed
+with Home Manager apply in the sandbox; other apps' icons from those
 profiles do not.
 
 **Granted symlinks into the store** [+]. A `--filesystem` grant (or a path
@@ -1672,7 +1749,7 @@ sound access (`sockets=pulseaudio`, `devices=all`, a granted filesystem that
 may contain a sound server socket: `host`, `xdg-run[/...]` such as
 `xdg-run/pipewire-0`, or a path below `/run`; or any `extraBinds`); for
 every other app they are useless, and each store mount adds about 50 µs to
-bwrap's set-up (§8.5).
+`bwrap`'s set-up (§8.5).
 
 Files that only need their own content are bound by following symlinks,
 with no closure: CA bundles, zoneinfo, `LOCALE_ARCHIVE` (its store root is
@@ -1684,16 +1761,18 @@ there; without it glibc falls back to the C locale).
 
 `name = "base"` if no flag is set, else the enabled flags of
 `devel, multiarch, bluetooth, canbus` in that order, joined with `-`. Flags
-come from the **evaluated** context features. The file is
-`<seccomp.filtersDir>/<name>.bpf`. A missing file is a hard error (I4). It is
-opened O_RDONLY without CLOEXEC and passed as `--seccomp <fd>`. The launcher
-calls `personality(PER_LINUX)` before execve, as Flatpak does.
+come from the evaluated context features. A profile that allows user
+namespaces (I4) appends `userns` (cli profiles) or `nsnomount` (GUI
+profiles). The file is `<seccomp.filtersDir>/<name>.bpf`. A missing file is
+a hard error (I4). It is opened O_RDONLY without CLOEXEC and passed as
+`--seccomp <fd>`. The launcher calls `personality(PER_LINUX)` before
+execve, as Flatpak does.
 
 ### 6.6 Environment (allowlist, deliberately stricter than Flatpak)
 
-Flatpak 1.18.6 passes the whole host environment except its unset list
-(FR §0 step 3, verified leak). flatnix builds envp from scratch, in Flatpak's
-precedence order:
+Flatpak 1.18.6 passes the whole host environment to the app, except the
+variables on its unset list. flatnix builds the environment from scratch,
+in Flatpak's precedence order:
 
 1. **Host allowlist** (copied if set): `HOME USER LOGNAME USERNAME REAL_NAME
    HOSTNAME EMAIL_ADDRESS TERM COLORTERM LANG LANGUAGE LC_*`
@@ -1707,7 +1786,7 @@ precedence order:
    QT_WAYLAND_DISABLE_WINDOWDECORATION QT_STYLE_OVERRIDE XCURSOR_THEME
    XCURSOR_SIZE MOZ_ENABLE_WAYLAND NIXOS_OZONE_WL
    ELECTRON_OZONE_PLATFORM_HINT SDL_VIDEODRIVER _JAVA_AWT_WM_NONREPARENTING
-   GTK_USE_PORTAL`. `GDK_BACKEND` is **not** passed: Flatpak unsets it.
+   GTK_USE_PORTAL`. `GDK_BACKEND` is not passed: Flatpak unsets it.
    Accessibility: `NO_AT_BRIDGE ACCESSIBILITY_ENABLED
    QT_LINUX_ACCESSIBILITY_ALWAYS_ON`.
    GPU selection: `DRI_PRIME __NV_PRIME_RENDER_OFFLOAD
@@ -1744,95 +1823,103 @@ precedence order:
    `FONTCONFIG_FILE=/run/flatnix/fonts.conf`.
 6. [+] **`XDG_SESSION_TYPE` names the display the sandbox has**
    (`env::match_session_type`, after step 5, also in Spawn sub-sandboxes
-   and relaunches): when exactly one display is reachable inside (X11:
-   `DISPLAY` set; Wayland: the launch bound a Wayland socket, the
-   session's or a relaunch caller's, and `WAYLAND_DISPLAY` is not empty,
-   or `WAYLAND_SOCKET` is inherited), the variable is `x11` resp.
-   `wayland`. A bound socket counts also when `WAYLAND_DISPLAY` is unset:
-   the launcher's own environment had none, so it bound the default
-   `wayland-0` and, as Flatpak, leaves the variable unset, and libwayland
-   falls back to that name. A `WAYLAND_DISPLAY` that names no socket does
-   not count: with a Wayland grant on a session without a compositor
-   socket, the host's value stays set, as in Flatpak
-   (`flatpak_run_add_wayland_args` unsets it only without the grant).
-   With both displays or neither, the variable keeps the host's value (or
-   stays unset). A value the context `[Environment]` sets
-   or unsets (Flathub's `--env=`, `apps.<name>.environment`, an override
-   file) wins and is never changed; so does one a relaunch or Spawn
-   caller passes explicitly (`--env-fd` or `--unset-env`, docs/spawn.md
-   §5.6; flatpak-portal puts only the caller's explicit variables there,
-   and zypak does not pass this one). A sandbox-mode sub-sandbox gets no
-   context `[Environment]` (docs/spawn.md §5.6), so
-   `apps.<name>.environment.XDG_SESSION_TYPE` does not reach it: there
-   the variable follows the sub-sandbox's own sockets unless the caller
-   passes it. `FLATNIX_DEBUG=1` logs
-   `session type: XDG_SESSION_TYPE=<old> -> "<new>"` when it changes
-   (`<old>` quoted as a Rust string, or `unset`; on a relaunch it can
-   come from the caller).
+   and relaunches). When exactly one display is reachable inside, the
+   variable is `x11` or `wayland`. X11 is reachable when `DISPLAY` is set.
+   Wayland is reachable when the launch bound a Wayland socket (the
+   session's or a relaunch caller's) and `WAYLAND_DISPLAY` is not empty,
+   or when `WAYLAND_SOCKET` is inherited.
+   * A bound socket counts also when `WAYLAND_DISPLAY` is unset: the
+     launcher's own environment had none, so it bound the default
+     `wayland-0` and, as Flatpak does, leaves the variable unset.
+     libwayland falls back to that name.
+   * A `WAYLAND_DISPLAY` that names no socket does not count. With a
+     Wayland grant on a session without a compositor socket, the host's
+     value stays set, as in Flatpak (`flatpak_run_add_wayland_args` unsets
+     it only without the grant).
+   * With both displays or neither, the variable keeps the host's value (or
+     stays unset).
+   * A value that the context `[Environment]` sets or unsets (Flathub's
+     `--env=`, `apps.<name>.environment`, an override file) wins and is
+     never changed. So does one that a relaunch or Spawn caller passes
+     explicitly (`--env-fd` or `--unset-env`, docs/spawn.md §5.6).
+     flatpak-portal puts only the caller's explicit variables there, and
+     zypak does not pass this one.
+   * A sandbox-mode sub-sandbox gets no context `[Environment]`
+     (docs/spawn.md §5.6), so `apps.<name>.environment.XDG_SESSION_TYPE`
+     does not reach it. There the variable follows the sub-sandbox's own
+     sockets unless the caller passes it.
+
+   `FLATNIX_DEBUG=1` logs `session type: XDG_SESSION_TYPE=<old> -> "<new>"`
+   when it changes (`<old>` quoted as a Rust string, or `unset`; on a
+   relaunch it can come from the caller).
 
    *Why.* Flatpak passes the host's value, also to an app that has only
    one of the two displays (`flatpak-run-wayland.c` unsets only
-   `WAYLAND_DISPLAY`/`WAYLAND_SOCKET`, `flatpak-run-x11.c` only `DISPLAY`).
-   Chromium picks its Ozone platform from this variable alone
+   `WAYLAND_DISPLAY` and `WAYLAND_SOCKET`, `flatpak-run-x11.c` only
+   `DISPLAY`). Chromium picks its Ozone platform from this variable alone
    (`ui/linux/display_server_utils.cc`, `SetOzonePlatformForLinuxIfNeeded`:
-   `wayland` if it is `wayland`, else `x11`; Chromium 140 to 156, i.e.
-   Electron 38 to 45, where `--ozone-platform=auto` is the default, and
-   older builds started with `--ozone-platform-hint=auto`, which
-   Electron's `ELECTRON_OZONE_PLATFORM_HINT=auto` set until Electron 38
-   removed the variable). Two failures follow: an app with only X11 on a
-   Wayland session (Flathub's `--socket=x11` without Wayland: 907 apps in
-   the database, 110 of them on an Electron or Chromium base,
-   docs/wayland-only.md §1; the X11 policy keeps their X11) picks Wayland
-   and exits with "Failed to connect to Wayland display … The platform
-   failed to initialize" (only builds on Chromium 140 to 156, or older
-   ones with the `auto` hint, and only when nothing passes
-   `--ozone-platform` itself, as many Flathub start scripts do); an app with only Wayland (the X11
-   policy rewrote its `x11` to `fallback-x11`, docs/wayland-only.md §2)
-   on a session whose type is `tty` (a compositor started from a console
-   login) or unset (no logind) picks X11 and exits with "Missing X server
-   or $DISPLAY". Flathub apps avoid the first one with their own start
-   script (Flathub's `dev.ftb.ftb-app` passes `--ozone-platform=x11`);
-   flatnix runs the nixpkgs package, which has no such script. Chromium
-   157 changed the rule upstream to the same idea (commit
-   `114ae267e6d7`, "Pick the Ozone platform whose display server can be
-   reached": the display that can be reached wins, the session type only
-   breaks ties), and step 6 applies it for every program in the sandbox,
-   whatever its Chromium version. Step 6 is stricter about a dangling
-   `WAYLAND_DISPLAY`: Chromium 157 counts any non-empty value, step 6
-   only a socket the launch bound. It needs no knowledge of the app or its
-   toolkit. Other toolkits are not affected either way: GTK 3/4 and SDL
-   try their backends by connecting (`GDK_BACKEND` is never passed),
-   Firefox looks at `WAYLAND_DISPLAY`, Qt 5.15 and 6 order their platform
-   plugins by the session type but keep `xcb` resp. `wayland` as a
-   fallback (`qguiapplication.cpp`, `createPlatformIntegration`), so step
-   6 only saves them a failed attempt.
+   `wayland` if it is `wayland`, else `x11`). This applies to Chromium 140
+   to 156 (Electron 38 to 45), where `--ozone-platform=auto` is the
+   default, and to older builds started with `--ozone-platform-hint=auto`,
+   which Electron's `ELECTRON_OZONE_PLATFORM_HINT=auto` set until Electron
+   38 removed the variable. Two failures follow:
+
+   * An app with only X11 on a Wayland session picks Wayland and exits with
+     "Failed to connect to Wayland display … The platform failed to
+     initialize". These are Flathub's `--socket=x11` apps without Wayland:
+     907 apps in the database, 110 of them on an Electron or Chromium base
+     (docs/wayland-only.md §1); the X11 policy keeps their X11. Only builds
+     on Chromium 140 to 156, or older ones with the `auto` hint, fail, and
+     only when nothing passes `--ozone-platform` itself, as many Flathub
+     start scripts do.
+   * An app with only Wayland (the X11 policy rewrote its `x11` to
+     `fallback-x11`, docs/wayland-only.md §2), on a session whose type is
+     `tty` (a compositor started from a console login) or unset (no
+     logind), picks X11 and exits with "Missing X server or $DISPLAY".
+
+   Flathub apps avoid the first failure with their own start script
+   (Flathub's `dev.ftb.ftb-app` passes `--ozone-platform=x11`). flatnix
+   runs the nixpkgs package, which has no such script. Chromium 157
+   changed the rule upstream to the same idea (commit `114ae267e6d7`, "Pick
+   the Ozone platform whose display server can be reached": the display
+   that can be reached wins, and the session type only breaks ties). Step 6
+   applies it for every program in the sandbox, whatever its Chromium
+   version. Step 6 is stricter about a dangling `WAYLAND_DISPLAY`:
+   Chromium 157 counts any non-empty value, step 6 only a socket the launch
+   bound. It needs no knowledge of the app or its toolkit. Other toolkits
+   are not affected either way. GTK 3 and 4 and SDL try their backends by
+   connecting (`GDK_BACKEND` is never passed), and Firefox looks at
+   `WAYLAND_DISPLAY`. Qt 5.15 and 6 order their platform plugins by the
+   session type but keep `xcb` or `wayland` as a fallback
+   (`qguiapplication.cpp`, `createPlatformIntegration`), so step 6 only
+   saves them a failed attempt.
 
    *Trade-off.* What: a sandbox with one display sees a session type that
    differs from the host's. Risk: an app that reads `XDG_SESSION_TYPE` for
    something other than choosing its display backend acts as on that
-   session type; for example, a screen recorder that uses the ScreenCast
+   session type. For example, a screen recorder that uses the ScreenCast
    portal only on `wayland` would grab the X server instead, which on a
    Wayland session shows only Xwayland windows. Such an app has only X11
-   in its sandbox, so X11 capture is what it can do; the risk is a feature
-   that does less, not wider access (the variable grants nothing, and the
-   sandbox's sockets are unchanged). Default: on, for every app, with no
-   switch. Affected: apps with exactly one display in their sandbox, i.e.
-   x11-only apps on a Wayland session, and apps whose X11 the policy
+   in its sandbox, so X11 capture is what it can do. The risk is a feature
+   that does less, not wider access: the variable grants nothing, and the
+   sandbox's sockets are unchanged. Default: on, for every app, with no
+   switch. Affected: apps with exactly one display in their sandbox, that
+   is, x11-only apps on a Wayland session, and apps whose X11 the policy
    withheld when the host's session type is not `wayland`. Choosing:
    `apps.<name>.environment.XDG_SESSION_TYPE = "<value>"` sets the value
    for one app (and `null` keeps it unset); flatnix then leaves it alone.
-   Recommended: keep the default; to run an x11-only app natively on
+   Recommended: keep the default. To run an x11-only app natively on
    Wayland, grant Wayland (`apps.<name>.permissions = [ "--socket=wayland" ]`,
    which the X11 policy then handles as for any app) instead of setting
-   the variable. A program that needs a fixed value in a Spawn
-   sub-sandbox passes it in its Spawn request. Evidence: `launcher/src/run/env.rs`
-   (`session_type_names_the_only_display`), `vm-x11-policy` (the
-   session type for x11-only, Wayland-only, both and no display, under
-   host types `wayland`, `x11` and `tty`), `vm-electron` (an x11-only
-   Electron 45 app maps an Xwayland window with `--ozone-platform=x11`;
-   the same app with `XDG_SESSION_TYPE=wayland` in its own environment,
-   the sandbox environment before this step, exits with "Failed to
-   connect to Wayland display").
+   the variable. A program that needs a fixed value in a Spawn sub-sandbox
+   passes it in its Spawn request. Evidence: `launcher/src/run/env.rs`
+   (`session_type_names_the_only_display`); `vm-x11-policy` (the session
+   type for x11-only, Wayland-only, both and no display, under host types
+   `wayland`, `x11` and `tty`); `vm-electron` (an x11-only Electron 45 app
+   maps an Xwayland window with `--ozone-platform=x11`; the same app with
+   `XDG_SESSION_TYPE=wayland` in its own environment, which is the sandbox
+   environment before this step, exits with "Failed to connect to Wayland
+   display").
 
 ### 6.7 D-Bus proxy
 
@@ -1844,13 +1931,13 @@ the host root (ro, except `tmp`, `var` and `run` rw; symlinks recreated;
 no unshare and no seccomp. Its environment is the launcher's own environment,
 as in Flatpak. The sockets are `mkstemp` in
 `$XDG_RUNTIME_DIR/.dbus-proxy/{session,system,a11y}-bus-proxy-XXXXXX`. The
-rules are as in FR §4.3, including implicit `--own=<appId>.*`,
+rules are Flatpak's (`common/flatpak-run-dbus.c`), including the implicit `--own=<appId>.*`,
 `--own=org.mpris.MediaPlayer2.<appId>.*`, the portal `--call`/`--broadcast`
 pair (the call rule narrowed by default, below) and the fixed a11y list. Sync uses one `pipe2(O_CLOEXEC)`: the read end
-goes to the app bwrap's `--sync-fd`, and the write end goes to the proxy as
+goes to the app `bwrap`'s `--sync-fd`, and the write end goes to the proxy as
 `--fd=<w>` (and the same write end to the Wayland security context). The
 launcher blocks until the proxy writes `x` (it is listening), then continues.
-Proxy failure means abort (I1). [+] The proxy (with its bwrap) ignores
+Proxy failure means abort (I1). [+] The proxy (with its `bwrap`) ignores
 SIGHUP, SIGINT and SIGTERM, so it lives exactly as long as the sandbox
 that holds the sync fd: stopping the app's systemd service or scope (also
 at logout) sends SIGTERM to every process in it at once, and a proxy that
@@ -1860,11 +1947,13 @@ D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
 `vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
-[+] **DynamicLauncher is opt-in per app** (defence in depth); an app
-opts in with `options.dynamicLauncher` (module option
-`apps.<name>.dynamicLauncher`, default `false`). xdg-dbus-proxy has no deny
-rule, so the launcher replaces Flatpak's `--call=org.freedesktop.portal.*=*`
-(`launcher/src/run/proxy.rs` `portal_call_rules`) with an allow-list:
+[+] **DynamicLauncher is opt-in per app.** flatnix blocks it by default as
+defence in depth: with it, an app can add menu entries that run
+`flatpak run` of itself. An app opts in with `options.dynamicLauncher`
+(module option `apps.<name>.dynamicLauncher`, default `false`).
+xdg-dbus-proxy has no deny rule, so the launcher replaces Flatpak's
+`--call=org.freedesktop.portal.*=*` (`launcher/src/run/proxy.rs`
+`portal_call_rules`) with an allowlist:
 
 * `--call=org.freedesktop.portal.*=<interface>.*` for every interface of
   the portal API (xdg-desktop-portal 1.22's `org.freedesktop.portal.*`
@@ -1902,8 +1991,8 @@ name that connection owns. So without the option, the launcher also
   rules above still allow every other portal interface on those names, so
   the app loses only `DynamicLauncher`, `talk` to the background monitor
   and, for a wildcard, `talk` to the other names it covers (which then
-  need their own grant). No Flathub app in `db/` had such a grant when
-  this was added. To keep the grant as written, opt in with
+  need their own grant). No app in the Flathub database snapshot in `db/`
+  has such a grant. To keep the grant as written, opt in with
   `apps.<name>.dynamicLauncher = true`;
 * refuses to start an app whose ID covers one of those names through its
   implicit `--own=<appId>.*` (an app ID such as
@@ -1930,7 +2019,7 @@ then calls `create_listener(listen_fd, close_fd=<sync write end>)`,
 `set_sandbox_engine("org.flatpak")`, `set_app_id(appId)`,
 `set_instance_id(id)` and `commit`, binds the socket at
 `/run/flatpak/<WAYLAND_DISPLAY name>`, and adds the runtime member. This is
-done **in-process** (Rust `wayland-client`); there is no helper binary.
+done in-process (Rust `wayland-client`); there is no helper binary.
 `profile.tools.waylandSecurityContext` is `"builtin"`. Fallback when the
 global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
 `options.waylandSecurityContext = "require"` turns the fallback into an
@@ -1960,9 +2049,9 @@ socket (Flatpak's `has-wayland`). `FLATNIX_DEBUG=1` logs
 launcher creates a Landlock ruleset without filesystem or network access
 rights and with the ABI 6 scopes `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` and
 `LANDLOCK_SCOPE_SIGNAL`; its child sets `no_new_privs` and calls
-`landlock_restrict_self` right before it execs bwrap (§6.12). bwrap's mounts,
+`landlock_restrict_self` right before it execs `bwrap` (§6.12). `bwrap`'s mounts,
 `pivot_root` and user namespaces are not affected by a ruleset that handles
-no access rights. The domain holds bwrap, the app and its children; the
+no access rights. The domain holds `bwrap`, the app and its children; the
 launcher and the D-Bus proxy are outside. Inside, `connect` (and unconnected
 `sendto`) to an abstract unix socket that was not created in the same
 domain, and any signal to a process outside it, fail with `EPERM`; the host
@@ -1972,8 +2061,8 @@ loses the host's abstract sockets, including the X server's
 is a local display and the network is shared, only the signal scope is
 used, because libxcb falls back from the abstract to the path socket only on
 `ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
-enabled or a setuid bwrap: without it; the reason is a debug log line, a
-warning for a setuid bwrap), `require` (exit 126 instead), `off`. Under
+enabled or a setuid `bwrap`: without it; the reason is a debug log line, a
+warning for a setuid `bwrap`), `require` (exit 126 instead), `off`. Under
 `options.x11 = "deny"` with `shared=network`, `auto` acts as `require`: the
 abstract-socket scope is all that keeps such an app off the X server. When
 an X11 policy other than `flatpak` withholds X11 from an app with
@@ -1998,66 +2087,73 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   markers is exported through `Documents.Add` (a port of `forward_file`)
   unless it is already visible in the sandbox.
 * a11y: the address comes from `AT_SPI_BUS_ADDRESS`, else
-  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak (same fixed
-  rules). **Difference:** Flatpak skips the a11y proxy entirely when it
-  cannot connect to a session bus, even if `AT_SPI_BUS_ADDRESS` is set;
-  flatnix still proxies that address (with the same filter).
+  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak, with the same
+  fixed rules. One difference: Flatpak skips the a11y proxy entirely when
+  it cannot connect to a session bus, even if `AT_SPI_BUS_ADDRESS` is set.
+  flatnix still proxies that address, with the same filter.
 * systemd: `StartTransientUnit("app-flatnix-<appId>-<id>.scope", PIDs=[self])`
   is called before the proxy starts, so the proxy lands in the same cgroup.
-  Failure is non-fatal. **Deliberate differences:** the scope is named with
-  launcher `flatnix` (systemd XDG naming convention), and the step is
-  **skipped** when `/proc/self/cgroup` already ends in `.service`. Moving a
-  service's main pid would break systemd user units and `SystemdService=`
-  D-Bus activation.
+  Failure is not fatal. Two differences from Flatpak: the scope name uses
+  the launcher name `flatnix` (systemd's XDG naming convention), and the
+  step is skipped when `/proc/self/cgroup` already ends in `.service`,
+  because moving a service's main pid would break systemd user units and
+  `SystemdService=` D-Bus activation.
 
 ### 6.11 Hardening beyond Flatpak (all [+])
 
-* **Flatpak override files** (`flatpak override`, Flatseal): the launcher
+* **Flatpak override files** (`flatpak override`, Flatseal). The launcher
   reads `overrides/global` and `overrides/<appId>` of the system
   (`$FLATPAK_SYSTEM_DIR`, /var/lib/flatpak) and user (`$FLATPAK_USER_DIR`,
-  `$XDG_DATA_HOME/flatpak`) installation, merges them in Flatpak's order
-  over the profile, and keeps only what the result **narrows** (removed
-  shares/sockets/devices/features, lowered or hidden filesystems, lowered
-  bus policies, hidden USB devices); a grant in an override file never
-  widens a flatnix sandbox (an app with home access could write the file).
-  Each applied restriction is reported on stderr.
+  `$XDG_DATA_HOME/flatpak`) installation and merges them in Flatpak's order
+  over the profile. It keeps only what the result narrows: removed
+  shares, sockets, devices and features, lowered or hidden filesystems,
+  lowered bus policies, hidden USB devices. A grant in an override file
+  never widens a flatnix sandbox, because an app with home access could
+  write the file. Each applied restriction is reported on stderr.
+
   **A broken override file aborts the launch** (exit 125, naming the file
   and the line), so that a restriction in it (`shared=!network;`) is never
-  silently lost. Broken means: GLib's keyfile parser would reject it (a
-  line that is not a comment, group header or `key=value`; a key before
-  the first group; an invalid group or key name; an `Encoding` other than
-  UTF-8 in the first group), it holds a value `flatpak_context_load_metadata` rejects (an
-  invalid D-Bus name, permission syntax, filesystem characters or USB
-  query, or a list GLib cannot interpret, such as one with an unknown `\x`
-  escape), it is not UTF-8, or it exists but cannot be read (a directory,
-  no read permission). Flatpak also aborts `flatpak run` on the first two;
-  it treats a file it cannot read as absent, flatnix does not (see the
-  trade-off below). Filesystem entries of an unknown kind are skipped with
-  a warning, as Flatpak skips them. The same rules apply to the runtime
-  override files of `options.runtimeOverrides`.
+  silently lost. A file is broken when:
+  - GLib's keyfile parser would reject it: a line that is not a comment,
+    group header or `key=value`; a key before the first group; an invalid
+    group or key name; an `Encoding` other than UTF-8 in the first group;
+  - it holds a value that `flatpak_context_load_metadata` rejects: an
+    invalid D-Bus name, permission syntax, filesystem characters or USB
+    query, or a list GLib cannot interpret, such as one with an unknown
+    `\x` escape;
+  - it is not UTF-8;
+  - it exists but cannot be read (a directory, no read permission).
 
-  *Trade-off: fail closed on unreadable override files.* Risk: a launch
-  refused because of a file the user cannot fix without
-  `flatpak override --reset` or root (a system override under
+  Flatpak also aborts `flatpak run` on the first two. It treats a file it
+  cannot read as absent; flatnix does not (see the trade-off below).
+  Filesystem entries of an unknown kind are skipped with a warning, as
+  Flatpak skips them. The runtime override files of
+  `options.runtimeOverrides` are parsed the same way, and a broken one
+  aborts the launch too. Unlike Flatpak's override files, they can grant
+  (docs/roadmap-v2.md §5).
+
+  *Trade-off: fail closed on unreadable override files.* Why: an
+  unreadable file may hold the only restriction the user made
+  (`!network`), and starting without it would widen the sandbox without
+  notice. Risk: a launch is refused because of a file the user cannot fix
+  without `flatpak override --reset` or root (a system override under
   `/var/lib/flatpak/overrides` made unreadable). Default: refuse.
   Affected: users who have Flatpak override files (Flatseal,
-  `flatpak override`) for the app ID or globally; nobody else (a missing
-  file or directory is fine; an `overrides` directory that exists but
+  `flatpak override`) for the app ID or globally; nobody else. A missing
+  file or directory is fine. An `overrides` directory that exists but
   cannot be searched counts as unreadable, since flatnix cannot tell
-  whether a file is in it). Choosing: there is no switch; fix the file
+  whether a file is in it. Choosing: there is no switch. Fix the file
   (Flatpak reports the same parse errors) or remove it
   (`flatpak override [--user] --reset <appId>`). Recommended: keep
   override files readable by the users who run the app (`flatpak
   override` creates them world-readable under the usual umask 022), and
   check a new restriction with `flatnix-run --show-permissions <appId>`
-  (§6.16). Why: an unreadable file may hold the only restriction the user
-  made (`!network`), and starting without it would widen the sandbox
-  without notice. Evidence: `launcher/tests/run_info_cli.rs`
+  (§6.16). Evidence: `launcher/tests/run_info_cli.rs`
   (`malformed_flatpak_override_fails_closed`),
   `launcher/src/overrides.rs` (`keyfile_syntax_like_glib`).
 * `--remount-ro /` as the last mount operation (`options.readOnlyRoot`,
-  default true). Flatpak leaves the root tmpfs writable (verified in
-  FR §5.3). `$HOME` becomes `--tmpfs`, see §6.3.
+  default true). Flatpak leaves the root tmpfs writable.
+  `$HOME` becomes `--tmpfs`, see §6.3.
 * An environment allowlist instead of a denylist (§6.6).
 * Closure-only `/nix/store`.
 * `command` must resolve into `storeClosure`. Otherwise the launcher refuses,
@@ -2066,8 +2162,8 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `/proc`, `/run/flatpak`, `/run/host`, `/run/user/<uid>/.flatpak` or
   `/nix/store` (except ro store paths). No source or destination under
   `.flatpak`, `.flatpak-helper`, `.dbus-proxy` or `.flatnix`. `dev` mode
-  only for `/dev/*`. Paths are canonicalized first (`//`, `/./`, `/var/run`
-  → `/run`, `/run/user/<n>` → `$XDG_RUNTIME_DIR`). The modules refuse more
+  only for `/dev/*`. Paths are canonicalised first (`//`, `/./`; `/var/run`
+  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules refuse more
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
   `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
@@ -2099,59 +2195,59 @@ X server's abstract socket stays reachable. Dry runs print the decision as
 
 ### 6.12 Processes, signals, exit status and the terminal
 
-`flatpak run` execs bwrap in the foreground (no `--die-with-parent`, no
+`flatpak run` execs `bwrap` in the foreground (no `--die-with-parent`, no
 `--new-session`; `TIOCSTI`/`TIOCLINUX` are blocked by seccomp instead), and
 since 1.18.4 it first moves itself into a new process group so that
 `kill(0, sig)` from the sandbox cannot reach processes outside it
-(CVE-2026-97029). A process that changes its group and then execs bwrap
+(CVE-2026-97029). A process that changes its group and then execs `bwrap`
 breaks the usual process contract with its caller:
 
 * `timeout`, a shell without job control or a terminal's ^C signal the
-  caller's process group, which no longer contains the sandbox; the outer
-  bwrap gets only signals sent to its own pid and dies of them, and bwrap
-  forwards nothing, so the app keeps running in its pid namespace while
-  the caller sees bwrap's death (observed: apps outliving `timeout 25`; a
+  caller's process group, which no longer contains the sandbox. The outer
+  `bwrap` gets only signals sent to its own pid and dies of them, and `bwrap`
+  forwards nothing. So the app keeps running in its pid namespace while
+  the caller sees `bwrap`'s death. Observed: apps outliving `timeout 25`; a
   later launch of a single-instance app such as Firefox then hands its
-  arguments to the leftover instance over D-Bus and exits 0);
-* a terminal program is no longer in the terminal's foreground group, so
+  arguments to the leftover instance over D-Bus and exits 0.
+* A terminal program is no longer in the terminal's foreground group, so
   its first read of stdin stops it (SIGTTIN) and the caller hangs.
 
-flatnix-run therefore keeps the caller's process group and supervises bwrap
+flatnix-run therefore keeps the caller's process group and supervises `bwrap`
 (`launcher/src/run/supervise.rs`):
 
-1. **Process group.** The child execs bwrap in a new process group (the
+1. **Process group.** The child execs `bwrap` in a new process group (the
    CVE mitigation is kept: the launcher and its callers are outside it). If
    the launcher was in its controlling terminal's foreground group, that
    group becomes the foreground group (`tcsetpgrp`), so a TUI app reads and
    receives ^C, ^\ and ^Z directly; the terminal is handed back when the
-   sandbox exits. bwrap runs without `--new-session`, so the app keeps its
+   sandbox exits. `bwrap` runs without `--new-session`, so the app keeps its
    controlling terminal.
 2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
    SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
    process group, SIGCONT too (after handing the terminal back if the
    launcher is in the foreground). A signal the caller left ignored stays
    ignored and is inherited, as it would be across exec. SIGKILL cannot be
-   forwarded: like SIGKILL to `flatpak run`'s bwrap, it leaves the app
+   forwarded: like SIGKILL to `flatpak run`'s `bwrap`, it leaves the app
    running.
-3. **Outliving bwrap.** A signal kills the outer bwrap, but the app may
+3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
    (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it,
    and it returns only when that has exited. It waits only for members of
-   the sandbox's process group (bwrap and that pid 1), not for children it
+   the sandbox's process group (`bwrap` and that pid 1), not for children it
    inherited from its caller across exec. An ignored SIGCHLD (which would
    make the kernel discard their status) is reset in the launcher and
-   restored for bwrap. The caller's "the launcher exited" therefore always
+   restored for `bwrap`. The caller's "the launcher exited" therefore always
    means "the sandbox exited" (except after SIGKILL). Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
-4. **Job control.** When bwrap stops with a job-control signal (^Z or
+4. **Job control.** When `bwrap` stops with a job-control signal (^Z or
    SIGTSTP to the sandbox's group, SIGTTIN, SIGTTOU), the launcher takes the
    terminal back and stops itself with SIGSTOP, so the shell sees a stopped
    job; `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
    the sandbox does not leave the launcher stopped.
-5. **Exit status.** bwrap's exit status (the app's code, or 128+N if the
-   app died of signal N). If bwrap itself was killed, the exit code of the
-   reparented sandbox pid 1, which is what bwrap would have reported; if
+5. **Exit status.** `bwrap`'s exit status (the app's code, or 128+N if the
+   app died of signal N). If `bwrap` itself was killed, the exit code of the
+   reparented sandbox pid 1, which is what `bwrap` would have reported; if
    that is unavailable, the launcher dies of the same signal (no core
    dump), so the caller sees the same wait status as with an exec.
 6. **Landlock** (§6.9). The child's last steps before `execve(bwrap)` are
@@ -2161,9 +2257,9 @@ flatnix-run therefore keeps the caller's process group and supervises bwrap
    so forwarding signals into the sandbox (outside in) keeps working, and
    kernel-generated signals (SIGCHLD to the launcher, terminal signals) are
    not scoped. Inside, `kill(0, sig)` still reaches the sandbox's own group.
-7. **Descriptors.** After bwrap has exec'd (reported over a CLOEXEC pipe;
+7. **Descriptors.** After `bwrap` has exec'd (reported over a CLOEXEC pipe;
    an `execve` failure is still exit 126) the launcher closes every fd it
-   passed to bwrap and the per-app lock, so the D-Bus proxy (whose sync fd
+   passed to `bwrap` and the per-app lock, so the D-Bus proxy (whose sync fd
    the sandbox holds) exits with the sandbox, not with the launcher.
 
 The systemd scope (§6.10) is created before the fork and contains the
@@ -2181,8 +2277,8 @@ through the Settings portal, but no theme files: GTK themes come from
 or `~/.themes` only with a `--filesystem` grant. flatnix has no extensions,
 so with `options.hostTheming` (module option `security.flatnix.hostTheming`,
 default `true`, per app `apps.<name>.hostTheming`) the launcher shows the
-host's own theming read-only. This is more permissive than Flatpak; with
-`false` the sandbox is exactly as without the feature. Nothing is cached:
+host's own theming read-only. This is more permissive than Flatpak. With
+`false` the sandbox is the same as without the feature. Nothing is cached:
 everything is read at each launch.
 
 **Themes** (step K, one read-only bind each; see *Mounting* below):
@@ -2227,7 +2323,7 @@ after itself is covered, whatever it is.
 The app's own directory of that name is hidden while host theming is on
 (the host's read-only files win) and is never modified; the launcher
 creates it (empty, without following symlinks, like `flatpak_ensure_data_dir`)
-when it is missing, since bwrap needs a mount point. That empty directory is
+when it is missing, since `bwrap` needs a mount point. That empty directory is
 the only write on the host, the same one Flatpak's
 `--filesystem=xdg-config/gtk-4.0:ro` grant causes. A directory that an
 `xdg-config/<name>[/…]` grant already brings in is left to the grant.
@@ -2297,7 +2393,7 @@ since Qt 6.5, follows the Settings portal's `color-scheme`.
 path in the store or below the realpath of `$XDG_DATA_HOME/themes`,
 `~/.themes`, `$XDG_DATA_HOME/icons` or `~/.icons` (for a configuration
 directory: also below `$XDG_CONFIG_HOME` for the directory itself, and
-within the directory for its entries). Anything else, e.g. `~/.themes/x ->
+within the directory for its entries). Anything else, for example `~/.themes/x ->
 ~/.ssh` or a dotfile manager's `~/.config/gtk-4.0 -> ~/dotfiles/gtk-4.0`,
 is refused with a warning. Hidden entries are skipped. Theme directories in
 the home are bound whole once resolved, so links inside them may dangle.
@@ -2305,12 +2401,12 @@ the home are bound whole once resolved, so links inside them may dangle.
 **Mounting.** A source in the store is bound by path (`--ro-bind`; the
 store is immutable). Every other source lies in a directory of the user's
 that an app may be allowed to write (`~/.themes:create` is a Flathub
-permission), and bwrap resolves a path again when it mounts, later: an app
+permission), and `bwrap` resolves a path again when it mounts, later: an app
 could swap a checked entry for a symlink to any host path (the runtime
 directory with the session bus socket) in between. So such a source is
 opened when it is checked, component by component without following any
 symlink, must be a directory or a regular file (`fstat`), and is bound with
-`--ro-bind-fd`: bwrap mounts that very file and verifies it did. A source
+`--ro-bind-fd`: `bwrap` mounts that very file and verifies it did. A source
 in, below or above `$XDG_RUNTIME_DIR` (as given and its realpath) is never
 mounted, and at most 512 such fds are used per launch. Configuration files
 are read the same way (no symlink followed, `O_NONBLOCK`, regular files of
@@ -2320,7 +2416,7 @@ at most 1 MiB only), so a file swapped for a FIFO cannot block the launcher.
 What becomes readable is theme data and toolkit settings; a GTK 3 theme's
 or the user's `settings.ini` can name GTK modules (`gtk-modules`), but only
 by paths that exist inside the sandbox. The paths are resolved by the
-launcher and handed to bwrap by name, as for the icon directories (§6.4): an
+launcher and handed to `bwrap` by name, as for the icon directories (§6.4): an
 app that can swap them in between needs write access to the user's theme or
 configuration directories, which already lets it change what unsandboxed
 GTK applications load. Qt plugins are code that runs inside the app's
@@ -2337,17 +2433,17 @@ package list). Covered by `vm-theming` (tests/vm/theming.nix) and
 When the profile's `fhs.rootfs` is set, step A emits, after the store
 binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
 
-| nixpkgs FHS bwrap | flatnix FHS mode |
+| nixpkgs FHS `bwrap` | flatnix FHS mode |
 |---|---|
 | `--bind /nix /nix` | only the closure (I5 unchanged) |
 | each top-level entry of the root except `etc`: `--ro-bind` or `--symlink` | the same for `usr`, `bin`, `sbin`, `lib`, `lib32`, `lib64`, `libexec`, `opt`; other entries (`nix-support`, …) are not mounted |
-| `rootfs/etc/*` except `fonts`, `ssl` | the same, except the names flatnix synthesizes (`passwd`, `group`, `nsswitch.conf`, `machine-id`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `localtime`, `timezone`, `zoneinfo`, `os-release`, `fonts`, `ssl`, `pki`, `pkcs11`, `ca-certificates`, `asound.conf`, `alsa`, `ld.so.conf`, `ld.so.cache`), which keep flatnix's content or stay absent; links become `--symlink <root>/etc/<name> /etc/<name>` |
-| host `/etc` at `/.host-etc`, links for `static`, `nix`, `shadow`, `sudoers`, `pam.d`, `profiles`, … | **none**: no host `/etc` beyond the synthesized set (§6.3 B) |
-| every other host top-level directory `--bind` (`/home`, `/mnt`, …) | **none**: the profile's filesystems decide |
+| `rootfs/etc/*` except `fonts`, `ssl` | the same, except the names flatnix synthesises (`passwd`, `group`, `nsswitch.conf`, `machine-id`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `localtime`, `timezone`, `zoneinfo`, `os-release`, `fonts`, `ssl`, `pki`, `pkcs11`, `ca-certificates`, `asound.conf`, `alsa`, `ld.so.conf`, `ld.so.cache`), which keep flatnix's content or stay absent; links become `--symlink <root>/etc/<name> /etc/<name>` |
+| host `/etc` at `/.host-etc`, links for `static`, `nix`, `shadow`, `sudoers`, `pam.d`, `profiles`, … | none: no host `/etc` beyond the synthesised set (§6.3 B) |
+| every other host top-level directory `--bind` (`/home`, `/mnt`, …) | none: the profile's filesystems decide |
 | `--dev-bind /dev /dev`, `--proc /proc` | flatnix's `/dev` per `devices`, its `/proc` |
 | `--tmpfs /etc` + `container-init` writing `/etc/ld.so.conf`, running `ldconfig` | `--ro-bind-data /etc/ld.so.conf` (`fhs.ldSoConf`), `--size 16777216 --tmpfs /run/flatnix/fhs` (writable, a separate mount, so it stays writable after `--remount-ro /`), `--symlink /run/flatnix/fhs/ld.so.cache /etc/ld.so.cache`; the init script runs `ldconfig` |
 | `--tmpfs <glibc>/etc`, `ld.so.conf`/`ld.so.cache` links, `--ro-bind <glibc>/etc/rpc`, `--remount-ro <glibc>/etc` (64- and 32-bit glibc) | the same for each `fhs.glibcEtc` entry (must be `<closure path>/etc`), also in a Spawn relaunch with a caller-supplied `/usr` (docs/spawn.md §5.3), where the links lead to that container's `/etc`. Links, never copies: the glibc reads whatever `/etc/ld.so.cache` the running container has. The only mounts onto store subpaths: read-only, nothing from the host; the VM invariant checker allows exactly these |
-| the package's `extraBwrapArgs` (any, e.g. a zone database bind onto `/usr/share/zoneinfo`) | **never applied** (§5.10). Step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; `/etc` is read-only, and nothing is mounted onto the root's `/usr`, so a program that reads the host database from `/usr/share/zoneinfo` needs `apps.<name>.extraBinds` |
+| the package's `extraBwrapArgs` (any, e.g. a zone database bind onto `/usr/share/zoneinfo`) | never applied (§5.10). Step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; `/etc` is read-only, and nothing is mounted onto the root's `/usr`, so a program that reads the host database from `/usr/share/zoneinfo` needs `apps.<name>.extraBinds` |
 | `--tmpfs /tmp` (privateTmp), `--chdir`, `--die-with-parent`, `--unshare-*` | flatnix's per-app `/tmp`, namespaces and cwd rules |
 | X11 socket guessing | flatnix's X11 handling (§6.9) |
 
@@ -2410,15 +2506,19 @@ Decision per invocation (argv without argv[0]):
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
    `/var/lib/flatpak`, `installations.d`) goes to the real flatpak, if
    there is one: `flatpak run <id>` is the real app's (its exports call
-   it; flatnix's entries call flatnix-run). Otherwise
-   the options are checked (README, "Background apps,
-   autostart and launchers"; anything not honoured exactly is 125, and so
-   is `--file-forwarding`, see below), then the launching entry (below);
-   then `exec flatnix-run --profile <realpath> -- <cmd> <args…>`, where
-   `<cmd>` is `--command` (a program name or an absolute path without
-   `.`/`..`; flatnix-run's acceptance rule then requires it in the
-   closure, §2 of profile-schema.md), else `command.default` when there
-   are arguments; with neither, flatnix-run runs `command.default`.
+   it; flatnix's entries call flatnix-run). Otherwise the shim checks, in
+   this order:
+   * the options
+     ([Background apps, autostart and launchers](desktop-integration.md#background-apps-autostart-and-launchers)).
+     Anything not honoured exactly exits 125, and so does
+     `--file-forwarding` (see below);
+   * the launching entry (below).
+
+   Then it runs `exec flatnix-run --profile <realpath> -- <cmd> <args…>`.
+   `<cmd>` is the `--command` value (a program name or an absolute path
+   without `.` or `..`; flatnix-run's acceptance rule then requires it in
+   the closure, profile-schema.md §2), else `command.default` when there
+   are arguments. With neither, flatnix-run runs `command.default`.
 4. Anything else: `exec` the real flatpak with the argv unchanged (the
    configured one, else the first `flatpak` in `PATH`, then
    `/run/current-system/sw/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`,
@@ -2452,20 +2552,23 @@ launcher splits it into words. It:
   (DynamicLauncher rejects it in the app's `Exec`, Background never adds
   it); flatnix's own desktop entries call flatnix-run directly.
 * binds the invocation to the desktop entry the process was started from,
-  if it can tell: GLib's `GIO_LAUNCHED_DESKTOP_FILE` (the portal's
-  `Launch`, `gio launch`, GLib-based shells), whatever
-  `GIO_LAUNCHED_DESKTOP_FILE_PID` says (an entry with `Terminal=true`,
-  which the portal keeps, runs the line in the terminal's child; flatnix-run
-  unsets both variables in its sandboxes), and a
-  systemd-xdg-autostart-generator unit (`app-<id>@autostart.service` in
-  `/proc/self/cgroup`; `<id>.desktop` is read from `$XDG_CONFIG_HOME`,
-  then `$XDG_CONFIG_DIRS`, `autostart/`, the generator's order). If that
-  entry has `X-Flatpak` or `X-XDP-Autostart` (the portals write both), the
-  invocation must be `flatpak run` of that app, else 125, before anything
-  else is decided: also when the requested app is not a flatnix app, for
-  other subcommands and with `hostFlatpak = "yield"`. An entry that cannot be read, or whose keys
-  name two apps, is refused. Entries without either key (the user's own, a
-  terminal's) bind nothing.
+  if it can tell. It recognises two signals:
+  - GLib's `GIO_LAUNCHED_DESKTOP_FILE` (the portal's `Launch`,
+    `gio launch`, GLib-based shells), whatever
+    `GIO_LAUNCHED_DESKTOP_FILE_PID` says. An entry with `Terminal=true`,
+    which the portal keeps, runs the line in the terminal's child.
+    flatnix-run unsets both variables in its sandboxes.
+  - a systemd-xdg-autostart-generator unit (`app-<id>@autostart.service`
+    in `/proc/self/cgroup`). `<id>.desktop` is read from
+    `$XDG_CONFIG_HOME`, then `$XDG_CONFIG_DIRS`, `autostart/`, in the
+    generator's order.
+
+  If that entry has `X-Flatpak` or `X-XDP-Autostart` (the portals write
+  both), the invocation must be `flatpak run` of that app, else 125. This
+  is decided before anything else: also when the requested app is not a
+  flatnix app, for other subcommands, and with `hostFlatpak = "yield"`. An
+  entry that cannot be read, or whose keys name two apps, is refused.
+  Entries without either key (the user's own, a terminal's) bind nothing.
 * reads entries exactly as GLib does (`KeyFile::parse_strict`, checked
   against `g_key_file_load_from_data` with random files): only GLib's ASCII
   whitespace (` \t\n\f\r`) is stripped, a group header is `[name]`
@@ -2474,31 +2577,34 @@ launcher splits it into words. It:
   with a key that only looks like `X-Flatpak`/`X-XDP-Autostart` (another
   group, a locale, other case, Unicode spaces) is refused.
 * without a binding entry (no signal, or entries that name no app),
-  checks the line itself if it has the portals' form: `run` and then a word
-  starting with `--command=`. `rewrite_commandline` writes exactly that for
-  every app command line with words, and every launcher's parser examined (GLib, rofi,
-  Quickshell, Noctalia, fuzzel, KIO, `sh`) keeps that word at the start of
-  the second argument, however it splits the rest. Such a line runs only
-  if it is the line of an entry the portals wrote for the requested app Y:
-  `<config home>/autostart/Y.desktop` (the one the generator would use) or
+  checks the line itself if it has the portals' form: `run` and then a
+  word starting with `--command=`. `rewrite_commandline` writes exactly
+  that for every app command line with words. Every launcher's parser
+  examined (GLib, rofi, Quickshell, Noctalia, fuzzel, KIO, `sh`) keeps that
+  word at the start of the second argument, however it splits the rest.
+
+  Such a line runs only if it is the line of an entry the portals wrote for
+  the requested app Y: `<config home>/autostart/Y.desktop` (the one the
+  generator would use) or
   `<data home>/xdg-desktop-portal/applications/Y.*.desktop` (the portal's
-  own directory), whose `X-Flatpak`/`X-XDP-Autostart` is Y (the file name
-  alone does not bind). The entry's `Exec` is split like
+  own directory), whose `X-Flatpak` or `X-XDP-Autostart` is Y. The file
+  name alone does not bind. The entry's `Exec` is split like
   `g_shell_parse_argv` (`gshell.rs`, the inverse of the portal's
-  `g_shell_quote`); it must be `flatpak run`, options and Y without field
+  `g_shell_quote`). It must be `flatpak run`, options and Y without field
   codes, and the invocation must have these words exactly, then the app's
-  words: a whole-word field code (the portal writes `'%u'`) matches
+  words. A whole-word field code (the portal writes `'%u'`) matches
   nothing, one empty word (GLib) or itself (a launcher that keeps quoted
-  codes); a code inside a word is empty or kept. Lines of other forms pass
-  (no portal writes them). This makes the check independent of the
-  launcher (Quickshell, rofi launching from a key file without a variable,
-  dex): words that are not the line of an entry of the app they name are
-  refused. Cost: a user's own
-  `flatpak run --command=X Y` from a shell has the same form and is
-  refused (125, with a hint): `flatpak run --user --command=X Y` (or
-  `--system`; both ignored for a flatnix app) runs it. A launcher without a
-  signal that fills a file, URI, name or icon into a field code is refused
-  too (rare for these entries).
+  codes). A code inside a word is empty or kept. Lines of other forms pass
+  (no portal writes them).
+
+  This makes the check independent of the launcher (Quickshell, rofi
+  launching from a key file without a variable, dex): words that are not
+  the line of an entry of the app they name are refused. Cost: a user's
+  own `flatpak run --command=X Y` from a shell has the same form and is
+  refused (125, with a hint). `flatpak run --user --command=X Y` (or
+  `--system`; both are ignored for a flatnix app) runs it. A launcher
+  without a signal that fills a file, URI, name or icon into a field code
+  is refused too (rare for these entries).
 
 A line the shim runs for a flatnix app therefore gives it nothing that its
 own `--command` (inside its closure) and arguments do not already give.
@@ -2516,7 +2622,6 @@ Covered by `cargo test` (`keyfile`, `gshell`, `shim::tests`,
 and launchers without a signal) and `vm-background-flatpak` (also a
 `flatpak` in the user's profile).
 
----------------------------------------------------------------------------
 ### 6.16 Effective permissions (`--show-permissions`, `--file-access`)
 
 `flatnix-run --show-permissions` prints the permissions a launch of the app
@@ -2537,11 +2642,11 @@ the app's `~/.var/app/<appId>` visible and the other directories Flatpak
 hides hidden. flatnix's `extraBinds` count too (a bind of a path to itself
 decides for what is below it). [+] So do the previous data directories of
 an app Flathub renamed (`docs/updates.md` §3.2, computed without moving
-anything), which a launch exposes read-write; Flatpak's `--file-access`
-leaves them out although its launches expose them too. The read-only Nix store paths of the app
-and document-portal access are not covered (Flatpak's answer does not
-cover the runtime either). cli profiles are refused: what they see depends
-on the project directory.
+anything), which a launch exposes read-write. Flatpak's `--file-access`
+leaves them out, although its launches expose them too. The read-only Nix
+store paths of the app and document-portal access are not covered
+(Flatpak's answer does not cover the runtime either). CLI sandbox profiles
+are refused: what they see depends on the project directory.
 
 The app is named either by `--profile <profile.json>` or by app ID. An app
 ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
@@ -2560,173 +2665,186 @@ wrapper's `exec` line names it) for such an app.
 
 | area | status | detail |
 |---|---|---|
-| namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | **exact** | |
-| seccomp filter (16 variants) | **exact** (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent) |
-| /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | **exact** | numeric IDs shared with real Flatpak |
-| D-Bus proxy (wrapper bwrap, rules, sync fd, sockets) | **exact**, except the portal call rule | the session bus's portal rule is an allow-list without `org.freedesktop.portal.DynamicLauncher` unless the app opts in (`options.dynamicLauncher`, §6.7); [+] the proxy ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7) |
-| sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | **exact** | |
-| X11 next to Wayland | **stricter** (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland` (X11-only clients without Wayland window code keep X11: exact); `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
-| abstract unix sockets and signals | **stricter** (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |
-| devices: dri (incl. nvidia nodes), input, usb, kvm, shm, all; /dev/ntsync | **exact** | |
-| filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | **exact** | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths |
-| `filesystems=host` / `host-root` | **stricter** | the guarded runtime dirs above are masked with a tmpfs under `/run/host/root`. As in Flatpak, the raw `bus` and `wayland-*` sockets in the runtime dir stay reachable through `host-root`: an app granted `host` or `host-root` is not meaningfully sandboxed |
-| proxy's `/.flatpak-info` | **exact** | `--perms 0600 --file` only (flatpak-run-dbus.c); the app's copy also gets `--ro-bind-data` (I3) |
-| document portal by-app bind, file forwarding | **exact** | |
-| process handling | **different** | launcher stays as a supervisor in the caller's process group: signals forwarded to the sandbox's group, terminal foreground handed over, waits for the sandbox's pid 1, exit status kept (§6.12); Flatpak execs bwrap after `setpgid` |
-| systemd scope | **different** | name `app-flatnix-…`; skipped inside `.service` |
-| `/usr` (runtime) and `/app` | **different** | the store closure at its own paths; `/bin/sh` and `/usr/bin/env` symlinks; there is no `/usr/bin`, `/lib` or `/app` |
-| `buildFHSEnv` packages | **flatnix-only** (FHS mode) | their FHS root inside the one sandbox, no host `/etc` or directories, their own bwrap options not applied (§5.10, §6.14) |
-| `/etc` | **different** | a synthesized minimal set (§6.3 B) instead of the runtime's /etc |
-| ld.so.conf / ld.so.cache, extensions, `[Extension …]` | **omitted** | not needed with Nix |
-| GL extension | **adapted** | host `/run/opengl-driver` (+32) and its closure, always mounted |
-| fonts, icons | **adapted** | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
-| ALSA configuration | **different** | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
-| end-of-life apps, eol-rebase | **exact** (data migration) / **different** (notices) | renamed apps get the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
-| permission changes on update | **different** | no "Proceed?" prompt (a declarative switch has no point at which to ask): activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
-| app ID matching | **flatnix-only** | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
-| what a package exports to the host | **stricter** | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
-| Flatpak override files | **restrictions only** | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |
-| `flatpak info --show-permissions`, `--file-access` | **same output** | `flatnix-run --show-permissions` / `--file-access`, with every override applied (§6.16) |
-| icon themes from the user's Nix profiles | **flatnix-only** | mounted under `/run/host/profile-share`; their package list is not exposed (§6.4) |
-| runtime `[Environment]` | **omitted** | layout-specific |
-| app `[Environment]` values pointing at `/app`, `/usr`, `/run/host` | **dropped** | unless overridden |
-| host environment | **stricter** | allowlist instead of a leak |
-| `XDG_SESSION_TYPE` | **different** | names the only display in the sandbox (`x11` or `wayland`) when there is exactly one; Flatpak passes the host's value, on which Chromium up to 156 picks a display it cannot reach (§6.6 step 6) |
-| writable root | **stricter** | `--remount-ro /`, `$HOME` as a tmpfs |
-| dconf defaults/locks (`[X-DConf]` effects) | **not in v1** | the group is still written to .flatpak-info |
-| p11-kit forwarding | **exact if** flatpak-session-helper is available, else omitted | |
-| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | **supported** for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
-| Background portal autostart, background monitor, dynamic-launcher portal | **exact** through the `flatpak` shim (§6.15); the dynamic-launcher portal only for apps that opt in (`options.dynamicLauncher`, §6.7) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). **Stricter**: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |
+| namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | exact | |
+| seccomp filter (16 variants) | exact (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent) |
+| /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | exact | numeric IDs shared with real Flatpak |
+| D-Bus proxy (wrapper `bwrap`, rules, sync fd, sockets) | exact, except the portal call rule | the session bus's portal rule is an allow-list without `org.freedesktop.portal.DynamicLauncher` unless the app opts in (`options.dynamicLauncher`, §6.7); [+] the proxy ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7) |
+| sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | exact | |
+| X11 next to Wayland | stricter (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland` (X11-only clients without Wayland window code keep X11: exact); `deny` removes X11; `flatpak` is exact (§5.3, §6.9) |
+| abstract unix sockets and signals | stricter (Linux 6.12+) | Landlock scopes both to the sandbox: with `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network; two instances of a network app cannot reach each other's abstract sockets. Without Landlock: exact, with a launch warning when an X11 policy withheld X11; under `x11 = "deny"` a network app refuses to start instead (§6.9) |
+| devices: dri (incl. nvidia nodes), input, usb, kvm, shm, all; /dev/ntsync | exact | |
+| filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | exact | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths |
+| `filesystems=host` / `host-root` | stricter | the guarded runtime directories above are masked with a tmpfs under `/run/host/root`. As in Flatpak, the raw `bus` and `wayland-*` sockets in the runtime dir stay reachable through `host-root`: an app granted `host` or `host-root` is not meaningfully sandboxed |
+| proxy's `/.flatpak-info` | exact | `--perms 0600 --file` only (flatpak-run-dbus.c); the app's copy also gets `--ro-bind-data` (I3) |
+| document portal by-app bind, file forwarding | exact | |
+| process handling | different | launcher stays as a supervisor in the caller's process group: signals forwarded to the sandbox's group, terminal foreground handed over, waits for the sandbox's pid 1, exit status kept (§6.12); Flatpak execs `bwrap` after `setpgid` |
+| systemd scope | different | name `app-flatnix-…`; skipped inside `.service` |
+| `/usr` (runtime) and `/app` | different | the store closure at its own paths; `/bin/sh` and `/usr/bin/env` symlinks; there is no `/usr/bin`, `/lib` or `/app` |
+| `buildFHSEnv` packages | flatnix-only (FHS mode) | their FHS root inside the one sandbox, no host `/etc` or directories, their own `bwrap` options not applied (§5.10, §6.14) |
+| `/etc` | different | a synthesised minimal set (§6.3 B) instead of the runtime's /etc |
+| ld.so.conf / ld.so.cache, extensions, `[Extension …]` | omitted | not needed with Nix |
+| GL extension | adapted | host `/run/opengl-driver` (+32) and its closure, always mounted |
+| fonts, icons | adapted | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
+| ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
+| end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
+| permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
+| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
+| what a package exports to the host | stricter | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
+| Flatpak override files | restrictions only | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |
+| `flatpak info --show-permissions`, `--file-access` | same output | `flatnix-run --show-permissions` / `--file-access`, with every override applied (§6.16) |
+| icon themes from the user's Nix profiles | flatnix-only | mounted under `/run/host/profile-share`; their package list is not exposed (§6.4) |
+| runtime `[Environment]` | omitted | layout-specific |
+| app `[Environment]` values pointing at `/app`, `/usr`, `/run/host` | dropped | unless overridden |
+| host environment | stricter | allowlist instead of a leak |
+| `XDG_SESSION_TYPE` | different | names the only display in the sandbox (`x11` or `wayland`) when there is exactly one; Flatpak passes the host's value, on which Chromium up to 156 picks a display it cannot reach (§6.6 step 6) |
+| writable root | stricter | `--remount-ro /`, `$HOME` as a tmpfs |
+| dconf defaults/locks (`[X-DConf]` effects) | not implemented | the group is still written to .flatpak-info |
+| p11-kit forwarding | exact if flatpak-session-helper is available, else omitted | |
+| `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | supported for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
+| Background portal autostart, background monitor, dynamic-launcher portal | exact through the `flatpak` shim (§6.15); the dynamic-launcher portal only for apps that opt in (`options.dynamicLauncher`, §6.7) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). Stricter: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |
 | Chromium/Electron inner sandbox | see §9.2 | Chromium- and Electron-based apps keep their internal sandbox through zypak and Spawn when Spawn is available (§9.2); otherwise browsers are not wrapped and Electron apps get `ELECTRON_DISABLE_SANDBOX=1` (§8.3); the report says which, and why (§5.4) |
-| theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | **not available** | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
-| host themes, toolkit configuration, Qt theme plugins | **more permissive** (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
-| `flatpak run --command` for a flatnix app | **exact** through the `flatpak` shim (§6.15) | the command must be in the app's closure; from a shell, with another option first (`--user`): `run --command=…` alone is the portals' form, which runs only as a portal-written line |
-| `flatpak run --file-forwarding` for a flatnix app | **refused** by the shim (125) | no portal writes it (§6.15); flatnix's own desktop entries forward files through flatnix-run |
-| `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | **unsupported** (refused by the shim, 125; `--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
+| theme extensions (`org.gtk.Gtk3theme.*`, Kvantum, qt5ct) | not available | replaced by host theming; with it off, host `QT_STYLE_OVERRIDE`/`QT_QPA_PLATFORMTHEME` are passed (as in Flatpak) but the plugins are only there if the app's closure has them |
+| host themes, toolkit configuration, Qt theme plugins | more permissive (`options.hostTheming`, default on) | the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` (and the selected Qt configuration) read-only, and the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13); off = Flatpak, where they need a `--filesystem` grant or an extension |
+| `flatpak run --command` for a flatnix app | exact through the `flatpak` shim (§6.15) | the command must be in the app's closure; from a shell, with another option first (`--user`): `run --command=…` alone is the portals' form, which runs only as a portal-written line |
+| `flatpak run --file-forwarding` for a flatnix app | refused by the shim (125) | no portal writes it (§6.15); flatnix's own desktop entries forward files through flatnix-run |
+| `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | unsupported (refused by the shim, 125; `--sandbox` through Spawn: see above) | v2 design for Spawn and sub-sandboxes: §9 and `docs/spawn.md`; other items: `docs/roadmap-v2.md` |
 
----------------------------------------------------------------------------
-## 8. Open risks / verification items for builders
+## 8. Open risks and verification items
 
-1. dbus-broker vs dbus-daemon precedence for duplicate session service names
-   (the wrapped copy in sw/ against a raw copy in `services.dbus.packages`).
-   Mitigation: also apply `wrap` to `services.dbus.packages`
-   (`security.flatnix.wrapServicePackages`, default true). The VM test must
-   check both implementations.
+1. dbus-broker and dbus-daemon may order duplicate session service names
+   differently (the wrapped copy in `sw/` against a raw copy in
+   `services.dbus.packages`). Mitigation: `wrap` also applies to
+   `services.dbus.packages` (`security.flatnix.wrapServicePackages`,
+   default true). The VM tests check both implementations
+   (`vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`).
 2. The portal's systemd user environment must contain an `XDG_DATA_DIRS`
    that includes `/run/current-system/sw/share` and
-   `/etc/profiles/per-user/$USER/share`, or `<appId>.desktop` lookups fail
-   (this only degrades names and icons; it is not a security issue). The VM
+   `/etc/profiles/per-user/$USER/share`, or `<appId>.desktop` lookups fail.
+   This only degrades names and icons; it is not a security issue. The VM
    test asserts it.
-3. Chromium-family and Electron apps: there is no userns inside the sandbox
-   (`--disable-userns`, seccomp clone rule) and no setuid helper
-   (NoNewPrivs), so Chromium's own sandbox cannot start ("No usable
+3. Chromium-family and Electron apps: there is no user namespace inside
+   the sandbox (`--disable-userns`, seccomp clone rule) and no setuid
+   helper (NoNewPrivs), so Chromium's own sandbox cannot start ("No usable
    sandbox!"). Flathub uses zypak, which redirects it to
-   `org.freedesktop.portal.Flatpak` Spawn sub-sandboxes; flatnix does not
-   implement that portal. The builder detects them (`chromiumSandbox` in the
-   manifest, `CHECK` in the report) so that users are told at build time.
-   **v1:** the builder adds the layer `nix-electron:<base|program>` =
+   `org.freedesktop.portal.Flatpak` Spawn sub-sandboxes. With Spawn
+   enabled, flatnix does the same by default (§9.2, `vm-zypak`), which
+   keeps Chromium's per-process isolation. This item describes the
+   `chromiumSandbox = "disabled"` mode, which Electron apps use without
+   Spawn (browsers are then not wrapped). The builder detects these apps
+   (`chromiumSandbox` in the manifest, `CHECK` in the report), so users
+   are told at build time.
+
+   For Electron, the builder adds the layer `nix-electron:<base|program>` =
    `--env=ELECTRON_DISABLE_SANDBOX=1` after nix-overrides (so
-   `apps.<n>.environment` can unset it) when the Flathub entry's `base` is
-   `org.electronjs.Electron2.BaseApp` or a program the group runs is
-   Chromium's setuid-sandbox host that also reads
+   `apps.<n>.environment` can unset it). It does so when the Flathub
+   entry's `base` is `org.electronjs.Electron2.BaseApp`, or when a program
+   the group runs is Chromium's setuid-sandbox host and also reads
    `ELECTRON_DISABLE_SANDBOX` (spawn.md §6.5: names the engine code reads,
    never package or helper names). Cost: renderers lose Chromium's
    per-process isolation (namespaces and its seccomp-bpf layer); the outer
-   bwrap sandbox is unchanged. `vm-electron` checks element-desktop and
+   `bwrap` sandbox is unchanged. `vm-electron` checks element-desktop and
    signal-desktop; `vm-electron-inner-sandbox` shows that without the
-   variable they die at start. Chromium-family browsers (Chromium,
-   ungoogled-chromium, Brave, Chrome, Edge, Vivaldi) have no environment
-   switch and need `--no-sandbox` as an argument: the layer
-   `nix-chromium:<base|program>` (Flathub `base`
+   variable they die at start.
+
+   Chromium-family browsers (Chromium, ungoogled-chromium, Brave, Chrome,
+   Edge, Vivaldi) have no environment switch and need `--no-sandbox` as an
+   argument. The layer `nix-chromium:<base|program>` (Flathub `base`
    `org.chromium.Chromium.BaseApp`, or a setuid-sandbox host without
    Electron's switch) writes the profile field
    `command.extraArgs = ["--no-sandbox"]`, which the launcher inserts after
    the group's own programs only (profile-schema.md 2). `vm-electron` runs
-   nixpkgs' chromium as well; `vm-electron-inner-sandbox` starts its
+   nixpkgs' chromium as well. `vm-electron-inner-sandbox` starts its
    wrapper script through `flatnix-run` as an argument of its interpreter
    (not a group program, so no `--no-sandbox`), which then stops with
-   Chromium's FATAL "SUID sandbox helper" error. A setuid helper alone
-   (no host the group runs) and host code in a shared library (Qt
-   WebEngine, CEF) make nothing a Chromium app; the report's `CHECK` for
-   bundled `chrome-sandbox` files stays. The signals can be forged (§1). The manifest's `innerSandboxDisabled` and a
-   `CHECK` on the report's group line say which apps run without
-   Chromium's sandbox. This is the `chromiumSandbox = "disabled"` mode
-   since v2: with Spawn enabled the default is zypak, which keeps
-   per-process isolation (§9.2, `vm-zypak`); without Spawn, browsers are
-   not wrapped and Electron apps use this mode.
+   Chromium's FATAL "SUID sandbox helper" error.
+
+   A setuid helper alone (no host that the group runs) and host code in a
+   shared library (Qt WebEngine, CEF) do not make a Chromium app. The
+   report's `CHECK` for bundled `chrome-sandbox` files stays. The signals
+   can be forged (§1). The manifest's `innerSandboxDisabled` and a `CHECK`
+   on the report's group line say which apps run without Chromium's
+   sandbox.
 4. Heuristic ID matches (step 5) are not adopted (§5.2). Apps that only a
    heuristic would match get the strict profile under their own or a
-   synthesized ID; `system.build.flatnixReport` marks them `CHECK`, so users
+   synthesised ID; `system.build.flatnixReport` marks them `CHECK`, so users
    can add an alias or an `appId` override.
-5. Large closures (2000+ binds) cost about 50-100 ms of bwrap setup.
-   Acceptable for v1. `vm-sandbox` measured about 250 ms of startup for a
-   56-path group closure, proxy included. Measured on a NixOS desktop
-   (bwrap 0.13.1, warm host-closure cache, time from `flatnix-run` start to
-   exec inside the sandbox): 45-100 ms for gnome-calculator, GIMP and
-   LibreOffice (400-670 store mounts), against about 1 ms for a plain exec.
-   About 11 ms of that is the launcher (1-2 ms closure and bind computation,
-   about 5 ms for the D-Bus proxy to become ready), the rest is bwrap: about
-   50 µs and 30 syscalls per bind mount, linear in the number of mounts. The
+5. Large closures (2000+ binds) cost about 50-100 ms of `bwrap` setup.
+   flatnix accepts this cost. `vm-sandbox` measured about 250 ms of startup
+   for a 56-path group closure, proxy included.
+
+   Measured on a NixOS desktop (`bwrap` 0.13.1, warm host-closure cache,
+   time from `flatnix-run` start to exec inside the sandbox): 45-100 ms
+   for gnome-calculator, GIMP and LibreOffice (400-670 store mounts),
+   against about 1 ms for a plain exec. About 11 ms of that is the
+   launcher (1-2 ms closure and bind computation, about 5 ms for the D-Bus
+   proxy to become ready). The rest is `bwrap`: about 50 µs and 30
+   syscalls per bind mount, linear in the number of mounts. The
    host-closure graph (GPU driver, PipeWire for ALSA) is a third or more of
-   the mounts. The first launch after boot is 200-700 ms on such a host:
-   the cache (`$XDG_RUNTIME_DIR/.flatnix/cache`) is empty, the icon farm is
-   walked (about 190 ms for a large system profile) and, without
+   the mounts.
+
+   The first launch after boot takes 200-700 ms on such a host: the cache
+   (`$XDG_RUNTIME_DIR/.flatnix/cache`) is empty, the icon farm is walked
+   (about 190 ms for a large system profile) and, without
    `/etc/flatnix/host.json`, `nix-store -qR` runs for the host roots.
    `FLATNIX_DEBUG=1` prints millisecond timestamps for profiling.
+
    Two changes together cut the warm launch time by about 24 % in that
-   measurement, mostly by pruning host closures: the ALSA configuration
+   measurement, mostly by pruning host closures. The ALSA configuration
    and its closure (PipeWire's ALSA plugin, about 200 store paths) are only
-   bound for apps with sound access (§6.4, a deliberate deviation from
-   Flatpak, §7), and store roots skip the per-path `realpath()` once
-   `/nix/store` itself is known not to be a symlink. `vm-wayland` logs the
-   time to exec inside the sandbox for a small app closure.
+   bound for apps with sound access (§6.4; a difference from Flatpak,
+   §7). Store roots skip the per-path `realpath()` once `/nix/store`
+   itself is known not to be a symlink. `vm-wayland` logs the time to exec
+   inside the sandbox for a small app closure.
 
----------------------------------------------------------------------------
-## 9. v2: Spawn, sub-sandboxes, zypak and FHS apps
+## 9. Spawn, sub-sandboxes, zypak and FHS apps
 
-**Status:** §9.1 is implemented for **sandbox mode** (P1: instance
-records, `flatnix-spawn`, sub-sandboxes, module wiring; tested by
-`spawn-units` and `vm-spawn`) and **relaunch mode** (P3, spawn.md §13).
-§9.2 (zypak) is implemented (P0, P2: spawn.md §13; tested by
-`vm-zypak` and `vm-zypak-off`); §8.3 describes the `disabled` mode. §9.3
-(FHS mode, Steam) is implemented and tested offline by `vm-fhs-env` and
-`vm-steam-fhs`. The full design, the source
-analysis of the clients and the test plan are in
-[`docs/spawn.md`](spawn.md); this is the summary.
+This section summarises [`docs/spawn.md`](spawn.md), which has the full
+design, the source analysis of the clients and the test plan; spawn.md
+§13 has the implementation notes. Everything here is implemented:
+
+* Spawn sandbox mode and relaunch mode (§9.1), tested by `spawn-units`,
+  `vm-spawn` and `vm-spawn-intercept`;
+* zypak (§9.2), tested by `vm-zypak` and `vm-zypak-off`; §8.3 describes
+  the `disabled` mode;
+* FHS mode and Steam (§9.3), tested offline by `vm-fhs-env` and
+  `vm-steam-fhs`.
 
 ### 9.1 Spawn
 
-* `org.freedesktop.portal.Flatpak` stays owned by **upstream
-  flatpak-portal** (real Flatpak apps and the clients flatnix must support,
+* `org.freedesktop.portal.Flatpak` stays owned by upstream
+  flatpak-portal (real Flatpak apps and the clients flatnix must support,
   zypak and pressure-vessel, hard-code that name; xdg-dbus-proxy cannot
   rename). flatnix sets the portal's `FLATPAK` to a store program (a
-  compiled wrapper) running the launcher-crate binary **`flatnix-spawn`**. It builds the
-  sub-instance in-process for flatnix callers and `execv`s the real
-  `flatpak` unchanged for every other caller (spawn.md §2, §4.1). No own
-  D-Bus service (rejected alternatives: spawn.md §2.3).
+  compiled wrapper) running the launcher-crate binary `flatnix-spawn`.
+  `flatnix-spawn` builds the sub-instance in-process for flatnix callers
+  and `execv`s the real `flatpak` unchanged for every other caller
+  (spawn.md §2, §4.1). flatnix has no D-Bus service of its own (rejected
+  alternatives: spawn.md §2.3).
 * Wiring: by default flatnix runs flatpak-portal from `pkgs.flatpak` as
   `flatnix-flatpak-portal.service` with a D-Bus service file, for flatnix
   apps only; a Flatpak installation is not touched. Opt-in
   (`spawn.interceptFlatpakPortal`, needs `services.flatpak.enable`): a
   drop-in on the system's `flatpak-portal.service` instead. With
-  `services.flatpak.enable` and no choice, flatnix gives way (one bus
-  name): its service is not installed, Spawn is off
+  `services.flatpak.enable` and no choice, flatnix gives way, because
+  only one service can own the bus name and adding
+  `services.flatpak.enable` to a working configuration must not break its
+  build or activation. Its service is then not installed, Spawn is off
   (`spawn.available = false`) and a warning says what that affects and how
   to turn it on (spawn.md §2.2, §2.4). Standalone Home Manager does the
   same at activation when it finds a host Flatpak's portal.
-* Caller identity: the portal's proxy-pid → `/.flatpak-info` lookup (the
+* Caller identity: the portal's lookup from the proxy pid to `/.flatpak-info` (the
   I2 model), then `FLATNIX_INSTANCE_ID` from the caller instance's
-  `run-environ`, the `.ref` lock, `info`, a new per-instance record
+  `run-environ`, the `.ref` lock, `info`, a flatnix per-instance record
   `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`, and a pidfd check of the
   bwrapinfo child's `/.flatpak-info` (spawn.md §3).
-* Two modes: **sandbox** (`SANDBOX` flag: Flatpak's
+* Two modes: *sandbox* (`SANDBOX` flag: Flatpak's
   `flatpak_context_make_sandboxed` intersected with the caller's recorded
   permissions; no home, no app data, no bus, narrowed seccomp variant) and
-  **relaunch** (same app, same profile; optional `usr-fd`/`app-fd` with
+  *relaunch* (same app, same profile; optional `usr-fd`/`app-fd` with
   `/run/parent` for pressure-vessel). Per-profile permission
   `options.spawn = none | sandbox | all`, default `none` (zypak apps: at
   least `sandbox`; spawn.md §5.1).
-* New invariants (spawn.md §9.2):
+* Further invariants (spawn.md §9.2):
 
 | # | invariant |
 |---|---|
@@ -2749,14 +2867,15 @@ Flatpak's; processes Chromium starts unsandboxed (GPU, network service)
 stay in the app's sandbox, as on the host. Option
 `security.flatnix.chromiumSandbox.{browsers,electron}` =
 `zypak | disabled | unsandboxed-app` (per app:
-`apps.<name>.chromiumSandbox`). Owner-decided defaults: `zypak` for both
-when Spawn is enabled (since `vm-zypak` passed); without Spawn, browsers
-`unsandboxed-app` (build-time passthrough, reason `chromium-own-sandbox`)
-and Electron `disabled` (the §8.3 behaviour). Firefox stays sandboxed: its
-seccomp-bpf layer and file broker keep working inside flatnix (spawn.md §6).
-Its user, network and IPC namespaces and its `chroot` need the opt-in
-`apps.<name>.allowUserNamespaces` (I4, the `nsnomount` filter); README
-"Firefox-based browsers" weighs what that restores against what it costs.
+`apps.<name>.chromiumSandbox`). Defaults: `zypak` for both when Spawn is
+enabled; without Spawn, browsers `unsandboxed-app` (build-time
+passthrough, reason `chromium-own-sandbox`) and Electron `disabled` (the
+§8.3 behaviour). Firefox stays sandboxed: its seccomp-bpf layer and file
+broker keep working inside flatnix (spawn.md §6). Its user, network and
+IPC namespaces and its `chroot` need the opt-in
+`apps.<name>.allowUserNamespaces` (I4, the `nsnomount` filter).
+[Firefox-based browsers](apps.md#firefox-based-browsers) weighs what that
+restores against what it costs.
 
 **Chromium's process singleton** (`chrome/browser/process_singleton_posix.cc`;
 Electron's `app.requestSingleInstanceLock()`) works as in Flatpak, with
@@ -2776,7 +2895,7 @@ running process whose executable is named like Chromium's
 in Electron, so for an Electron app every such lock is orphaned), or when
 the pid is the starting process itself or one of its ancestors
 (`IsSameChromeInstance`). In a sandbox the app usually has the same pid in
-every run (bwrap's init is pid 1), so a stale lock usually names the
+every run (`bwrap`'s init is pid 1), so a stale lock usually names the
 starting process itself and is removed by the second rule; Flatpak has the
 same pid layout and the same outcome. Only a browser whose executable is
 named `chrome` and that finds the lock's pid taken by another `chrome`
@@ -2797,17 +2916,20 @@ that the lock stays behind, and starts the app again.
 ### 9.3 FHS mode and Steam
 
 `buildFHSEnv` packages (detected at evaluation time from
-`passthru.fhsenv`/`passthru.args`) are wrapped in **FHS mode**: flatnix
-mounts the package's FHS root itself in its single bwrap (closure-only
-store, flatnix's synthesized `/etc`, `ld.so.conf`/`ld.so.cache` on a small
-writable tmpfs, an init script that runs `ldconfig`, sources the root's
-`/etc/profile` and execs the run script); the package's own bubblewrap
-script never runs, its `extraBwrapArgs` are translated or dropped, and no
-host `/etc` or host top-level directory is bound (spawn.md §7). Steam runs
-as `com.valvesoftware.Steam` with Flathub's permissions (`devices=all`,
-`multiarch`, `bluetooth`, `devel`, `per-app-dev-shm`, `persistent=.`),
-and the 32-bit GPU closure; with the user's `apps.steam.spawn = "all"`
-(not derived from the app, spawn.md §5.1) pressure-vessel can start Steam
-Linux Runtime containers through Spawn with `usr-fd`. Steam has left
-the built-in excludes (spawn.md §7.8, §13); what stays untested offline is
-listed in spawn.md §10.5 and `tests/vm/README.md`.
+`passthru.fhsenv`/`passthru.args`) are wrapped in *FHS mode*: flatnix
+mounts the package's FHS root itself in its single `bwrap`. That means a
+closure-only store, flatnix's synthesised `/etc`, `ld.so.conf` and
+`ld.so.cache` on a small writable tmpfs, and an init script that runs
+`ldconfig`, sources the root's `/etc/profile` and execs the run script.
+The package's own bubblewrap script never runs, its `extraBwrapArgs` are
+never applied (§5.10), and no host `/etc` or host top-level directory is
+bound (spawn.md §7).
+
+Steam runs as `com.valvesoftware.Steam` with Flathub's permissions
+(`devices=all`, `multiarch`, `bluetooth`, `devel`, `per-app-dev-shm`,
+`persistent=.`) and the 32-bit GPU closure. With the user's
+`apps.steam.spawn = "all"` (not derived from the app, spawn.md §5.1),
+pressure-vessel can start Steam Linux Runtime containers through Spawn
+with `usr-fd`. Steam is not in the built-in excludes (spawn.md §7.8,
+§13). spawn.md §10.5 and `tests/vm/README.md` list what stays untested
+offline.

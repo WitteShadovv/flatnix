@@ -5,7 +5,7 @@ nix-bwrapper, from firejail, and from Flatpak. How these tools differ is
 in [`comparison.md`](comparison.md).
 
 Before and after every step, build the report and read its `CHECK` lines
-(README, "Quick start"):
+(see [Quick start](../README.md#quick-start)):
 
 ```sh
 nix build .#nixosConfigurations.myhost.config.system.build.flatnixReport
@@ -31,7 +31,7 @@ flatnix-migrate example ~/.config/example      # shows the plan, asks before cop
 It copies and never moves, keeps existing files unless you pass
 `--force`, and refuses paths the app reads from the host anyway. It knows
 nothing about particular apps: which paths an app uses is up to you. The
-full description is in the README, "Moving existing app data"; the code is
+full description is in [Moving existing app data](configuration.md#moving-existing-app-data); the code is
 `migrate/flatnix_migrate.py`.
 
 To try flatnix on one app before you turn it on for all of them, see
@@ -45,8 +45,7 @@ Use one sandbox per app. flatnix does not recognise a nixpak or
 nix-bwrapper wrapper as a sandbox. If it wraps one, the inner bubblewrap
 cannot set up its namespaces: flatnix starts the app with
 `--disable-userns`, and its seccomp filter blocks `unshare` and
-`clone(CLONE_NEWUSER)` (README, "Firefox-based browsers", "Gecko's content
-sandbox"). The app is therefore expected to fail at start.
+`clone(CLONE_NEWUSER)` ([Gecko's content sandbox](apps.md#geckos-content-sandbox)). The app is therefore expected to fail at start.
 
 For each app, choose one:
 
@@ -67,7 +66,7 @@ report.
 
 flatnix starts from the app's Flathub permissions (or the strict profile)
 and applies `security.flatnix.apps.<name>.permissions` on top, in the
-syntax of `flatpak override` (README, "Per-app overrides"). Often you need
+syntax of `flatpak override` ([Permission syntax](configuration.md#permission-syntax)). Often you need
 none of your old options. Compare with the report first, then add only
 what is missing.
 
@@ -99,12 +98,12 @@ Notes:
 - **Paths.** `extraBinds` takes absolute paths, `~/…` (your home) and
   `$XDG_RUNTIME_DIR/…`, expanded at launch. It refuses `/`, the whole home
   directory, `/run`, the runtime directory itself and the sandbox's own
-  sockets (README, "Per-app overrides"). nixpak's `sloth` values have no
+  sockets ([Permission syntax](configuration.md#permission-syntax)). nixpak's `sloth` values have no
   equivalent beyond these prefixes.
 - **X11.** nix-bwrapper's `sockets.x11` starts a separate
   `xwayland-satellite` for the app. flatnix's `--socket=x11` gives the
   host's X server instead, and the X11 policy may take it away again for
-  an app that also declares Wayland (README, "Threat model"). This is a
+  an app that also declares Wayland ([X11 policy](flatpak-comparison.md#x11-policy)). This is a
   step down for X11-only apps; see [`comparison.md`](comparison.md#x11-isolation).
 - **The app's data.** nixpak and nix-bwrapper keep data where your binds
   put it (nix-bwrapper's `mounts.sandbox` creates directories under
@@ -123,7 +122,7 @@ A firejail-wrapped program cannot run inside a flatnix sandbox. firejail
 is a setuid-root program, installed by `programs.firejail` as a wrapper in
 `/run/wrappers` ([nixpkgs firejail.nix][nx-firejail]). The flatnix sandbox
 does not contain `/run/wrappers`, and bwrap sets `no_new_privs`, so a
-setuid bit would have no effect there (README, "Known gaps", gamescope).
+setuid bit would have no effect there ([Gamescope](apps.md#gamescope)).
 
 For each app:
 
@@ -151,8 +150,7 @@ not tested; check the report if you keep firejail for other programs.
 
 A nixpkgs app that flatnix matches to a Flathub app gets that app's ID.
 It then shares `~/.var/app/<appId>` and the per-app runtime directories
-with the installed Flatpak of the same ID (README, "Known gaps", "Same app
-ID as an installed Flatpak"). No copy is needed: the flatnix app finds the
+with the installed Flatpak of the same ID ([Same app ID as an installed Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak)). No copy is needed: the flatnix app finds the
 Flatpak's settings and data where it left them.
 
 Check the version first. The Flathub build and the nixpkgs build are
@@ -165,7 +163,7 @@ back up `~/.var/app/<appId>` first.
 
 Override files written by `flatpak override`, Flatseal or nix-flatpak's
 `services.flatpak.overrides` still apply to the flatnix app, but only
-their restrictions. Their grants do not (README, "Per-app overrides";
+their restrictions. Their grants do not ([`flatpak override` and Flatseal files](configuration.md#flatpak-override-and-flatseal-files);
 [`architecture.md`](architecture.md) §6.11). Move every grant you rely on
 into `security.flatnix.apps.<name>.permissions`. A broken override file
 stops the launch with exit status 125, and so does one that cannot be read.
@@ -179,17 +177,15 @@ flatnix gives way:
   need the same bus name. Chromium-based browsers are then left
   unsandboxed by default and Electron apps run with Chromium's sandbox
   switched off. `security.flatnix.spawn.interceptFlatpakPortal = true`
-  brings Spawn back (README, "Known gaps", Spawn and Chromium;
+  brings Spawn back ([Chromium and Electron apps](apps.md#chromium-and-electron-apps);
   [`spawn.md`](spawn.md) §2.2; tests `vm-spawn-intercept`).
 - **The `flatpak` shim** is off. Autostart entries and launchers that
   flatnix apps create through portals then reach the real Flatpak and
-  fail. `flatpakShim.enable = true` turns it on (README, "Background
-  apps, autostart and launchers"; test `vm-background-flatpak`).
-- **Steam** needs Spawn: set `interceptFlatpakPortal` as above (README,
-  "Known gaps", Steam).
+  fail. `flatpakShim.enable = true` turns it on ([Background apps, autostart and launchers](desktop-integration.md#background-apps-autostart-and-launchers); test `vm-background-flatpak`).
+- **Steam** needs Spawn: set `interceptFlatpakPortal` as above ([Steam](apps.md#steam)).
 - **App IDs.** While a Flatpak is installed, flatnix refuses to start an
   app whose ID only the package claims and which equals the Flatpak's
-  (README, "Threat model").
+  ([Same app ID as an installed Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak)).
 
 Then remove the Flatpak (or its `services.flatpak.packages` entry) once the
 flatnix app works. Its data stays in `~/.var/app/<appId>`.

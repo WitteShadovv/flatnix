@@ -590,15 +590,17 @@ let
             themselves (a repository's configuration and hooks, direnv's
             `.envrc`), made read-only when they exist at launch, so the tool
             cannot get code run outside its sandbox through them. This
-            built-in list is the one deliberate exception to flatnix's rule
-            of no per-tool knowledge (docs/cli-sandbox.md §2, §5.4). A
-            missing path is left alone: the tool can create it (list it in
+            built-in list is the one exception to flatnix's rule of no
+            per-tool knowledge (docs/cli-sandbox.md §2, §5.4).
+
+            A missing path is left alone: the tool can create it (list it in
             `projectReadOnly` to mask it). Paths are relative to the project
             root: repositories below it are not protected (the launcher
             prints a notice when it sees some). A symbolic link on the way
             refuses the launch. Set a shorter list to drop entries, or `[ ]`
             to turn the protection off (the report then flags the entry).
-            Not a boundary: §4.3 lists what no list of paths covers.
+            This is not a boundary: docs/cli-sandbox.md §4.3 lists what no
+            list of paths covers.
           '';
         };
         homePerProject = mkOption {
@@ -749,7 +751,7 @@ let
           description = ''
             Force the app ID (resolution step 1). Only meaningful when the
             attribute name `${name}` is a package name (`lib.getName`). The
-            ID is used for `~/.var/app/<id>`, `/.flatpak-info` and portal
+            ID is used for `~/.var/app/<appId>`, `/.flatpak-info` and portal
             permissions, and its Flathub permissions are used if it is in the
             database (otherwise the strict profile).
           '';
@@ -945,20 +947,20 @@ let
             namespace (zypak, `--share-pids`) are refused, and together
             with `chromiumSandbox = "zypak"` it is a build error.
 
-            Never set automatically. With it, flatnix withholds the direct
-            PipeWire sockets (`xdg-run/pipewire-0`, read-only too, and
-            `xdg-run/pipewire-0-manager`) that the Flathub profile or
-            nix-overrides grant (profile layer `nix-userns:pipewire`, a
-            report `NOTE`): camera and screen sharing go through the
-            portals, which hand the app a PipeWire connection of their own
-            (not tested end to end), and sound goes through the PulseAudio
-            socket. An app that needs a direct connection gets it back
-            with `permissions = [ "--filesystem=xdg-run/pipewire-0" ]`,
-            which merges later and wins. `host` and `host-root` still
-            reach the socket and are not withheld. The report marks the
-            app with a `CHECK`. See the README section "Firefox-based
-            browsers" for the evidence, a decision table and how to read
-            the `CHECK`.
+            flatnix never sets this automatically. With it, flatnix
+            withholds the direct PipeWire sockets (`xdg-run/pipewire-0`,
+            read-only too, and `xdg-run/pipewire-0-manager`) that the
+            Flathub profile or nix-overrides grant (profile layer
+            `nix-userns:pipewire`, a report `NOTE`). Camera and screen
+            sharing go through the portals, which hand the app a PipeWire
+            connection of their own (not tested end to end), and sound goes
+            through the PulseAudio socket. An app that needs a direct
+            connection gets it back with
+            `permissions = [ "--filesystem=xdg-run/pipewire-0" ]`, which
+            merges later and wins. `host` and `host-root` still reach the
+            socket and are not withheld. The report marks the app with a
+            `CHECK`. See docs/apps.md, "Firefox-based browsers", for the
+            evidence, a decision table and how to read the `CHECK`.
           '';
         };
       };
@@ -1100,7 +1102,7 @@ in
     seccompFilters = mkOption (
       {
         type = types.package;
-        description = "Pre-generated seccomp BPF filters (the 16 Flatpak variants).";
+        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files).";
       }
       // (
         if inherit' then
@@ -1143,25 +1145,27 @@ in
         description = ''
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
-          lock screen, display tool, ...) and cannot work in a
-          Flatpak-equivalent sandbox. It is detected from generic signals,
-          never from program names (docs/architecture.md 5.1.1): its
-          programs (and the wrapper chains and libraries of its own) carry
-          the client code of privileged Wayland protocols of at least two
-          kinds (layer shell, session lock, window management, screen
-          capture, output control, input injection; a library of another
-          package counts for one kind at most, so apps that link a toolkit
-          library such as gtk-layer-shell are not taken for components), it
-          ships a systemd user unit bound to `graphical-session.target`
-          (other than the activation unit of one of its own D-Bus names), or
-          a D-Bus service for `org.freedesktop.Notifications`,
+          lock screen, display tool and others) and cannot work in a
+          Flatpak-equivalent sandbox. `unsandboxed` leaves it unwrapped;
+          `report-only` sandboxes it anyway. Either way the report lists it
+          with the evidence.
+
+          A desktop component is detected from generic signals, never from
+          program names (docs/architecture.md 5.1.1): its programs (and the
+          wrapper chains and libraries of its own) carry the client code of
+          privileged Wayland protocols of at least two kinds (layer shell,
+          session lock, window management, screen capture, output control,
+          input injection; a library of another package counts for one kind
+          at most, so apps that link a toolkit library such as
+          gtk-layer-shell are not taken for components), it ships a systemd
+          user unit bound to `graphical-session.target` (other than the
+          activation unit of one of its own D-Bus names), or a D-Bus service
+          for `org.freedesktop.Notifications`,
           `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
-          `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. `unsandboxed`
-          leaves it unwrapped; `report-only` sandboxes it anyway. Either way
-          the report lists it with the evidence. The signals are declared by
-          the package: a malicious package could use them to stay
-          unsandboxed (as it could ship a session file to be taken for a
-          system component), so check the report's list.
+          `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. The package
+          declares these signals itself, so a malicious package could use
+          them to stay unsandboxed (as it could ship a session file to be
+          taken for a system component). Check the report's list.
         '';
       }
       // dflt [ "desktopComponents" ] "unsandboxed" null
@@ -1342,20 +1346,29 @@ in
         description = ''
           Apply the curated exclude list `lib/data/excludes.json`. Excluded
           packages run **unsandboxed**, including many apps that Flathub
-          ships sandboxed. Categories: terminal emulators; desktop shells,
-          panels, notification daemons and portal backends; application
-          launchers; file managers; editors and IDEs (VS Code and forks, the
-          JetBrains IDEs, Sublime Text, Zed, Emacs, gVim, …); FHS / game
-          launchers (Lutris, Heroic, Bottles, itch, steam-run, …;
-          `fhs.enable` can sandbox `buildFHSEnv` packages, but these stay
-          excluded until each one is tested; Steam is not excluded and runs
-          in FHS mode as `com.valvesoftware.Steam`); system administration tools (virt-manager,
-          GNOME Boxes, Seahorse, GNOME Logs, GParted, OpenRGB, Solaar,
-          pavucontrol-qt, …); input methods; screen lockers; desktop
-          appearance tools; Nix and Flatpak tooling. flatnix warns
-          about installed editors, game launchers and administration tools
-          excluded this way; list them in `exclude` to acknowledge, or in
-          `extraPackagesToWrap` to sandbox them anyway.
+          ships sandboxed. Categories:
+
+          - terminal emulators
+          - desktop shells, panels, notification daemons and portal backends
+          - application launchers
+          - file managers
+          - editors and IDEs (VS Code and forks, the JetBrains IDEs, Sublime
+            Text, Zed, Emacs, gVim and others)
+          - FHS and game launchers (Lutris, Heroic, Bottles, itch, steam-run
+            and others)
+          - system administration tools (virt-manager, GNOME Boxes,
+            Seahorse, GNOME Logs, GParted, OpenRGB, Solaar, pavucontrol-qt
+            and others)
+          - input methods, screen lockers, desktop appearance tools
+          - Nix and Flatpak tooling
+
+          `fhs.enable` can sandbox `buildFHSEnv` packages, but the FHS and
+          game launchers stay excluded until each one is tested. Steam is not
+          excluded and runs in FHS mode as `com.valvesoftware.Steam`.
+
+          flatnix warns about installed editors, game launchers and
+          administration tools excluded this way. List them in `exclude` to
+          acknowledge, or in `extraPackagesToWrap` to sandbox them anyway.
         '';
       }
       // dflt [ "useBuiltinExcludes" ] true null
@@ -1375,18 +1388,19 @@ in
       {
         type = types.bool;
         description = ''
-          Wrap `buildFHSEnv` packages (a `passthru.fhsenv` root, e.g.
-          `steam-run`) in FHS mode: flatnix builds the package's FHS root
+          Wrap `buildFHSEnv` packages (a `passthru.fhsenv` root, such as
+          `steam-run`) in FHS mode. flatnix builds the package's FHS root
           (`/usr`, `/lib*`, `/bin`, the root's own `/etc` entries, an
-          `ld.so.cache` on a small writable tmpfs) inside its single sandbox
-          and never runs the package's own bubblewrap script, whose
-          options it never applies (each one is a report `CHECK`). Multi-arch
-          roots get the `multiarch` seccomp filter, which, as in Flatpak,
-          does not filter socket families (report `CHECK`; remove it with
-          `apps.<name>.permissions = [ "--disallow=multiarch" ]`). `false`: such packages
-          are passed through unsandboxed (reason `fhs-disabled`), Steam
-          included. The built-in excludes (Lutris, steam-run, …) still apply
-          either way.
+          `ld.so.cache` on a small writable tmpfs) inside its single sandbox.
+          It never runs the package's own bubblewrap script and does not
+          apply that script's options; each one is a report `CHECK`.
+          Multi-arch roots get the `multiarch` seccomp filter, which, as in
+          Flatpak, does not filter socket families (report `CHECK`; remove it
+          with `apps.<name>.permissions = [ "--disallow=multiarch" ]`).
+
+          With `false`, such packages are passed through unsandboxed (reason
+          `fhs-disabled`), Steam included. The built-in excludes (Lutris,
+          steam-run and others) apply either way.
         '';
       }
       // dflt [ "fhs" "enable" ] true null
@@ -1424,31 +1438,36 @@ in
       {
         type = x11Type;
         description = ''
-          X11 policy (docs/wayland-only.md). `flatpak`: the permissions as
-          declared. `wayland-preferred`: an app that declares Wayland
-          (`--socket=wayland`, also conditionally) never gets X11 while the
-          session has a Wayland display; its `x11` grant becomes
+          X11 policy (docs/wayland-only.md). Per app: `apps.<name>.x11`.
+
+          `flatpak`: the permissions as declared.
+
+          `wayland-preferred`: an app that declares Wayland
+          (`--socket=wayland`, also conditionally) gets no X11 while the
+          session has a Wayland display. Its `x11` grant becomes
           `fallback-x11`, so it still gets X11 on a session without Wayland.
           Only an X11-only client keeps its X11 as declared (report
-          `CHECK: X11 kept`): nothing the app runs carries xdg-shell client
-          code, that search was complete, and a program it runs, a file of
-          that program's package or a library it links directly imports an
-          X11 connection call (`XOpenDisplay`, `xcb_connect`, the X
-          Toolkit's). In every unclear case X11 is removed (fail-closed), so
-          an app that declares Wayland and needs X11 anyway (a Python or
-          Java app the build cannot see through, a toolkit whose Wayland
-          backend is present but unused) has no window on a Wayland
-          session: the report marks every rewritten app `CHECK`, and
-          `apps.<name>.x11 = "flatpak"` keeps its X11. Apps without Wayland
-          keep X11 (the report flags them); the policy never adds Wayland
-          (grant it with `apps.<name>.permissions`). `deny`: no app gets the
-          X11 socket or `DISPLAY`; X11-only apps do not start, and apps that
-          share the network refuse to start without Landlock
-          (`landlock = "auto"` acts as `"require"` for them). Not covered:
-          an X server that listens on TCP (`-listen tcp`, `ssh -X`) stays
-          reachable for apps with the network, and an app that can also
-          read the X authority cookie (home or host access) gets X11 there;
-          the report marks such apps. Per app: `apps.<name>.x11`.
+          `CHECK: X11 kept`). That needs all three: nothing the app runs
+          carries xdg-shell client code, that search was complete, and a
+          program it runs, a file of that program's package or a library it
+          links directly imports an X11 connection call (`XOpenDisplay`,
+          `xcb_connect`, the X Toolkit's). In every unclear case X11 is
+          removed (fail-closed). An app that declares Wayland and needs X11
+          anyway (a Python or Java app the build cannot see through, a
+          toolkit whose Wayland backend is present but unused) then has no
+          window on a Wayland session. The report marks every rewritten app
+          `CHECK`, and `apps.<name>.x11 = "flatpak"` keeps its X11. Apps
+          without Wayland keep X11 (the report flags them). The policy never
+          adds Wayland (grant it with `apps.<name>.permissions`).
+
+          `deny`: no app gets the X11 socket or `DISPLAY`. X11-only apps do
+          not start, and apps that share the network refuse to start without
+          Landlock (`landlock = "auto"` acts as `"require"` for them).
+
+          Not covered: an X server that listens on TCP (`-listen tcp`,
+          `ssh -X`) stays reachable for apps with the network, and an app
+          that can also read the X authority cookie (home or host access)
+          gets X11 there. The report marks such apps.
         '';
       }
       // dflt [ "x11" ] "wayland-preferred" null
@@ -1523,12 +1542,13 @@ in
           Install flatnix's `flatpak` shim first in `PATH` (docs/architecture.md
           6.15). xdg-desktop-portal's Background portal (autostart) and
           DynamicLauncher portal (app-installed launchers) write command lines
-          `flatpak run [--command=…] <app id> …`; the shim starts the flatnix
-          app for the app id of an installed flatnix app (its profile from a
-          store-backed index, the arguments only as the sandboxed command's
-          arguments) and passes every other call to the real `flatpak` with its
-          arguments unchanged. Without a real flatpak it answers `flatpak ps`
-          and `flatpak kill` for flatnix instances itself.
+          `flatpak run [--command=…] <appId> …`. For the app ID of an
+          installed flatnix app the shim starts the flatnix app (its profile
+          from a store-backed index, the arguments only as the sandboxed
+          command's arguments). It passes every other call to the real
+          `flatpak` with its arguments unchanged. Without a real flatpak it
+          answers `flatpak ps` and `flatpak kill` for flatnix instances
+          itself.
 
           `null` (default): ${
             if isNixOS then
@@ -1770,30 +1790,35 @@ in
       {
         type = types.bool;
         description = ''
-          Make sandboxed apps follow the host's theme (a flatnix extension;
-          Flatpak shows none of this). At every launch, read-only:
-          the GTK themes and KDE colour schemes of the system
-          profile and the user's Nix profiles (one theme directory or file
-          each, never the profile), the same of `$XDG_DATA_HOME`,
-          `~/.themes` and `~/.icons` (each entry resolved on the host,
-          symlinks followed only into the store or those theme
-          directories); the host's `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
-          (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`) over
-          the app's own `~/.var/app/<id>/config/gtk-{3,4}.0` inside the
-          sandbox; `$XDG_CONFIG_HOME/kdeglobals`; and, for Qt apps, the Qt
-          platform-theme and style plugins that the host's
-          `QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE` and the platform
-          theme's configuration select (an app's own environment only
-          narrows that), with the `$XDG_CONFIG_HOME/<key>` and
-          `share/<key>` directories named like the chosen plugins' keys,
-          taken from the store paths behind the host's Nix profiles (with
-          their closures) and only when linked against the qtbase build in
-          the app's closure. Entries outside the store are bound by fd,
-          opened without following symlinks.
-          `XCURSOR_PATH` covers the mounted icon directories. The only
-          write on the host is an empty mount point
-          `~/.var/app/<id>/config/<dir>`. `false` gives Flatpak's
+          Make sandboxed apps follow the host's theme. This is a flatnix
+          extension: Flatpak shows none of this, and `false` gives Flatpak's
           behaviour. Per app: `apps.<name>.hostTheming`.
+
+          At every launch, flatnix mounts read-only:
+
+          - the GTK themes and KDE colour schemes of the system profile and
+            the user's Nix profiles (one theme directory or file each, never
+            the profile), and the same from `$XDG_DATA_HOME`, `~/.themes` and
+            `~/.icons`. Each entry is resolved on the host; symlinks are
+            followed only into the store or those theme directories.
+          - the host's `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
+            (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`), over
+            the app's own `~/.var/app/<appId>/config/gtk-{3,4}.0` inside the
+            sandbox.
+          - `$XDG_CONFIG_HOME/kdeglobals`.
+          - for Qt apps, the Qt platform-theme and style plugins that the
+            host's `QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE` and the
+            platform theme's configuration select (an app's own environment
+            only narrows that), with the `$XDG_CONFIG_HOME/<key>` and
+            `share/<key>` directories named like the chosen plugins' keys.
+            They are taken from the store paths behind the host's Nix
+            profiles (with their closures), and only when linked against the
+            qtbase build in the app's closure.
+
+          Entries outside the store are bound by fd, opened without following
+          symlinks. `XCURSOR_PATH` covers the mounted icon directories. The
+          only write on the host is an empty mount point
+          `~/.var/app/<appId>/config/<dir>`.
         '';
       }
       // dflt [ "hostTheming" ] true null
@@ -1806,8 +1831,8 @@ in
           "none"
         ];
         description = ''
-          Launcher behaviour for a host store path (GPU drivers, fonts, …)
-          that is not in the host closure index: `nix-store` runs
+          Launcher behaviour for a host store path (GPU drivers, fonts and
+          others) that is not in the host closure index: `nix-store` runs
           `nix-store -qR` once and caches the result; `none` binds the path
           alone.
         '';
