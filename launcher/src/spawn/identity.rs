@@ -297,6 +297,30 @@ pub mod tests_support {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     }
 
+    /// Run `f`, which opens the FIFO `fifo`, and fail if that open blocks:
+    /// after 10 s a writer is opened to release it, and the test fails
+    /// instead of hanging.
+    pub fn without_blocking_on<R>(fifo: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        use std::os::unix::fs::OpenOptionsExt;
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let p = fifo.to_path_buf();
+        let dog = std::thread::spawn(move || {
+            if wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                return false;
+            }
+            // a writer opens without blocking only if a reader is waiting
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&p)
+                .is_ok()
+        });
+        let r = f();
+        let _ = done.send(());
+        assert!(!dog.join().unwrap(), "opening the FIFO {} blocked", fifo.display());
+        r
+    }
+
     /// An OFD read lock on `f`, as flatpak holds on a running instance's
     /// `.ref` (F_GETLK reports OFD locks also to the process holding them).
     pub fn ofd_lock(f: &std::fs::File) {
@@ -563,7 +587,8 @@ mod tests {
         let f = Fake::new("infofifo", self_pid());
         std::fs::remove_file(f.inst("info")).unwrap();
         mkfifo(&f.inst("info"));
-        assert_eq!(err(f.identify(&req())), "instance info is not the user's regular file");
+        let r = without_blocking_on(&f.inst("info"), || f.identify(&req()));
+        assert_eq!(err(r), "instance info is not the user's regular file");
     }
 
     #[test]
@@ -571,7 +596,8 @@ mod tests {
         let f = Fake::new("bififo", self_pid());
         std::fs::remove_file(f.inst("bwrapinfo.json")).unwrap();
         mkfifo(&f.inst("bwrapinfo.json"));
-        assert_eq!(err(f.identify(&req())), "bwrapinfo.json is not the user's regular file");
+        let r = without_blocking_on(&f.inst("bwrapinfo.json"), || f.identify(&req()));
+        assert_eq!(err(r), "bwrapinfo.json is not the user's regular file");
     }
 
     /// `info` owned by another user (seen from that user's uid: the file

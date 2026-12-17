@@ -588,10 +588,9 @@ mod tests {
         let c = util::cstr(&format!("{}/6.json", dir(&rt))).unwrap();
         // SAFETY: valid path.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert_eq!(
-            err(read(&rt, "6")),
-            "instance record 6 is not a 0600 regular file of the user"
-        );
+        let fifo = std::path::PathBuf::from(format!("{}/6.json", dir(&rt)));
+        let r = crate::spawn::identity::tests_support::without_blocking_on(&fifo, || read(&rt, "6"));
+        assert_eq!(err(r), "instance record 6 is not a 0600 regular file of the user");
         // a directory named like a record
         std::fs::create_dir(format!("{}/5.json", dir(&rt))).unwrap();
         chmod(&format!("{}/5.json", dir(&rt)), 0o600);
