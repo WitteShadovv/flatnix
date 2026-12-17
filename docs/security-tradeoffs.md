@@ -221,26 +221,60 @@ Options are under `security.flatnix`.
 - **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
   x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
-  kernel. In FHS mode a multi-arch root turns this filter on, so a
-  package's metadata decides it. Filters for i386 hosts are not
-  pre-generated.
+  kernel. Four layers of an app's profile can turn this filter on:
+  - the matched Flathub entry (50 entries declare `multiarch`, mostly game
+    launchers, Wine front-ends and emulators);
+  - `lib/data/nix-overrides.json`;
+  - a multi-arch FHS root, so in FHS mode the package's metadata decides
+    it;
+  - your own `apps.<name>.permissions`.
+
+  A Flathub entry's grant was written for the Flathub build of the app.
+  The nixpkgs package that receives it is a different binary and may be
+  64-bit only. Filters for i386 hosts are not pre-generated.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
   Flathub.
-- **Risk.** A package with a multi-arch FHS root reaches socket families
-  that the default filter blocks, as a Flathub app with `multiarch` does.
-- **Default.** Multi-arch FHS roots get the `multiarch` filter, and the
-  report says `CHECK`.
-- **Who is affected.** FHS packages with 32-bit libraries: Steam, and
-  `steam-run` when you sandbox it with `extraPackagesToWrap`. i386-only
-  systems are not supported.
-- **How to decide.** If the package runs no 32-bit programs, remove the
-  filter.
+- **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
+  process in the sandbox can use it, a 64-bit-only one included, and so
+  reach socket families that the default filter blocks, as a Flathub app
+  with `multiarch` does. For a package that runs no 32-bit code, the grant
+  only adds kernel attack surface.
+- **Default.** The filter is on when a layer above grants it and no later
+  layer removes it. Whenever it is on, the report says `CHECK` once for the
+  app and names the layers that granted it, for example `granted by:
+  flathub:org.libretro.RetroArch` or `granted by:
+  flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
+  records the same list as the group's `multiarch.from`.
+- **Who is affected.**
+  - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
+    for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
+    Reader, Android Studio, Bitwig Studio, Unity Hub, Wine and itch.
+    Several game launchers are in the built-in excludes and are sandboxed
+    only when you add them with `extraPackagesToWrap`.
+  - FHS packages with 32-bit libraries. In nixpkgs these are `steam`,
+    `steam-run` when you sandbox it with `extraPackagesToWrap`, `lutris`,
+    `bottles`, `immersed` and `am2rlauncher`.
+  - i386-only systems are not supported.
+- **How to decide.** Ask whether the package runs 32-bit programs. Steam's
+  client, Wine prefixes with 32-bit Windows programs and emulators with
+  32-bit cores do. A 64-bit-only nixpkgs build of an archiver, a PDF
+  reader or an IDE does not, even if its Flathub entry declares
+  `multiarch`. Launchers such as itch, Lutris and the Wine front-ends
+  download 32-bit code at run time, so the package's files alone do not
+  answer the question for them. If nothing 32-bit runs, remove the filter.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  for FHS packages that run no 32-bit code.
+  for every package that runs no 32-bit code, FHS or not. The `CHECK`
+  then disappears. A 32-bit program in that sandbox dies of `SIGSYS`.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
   [Status](../README.md#status) in the README;
-  [`seccomp/README.md`](../seccomp/README.md). Checks: `seccomp-filters`,
-  `seccomp-behaviour`, `vm-fhs-env` (runs a 32-bit program).
+  [`seccomp/README.md`](../seccomp/README.md);
+  [architecture.md §5.10](architecture.md#510-fhs-mode-buildfhsenv-packages).
+  Checks: `seccomp-filters`, `seccomp-behaviour`, `vm-fhs-env` (runs a
+  32-bit program); the lib checks `multiarch-report` (a package matched to
+  a Flathub entry with `multiarch` gets the `CHECK` with `flathub:<id>`,
+  `--disallow=multiarch` removes it, single-arch packages get none) and
+  `fhs-report`; the `MultiarchGrants` unit tests in
+  `lib/tests/test_mkprofile.py`.
 
 ## 2. Display
 

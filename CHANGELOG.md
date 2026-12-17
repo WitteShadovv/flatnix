@@ -161,6 +161,15 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see [Steam](#steam)).
   The other game launchers stay excluded for now, and `steam-run` is
   sandboxed on request (`extraPackagesToWrap`).
+- The report says `CHECK` for every app whose profile turns on the
+  `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
+  filtered), not only for multi-arch FHS roots. It names the layers that
+  granted the filter: the matched Flathub entry, `nix-overrides`, the FHS
+  root or `apps.<name>.permissions` (manifest: `multiarch.from`). A
+  Flathub grant was written for Flathub's build, and the nixpkgs build may
+  be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
+  removes the filter and the `CHECK`
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is

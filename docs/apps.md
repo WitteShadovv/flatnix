@@ -588,6 +588,12 @@ inside its own sandbox.
   Here the package's metadata turns the filter on, so the report says
   `CHECK`. `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes
   it.
+- The same `CHECK` appears for any app whose profile turns the filter on,
+  FHS or not, and names the layer that granted it. A nixpkgs package
+  matched to a Flathub entry that declares `multiarch` (Steam, Lutris,
+  RetroArch, PeaZip and others) gets the filter from Flathub, although
+  the nixpkgs build may be 64-bit only
+  ([Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - The package's own bubblewrap options (`extraBwrapArgs`,
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and

@@ -1215,7 +1215,8 @@ class FhsMode(unittest.TestCase):
         self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
         # removed again by the user's --disallow=multiarch
         self.assertFalse(f(prof(["strict", FHS_MULTIARCH_LAYER], [])))
-        # granted by Flathub metadata, not by the FHS root: not this CHECK
+        # granted by Flathub metadata, not by the FHS root: not this flag
+        # (the report's multiarch CHECK covers it: MultiarchGrants)
         self.assertFalse(f(prof(["flathub"], ["multiarch"])))
         self.assertFalse(f({}))
 
@@ -2176,6 +2177,132 @@ class RuntimeDirGrants(unittest.TestCase):
         self.assertIn(line, "\n".join(_row_lines(r)))
         r["groups"] = [g | {"passthrough": "excluded"}]
         self.assertNotIn("runtime-directory grant", "\n".join(_row_lines(r)))
+
+
+class MultiarchGrants(unittest.TestCase):
+    """build_permissions: the layers that turn the multiarch seccomp filter
+    on (a matched Flathub entry, nix-overrides, an FHS multi-arch root,
+    apps.<name>.permissions) are named in the group's `multiarch`, and the
+    report says CHECK whenever the filter is on (seccomp/README.md: socket
+    families are then not filtered), not only for FHS roots."""
+
+    APP = "org.example.Multi"
+
+    def build(self, features=None, overrides=None, fhs=False, nix_ov=None, matched=True):
+        from flatnix_mkprofile.wrap import SELF
+
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        g.app_id = self.APP
+        g.owners = {SELF}
+        if matched:
+            g.res = {"matched": True, "method": "metainfo"}
+            entry = {"context": {"shared": ["ipc"], "features": list(features or [])}}
+            p.db = type("DB", (), {"arch": "x86_64", "entry": lambda _s, _a: entry})()
+        if nix_ov:
+            p.nix_overrides = {self.APP: nix_ov}
+        if fhs:
+            p.fhs_env = {"multiArch": True}
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, layers, perms["context"].get("features") or []
+
+    def test_flathub_entry(self):
+        g, layers, feats = self.build(["multiarch"])
+        self.assertEqual(feats, ["multiarch"])
+        self.assertEqual(g.multiarch_from, ["flathub:" + self.APP])
+
+    def test_flathub_conditional(self):
+        g, _l, feats = self.build(["if:multiarch:true"])
+        self.assertEqual(feats, ["if:multiarch:true"])
+        self.assertEqual(g.multiarch_from, ["flathub:" + self.APP])
+
+    def test_disallowed_by_user(self):
+        g, layers, feats = self.build(
+            ["multiarch"], overrides={"fake": {"permissions": ["--disallow=multiarch"]}}
+        )
+        self.assertEqual(feats, [])
+        self.assertIn("module:apps.fake", layers)
+        self.assertEqual(g.multiarch_from, [])
+        # also against the FHS root's grant
+        g, _l, feats = self.build(
+            ["multiarch"], fhs=True, overrides={"fake": {"permissions": ["--disallow=multiarch"]}}
+        )
+        self.assertEqual((feats, g.multiarch_from), ([], []))
+
+    def test_fhs_and_flathub(self):
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+
+        g, layers, _f = self.build(["multiarch"], fhs=True)
+        self.assertIn(FHS_MULTIARCH_LAYER, layers)
+        self.assertEqual(g.multiarch_from, ["flathub:" + self.APP, FHS_MULTIARCH_LAYER])
+        # the FHS root alone (an unmatched package)
+        g, _l, _f = self.build(fhs=True, matched=False)
+        self.assertEqual(g.multiarch_from, [FHS_MULTIARCH_LAYER])
+
+    def test_user_grant(self):
+        g, _l, feats = self.build(
+            matched=False, overrides={"fake": {"permissions": ["--allow=multiarch"]}}
+        )
+        self.assertEqual(feats, ["multiarch"])
+        self.assertEqual(g.multiarch_from, ["apps.fake.permissions"])
+        # a withdrawn grant is not named once granted again later
+        g, _l, _f = self.build(
+            ["multiarch"],
+            overrides={
+                "org.example.Multi": {"permissions": ["--disallow=multiarch"]},
+                "fake": {"permissions": ["--allow=multiarch"]},
+            },
+        )
+        self.assertEqual(g.multiarch_from, ["apps.fake.permissions"])
+
+    def test_nix_overrides(self):
+        g, _l, _f = self.build(matched=False, nix_ov=["--allow=multiarch"])
+        self.assertEqual(g.multiarch_from, ["nix-overrides:" + self.APP])
+
+    def test_single_arch(self):
+        # a Flathub entry without the feature, and the strict profile
+        for kw in ({"features": ["devel"]}, {"matched": False}):
+            g, _l, feats = self.build(**kw)
+            self.assertNotIn("multiarch", feats)
+            self.assertEqual(g.multiarch_from, [])
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, multiarch_check
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+
+        g = {"appId": self.APP, "method": "metainfo", "source": "flathub"}
+        r = {"package": "multi-1.0", "decision": "wrapped", "reason": None}
+
+        def text(**kw):
+            return "\n".join(_row_lines(r | {"groups": [g | kw]}))
+
+        flathub = {"from": ["flathub:" + self.APP]}
+        line = multiarch_check(g | {"multiarch": flathub})
+        self.assertTrue(
+            line.startswith(
+                "CHECK: the multiarch seccomp filter is on (granted by: flathub:"
+                + self.APP
+                + "; 32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
+            ),
+            line,
+        )
+        self.assertIn('"--disallow=multiarch" ] if no 32-bit program runs', line)
+        self.assertIn(line, text(multiarch=flathub))
+        self.assertNotIn("FHS multi-arch root", line)
+        # off, passthrough: no CHECK
+        for kw in ({}, {"multiarch": None}, {"multiarch": {"from": []}}):
+            self.assertNotIn("multiarch seccomp filter", text(**kw))
+        self.assertNotIn(
+            "multiarch seccomp filter", text(multiarch=flathub, passthrough="excluded")
+        )
+        # an FHS root keeps its wording and names every layer, once per group
+        both = {"from": ["flathub:" + self.APP, FHS_MULTIARCH_LAYER]}
+        out = text(multiarch=both, fhs={"multiarchFilter": True})
+        self.assertIn(
+            "CHECK: FHS multi-arch root; the multiarch seccomp filter is on (granted by:"
+            f" flathub:{self.APP}, {FHS_MULTIARCH_LAYER};",
+            out,
+        )
+        self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
 
 
 class KeyFileAndExec(unittest.TestCase):
