@@ -718,7 +718,11 @@ def _row_lines(r, spawn=None):
                     " services that identify a directly connected client by it (PipeWire"
                     " and its PulseAudio server, Wayland compositors without the security"
                     " context), reached through: {} (docs/apps.md: Firefox-based browsers)".format(
-                        " ".join(ident)
+                        " ".join(
+                            # report.json keeps the raw socket name
+                            "wayland (only without the security context)" if x == "wayland" else x
+                            for x in ident
+                        )
                     )
                     if ident
                     else ""

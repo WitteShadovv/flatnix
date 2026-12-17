@@ -1100,6 +1100,23 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIn(check, ident)
         self.assertIn("hide or forge its /.flatpak-info", ident)
         self.assertIn("reached through: pulseaudio xdg-run/pipewire-0", ident)
+        # the wayland socket: named with its condition in the text only
+        wl = "\n".join(
+            _row_lines(
+                row(userNamespaces=True, userNamespacesIdentity=["pulseaudio", "wayland"]),
+                None,
+            )
+        )
+        self.assertIn(
+            "reached through: pulseaudio wayland (only without the security context)"
+            " (docs/apps.md: Firefox-based browsers)",
+            wl,
+        )
+        # an empty list (e.g. waylandSecurityContext = "require"): no clause
+        empty = "\n".join(_row_lines(row(userNamespaces=True, userNamespacesIdentity=[]), None))
+        self.assertIn(check, empty)
+        self.assertNotIn("with chroot", empty)
+        self.assertNotIn("reached through", empty)
 
     def test_userns_identity_grants(self):
         # generic: from the profile's sockets and filesystems, not the app
@@ -1127,6 +1144,98 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(f(prof([], ["host-root:ro", "host-os", "host-etc"])), ["host-root:ro"])
         # --nofilesystem: not a grant
         self.assertEqual(f(prof([], ["!xdg-run/pipewire-0"])), [])
+        # only grants that are or contain a sound or compositor socket: other
+        # paths in the runtime directory or under /run do not count
+        excluded = [
+            "/run/.heim_org.h5l.kcm-socket",
+            "/run/udev:ro",
+            "xdg-run/speech-dispatcher:ro",
+            "xdg-run/gvfsd",
+            "/run/media",
+            "xdg-run/discord-ipc-0",
+            "xdg-run/gamescope-0",
+            "xdg-run/pipewire-0x",
+            "xdg-run/pulsex",
+            "xdg-run/pulse/native/x",
+            "/run/user/1000/bus",
+            "/run/user/bus",
+            "/run/userx",
+            "/runx",
+            "/var/runx",
+            "/run/pulsex",
+            "host-os",
+            "host-etc",
+            "!xdg-run/pipewire-0",
+            "!host",
+        ]
+        for fs in excluded:
+            self.assertEqual(f(prof([], [fs])), [], fs)
+        included = [
+            "host",
+            "host-root:ro",
+            "xdg-run",
+            "xdg-run:ro",
+            "xdg-run/",
+            "xdg-run/pipewire-0",
+            "xdg-run/pipewire-0:ro",
+            "xdg-run/pipewire-0-manager",
+            "xdg-run/pulse",
+            "xdg-run/pulse:create",
+            "xdg-run/pulse/native",
+            "/run",
+            "/run/",
+            "/run/user",
+            "/run/user/1000",
+            "/run/user/1000/",
+            "/run/user/1000/pulse:create",
+            "/run/user/1000/pipewire-0",
+            "/run/user/1000/wayland-0",
+            "/run/pulse",
+            "/run/pulse/native",
+            "/var/run",
+            "/var/run/pulse",
+            "/var/run/user/1000/pipewire-0",
+            "xdg-run/wayland-0",
+            "xdg-run/wayland-1:ro",
+        ]
+        for fs in included:
+            self.assertEqual(f(prof([], [fs])), [fs], fs)
+        # the Firefox case (Flathub): sockets plus three unrelated paths
+        self.assertEqual(
+            f(
+                prof(
+                    ["x11", "wayland", "pulseaudio", "pcsc", "cups"],
+                    [
+                        "/run/.heim_org.h5l.kcm-socket",
+                        "/run/udev:ro",
+                        "xdg-run/speech-dispatcher:ro",
+                        "xdg-download",
+                    ],
+                )
+            ),
+            ["wayland", "pulseaudio"],
+        )
+
+        # waylandSecurityContext = "require": the launcher never passes the
+        # plain socket, so the `wayland` socket is dropped; a compositor
+        # socket granted as a path still counts (no security context there)
+        def opts(p, mode):
+            return p | {"options": {"waylandSecurityContext": mode}}
+
+        both = prof(["wayland", "pulseaudio"], ["xdg-run/wayland-0"])
+        self.assertEqual(f(opts(both, "require")), ["pulseaudio", "xdg-run/wayland-0"])
+        self.assertEqual(
+            f(opts(prof(["wayland"], ["xdg-run/wayland-0"]), "require")), ["xdg-run/wayland-0"]
+        )
+        self.assertEqual(f(opts(prof(["wayland"]), "require")), [])
+        for mode in ("auto", "off"):
+            self.assertEqual(f(opts(prof(["wayland"]), mode)), ["wayland"], mode)
+        self.assertEqual(f(prof(["wayland"])), ["wayland"])
+        # classify runs: no profile options, the global value is passed in
+        self.assertEqual(f(prof(["wayland"]), "require"), [])
+        self.assertEqual(f(prof(["wayland"]), "auto"), ["wayland"])
+        # the profile's own options win over the passed-in value
+        self.assertEqual(f(opts(prof(["wayland"]), "auto"), "require"), ["wayland"])
 
     def test_report_chromium_spawn_off(self):
         # docs/spawn.md 6.4: while Spawn is off, the report says that zypak

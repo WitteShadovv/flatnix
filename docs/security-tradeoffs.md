@@ -155,6 +155,14 @@ Options are under `security.flatnix`.
   leave it off for apps with a direct PipeWire grant, Chromium and Electron
   apps, apps that relaunch through Spawn, and any app that does not build
   its own namespace sandbox.
+  The report's `CHECK` for the option lists the grants through which the
+  app reaches such a service: the `pulseaudio` socket, the `wayland`
+  socket unless `wayland.securityContext = "require"`, and filesystem
+  grants that are or contain a PipeWire, PulseAudio or Wayland socket at
+  its default name. Other paths under `/run` or the runtime directory are
+  not listed. A socket the host moved (`PULSE_SERVER`, `PIPEWIRE_REMOTE`,
+  a `WAYLAND_DISPLAY` not named `wayland-*`) is not recognised, so check
+  grants of such paths yourself.
 - **Recommended.**
 
   ```nix

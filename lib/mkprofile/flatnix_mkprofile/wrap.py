@@ -2184,28 +2184,80 @@ class Plan:
         app gets it by default, whatever its programs are."""
         return any(ent.get("allowUserNamespaces") is True for _k, ent in self.override_entries(g))
 
+    # Sockets of services that may identify a directly connected client by
+    # /proc/<pid>/root/.flatpak-info, at their default names: PipeWire and
+    # its PulseAudio server in the user runtime directory (Wayland sockets,
+    # wayland-*, are matched by pattern), and a system-wide PulseAudio
+    # under /run. A path relative to the directory counts when it is one of
+    # them or a parent directory of one.
+    _IDENTITY_RUNTIME_SOCKETS = ("pipewire-0", "pipewire-0-manager", "pulse/native")
+    _IDENTITY_RUN_SOCKETS = ("pulse/native",)
+
     @staticmethod
-    def userns_identity_grants(profile):
+    def _holds_socket(rest, sockets):
+        return any(rest == s or s.startswith(rest + "/") for s in sockets)
+
+    @classmethod
+    def _identity_fs(cls, path):
+        """Whether a granted filesystem path (no suffix) is, or contains, one
+        of those sockets: `host` and `host-root` (whose bind of `/` under
+        `/run/host/root` carries the runtime directory along), the runtime
+        directory itself (`xdg-run`, `/run/user/<uid>`, and `/run` or
+        `/run/user` above it), a PipeWire, PulseAudio or Wayland socket in it
+        or a directory on the way there, and `/run/pulse[/native]`. Other
+        paths under the runtime directory or `/run` (`/run/udev`,
+        `xdg-run/gvfsd`, the speech-dispatcher socket, ...) hold no such
+        socket and do not count."""
+        if path in ("host", "host-root"):
+            return True
+        if path == "/var/run" or path.startswith("/var/run/"):
+            path = path[len("/var") :]
+        m = re.fullmatch(r"(?:xdg-run|/run/user/[0-9]+)(?:/(.*))?", path)
+        if m:
+            rest = (m.group(1) or "").rstrip("/")
+            return (
+                not rest
+                # a compositor socket granted as a path: reached without the
+                # security context, whatever waylandSecurityContext says
+                or re.fullmatch(r"wayland-[^/]*", rest) is not None
+                or cls._holds_socket(rest, cls._IDENTITY_RUNTIME_SOCKETS)
+            )
+        if path.rstrip("/") in ("/run", "/run/user"):
+            return True
+        if path.startswith("/run/"):
+            return cls._holds_socket(path[len("/run/") :].rstrip("/"), cls._IDENTITY_RUN_SOCKETS)
+        return False
+
+    @classmethod
+    def userns_identity_grants(cls, profile, wayland_security_context=None):
         """Grants of a profile through which the app connects directly to a
         host service that may identify its clients by
         `/proc/<pid>/root/.flatpak-info` (docs/apps.md, "Firefox-based
         browsers"):
-        the `pulseaudio` and `wayland` sockets, and granted filesystems that
-        may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
-        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
-        `host-root`, whose bind of `/` under `/run/host/root` carries the
-        runtime directory along, as `host` does). With
-        user namespaces a process can chroot to a root without that file, or
-        with a forged one. Generic: from the profile, not from the app."""
-        ctx = (profile or {}).get("permissions", {}).get("context", {})
-        out = [s for s in ctx.get("sockets") or [] if s in ("pulseaudio", "wayland")]
+        the `pulseaudio` socket, the `wayland` socket unless
+        `waylandSecurityContext` is "require" (the launcher then never
+        passes the plain compositor socket), and granted filesystems that
+        `_identity_fs` accepts. `wayland_security_context`: that option's
+        value when the profile has no `options` (classify runs); else the
+        profile's own. With user namespaces a process can chroot to a root
+        without that file, or with a forged one. Generic: from the profile,
+        not from the app; a socket the host moved to a non-default name
+        (PULSE_SERVER, PIPEWIRE_REMOTE, a WAYLAND_DISPLAY not named
+        wayland-*) is not recognised as a path grant."""
+        profile = profile or {}
+        ctx = profile.get("permissions", {}).get("context", {})
+        mode = (profile.get("options") or {}).get("waylandSecurityContext")
+        if mode is None:
+            mode = wayland_security_context
+        out = []
+        for s in ctx.get("sockets") or []:
+            if s == "pulseaudio" or (s == "wayland" and mode != "require"):
+                out.append(s)
         for fs in ctx.get("filesystems") or []:
             if fs.startswith("!"):
                 continue
             path = re.sub(r":(ro|rw|create)$", "", fs)
-            if path in ("host", "host-root", "xdg-run", "/run") or path.startswith(
-                ("xdg-run/", "/run/")
-            ):
+            if cls._identity_fs(path):
                 out.append(fs)
         return out
 
@@ -4079,7 +4131,11 @@ class Plan:
                 ctx = getattr(g, "ctx", None)
                 d["userNamespacesIdentity"] = self.userns_identity_grants(
                     g.profile
-                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None)
+                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None),
+                    # classify runs build no profile options: the global one
+                    ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(
+                        "waylandSecurityContext"
+                    ),
                 )
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)

@@ -321,7 +321,7 @@ With the option, for Flathub's Firefox:
 
 ```text
 NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot and user/network/IPC namespaces
-CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland /run/.heim_org.h5l.kcm-socket /run/udev:ro xdg-run/speech-dispatcher:ro (docs/apps.md: Firefox-based browsers)
+CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland (only without the security context) (docs/apps.md: Firefox-based browsers)
 ```
 
 How to read the `CHECK`:
@@ -334,14 +334,28 @@ How to read the `CHECK`:
   through which it may reach such a service
   ([Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)).
   The list after `reached through:` names those grants, taken from the
-  profile. `pulseaudio` and `wayland` are the sockets of the table above.
-  Every filesystem grant at `host`, `host-root`, `xdg-run/...` or
-  `/run/...` is listed too, because flatnix cannot tell which socket such a
-  path holds. Firefox's three entries (the Kerberos KCM socket, the udev
-  database, speech-dispatcher) are listed for that reason, not because
-  those services are known to identify clients this way.
-- If the list contains `xdg-run/pipewire-0`, `host` or `host-root`, the
-  PipeWire case applies. That is what the
+  profile:
+  - the `pulseaudio` socket;
+  - the `wayland` socket, shown as `wayland (only without the security
+    context)`. With `wayland.securityContext = "require"` the app never
+    gets the plain compositor socket, so the entry is left out;
+  - filesystem grants that are, or contain, one of these sockets at its
+    default name: `host` and `host-root`, the runtime directory
+    (`xdg-run`, `/run/user/<uid>`, `/run`, `/run/user`), PipeWire's
+    `pipewire-0` and `pipewire-0-manager`, PulseAudio's `pulse/native`
+    (also as `xdg-run/pulse`), a Wayland socket `wayland-*` granted as a
+    path (it bypasses the security context, so it counts in every mode),
+    and a system-wide PulseAudio at `/run/pulse`.
+
+  Other paths in the runtime directory or under `/run` are not listed.
+  Firefox's Flathub profile also grants the Kerberos KCM socket, the udev
+  database and speech-dispatcher; none of them holds such a socket.
+- flatnix only knows the default socket names. If your host moves a
+  socket, for example with `PULSE_SERVER`, a `PIPEWIRE_REMOTE` other than
+  `pipewire-0`, or a `WAYLAND_DISPLAY` not named `wayland-*`, a grant of
+  that path is not recognised. Check such grants yourself.
+- If the list contains `xdg-run/pipewire-0`, the whole runtime directory,
+  `host` or `host-root`, the PipeWire case applies. That is what the
   [recommended configuration](#recommended-configuration) avoids. If it
   contains `wayland`, check that your compositor supports the security
   context.

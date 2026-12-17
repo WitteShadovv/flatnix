@@ -195,7 +195,11 @@ The first release (v1). Everything below is new.
   - The report marks such apps with a `CHECK` that also names the grants
     (`wayland`, `pulseaudio`, `xdg-run/pipewire-0` and others) through
     which a chrooted process could hide or forge its `/.flatpak-info`
-    towards services that identify clients by it.
+    towards services that identify clients by it. Only grants that reach
+    PipeWire, its PulseAudio server or a plain Wayland socket at their
+    default names are named; other paths under `/run` or the runtime
+    directory, such as `/run/udev`, are not. The `wayland` socket is left
+    out with `wayland.securityContext = "require"`.
   - Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`,
     `SHARE_PIDS`) are refused, and setting it together with
     `chromiumSandbox = "zypak"` is a build error.
