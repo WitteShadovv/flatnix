@@ -502,9 +502,12 @@ Options are under `security.flatnix`.
   only for `apps.<name>.spawn`, none for zypak apps, for `sandbox`, for
   `none` or for passthrough groups, the `allowUserNamespaces` `CHECK` for
   `sandbox` and `all`, and nothing new while Spawn is off.
+  `spawn-report` checks the same lines in a built report.
   `eval-spawn-modes` and `eval-home-manager-stub` check that
   `spawn.defaultAccess = "all"` gives exactly one warning and that
-  `"none"` and `"sandbox"` give none.
+  `"none"` and `"sandbox"` give none. `eval-home-manager-nixos` checks that
+  Home Manager inside NixOS does not repeat the NixOS warning for an
+  inherited value.
 
 ### 3.4 Chromium and Electron: `chromiumSandbox`
 

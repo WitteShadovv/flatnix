@@ -1251,6 +1251,9 @@ in
   # The report with Spawn given way to a system Flatpak (docs/spawn.md
   # 2.4): one top-level line, and a CHECK on each app whose profile asks
   # for Spawn (swayimg: apps.swayimg.spawn = "sandbox"), none on the others.
+  # With Spawn on (security-tradeoffs.md 3.3, docs/spawn.md 5.1): the
+  # default access on the top line, the `all` CHECK only on the app that
+  # sets it (swayimg), and the allowUserNamespaces CHECK on it as well.
   spawn-report =
     let
       sys = mkSystem {
@@ -1261,6 +1264,17 @@ in
         };
       };
       r = sys.config.system.build.flatnixReport;
+      on =
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            spawn.defaultAccess = "sandbox";
+            apps.swayimg = {
+              spawn = "all";
+              allowUserNamespaces = true;
+            };
+          };
+        }).config.system.build.flatnixReport;
     in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
@@ -1268,6 +1282,16 @@ in
       [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
+      ! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt
+
+      cat ${on}/report.txt
+      head -n 1 ${on}/report.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
+      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt | grep -q swayimg
+      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
+      ! grep -q 'but Spawn is' ${on}/report.txt
+      grep -q '"defaultAccess": "sandbox"' ${on}/report.json
       touch $out
     '';
 
