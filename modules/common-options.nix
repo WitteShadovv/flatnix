@@ -943,7 +943,11 @@ let
 
             What it costs: (1) more kernel attack surface: the app reaches
             the kernel's user-namespace code, as the browser does without
-            any sandbox. (2) With `chroot` a compromised app can hide or
+            any sandbox. flatnix needs unprivileged user namespaces on the
+            host, so unsandboxed processes of your user reach that code
+            already; leave the option off if you treat the flatnix sandbox
+            as your kernel-surface boundary (hardened kernel, shared
+            machine). (2) With `chroot` a compromised app can hide or
             forge its `/.flatpak-info` towards services that identify a
             directly connected client by `/proc/<pid>/root/.flatpak-info`:
             PipeWire (`xdg-run/pipewire-0`, `host`, `host-root`: a hidden

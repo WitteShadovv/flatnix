@@ -195,10 +195,22 @@ The first release (v1). Everything below is new.
   - The report marks such apps with a `CHECK` that also names the grants
     (`wayland`, `pulseaudio`, `xdg-run/pipewire-0` and others) through
     which a chrooted process could hide or forge its `/.flatpak-info`
-    towards services that identify clients by it.
+    towards services that identify clients by it. Only grants that reach
+    PipeWire, its PulseAudio server or a plain Wayland socket at their
+    default names are named; other paths under `/run` or the runtime
+    directory, such as `/run/udev`, are not. The `wayland` socket is left
+    out with `wayland.securityContext = "require"`.
   - Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`,
     `SHARE_PIDS`) are refused, and setting it together with
     `chromiumSandbox = "zypak"` is a build error.
+  - The decision advice (docs/apps.md, security-tradeoffs.md 1.1, the
+    option description) does not hinge on whether the host allows
+    unprivileged user namespaces: every flatnix host does, because the
+    NixOS module refuses `security.allowUserNamespaces = false` and a zero
+    `user.max_user_namespaces` or `kernel.unprivileged_userns_clone`. The
+    choice is the app's own content-process isolation against more kernel
+    surface for the whole app. The `eval-host-userns` check pins those
+    assertions.
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with

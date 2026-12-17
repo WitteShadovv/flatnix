@@ -741,7 +741,7 @@ Home Manager configuration. Its `report.json` is
   defaults taken from the NixOS configuration.
 - Assertions: `security.allowUserNamespaces` is on, and neither
   `user.max_user_namespaces` nor `kernel.unprivileged_userns_clone` is 0
-  (bwrap needs unprivileged user namespaces). No tool path is setuid or
+  (bwrap needs unprivileged user namespaces; `eval-host-userns`). No tool path is setuid or
   outside the store. A `chromiumSandbox` of `zypak` needs Spawn.
 - Warnings: `xdg.portal.enable` is false (strict apps get no file access);
   Home Manager is used with `useUserPackages` but `homeManager.enable` is

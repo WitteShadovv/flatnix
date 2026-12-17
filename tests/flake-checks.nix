@@ -577,6 +577,62 @@ in
       "eval-spawn-portal-version: the pinned flatpak fails: ${toString (map (a: a.message) pinned)}";
     evalCheck "eval-spawn-portal-version" (lib.getVersion pkgs.flatpak);
 
+  # flatnix refuses a host without unprivileged user namespaces (bwrap needs
+  # them). docs/security-tradeoffs.md 1.1 relies on this: on every flatnix
+  # host an unsandboxed process of the user already reaches that kernel
+  # surface, so apps.<name>.allowUserNamespaces only decides whether a
+  # sandboxed app gets it back.
+  eval-host-userns =
+    let
+      failedWith =
+        extra:
+        map (a: a.message) (
+          lib.filter (a: !a.assertion)
+            (mkSystem (
+              lib.recursiveUpdate {
+                security.flatnix.enable = true;
+              } extra
+            )).config.assertions
+        );
+      # the module's own message for that setting, not just any failure
+      refuses =
+        what: extra:
+        lib.assertMsg (lib.any (
+          m: lib.hasPrefix "security.flatnix: " m && lib.hasInfix (lib.head (lib.splitString " =" what)) m
+        ) (failedWith extra)) "eval-host-userns: ${what} is accepted";
+      noUserns = failedWith { security.allowUserNamespaces = false; };
+    in
+    assert refuses "security.allowUserNamespaces = false" { security.allowUserNamespaces = false; };
+    assert refuses "user.max_user_namespaces = 0" {
+      boot.kernel.sysctl."user.max_user_namespaces" = 0;
+    };
+    assert refuses "kernel.unprivileged_userns_clone = 0" {
+      boot.kernel.sysctl."kernel.unprivileged_userns_clone" = 0;
+    };
+    assert refuses "kernel.unprivileged_userns_clone = false" {
+      boot.kernel.sysctl."kernel.unprivileged_userns_clone" = false;
+    };
+    # legitimate hosts: the default, and explicit non-zero values
+    assert lib.assertMsg (
+      failedWith { } == [ ]
+    ) "eval-host-userns: the default host fails: ${toString (failedWith { })}";
+    assert lib.assertMsg (
+      failedWith {
+        boot.kernel.sysctl = {
+          "user.max_user_namespaces" = 31231;
+          "kernel.unprivileged_userns_clone" = 1;
+        };
+      } == [ ]
+    ) "eval-host-userns: non-zero sysctls are refused";
+    # without flatnix nothing is asserted
+    assert lib.assertMsg (lib.all (a: a.assertion || !(lib.hasInfix "security.flatnix" a.message))
+      (mkSystem {
+        security.flatnix.enable = false;
+        security.allowUserNamespaces = false;
+      }).config.assertions
+    ) "eval-host-userns: asserted with enable = false";
+    evalCheck "eval-host-userns" (builtins.head noUserns);
+
   # enable = false must not change the system at all.
   eval-nixos-disabled =
     assert lib.assertMsg (
