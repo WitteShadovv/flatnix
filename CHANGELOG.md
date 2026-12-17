@@ -690,6 +690,16 @@ Hardening against hostile packages:
   compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
   `~/.gnupg`, `~/.gitconfig` and further start-up locations. Whole
   `xdg-config` and `xdg-data` grants are reported as broad.
+- Spawn access is visible: the report marks every app with
+  `apps.<name>.spawn = "all"` (`CHECK: Spawn access all`: it can relaunch
+  itself with a `/usr` and `/app` of its choosing), and every app with
+  Spawn access and `allowUserNamespaces` (`CHECK: Spawn with
+  allowUserNamespaces`: requests that join its pid namespace, such as
+  pressure-vessel's `SHARE_PIDS`, are refused at run time). The report's
+  `Spawn:` line names a default access other than `none`, and
+  `report.json` has `spawn.defaultAccess`. `spawn.defaultAccess = "all"`
+  gives an evaluation warning on NixOS and in Home Manager
+  ([security-tradeoffs.md §3.3](docs/security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 - The file descriptor in `WAYLAND_SOCKET` is closed on exec on every path
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no

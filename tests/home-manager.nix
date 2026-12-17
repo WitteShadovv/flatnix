@@ -233,6 +233,25 @@ in
       && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
       && lib.any (lib.hasInfix "Chromium-family browsers are not wrapped") w
     ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM and warns";
+    # spawn.defaultAccess = "all" (security-tradeoffs.md 3.3): one warning
+    # from the NixOS module; Home Manager inherits the value and does not
+    # repeat it, but warns for a value of its own
+    assert lib.assertMsg (
+      let
+        w = lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"");
+        inherited = nixos.extendModules {
+          modules = [ { security.flatnix.spawn.defaultAccess = "all"; } ];
+        };
+        own = nixos.extendModules {
+          modules = [ { home-manager.users.alice.security.flatnix.spawn.defaultAccess = "all"; } ];
+        };
+      in
+      lib.length (w inherited.config.warnings) == 1
+      && w inherited.config.home-manager.users.alice.warnings == [ ]
+      && inherited.config.home-manager.users.alice.security.flatnix.spawn.defaultAccess == "all"
+      && w own.config.warnings == [ ]
+      && lib.length (w own.config.home-manager.users.alice.warnings) == 1
+    ) "eval-home-manager-nixos: the spawn.defaultAccess = \"all\" warning is missing or repeated";
     # The `flatpak` shim (docs/architecture.md 6.15): the NixOS module
     # installs it and indexes home.packages under the user's name; the HM
     # module adds none of its own and reports the NixOS state.

@@ -419,7 +419,12 @@ in
             ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
               Flathub entry or an `apps.*` override run without any sandbox.
-            '';
+            ''
+            # Inside NixOS the value is inherited; the NixOS module already
+            # warns when it is enabled and sets the same.
+            ++ lib.optionals (
+              !(insideNixOS && (osCfg.enable or false) && (osCfg.spawn.defaultAccess or null) == "all")
+            ) (spawnWiring.defaultAccessWarnings "home.flatnixReport");
         }
 
         # Spawn, standalone only (inside NixOS the NixOS module wires the portal):

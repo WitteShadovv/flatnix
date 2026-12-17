@@ -304,7 +304,13 @@ and an error that names `allowUserNamespaces`. These are `EXPOSE_PIDS`
 sub-instance would enter the app's user namespace, where user namespaces
 cannot be disabled. For this reason `allowUserNamespaces` together with
 `chromiumSandbox = "zypak"` is a build error: neither setting wins, and you
-choose.
+choose. An app with the option and Spawn access (`apps.<name>.spawn` or
+`spawn.defaultAccess` set to `sandbox` or `all`) builds, because its other
+Spawn requests work. The report marks it with `CHECK: Spawn with
+allowUserNamespaces: requests that join the app's pid namespace
+(EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a
+new pid namespace still work`. Steam needs `SHARE_PIDS`, so do not set the
+option for Steam.
 
 ### Report lines for Gecko apps
 
@@ -480,7 +486,10 @@ security.flatnix.apps.steam = {
   Linux Runtime (pressure-vessel, needed by Proton) and for its own start-up
   check. flatnix allows relaunches only per app ([The Spawn
   portal](configuration.md#the-spawn-portal)). Without the setting, Steam's
-  `steam-runtime-check-requirements` fails.
+  `steam-runtime-check-requirements` fails. The report marks Steam with
+  `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
+  a relaunch can use a `/usr` of the caller's choosing. That line is
+  expected for Steam.
 
 - **`x11 = "flatpak"`.** Flathub grants Steam both `wayland` and `x11`, so
   the default X11 policy (`wayland-preferred`) withholds X11 from it on a

@@ -490,7 +490,8 @@ in
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
           a Flathub entry or an `apps.*` override run without any sandbox. See
           `system.build.flatnixReport` for which ones.
-        '';
+        ''
+        ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
     })
 
     # Spawn (docs/spawn.md 2.2). Default (mode A): flatnix runs its own

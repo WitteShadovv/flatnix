@@ -31,6 +31,9 @@ machine-readable form, such as `broadGrants`, `userHomeGrants` and
 
 The line `Spawn: <status>` at the top says whether the Spawn portal is wired
 for flatnix apps, for example `Spawn: off (Flatpak enabled, see warning)`.
+When `spawn.defaultAccess` is not `none`, it also names that level, for
+example `Spawn: on (flatnix-flatpak-portal.service), default access all
+(every app without apps.<name>.spawn)`.
 Then each package gets a line with its decision and reason, and each app in
 it a line with the app ID, the match method and the permission source.
 Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
@@ -86,6 +89,8 @@ explains the signals.
 |---|---|---|
 | `CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)` | The app can add launchers to the menu. | Keep it only for apps whose launchers you want ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail` | `apps.<name>.spawn` asks for Spawn, but Spawn is not wired. | See [Next to a real Flatpak](configuration.md#next-to-a-real-flatpak). |
+| `CHECK: Spawn access all (apps.<name>.spawn): ...` | The app may relaunch itself through Spawn with a `/usr` and `/app` of its choosing, so a sub-process that confined itself can start an unconfined copy. | Keep `all` only for apps that relaunch themselves, such as Steam, where this line is expected ([security-tradeoffs.md §3.3](security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)). |
+| `CHECK: Spawn with allowUserNamespaces: ...` | The app has Spawn access and `allowUserNamespaces`. Its Spawn requests that join its pid namespace (`EXPOSE_PIDS`, `SHARE_PIDS`) exit 125. | Remove `allowUserNamespaces` if the app needs such requests, for example Steam's pressure-vessel ([Cost 3](apps.md#cost-3-spawn-requests-that-would-join-the-apps-namespaces-are-refused)). |
 
 ### X11 and Landlock
 

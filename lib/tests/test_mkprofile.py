@@ -978,6 +978,101 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(spawn_off_check(g | {"spawnPerApp": False}, off))
         self.assertIsNone(spawn_off_check({"appId": "org.x.A", "spawn": "all"}, off))
 
+    def test_report_spawn_access(self):
+        # security-tradeoffs.md 3.3, docs/spawn.md 5.1: with Spawn on, a CHECK
+        # on each app whose apps.<name>.spawn grants relaunches, and one on
+        # Spawn next to allowUserNamespaces (pid-joining requests refused,
+        # 5.8); nothing for access from spawn.defaultAccess alone, zypak,
+        # `none`, passthrough groups or Spawn off.
+        from flatnix_mkprofile.cli import _row_lines, spawn_access_checks
+
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        off = {"available": False, "status": "off (Flatpak enabled, see warning)"}
+        relaunch = "CHECK: Spawn access all (apps.<name>.spawn)"
+        pids = "CHECK: Spawn with allowUserNamespaces"
+
+        def has(lines, prefix):
+            return [x for x in lines if x.startswith(prefix)]
+
+        g = {"appId": "com.valvesoftware.Steam", "spawn": "all", "spawnPerApp": True}
+        # (a) per-app `all`: the relaunch CHECK, also without module data
+        for s in (on, None):
+            lines = spawn_access_checks(g, s)
+            self.assertEqual(len(has(lines, relaunch)), 1, lines)
+            self.assertIn("unconfined copy", lines[0])
+            self.assertFalse(has(lines, pids), lines)
+        # (b) `all` from spawn.defaultAccess: the header names it, not each app
+        self.assertEqual(spawn_access_checks(g | {"spawnPerApp": False}, on), [])
+        self.assertEqual(spawn_access_checks({"appId": "org.x.A", "spawn": "all"}, on), [])
+        # (c) zypak (raised to sandbox; the group's own value is the
+        # pre-raise one), sandbox, none and no access: no Spawn CHECK
+        zypak = {"appId": "org.x.B", "spawn": None, "spawnPerApp": False, "innerSandbox": "zypak"}
+        self.assertEqual(spawn_access_checks(zypak, on), [])
+        self.assertEqual(
+            spawn_access_checks(zypak | {"spawn": "sandbox", "spawnPerApp": True}, on), []
+        )
+        for v in ("sandbox", "none", None):
+            self.assertEqual(spawn_access_checks(g | {"spawn": v}, on), [], v)
+        # (d) Spawn next to allowUserNamespaces: the pid-namespace CHECK,
+        # whether the access is per app or the default
+        for v, per_app in (("all", True), ("sandbox", True), ("sandbox", False), ("all", False)):
+            lines = spawn_access_checks(
+                g | {"spawn": v, "spawnPerApp": per_app, "userNamespaces": True}, on
+            )
+            self.assertEqual(len(has(lines, pids)), 1, (v, per_app, lines))
+            self.assertIn("SHARE_PIDS", has(lines, pids)[0])
+            self.assertEqual(len(has(lines, relaunch)), int(v == "all" and per_app), lines)
+        # (e) no Spawn access: requests are refused anyway, no CHECK
+        for v in ("none", None):
+            self.assertEqual(spawn_access_checks(g | {"spawn": v, "userNamespaces": True}, on), [])
+        # (f) passthrough groups run unsandboxed: no Spawn lines
+        self.assertEqual(
+            spawn_access_checks(g | {"userNamespaces": True, "passthrough": "excluded"}, on), []
+        )
+        # (g) Spawn off: only spawn_off_check's line, through the row
+        row = {
+            "package": "steam",
+            "decision": "wrapped",
+            "reason": "flathub",
+            "unwrappedBins": [],
+            "groups": [
+                g
+                | {
+                    "userNamespaces": True,
+                    "method": "flathub",
+                    "source": "flathub",
+                    "desktopFiles": [],
+                    "bins": ["steam"],
+                }
+            ],
+        }
+        self.assertEqual(spawn_access_checks(row["groups"][0], off), [])
+        text = "\n".join(_row_lines(row, off))
+        self.assertIn("CHECK: Spawn access all but Spawn is off", text)
+        self.assertNotIn(relaunch, text)
+        self.assertNotIn(pids, text)
+        text = "\n".join(_row_lines(row, on))
+        self.assertIn(relaunch, text)
+        self.assertIn(pids, text)
+        self.assertNotIn("but Spawn is", text)
+
+    def test_report_spawn_header(self):
+        # docs/spawn.md 2.4, 5.1: the report's first line names the Spawn
+        # status, and the default access when it is not `none`.
+        from flatnix_mkprofile.cli import spawn_header
+
+        on = {"available": True, "status": "on (flatnix-flatpak-portal.service)"}
+        self.assertEqual(spawn_header(on), "Spawn: on (flatnix-flatpak-portal.service)")
+        self.assertEqual(spawn_header(on | {"defaultAccess": "none"}), spawn_header(on))
+        self.assertEqual(
+            spawn_header(on | {"defaultAccess": "all"}),
+            "Spawn: on (flatnix-flatpak-portal.service), default access all"
+            " (every app without apps.<name>.spawn)",
+        )
+        self.assertIn("default access sandbox", spawn_header(on | {"defaultAccess": "sandbox"}))
+        self.assertEqual(spawn_header({"available": False}), "Spawn: off")
+        self.assertEqual(spawn_header({"available": True}), "Spawn: on")
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;
