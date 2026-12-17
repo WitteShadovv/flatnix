@@ -763,8 +763,18 @@ Options are under `security.flatnix`.
 
 - **What.** The launcher reads `flatpak override` and Flatseal files for
   the app ID, and the global one, at launch. Their restrictions apply,
-  their grants do not. A broken file stops the launch (exit 125), as in
-  Flatpak. An unreadable one also stops it, where Flatpak would ignore it.
+  their grants do not. A conditional permission is narrowed by what it can
+  evaluate to, not by how it is spelled: the override can drop conditions
+  of the profile or make an unconditional grant conditional, but a
+  condition the profile does not have is never adopted.
+  `devices=!all;if:all:true;` over `if:all:!has-input-device` leaves `all`
+  off, where Flatpak would grant it, and removing `fallback-x11` does not
+  widen `x11`. The X11 policy (2.1) is applied before the override files
+  as well as after them, so the files narrow what the launch would get
+  without them: removing `wayland` does not turn the `fallback-x11` the
+  policy made of a `runtimeOverrides` `x11` grant (4.7) back into `x11`.
+  A broken file stops the launch (exit 125), as in Flatpak. An unreadable
+  one also stops it, where Flatpak would ignore it.
 - **Why.** An app with home access could write the user's override file
   and grant itself more.
 - **Risk.** A launch can be refused because of a file you cannot fix
@@ -777,9 +787,15 @@ Options are under `security.flatnix`.
   `flatnix-run --show-permissions <appId>`, and make grants in
   `apps.<name>.permissions`.
 - **Evidence.** [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-).
-  Test in `launcher/tests/run_info_cli.rs`
-  (`malformed_flatpak_override_fails_closed`). Check: `vm-strict`
-  ("Flatpak override files: restrictions apply, grants do not").
+  Tests in `launcher/tests/run_info_cli.rs`
+  (`malformed_flatpak_override_fails_closed`,
+  `flatpak_override_cannot_grant_through_a_conditional`,
+  `flatpak_override_restriction_cannot_undo_the_x11_policy`) and
+  `launcher/src/context/tests.rs` (`restrict_to_never_grants_*`: no
+  permission bit is gained for any profile, override and outcome of the
+  host conditions; `restrict_to_cannot_undo_the_x11_policy`: the same with
+  runtime overrides and every X11 policy). Check: `vm-strict` ("Flatpak
+  override files: restrictions apply, grants do not").
 
 ### 4.7 `runtimeOverrides` (experimental)
 

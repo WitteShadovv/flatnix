@@ -2102,7 +2102,18 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   shares, sockets, devices and features, lowered or hidden filesystems,
   lowered bus policies, hidden USB devices. A grant in an override file
   never widens a flatnix sandbox, because an app with home access could
-  write the file. Each applied restriction is reported on stderr.
+  write the file. Conditional permissions are compared by what they can
+  evaluate to, not by their spelling: the result keeps only conditions
+  that both the profile and the override have, and an unconditional grant
+  can become conditional. So `devices=!all;if:all:true;` over
+  `if:all:!has-input-device` leaves `all` off, where Flatpak, which
+  applies grants, would turn it on. The `x11` that `fallback-x11` allows is
+  narrowed as well, so removing `fallback-x11` from `x11;fallback-x11;`
+  does not leave `x11` on under Wayland. The X11 policy is applied before
+  the override files as well as after them, so the files narrow the
+  context a launch would get without them: `!wayland` does not undo the
+  `fallback-x11` the policy made of a runtime override's `x11`. Each
+  applied restriction is reported on stderr.
 
   **A broken override file aborts the launch** (exit 125, naming the file
   and the line), so that a restriction in it (`shared=!network;`) is never
