@@ -241,6 +241,8 @@ let
   hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
 
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
+  # NixOS `exclude` entries also apply to every Home Manager user.
+  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
@@ -276,6 +278,8 @@ let
   );
 in
 {
+  _class = "nixos";
+
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;
@@ -322,18 +326,32 @@ in
     (mkIf (cfg.enable || hmEnabled || cliEnabled) {
       environment.etc."flatnix/host.json".source = hostJson;
       # The profiles of installed wrappers (share/flatnix/<appId>.profile.json)
-      # in the system and per-user profiles, so that
-      # `flatnix-run --show-permissions <appId>` finds them through
-      # $XDG_DATA_DIRS (docs/architecture.md 6.16). Home Manager's own
-      # profile links all of share already.
+      # in the system and per-user profiles, so that `flatnix info <appId>`
+      # finds those the app indexes do not list through $XDG_DATA_DIRS, as
+      # `flatnix-run --show-permissions <appId>` does (docs/architecture.md
+      # 6.16). Home Manager's own profile links all of share already.
       environment.pathsToLink = [ "/share/flatnix" ];
     })
 
-    # flatnix-migrate (docs/configuration.md, "Moving existing app data") and
-    # the app index it reads, for the system's and every user's apps.
+    # flatnix-migrate (docs/configuration.md, "Moving existing app data"), the
+    # `flatnix` command (`flatnix list`, `flatnix info`, `flatnix report`)
+    # and the app index both read, for the system's and every user's apps,
+    # and the report of this configuration (system.build.flatnixReport,
+    # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
-      environment.etc."flatnix/apps.json".source = appIndexFile;
-      environment.systemPackages = [ (appIndex.migrate [ "/etc/flatnix/apps.json" ]) ];
+      environment.etc = {
+        "flatnix/apps.json".source = appIndexFile;
+        "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
+        "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+      };
+      environment.systemPackages = [
+        (appIndex.migrate [ "/etc/flatnix/apps.json" ])
+        (appIndex.command {
+          launcher = cfg.package;
+          indexes = [ "/etc/flatnix/apps.json" ];
+          reportDirs = [ "/etc/flatnix" ];
+        })
+      ];
     })
 
     # cli sandboxes: independent of `enable` (which governs GUI wrapping).
@@ -459,6 +477,22 @@ in
           Use the package name shown in `system.build.flatnixReport`, or the app
           ID (e.g. "io.mpv.Mpv"). Entries for packages wrapped only through
           `security.flatnix.wrapPackage` also show up here.
+        ''
+        ++ lib.optional (unmatchedExcludes != [ ]) ''
+          security.flatnix: these `exclude` entries match no installed package
+          (they are compared with `lib.getName` of each package) and have no
+          effect:
+            ${lib.concatMapStringsSep "\n  " (
+              u:
+              "\"${u.key}\""
+              +
+                lib.optionalString (u.hints != [ ])
+                  " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
+              + lib.optionalString (
+                u.hints == [ ] && lib.hasInfix "." u.key
+              ) " (an app ID? `exclude` takes package names)"
+            ) unmatchedExcludes}
+          Use the package name shown in `system.build.flatnixReport`.
         ''
         ++ lib.optional (excludedApps != [ ]) ''
           security.flatnix: these installed packages are left UNSANDBOXED by the
