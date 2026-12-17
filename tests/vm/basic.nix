@@ -42,7 +42,7 @@ in
       ];
       security.flatnix.enable = true;
       # an extra host closure root: host.json must list it (and only roots
-      # from §6.4 or this option)
+      # from architecture.md 6.4 or this option)
       security.flatnix.extraHostClosureRoots = [ config.i18n.glibcLocales ];
       environment.systemPackages = [
         pkgs.gnome-text-editor

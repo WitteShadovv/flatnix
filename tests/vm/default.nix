@@ -84,10 +84,10 @@ in
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description.
   nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };
-  # Verification items (architecture.md 8.1); see README.md.
+  # Verification items (architecture.md 8, item 1); see README.md.
   vm-dbus-precedence-broker = mk ./precedence.nix { dbusImplementation = "broker"; };
   vm-dbus-precedence-dbus-daemon = mk ./precedence.nix { dbusImplementation = "dbus"; };
-  # Electron apps (architecture.md 8.3) and the negative control without the
+  # Electron apps (architecture.md 8, item 3) and the negative control without the
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };

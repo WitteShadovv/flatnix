@@ -2,7 +2,7 @@
 #
 # vm-electron: Electron apps from nixpkgs (element-desktop, signal-desktop)
 # and a Chromium-family browser (chromium) run wrapped in the headless sway
-# session (architecture.md 8.3).
+# session (architecture.md 8, item 3).
 #
 # flatnix has no user namespaces inside the sandbox (--disable-userns plus
 # the seccomp clone rule) and no setuid helper (NoNewPrivs), so Chromium's

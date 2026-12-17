@@ -31,7 +31,7 @@
 #     changed);
 #   * D-Bus activation of the app's own name starts the sandboxed copy even
 #     though the package is in both systemPackages and services.dbus.packages
-#     (architecture.md 8.1), for the selected bus implementation, and that
+#     (architecture.md 8, item 1), for the selected bus implementation, and that
 #     copy is confined like a direct launch (seccomp, closure-only store, no
 #     home, no host env);
 #   * the portal's XDG_DATA_DIRS covers system and per-user profiles (8.2);

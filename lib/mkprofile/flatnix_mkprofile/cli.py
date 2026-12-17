@@ -657,7 +657,7 @@ def _row_lines(r, spawn=None):
         if rundir:
             flags.append(rundir)
         if g.get("innerSandboxDisabled"):
-            # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
+            # architecture.md 8, item 3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
                 "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
                 " isolated only by the flatnix sandbox; {}".format(

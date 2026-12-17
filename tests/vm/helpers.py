@@ -13,8 +13,9 @@ HOME: str = CFG["home"]
 RUNTIME: str = f"/run/user/{UID}"
 
 # Host variables exported for every sandboxed run. None of them is in the
-# §6.6 allowlist (or the test profiles' envPassthrough), so each one must be
-# absent inside the sandbox; exporting them makes the absence meaningful.
+# allowlist of architecture.md 6.6 (or the test profiles' envPassthrough), so
+# each one must be absent inside the sandbox; exporting them makes the
+# absence meaningful.
 LEAK_ENV: dict[str, str] = {
     "VMTEST_LEAK": "leaked",
     "LD_PRELOAD": "/nonexistent/vmtest-preload.so",
@@ -44,7 +45,8 @@ LEAK_ENV: dict[str, str] = {
     "TMPDIR": "/tmp/vmtest-tmpdir",
 }
 # Entries of PATH / XDG_DATA_DIRS / XDG_CONFIG_DIRS that would mean a host
-# value leaked (the launcher builds these from the profile, §6.6 step 2).
+# value leaked (the launcher builds these from the profile, architecture.md
+# 6.6 step 2).
 HOST_SEARCH_PREFIXES: tuple[str, ...] = (
     "/run/current-system",
     "/run/booted-system",
@@ -784,7 +786,7 @@ def start_session() -> None:
 
 
 def check_portal_environment() -> None:
-    """architecture.md 8.2: the portal's environment must make <appId>.desktop
+    """architecture.md 8, item 2: the portal's environment must make <appId>.desktop
     lookups work for system and per-user profiles."""
     pid = alice("systemctl --user show -P MainPID xdg-desktop-portal.service").strip()
     check(pid not in ("", "0"), "xdg-desktop-portal.service is not running")
