@@ -392,7 +392,7 @@ def main():
         "env": dict(os.environ),
         "flatpak_info": read_text("/.flatpak-info"),
     }
-    # UX review 2: the host locale must work inside (LOCALE_ARCHIVE)
+    # the host locale must work inside (LOCALE_ARCHIVE)
     try:
         import locale
 
