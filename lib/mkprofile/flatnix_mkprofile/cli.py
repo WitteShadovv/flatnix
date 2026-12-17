@@ -615,6 +615,18 @@ def _row_lines(r, spawn=None):
             )
             continue
         flags = []
+        if g.get("passthrough") == "other-bubblewrap":
+            # security-tradeoffs.md 7.3: passed through, the other tool's
+            # sandbox policy applies; the package's own name: its
+            # apps.<name>.enable = false leaves the whole package alone
+            key = r.get("pname") or g.get("pname") or "<name>"
+            flags.append(
+                "CHECK: already sandboxed by another bubblewrap wrapper ({}); NOT"
+                " sandboxed by flatnix, the other tool's policy applies;"
+                " apps.{}.enable = false or remove it".format(
+                    "; ".join(g.get("evidence") or []), key
+                )
+            )
         if (g.get("launcher") or g.get("launcherDefault")) and g.get("evidence"):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g):

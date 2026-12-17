@@ -218,7 +218,7 @@ of the wrapper's primary output):
   "package": "gnome-text-editor-51.0",
   "decision": "wrapped",              // wrapped | passthrough
   "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | desktop-component | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
-                                      //   | user-launcher | fhs-disabled | launcher:<reason of the target> (launcher-only packages, architecture.md 5.1.2)
+                                      //   | user-launcher | fhs-disabled | other-bubblewrap (security-tradeoffs.md 7.3) | launcher:<reason of the target> (launcher-only packages, architecture.md 5.1.2)
   "groups": [ {
       "appId": "org.gnome.TextEditor", "method": "metainfo", "source": "flathub",
       "owner": "/nix/store/…-gnome-text-editor-51.0",

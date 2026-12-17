@@ -67,6 +67,7 @@ process running as your user are trusted.
 - [7. FHS mode and Steam](#7-fhs-mode-and-steam)
   - [7.1 FHS packages: their own sandbox options are not applied](#71-fhs-packages-their-own-sandbox-options-are-not-applied)
   - [7.2 Steam](#72-steam)
+  - [7.3 Apps already sandboxed by another bubblewrap wrapper](#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)
 - [8. CLI sandboxes](#8-cli-sandboxes)
   - [8.1 The project is writable: `protectHostExecuted`](#81-the-project-is-writable-protecthostexecuted)
   - [8.2 `allowNixDaemon`](#82-allownixdaemon)
@@ -97,6 +98,7 @@ process running as your user are trusted.
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
 | FHS mode | on | `fhs.enable` | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
+| apps that start their own bubblewrap (nixpak and similar) | passed through, report `CHECK` | `apps.<name>.enable = false`, or install the plain package | [7.3](#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | cli: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
 | cli: Nix daemon | off | `cli.<name>.allowNixDaemon` | [8.2](#82-allownixdaemon) |
 
@@ -844,10 +846,12 @@ process running as your user are trusted.
   `users.users.<name>.packages` and Home Manager's `home.packages` (and,
   by default on NixOS, `services.dbus.packages` and `systemd.packages`). It does
   not see `nix profile install`, `nix-env -i`, `nix run`, `nix shell`,
-  packages set through other options (`programs.<x>.package`,
-  `services.<x>.package`), or a program started by its store path (a
-  unit with `ExecStart=${pkgs.foo}/bin/foo`, an autostart entry pointing
-  into the unwrapped package).
+  a package that a module references directly instead of adding it to
+  those lists (an environment variable, another wrapper), or a program
+  started by its store path (a unit with `ExecStart=${pkgs.foo}/bin/foo`,
+  an autostart entry pointing into the unwrapped package). Modules that
+  add their package to the lists (`programs.firefox`,
+  `programs.thunderbird`, `programs.steam`) get it wrapped.
 - **Risk.** Those programs run unsandboxed, and a copy earlier on `PATH`
   wins over the wrapped one.
 - **Default.** Not wrapped. flatnix warns about the raw-store-path cases
@@ -856,7 +860,7 @@ process running as your user are trusted.
 - **How to decide / Recommended.** Install GUI apps only through the
   declarative package lists. Elsewhere, use
   `config.security.flatnix.wrapPackage pkgs.foo` (for example in
-  `programs.<x>.package` or a unit's `ExecStart`).
+  `services.<x>.package` or a unit's `ExecStart`).
 - **Evidence.** README Known gaps ("Launching by raw store path bypasses
   the wrapper") and [Per-app overrides](../README.md#per-app-overrides);
   [flatpak-comparison.md §4](flatpak-comparison.md#4-distribution-and-lifecycle).
@@ -994,6 +998,42 @@ process running as your user are trusted.
 - **Evidence.** README Known gaps ("Steam", "Gamescope with a sandboxed
   Steam"); [spawn.md §5.12, §7](spawn.md); `vm-steam-fhs`; the manual
   checklist in [`tests/vm/README.md`](../tests/vm/README.md).
+
+### 7.3 Apps already sandboxed by another bubblewrap wrapper
+
+- **What.** A package whose desktop entries start bubblewrap themselves
+  (made with nixpak or a similar tool) is passed through: flatnix does not
+  sandbox it, and the other tool's sandbox applies. The builder detects
+  this from the program each entry starts: bwrap itself, or a script that
+  names a store path's `bin/bwrap`, directly or in a small text file it
+  names (nixpak's launcher reads bwrap's path from such a JSON file).
+  Compiled programs are not read, so an app that embeds bwrap's path for
+  its own helper sandboxes (glycin's image loaders) stays sandboxed. FHS
+  packages (`buildFHSEnv`, also nix-bwrapper's) are not concerned: FHS mode
+  runs their root in flatnix's sandbox and does not apply their own
+  bubblewrap options (7.1). The report marks the package `CHECK`
+  (`already sandboxed by another bubblewrap wrapper`).
+- **Risk.** The app is only as confined as the other tool's policy makes
+  it, which flatnix does not check: its file, D-Bus, device and network
+  access can be wider than Flathub's. The signal comes from the package
+  itself, so a package can opt out of flatnix by starting its own bwrap
+  with a loose policy. Wrapping it instead is no option: bubblewrap cannot
+  create its namespaces inside flatnix's sandbox, so the app would not
+  start.
+- **Default.** Passed through, also with `extraPackagesToWrap`, with the
+  report `CHECK`.
+- **Who is affected.** Users who install apps through another bubblewrap
+  wrapper.
+- **How to decide.** Keep the other tool if you trust its policy for that
+  app; install the plain package instead if you want flatnix's sandbox and
+  Flathub's permissions.
+- **Recommended.** One sandbox per app. To keep the other tool, set
+  `apps.<name>.enable = false`: the package is then left alone on purpose
+  and the `CHECK` goes away. Otherwise remove the wrapper and install the
+  plain package.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  (`bwrap_launcher`); unit tests `OtherBubblewrap`; lib check
+  `other-bubblewrap`; `vm-compat` (both kinds run in the VM).
 
 ---------------------------------------------------------------------------
 ## 8. CLI sandboxes

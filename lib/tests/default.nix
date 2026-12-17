@@ -602,6 +602,76 @@ let
     ];
     passthru = { inherit (fakeFhsPlain) fhsenv args; };
   };
+  # Packages already sandboxed by another bubblewrap wrapper
+  # (security-tradeoffs.md 7.3). nixpak's shape is a symlinkJoin of the app's
+  # desktop entry and a bin/ script that starts bwrap; its real launcher
+  # takes a JSON file that names bwrap (`#!<launcher>` <config> <program>).
+  fakeOtherApp = pkgs.runCommand "fake-other-app-1.0" { } ''
+    mkdir -p $out/bin $out/share/applications
+    printf '#!${pkgs.runtimeShell}\necho app\n' > $out/bin/fake-other-app
+    chmod +x $out/bin/fake-other-app
+    printf '[Desktop Entry]\nType=Application\nName=other\nExec=fake-other-app %%U\n' \
+      > $out/share/applications/io.example.OtherApp.desktop
+  '';
+  fakeNixpak = pkgs.symlinkJoin {
+    name = "fake-nixpak-1.0";
+    paths = [
+      (pkgs.writeShellScriptBin "fake-other-app" ''
+        exec ${pkgs.bubblewrap}/bin/bwrap --ro-bind /nix /nix --dev /dev --proc /proc \
+          -- ${fakeOtherApp}/bin/fake-other-app "$@"
+      '')
+      (pkgs.runCommand "fake-nixpak-entry" { } ''
+        mkdir -p $out/share/applications
+        cp ${fakeOtherApp}/share/applications/io.example.OtherApp.desktop $out/share/applications/
+      '')
+    ];
+  };
+  fakeNixpakLauncher =
+    let
+      config = pkgs.writeText "fake-nixpak-config.json" (
+        builtins.toJSON {
+          bwrapArgs = [
+            "--ro-bind"
+            "/nix"
+            "/nix"
+          ];
+          bubblewrap.exe = "${pkgs.bubblewrap}/bin/bwrap";
+        }
+      );
+      script = pkgs.runCommand "fake-nixpak-launcher-script" { } ''
+        mkdir -p $out/bin
+        printf '#!${pkgs.coreutils}/bin/env\n${config}\n${fakeOtherApp}/bin/fake-other-app\n' \
+          > $out/bin/fake-other-app
+        chmod +x $out/bin/fake-other-app
+      '';
+    in
+    pkgs.symlinkJoin {
+      name = "fake-nixpak-launcher-1.0";
+      paths = [
+        script
+        (pkgs.runCommand "fake-nixpak-launcher-entry" { } ''
+          mkdir -p $out/share/applications
+          cp ${fakeOtherApp}/share/applications/io.example.OtherApp.desktop $out/share/applications/
+        '')
+      ];
+    };
+  # nix-bwrapper's shape: a buildFHSEnv whose own bubblewrap options make
+  # the sandbox. FHS mode runs its root in flatnix's sandbox instead and
+  # reports the options it does not apply.
+  fakeBwrapper = pkgs.buildFHSEnv {
+    name = "fake-bwrapper";
+    runScript = "${fakeOtherApp}/bin/fake-other-app";
+    unshareNet = true;
+    extraBwrapArgs = [
+      "--tmpfs /home"
+      "--ro-bind /srv /srv"
+    ];
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=bwrapper\nExec=fake-bwrapper %%U\n' \
+        > $out/share/applications/io.example.Bwrapper.desktop
+    '';
+  };
   # testers.testBuildFailure for a wrapper (a plain `derivation`, no
   # overrideAttrs): its builder is flatnix-mkprofile
   expectBuildFailure =
@@ -1573,6 +1643,39 @@ let
       };
       fileContains."bin/fake-fhs" = "-- ${fakeFhsSpec.launchers}/bin/fake-fhs \"$@\"";
       fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
+    };
+
+    # Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): passed
+    # through with a report CHECK, also with `force` (a wrapper would only
+    # start a nested bwrap that fails); the app without the other wrapper,
+    # and a buildFHSEnv sandbox (FHS mode), are wrapped.
+    other-bubblewrap =
+      let
+        r = fl.report { } [
+          fakeNixpak
+          fakeNixpakLauncher
+          fakeOtherApp
+          fakeBwrapper
+        ];
+        forced = fl.resolveAppId {
+          package = fakeNixpak;
+          force = true;
+        };
+      in
+      pkgs.runCommand "flatnix-lib-other-bubblewrap" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        set -x
+        cat ${r}/report.txt
+        jq -e '[.packages[] | .decision] == ["passthrough", "passthrough", "wrapped", "wrapped"]' ${r}/report.json
+        jq -e '[.packages[0,1] | .reason] == ["other-bubblewrap", "other-bubblewrap"]' ${r}/report.json
+        jq -e '.packages[0].groups[0].evidence[0] | test("^io.example.OtherApp.desktop: fake-other-app/bin/fake-other-app is a script that runs bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
+        jq -e '.packages[1].groups[0].evidence[0] | test("^io.example.OtherApp.desktop: fake-nixpak-launcher-script/bin/fake-other-app is a script that names fake-nixpak-config.json, which names bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
+        grep -q "io.example.OtherApp .*(CHECK: already sandboxed by another bubblewrap wrapper (io.example.OtherApp.desktop: .*); NOT sandboxed by flatnix, the other tool's policy applies; apps.fake-nixpak.enable = false or remove it)" ${r}/report.txt
+        jq -e '.packages[3].groups[0].fhs.check == true' ${r}/report.json
+        jq -e '.decision == "passthrough" and .reason == "other-bubblewrap"' ${forced}
+        touch $out
+      '';
+    other-bubblewrap-passthrough = check "other-bubblewrap-passthrough" (w fakeNixpak) fakeNixpak {
+      decision = "passthrough";
     };
 
     # Review F1: a launcher's real options are not "known" either; every

@@ -441,6 +441,68 @@ def is_executable_file(path):
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
 
 
+# Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): the program
+# a desktop entry starts is bwrap itself, or a script that names a store
+# path's bin/bwrap, directly or in a small text file it names (the JSON or
+# argument file of a launcher such as nixpak's). Inside flatnix's sandbox
+# bwrap cannot create its namespaces, so wrapping such an app only gives an
+# app that fails to start. Compiled programs are never read: glycin and
+# others embed bwrap's path for their own helper sandboxes, and those apps
+# must stay sandboxed. FHS packages (buildFHSEnv) are not concerned: FHS mode
+# replaces their bubblewrap script.
+BWRAP_SCRIPT_MAX = 64 * 1024
+
+
+def _short(p):
+    """<store>/<hash>-name/rest -> name/rest."""
+    rest = p[len(STORE) + 1 :] if p.startswith(STORE + "/") else p
+    head, _, tail = rest.partition("/")
+    return store_name(head) + ("/" + tail if tail else "")
+
+
+def _bwrap_paths(text):
+    pat = re.compile(re.escape(STORE) + r"/[^/\s'\"`;:=]+/bin/bwrap(?![\w.+-])")
+    return sorted({p for p in pat.findall(text) if is_executable_file(p)})
+
+
+def _small_text(path):
+    """The text of a regular file of at most BWRAP_SCRIPT_MAX bytes without
+    NUL bytes (no compiled program), else None."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(path, "rb") as f:
+            data = f.read(BWRAP_SCRIPT_MAX + 1)
+    except OSError:
+        return None
+    if len(data) > BWRAP_SCRIPT_MAX or b"\0" in data:
+        return None
+    return data.decode("utf-8", "replace")
+
+
+def bwrap_launcher(path):
+    """Why the program at `path` starts another tool's bubblewrap sandbox
+    (a string), or None."""
+    real = os.path.realpath(path)
+    if _bwrap_paths(real) == [real]:
+        return "runs " + _short(real)
+    text = _small_text(real)
+    if text is None or not text.startswith("#!"):
+        return None
+    hit = _bwrap_paths(text)
+    if hit:
+        return f"{_short(real)} is a script that runs {_short(hit[0])}"
+    refs = re.findall(re.escape(STORE) + r"/[^\s'\"`;:=]+", text)
+    for ref in sorted(set(refs)):
+        sub = None if os.path.realpath(ref) == real else _small_text(ref)
+        hit = _bwrap_paths(sub) if sub else []
+        if hit:
+            return (
+                f"{_short(real)} is a script that names {_short(ref)}, which names {_short(hit[0])}"
+            )
+    return None
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -2117,6 +2179,21 @@ class Plan:
                 merged.append(g)
         self.groups = merged
 
+    def other_bubblewrap(self, g):
+        """Evidence that every launcher entry of the group starts another
+        tool's bubblewrap sandbox (bwrap_launcher), or []. FHS packages are
+        never concerned: FHS mode runs their root in flatnix's sandbox."""
+        if self.fhs_env or self.fhs_disabled:
+            return []
+        entries = [it for it in g.desktops + g.autostart if it.qualifies and it.exec_path]
+        out = []
+        for it in entries:
+            why = bwrap_launcher(it.exec_path)
+            if not why:
+                return []
+            out.append(f"{it.desktop_id}: {why}")
+        return out
+
     def check_group_policy(self, g):
         if g.passthrough:
             return
@@ -2124,6 +2201,16 @@ class Plan:
             if ent.get("enable") is False:
                 g.passthrough = "disabled"
                 return
+        other = self.other_bubblewrap(g)
+        if other:
+            # security-tradeoffs.md 7.3: the other tool's sandbox applies
+            g.passthrough = "other-bubblewrap"
+            g.evidence = other
+            log(
+                "warning: {}: already sandboxed by another bubblewrap wrapper ({});"
+                " flatnix leaves it as it is".format(g.app_id, "; ".join(other))
+            )
+            return
         if not g.res["matched"] and g.res["method"] != "override" and self.policy == "unsandboxed":
             g.passthrough = "unmatched"
             return

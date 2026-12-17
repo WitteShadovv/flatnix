@@ -1003,6 +1003,9 @@ class EnvAndPaths(unittest.TestCase):
             def is_gecko(self, g):
                 return self._gecko
 
+            def other_bubblewrap(self, g):
+                return []
+
         def group():
             return SimpleNamespace(
                 app_id="org.x.A",
@@ -3753,6 +3756,80 @@ class ExportPlan(unittest.TestCase):
         for n in ("plasma-runner-evil", "steal", "wide", "none", "link"):
             name = n if n.startswith("plasma") else "org.example.App." + n
             self.assertIn(kr + name + ".desktop", p.removes["out"], n)
+
+
+class OtherBubblewrap(unittest.TestCase):
+    """bwrap_launcher (security-tradeoffs.md 7.3): a program that starts
+    another tool's bubblewrap sandbox, from its own text only."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name)
+        self._old_store = W.STORE
+        W.STORE = self.store
+        self.bwrap = self.put("1111-bubblewrap-0.11/bin/bwrap", "\x7fELF\0bwrap", 0o755)
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def put(self, rel, text, mode=0o644):
+        p = os.path.join(self.store, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def test_script_runs_bwrap(self):
+        s = self.put(
+            "2222-wrapped/bin/app", f"#!/bin/sh\nexec {self.bwrap} --ro-bind / / app\n", 0o755
+        )
+        self.assertEqual(
+            W.bwrap_launcher(s), "wrapped/bin/app is a script that runs bubblewrap-0.11/bin/bwrap"
+        )
+
+    def test_bwrap_itself(self):
+        self.assertEqual(W.bwrap_launcher(self.bwrap), "runs bubblewrap-0.11/bin/bwrap")
+
+    def test_launcher_with_config(self):
+        # nixpak's shape: #!<launcher> <config.json> <app>
+        launcher = self.put("3333-launcher/bin/launcher", "\x7fELF\0", 0o755)
+        cfg = self.put("4444-config.json", json.dumps({"bwrap": {"exe": self.bwrap}}))
+        s = self.put("5555-app/bin/app", f"#!{launcher}\n{cfg}\n/run/app\n", 0o755)
+        self.assertEqual(
+            W.bwrap_launcher(s),
+            "app/bin/app is a script that names config.json, which names bubblewrap-0.11/bin/bwrap",
+        )
+
+    def test_not_a_launcher(self):
+        # a compiled program that embeds bwrap's path (glycin's helper
+        # sandboxes): never read
+        elf = self.put("6666-viewer/bin/viewer", f"\x7fELF\0{self.bwrap}\0", 0o755)
+        self.assertIsNone(W.bwrap_launcher(elf))
+        # a script without bwrap, one naming a bwrap that does not exist,
+        # and bwrap's package without bin/bwrap
+        plain = self.put("7777-plain/bin/plain", f"#!/bin/sh\nexec {elf}\n", 0o755)
+        self.assertIsNone(W.bwrap_launcher(plain))
+        gone = self.put(
+            "8888-gone/bin/gone", f"#!/bin/sh\nexec {self.store}/9999-x/bin/bwrap\n", 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(gone))
+        named = self.put(
+            "aaaa-named/bin/named", f"#!/bin/sh\n# {self.store}/1111-bubblewrap-0.11\n", 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(named))
+        # bin/bwrapper is not bin/bwrap
+        self.put("bbbb-b/bin/bwrapper", "x", 0o755)
+        other = self.put(
+            "cccc-o/bin/o", f"#!/bin/sh\nexec {self.store}/bbbb-b/bin/bwrapper\n", 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(other))
+        # a script too large to be a launcher
+        big = self.put(
+            "dddd-big/bin/big", "#!/bin/sh\n" + "#" * W.BWRAP_SCRIPT_MAX + self.bwrap, 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(big))
 
 
 if __name__ == "__main__":
