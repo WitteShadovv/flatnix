@@ -1069,7 +1069,9 @@ wrapper of `org.mozilla.firefox`. Its policies
 (`/etc/firefox/policies/policies.json`, a marker preference) are not in the
 sandbox without an `extraBinds` entry (control profile: no file, and the
 headless browser has no marker preference over Marionette). Firefox reads
-its system configuration from `/app/etc` when it sees `/.flatpak-info`.
+its system configuration from `/app/etc` when it sees `/.flatpak-info`: a
+bind at `/etc/firefox` makes the file readable, but the policies stay
+inactive.
 With this entry the file is readable there and the preference is applied
 and locked:
 `apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.

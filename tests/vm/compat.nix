@@ -10,10 +10,12 @@
 #     entry sees no policies, and the browser (headless, Marionette) does
 #     not have the preference. Firefox in a Flatpak sandbox (it sees
 #     /.flatpak-info) reads its system configuration from /app/etc, not
-#     /etc, as Flathub's Firefox does. With `apps.firefox.extraBinds =
-#     [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`
-#     the file is readable there and the browser has the preference, locked
-#     (docs/faq.md, "Does it work with `programs.firefox`?").
+#     /etc, as Flathub's Firefox does: a bind at /etc/firefox makes the
+#     file readable, but the policies stay inactive. With
+#     `apps.firefox.extraBinds = [ { src = "/etc/firefox";
+#     dest = "/app/etc/firefox"; mode = "ro"; } ]` the file is readable
+#     there and the browser has the preference, locked (docs/faq.md, "Does
+#     it work with `programs.firefox`?").
 #   * another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): a
 #     nixpak-style package (symlinkJoin of a desktop entry and a bin/ script
 #     that starts bwrap) is passed through: its bin/ is the package's own
@@ -96,8 +98,10 @@ in
       };
       programs.firefox = {
         enable = true;
-        # a preference policy (Status "locked")
-        preferences."flatnix.vmtest.marker" = marker;
+        # a preference policy (Status "locked"); the Preferences policy only
+        # sets preferences under the prefixes Firefox allows, such as
+        # "browser."
+        preferences."browser.flatnix-vmtest.marker" = marker;
       };
       environment.systemPackages = [
         otherSandbox
@@ -122,6 +126,8 @@ in
       FF = "/run/current-system/sw/bin/firefox"
       CONTROL_PROF = "/tmp/vmtest-firefox-control.profile.json"
       CONTROL_BIN = "/tmp/vmtest-firefox-control"
+      ETC_PROF = "/tmp/vmtest-firefox-etc.profile.json"
+      ETC_BIN = "/tmp/vmtest-firefox-etc"
       PORT = 2828
       POLICY = "/etc/firefox/policies/policies.json"
       # where Firefox reads it in a Flatpak sandbox
@@ -129,10 +135,12 @@ in
       # in the browser's chrome context: the marker preference and whether
       # a policy locked it
       PREF_JS = (
-          'let v = null; try { v = Services.prefs.getStringPref("flatnix.vmtest.marker"); } catch (e) {} '
-          'return { marker: v, locked: Services.prefs.prefIsLocked("flatnix.vmtest.marker"), '
+          'let v = null; try { v = Services.prefs.getStringPref("browser.flatnix-vmtest.marker"); } catch (e) {} '
+          'return { marker: v, locked: Services.prefs.prefIsLocked("browser.flatnix-vmtest.marker"), '
           "status: Services.policies.status };"
       )
+      # nsIEnterprisePolicies: INACTIVE (no policies found), ACTIVE
+      POLICIES_INACTIVE, POLICIES_ACTIVE = 0, 1
       report = sh(f"cat {CFG['report']}/report.txt")
 
 
@@ -178,18 +186,34 @@ in
               ctl = dict(prof, permissions=dict(prof["permissions"], extraBinds=[b for b in binds if b.get("src") != "/etc/firefox"]))
               machine.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(ctl))} > {CONTROL_PROF} && chmod 644 {CONTROL_PROF}")
               machine.succeed(f"sed 's|{prof_path}|{CONTROL_PROF}|g' $(readlink -f {FF}) > {CONTROL_BIN} && chmod 755 {CONTROL_BIN}")
+              # the same directory bound at /etc/firefox instead of /app/etc/firefox
+              etc = dict(prof, permissions=dict(prof["permissions"], extraBinds=[
+                  {k: v for k, v in b.items() if k != "dest"} if b.get("src") == "/etc/firefox" else b for b in binds
+              ]))
+              machine.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(etc))} > {ETC_PROF} && chmod 644 {ETC_PROF}")
+              machine.succeed(f"sed 's|{prof_path}|{ETC_PROF}|g' $(readlink -f {FF}) > {ETC_BIN} && chmod 755 {ETC_BIN}")
 
           with subtest("programs.firefox policies: not in the sandbox by default"):
               seen = alice_run(f"{run} --profile {CONTROL_PROF} -- bash -c 'cat {POLICY} {APP_POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-ctl.err")
               check(seen.strip().splitlines()[-1] == "ABSENT", f"the policies are visible without extraBinds: {seen}")
               res = browser_prefs(CONTROL_BIN, "vmtest-ff-ctl")
-              check(res["marker"] is None, f"the policy's preference applied without extraBinds: {res}")
+              check(res["marker"] is None and res["status"] == POLICIES_INACTIVE, f"the policies applied without extraBinds: {res}")
+
+          with subtest("programs.firefox policies: a bind at /etc/firefox is not read"):
+              # Firefox that sees /.flatpak-info reads /app/etc, not /etc
+              seen = alice_run(f"{run} --profile {ETC_PROF} -- bash -c 'cat {POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-etc.err")
+              check(CFG["marker"] in seen, f"{POLICY} not readable with the /etc bind: {seen}")
+              res = browser_prefs(ETC_BIN, "vmtest-ff-etc")
+              check(res["marker"] is None and res["status"] == POLICIES_INACTIVE, f"Firefox read the policies at /etc/firefox: {res}")
 
           with subtest("programs.firefox policies: applied with apps.firefox.extraBinds"):
               seen = alice_run(f"{run} --profile {prof_path} -- bash -c 'cat {APP_POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-bind.err")
               check(CFG["marker"] in seen, f"{APP_POLICY} not readable with extraBinds: {seen}")
               res = browser_prefs(FF, "vmtest-ff-bind")
-              check(res["marker"] == CFG["marker"] and res["locked"] is True, f"the policy's preference is not applied: {res}")
+              check(
+                  res["status"] == POLICIES_ACTIVE and res["marker"] == CFG["marker"] and res["locked"] is True,
+                  f"the policy's preference is not applied: {res}",
+              )
 
           with subtest("another tool's bubblewrap: passed through, its own sandbox applies"):
               nested = "/run/current-system/sw/bin/flatnix-vmtest-nested"
