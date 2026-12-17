@@ -17,8 +17,11 @@
 #     terminal until it exits;
 #   * job control: a stop of the sandbox's process group stops the launcher,
 #     SIGCONT to the launcher resumes the sandbox;
-#   * process groups: an app that runs kill(0, SIGTERM) and
-#     killpg(own group, SIGKILL) kills only the sandbox: the launcher (its
+#   * process groups: an app that runs kill(-1, SIGTERM), kill(0, SIGTERM)
+#     and killpg(own group, SIGKILL) kills only the sandbox (the pid
+#     namespace keeps kill(-1) in; the pid namespace and the sandbox's own
+#     process group, checked under job control, each keep kill(0) and
+#     killpg in): the launcher (its
 #     cleanup removes the instance record) and the `sh -c` that started it
 #     survive and get the app's death status (137), and a host process in
 #     the launcher's own process group lives on.
@@ -210,7 +213,7 @@ in
               soft("GOT SIGTERM" in out and rc == 115, f"stop: {rc} {out!r}")
               soft(gone(mark), "stop: leftover processes")
 
-          with subtest("kill(0) and killpg in the sandbox reach only the sandbox"):
+          with subtest("kill(-1), kill(0) and killpg in the sandbox reach only the sandbox"):
               mark = "vmproc-killgrp"
               out = f"/tmp/{mark}"
               # a sibling in the launcher's process group: `sh -c` has no job
