@@ -35,9 +35,9 @@
 #     copy is confined like a direct launch (seccomp, closure-only store, no
 #     home, no host env);
 #   * the portal's XDG_DATA_DIRS covers system and per-user profiles (8.2);
-#   * flatnix-migrate (README "Moving existing app data"): a host config
-#     directory, named by the package name, is only planned without a
-#     terminal, then copied (a relative link as a link) into
+#   * flatnix-migrate (docs/configuration.md, "Moving existing app data"): a
+#     host config directory, named by the package name, is only planned
+#     without a terminal, then copied (a relative link as a link) into
 #     ~/.var/app/<appId>/config, where the app reads it through
 #     $XDG_CONFIG_HOME; the copy is not replaced without --force, and the
 #     host copy stays;
