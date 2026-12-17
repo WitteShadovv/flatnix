@@ -52,7 +52,8 @@ let
   update = writeShellApplication {
     name = "flathub-db-update";
     runtimeInputs = [
-      python3
+      # PyGObject: --check-glib (tests/check_glib.py)
+      (python3.withPackages (ps: [ ps.pygobject3 ]))
       flatpak
     ];
     text = ''

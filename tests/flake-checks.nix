@@ -237,14 +237,14 @@ in
               (root + "/db/scrape.py")
               (root + "/db/gvariant.py")
               (root + "/db/tests/test_units.py")
+              (root + "/db/tests/check_glib.py")
+              (root + "/db/tests/fixtures")
             ];
           }
         } db
-        # A synthetic, valid summary.idx (one NUL byte: an empty
-        # `(a{s(ayaaya{sv})}a{sv})`), so the tests run offline; the fuzz
-        # mutates that.
-        printf '\0' > summary.idx
-        python3 -I -B db/tests/test_units.py --summary-idx summary.idx --fuzz 300 | tee $out
+        # GLib (PyGObject) is the oracle: the keyfile differential and the
+        # GVariant fuzz of the committed fixtures (offline).
+        python3 -I -B db/tests/test_units.py --require-glib | tee $out
       '';
   # Cross-file consistency of the vendored DB and the curated lib/data.
   db-consistency =

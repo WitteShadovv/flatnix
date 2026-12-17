@@ -106,7 +106,8 @@ It has two limits, both recorded in the meta file (`mode:
 | `update.sh` | the refresh script: stages, optionally checks, then swaps in the new files |
 | `tests/validate.py` | cross-checks a sample against `flatpak remote-info` (in a throwaway `FLATPAK_USER_DIR`) |
 | `tests/check_glib.py` | cross-checks every app ref and runtime against GLib's own GVariant and GKeyFile parsers (PyGObject) |
-| `tests/test_units.py` | GKeyFile list and whitespace edge cases (checked against GLib when available) and a GVariant fuzz test |
+| `tests/test_units.py` | offline: the GKeyFile reading against GLib on generated metadata (Unicode whitespace, line separators), the metadata groups, the desktop index, and a GVariant fuzz of the fixtures against GLib (PyGObject; `--require-glib` in the flake check and `just unit-db`) |
+| `tests/make_fixtures.py` | builds `tests/fixtures/` (a `summary.idx` and a subsummary of 20 real refs) with GLib.Variant |
 | `default.nix` | `pkgs.callPackage ./db { }` gives a derivation with `passthru.permissions`, `runtimes`, `desktopIndex`, `lookup`, `appIdForDesktopId` and `update` |
 
 ### `flathub-permissions.json` entry schema (schemaVersion 2)
@@ -164,6 +165,15 @@ which is `"persistent": [""]`, and Flatpak turns that into a bind mount of
 items the way Flatpak does instead of filtering them out. Scalar values
 keep GKeyFile semantics too: leading whitespace is dropped, trailing
 whitespace is kept.
+
+The scraper reads the metadata exactly as `g_key_file_load_from_data`
+does (in the C locale): lines end at `\n` only, and whitespace is ASCII
+space, tab, form feed and carriage return, nothing else (a no-break space
+is part of a key, a line separator part of a value). Metadata that GLib
+refuses to load, or a value it cannot read (an unknown escape), is
+refused: the app (or runtime) is left out of the database with a warning,
+as Flatpak cannot use it either. `tests/check_glib.py` and
+`tests/test_units.py` check this against GLib itself.
 
 Changes in schema version 2:
 
@@ -244,7 +254,7 @@ The scripts can also be run directly:
 ./db/update.sh --validate --check-glib  # ... and every app against GLib (recommended for CI)
 ./db/update.sh -- --arch x86_64 --no-subsets --no-appstream   # minimal
 python3 db/scrape.py --help
-python3 -I -B db/tests/test_units.py
+python3 -I -B db/tests/test_units.py   # with PyGObject for the GLib checks
 ```
 
 ### Failure handling

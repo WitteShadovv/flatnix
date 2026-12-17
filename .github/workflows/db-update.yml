@@ -1,11 +1,12 @@
 # Weekly: regenerate the Flathub permission database (db/*.json) with
 # db/update.sh, cross-checked against `flatpak remote-info` in a throwaway
-# flatpak user installation (--validate), test the result with all of CI
-# (ci.yml, every build and VM test), and open a pull request from the branch
-# db-update with which apps were added or removed and whose permissions
-# changed, and whether CI passed. Nothing reaches main without a person merging
-# it: a passing test suite says the sandboxes still work, not that an app's new
-# permissions are ones it should get.
+# flatpak user installation (--validate) and, for every app and runtime,
+# against GLib's own GVariant and GKeyFile readers (--check-glib), test the
+# result with all of CI (ci.yml, every build and VM test), and open a pull
+# request from the branch db-update with which apps were added or removed
+# and whose permissions changed, and whether CI passed. Nothing reaches main
+# without a person merging it: a passing test suite says the sandboxes still
+# work, not that an app's new permissions are ones it should get.
 #
 # Needs the repository setting "Allow GitHub Actions to create and approve
 # pull requests". A pull request opened with the workflow's token starts no
@@ -55,9 +56,12 @@ jobs:
           VALIDATE: ${{ github.event_name == 'schedule' || inputs.validate }}
         run: |
           set -euo pipefail
-          args=()
+          # --check-glib: every app and runtime read again with GLib itself
+          # (db/tests/check_glib.py); a difference keeps the old database
+          args=(--check-glib)
           [ "$VALIDATE" = true ] && args+=(--validate)
-          # flatpak (for --validate) and python3 come with the update app
+          # flatpak (for --validate) and python3 with PyGObject (for
+          # --check-glib) come with the update app
           nix run .#flathub-db-update -- db "${args[@]}"
           # The metadata file always changes (generation time, download sizes):
           # only a change of the database itself is worth a pull request.

@@ -107,78 +107,168 @@ def be64(n):
 
 
 # --------------------------------------------------------------------------
-# GKeyFile parsing (subset sufficient for flatpak metadata)
+# GKeyFile parsing, as GLib's gkeyfile.c (g_key_file_load_from_data without
+# flags, in the C locale; g_key_file_get_string and _get_string_list)
+#
+# The metadata is data from Flathub: what is read here must be what Flatpak
+# reads, line for line, or a crafted file could hide a grant from one reader
+# and show it to the other. A file (or a value) that GLib refuses is refused
+# (KeyfileError); scrape() leaves such an app out of the database, as Flatpak
+# cannot use its metadata either.
 
 
-def _unescape(s, list_item=False):
-    out = []
-    i = 0
-    while i < len(s):
-        c = s[i]
-        if c == "\\" and i + 1 < len(s):
-            n = s[i + 1]
-            if list_item and n == ";":
-                out.append(";")
-            else:
-                out.append({"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}.get(n, "\\" + n))
-            i += 2
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+class KeyfileError(ValueError):
+    """Metadata that GLib's GKeyFile refuses to load, or a value it cannot read."""
 
 
-def keyfile_list(raw):
-    """Split a GKeyFile string list exactly like g_key_file_get_string_list().
+_ASCII_SPACE = " \t\n\f\r"  # g_ascii_isspace: no \v, unlike isspace(3)
+_ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+_LOCALE_PUNCT = "-_.@"
 
-    ';' separates items, '\\;' is a literal ';', the usual \\s \\n \\t \\r \\\\
-    escapes are resolved.  Like GLib, items are NOT whitespace-stripped and
-    empty items are kept ("a;;b" -> ["a", "", "b"], ";" -> [""]); only the
-    empty remainder after a trailing ';' is dropped ("a;" -> ["a"])."""
+
+def _parse_value(raw, as_list):
+    """g_key_file_parse_value_as_string: the escapes \\s \\n \\t \\r \\\\ (and
+    \\; in a list) are resolved; any other escape, or a backslash at the end,
+    fails the read. A list is split at unescaped ';' (items not stripped,
+    empty items kept, an empty remainder after the last ';' dropped)."""
     items, cur, i = [], [], 0
     while i < len(raw):
         c = raw[i]
-        if c == "\\" and i + 1 < len(raw):
-            if raw[i + 1] == ";":
-                cur.append("\\;")  # protect from splitting, resolved below
+        if c == "\\":
+            if i + 1 == len(raw):
+                raise KeyfileError("escape character at end of line")
+            n = raw[i + 1]
+            if n in _ESCAPES:
+                cur.append(_ESCAPES[n])
+            elif as_list and n == ";":
+                cur.append(";")
             else:
-                cur.append(raw[i : i + 2])
+                raise KeyfileError(f"invalid escape sequence \\{n}")
             i += 2
             continue
-        if c == ";":
+        if as_list and c == ";":
             items.append("".join(cur))
             cur = []
         else:
             cur.append(c)
         i += 1
+    if not as_list:
+        return "".join(cur)
     if cur:
         items.append("".join(cur))
-    return [_unescape(it, list_item=True) for it in items]
+    return items
+
+
+def _unescape(s):
+    """g_key_file_get_string on the raw value `s`."""
+    return _parse_value(s, False)
+
+
+def keyfile_list(raw):
+    """g_key_file_get_string_list on the raw value: ';' separates items,
+    '\\;' is a literal ';', the usual \\s \\n \\t \\r \\\\ escapes are
+    resolved.  Like GLib, items are NOT whitespace-stripped and empty items
+    are kept ("a;;b" -> ["a", "", "b"], ";" -> [""]); only the empty
+    remainder after a trailing ';' is dropped ("a;" -> ["a"])."""
+    return _parse_value(raw, True)
+
+
+def _is_group_name(name):
+    """g_key_file_is_group_name: not empty, no '[', ']' or ASCII control."""
+    return name != "" and not any(c in "[]" or ord(c) < 0x20 or c == "\x7f" for c in name)
+
+
+def _key_locale(key):
+    """g_key_file_is_key_name, and the key's locale (key_get_locale): None
+    for a plain key. Raises KeyfileError if GLib refuses the name. A locale
+    with characters outside ASCII is refused too: GLib takes the letters and
+    digits of its Unicode version there, which Python's tables do not match
+    (failing closed; Flatpak's metadata keys are ASCII)."""
+    end = len(key)
+    for j, c in enumerate(key):
+        if c in "[]":
+            end = j
+            break
+    base = key[:end]
+    if base == "" or base[0] == " " or base[-1] == " ":
+        raise KeyfileError(f"invalid key name {key!r}")
+    if end == len(key):
+        return None
+    if key[end] != "[" or not key.endswith("]"):
+        raise KeyfileError(f"invalid key name {key!r}")
+    locale = key[end + 1 : -1]
+    for c in locale:
+        if not c.isascii():
+            raise KeyfileError(f"key name {key!r}: locale outside ASCII")
+        if not (c.isalnum() or c in _LOCALE_PUNCT):
+            raise KeyfileError(f"invalid key name {key!r}")
+    return locale if locale else None
 
 
 def parse_keyfile(text):
-    """Return ordered {group: {key: raw_value}} (values not unescaped).
+    """Return ordered {group: {key: raw_value}} (values not unescaped), as
+    g_key_file_load_from_data reads `text` (no flags, the C locale).
 
-    Mirrors GKeyFile: leading whitespace of a line and of a value is skipped,
-    trailing whitespace of a key is dropped, trailing whitespace of a value is
-    kept; later duplicate keys win."""
+    Lines end at '\\n' only (one '\\r' before it is dropped; other line and
+    paragraph separators are text). Leading ASCII whitespace of a line and of
+    a value is skipped, trailing ASCII whitespace of a key is dropped,
+    trailing whitespace of a value is kept, and nothing else is whitespace
+    (U+00A0 is part of a key or value). A group line is '[NAME]' and then
+    only spaces or tabs. Translations (key[locale]) other than [C] are
+    dropped; a key that appears twice keeps its first place and its last
+    value. Raises KeyfileError for anything GLib refuses: a line that is no
+    comment, group or key, an invalid group or key name, a key before the
+    first group, an Encoding other than UTF-8, a NUL."""
+    if "\0" in text:
+        raise KeyfileError("NUL in key file")
     groups = {}
     cur = None
-    for line in text.splitlines():
-        s = line.lstrip()
+    start_group = None
+    lines = text.split("\n")
+    for n, line in enumerate(lines, 1):
+        if n < len(lines) and line.endswith("\r"):
+            line = line[:-1]
+        s = line.lstrip(_ASCII_SPACE)
         if not s or s.startswith("#"):
             continue
-        if s.startswith("[") and s.rstrip().endswith("]"):
-            cur = groups.setdefault(s.rstrip()[1:-1], {})
-            continue
-        if cur is None or "=" not in s:
-            continue
+        if s.startswith("["):
+            close = s.find("]")
+            if close != -1 and s[close + 1 :].strip(" \t") == "":
+                name = s[1:close]
+                if not _is_group_name(name):
+                    raise KeyfileError(f"line {n:d}: invalid group name {name!r}")
+                cur = groups.setdefault(name, {})
+                if start_group is None:
+                    start_group = name
+                continue
+        if "=" not in s or s[0] == "=":
+            raise KeyfileError(f"line {n:d} is not a key-value pair, group, or comment")
+        if cur is None:
+            raise KeyfileError("key file does not start with a group")
         k, v = s.split("=", 1)
-        cur[k.rstrip()] = v.lstrip(" \t\v\f\r")
+        k = k.rstrip(_ASCII_SPACE)
+        locale = _key_locale(k)
+        v = v.lstrip(_ASCII_SPACE)
+        if (
+            k == "Encoding"
+            and cur is groups[start_group]
+            and not (v.isascii() and v.lower() == "utf-8")
+        ):
+            raise KeyfileError(f"unsupported encoding {v!r}")
+        if locale is not None and locale != "C":
+            continue
+        cur[k] = v
     return groups
 
 
-APPLICATION_KEYS = ("name", "runtime", "sdk", "command", "base", "tags", "required-flatpak")
+APPLICATION_KEYS = {
+    "name": "name",
+    "runtime": "runtime",
+    "sdk": "sdk",
+    "command": "command",
+    "base": "base",
+}
+APPLICATION_LIST_KEYS = {"tags": "tags", "required-flatpak": "requiredFlatpak"}
 CONTEXT_LIST_KEYS = (
     "shared",
     "sockets",
@@ -191,30 +281,24 @@ CONTEXT_LIST_KEYS = (
 
 
 def metadata_to_entry(text):
-    """Convert a flatpak app metadata keyfile into a flatnix DB entry."""
+    """Convert a flatpak app metadata keyfile into a flatnix DB entry, with
+    the GLib calls Flatpak makes (string lists for the list keys, strings for
+    the rest). Raises KeyfileError for metadata that GLib refuses to load or
+    any value it cannot read (db/tests/check_glib.py, keyfile_entry: the
+    same calls through GLib itself)."""
     kf = parse_keyfile(text)
-    app = kf.get("Application", {})
-    e = {
-        "name": app.get("name"),
-        "runtime": app.get("runtime"),
-        "sdk": app.get("sdk"),
-        "command": _unescape(app["command"]) if "command" in app else None,
-        "context": {},
-        "sessionBus": {},
-        "systemBus": {},
-        "environment": {},
-    }
-    if "base" in app:
-        e["base"] = _unescape(app["base"])
-    if "tags" in app:
-        e["tags"] = keyfile_list(app["tags"])
-    if "required-flatpak" in app:
-        e["requiredFlatpak"] = keyfile_list(app["required-flatpak"])
-    app_other = {k: _unescape(v) for k, v in app.items() if k not in APPLICATION_KEYS}
+    e = {"context": {}, "sessionBus": {}, "systemBus": {}, "environment": {}}
+    app_other = {}
+    for k, v in kf.get("Application", {}).items():
+        if k in APPLICATION_KEYS:
+            e[APPLICATION_KEYS[k]] = _unescape(v)
+        elif k in APPLICATION_LIST_KEYS:
+            e[APPLICATION_LIST_KEYS[k]] = keyfile_list(v)
+        else:
+            app_other[k] = _unescape(v)
     if app_other:
         e["applicationOther"] = app_other
-    ctx = kf.get("Context", {})
-    for k, v in ctx.items():
+    for k, v in kf.get("Context", {}).items():
         e["context"][k] = keyfile_list(v) if k in CONTEXT_LIST_KEYS else _unescape(v)
     e["sessionBus"] = {k: _unescape(v) for k, v in kf.get("Session Bus Policy", {}).items()}
     e["systemBus"] = {k: _unescape(v) for k, v in kf.get("System Bus Policy", {}).items()}
@@ -248,7 +332,7 @@ def metadata_to_entry(text):
         e["policy"] = policy
     if other:
         e["otherGroups"] = other
-    return {k: v for k, v in e.items() if v is not None}
+    return e
 
 
 # --------------------------------------------------------------------------
@@ -542,7 +626,12 @@ def scrape(args, log):
             if text is None:
                 log("warning: no metadata for", name)
                 continue
-            e = metadata_to_entry(text)
+            try:
+                e = metadata_to_entry(text)
+            except KeyfileError as err:
+                # Flatpak cannot load it either (GLib refuses it): no entry
+                log(f"warning: left out {name}: its metadata does not load in GLib ({err})")
+                continue
             e["commit"] = csum
             if "eol" in md:
                 e["eol"] = md["eol"][1]
@@ -592,7 +681,11 @@ def scrape(args, log):
     used = {e.get("runtime") for e in out.values()}
     for ref in sorted(r for r in used if r):
         if ref in runtime_refs:
-            r = metadata_to_entry(runtime_refs[ref])
+            try:
+                r = metadata_to_entry(runtime_refs[ref])
+            except KeyfileError as err:
+                log(f"warning: left out runtime {ref}: its metadata does not load in GLib ({err})")
+                continue
             runtimes[ref] = {
                 k: r[k] for k in ("context", "sessionBus", "systemBus", "environment") if r.get(k)
             }
