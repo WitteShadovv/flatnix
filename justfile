@@ -116,9 +116,18 @@ nix-lint:
     fi
     exit $rc
 
+# Every Python file: *.py and anything with a python shebang (scripts/bench).
 py-lint:
-    {{ files }} '*.py' | xargs -r ruff format --check
-    {{ files }} '*.py' | xargs -r ruff check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t all < <({{ files }} ':!*.json')
+    mapfile -t py < <({ {{ files }} '*.py'
+      for f in "${all[@]}"; do
+        if [ -f "$f" ] && head -n 1 "$f" | grep -qE '^#!.*python'; then echo "$f"; fi
+      done; } | sort -u)
+    [ "${#py[@]}" -gt 0 ] || exit 0
+    ruff format --check "${py[@]}"
+    ruff check "${py[@]}"
 
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
