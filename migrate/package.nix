@@ -34,6 +34,7 @@ runCommand "flatnix-migrate-0.1.0"
     };
     meta = {
       description = "Copy existing app data into the flatnix per-app directory (~/.var/app/<appId>)";
+      homepage = "https://github.com/WitteShadovv/flatnix";
       license = lib.licenses.gpl3Plus;
       mainProgram = "flatnix-migrate";
       platforms = lib.platforms.linux;

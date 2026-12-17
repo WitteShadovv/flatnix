@@ -111,6 +111,12 @@ let
     runCommand "flatnix-seccomp-filters"
       {
         nativeBuildInputs = [ flatnix-seccomp-gen-build ];
+        meta = {
+          description = "Pre-generated Flatpak-equivalent seccomp BPF filters for bubblewrap";
+          homepage = "https://github.com/WitteShadovv/flatnix";
+          license = lib.licenses.gpl3Plus;
+          platforms = lib.platforms.linux;
+        };
         passthru = {
           inherit flagOrder flatnixFlags flatpakArch;
           names = map (s: nameOf (canonical s)) subsets;

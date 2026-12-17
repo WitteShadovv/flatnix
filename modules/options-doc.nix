@@ -74,10 +74,19 @@ let
   nixos = docFor "nixos";
   hm = docFor "home-manager";
 in
-runCommand "flatnix-options-doc" { } ''
-  mkdir -p $out
-  cp ${nixos.optionsCommonMark} $out/nixos-options.md
-  cp ${hm.optionsCommonMark} $out/home-manager-options.md
-  cp ${nixos.optionsJSON}/share/doc/nixos/options.json $out/nixos-options.json
-  cp ${hm.optionsJSON}/share/doc/nixos/options.json $out/home-manager-options.json
-''
+runCommand "flatnix-options-doc"
+  {
+    meta = {
+      description = "Rendered option documentation of the flatnix NixOS and Home Manager modules";
+      homepage = "https://github.com/WitteShadovv/flatnix";
+      license = lib.licenses.gpl3Plus;
+      platforms = lib.platforms.linux;
+    };
+  }
+  ''
+    mkdir -p $out
+    cp ${nixos.optionsCommonMark} $out/nixos-options.md
+    cp ${hm.optionsCommonMark} $out/home-manager-options.md
+    cp ${nixos.optionsJSON}/share/doc/nixos/options.json $out/nixos-options.json
+    cp ${hm.optionsJSON}/share/doc/nixos/options.json $out/home-manager-options.json
+  ''
