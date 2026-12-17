@@ -6,12 +6,14 @@
 #     environment.systemPackages) is the flatnix wrapper of
 #     org.mozilla.firefox. Its policies (environment.etc
 #     "firefox/policies/policies.json", here a marker preference) are not in
-#     the sandbox's /etc by default: a control profile without the
-#     `extraBinds` entry sees no /etc/firefox, and the browser (headless,
-#     Marionette) does not have the preference. With
-#     `apps.firefox.extraBinds = [ { src = "/etc/firefox"; mode = "ro"; } ]`
-#     the file is readable inside and the browser has the preference,
-#     locked (docs/faq.md, "Does it work with `programs.firefox`?").
+#     the sandbox by default: a control profile without the `extraBinds`
+#     entry sees no policies, and the browser (headless, Marionette) does
+#     not have the preference. Firefox in a Flatpak sandbox (it sees
+#     /.flatpak-info) reads its system configuration from /app/etc, not
+#     /etc, as Flathub's Firefox does. With `apps.firefox.extraBinds =
+#     [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`
+#     the file is readable there and the browser has the preference, locked
+#     (docs/faq.md, "Does it work with `programs.firefox`?").
 #   * another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): a
 #     nixpak-style package (symlinkJoin of a desktop entry and a bin/ script
 #     that starts bwrap) is passed through: its bin/ is the package's own
@@ -84,6 +86,7 @@ in
           extraBinds = [
             {
               src = "/etc/firefox";
+              dest = "/app/etc/firefox";
               mode = "ro";
             }
           ];
@@ -121,6 +124,8 @@ in
       CONTROL_BIN = "/tmp/vmtest-firefox-control"
       PORT = 2828
       POLICY = "/etc/firefox/policies/policies.json"
+      # where Firefox reads it in a Flatpak sandbox
+      APP_POLICY = "/app/etc/firefox/policies/policies.json"
       # in the browser's chrome context: the marker preference and whether
       # a policy locked it
       PREF_JS = (
@@ -175,14 +180,14 @@ in
               machine.succeed(f"sed 's|{prof_path}|{CONTROL_PROF}|g' $(readlink -f {FF}) > {CONTROL_BIN} && chmod 755 {CONTROL_BIN}")
 
           with subtest("programs.firefox policies: not in the sandbox by default"):
-              seen = alice_run(f"{run} --profile {CONTROL_PROF} -- bash -c 'cat {POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-ctl.err")
-              check(seen.strip().splitlines()[-1] == "ABSENT", f"{POLICY} visible without extraBinds: {seen}")
+              seen = alice_run(f"{run} --profile {CONTROL_PROF} -- bash -c 'cat {POLICY} {APP_POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-ctl.err")
+              check(seen.strip().splitlines()[-1] == "ABSENT", f"the policies are visible without extraBinds: {seen}")
               res = browser_prefs(CONTROL_BIN, "vmtest-ff-ctl")
               check(res["marker"] is None, f"the policy's preference applied without extraBinds: {res}")
 
           with subtest("programs.firefox policies: applied with apps.firefox.extraBinds"):
-              seen = alice_run(f"{run} --profile {prof_path} -- bash -c 'cat {POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-bind.err")
-              check(CFG["marker"] in seen, f"{POLICY} not readable with extraBinds: {seen}")
+              seen = alice_run(f"{run} --profile {prof_path} -- bash -c 'cat {APP_POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-bind.err")
+              check(CFG["marker"] in seen, f"{APP_POLICY} not readable with extraBinds: {seen}")
               res = browser_prefs(FF, "vmtest-ff-bind")
               check(res["marker"] == CFG["marker"] and res["locked"] is True, f"the policy's preference is not applied: {res}")
 

@@ -106,11 +106,13 @@ are in the sandbox too.
 the module turns into policies) are written to
 `/etc/firefox/policies/policies.json`. The sandbox has its own small `/etc`
 ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)), so Firefox does not see that file
-unless you bind it in:
+unless you bind it in. Firefox sees `/.flatpak-info` in the sandbox and
+then reads its system configuration from `/app/etc/firefox`, as Flathub's
+Firefox does, so bind the directory there:
 
 ```nix
 security.flatnix.apps.firefox.extraBinds = [
-  { src = "/etc/firefox"; mode = "ro"; }
+  { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; }
 ];
 ```
 
@@ -119,7 +121,8 @@ the sandbox with the store files behind it
 ([`architecture.md`](architecture.md) §6.11). `vm-sandbox` tests this with
 a `policies.json` from `environment.etc`. `vm-compat` checks that Firefox
 applies a preference from `programs.firefox` with this entry and does not
-see the file without it.
+see the file without it. A bind to `/etc/firefox` itself makes the file
+readable in the sandbox, but Firefox does not read it there.
 
 Firefox's own content sandbox and `allowUserNamespaces` are explained in
 [Firefox-based browsers](apps.md#firefox-based-browsers).

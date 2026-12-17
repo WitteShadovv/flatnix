@@ -633,7 +633,7 @@ The first release (v1). Everything below is new.
   Home Manager's `programs.firefox`) get their packages wrapped
   (`eval-programs-modules`, `eval-home-manager-firefox`); Firefox applies
   `programs.firefox` policies with an `extraBinds` entry of `/etc/firefox`
-  (`vm-compat`); `flatnix.lib.wrapPackage` wrappers run sandboxed without
+  at `/app/etc/firefox` (`vm-compat`); `flatnix.lib.wrapPackage` wrappers run sandboxed without
   the module (`vm-compat-lib-*`), and a disabled module warns about what
   it leaves out.
 - Supported on `x86_64-linux` and `aarch64-linux`. The VM tests run on

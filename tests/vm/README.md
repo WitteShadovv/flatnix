@@ -1068,9 +1068,11 @@ Other modules and sandboxes. `programs.firefox`: its `finalPackage` is the
 wrapper of `org.mozilla.firefox`. Its policies
 (`/etc/firefox/policies/policies.json`, a marker preference) are not in the
 sandbox without an `extraBinds` entry (control profile: no file, and the
-headless browser has no marker preference over Marionette). With
-`apps.firefox.extraBinds = [ { src = "/etc/firefox"; mode = "ro"; } ]` the
-file is readable and the preference is applied and locked.
+headless browser has no marker preference over Marionette). Firefox reads
+its system configuration from `/app/etc` when it sees `/.flatpak-info`.
+With this entry the file is readable there and the preference is applied
+and locked:
+`apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.
 
 A nixpak-style package (a desktop entry and a `bin/` script that starts
 bwrap) is passed through: its own script runs its own sandbox (no
