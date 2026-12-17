@@ -362,9 +362,9 @@ How to read the `CHECK`:
   The list after `reached through:` names those grants, taken from the
   profile. `pulseaudio` and `wayland` are the sockets of the table above.
   `pulseaudio` is listed because `pipewire-pulse` reads the file, though
-  the option gains an app nothing there. Every filesystem grant at `host`, `host-root`, `xdg-run/...` or
-  `/run/...` is listed too, because flatnix cannot tell which socket such a
-  path holds. Firefox's three entries (the Kerberos KCM socket, the udev
+  the option gains an app nothing there. Every filesystem grant at `host`,
+  `host-root`, `xdg-run/...` or `/run/...` is listed too, because flatnix
+  cannot tell which socket such a path holds. Firefox's three entries (the Kerberos KCM socket, the udev
   database, speech-dispatcher) are listed for that reason, not because
   those services are known to identify clients this way.
 - If the list contains `xdg-run/pipewire-0`, `host` or `host-root`, the
