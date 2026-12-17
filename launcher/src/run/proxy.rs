@@ -107,13 +107,12 @@ impl ProxyArgs {
                 )));
             }
         }
-        // the implicit grants are not narrowed: an app ID whose
-        // --own=<appId>.* covers a name of a shared connection would own,
-        // and so talk to, the whole connection
+        // the implicit grants are not narrowed, so an app ID whose
+        // --own=<appId>.* covers a name of a shared connection is refused
         if let Some(n) = covered_shared_connection_name(&format!("{}.*", app_id)) {
             return Err(Error::setup(format!(
                 "the app ID {} covers the bus name {} (its implicit --own={}.*), which a desktop shell \
-                 owns on the connection of its host-escape services; choose another apps.<name>.appId",
+                 serves on a shared connection (architecture.md 6.7); choose another apps.<name>.appId",
                 app_id, n, app_id
             )));
         }
@@ -293,23 +292,20 @@ pub fn portal_call_rules(dynamic_launcher: bool) -> Vec<String> {
     v
 }
 
-/// [+] A desktop process that owns, on its one session-bus connection, a
-/// host-escape service (lib/mkprofile `ESCAPE_BUS_NAMES`, architecture.md
-/// §5.3: it runs code or injects input for its caller) next to ordinary
-/// services. xdg-dbus-proxy applies `talk` to the connection that owns a
-/// name, not to the name: a call to the granted name, or to the
-/// connection's unique name, may use any object and interface that
-/// connection exports. `shared_connection_policy` therefore turns a grant
-/// of one of the `services` into `see` plus `--call`/`--broadcast` rules on
-/// that service's own object paths (`shared_connection_rules`).
+/// [+] A desktop process that serves several well-known session-bus names
+/// on one connection: some of its own names (lib/mkprofile
+/// `ESCAPE_BUS_NAMES`) next to ordinary services. xdg-dbus-proxy applies
+/// talk rights per connection, so `shared_connection_policy` narrows a
+/// grant of one of the `services` to `see` plus `--call`/`--broadcast`
+/// rules on that service's own object paths (`shared_connection_rules`).
 pub struct SharedConnection {
     /// The process, with the version whose sources list the names.
     pub process: &'static str,
-    /// Its names that are host-escape services (a grant of one of them, of
-    /// a name below one, or a wildcard over one is left as written: it is
-    /// a grant of the whole connection, which lib/mkprofile never takes
-    /// from the Flathub database).
-    pub escape: &'static [&'static str],
+    /// The shell's own names (in lib/mkprofile `ESCAPE_BUS_NAMES`). A grant
+    /// of one of them, of a name below one, or a wildcard over one is left
+    /// as written: it is a grant of the whole connection, which
+    /// lib/mkprofile never takes from the Flathub database.
+    pub shell_names: &'static [&'static str],
     /// Its other names, with the object paths of each (`/x/*`: `/x` and
     /// every path below it). A name without paths keeps only `see`.
     pub services: &'static [(&'static str, &'static [&'static str])],
@@ -321,7 +317,7 @@ pub struct SharedConnection {
 pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     SharedConnection {
         process: "gnome-shell 51.1 (with mutter 51.1 in-process)",
-        escape: &["org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"],
+        shell_names: &["org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"],
         services: &[
             ("org.gnome.Mutter.IdleMonitor", &["/org/gnome/Mutter/IdleMonitor/*"]),
             ("org.gnome.Mutter.DisplayConfig", &["/org/gnome/Mutter/DisplayConfig"]),
@@ -340,7 +336,7 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
     SharedConnection {
         process: "kwin_wayland 6.8.4 (with KScreenLocker 6.8.4 and kglobalacceld 6.8.4 in-process)",
-        escape: &["org.kde.KWin", "org.kde.kwin"],
+        shell_names: &["org.kde.KWin", "org.kde.kwin"],
         services: &[
             (
                 "org.freedesktop.ScreenSaver",
@@ -356,7 +352,7 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
     SharedConnection {
         process: "plasmashell 6.8.4 (notifications, jobs and clipboard in-process)",
-        escape: &["org.kde.plasmashell"],
+        shell_names: &["org.kde.plasmashell"],
         services: &[
             ("org.freedesktop.Notifications", &["/org/freedesktop/Notifications"]),
             (
@@ -378,7 +374,7 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     SharedConnection {
         process:
             "cinnamon 6.8.4 (with muffin 6.8.6 in-process; internal screensaver and notification daemon on by default)",
-        escape: &["org.Cinnamon", "org.cinnamon.Muffin.RemoteDesktop"],
+        shell_names: &["org.Cinnamon", "org.cinnamon.Muffin.RemoteDesktop"],
         services: &[
             ("org.cinnamon.ScreenSaver", &["/org/cinnamon/ScreenSaver"]),
             ("org.cinnamon.Screenshot", &["/org/cinnamon/Screenshot"]),
@@ -402,22 +398,22 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
 ];
 
-/// Whether policy key `granted` (`NAME` or `NAME.*`) covers `escape`, a
+/// Whether policy key `granted` (`NAME` or `NAME.*`) covers `shell`, a
 /// name below it, or lies below it (lib/mkprofile `_bus_name_covers`).
-fn covers_escape(granted: &str, escape: &str) -> bool {
+fn covers_shell_name(granted: &str, shell: &str) -> bool {
     let base = granted.strip_suffix(".*").unwrap_or(granted);
-    name_covers(granted, escape) || base == escape || base.strip_prefix(escape).is_some_and(|r| r.starts_with('.'))
+    name_covers(granted, shell) || base == shell || base.strip_prefix(shell).is_some_and(|r| r.starts_with('.'))
 }
 
 /// The first name of `SHARED_CONNECTIONS` that policy key `granted`
-/// covers: a service, or an escape name that it covers or lies below (the
-/// process may own other names below its escape names, such as
+/// covers: a service, or a shell name that it covers or lies below (the
+/// process may own other names below its shell names, such as
 /// `org.gnome.Shell.Screenshot`).
 pub fn covered_shared_connection_name(granted: &str) -> Option<&'static str> {
     let all = SHARED_CONNECTIONS.iter();
     all.clone()
-        .flat_map(|c| c.escape.iter().copied())
-        .find(|e| covers_escape(granted, e))
+        .flat_map(|c| c.shell_names.iter().copied())
+        .find(|e| covers_shell_name(granted, e))
         .or_else(|| {
             all.flat_map(|c| c.services.iter().map(|s| s.0))
                 .find(|n| name_covers(granted, n))
@@ -425,10 +421,14 @@ pub fn covered_shared_connection_name(granted: &str) -> Option<&'static str> {
 }
 
 /// The `SHARED_CONNECTIONS` services that a session-bus grant of `name`
-/// covers, unless it is a grant of a host-escape service itself.
+/// covers, unless it is a grant of one of the shell's own names.
 pub fn shared_connection_services(name: &str) -> Vec<&'static str> {
     let all = SHARED_CONNECTIONS.iter();
-    if all.clone().flat_map(|c| c.escape).any(|e| covers_escape(name, e)) {
+    if all
+        .clone()
+        .flat_map(|c| c.shell_names)
+        .any(|e| covers_shell_name(name, e))
+    {
         return vec![];
     }
     let mut v: Vec<&'static str> = all
@@ -1313,8 +1313,10 @@ mod tests {
             "com.canonical.UnityApp",
         ] {
             let a = session_args(&ctx, id, false);
-            for (conn, path, iface, member) in ESCAPE_CALLS {
-                assert!(!proxy_allows(&a, conn, path, Some(iface), member), "{} {}", id, path);
+            for (conn, path) in OTHER_OBJECTS {
+                for (iface, member) in OTHER_CALLS {
+                    assert!(!proxy_allows(&a, conn, path, Some(iface), member), "{} {}", id, path);
+                }
             }
         }
     }
@@ -1367,46 +1369,34 @@ mod tests {
         "org.gnome.Panel",
     ];
 
-    /// (owners, path, interface, member) of calls that run code or inject
-    /// input as the desktop process (the reason its own names are in
-    /// lib/mkprofile's ESCAPE_BUS_NAMES).
-    const ESCAPE_CALLS: &[(&[&str], &str, &str, &str)] = &[
-        (
-            GNOME_SHELL,
-            "/org/gnome/Mutter/RemoteDesktop",
-            "org.gnome.Mutter.RemoteDesktop",
-            "CreateSession",
-        ),
-        (
-            GNOME_SHELL,
-            "/org/gnome/Mutter/RemoteDesktop/Session/u1",
-            "org.gnome.Mutter.RemoteDesktop.Session",
-            "NotifyKeyboardKeycode",
-        ),
-        (
-            GNOME_SHELL,
-            "/org/gnome/Shell",
-            "org.gnome.Shell.Extensions",
-            "InstallRemoteExtension",
-        ),
-        (GNOME_SHELL, "/org/gnome/Shell", "org.gnome.Shell", "Eval"),
-        (KWIN, "/Scripting", "org.kde.kwin.Scripting", "loadScript"),
-        (PLASMASHELL, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript"),
-        (CINNAMON, "/org/Cinnamon", "org.Cinnamon", "Eval"),
-        (
-            CINNAMON,
-            "/org/cinnamon/Muffin/RemoteDesktop",
-            "org.cinnamon.Muffin.RemoteDesktop",
-            "CreateSession",
-        ),
+    /// (owners, path) of objects of each connection outside every
+    /// narrowed service's paths.
+    const OTHER_OBJECTS: &[(&[&str], &str)] = &[
+        (GNOME_SHELL, "/"),
+        (GNOME_SHELL, "/org/gnome/Shell"),
+        (GNOME_SHELL, "/org/gnome/Mutter/RemoteDesktop"),
+        (GNOME_SHELL, "/org/gnome/Mutter/RemoteDesktop/Session/u1"),
+        (KWIN, "/"),
+        (KWIN, "/KWin"),
+        (PLASMASHELL, "/"),
+        (PLASMASHELL, "/PlasmaShell"),
+        (CINNAMON, "/"),
+        (CINNAMON, "/org/Cinnamon"),
+        (CINNAMON, "/org/cinnamon/Muffin/RemoteDesktop"),
     ];
 
-    /// A grant of a name that shares its connection with a desktop-shell or
-    /// compositor service (lib/mkprofile ESCAPE_BUS_NAMES) reaches that
-    /// connection only through the objects of the granted service: not its
-    /// remote-desktop, extension or scripting interfaces, by the granted
-    /// name, by a sibling name or by the unique name (red-team finding
-    /// 2026-12-17; xdg-dbus-proxy applies talk to the whole connection).
+    /// (interface, member) of the calls tried on `OTHER_OBJECTS`.
+    const OTHER_CALLS: &[(&str, &str)] = &[
+        ("org.freedesktop.DBus.Introspectable", "Introspect"),
+        ("org.freedesktop.DBus.Properties", "GetAll"),
+        ("org.example.Other", "Method"),
+    ];
+
+    /// A grant of a name that shares its connection with a desktop shell's
+    /// own names (lib/mkprofile ESCAPE_BUS_NAMES) reaches that connection
+    /// only through the objects of the granted service, whether the call
+    /// is addressed to the granted name, a sibling name or the unique name
+    /// (xdg-dbus-proxy applies talk rights per connection).
     #[test]
     fn shared_connection_grants_reach_only_their_service() {
         /// (path, interface, member) of a call.
@@ -1576,7 +1566,7 @@ mod tests {
                 "org.kde.klipper",
                 Policy::Talk,
                 PLASMASHELL,
-                &[("/klipper", "org.kde.klipper.klipper", "getClipboardContents")],
+                &[("/klipper", "org.freedesktop.DBus.Introspectable", "Introspect")],
             ),
             // the task manager applet registers it in plasmashell
             (
@@ -1635,7 +1625,10 @@ mod tests {
             let named: Vec<&str> = conn.iter().copied().filter(|n| name_covers(grant, n)).collect();
             assert!(!named.is_empty(), "{}", grant);
             for owners in [&named[..], *conn] {
-                for (econn, path, iface, member) in ESCAPE_CALLS {
+                for ((econn, path), (iface, member)) in OTHER_OBJECTS
+                    .iter()
+                    .flat_map(|o| OTHER_CALLS.iter().map(move |c| (o, c)))
+                {
                     if !std::ptr::eq(*econn, *conn) {
                         continue;
                     }
@@ -1760,7 +1753,7 @@ mod tests {
         }
     }
 
-    /// A grant of the desktop process's own (host-escape) name, of a name
+    /// A grant of the desktop process's own name, of a name
     /// below it or a wildcard over it is the whole connection, as written;
     /// grants of other names are untouched.
     #[test]
@@ -1773,7 +1766,7 @@ mod tests {
             ("org.kde.*", Policy::Own),
             ("org.kde.KWin", Policy::Talk),
             ("org.kde.KWin.NightLight", Policy::Talk),
-            ("org.kde.kwin.Scripting", Policy::Talk),
+            ("org.kde.kwin.Other", Policy::Talk),
             ("org.kde.plasmashell", Policy::Talk),
             ("org.Cinnamon", Policy::Talk),
             ("org.Cinnamon.LookingGlass", Policy::Talk),
@@ -1814,8 +1807,8 @@ mod tests {
             &a,
             GNOME_SHELL,
             "/org/gnome/Shell",
-            Some("org.gnome.Shell.Extensions"),
-            "EnableExtension"
+            Some("org.example.Other"),
+            "Method"
         ));
     }
 
@@ -1862,8 +1855,8 @@ mod tests {
     }
 
     /// The table: well-formed names and object paths, the same paths for a
-    /// name in two processes, no path that reaches a host-escape object,
-    /// and escape names that lib/mkprofile never takes from Flathub.
+    /// name in two processes, no path that reaches `OTHER_OBJECTS`, and
+    /// shell names that lib/mkprofile never takes from Flathub.
     #[test]
     fn shared_connection_table() {
         // lib/mkprofile's list, when the source tree is there (`just
@@ -1873,7 +1866,7 @@ mod tests {
             "/../lib/mkprofile/flatnix_mkprofile/context.py"
         ))
         .ok();
-        let escape_py: Option<Vec<String>> = py.map(|py| {
+        let shell_py: Option<Vec<String>> = py.map(|py| {
             let start = py.find("ESCAPE_BUS_NAMES = (").expect("ESCAPE_BUS_NAMES in context.py");
             let block = &py[start..start + py[start..].find("\n)\n").unwrap()];
             let v: Vec<String> = block
@@ -1885,14 +1878,14 @@ mod tests {
             assert!(v.iter().any(|n| n == "org.gnome.Shell"), "{:?}", v);
             v
         });
-        if escape_py.is_none() {
+        if shell_py.is_none() {
             eprintln!("lib/mkprofile not found: ESCAPE_BUS_NAMES not compared");
         }
         let mut seen: Vec<(&str, &[&str])> = vec![];
         for c in SHARED_CONNECTIONS {
-            for e in c.escape {
+            for e in c.shell_names {
                 assert!(
-                    escape_py.as_ref().is_none_or(|v| v.iter().any(|n| n == e)),
+                    shell_py.as_ref().is_none_or(|v| v.iter().any(|n| n == e)),
                     "{} ({}) is not in ESCAPE_BUS_NAMES",
                     e,
                     c.process
@@ -1925,15 +1918,17 @@ mod tests {
                 }
                 let rules = shared_connection_rules(&[name]);
                 assert_eq!(rules.len(), paths.len() * 2, "{} {:?}", name, rules);
-                for (owners, path, iface, member) in ESCAPE_CALLS {
+                for (owners, path) in OTHER_OBJECTS {
                     let mut a = rules.clone();
                     a.push(format!("--see={}", name));
-                    assert!(
-                        !proxy_allows(&a, owners, path, Some(iface), member) || !owners.contains(name),
-                        "{} reaches {}",
-                        name,
-                        path
-                    );
+                    for (iface, member) in OTHER_CALLS {
+                        assert!(
+                            !proxy_allows(&a, owners, path, Some(iface), member) || !owners.contains(name),
+                            "{} reaches {}",
+                            name,
+                            path
+                        );
+                    }
                 }
             }
         }

@@ -352,9 +352,8 @@ a host helper owns `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop`,
 `org.freedesktop.Notifications` on one connection. An app with talk to
 `IdleMonitor` and `Notifications` gets `--see` plus the `--call` and
 `--broadcast` rules of their object paths (no `--talk`). Inside,
-`GetIdletime` and `GetCapabilities` work, while RemoteDesktop's
-`CreateSession`, the shell's `InstallRemoteExtension` and PlasmaShell's
-`evaluateScript` are refused (`AccessDenied`) by the granted names and by
+`GetIdletime` and `GetCapabilities` work, while calls on the connection's
+other objects are refused (`AccessDenied`) by the granted names and by
 the unique name; the host reaches all of them.
 
 ### `vm-theming`
@@ -1130,7 +1129,7 @@ manager's `PATH`, which finds the shim).
 | `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
-| `sharedconn.py` | `vm-sockets`: a host owner of a desktop shell's names (escape and ordinary services) on one session-bus connection, answering a method on each of their objects |
+| `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
 | `hostcheck.py` | host-side helpers: fcntl lock test, store roots of icon-farm symlink targets, store roots of `realpath`, store roots of every symlink hop |
 | `helpers.py` | the test-script prelude: session start-up plus host control run, wrapper and profile parsing, and the shared assertions |
 | `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, to evaluate the tests and run their session preconditions without the real module. With it, nothing is sandboxed |

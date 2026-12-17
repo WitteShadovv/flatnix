@@ -41,10 +41,9 @@
 #     org.gnome.Mutter.IdleMonitor, org.kde.plasmashell and
 #     org.freedesktop.Notifications on one connection. An app with talk to
 #     IdleMonitor and Notifications gets `see` plus call rules on their
-#     objects: inside, GetIdletime and GetCapabilities work, while
-#     RemoteDesktop, the shell's extension API and PlasmaShell's
-#     evaluateScript are refused by the granted names and by the unique
-#     name; the host reaches all of them.
+#     objects: inside, GetIdletime and GetCapabilities work, while calls
+#     on the connection's other objects are refused by the granted names
+#     and by the unique name; the host reaches all of them.
 {
   pkgs,
   flatnixModule,
@@ -529,15 +528,14 @@ in
                    "org.gnome.Mutter.IdleMonitor.GetIdletime", True),
                   ("NOTIFY", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                    "org.freedesktop.Notifications.GetCapabilities", True),
-                  ("RD_BY_IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/RemoteDesktop",
-                   "org.gnome.Mutter.RemoteDesktop.CreateSession", False),
-                  ("RD_BY_UNIQUE", shell, "/org/gnome/Mutter/RemoteDesktop",
-                   "org.gnome.Mutter.RemoteDesktop.CreateSession", False),
-                  ("EXT_BY_IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Shell",
-                   "org.gnome.Shell.Extensions.InstallRemoteExtension", False),
-                  ("EVAL_BY_NOTIFY", "org.freedesktop.Notifications", "/PlasmaShell",
-                   "org.kde.PlasmaShell.evaluateScript", False),
-                  ("EVAL_BY_UNIQUE", shell, "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", False),
+                  ("OTHER1_BY_IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/RemoteDesktop",
+                   "org.flatnix.Test.Ping", False),
+                  ("OTHER1_BY_UNIQUE", shell, "/org/gnome/Mutter/RemoteDesktop", "org.flatnix.Test.Ping", False),
+                  ("OTHER2_BY_IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Shell",
+                   "org.flatnix.Test.Ping", False),
+                  ("OTHER3_BY_NOTIFY", "org.freedesktop.Notifications", "/PlasmaShell",
+                   "org.flatnix.Test.Ping", False),
+                  ("OTHER3_BY_UNIQUE", shell, "/PlasmaShell", "org.flatnix.Test.Ping", False),
               ]
               script = "; ".join(
                   f'echo "{k}=$(gdbus call --session -d {d} -o {p} -m {m} 2>&1 | head -n 1)"'

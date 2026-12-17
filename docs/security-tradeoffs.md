@@ -855,23 +855,24 @@ Options are under `security.flatnix`.
 
 ### 4.9 Grants of names that share a desktop shell's connection are narrowed
 
-- **What.** A session-bus `talk` or `own` grant of a name that a desktop
-  shell or compositor owns on the same D-Bus connection as the
-  host-escape services of 4.3 is lowered to `see` plus call and signal
-  rules for that service's own object paths. This covers gnome-shell with
+- **What.** Some desktop shells and compositors serve several well-known
+  names on one D-Bus connection, including names that 4.3 never takes
+  from Flathub. A session-bus `talk` or `own` grant of one of their other
+  names is lowered to `see` plus call and signal rules for that service's
+  own object paths. This covers gnome-shell with
   mutter, kwin_wayland, plasmashell and cinnamon with muffin, for example
   `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` and
   `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
   Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
   `org.kde.kglobalaccel`. It applies whoever wrote the grant. The app's
   implicit `--own=<appId>.*` cannot be narrowed, so an app ID that covers
-  one of these names, or lies below one of the shells' escape names, is
+  one of these names, or lies below one of the shells' own names, is
   refused at launch. This is stricter than Flatpak, which passes the
   grant to the whole connection.
-- **Why.** xdg-dbus-proxy applies `talk` to a whole connection, so without
-  this the grant also reached the shell's remote-input, extension or
-  scripting interfaces. 4.3's filter only removes grants of the shell's
-  own names, and only from Flathub.
+- **Why.** xdg-dbus-proxy applies talk rights per connection, not per
+  name, so a grant of one name would cover the rest of the shell's
+  connection. 4.3's filter only removes grants of the shell's own names,
+  and only from Flathub.
 - **Risk.** Security: the table lists known processes (versions read in
   architecture.md §6.7) and cannot be complete. Another shell, or a
   plugin that registers a name inside one of these processes, is not

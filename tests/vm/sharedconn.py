@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Session-bus helper for the vm-sockets test: one connection that owns a
-desktop shell's escape names next to ordinary services, as gnome-shell
-(with mutter) and plasmashell do (launcher/src/run/proxy.rs
+"""Session-bus helper for the vm-sockets test: one connection that owns
+several of a desktop shell's names, its own and ordinary services, as
+gnome-shell (with mutter) and plasmashell do (launcher/src/run/proxy.rs
 SHARED_CONNECTIONS).
 
 sharedconn.py FILE   own the names below on the session bus, write the
@@ -24,13 +24,14 @@ NAMES = (
     "org.kde.plasmashell",
     "org.freedesktop.Notifications",
 )
-# object path -> (interface, method)
+# object path -> (interface, method): the two services' own objects, and
+# other objects of the connection
 OBJECTS = {
     "/org/gnome/Mutter/IdleMonitor/Core": ("org.gnome.Mutter.IdleMonitor", "GetIdletime"),
-    "/org/gnome/Mutter/RemoteDesktop": ("org.gnome.Mutter.RemoteDesktop", "CreateSession"),
-    "/org/gnome/Shell": ("org.gnome.Shell.Extensions", "InstallRemoteExtension"),
     "/org/freedesktop/Notifications": ("org.freedesktop.Notifications", "GetCapabilities"),
-    "/PlasmaShell": ("org.kde.PlasmaShell", "evaluateScript"),
+    "/org/gnome/Shell": ("org.flatnix.Test", "Ping"),
+    "/org/gnome/Mutter/RemoteDesktop": ("org.flatnix.Test", "Ping"),
+    "/PlasmaShell": ("org.flatnix.Test", "Ping"),
 }
 
 

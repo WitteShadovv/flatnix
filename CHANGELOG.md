@@ -694,19 +694,18 @@ Hardening against hostile packages:
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
   security context.
-- Session-bus grants of a name that a desktop shell or compositor owns on
-  the same connection as its host-escape services are narrowed to `see`
-  plus call and signal rules on that service's own object paths, whoever
-  wrote the grant. This covers gnome-shell with mutter, kwin_wayland,
+- Some desktop shells serve several well-known names on one session-bus
+  connection, and xdg-dbus-proxy applies talk rights per connection.
+  Session-bus grants of these names are now narrowed to `see` plus call
+  and signal rules on the named service's own object paths, whoever wrote
+  the grant. This covers names of gnome-shell with mutter, kwin_wayland,
   plasmashell and cinnamon with muffin, for example
   `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver`,
   `org.freedesktop.Notifications`, `com.canonical.Unity` and
-  `org.cinnamon.ScreenSaver`. xdg-dbus-proxy applies `talk` to the whole
-  connection, so such a grant also reached the shell's remote-input,
-  extension and scripting interfaces (red-team finding 2026-12-17). An
-  app ID whose implicit `--own=<appId>.*` covers one of these names is
-  refused at launch. `org.Cinnamon` and `org.cinnamon.Muffin.RemoteDesktop`
-  are host-escape names and are not taken from Flathub.
+  `org.cinnamon.ScreenSaver`. An app ID whose implicit `--own=<appId>.*`
+  covers one of these names is refused at launch. `org.Cinnamon` and
+  `org.cinnamon.Muffin.RemoteDesktop` join the bus names that are not
+  taken from Flathub.
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in

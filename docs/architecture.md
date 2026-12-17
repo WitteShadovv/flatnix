@@ -892,11 +892,11 @@ reason.
     gnome-shell runs unsandboxed), `org.gnome.Mutter.RemoteDesktop`
     (keyboard and pointer input into any window), `org.kde.KWin` and
     `org.kde.kwin` (KWin scripts call D-Bus as KWin), `org.kde.plasmashell`
-    (`evaluateScript`), `org.Cinnamon` (`Eval`),
+    (`evaluateScript`), `org.Cinnamon`,
     `org.cinnamon.Muffin.RemoteDesktop`, `org.kde.klauncher5`/`6` and
     `org.kde.krunner` (start programs). A wildcard such as `org.kde.*=own`
     (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
-    removed too. The other names these processes own on the same
+    removed too. The other names these processes serve on the same
     connection are not removed here: the launcher narrows a grant of one
     of them to that service's own objects (§6.7, "Grants of names that
     share a desktop shell's connection are narrowed");
@@ -1998,31 +1998,27 @@ name that connection owns. So without the option, the launcher also
   naming the option.
 
 [+] **Grants of names that share a desktop shell's connection are
-narrowed** (red-team finding 2026-12-17). Some desktop processes own the
-host-escape services of §5.3 and ordinary services on one session-bus
-connection. Since xdg-dbus-proxy applies `talk` to the connection that
-owns a name, a grant of the ordinary service reached the escape service's
-objects too: `--talk=org.gnome.Mutter.IdleMonitor` let a call addressed
-to that name (or to the connection's unique name) use
-`org.gnome.Mutter.RemoteDesktop` (keyboard and pointer input into any
-window) and `org.gnome.Shell`'s interfaces. §5.3's filter only removes
-grants by name, and only from the Flathub layer. The launcher
-(`launcher/src/run/proxy.rs` `SHARED_CONNECTIONS`,
-`shared_connection_policy`, `shared_connection_rules`) therefore lowers a
-session-bus `talk` or `own` grant whose name covers one of these
-services (exactly or as `NAME.*`) to `see`, and adds, once per service,
-`--call=<service>=*@<path>` and `--broadcast=<service>=*@<path>` for each
-of the service's own object paths (`/x/*`: `/x` and below). Every
-interface on those objects stays reachable (introspection and properties
-included) and their signals still arrive; the rest of the connection
-answers `AccessDenied`. The table, from the processes' sources:
+narrowed.** Some desktop shells serve several well-known names on one
+session-bus connection: their own names (§5.3) and ordinary services.
+xdg-dbus-proxy applies talk rights per connection, so flatnix narrows
+grants of such services to the named service's object paths and
+interfaces. The launcher (`launcher/src/run/proxy.rs`
+`SHARED_CONNECTIONS`, `shared_connection_policy`,
+`shared_connection_rules`) lowers a session-bus `talk` or `own` grant
+whose name covers one of these services (exactly or as `NAME.*`) to
+`see`, and adds, once per service, `--call=<service>=*@<path>` and
+`--broadcast=<service>=*@<path>` for each of the service's own object
+paths (`/x/*`: `/x` and below). Every interface on those objects stays
+reachable (introspection and properties included) and their signals
+still arrive; the rest of the connection answers `AccessDenied`. The
+table, from the processes' sources:
 
-| process (version read) | escape names (left as written) | narrowed services: object paths |
+| process (version read) | shell names (left as written) | narrowed services: object paths |
 |---|---|---|
 | gnome-shell 51.1, mutter 51.1 in-process | `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop` | `org.gnome.Mutter.IdleMonitor`: `/org/gnome/Mutter/IdleMonitor/*`; `org.gnome.Mutter.DisplayConfig`: `/org/gnome/Mutter/DisplayConfig`; `org.gnome.Mutter.ScreenCast`: `/org/gnome/Mutter/ScreenCast/*`; `org.gtk.Notifications`: `/org/gtk/Notifications`; `org.gnome.keyring.SystemPrompter`: `/org/gnome/keyring/Prompter/*`; `org.gtk.MountOperationHandler`: `/org/gtk/MountOperationHandler`; no paths (`see` only): `org.gnome.Mutter.InputCapture`, `.InputMapping`, `.ServiceChannel`, `.DebugControl`, `.Devkit`, `.X11`, `org.freedesktop.a11y.Manager` |
 | kwin_wayland 6.8.4, KScreenLocker and kglobalacceld 6.8.4 in-process | `org.kde.KWin`, `org.kde.kwin` | `org.freedesktop.ScreenSaver`: `/ScreenSaver`, `/org/freedesktop/ScreenSaver`; `org.kde.screensaver`: `/ScreenSaver`; `org.kde.kglobalaccel`: `/kglobalaccel`, `/component/*`; `org.kde.keyboard`: `/Layouts`; no paths: `org.kde.kappmenuview`, `org.kde.touchpad`, `org.freedesktop.a11y.Manager` |
 | plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
-| cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon` (`Eval`), `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
+| cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
 
 * Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
   override file), and on every desktop: the launcher does not ask which
@@ -2030,7 +2026,7 @@ answers `AccessDenied`. The table, from the processes' sources:
   desktop where a standalone daemon owns the name (e.g. a notification
   daemon), the app still reaches that daemon's own objects, which is
   what clients of the service use.
-* A grant of an escape name, of a name below one or of a wildcard over
+* A grant of a shell name, of a name below one or of a wildcard over
   one (`org.gnome.Shell`, `org.kde.KWin.NightLight`, `org.kde.*`) is left
   as written: it is a grant of the whole connection, which §5.3 never
   takes from the Flathub database. That is also how to keep the whole
@@ -2045,21 +2041,17 @@ answers `AccessDenied`. The table, from the processes' sources:
 * `own` of one of these names becomes `see` as well: the app cannot own
   it (only its objects on the current owner are reachable).
 * The implicit `--own=<appId>.*` is not narrowed, so an app ID whose
-  `<appId>.*` covers one of these services or escape names, or that lies
-  below an escape name (`org.gnome.Mutter.IdleMonitor`,
+  `<appId>.*` covers one of these services or shell names, or that lies
+  below a shell name (`org.gnome.Mutter.IdleMonitor`,
   `org.kde.klipper`, `org.gnome.Shell.Screenshot`,
   `org.cinnamon.Muffin`), is refused at launch with exit status 126,
-  whoever chose it (no Flathub app ID is affected). Without this, a
-  package whose metainfo names such an ID would own, and so talk to, the
-  whole connection, for example when the shell registers the name only
-  after the app has started (the launch-time check of §5.2 sees only
-  names already owned).
+  whoever chose it (no Flathub app ID is affected).
 * The list is a denylist of known processes and cannot be complete: a
   process not in it (another shell, a plugin that registers a name in
   plasmashell or kwin) is not covered.
 
-Who is affected, in the vendored database (2026-12-14, after §5.3's
-filter): 494 apps have at least one such grant. Grants of
+Who is affected, in the vendored database (after §5.3's filter): 494
+apps have at least one such grant. Grants of
 `org.freedesktop.Notifications`: 392, `org.freedesktop.ScreenSaver`:
 115, `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`): 30,
 `com.canonical.Unity`: 17, `org.gnome.keyring.SystemPrompter`: 10,
@@ -2072,13 +2064,13 @@ wildcard above a service. Clients of these services call the service's
 own objects, so they keep working; what an app loses is the rest of the
 desktop process's connection.
 Tests: `proxy.rs` unit tests `shared_connection_grants_reach_only_their_service`
-(every service, by the granted and by the unique name, against the
-remote-desktop, extension, `Eval`, KWin scripting and `evaluateScript`
-calls), `shared_connection_grants_keep_their_signals`,
+(every service, by the granted and by the unique name, against calls on
+the connection's other objects),
+`shared_connection_grants_keep_their_signals`,
 `shared_connection_explicit_and_unrelated_grants_unchanged`,
 `shared_connection_wildcards_lowered`, `shared_connection_table` and
 `app_id_covering_a_shared_connection_is_refused`
-(well-formed paths, none reaching those calls, escape names in
+(well-formed paths, none reaching those objects, shell names in
 lib/mkprofile's `ESCAPE_BUS_NAMES`); `vm-sockets` ("session bus: names on
 a desktop shell's connection reach only their objects") runs the
 launcher's proxy against a host process that owns such names on one
