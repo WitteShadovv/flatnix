@@ -1,101 +1,114 @@
 # flatnix profile format (schemaVersion 1)
 
-The profile is the **only** input that a wrapper gives `flatnix-run`
-(besides the command line). Only `flatnix-mkprofile wrap` writes it, to
-`$out/share/flatnix/<appId>.profile.json`. `flatnix-run` reads it, and so do
-`flatnix-mkprofile check-profile` and the report. The normative schema is
-`launcher/profile.schema.json` (JSON Schema 2020-12). This document explains
-the semantics, and where the two disagree, the schema wins for syntax and this
-document wins for meaning.
+A profile is the JSON file `$out/share/flatnix/<appId>.profile.json` that
+tells `flatnix-run` how to sandbox one app. Apart from the command line, it
+is the only input a wrapper gives the launcher. Only
+`flatnix-mkprofile wrap` writes profiles. `flatnix-run`,
+`flatnix-mkprofile check-profile` and the report read them.
 
-Ground rules:
+The normative schema is `launcher/profile.schema.json` (JSON Schema
+2020-12). This document explains what the fields mean. Where the two
+disagree, the schema wins for syntax and this document wins for meaning.
 
-* **Overrides are already merged.** The launcher does not apply further
-  permission layers. Every layer (Flathub DB or strict, nix-overrides,
-  module `apps.*`) was merged at build time with Flatpak's
-  `flatpak_context_merge` semantics (architecture.md §5.3).
-* **Everything is resolved to absolute paths at build time**, except what
-  depends on the host or the user and is resolved at launch: `$HOME`,
-  `$XDG_RUNTIME_DIR`, xdg-user-dirs, host closures and sockets.
-* Unknown keys are an error (`additionalProperties: false`). This protects
-  against a launcher and generator that disagree in version. The launcher
-  refuses `schemaVersion != 1`.
-* The profile references store paths, and Nix's reference scanning keeps them
-  alive: the original package, the tools and the seccomp filters.
+Rules that hold for every profile:
+
+- **Overrides are already merged.** The launcher applies no further
+  permission layers from the profile. Every layer (the Flathub database
+  entry or the strict profile, `nix-overrides`, the module's `apps.*`) is
+  merged at build time with the semantics of Flatpak's
+  `flatpak_context_merge` (architecture.md §5.3).
+- Paths are resolved to absolute paths at build time. Only what depends on
+  the host or the user is resolved at launch: `$HOME`, `$XDG_RUNTIME_DIR`,
+  xdg-user-dirs, host closures and sockets.
+- Unknown keys are an error (`additionalProperties: false`), so a launcher
+  and a builder of different versions cannot silently disagree. The
+  launcher refuses `schemaVersion != 1`.
+- The profile references store paths (the original package, the tools and
+  the seccomp filters), and Nix's reference scanning keeps them alive.
 
 ## Top-level fields
 
 | field | type | meaning |
 |---|---|---|
 | `schemaVersion` | `1` | format version |
-| `appId` | app ID | the identity in `/.flatpak-info [Application] name`, `FLATPAK_ID`, `~/.var/app/<appId>`, the proxy's implicit `--own=<appId>.*`, the Wayland security context, the document portal `by-app/<appId>`, and the per-app `.flatpak/<appId>/` directory |
-| `match` | object | provenance (§1). Informational for the launcher |
+| `appId` | app ID | the identity in `/.flatpak-info [Application] name`, `FLATPAK_ID`, `~/.var/app/<appId>`, the proxy's implicit `--own=<appId>.*`, the Wayland security context, the document portal's `by-app/<appId>`, and the per-app `.flatpak/<appId>/` directory |
+| `match` | object | provenance (§1); informational for the launcher |
 | `command` | object | executables and search paths (§2) |
-| `permissions` | object | the merged Flatpak permissions in normalized metadata form (§3) |
+| `permissions` | object | the merged Flatpak permissions in normalised metadata form (§3) |
 | `storeClosure` | path | file of store paths to `--ro-bind` (§4) |
 | `hostClosures` | object | where to look up closures of host store roots (§5) |
-| `seccomp` | object | `filtersDir`. The file name is derived from features (§6) |
+| `seccomp` | object | `filtersDir`; the file name is derived from the features (§6) |
 | `tools` | object | absolute paths of host-side tools (§7) |
-| `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks; FHS mode fields (§11) |
 | `flatpakInfo` | object | constant `.flatpak-info` values (§8) |
 | `options` | object | flatnix behaviour switches (§9) |
-| `cli` | object, optional | a sandbox for a command-line tool (§10). Present only in profiles written by `flatnix-mkprofile wrap-cli` |
+| `cli` | object, optional | a sandbox for a command-line tool (§10); only in profiles written by `flatnix-mkprofile wrap-cli` |
+| `fhs` | object | targets of the `/bin/sh` and `/usr/bin/env` symlinks, and the FHS mode fields (§11) |
 
 ## 1. `match`
 
-`source` is the base layer: `flathub` (DB entry), `strict` (strict default
-context) or `empty` (`replacePermissions = true`). `method` is the resolution
-step: `override | metainfo | launchable | desktop-id | alias | heuristic | own-id | synthesized`.
-`heuristic` is reserved and never produced: heuristic and prefix matches,
-and desktop/metainfo ID hits that the package's program names do not
-corroborate, are only listed in `heuristicCandidates` (architecture.md §5.2).
-`dbRef`, `dbCommit` and `dbGenerated` identify the DB record. `package`
-holds the original `name`, `pname`, `version`, `outputs` and `owner` (the
-group owner store path, which differs from `outputs.out` for aggregates).
-`desktopFiles` lists the desktop files sharing the profile, primary first.
-`alias` is the name of the generated `<appId>.desktop`, or null. `layers` are
-the permission layers in application order. `dropped` lists everything the
-filters removed, as `{kind, value, reason}` (e.g. an `[Environment]` value
-pointing into `/app`, a refused `xdg-run/.flatpak` filesystem, a Flathub
-grant that lets the app run commands on the host, whose reason starts with
-`host-escape grant`, or a unit's `.wants` link and host-loaded trees such as
-`share/fish`).
+| field | meaning |
+|---|---|
+| `source` | the base layer: `flathub` (Flathub database entry), `strict` (the strict profile's context), `empty` (`replacePermissions = true`) or `cli` (§10) |
+| `method` | the resolution step: `override`, `metainfo`, `launchable`, `desktop-id`, `alias`, `heuristic`, `own-id`, `synthesized` or `cli` (§10) |
+| `dbRef`, `dbCommit`, `dbGenerated` | identify the Flathub database record |
+| `eolRebasedFrom` | optional: the matched app ID when that Flathub app is end-of-life and rebased to `appId` |
+| `heuristicCandidates` | optional: app IDs that were found but not adopted (see below) |
+| `package` | the original `name`, `pname`, `version`, `outputs` and `owner` (the group owner's store path, which differs from `outputs.out` for aggregates) |
+| `desktopFiles` | the desktop files that share the profile, primary first |
+| `alias` | the name of the generated `<appId>.desktop`, or null |
+| `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, `module:apps.<name>` |
+| `dropped` | everything the filters removed, as `{kind, value, reason}` |
+
+The builder never produces the method `heuristic`; the value is reserved.
+Heuristic and prefix matches, and desktop or metainfo ID hits that the
+package's program names do not corroborate, are only listed in
+`heuristicCandidates` (architecture.md §5.2).
+
+Examples of `dropped` entries: an `[Environment]` value pointing into
+`/app`, a refused `xdg-run/.flatpak` filesystem, a Flathub grant that lets
+the app run commands on the host (its reason starts with
+`host-escape grant`), a unit's `.wants` link, and host-loaded trees such as
+`share/fish`.
 
 ## 2. `command`
 
-* `default`: the argv run when `flatnix-run --profile P` has no command (the
-  alias desktop file, D-Bus activation without args). `default[0]` must be in
-  `storeClosure`.
-* `path`: the sandbox `PATH`, in order: the group's `bin` dirs,
-  `flatpak-xdg-utils/bin`, `coreutils/bin`, `bash/bin`.
-* `xdgDataDirs` and `xdgConfigDirs`: leading entries. The launcher appends
-  `/run/host/user-share`, `/run/host/profile-share/<n>…` and
-  `/run/host/share` for data, and `/etc/xdg` for config.
-* `binaries`: `$out/bin` name → original executable. This covers every
-  executable entry in `bin/` and `sbin/`, including dotfiles such as
+- `default`: the argv run when `flatnix-run --profile P` has no command
+  (the alias desktop file, D-Bus activation without arguments).
+  `default[0]` must be in `storeClosure`.
+- `path`: the sandbox `PATH`, in this order: the group's `bin`
+  directories, `flatpak-xdg-utils/bin`, `coreutils/bin`, `bash/bin`.
+- `xdgDataDirs` and `xdgConfigDirs`: leading entries. The launcher appends
+  `/run/host/user-share`, `/run/host/profile-share/<n>...` and
+  `/run/host/share` for data, and `/etc/xdg` for configuration.
+- `binaries`: maps a `$out/bin` name to the original executable. It covers
+  every executable entry in `bin/` and `sbin/`, including dotfiles such as
   `.foo-wrapped`. The wrapper scripts pass the original path explicitly;
-  the launcher uses `binaries` only to decide where `extraArgs` apply.
-* `extraArgs` (optional, at most 16): long options (`--name` or
-  `--name=value`; never a positional argument or a bare `--`) that the
-  launcher inserts right after the command, before the caller's arguments,
-  when the resolved command is exactly one of the `binaries` values. A shell
-  or helper started in the same sandbox gets the caller's arguments
+  the launcher uses `binaries` only to decide where `extraArgs` and
+  `wrapper` apply.
+- `extraArgs` (optional, at most 16): long options (`--name` or
+  `--name=value`, never a positional argument or a bare `--`). The launcher
+  inserts them right after the command, before the caller's arguments,
+  when the resolved command is exactly one of the `binaries` values. A
+  shell or helper started in the same sandbox gets the caller's arguments
   unchanged. The builder writes `["--no-sandbox"]` for Chromium-family
   browsers with `chromiumSandbox = "disabled"` (layer `nix-chromium:*`,
-  architecture.md 8.3). They do not change the sandbox: the command runs
-  inside it either way.
-* `wrapper` (optional, at most 4): store paths in `storeClosure` that the
+  architecture.md 8.3). These arguments do not change the flatnix sandbox:
+  the command runs inside it either way.
+- `wrapper` (optional, at most 4): store paths in `storeClosure` that the
   launcher puts in front of the command under the same rule as `extraArgs`
-  (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`); an entry
-  outside the closure is refused at launch. The builder writes
-  `["<zypak>/bin/flatnix-zypak-launch"]` for Chromium/Electron apps with
-  `chromiumSandbox = "zypak"` (layer `nix-zypak:*`, docs/spawn.md §6.2,
+  (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`). The launcher
+  refuses an entry outside the closure. The builder writes
+  `["<zypak>/bin/flatnix-zypak-launch"]` for Chromium and Electron apps
+  with `chromiumSandbox = "zypak"` (layer `nix-zypak:*`, spawn.md §6.2,
   §13). Sub-instances started through Spawn never get it.
 
-**Command acceptance rule (launcher):** the command after `--` must be an
-absolute path whose store root (`/nix/store/<hash>-<name>`) is in
-`storeClosure`. Bare names are resolved against `command.path`. Anything else
-is refused (exit 125), except with the probe hook (interfaces.md §2.4).
+### Command acceptance rule
+
+The launcher accepts a command after `--` only if it is an absolute path
+whose store root (`/nix/store/<hash>-<name>`) is in `storeClosure`. Bare
+names are looked up in `command.path`. Anything else is refused with exit
+status 125. The only exception is the probe hook
+([interfaces.md §2.4](interfaces.md#24-probe-hook-withprobehook--true-builds-only)).
 
 ## 3. `permissions`
 
@@ -109,86 +122,99 @@ is refused (exit 125), except with the probe hook (interfaces.md §2.4).
     "filesystems": ["host", "xdg-run/gvfs", "~/Music:ro", "!~/.ssh"],
     "persistent":  [".mozilla"]
   },
-  "sessionBus": { "org.gtk.vfs.*": "talk" },      // see | talk | own  ("none" never appears after merge)
+  "sessionBus": { "org.gtk.vfs.*": "talk" },      // see | talk | own  ("none" never appears after merging)
   "systemBus":  { },
   "a11yBus":    { },                              // [Accessibility Bus Policy]
   "environment": { "ELECTRON_TRASH": "gio", "GTK_MODULES": null },   // null = unset
   "policies":   { "Tracker3": { "dbus": ["Music"] } },               // [Policy <subsystem>] key=v1;v2;
-  "usb":        { "enumerable-devices": ["all"] },                    // [USB Devices]
+  "usb":        { "enumerable-devices": ["all"] },                    // [USB Devices]; also "hidden-devices"
   "dconf":      { "migrate-path": "/org/gnome/foo/" },               // [X-DConf]
   "extraBinds": [ { "src": "~/Games", "dest": "~/Games", "mode": "rw", "optional": true } ]
 }
 ```
 
-Semantics are those of `flatpak-context.c` at the pinned commit. The launcher
-contains a port and must not reinterpret them:
+The semantics are those of `flatpak-context.c` at the pinned commit. The
+launcher contains a port of it and must not reinterpret them.
 
-* **Conditional entries** `if:<perm>:<cond>` (cond optionally `!`-negated) are
-  kept and evaluated at launch: `true` true, `false` false,
-  `has-input-device` true, `has-usb-device` true, `has-wayland` live check,
-  `has-usb-portal` live check. A permission is granted if it is listed
-  unconditionally or any of its conditions is true. `fallback-x11` is
-  translated as Flatpak does (`x11` if `!has-wayland`).
-* **Negations** do not appear after merging, except in `filesystems`, where
-  `!path` (and `!host:reset`, `host-reset`) keep their hide/reset meaning
-  (mode NONE → `--tmpfs`/`--dir`).
-* **Refused filesystems** never appear: `xdg-run/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix,flatpak-info}…`
-  (the schema enforces this). The launcher additionally refuses, at launch
-  after realpath, any export resolving under
+- **Conditional entries** `if:<perm>:<cond>` (`cond` optionally negated
+  with `!`) are kept and evaluated at launch. `true` is true, `false` is
+  false, `has-input-device` and `has-usb-device` are true, and
+  `has-wayland` and `has-usb-portal` are checked live. A permission is
+  granted if it is listed without a condition or any of its conditions is
+  true. `fallback-x11` is translated as Flatpak does (`x11` if
+  `!has-wayland`).
+- **Negations** do not appear after merging, except in `filesystems`, where
+  `!path` (and `!host:reset`, `host-reset`) keep their hide and reset
+  meaning (mode NONE becomes `--tmpfs` or `--dir`).
+- **Refused filesystems** never appear:
+  `xdg-run/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix,flatpak-info}...`.
+  The schema enforces this. At launch, after realpath, the launcher also
+  refuses any export that resolves under
   `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}`.
-* `environment`: values from the Flathub layer that point at `/app`, `/usr`,
-  `/lib*`, `/bin`, `/sbin` or `/run/host/` were dropped
-  (`match.dropped`). Values from overrides are kept as given.
+- `environment`: the builder drops values from the Flathub layer that point
+  at `/app`, `/usr`, `/lib*`, `/bin`, `/sbin` or `/run/host/` (recorded in
+  `match.dropped`). Values from overrides are kept as given.
   `unset-environment` entries become `null`. Names are keys of
-  `/.flatpak-info`'s `[Environment]`, so the launcher refuses a profile
-  with a name a key file cannot hold as written (empty, `=`, `[`, `]`, a
-  control character, `#` or a space at the start, a space at the end; the
-  schema says the same). Flatpak would set such a variable and leave it out
-  of `/.flatpak-info`; the builder refuses it already.
-* `policies`, `usb` and `dconf` have no bwrap effect. They are written to
-  `/.flatpak-info` for portals and GLib, so policy subsystems and keys and
-  dconf keys follow the same key-file rules.
-* `extraBinds` is a flatnix extension. It is not written to
-  `/.flatpak-info`, so prefer `--filesystem` overrides, which portals can see.
-  `src` and `dest` accept `/abs`, `~/…` and `$XDG_RUNTIME_DIR/…`. `dest`
-  defaults to `src`. `mode` is `ro` (`--ro-bind`), `rw` (`--bind`) or `dev`
-  (`--dev-bind`, only for `/dev/*`). `optional` selects the `-try` variants;
-  `create` runs `mkdir -p` on `src` first. Forbidden destinations and
-  sources are listed in architecture.md §6.11. Emitted at step M of
-  architecture.md §6.3. A read-only bind whose symlinks lead into the store
-  (a NixOS `environment.etc` directory) gets those store paths with their
-  closures (architecture.md §6.11).
+  `/.flatpak-info`'s `[Environment]` group, so the launcher refuses a
+  profile with a name that a key file cannot hold as written: empty, `=`,
+  `[`, `]`, a control character, `#` or a space at the start, a space at
+  the end. The schema says the same, and the builder already refuses such
+  a name. Flatpak would set the variable and leave it out of
+  `/.flatpak-info`.
+- `policies`, `usb` and `dconf` have no effect on bwrap. They are written
+  to `/.flatpak-info` for portals and GLib, so policy subsystems, policy
+  keys and dconf keys follow the same key-file rules.
+- `extraBinds` is a flatnix extension and is not written to
+  `/.flatpak-info`. Prefer `--filesystem` overrides, which portals can see.
+  - `src` and `dest` accept `/abs`, `~/...` and `$XDG_RUNTIME_DIR/...`.
+    `dest` defaults to `src`.
+  - `mode` is `ro` (`--ro-bind`), `rw` (`--bind`) or `dev` (`--dev-bind`,
+    only for `/dev/*`). `optional` selects the `-try` variants. `create`
+    runs `mkdir -p` on `src` first.
+  - architecture.md §6.11 lists the forbidden sources and destinations. The
+    binds are emitted at step M of architecture.md §6.3.
+  - A read-only bind whose symlinks lead into the store (a NixOS
+    `environment.etc` directory) gets those store paths with their closures
+    (architecture.md §6.11).
 
 ### Mapping to `/.flatpak-info`
 
-`context` → `[Context]` keys `shared`, `sockets`, `devices`, `features`,
-`filesystems` and `persistent`, plus `unset-environment` (keys of
-`environment` with null values), each as `a;b;` lists in Flatpak's
-serialization order (port of `flatpak_context_save_metadata(flatten=TRUE)`).
-`sessionBus` → `[Session Bus Policy]`, `systemBus` → `[System Bus Policy]`,
-`a11yBus` → `[Accessibility Bus Policy]`, `environment` → `[Environment]`
-(null → `KEY=`), `policies` → `[Policy <s>]`, `usb` → `[USB Devices]`,
-`dconf` → `[X-DConf]`. Instance keys are covered in architecture.md §6.2.
+| profile | `/.flatpak-info` |
+|---|---|
+| `context` | `[Context]` keys `shared`, `sockets`, `devices`, `features`, `filesystems` and `persistent`, plus `unset-environment` (the keys of `environment` with null values), each as an `a;b;` list in Flatpak's serialisation order (port of `flatpak_context_save_metadata(flatten=TRUE)`) |
+| `sessionBus` | `[Session Bus Policy]` |
+| `systemBus` | `[System Bus Policy]` |
+| `a11yBus` | `[Accessibility Bus Policy]` |
+| `environment` | `[Environment]` (null becomes `KEY=`) |
+| `policies` | `[Policy <subsystem>]` |
+| `usb` | `[USB Devices]` |
+| `dconf` | `[X-DConf]` |
+
+architecture.md §6.2 covers the instance keys.
 
 ## 4. `storeClosure`
 
 An absolute path to a text file with one store path per line, sorted and
-unique. It holds the closure of the group's outputs plus the
-`fhs.binSh` / `fhs.usrBinEnv` providers and `flatpak-xdg-utils`. Each line
-becomes `--ro-bind P P` (in sorted order, before any other mount). The
-launcher validates each line against `^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$`
-and refuses the profile on any mismatch. Paths that are missing on disk are
-an error too: a garbage-collected closure means a broken install.
+unique. It holds the closure of the group's outputs plus the providers of
+`fhs.binSh` and `fhs.usrBinEnv`, and `flatpak-xdg-utils`. Each line becomes
+`--ro-bind P P`, in sorted order, before any other mount.
+
+The launcher checks each line against
+`^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$` and refuses the profile on any
+mismatch. A path that is missing on disk is an error too: a
+garbage-collected closure means a broken install.
 
 ## 5. `hostClosures` and `host.json`
 
-`index`: a list of index files tried in order. `~/` is expanded. Missing
-files are skipped. `fallback`: `nix-store` (run `tools.nixStore -qR <root>`
-and cache the result in `$XDG_RUNTIME_DIR/.flatnix/cache/v2/closures/<basename>`,
-architecture.md §6.4) or
-`none` (bind the root alone and warn). The NixOS module writes
-`/etc/flatnix/host.json`. Home Manager standalone sets `index = [ ]` and
-`fallback = "nix-store"`.
+- `index`: a list of index files, tried in order. `~/` is expanded. Missing
+  files are skipped.
+- `fallback`: `nix-store` runs `tools.nixStore -qR <root>` and caches the
+  result in `$XDG_RUNTIME_DIR/.flatnix/cache/v2/closures/<basename>`
+  (architecture.md §6.4). `none` binds the root alone and prints a warning.
+
+The NixOS module writes `/etc/flatnix/host.json`. Standalone Home Manager
+sets `index = [ ]`, and `fallback` from `hostClosureFallback` (default
+`"nix-store"`).
 
 `host.json` format (schemaVersion 1):
 
@@ -202,100 +228,211 @@ architecture.md §6.4) or
 }
 ```
 
-`closures` maps a store **root** (what `realpath` of a host path such as
+`closures` maps a store root (what `realpath` of a host path such as
 `/run/opengl-driver` or `/etc/fonts` reduces to) to a closureInfo
-`store-paths` file. The paths the launcher exposes, and how, are listed in
-architecture.md §6.4.
+`store-paths` file. architecture.md §6.4 lists which paths the launcher
+exposes and how.
 
 ## 6. `seccomp`
 
-`filtersDir` is the output of `seccomp/filters.nix`. File name = `base` if
-no flag is set, else the enabled flags in the fixed order
-`devel, multiarch, bluetooth, canbus` joined by `-`, plus `.bpf`. Examples:
-`devel.bpf`, `multiarch-bluetooth.bpf`. Flags come from the **evaluated**
-`context.features`. A cli profile with `cli.userNamespaces` appends the
-flatnix-only flag `userns` (`userns.bpf`, `devel-userns.bpf`); otherwise a
-profile with `options.userNamespaces` appends the flatnix-only flag
-`nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`: namespaces and
-`chroot`, no mount syscalls). A missing file is fatal. The filters are generated for
-`flatpakInfo.arch`. The launcher does not check this, but the module and lib
-use matching `pkgs`.
+`filtersDir` is the output of `seccomp/filters.nix`. The launcher picks the
+file `<name>.bpf` in it:
+
+- `name` is `base` if no flag is set, otherwise the enabled flags in the
+  fixed order `devel, multiarch, bluetooth, canbus`, joined by `-`. For
+  example `devel.bpf` or `multiarch-bluetooth.bpf`. The flags come from the
+  evaluated `context.features`.
+- A CLI profile with `cli.userNamespaces` appends the flatnix-only flag
+  `userns` (`userns.bpf`, `devel-userns.bpf`).
+- Otherwise, a profile with `options.userNamespaces` appends the
+  flatnix-only flag `nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`):
+  namespaces and `chroot` are allowed, mount syscalls are not.
+
+A missing file is fatal. The filters are generated for `flatpakInfo.arch`.
+The launcher does not check this; the modules and the library use matching
+`pkgs`.
 
 ## 7. `tools`
 
-`bwrap`: the bwrap executable. If it is setuid, `--unshare-user --disable-userns`
-is omitted (Flatpak's `flatpak_bwrap_is_unprivileged`).
-`xdgDbusProxy`: the xdg-dbus-proxy executable.
-`waylandSecurityContext`: `"builtin"` in v1.
-`nixStore`: used only for `hostClosures.fallback = "nix-store"`; may be null.
-`gpgconf`: used by the `gpg-agent` socket; may be null. A path that does not
-exist is treated like null. No tool is ever looked up in `$PATH`.
+| field | meaning |
+|---|---|
+| `bwrap` | the bwrap executable. If it is setuid, `--unshare-user --disable-userns` is left out (Flatpak's `flatpak_bwrap_is_unprivileged`) |
+| `xdgDbusProxy` | the xdg-dbus-proxy executable |
+| `waylandSecurityContext` | `"builtin"` |
+| `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null |
+| `gpgconf` | used for the `gpg-agent` socket; may be null |
+
+A tool path that does not exist is treated like null. The launcher never
+looks up a tool in `$PATH`.
 
 ## 8. `flatpakInfo`
 
-Constant values for `/.flatpak-info`: `runtime` (e.g.
-`runtime/org.flatnix.Platform/x86_64/26.11`), `branch` (`stable`), `arch`
-(Flatpak arch name; also selects the seccomp arch) and `flatpakVersion`
-(`pkgs.flatpak.version` at build time; written as `[Instance]
-flatpak-version`).
+Constant values for `/.flatpak-info`:
+
+- `runtime`, for example `runtime/org.flatnix.Platform/x86_64/26.11`
+- `branch`: `stable`
+- `arch`: the Flatpak architecture name; it also selects the seccomp
+  architecture
+- `flatpakVersion`: `pkgs.flatpak.version` at build time, written as
+  `[Instance] flatpak-version`
 
 ## 9. `options`
 
+Options marked [+] are flatnix additions with no Flatpak equivalent.
+
 | option | default | effect |
 |---|---|---|
-| `readOnlyRoot` | `true` | `--remount-ro /` last; `$HOME` mounted as `--tmpfs` when not exported |
-| `waylandSecurityContext` | `"auto"` | `auto`: use it if the compositor offers it, else bind the raw socket (Flatpak). `require`: error if it is missing. `off`: always the raw socket |
-| `systemdScope` | `true` | `app-flatnix-<appId>-<id>.scope`. Skipped inside `.service` cgroups |
-| `documentPortal` | `true` | `by-app` doc bind and file forwarding |
-| `a11yBus` | `true` | proxy the a11y bus. false gives `[Instance] no-a11y-bus=true` |
+| `readOnlyRoot` | `true` | `--remount-ro /` last; `$HOME` is mounted as `--tmpfs` when it is not exported |
+| `waylandSecurityContext` | `"auto"` | `auto`: use the security context if the compositor offers it, else bind the raw socket (as Flatpak does). `require`: error if it is missing. `off`: always the raw socket |
+| `systemdScope` | `true` | run the app in `app-flatnix-<appId>-<id>.scope`; skipped inside `.service` cgroups |
+| `documentPortal` | `true` | the document portal's `by-app` bind and file forwarding |
+| `a11yBus` | `true` | proxy the accessibility bus; `false` gives `[Instance] no-a11y-bus=true` |
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
-| `hostTheming` | `true` (may be absent) | [+] show the host's GTK themes (system and user profiles, `$XDG_DATA_HOME/themes`, `~/.themes`), `~/.icons`, `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` (over the app's own, without `bookmarks`/`servers`), `kdeglobals` and the Qt configuration that `QT_QPA_PLATFORMTHEME`/`QT_STYLE_OVERRIDE` select, read-only; sets `XCURSOR_PATH` (architecture.md 6.13). `false` = Flatpak |
-| `x11` | `"flatpak"` when absent; the builder writes the effective policy (default `"wayland-preferred"`; `"flatpak"` for an app whose X11 it kept because it is an X11-only client without Wayland window code, docs/wayland-only.md 2.6) | X11 policy (docs/wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`. A profile whose `context.sockets` contradicts it (`x11` next to `wayland`, also a conditional `if:wayland:…`, without `fallback-x11` under `wayland-preferred`; any X11 under `deny`) is refused (exit 125, also `--check-profile`). The launcher applies the policy again after runtime overrides |
-| `userNamespaces` | `false` (may be absent) | [+] allow user namespaces (`apps.<name>.allowUserNamespaces`, never set by the builder on its own; README "Firefox-based browsers"): no `--disable-userns`, the seccomp variant with the flatnix-only `nsnomount` flag (namespaces and `chroot`, no mount syscalls; I4 exception; `cli.userNamespaces` gets `userns` instead). Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused (exit 125); the builder refuses it together with zypak. Recorded in the instance record's `seccomp` name |
-| `landlock` | `"auto"` | Landlock IPC scoping (docs/wayland-only.md 3): `auto` scopes abstract unix sockets and signals when the kernel has Landlock ABI >= 6, `require` refuses to start without (exit 126), `off` never. X11 allowed with a local `DISPLAY` and `shared=network`: signals only. With `x11 = "deny"` and `shared=network`, `auto` acts as `require` |
-| `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher` (Flatpak's `--call=org.freedesktop.portal.*=*`). `false`: every other portal interface, the standard `Properties`/`Introspectable`/`Peer` interfaces and the other portal services stay reachable, that one is refused with `AccessDenied` (architecture.md 6.7). The builder sets it from `apps.<name>.dynamicLauncher` |
-| `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it, also at the app's own `$XDG_DATA_HOME` when an `xdg-data/<sub>` grant mirrors a parent of it there) and never exported, whatever this says; an app with read-write `home` or `xdg-data` can still rename a parent and plant files (roadmap-v2.md §5, "Limit of the mask") |
-| `spawn` | `"none"` (may be absent) | which `org.freedesktop.portal.Flatpak` Spawn requests this app's instances may make: `none` (every request exits 125), `sandbox` (sub-sandboxes, `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches of the same app, with pressure-vessel's `usr-fd`/`app-fd`; docs/spawn.md 5.3). The builder takes it from `apps.<name>.spawn`, else `security.flatnix.spawn.defaultAccess` (default `none`), and gives apps in zypak mode at least `sandbox`; it never derives `all` from the app (Steam needs `apps.steam.spawn = "all"`). Recorded in the instance record; see docs/spawn.md 5.1 |
+| `hostTheming` | `true` (may be absent) | [+] see [Host theming](#host-theming); `false` behaves like Flatpak |
+| `x11` | `"flatpak"` when absent; the builder writes the effective policy | X11 policy (wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`; see [X11 policy](#x11-policy) |
+| `userNamespaces` | `false` (may be absent) | [+] allow user namespaces; see [User namespaces](#user-namespaces) |
+| `landlock` | `"auto"` | Landlock IPC scoping (wayland-only.md 3); see [Landlock](#landlock) |
+| `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher`; see [DynamicLauncher](#dynamiclauncher) |
+| `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
+| `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
+
+### Host theming
+
+`hostTheming` shows these host files to the app, read-only:
+
+- the host's GTK themes (system and user profiles,
+  `$XDG_DATA_HOME/themes`, `~/.themes`) and `~/.icons`
+- `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}`, over the app's own, without
+  `bookmarks` and `servers`
+- `kdeglobals` and the Qt configuration that `QT_QPA_PLATFORMTHEME` and
+  `QT_STYLE_OVERRIDE` select
+
+It also sets `XCURSOR_PATH` (architecture.md 6.13).
+
+### X11 policy
+
+The builder writes the effective policy. By default that is
+`wayland-preferred`. It writes `flatpak` for an app whose X11 it kept
+because the app is an X11-only client without Wayland window code
+(wayland-only.md 2.6).
+
+The launcher refuses a profile whose `context.sockets` contradicts the
+policy, with exit status 125 (also under `--check-profile`):
+
+- under `wayland-preferred`: `x11` next to `wayland` (also a conditional
+  `if:wayland:...`) without `fallback-x11`
+- under `deny`: any X11 socket
+
+The launcher applies the policy again after runtime overrides.
+
+### User namespaces
+
+`userNamespaces` comes from `apps.<name>.allowUserNamespaces`; the builder
+never sets it on its own (see
+[Firefox-based browsers](apps.md#firefox-based-browsers)). With it:
+
+- bwrap runs without `--disable-userns`.
+- The launcher uses the seccomp variant with the flatnix-only `nsnomount`
+  flag: namespaces and `chroot`, no mount syscalls. This is an exception
+  to invariant I4 (architecture.md §1). A CLI profile with
+  `cli.userNamespaces` gets `userns` instead.
+- Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`,
+  `SHARE_PIDS`) are refused with exit status 125.
+- The builder refuses it together with zypak.
+- The instance record's `seccomp` name records it.
+
+### Landlock
+
+| value | effect |
+|---|---|
+| `auto` | scope abstract Unix sockets and signals when the kernel has Landlock ABI 6 or later |
+| `require` | refuse to start without it (exit status 126) |
+| `off` | never |
+
+An app that keeps X11 with a local `DISPLAY` and has `shared=network` gets
+signal scoping only. With `x11 = "deny"` and `shared=network`, `auto` acts
+as `require`.
+
+### DynamicLauncher
+
+With `dynamicLauncher`, the session-bus proxy lets the app call
+`org.freedesktop.portal.DynamicLauncher` (Flatpak's
+`--call=org.freedesktop.portal.*=*`). Without it, every other portal
+interface, the standard `Properties`, `Introspectable` and `Peer`
+interfaces and the other portal services stay reachable, and that one
+interface is refused with `AccessDenied` (architecture.md 6.7). The builder
+sets it from `apps.<name>.dynamicLauncher`.
+
+### Runtime overrides
+
+`runtimeOverrides` is experimental. At launch the launcher merges `global`
+then `<appId>`, first from `/etc/flatnix/overrides` and then from
+`$XDG_DATA_HOME/flatnix/overrides`, over `permissions`. The files use the
+`flatpak override` key-file format. A bad file aborts the launch.
+
+Whatever this option says, `$XDG_DATA_HOME/flatnix/overrides` is hidden
+from every sandbox and never exported. A tmpfs covers it wherever an export
+would show it, also at the app's own `$XDG_DATA_HOME` when an
+`xdg-data/<sub>` grant mirrors a parent of it there. An app with read-write
+`home` or `xdg-data` can still rename a parent directory and plant files
+(roadmap-v2.md §5, "Limit of the mask").
+
+### Spawn
+
+`spawn` controls which `org.freedesktop.portal.Flatpak` Spawn requests this
+app's instances may make (spawn.md 5.1, 5.3):
+
+| value | allowed |
+|---|---|
+| `none` | nothing; every request exits with 125 |
+| `sandbox` | sub-sandboxes: `flatpak-spawn --sandbox`, zypak |
+| `all` | also relaunches of the same app, with pressure-vessel's `usr-fd` and `app-fd` |
+
+The builder takes the value from `apps.<name>.spawn`, else from
+`security.flatnix.spawn.defaultAccess` (default `none`), and gives apps in
+zypak mode at least `sandbox`. It never derives `all` from the app: Steam
+needs `apps.steam.spawn = "all"`. The instance record records the value.
 
 ## 10. `cli` (sandboxes for command-line tools)
 
-The object switches `flatnix-run` into cli mode (cli-sandbox.md §5). With
-it, `appId` must be `org.flatnix.cli.<cli.name>` and `match.source` and
-`match.method` are `"cli"`; without it they never are. `permissions` is the
-empty base context plus the entry's grants. A launcher that does not know
-the object refuses the profile (unknown key), which fails closed. Example:
+The `cli` object switches `flatnix-run` into CLI mode (cli-sandbox.md §5).
+With it, `appId` must be `org.flatnix.cli.<cli.name>`, and `match.source`
+and `match.method` are `"cli"`; without it they never are. `permissions` is
+the empty base context plus the entry's grants. A launcher that does not
+know the object refuses the profile (unknown key), so it fails closed.
+Example:
 [`docs/examples/org.flatnix.cli.my-agent.profile.json`](examples/org.flatnix.cli.my-agent.profile.json).
 
 | field | type | meaning |
 |---|---|---|
 | `name` | `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` | the entry; the private home is `~/.var/cli/<name>` |
 | `home.perProject` | bool | one home per project: `~/.var/cli/<name>/by-project/<16 hex of sha256(root)>-<basename>` |
-| `project.mode` | `cwd`, `path` | how the project root is found (`--project DIR` overrides) |
+| `project.mode` | `cwd`, `path` | how the project root is found (`--project DIR` overrides it) |
 | `project.path` | null or absolute path | the root for mode `path` |
-| `project.rootMarkers` | list of file names | mode `cwd`: the nearest ancestor of the working directory with an entry of one of these names is the root; empty = the working directory (cli-sandbox.md §5.3) |
+| `project.rootMarkers` | list of file names | mode `cwd`: the nearest ancestor of the working directory with an entry of one of these names is the root; empty means the working directory (cli-sandbox.md §5.3) |
 | `project.readOnly` | list of project-relative paths | made read-only (the path, or the first component that is not a directory); a missing one becomes an empty read-only directory; a symbolic link on the way refuses the launch (cli-sandbox.md §5.4) |
 | `project.readOnlyIfPresent` | list of project-relative paths, optional (default empty) | the same for paths that exist at launch; a missing one gets no mount (the module's `protectHostExecuted`, cli-sandbox.md §5.4) |
-| `sessionBus` | bool | start the session-bus proxy (portals); false = no session bus at all |
-| `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (I5 exception) |
+| `sessionBus` | bool | start the session-bus proxy (portals); `false` means no session bus at all |
+| `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (exception to invariant I5) |
 | `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), set `NIX_REMOTE=daemon`; needs `nixStore = "all"` (cli-sandbox.md §5.9) |
-| `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (I4 exception) |
+| `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (exception to invariant I4) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
-| `shell` | store path | `$SHELL` inside |
+| `shell` | store path | `$SHELL` inside the sandbox |
 | `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create?, readOnly? }` | `~/` in `src` is the real home, in `dest` the private home; `readOnly` (mode `rw`, a directory): paths relative to `src` kept read-only like `project.readOnly` (cli-sandbox.md §5.5) |
 
 ## 11. `fhs`
 
 `binSh` and `usrBinEnv` (required) are the targets of the `/bin/sh` and
 `/usr/bin/env` symlinks. The other fields exist only for `buildFHSEnv`
-packages (FHS mode, architecture.md §5.10 and §6.14); with them the
-launcher mounts the FHS root instead of the two symlinks:
+packages (FHS mode, architecture.md §5.10 and §6.14). With them, the
+launcher mounts the FHS root instead of the two symlinks.
 
 | field | type | meaning |
 |---|---|---|
 | `rootfs` | store path root | the package's FHS root; requires `init` |
-| `init` | store path | the init script (ldconfig into `/run/flatnix/fhs/ld.so.cache`), sourced first by the script each of the package's bubblewrap-script bins runs, which then runs that launcher's own `/init` (`/etc/profile`, `exec <runScript>`; architecture.md §5.10); requires `rootfs` |
-| `ldSoConf` | array of absolute paths (≤ 64) | content of `/etc/ld.so.conf` |
-| `glibcEtc` | array of `<store path>/etc` (≤ 8) | glibc directories that get a read-only tmpfs with `ld.so.conf`/`ld.so.cache` links (to the running container's `/etc`, also in a relaunch with a caller-supplied `/usr`) and their own `rpc` |
+| `init` | store path | the init script, which runs ldconfig into `/run/flatnix/fhs/ld.so.cache`; requires `rootfs`. Each of the package's bubblewrap-script bins runs a script that sources it first and then runs that launcher's own `/init` (`/etc/profile`, `exec <runScript>`; architecture.md §5.10) |
+| `ldSoConf` | array of absolute paths (at most 64) | content of `/etc/ld.so.conf` |
+| `glibcEtc` | array of `<store path>/etc` (at most 8) | glibc directories that get a read-only tmpfs with `ld.so.conf` and `ld.so.cache` links (to the running container's `/etc`, also in a relaunch with a caller-supplied `/usr`) and their own `rpc` |
 | `multiArch` | bool | the root has 32-bit libraries (informational; the seccomp variant follows `permissions`) |
 | `dropped` | array of strings | the package's own bubblewrap options, never applied, with the reason (informational) |
 
@@ -303,16 +440,18 @@ launcher mounts the FHS root instead of the two symlinks:
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
 
-The DB entry (`db/flathub-permissions.json`) is
+The Flathub database entry (`db/flathub-permissions.json`) is
 `shared=ipc; sockets=fallback-x11;wayland; devices=dri;
-filesystems=xdg-run/gvfsd;host;xdg-run/gvfs;` with session talk
-`org.freedesktop.FileManager1` and `org.gtk.vfs.*`. The match comes from the
-metainfo `<id>org.gnome.TextEditor</id>`. The desktop basename already equals
-the app ID, so no alias is generated. The package's
-`org.gnome.TextEditor.service` is exported (name == appId). File:
-`docs/examples/org.gnome.TextEditor.profile.json`. The hashes of the wrapper,
-seccomp and closure paths are placeholders; the package and tool paths are
-real (nixpkgs 1aa1414).
+filesystems=xdg-run/gvfsd;host;xdg-run/gvfs;`, with session-bus talk access
+to `org.freedesktop.FileManager1` and `org.gtk.vfs.*`. The match comes from
+the metainfo `<id>org.gnome.TextEditor</id>`. The desktop file's basename
+already equals the app ID, so no alias is generated. The package's
+`org.gnome.TextEditor.service` is exported because its name equals the app
+ID.
+
+File: [`docs/examples/org.gnome.TextEditor.profile.json`](examples/org.gnome.TextEditor.profile.json).
+The hashes of the wrapper, seccomp and closure paths are placeholders. The
+package and tool paths are real (nixpkgs 1aa1414).
 
 ```json
 {
@@ -398,6 +537,8 @@ real (nixpkgs 1aa1414).
     "systemdScope": true,
     "documentPortal": true,
     "a11yBus": true,
+    "runtimeOverrides": false,
+    "hostTheming": true,
     "x11": "wayland-preferred",
     "landlock": "auto",
     "extraEnvPassthrough": []
@@ -407,13 +548,16 @@ real (nixpkgs 1aa1414).
 
 ## Example 2: swayimg (unmatched) with the strict profile
 
-There is no metainfo. `swayimg.desktop` (`NoDisplay=true`, but it has
-`MimeType=`, so it qualifies) is not a valid reverse-DNS ID and is not in the
-DB or the alias table. The app ID is therefore synthesized as
-`org.flatnix.swayimg`, the strict context applies, and the hidden alias
-`org.flatnix.swayimg.desktop` is generated. With the strict profile the app
-sees no host files. Files passed through `%F` reach it through the document
-portal (`--file-forwarding`). File: `docs/examples/org.flatnix.swayimg.profile.json`.
+swayimg has no metainfo. `swayimg.desktop` qualifies (it has `NoDisplay=true`
+but also `MimeType=`), but its name is not a valid reverse-DNS ID and is
+neither in the Flathub database nor in the alias table. So the builder
+synthesises the app ID `org.flatnix.swayimg`, applies the strict profile's
+context and generates the hidden alias `org.flatnix.swayimg.desktop`.
+
+With the strict profile the app sees no host files. Files passed through
+`%F` reach it through the document portal (`--file-forwarding`).
+
+File: [`docs/examples/org.flatnix.swayimg.profile.json`](examples/org.flatnix.swayimg.profile.json).
 
 ```json
 {
@@ -492,6 +636,8 @@ portal (`--file-forwarding`). File: `docs/examples/org.flatnix.swayimg.profile.j
     "systemdScope": true,
     "documentPortal": true,
     "a11yBus": true,
+    "runtimeOverrides": false,
+    "hostTheming": true,
     "x11": "wayland-preferred",
     "landlock": "auto",
     "extraEnvPassthrough": []

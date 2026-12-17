@@ -4,15 +4,20 @@ about: An app gets the wrong Flathub match, the strict profile although Flathub 
 labels: profile
 ---
 
-**The app**
-- package (nixpkgs attribute and version):
-- the Flathub app ID it should match, if any:
-- its line in `system.build.flatnixReport` / `home.flatnixReport`:
+### The app
 
-**What is wrong**
-<!-- e.g. "matched org.example.Foo but should be org.example.FooBar", "missing --socket=pulseaudio",
-     "a terminal tool got wrapped". The output of `jq '.match, .permissions' <profile>` helps
-     (the profile path is in the wrapped binary: `cat $(command -v <app>)`). -->
+- Package (nixpkgs attribute and version):
+- The Flathub app ID it should match, if any:
+- Its line in `system.build.flatnixReport` or `home.flatnixReport`:
 
-**Workaround you use, if any**
-<!-- e.g. security.flatnix.apps.<name>.appId = "..."; or .permissions = [ ... ]; -->
+### What is wrong
+
+<!-- For example: "matched org.example.Foo but should be org.example.FooBar",
+     "missing --socket=pulseaudio", "a terminal tool got wrapped".
+     `flatnix-run --show-permissions <appId>` prints the effective permissions.
+     `jq '.match, .permissions' <profile>` shows how the app was matched; the
+     profile path is in the wrapped program: `cat $(command -v <app>)`. -->
+
+### Workaround you use, if any
+
+<!-- For example: security.flatnix.apps.<name>.appId = "..."; or .permissions = [ ... ]; -->
