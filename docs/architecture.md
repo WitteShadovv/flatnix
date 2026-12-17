@@ -824,7 +824,10 @@ reason.
     `org.kde.kwin` (KWin scripts call D-Bus as KWin), `org.kde.plasmashell`
     (`evaluateScript`), `org.kde.klauncher5`/`6` and `org.kde.krunner`
     (start programs). A wildcard such as `org.kde.*=own` (15 KDE apps, used
-    for tray icons) or `org.gnome.Shell.Screenshot` is removed too;
+    for tray icons) or `org.gnome.Shell.Screenshot` is removed too. The other names these processes own on the same connection are not
+    removed here: the launcher narrows a grant of one of them to that
+    service's own objects (§6.7, "Grants of names that share a desktop
+    shell's connection are narrowed");
   * the `session-bus` and `system-bus` sockets;
   * filesystems naming docker, podman, libvirt, containerd, incus or lxd
     sockets or the user manager's `xdg-run/systemd`;
@@ -1888,6 +1891,80 @@ name that connection owns. So without the option, the launcher also
   implicit `--own=<appId>.*` (an app ID such as
   `org.freedesktop.portal.Desktop`), with exit status 126 and a message
   naming the option.
+
+[+] **Grants of names that share a desktop shell's connection are
+narrowed** (red-team finding 2026-12-17). Some desktop processes own the
+host-escape services of §5.3 and ordinary services on one session-bus
+connection. Since xdg-dbus-proxy applies `talk` to the connection that
+owns a name, a grant of the ordinary service reached the escape service's
+objects too: `--talk=org.gnome.Mutter.IdleMonitor` let a call addressed
+to that name (or to the connection's unique name) use
+`org.gnome.Mutter.RemoteDesktop` (keyboard and pointer input into any
+window) and `org.gnome.Shell`'s interfaces. §5.3's filter only removes
+grants by name, and only from the Flathub layer. The launcher
+(`launcher/src/run/proxy.rs` `SHARED_CONNECTIONS`,
+`shared_connection_policy`, `shared_connection_rules`) therefore lowers a
+session-bus `talk` or `own` grant whose name covers one of these
+services (exactly or as `NAME.*`) to `see`, and adds, once per service,
+`--call=<service>=*@<path>` and `--broadcast=<service>=*@<path>` for each
+of the service's own object paths (`/x/*`: `/x` and below). Every
+interface on those objects stays reachable (introspection and properties
+included) and their signals still arrive; the rest of the connection
+answers `AccessDenied`. The table, from the processes' sources:
+
+| process (version read) | escape names (left as written) | narrowed services: object paths |
+|---|---|---|
+| gnome-shell 51.1, mutter 51.1 in-process | `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop` | `org.gnome.Mutter.IdleMonitor`: `/org/gnome/Mutter/IdleMonitor/*`; `org.gnome.Mutter.DisplayConfig`: `/org/gnome/Mutter/DisplayConfig`; `org.gnome.Mutter.ScreenCast`: `/org/gnome/Mutter/ScreenCast/*`; `org.gtk.Notifications`: `/org/gtk/Notifications`; `org.gnome.keyring.SystemPrompter`: `/org/gnome/keyring/Prompter/*`; `org.gtk.MountOperationHandler`: `/org/gtk/MountOperationHandler`; no paths (`see` only): `org.gnome.Mutter.InputCapture`, `.InputMapping`, `.ServiceChannel`, `.DebugControl`, `.Devkit`, `.X11`, `org.freedesktop.a11y.Manager` |
+| kwin_wayland 6.8.4, KScreenLocker and kglobalacceld 6.8.4 in-process | `org.kde.KWin`, `org.kde.kwin` | `org.freedesktop.ScreenSaver`: `/ScreenSaver`, `/org/freedesktop/ScreenSaver`; `org.kde.screensaver`: `/ScreenSaver`; `org.kde.kglobalaccel`: `/kglobalaccel`, `/component/*`; `org.kde.keyboard`: `/Layouts`; no paths: `org.kde.kappmenuview`, `org.kde.touchpad`, `org.freedesktop.a11y.Manager` |
+| plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
+
+* Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
+  override file), and on every desktop: the launcher does not ask which
+  process owns a name (the owner can change while the app runs). On a
+  desktop where a standalone daemon owns the name (e.g. a notification
+  daemon), the app still reaches that daemon's own objects, which is
+  what clients of the service use.
+* A grant of an escape name, of a name below one or of a wildcard over
+  one (`org.gnome.Shell`, `org.kde.KWin.NightLight`, `org.kde.*`) is left
+  as written: it is a grant of the whole connection, which §5.3 never
+  takes from the Flathub database. That is also how to keep the whole
+  connection for one app: `apps.<name>.permissions = [
+  "--talk-name=org.kde.plasmashell" ]` (the proxy merges the rules of
+  every name of a connection).
+* A wildcard above a service (`org.freedesktop.*`, `org.gtk.*`) is
+  lowered as a whole, with a warning on stderr at every launch: it loses
+  `talk` to every other name it covers, which then needs its own grant.
+  Narrowing a grant of the service itself, or of `<service>.*`, is
+  logged with `FLATNIX_DEBUG=1` only.
+* `own` of one of these names becomes `see` as well: the app cannot own
+  it (only its objects on the current owner are reachable).
+* The list is a denylist of known processes and cannot be complete: a
+  process not in it (another shell, a plugin that registers a name in
+  plasmashell or kwin) is not covered.
+
+Who is affected, in the vendored database (2026-12-14, after §5.3's
+filter): 490 apps have at least one such grant. Grants of
+`org.freedesktop.Notifications`: 392, `org.freedesktop.ScreenSaver`:
+115, `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`): 30,
+`org.gnome.keyring.SystemPrompter`: 10, `org.kde.kglobalaccel`: 9,
+`org.gtk.Notifications`: 5, `org.kde.JobViewServer`: 4,
+`org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`,
+`org.kde.kuiserver`: 3 each, `org.kde.klipper`,
+`org.gnome.Mutter.ScreenCast`: 2 each, `org.kde.keyboard`: 1; none is a
+wildcard above a service. Clients of these services call the service's
+own objects, so they keep working; what an app loses is the rest of the
+desktop process's connection.
+Tests: `proxy.rs` unit tests `shared_connection_grants_reach_only_their_service`
+(every service, by the granted and by the unique name, against the
+remote-desktop, extension, `Eval`, KWin scripting and `evaluateScript`
+calls), `shared_connection_grants_keep_their_signals`,
+`shared_connection_explicit_and_unrelated_grants_unchanged`,
+`shared_connection_wildcards_lowered` and `shared_connection_table`
+(well-formed paths, none reaching those calls, escape names in
+lib/mkprofile's `ESCAPE_BUS_NAMES`); `vm-sockets` ("session bus: names on
+a desktop shell's connection reach only their objects") runs the
+launcher's proxy against a host process that owns such names on one
+connection.
 
 Apps with the whole session bus (`--socket=session-bus`) have no proxy and
 reach every service on the bus, DynamicLauncher included, whatever the

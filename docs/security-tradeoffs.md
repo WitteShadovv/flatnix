@@ -53,6 +53,7 @@ process running as your user are trusted.
   - [4.6 Flatpak override files: restrictions only, fail closed](#46-flatpak-override-files-restrictions-only-fail-closed)
   - [4.7 `runtimeOverrides` (experimental)](#47-runtimeoverrides-experimental)
   - [4.8 Silent permission changes on update](#48-silent-permission-changes-on-update)
+  - [4.9 Grants of names that share a desktop shell's connection are narrowed](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -89,6 +90,7 @@ process running as your user are trusted.
 | `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](#35-the-flatpak-shim) |
 | broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](#43-host-escape-grants-are-not-taken-from-flathub) |
+| grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
@@ -598,7 +600,9 @@ process running as your user are trusted.
   service directories, `~/.local/bin`, shell start-up files, browser
   native-messaging manifests, Steam's tree, or a directory containing
   them such as `xdg-config`, `xdg-data`, `~/.local`). This is a denylist
-  of known mechanisms, so it cannot be complete.
+  of known mechanisms, so it cannot be complete. Grants of the other
+  names those desktop processes own on the same connection are narrowed
+  at launch instead (4.9).
 - **Risk.** Security: grants of other locations that a particular host
   program loads code from stay applied (4.2, 6.3). Functionality: apps
   lose features the Flathub build has (for example tray icons of KDE apps
@@ -724,6 +728,60 @@ process running as your user are trusted.
 - **Evidence.** [flatpak-comparison.md §4](flatpak-comparison.md#4-distribution-and-lifecycle);
   open items in [`TODO.md`](../TODO.md) ("Permission-change visibility",
   "DB staleness warning", "eol-rebase data migration").
+
+### 4.9 Grants of names that share a desktop shell's connection are narrowed
+
+- **What.** A session-bus `talk` or `own` grant of a name that a desktop
+  shell or compositor owns on the same D-Bus connection as the
+  host-escape services of 4.3 (gnome-shell with mutter, kwin_wayland,
+  plasmashell; e.g. `org.gnome.Mutter.IdleMonitor`,
+  `org.freedesktop.ScreenSaver` on Plasma, `org.freedesktop.Notifications`
+  on Plasma, `org.kde.kglobalaccel`) is lowered to `see` plus call and
+  signal rules for that service's own object paths. xdg-dbus-proxy
+  applies `talk` to a whole connection, so without this the grant also
+  reached the shell's remote-input, extension or scripting interfaces;
+  4.3's filter only removes grants of the shell's own names, and only
+  from Flathub. This is stricter than Flatpak, which passes the grant to
+  the whole connection.
+- **Risk.** Security: the table lists known processes (versions read in
+  architecture.md §6.7) and cannot be complete; another shell, or a
+  plugin that registers a name inside one of these processes, is not
+  covered. Functionality: an app reaches only the service's objects, not
+  other objects of the process; a grant of a wildcard above one of
+  these names (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole
+  and loses `talk` to every other name it covers (with a warning at
+  launch); `own` of one of these names becomes `see`.
+- **Default.** On, for every app and whoever wrote the grant (Flathub,
+  `apps.<name>.permissions`, override files); applied whichever process
+  owns the name at run time.
+- **Who is affected.** In the vendored database 490 apps have a grant
+  that is narrowed, mostly `org.freedesktop.Notifications` (392) and
+  `org.freedesktop.ScreenSaver` (115), then
+  `org.gnome.Mutter.IdleMonitor` (30); none has a wildcard above one of
+  these names. Notifications, idle inhibition, idle time, global
+  shortcuts and the other services keep working, because their clients
+  call the service's own objects. An app that used another interface of
+  the shell through such a name stops working there (`AccessDenied`).
+- **How to decide.** Keep the default. Grant the whole connection only
+  to an app you trust as much as the shell itself, by granting the
+  shell's own name, e.g. `apps.<name>.permissions = [
+  "--talk-name=org.kde.plasmashell" ]`; this is a 4.3 host-escape grant.
+  Replace a wildcard such as `org.freedesktop.*` with the names the app
+  needs.
+- **Recommended.** Default; no configuration.
+- **Evidence.** [architecture.md §6.7](architecture.md#67-d-bus-proxy)
+  (the table, with object paths and sources);
+  `launcher/src/run/proxy.rs` `SHARED_CONNECTIONS` and its unit tests
+  (`shared_connection_grants_reach_only_their_service`,
+  `shared_connection_grants_keep_their_signals`,
+  `shared_connection_explicit_and_unrelated_grants_unchanged`,
+  `shared_connection_wildcards_lowered`, `shared_connection_table`);
+  `vm-sockets` ("session bus: names on a desktop shell's connection reach
+  only their objects": the launcher's proxy against a host process that
+  owns such names on one connection, by the granted and by the unique
+  name). A run of xdg-dbus-proxy 0.1.9 against the same kind of service
+  also showed that the services' own signals still arrive and those of
+  other objects do not.
 
 ---------------------------------------------------------------------------
 ## 5. What stays unsandboxed

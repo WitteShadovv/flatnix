@@ -88,8 +88,10 @@ impl ProxyArgs {
         Ok(Some(p))
     }
 
-    /// The session bus's rules: the context's (`flatpak_context_add_bus_filters`)
-    /// and Flatpak's default portal rules (`portal_call_rules`). Without
+    /// The session bus's rules: the context's (`flatpak_context_add_bus_filters`),
+    /// with grants of a `SHARED_CONNECTIONS` service narrowed to its objects
+    /// (`shared_connection_policy`, `shared_connection_rules`), and Flatpak's
+    /// default portal rules (`portal_call_rules`). Without
     /// `dynamic_launcher`, a `talk`/`own` grant that covers a name of
     /// xdg-desktop-portal's connection (`PORTAL_SERVICE_NAMES`) becomes
     /// `see` (`portal_grant_policy`), and an app ID whose implicit
@@ -105,9 +107,14 @@ impl ProxyArgs {
                 )));
             }
         }
+        let narrowed = std::cell::RefCell::new(Vec::new());
         self.add_bus_filters_with(ctx, Some(app_id), Bus::Session, &|name, pol| {
+            // shared connections first: a wildcard that covers both a
+            // service and the portal keeps the service's rules either way
+            let pol = shared_connection_policy(name, pol, &mut narrowed.borrow_mut());
             portal_grant_policy(name, pol, dynamic_launcher)
         });
+        self.args.extend(shared_connection_rules(&narrowed.into_inner()));
         self.args.extend(portal_call_rules(dynamic_launcher));
         self.args
             .push("--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*".into());
@@ -273,6 +280,164 @@ pub fn portal_call_rules(dynamic_launcher: bool) -> Vec<String> {
         .map(|i| format!("--call=org.freedesktop.portal.*={}.*", i))
         .collect();
     v.extend(PORTAL_OTHER_SERVICES.iter().map(|n| format!("--call={}=*", n)));
+    v
+}
+
+/// [+] A desktop process that owns, on its one session-bus connection, a
+/// host-escape service (lib/mkprofile `ESCAPE_BUS_NAMES`, architecture.md
+/// §5.3: it runs code or injects input for its caller) next to ordinary
+/// services. xdg-dbus-proxy applies `talk` to the connection that owns a
+/// name, not to the name: a call to the granted name, or to the
+/// connection's unique name, may use any object and interface that
+/// connection exports. `shared_connection_policy` therefore turns a grant
+/// of one of the `services` into `see` plus `--call`/`--broadcast` rules on
+/// that service's own object paths (`shared_connection_rules`).
+pub struct SharedConnection {
+    /// The process, with the version whose sources list the names.
+    pub process: &'static str,
+    /// Its names that are host-escape services (a grant of one of them, of
+    /// a name below one, or a wildcard over one is left as written: it is
+    /// a grant of the whole connection, which lib/mkprofile never takes
+    /// from the Flathub database).
+    pub escape: &'static [&'static str],
+    /// Its other names, with the object paths of each (`/x/*`: `/x` and
+    /// every path below it). A name without paths keeps only `see`.
+    pub services: &'static [(&'static str, &'static [&'static str])],
+}
+
+/// [+] The desktop processes of `SharedConnection` (names and object paths
+/// from their sources: `g_bus_own_name`, `own_name`, `registerService` and
+/// the matching exports).
+pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
+    SharedConnection {
+        process: "gnome-shell 51.1 (with mutter 51.1 in-process)",
+        escape: &["org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"],
+        services: &[
+            ("org.gnome.Mutter.IdleMonitor", &["/org/gnome/Mutter/IdleMonitor/*"]),
+            ("org.gnome.Mutter.DisplayConfig", &["/org/gnome/Mutter/DisplayConfig"]),
+            ("org.gnome.Mutter.ScreenCast", &["/org/gnome/Mutter/ScreenCast/*"]),
+            ("org.gnome.Mutter.InputCapture", &[]),
+            ("org.gnome.Mutter.InputMapping", &[]),
+            ("org.gnome.Mutter.ServiceChannel", &[]),
+            ("org.gnome.Mutter.DebugControl", &[]),
+            ("org.gnome.Mutter.Devkit", &[]),
+            ("org.gnome.Mutter.X11", &[]),
+            ("org.freedesktop.a11y.Manager", &[]),
+            ("org.gtk.Notifications", &["/org/gtk/Notifications"]),
+            ("org.gnome.keyring.SystemPrompter", &["/org/gnome/keyring/Prompter/*"]),
+            ("org.gtk.MountOperationHandler", &["/org/gtk/MountOperationHandler"]),
+        ],
+    },
+    SharedConnection {
+        process: "kwin_wayland 6.8.4 (with KScreenLocker 6.8.4 and kglobalacceld 6.8.4 in-process)",
+        escape: &["org.kde.KWin", "org.kde.kwin"],
+        services: &[
+            (
+                "org.freedesktop.ScreenSaver",
+                &["/ScreenSaver", "/org/freedesktop/ScreenSaver"],
+            ),
+            ("org.kde.screensaver", &["/ScreenSaver"]),
+            ("org.kde.kglobalaccel", &["/kglobalaccel", "/component/*"]),
+            ("org.kde.keyboard", &["/Layouts"]),
+            ("org.kde.kappmenuview", &[]),
+            ("org.kde.touchpad", &[]),
+            ("org.freedesktop.a11y.Manager", &[]),
+        ],
+    },
+    SharedConnection {
+        process: "plasmashell 6.8.4 (notifications, jobs and clipboard in-process)",
+        escape: &["org.kde.plasmashell"],
+        services: &[
+            ("org.freedesktop.Notifications", &["/org/freedesktop/Notifications"]),
+            (
+                "org.kde.JobViewServer",
+                &["/JobViewServer", "/org/kde/notificationmanager/jobs/*"],
+            ),
+            (
+                "org.kde.kuiserver",
+                &["/JobViewServer", "/org/kde/notificationmanager/jobs/*"],
+            ),
+            ("org.kde.klipper", &["/klipper"]),
+            ("org.kde.kappmenuview", &[]),
+            ("org.freedesktop.impl.portal.desktop.plasmanotify", &[]),
+        ],
+    },
+];
+
+/// Whether policy key `granted` (`NAME` or `NAME.*`) covers `escape`, a
+/// name below it, or lies below it (lib/mkprofile `_bus_name_covers`).
+fn covers_escape(granted: &str, escape: &str) -> bool {
+    let base = granted.strip_suffix(".*").unwrap_or(granted);
+    name_covers(granted, escape) || base == escape || base.strip_prefix(escape).is_some_and(|r| r.starts_with('.'))
+}
+
+/// The `SHARED_CONNECTIONS` services that a session-bus grant of `name`
+/// covers, unless it is a grant of a host-escape service itself.
+pub fn shared_connection_services(name: &str) -> Vec<&'static str> {
+    let all = SHARED_CONNECTIONS.iter();
+    if all.clone().flat_map(|c| c.escape).any(|e| covers_escape(name, e)) {
+        return vec![];
+    }
+    let mut v: Vec<&'static str> = all
+        .flat_map(|c| c.services.iter().map(|s| s.0))
+        .filter(|s| name_covers(name, s))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// [+] The policy a session-bus grant gets for `SHARED_CONNECTIONS`
+/// (architecture.md §6.7): `talk` or `own` of a name that covers one of
+/// their services becomes `see`, and the covered services are added to
+/// `narrowed` (their rules: `shared_connection_rules`). Other grants keep
+/// their policy.
+pub fn shared_connection_policy(name: &str, pol: Policy, narrowed: &mut Vec<&'static str>) -> Policy {
+    if pol < Policy::Talk {
+        return pol;
+    }
+    let svcs = shared_connection_services(name);
+    if svcs.is_empty() {
+        return pol;
+    }
+    let base = name.strip_suffix(".*").unwrap_or(name);
+    let msg = format!(
+        "session bus: --{}={} is narrowed to the objects of {} (their connection also serves the desktop \
+         shell; grant the shell's own name to keep the whole connection)",
+        pol.as_str(),
+        name,
+        svcs.join(", ")
+    );
+    // A wildcard above the services also loses talk to every other name
+    // it covers: say so. Narrowing a service to its own objects is not
+    // worth a warning at every launch.
+    if svcs.iter().any(|s| *s != base) {
+        crate::warn(&msg);
+    } else {
+        crate::debug(&msg);
+    }
+    narrowed.extend(svcs);
+    Policy::See
+}
+
+/// The `--call` and `--broadcast` rules of the `SHARED_CONNECTIONS`
+/// services in `narrowed`: every interface and member on their own object
+/// paths, in table order, once each.
+pub fn shared_connection_rules(narrowed: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for (name, paths) in SHARED_CONNECTIONS.iter().flat_map(|c| c.services) {
+        if !narrowed.contains(name) {
+            continue;
+        }
+        for p in *paths {
+            for kind in ["call", "broadcast"] {
+                let r = format!("--{}={}=*@{}", kind, name, p);
+                if !v.contains(&r) {
+                    v.push(r);
+                }
+            }
+        }
+    }
     v
 }
 
@@ -1003,9 +1168,16 @@ mod tests {
                 Some("org.example.Other"),
                 "Do"
             ));
-            // with the option, the grant is the profile's
+            // with the option, the grant is the profile's (but for a
+            // wildcard over a SHARED_CONNECTIONS service, such as
+            // org.freedesktop.*, which is narrowed for that reason)
             let a = session_args(&ctx, "org.example.App", true);
-            assert!(a.contains(&format!("--{}{}", pol.as_str(), g)), "{} {:?}", grant, a);
+            let want = if shared_connection_services(grant).is_empty() {
+                pol.as_str()
+            } else {
+                "see"
+            };
+            assert!(a.contains(&format!("--{}{}", want, g)), "{} {:?}", grant, a);
             assert!(proxy_allows(&a, &[DESKTOP], P, Some(DL), "Install"));
         }
     }
@@ -1053,6 +1225,541 @@ mod tests {
         for id in ["org.freedesktop.portal.Example", "org.freedesktop.portal.Desktop2"] {
             let a = session_args(&ctx, id, false);
             assert!(!proxy_allows(&a, &[DESKTOP], P, Some(DL), "Install"), "{}", id);
+        }
+    }
+
+    /// The well-known names one desktop process owns on its single session
+    /// connection (gnome-shell 51.1 with mutter in-process; kwin_wayland
+    /// 6.8.4 with KScreenLocker and kglobalacceld; plasmashell 6.8.4), as
+    /// xdg-dbus-proxy sees a destination: a call to any of them, or to the
+    /// unique name, is checked against the rules of all of them.
+    const GNOME_SHELL: &[&str] = &[
+        "org.gnome.Shell",
+        "org.gnome.Shell.Screenshot",
+        "org.gnome.Shell.Introspect",
+        "org.gnome.Mutter.RemoteDesktop",
+        "org.gnome.Mutter.ScreenCast",
+        "org.gnome.Mutter.IdleMonitor",
+        "org.gnome.Mutter.DisplayConfig",
+        "org.gtk.Notifications",
+        "org.gnome.keyring.SystemPrompter",
+        "org.gtk.MountOperationHandler",
+    ];
+    const KWIN: &[&str] = &[
+        "org.kde.KWin",
+        "org.freedesktop.ScreenSaver",
+        "org.kde.screensaver",
+        "org.kde.kglobalaccel",
+        "org.kde.keyboard",
+    ];
+    const PLASMASHELL: &[&str] = &[
+        "org.kde.plasmashell",
+        "org.freedesktop.Notifications",
+        "org.kde.JobViewServer",
+        "org.kde.kuiserver",
+        "org.kde.klipper",
+    ];
+
+    /// (owners, path, interface, member) of calls that run code or inject
+    /// input as the desktop process (the reason its own names are in
+    /// lib/mkprofile's ESCAPE_BUS_NAMES).
+    const ESCAPE_CALLS: &[(&[&str], &str, &str, &str)] = &[
+        (
+            GNOME_SHELL,
+            "/org/gnome/Mutter/RemoteDesktop",
+            "org.gnome.Mutter.RemoteDesktop",
+            "CreateSession",
+        ),
+        (
+            GNOME_SHELL,
+            "/org/gnome/Mutter/RemoteDesktop/Session/u1",
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            "NotifyKeyboardKeycode",
+        ),
+        (
+            GNOME_SHELL,
+            "/org/gnome/Shell",
+            "org.gnome.Shell.Extensions",
+            "InstallRemoteExtension",
+        ),
+        (GNOME_SHELL, "/org/gnome/Shell", "org.gnome.Shell", "Eval"),
+        (KWIN, "/Scripting", "org.kde.kwin.Scripting", "loadScript"),
+        (PLASMASHELL, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript"),
+    ];
+
+    /// A grant of a name that shares its connection with a desktop-shell or
+    /// compositor service (lib/mkprofile ESCAPE_BUS_NAMES) reaches that
+    /// connection only through the objects of the granted service: not its
+    /// remote-desktop, extension or scripting interfaces, by the granted
+    /// name, by a sibling name or by the unique name (red-team finding
+    /// 2026-12-17; xdg-dbus-proxy applies talk to the whole connection).
+    #[test]
+    fn shared_connection_grants_reach_only_their_service() {
+        /// (path, interface, member) of a call.
+        type Call<'a> = (&'a str, &'a str, &'a str);
+        // (grant, policy, owners, calls the grant is for)
+        let cases: &[(&str, Policy, &[&str], &[Call])] = &[
+            (
+                "org.gnome.Mutter.IdleMonitor",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[
+                    (
+                        "/org/gnome/Mutter/IdleMonitor/Core",
+                        "org.gnome.Mutter.IdleMonitor",
+                        "GetIdletime",
+                    ),
+                    (
+                        "/org/gnome/Mutter/IdleMonitor/Core",
+                        "org.gnome.Mutter.IdleMonitor",
+                        "AddIdleWatch",
+                    ),
+                    (
+                        "/org/gnome/Mutter/IdleMonitor",
+                        "org.freedesktop.DBus.ObjectManager",
+                        "GetManagedObjects",
+                    ),
+                    (
+                        "/org/gnome/Mutter/IdleMonitor/Core",
+                        "org.freedesktop.DBus.Introspectable",
+                        "Introspect",
+                    ),
+                ],
+            ),
+            (
+                "org.gnome.Mutter.IdleMonitor.*",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[(
+                    "/org/gnome/Mutter/IdleMonitor/Core",
+                    "org.gnome.Mutter.IdleMonitor",
+                    "GetIdletime",
+                )],
+            ),
+            (
+                "org.gnome.Mutter.DisplayConfig",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[(
+                    "/org/gnome/Mutter/DisplayConfig",
+                    "org.gnome.Mutter.DisplayConfig",
+                    "GetCurrentState",
+                )],
+            ),
+            (
+                "org.gnome.Mutter.ScreenCast",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[
+                    (
+                        "/org/gnome/Mutter/ScreenCast",
+                        "org.gnome.Mutter.ScreenCast",
+                        "CreateSession",
+                    ),
+                    (
+                        "/org/gnome/Mutter/ScreenCast/Session/u1",
+                        "org.gnome.Mutter.ScreenCast.Session",
+                        "Start",
+                    ),
+                ],
+            ),
+            (
+                "org.gtk.Notifications",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[("/org/gtk/Notifications", "org.gtk.Notifications", "AddNotification")],
+            ),
+            (
+                "org.gnome.keyring.SystemPrompter",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[(
+                    "/org/gnome/keyring/Prompter",
+                    "org.gnome.keyring.internal.Prompter",
+                    "BeginPrompting",
+                )],
+            ),
+            (
+                "org.gtk.MountOperationHandler",
+                Policy::Talk,
+                GNOME_SHELL,
+                &[(
+                    "/org/gtk/MountOperationHandler",
+                    "org.gtk.MountOperationHandler",
+                    "AskPassword",
+                )],
+            ),
+            (
+                "org.freedesktop.ScreenSaver",
+                Policy::Talk,
+                KWIN,
+                &[
+                    ("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "Inhibit"),
+                    ("/ScreenSaver", "org.freedesktop.ScreenSaver", "GetActive"),
+                    ("/ScreenSaver", "org.freedesktop.DBus.Introspectable", "Introspect"),
+                ],
+            ),
+            (
+                "org.kde.kglobalaccel",
+                Policy::Talk,
+                KWIN,
+                &[
+                    ("/kglobalaccel", "org.kde.KGlobalAccel", "doRegister"),
+                    (
+                        "/component/org_example_App",
+                        "org.kde.kglobalaccel.Component",
+                        "shortcutNames",
+                    ),
+                ],
+            ),
+            (
+                "org.kde.keyboard",
+                Policy::Talk,
+                KWIN,
+                &[("/Layouts", "org.kde.KeyboardLayouts", "getLayout")],
+            ),
+            (
+                "org.freedesktop.Notifications",
+                Policy::Talk,
+                PLASMASHELL,
+                &[
+                    (
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "Notify",
+                    ),
+                    (
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "GetCapabilities",
+                    ),
+                ],
+            ),
+            (
+                "org.freedesktop.Notifications",
+                Policy::Own,
+                PLASMASHELL,
+                &[(
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "Notify",
+                )],
+            ),
+            (
+                "org.kde.JobViewServer",
+                Policy::Talk,
+                PLASMASHELL,
+                &[
+                    ("/JobViewServer", "org.kde.JobViewServerV2", "requestView"),
+                    (
+                        "/org/kde/notificationmanager/jobs/JobView_1",
+                        "org.kde.JobViewV3",
+                        "update",
+                    ),
+                ],
+            ),
+            (
+                "org.kde.klipper",
+                Policy::Talk,
+                PLASMASHELL,
+                &[("/klipper", "org.kde.klipper.klipper", "getClipboardContents")],
+            ),
+        ];
+        for (grant, pol, conn, wanted) in cases {
+            let mut ctx = Context::new();
+            ctx.session_bus.insert(grant.to_string(), *pol);
+            let a = session_args(&ctx, "org.example.App", false);
+            // the destination as the app may address it: the granted name,
+            // or the unique name (whose rules are those of all its names)
+            let named: Vec<&str> = conn.iter().copied().filter(|n| name_covers(grant, n)).collect();
+            assert!(!named.is_empty(), "{}", grant);
+            for owners in [&named[..], *conn] {
+                for (econn, path, iface, member) in ESCAPE_CALLS {
+                    if !std::ptr::eq(*econn, *conn) {
+                        continue;
+                    }
+                    assert!(
+                        !proxy_allows(&a, owners, path, Some(iface), member),
+                        "{}={} reaches {}.{} at {} ({:?}): {:?}",
+                        grant,
+                        pol.as_str(),
+                        iface,
+                        member,
+                        path,
+                        owners,
+                        a
+                    );
+                    assert!(!proxy_allows(&a, owners, path, None, member), "{} {}", grant, path);
+                }
+            }
+            for (path, iface, member) in *wanted {
+                assert!(
+                    proxy_allows(&a, conn, path, Some(iface), member),
+                    "{}={}: {}.{} at {}: {:?}",
+                    grant,
+                    pol.as_str(),
+                    iface,
+                    member,
+                    path,
+                    a
+                );
+            }
+        }
+    }
+
+    /// Whether xdg-dbus-proxy (0.1.9) forwards a broadcast signal from a
+    /// connection that owns `owners` to the app under the session-bus argv
+    /// `args`: OWN passes it, TALK needs a matching `--talk`/`--own` or
+    /// `--broadcast` filter (`--call` rules are for calls only).
+    fn proxy_delivers_signal(args: &[String], owners: &[&str], path: &str, iface: &str, member: &str) -> bool {
+        let mut max = Policy::None;
+        let mut matched = false;
+        for a in args {
+            // (name, policy, whether the filter matches this signal)
+            let (n, pol, m) = if let Some(r) = a.strip_prefix("--broadcast=") {
+                let r = parse_call(&format!("--call={}", r));
+                let m = rule_matches(&r, path, Some(iface), member);
+                (format!("{}{}", r.0, if r.1 { ".*" } else { "" }), Policy::Talk, m)
+            } else if let Some(r) = a.strip_prefix("--call=") {
+                // raises the policy, but matches calls only
+                (r.split_once('=').expect("NAME=RULE").0.to_string(), Policy::Talk, false)
+            } else {
+                let Some((flag, n)) = a.strip_prefix("--").and_then(|x| x.split_once('=')) else {
+                    continue;
+                };
+                let Some(pol) = Policy::parse(flag) else { continue };
+                (n.to_string(), pol, true)
+            };
+            if !owners.iter().any(|o| name_covers(&n, o)) {
+                continue;
+            }
+            max = max.max(pol);
+            matched |= pol >= Policy::Talk && m;
+        }
+        max == Policy::Own || (max == Policy::Talk && matched)
+    }
+
+    /// The narrowed services still get their own signals, and nothing else
+    /// of the connection.
+    #[test]
+    fn shared_connection_grants_keep_their_signals() {
+        for (grant, conn, path, iface, member) in [
+            (
+                "org.gnome.Mutter.IdleMonitor",
+                GNOME_SHELL,
+                "/org/gnome/Mutter/IdleMonitor/Core",
+                "org.gnome.Mutter.IdleMonitor",
+                "WatchFired",
+            ),
+            (
+                "org.gnome.Mutter.DisplayConfig",
+                GNOME_SHELL,
+                "/org/gnome/Mutter/DisplayConfig",
+                "org.gnome.Mutter.DisplayConfig",
+                "MonitorsChanged",
+            ),
+            (
+                "org.freedesktop.ScreenSaver",
+                KWIN,
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+                "ActiveChanged",
+            ),
+            (
+                "org.kde.kglobalaccel",
+                KWIN,
+                "/component/org_example_App",
+                "org.kde.kglobalaccel.Component",
+                "globalShortcutPressed",
+            ),
+            (
+                "org.freedesktop.Notifications",
+                PLASMASHELL,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+            ),
+        ] {
+            let mut ctx = Context::new();
+            ctx.session_bus.insert(grant.into(), Policy::Talk);
+            let a = session_args(&ctx, "org.example.App", false);
+            assert!(
+                proxy_delivers_signal(&a, conn, path, iface, member),
+                "{} {}: {:?}",
+                grant,
+                member,
+                a
+            );
+            // before: --talk delivered every signal of the connection
+            assert!(
+                !proxy_delivers_signal(&a, conn, "/org/example/Other", "org.example.Other", "Changed"),
+                "{}",
+                grant
+            );
+        }
+    }
+
+    /// A grant of the desktop process's own (host-escape) name, of a name
+    /// below it or a wildcard over it is the whole connection, as written;
+    /// grants of other names are untouched.
+    #[test]
+    fn shared_connection_explicit_and_unrelated_grants_unchanged() {
+        for (grant, pol) in [
+            ("org.gnome.Shell", Policy::Talk),
+            ("org.gnome.Shell.Screenshot", Policy::Talk),
+            ("org.gnome.Mutter.*", Policy::Talk),
+            ("org.gnome.Mutter.RemoteDesktop", Policy::Talk),
+            ("org.kde.*", Policy::Own),
+            ("org.kde.KWin", Policy::Talk),
+            ("org.kde.KWin.NightLight", Policy::Talk),
+            ("org.kde.kwin.Scripting", Policy::Talk),
+            ("org.kde.plasmashell", Policy::Talk),
+            ("org.gnome.ScreenSaver", Policy::Talk),
+            ("org.freedesktop.secrets", Policy::Talk),
+            ("org.kde.StatusNotifierWatcher", Policy::Talk),
+            ("org.freedesktop.Notifications", Policy::See),
+        ] {
+            assert!(
+                shared_connection_services(grant).is_empty() || pol < Policy::Talk,
+                "{}",
+                grant
+            );
+            let mut ctx = Context::new();
+            ctx.session_bus.insert(grant.into(), pol);
+            let a = session_args(&ctx, "org.example.App", false);
+            assert!(
+                a.contains(&format!("--{}={}", pol.as_str(), grant)),
+                "{} {:?}",
+                grant,
+                a
+            );
+            assert!(
+                !a.iter().any(|x| x.starts_with("--call=org.freedesktop.Notifications")),
+                "{:?}",
+                a
+            );
+        }
+        // the shell's own name next to a narrowed one: the proxy merges the
+        // rules of every name of the connection, so the whole connection
+        let mut ctx = Context::new();
+        ctx.session_bus
+            .insert("org.gnome.Mutter.IdleMonitor".into(), Policy::Talk);
+        ctx.session_bus.insert("org.gnome.Shell".into(), Policy::Talk);
+        let a = session_args(&ctx, "org.example.App", false);
+        assert!(proxy_allows(
+            &a,
+            GNOME_SHELL,
+            "/org/gnome/Shell",
+            Some("org.gnome.Shell.Extensions"),
+            "EnableExtension"
+        ));
+    }
+
+    /// A wildcard above a service is lowered to `see` as a whole (with a
+    /// warning): xdg-dbus-proxy cannot except a name from a wildcard.
+    #[test]
+    fn shared_connection_wildcards_lowered() {
+        for (grant, svcs) in [
+            (
+                "org.freedesktop.*",
+                &[
+                    "org.freedesktop.Notifications",
+                    "org.freedesktop.ScreenSaver",
+                    "org.freedesktop.a11y.Manager",
+                    "org.freedesktop.impl.portal.desktop.plasmanotify",
+                ][..],
+            ),
+            (
+                "org.gtk.*",
+                &["org.gtk.MountOperationHandler", "org.gtk.Notifications"][..],
+            ),
+            ("org.gnome.Mutter.IdleMonitor.*", &["org.gnome.Mutter.IdleMonitor"][..]),
+        ] {
+            assert_eq!(shared_connection_services(grant), svcs, "{}", grant);
+            let mut ctx = Context::new();
+            ctx.session_bus.insert(grant.into(), Policy::Talk);
+            for dl in [false, true] {
+                let a = session_args(&ctx, "org.example.App", dl);
+                assert!(a.contains(&format!("--see={}", grant)), "{:?}", a);
+                assert!(!a.contains(&format!("--talk={}", grant)), "{:?}", a);
+                // the covered services keep their objects (also where the
+                // portal rule lowers the same wildcard)
+                for s in svcs {
+                    assert_eq!(
+                        a.iter().any(|x| x.starts_with(&format!("--call={}=", s))),
+                        !shared_connection_rules(&[s]).is_empty(),
+                        "{} {:?}",
+                        s,
+                        a
+                    );
+                }
+            }
+        }
+    }
+
+    /// The table: well-formed names and object paths, the same paths for a
+    /// name in two processes, no path that reaches a host-escape object,
+    /// and escape names that lib/mkprofile never takes from Flathub.
+    #[test]
+    fn shared_connection_table() {
+        let py = include_str!("../../../lib/mkprofile/flatnix_mkprofile/context.py");
+        let start = py.find("ESCAPE_BUS_NAMES = (").expect("ESCAPE_BUS_NAMES in context.py");
+        let block = &py[start..start + py[start..].find("\n)\n").unwrap()];
+        let escape_py: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('"'))
+            .map(|l| l.trim_end_matches(',').trim_matches('"'))
+            .collect();
+        assert!(escape_py.contains(&"org.gnome.Shell"), "{:?}", escape_py);
+        let mut seen: Vec<(&str, &[&str])> = vec![];
+        for c in SHARED_CONNECTIONS {
+            for e in c.escape {
+                assert!(
+                    escape_py.contains(e),
+                    "{} ({}) is not in ESCAPE_BUS_NAMES",
+                    e,
+                    c.process
+                );
+            }
+            for (name, paths) in c.services {
+                assert!(
+                    crate::context::verify_dbus_name(name) && !name.contains('*'),
+                    "{}",
+                    name
+                );
+                assert!(
+                    shared_connection_services(name).contains(name),
+                    "{} is not narrowed",
+                    name
+                );
+                if let Some((_, p)) = seen.iter().find(|(n, _)| n == name) {
+                    assert_eq!(p, paths, "{}", name);
+                }
+                seen.push((name, paths));
+                for p in *paths {
+                    let base = p.strip_suffix("/*").unwrap_or(p);
+                    assert!(
+                        base.starts_with('/') && base.len() > 1 && !base.ends_with('/'),
+                        "{} {}",
+                        name,
+                        p
+                    );
+                    assert!(!base.contains('*'), "{} {}", name, p);
+                }
+                let rules = shared_connection_rules(&[name]);
+                assert_eq!(rules.len(), paths.len() * 2, "{} {:?}", name, rules);
+                for (owners, path, iface, member) in ESCAPE_CALLS {
+                    let mut a = rules.clone();
+                    a.push(format!("--see={}", name));
+                    assert!(
+                        !proxy_allows(&a, owners, path, Some(iface), member) || !owners.contains(name),
+                        "{} reaches {}",
+                        name,
+                        path
+                    );
+                }
+            }
         }
     }
 

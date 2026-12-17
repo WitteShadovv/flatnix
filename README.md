@@ -196,6 +196,14 @@ metainfo IDs. So flatnix:
   (`xdg-config`, `xdg-data`, `~/.local`). The report
   lists them as `CHECK`; grant one with `apps.<name>.permissions` if you
   want Flatpak's behaviour for that app;
+- narrows a session-bus grant of a name that a desktop shell or
+  compositor owns on the same connection as those services (such as
+  `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` or
+  `org.freedesktop.Notifications`) to that service's own objects,
+  whoever wrote the grant: xdg-dbus-proxy applies `talk` to a whole
+  connection, so the grant would also reach the shell's remote-input,
+  extension and scripting interfaces
+  ([architecture §6.7](docs/architecture.md#67-d-bus-proxy));
 - routes every command of a sandboxed package's user units through the
   launcher, drops the links that would enable them at login, and leaves out
   shell start-up/completion scripts and the plugin directories (Qt, GTK,
@@ -2063,7 +2071,7 @@ Checks:
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-userns`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
-| `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
+| `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority), the at-spi bus proxy, and session-bus grants of names on a desktop shell's connection |
 | `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
 | `vm-theming-qt` | host theming for Qt: sandboxed Qt 5 and Qt 6 (PyQt) apps take the host's qt5ct/qt6ct colour schemes and a Kvantum theme from the host profiles' plugins (pixels), skip a plugin built for another Qt, use the default palette with `hostTheming = false` and follow the portal's dark mode without a platform theme |
 | `options-doc`, `probe` | rendered option docs; the static probe |

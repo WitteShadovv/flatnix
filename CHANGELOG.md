@@ -475,6 +475,13 @@ The first release (v1). Everything below is new.
   `~/.gnupg`, `~/.gitconfig` and further start-up locations); whole
   `xdg-config`/`xdg-data` grants are reported as broad.
 - `WAYLAND_SOCKET`'s fd is closed on exec unless it is passed on on purpose.
+- Session-bus grants of a name that a desktop shell or compositor owns on
+  the same connection as its host-escape services (gnome-shell with
+  mutter, kwin_wayland, plasmashell: e.g. `org.gnome.Mutter.IdleMonitor`,
+  `org.freedesktop.ScreenSaver`, `org.freedesktop.Notifications`) are
+  narrowed to `see` plus call and signal rules on that service's own
+  object paths, whoever wrote the grant (red-team finding 2026-12-17;
+  xdg-dbus-proxy applies `talk` to the whole connection).
 - Warnings: Home Manager inside NixOS without the NixOS module (Chromium
   fallback), cli entries with `allowNixDaemon` when `nix.settings.sandbox`
   is not `true`; documented limits of cli wrappers in per-user profiles
