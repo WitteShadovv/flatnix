@@ -1488,8 +1488,8 @@ in
           gets the signal scope (libxcb cannot fall back from a refused
           abstract X11 socket). Without Landlock a network app can reach the
           X server's abstract socket even when the X11 policy withholds X11;
-          the launcher warns then. On Linux 6.12 or later, which always has
-          Landlock, `auto` also warns at each launch without it and names the
+          the launcher warns then. On Linux 6.12 or later, where upstream
+          Landlock has ABI 6, `auto` also warns at each launch without it and names the
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
           older kernels it logs at debug level only. `off` is silent. To
           check: `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`.

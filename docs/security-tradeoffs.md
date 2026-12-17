@@ -195,8 +195,8 @@ Options are under `security.flatnix`.
   two instances of one network app cannot reach each other's abstract
   sockets.
 - **Default.** `auto`. On Linux 6.12 or later without working Landlock,
-  the launcher warns at each launch and names the cause. Every such
-  kernel has Landlock ABI 6, so something left it out: Landlock is built
+  the launcher warns at each launch and names the cause. Upstream,
+  every such kernel has Landlock ABI 6, so something left it out: Landlock is built
   in but not in `lsm=` (the probe returns `EOPNOTSUPP`), the kernel has no
   Landlock syscalls (`ENOSYS`: built without `CONFIG_SECURITY_LANDLOCK`,
   or a seccomp filter of a container or outer sandbox blocks them), or
@@ -212,7 +212,9 @@ Options are under `security.flatnix`.
   `require` (exit 126). The report
   marks `landlock = "off"` with a `CHECK`.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
-  Landlock enabled; 2593 Flathub apps share the network. Apps that rely on
+  Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
+  later host without Landlock, every launch warns until Landlock is
+  enabled or `landlock = "off"` is set. Apps that rely on
   abstract sockets of the host or of their own other instances need
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set

@@ -286,9 +286,9 @@ What happens without Landlock depends on the X11 policy:
   one app, and the error says so.
 - `landlock = "require"` refuses for every app.
 
-On Linux 6.12 or later every kernel has Landlock, so a launch without it
-warns and names the cause, for example Landlock missing from `lsm=`.
-`landlock = "off"` silences that.
+On Linux 6.12 or later, where upstream Landlock has ABI 6, a launch
+without it warns and names the cause, for example Landlock missing from
+`lsm=`. `landlock = "off"` silences that.
 
 [Trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)
 has the risk and the recommended setup.

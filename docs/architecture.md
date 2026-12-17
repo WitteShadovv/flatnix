@@ -2067,8 +2067,8 @@ loses the host's abstract sockets, including the X server's
 is a local display and the network is shared, only the signal scope is
 used, because libxcb falls back from the abstract to the path socket only on
 `ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
-enabled or a setuid `bwrap`: without it; on Linux 6.12 or later, which
-always has ABI 6, the reason is a warning that names the cause from the
+enabled or a setuid `bwrap`: without it; on Linux 6.12 or later, where
+upstream Landlock has ABI 6, the reason is a warning that names the cause from the
 probe's errno, on older kernels a debug log line; a setuid `bwrap` always
 warns), `require` (exit 126 instead, and the error names the same cause),
 `off`. Under

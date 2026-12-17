@@ -573,8 +573,8 @@ wrapper names them.
      attribute);
   3. if the ABI is below 6, or the call fails with `ENOSYS` or
      `EOPNOTSUPP` (no Landlock, or Landlock not in `lsm=`), continue
-     without it. On Linux 6.12 or later (the `uname` release), which
-     always has ABI 6, this is unexpected: the launcher warns at each
+     without it. On Linux 6.12 or later (the `uname` release), where
+     upstream Landlock has ABI 6, this is unexpected: the launcher warns at each
      launch and names the cause from the errno (`EOPNOTSUPP`: built in
      but not in `lsm=`; `ENOSYS`: not compiled in, or a seccomp filter
      blocks the syscalls). On older kernels it logs at debug level only,
@@ -654,8 +654,8 @@ because `require` lets a user insist on the guarantee that makes
   `x11 = "deny"` with the network (§8.7).
 * `require` refuses to start (exit 126) when the ABI is below 6 or bwrap
   is setuid.
-* `off` is for an app that needs host abstract sockets (§3.5). It logs
-  nothing.
+* `off` is for an app that needs host abstract sockets (§3.5). It does
+  not warn about the missing Landlock (only a setuid `bwrap` still warns).
 
 To check that Landlock is in use, `FLATNIX_DEBUG=1 <app>` prints
 `landlock: ABI N, scoped ...`, and the dry run shows the plan.

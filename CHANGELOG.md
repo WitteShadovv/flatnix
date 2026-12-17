@@ -151,7 +151,7 @@ The first release (v1). Everything below is new.
   under `x11 = "deny"` (`apps.<name>.landlock = "off"` accepts the risk),
   and under `wayland-preferred` the launcher warns that the X server's
   abstract socket stays reachable.
-- On Linux 6.12 or later, which always has Landlock ABI 6, a launch
+- On Linux 6.12 or later, where upstream Landlock has ABI 6, a launch
   without Landlock warns on stderr and names the cause: Landlock is built
   in but missing from `lsm=` (on NixOS, from `security.lsm`), the kernel
   has no Landlock syscalls (built without `CONFIG_SECURITY_LANDLOCK`, or
