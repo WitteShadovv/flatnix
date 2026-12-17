@@ -1947,3 +1947,45 @@ in
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
 }
+// import ./eval/extra-binds.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/assertions.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/warnings.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/systemd-packages.nix { inherit pkgs mkSystem evalCheck; }
+// import ./eval/plumbing.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    evalCheck
+    ;
+}
+// import ./eval/spawn-portal.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}

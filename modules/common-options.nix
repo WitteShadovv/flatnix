@@ -192,7 +192,10 @@ let
   ];
   isRuntimeSecret = c: builtins.elem c runtimeSecret || lib.hasPrefix "wayland-" c;
 
-  # Absolute source paths that are refused (prefix match on components).
+  # Absolute source paths that are refused, together with everything below
+  # them and every directory above them (`/tmp` holds `/tmp/.X11-unix`).
+  # The runtime directory's ancestors (`/`, `/run`, `/run/user`,
+  # `/run/user/<n>`) and `~/`, `~/.var` are refused by rules of their own.
   #   /run/dbus        raw system bus
   #   /run/systemd     systemd's private/notify sockets
   #   /run/flatpak     Flatpak's own runtime state
@@ -225,6 +228,8 @@ let
   ];
 
   under = prefix: comps: lib.take (builtins.length prefix) comps == prefix;
+  # `comps` names a strict ancestor of `p` (binding it would expose `p` too).
+  above = p: comps: comps != p && under comps p;
 
   # List of error strings for one extraBinds entry (dest already defaulted).
   bindErrors =
@@ -259,6 +264,11 @@ let
           lib.optional (
             sys src && under p src.comps
           ) "src at or under `/${lib.concatStringsSep "/" p}` is not allowed"
+          # An ancestor (`/tmp`, `/nix`) exposes the refused path below it.
+          # `/` itself has its own message above.
+          ++
+            lib.optional (sys src && src.comps != [ ] && above p src.comps)
+              "src `/${lib.concatStringsSep "/" src.comps}` contains `/${lib.concatStringsSep "/" p}`, which is not allowed"
         ) sysSecret
         ++ lib.optional (
           src.base == "~" && (src.comps == [ ".var" ] || under [ ".var" "app" ] src.comps)
@@ -1060,7 +1070,8 @@ in
     };
 
   # Machine-readable form of the extraBinds refusal rules, for the launcher's
-  # realpath() re-check (see the comment above parseBindPath).
+  # realpath() re-check (see the comment above parseBindPath). A sysSecret
+  # entry refuses the path itself, everything below it and every ancestor.
   bindRules = {
     inherit runtimeSecret sysSecret;
     runtimeSecretPrefixes = [ "wayland-" ];
@@ -1731,7 +1742,8 @@ in
       };
       realFlatpak = mkOption (
         {
-          type = types.nullOr types.str;
+          # absolute: flatnix-spawn execs it as given, never through PATH
+          type = types.nullOr (types.strMatching "/.*");
           description = ''
             The real `flatpak` for Spawn calls from non-flatnix callers, used
             only with `spawn.interceptFlatpakPortal` (`null`: such calls are

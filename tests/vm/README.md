@@ -79,9 +79,10 @@ must be listed; closure files equal `nix-store -qR`) and
 
 Escape and integration regressions: a GUI package's user unit with an inline
 `/bin/sh -c` command and a `default.target.wants` link does not run at
-login, its command goes through `flatnix-run`, and started by hand it runs
-sandboxed (host `/tmp` untouched); its fish `vendor_conf.d` script is not
-exported; with `services.gnome.evolution-data-server` and
+login, its command goes through `flatnix-run` (also the copy that
+`systemd.packages` puts in `/etc/systemd/user`), and started by hand it
+runs sandboxed (host `/tmp` untouched); its fish `vendor_conf.d` script is
+not exported; with `services.gnome.evolution-data-server` and
 `gnome-online-accounts` enabled their session services stay activatable and
 EDS activates; with the default `runtimeOverrides = false` profiles have
 `runtimeOverrides` false and a planted user `global` override file does not
