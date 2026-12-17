@@ -31,6 +31,9 @@ pub mod theming;
 pub mod wayland;
 pub mod x11;
 
+#[cfg(test)]
+mod refusal_tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -304,6 +307,34 @@ fn host_tzdir() -> Option<String> {
         .find_map(|d| util::realpath(&d).filter(|r| util::is_dir(r)))
 }
 
+/// [+] Open a seccomp filter of the profile's `seccomp.filtersDir`. A
+/// missing, unreadable, empty or truncated filter is a hard error: a launch
+/// never falls back to another filter or to none (bwrap would reject an
+/// empty program only at run time, and `--print-bwrap-args` not at all).
+pub(crate) fn open_seccomp_filter(path: &str) -> Result<OwnedFd> {
+    let fd = util::open_fd(path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
+        .map_err(|e| Error::setup(format!("seccomp filter {}: {}", path, e)))?;
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fd is open, st is a valid out-parameter.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(Error::setup(format!(
+            "seccomp filter {}: {}",
+            path,
+            std::io::Error::last_os_error()
+        )));
+    }
+    // a BPF program is a non-empty array of 8-byte `struct sock_filter`
+    let size = st.st_size;
+    if !util::is_type(&st, libc::S_IFREG) || size <= 0 || size % 8 != 0 {
+        return Err(Error::setup(format!(
+            "seccomp filter {}: not a BPF program (a regular file of a non-zero multiple of 8 bytes; {} bytes)",
+            path, size
+        )));
+    }
+    Ok(fd)
+}
+
 /// Resolve the command (profile-schema.md 2, acceptance rule).
 /// Returns the resolved executable and the remaining (raw) arguments.
 fn resolve_command(p: &Profile, argv: &[OsString], closure: &BTreeSet<String>) -> Result<(String, Vec<OsString>)> {
@@ -453,6 +484,86 @@ fn expand_bind_path(s: &str, h: &Host, sandbox: bool) -> String {
     }
 }
 
+/// Entries of the runtime directory an extraBinds source may not be at or
+/// under (`bindRules.runtimeSecret` and `runtimeSecretPrefixes` of
+/// modules/common-options.nix): instance data, other apps' data and the raw
+/// sockets the launcher only exposes filtered.
+const RUNTIME_SECRETS: &[&str] = &[
+    ".flatpak",
+    ".flatpak-helper",
+    ".dbus-proxy",
+    ".flatnix",
+    "bus",
+    "systemd",
+    "at-spi",
+    "doc",
+    "app",
+];
+const RUNTIME_SECRET_PREFIXES: &[&str] = &["wayland-"];
+/// Host paths an extraBinds source may not be at, under or above
+/// (`bindRules.sysSecret`).
+const SYSTEM_SECRETS: &[&str] = &[
+    "/run/dbus",
+    "/run/systemd",
+    "/run/flatpak",
+    "/proc",
+    "/nix/var",
+    "/tmp/.X11-unix",
+];
+
+/// [+] The launch-time half of the modules' extraBinds source rules
+/// (`bindRules`; the evaluation-time check is lexical and cannot see
+/// symbolic links or an absolute spelling of `$HOME` or
+/// `$XDG_RUNTIME_DIR`). `src_real` is the source's realpath. Returns the
+/// protected path it reaches: one of the paths above or `~/.var/app`, by
+/// being at or under it, or by being above it (a bind of a parent shows
+/// everything below).
+fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
+    // /var/run is /run (also where /var/run does not exist)
+    let src_real = &match src_real.strip_prefix("/var/run") {
+        Some(r) if r.is_empty() || r.starts_with('/') => format!("/run{}", r),
+        _ => src_real.to_string(),
+    };
+    let reaches = |p: &str| util::has_path_prefix(src_real, p) || util::has_path_prefix(p, src_real);
+    // the whole runtime directory, or above it
+    let rts: Vec<String> = [h.real_rt.clone(), h.runtime_dir.clone()]
+        .into_iter()
+        .chain(util::realpath(&h.runtime_dir))
+        .collect();
+    for rt in &rts {
+        if util::has_path_prefix(rt, src_real) {
+            return Some(rt.clone());
+        }
+        let Some(rest) = src_real.strip_prefix(rt.trim_end_matches('/')) else {
+            continue;
+        };
+        let Some(first) = rest
+            .strip_prefix('/')
+            .and_then(|r| r.split('/').find(|c| !c.is_empty()))
+        else {
+            continue;
+        };
+        if RUNTIME_SECRETS.contains(&first) || RUNTIME_SECRET_PREFIXES.iter().any(|p| first.starts_with(p)) {
+            return Some(format!("{}/{}", rt, first));
+        }
+    }
+    for s in SYSTEM_SECRETS {
+        for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
+            if reaches(&p) {
+                return Some(p);
+            }
+        }
+    }
+    // ~/.var/app (other apps' data): at or above ~/.var, or under ~/.var/app
+    for home in std::iter::once(h.home.clone()).chain(util::realpath(&h.home)) {
+        let var = format!("{}/.var", home.trim_end_matches('/'));
+        if util::has_path_prefix(&var, src_real) || util::has_path_prefix(src_real, &format!("{}/app", var)) {
+            return Some(format!("{}/app", var));
+        }
+    }
+    None
+}
+
 /// architecture.md 6.11: forbidden extraBinds destinations / sources.
 fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTreeSet<String>) -> Result<()> {
     let dest_c = util::canonicalize_filename(dest);
@@ -480,12 +591,14 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     if mode == "dev" && !util::has_path_prefix(&dest_c, "/dev") {
         return Err(Error::usage("extraBinds: mode dev is only allowed for /dev/*"));
     }
-    let src_real = util::realpath(src).unwrap_or_else(|| util::canonicalize_filename(src));
-    for g in [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"] {
-        let gp = format!("{}/{}", h.real_rt, g);
-        if util::has_path_prefix(&src_real, &gp) || util::has_path_prefix(&gp, &src_real) {
-            return Err(Error::usage(format!("extraBinds: source {} is forbidden", src)));
-        }
+    // A source that does not exist yet (`create`) is judged by where it
+    // would be created: through the links of its existing ancestors.
+    let src_real = realpath_existing_prefix(src);
+    if let Some(what) = secret_bind_source(&src_real, h) {
+        return Err(Error::usage(format!(
+            "extraBinds: source {} (resolved to {}) is at, under or above {}, which is never bound",
+            src, src_real, what
+        )));
     }
     if let Some(ov) = user_overrides_real(h) {
         if util::has_path_prefix(&src_real, &ov) {
@@ -878,8 +991,7 @@ fn prepare_full(
         seccomp_filter_name_userns(features, profile.userns_seccomp_flag())
     );
     crate::debug(&format!("seccomp filter {}", seccomp_path));
-    let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
-        .map_err(|e| Error::setup(format!("seccomp filter {}: {}", seccomp_path, e)))?;
+    let seccomp_fd = open_seccomp_filter(&seccomp_path)?;
 
     let app_id_dir = match &cli_st {
         Some(c) => c.home.clone(),
@@ -1667,6 +1779,15 @@ fn prepare_full(
     };
     if !home_access && !is_cli {
         for persist in &ctx.persistent {
+            // checked before the dry-run shortcut, so that a dry run shows
+            // what a launch binds (mkdir_open_beneath refuses the same)
+            if persist.split('/').any(|c| c == "..") {
+                crate::warn(&format!(
+                    "Failed to create persist path {}: '..' not supported in --persist paths",
+                    persist
+                ));
+                continue;
+            }
             let dest = util::build_filename(&h.home, persist);
             let src = match &app_dir_fd {
                 Some(dfd) => match mkdir_open_beneath(dfd.as_raw_fd(), persist, 0o755) {

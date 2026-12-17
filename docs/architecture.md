@@ -2153,13 +2153,20 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   except in probe builds when `FLATNIX_PROBE` is used.
 * `extraBinds` validation: no destination at or under `/`, `/.flatpak-info`,
   `/proc`, `/run/flatpak`, `/run/host`, `/run/user/<uid>/.flatpak` or
-  `/nix/store` (except ro store paths). No source or destination under
-  `.flatpak`, `.flatpak-helper`, `.dbus-proxy` or `.flatnix`. `dev` mode
-  only for `/dev/*`. Paths are canonicalised first (`//`, `/./`; `/var/run`
-  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules refuse more
-  at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
-  and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
-  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+  `/nix/store` (except ro store paths). `dev` mode only for `/dev/*`. Paths
+  are canonicalised first (`//`, `/./`; `/var/run` becomes `/run`,
+  `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules refuse sources at
+  evaluation time (`bindRules`); that check is lexical, so the launcher
+  repeats it at launch on the source's realpath (through the links of its
+  existing ancestors when it does not exist yet), where a symbolic link or
+  an absolute spelling of `$HOME` cannot hide it. Refused are sources at or
+  under `.flatpak`, `.flatpak-helper`, `.dbus-proxy`, `.flatnix`, `bus`,
+  `systemd`, `at-spi`, `doc`, `app` and `wayland-*` of `$XDG_RUNTIME_DIR`
+  (or the runtime directory itself or above it); at, under or above
+  `/run/dbus`, `/run/systemd`, `/run/flatpak`, `/proc`, `/nix/var` (the
+  daemon socket) and `/tmp/.X11-unix` (so also `/tmp` and `/nix`); and
+  `~/.var/app`, `~/.var` and above (`launcher/src/run/mod.rs`,
+  `secret_bind_source`).
 * Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
   store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
   directory is a real directory of links to `/etc/static/...`; in the
