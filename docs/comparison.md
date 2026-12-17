@@ -26,10 +26,10 @@ The comparison with Flatpak alone, feature by feature, is in
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per package | opt-in per package | opt-in per package | opt-in per binary | every installed Flatpak |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration; a few presets | your configuration and presets; optionally a Flatpak manifest per app | your configuration (combinators) | firejail's per-program profiles, or its default profile | the app's manifest, reviewed on Flathub |
 | seccomp | Flatpak's filters, byte-identical | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter when `--seccomp` is set | yes |
-| D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` | `xdg-dbus-proxy` (`--dbus-user=filter`) | `xdg-dbus-proxy` |
+| D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` (`--dbus-user=filter`) | `xdg-dbus-proxy` |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | a generated `/.flatpak-info`; no Wayland security context | a minimal `/.flatpak-info`; no Wayland security context | not found | not found | native |
 | `/nix/store` | only the app's closure | the whole store by default; closure only as an option | the whole store | only the closure | the host filesystem, narrowed by the profile | none, except through `filesystems=host` |
-| X11 | the host's X server, withheld by default from apps that declare Wayland; Landlock blocks the abstract X socket | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | Xephyr, Xpra, Xvfb or Xorg's untrusted mode | the host's X server |
+| X11 | the host's X server, withheld by default from apps that declare Wayland; Landlock keeps network apps from the abstract X socket | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | Xephyr, Xpra, Xvfb or Xorg's untrusted mode | the host's X server |
 | Network | the host's network namespace, or none | on by default; `pasta` for a separate network stack | own namespace by default; the desktop preset shares the host's | none by default | `--net=none` or bridged/macvlan interfaces | the host's network namespace, or none |
 | setuid | no setuid helper; refuses a setuid bwrap; nothing inside gains privileges | unprivileged bwrap | unprivileged bwrap | unprivileged bwrap | firejail itself is setuid root | no setuid inside the sandbox |
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
@@ -117,11 +117,11 @@ All of them use `xdg-dbus-proxy`.
   own names and the accessibility bus (README, "Identical to Flatpak").
   Permissions are per bus name, as in Flatpak.
 - **nixpak** (`dbus.policies`, `dbus.rules.call`,
-  `dbus.rules.broadcast`, [dbus.nix][np-dbus]) and **nix-bwrapper**
-  (`talks`, `calls`, `broadcasts`, [dbus.nix][nb-dbus]) can also restrict
-  which methods may be called. That is finer than flatnix and Flatpak.
-- **jail.nix**: the `dbus` combinator, with `own`, `talk`, `see`, `call`
-  and `broadcast` ([dbus.nix][jn-dbus]).
+  `dbus.rules.broadcast`, [dbus.nix][np-dbus]), **nix-bwrapper**
+  (`talks`, `calls`, `broadcasts`, [dbus.nix][nb-dbus]) and **jail.nix**
+  (the `dbus` combinator, with `own`, `talk`, `see`, `call` and
+  `broadcast`, [dbus.nix][jn-dbus]) can also restrict which methods may be
+  called. That is finer than flatnix and Flatpak.
 - **firejail**: `--dbus-user=filter` with `--dbus-user.talk` and
   `--dbus-user.own` ([firejail(1)][fj-man]).
 
@@ -283,7 +283,7 @@ First-commit dates are from each repository's git history at the commit in
   the host's X server.
 - **Network (nixpak).** `pasta` gives an app its own network stack.
   flatnix has only "the host's network" or "none".
-- **Per-method D-Bus rules (nixpak, nix-bwrapper).** flatnix filters by
+- **Per-method D-Bus rules (nixpak, nix-bwrapper, jail.nix).** flatnix filters by
   bus name, as Flatpak does.
 - **Control.** nixpak, nix-bwrapper and jail.nix sandbox exactly what you
   configure. flatnix decides from package metadata which packages are

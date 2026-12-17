@@ -25,7 +25,7 @@ the same device nodes as under Flatpak, if they exist on the host:
 
 The driver libraries come from the host: flatnix mounts
 `/run/opengl-driver` (and `/run/opengl-driver-32`) with their closure in
-every app ([`architecture.md`](architecture.md) §6.4). That is where NixOS
+every graphical app ([`architecture.md`](architecture.md) §6.4). That is where NixOS
 puts the drivers of `hardware.graphics`, including NVIDIA's.
 
 Only Mesa's software renderers are tested: `vm-gpu` runs `eglinfo` and

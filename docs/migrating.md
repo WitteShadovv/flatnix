@@ -46,7 +46,7 @@ nix-bwrapper wrapper as a sandbox. If it wraps one, the inner bubblewrap
 cannot set up its namespaces: flatnix starts the app with
 `--disable-userns`, and its seccomp filter blocks `unshare` and
 `clone(CLONE_NEWUSER)` (README, "Firefox-based browsers", "Gecko's content
-sandbox"). The app then fails at start.
+sandbox"). The app is therefore expected to fail at start.
 
 For each app, choose one:
 
@@ -59,8 +59,9 @@ For each app, choose one:
   `security.flatnix.apps.<name>.enable = false;` with the package's name.
   The report then lists it as not wrapped.
 
-What flatnix does with a nixpak or nix-bwrapper package that you forget to
-exclude has no test yet. Check its line in the report.
+Neither this failure nor what flatnix does with a nixpak or nix-bwrapper
+package that you forget to exclude has a test yet. Check its line in the
+report.
 
 ### Mapping the options
 
@@ -80,10 +81,10 @@ what is missing.
 | `bubblewrap.bind.rw` | `mounts.readWrite` | `--filesystem=<path>`, or `extraBinds` with `mode = "rw"` |
 | `bubblewrap.bind.ro` | `mounts.read` | `--filesystem=<path>:ro`, or `extraBinds` with `mode = "ro"` |
 | a `[ src dest ]` pair | a host-to-sandbox mapping | `extraBinds = [ { src = …; dest = …; } ]` |
-| `bubblewrap.bind.dev` | | `--device=dri` (or `all`, `input`, `kvm`, `usb`), or `extraBinds` with `mode = "dev"` |
+| `bubblewrap.bind.dev` | none: the host's `/dev` is bound ([build-fhsenv-bubblewrap][nb-fhs]) | `--device=dri` (or `all`, `input`, `kvm`, `usb`), or `extraBinds` with `mode = "dev"` |
 | `bubblewrap.network = true` | `fhsenv.opts.unshareNet = false` | `--share=network` |
 | `bubblewrap.network = false` | `fhsenv.opts.unshareNet = true` | `--unshare=network` |
-| `pasta.*` | | none: an app has the host's network or none |
+| `pasta.*` | none | none: an app has the host's network or none |
 | `bubblewrap.sockets.wayland`, `x11`, `pulse` | `sockets.wayland`, `x11`, `pulseaudio` | `--socket=wayland`, `--socket=x11`, `--socket=pulseaudio` |
 | `bubblewrap.sockets.pipewire` | `sockets.pipewire` | `--filesystem=xdg-run/pipewire-0` |
 | `flatpak.appId` | `app.id` | `apps.<name>.appId` |
@@ -193,5 +194,6 @@ flatnix gives way:
 Then remove the Flatpak (or its `services.flatpak.packages` entry) once the
 flatnix app works. Its data stays in `~/.var/app/<appId>`.
 
+[nb-fhs]: https://github.com/Naxdy/nix-bwrapper/blob/0d62c9ebb1aa9a5387d737e950eeeaab38bfe0f9/build-fhsenv-bubblewrap/default.nix
 [nx-firejail]: https://github.com/NixOS/nixpkgs/blob/a349d4b3ce421fa2a68b233bf13609665ebf0884/nixos/modules/programs/firejail.nix
 [fj-man]: https://github.com/netblue30/firejail/blob/0.9.82.2/src/man/firejail.1.in
