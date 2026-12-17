@@ -54,17 +54,19 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
         }
         return Ok(real);
     }
+    // the directories name the user's home: only in debug output
+    crate::debug(&format!("no flatnix/{}.profile.json in {}", app_id, dirs.join(":")));
     Err(Error::usage(format!(
-        "no flatnix app {} (no flatnix/{}.profile.json in {}); pass --profile <profile.json>",
-        app_id,
-        app_id,
-        dirs.join(":")
+        "no flatnix app {} is installed; list the installed apps with flatnix-migrate --list, \
+         or pass --profile <profile.json>",
+        app_id
     )))
 }
 
 /// The effective permissions of the profile at `path`, and the profile.
 fn effective(path: &str) -> Result<(Profile, Context, Host)> {
     let profile = Profile::load(path).map_err(Error::usage)?;
+    crate::set_app_id(&profile.app_id);
     let mut ctx = Context::from_profile(&profile.permissions).map_err(Error::usage)?;
     let h = host_info()?;
     apply_overrides(&mut ctx, &profile, &h)?;
@@ -139,11 +141,22 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         None => Vec::new(),
     };
     export_context(ctx, &mut ex, h, &special, &app_id_dir, &previous, false, false);
-    let mut mode = ex.path_get_mode(&target);
+    Ok(match exposed_mode(&ex, profile, h, &target) {
+        FsMode::None => "hidden",
+        FsMode::ReadOnly => "read-only",
+        _ => "read-write",
+    })
+}
+
+/// How a launch exposes absolute host path `target`: the exports `ex`
+/// computed from the filesystem permissions, then `extraBinds`. Shared by
+/// `--file-access` and the file-argument hint (`file_argument_hints`).
+pub(super) fn exposed_mode(ex: &Exports, profile: &Profile, h: &Host, target: &str) -> FsMode {
+    let mut mode = ex.path_get_mode(target);
     // extraBinds are mounted after the exports (prepare_full): a bind of a
     // path to itself decides for what is below it; a bind elsewhere adds a
     // second way in.
-    let canonical = util::canonicalize_filename(&target);
+    let canonical = util::canonicalize_filename(target);
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, h, false);
         let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), h, true);
@@ -160,15 +173,96 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     // the runtime override directory stays masked below every export
     // (export_context) and every bind of a parent (overrides_mask_below)
     if let Some(ov) = user_overrides_real(h) {
-        if util::has_path_prefix(&realpath_existing_prefix(&target), &ov) {
+        if util::has_path_prefix(&realpath_existing_prefix(target), &ov) {
             mode = FsMode::None;
         }
     }
-    Ok(match mode {
-        FsMode::None => "hidden",
-        FsMode::ReadOnly => "read-only",
-        _ => "read-write",
-    })
+    mode
+}
+
+/// A command-line argument that names an existing host file the sandbox
+/// will not see (`file_argument_hints`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct HiddenArg {
+    /// The argument as given.
+    pub arg: String,
+    /// The `--filesystem=` value that would expose it read-only: its
+    /// directory (the argument itself when it is a directory, or a file
+    /// directly in the home directory or one of its parents).
+    pub grant: String,
+}
+
+/// The arguments in `args` that are paths of existing host files (absolute,
+/// or relative to `cwd`) which the sandbox does not see (`mode` says
+/// `None`), for the hint a terminal launch prints (docs/interfaces.md 2).
+/// Path-based only: options (`-...`), URIs, non-UTF-8 arguments, and paths
+/// no permission can expose (`reserved`: the store, `/usr`, `/etc`, ...)
+/// are skipped. `home` turns a grant below it into `~/...`.
+pub fn file_argument_hints(
+    args: &[OsString],
+    cwd: &str,
+    home: &str,
+    mode: &dyn Fn(&str) -> FsMode,
+    reserved: &dyn Fn(&str) -> bool,
+) -> Vec<HiddenArg> {
+    let mut out = Vec::new();
+    for a in args {
+        let Some(a) = a.to_str() else {
+            continue;
+        };
+        if a.is_empty() || a.starts_with('-') || a.contains("://") || a.chars().any(char::is_control) {
+            continue;
+        }
+        let abs = if a.starts_with('/') {
+            util::canonicalize_filename(a)
+        } else {
+            util::canonicalize_filename(&util::build_filename(cwd, a))
+        };
+        let Some(real) = util::realpath(&abs) else {
+            continue;
+        };
+        if reserved(&abs) || reserved(&real) || mode(&abs) > FsMode::None {
+            continue;
+        }
+        let home = home.trim_end_matches('/');
+        let dir = if util::is_dir(&real) {
+            abs.clone()
+        } else {
+            let parent = util::dirname(&abs);
+            // a file directly in the home directory (or in /, /home, ...):
+            // grant the file, not everything around it
+            if parent == "/" || (!home.is_empty() && util::has_path_prefix(home, &parent)) {
+                abs.clone()
+            } else {
+                parent
+            }
+        };
+        let location = if !home.is_empty() && dir == home {
+            "home".to_string()
+        } else if !home.is_empty() && util::has_path_prefix(&dir, home) {
+            format!("~{}", &dir[home.len()..])
+        } else if dir == "/" {
+            "host".to_string()
+        } else {
+            dir
+        };
+        out.push(HiddenArg {
+            arg: a.to_string(),
+            grant: crate::context::unparse_filesystem_flags(&location, FsMode::ReadOnly),
+        });
+    }
+    out
+}
+
+/// The hint line for `h` (without the program prefix). The grant is
+/// written as a Nix string.
+pub fn file_argument_hint_text(h: &HiddenArg) -> String {
+    let nix = h.grant.replace('\\', "\\\\").replace('"', "\\\"").replace("${", "\\${");
+    format!(
+        "{} is not visible in the sandbox; open it via the desktop entry or file chooser, \
+         or grant apps.<name>.permissions = [ \"--filesystem={}\" ]",
+        h.arg, nix
+    )
 }
 
 #[cfg(test)]
@@ -204,9 +298,87 @@ mod tests {
         let e = find_profile("org.example.App", &dirs, &|p| p.contains("/b/")).unwrap_err();
         assert!(e.msg.contains("not a file in the Nix store"), "{}", e.msg);
         let e = find_profile("org.example.Other", &dirs, &|_| true).unwrap_err();
-        assert!(e.msg.contains("no flatnix app org.example.Other"), "{}", e.msg);
+        assert!(
+            e.msg.starts_with("no flatnix app org.example.Other is installed;"),
+            "{}",
+            e.msg
+        );
+        assert!(e.msg.contains("flatnix-migrate --list"), "{}", e.msg);
+        // the searched directories (they name the home directory) are left out
+        assert!(!e.msg.contains(&d), "{}", e.msg);
         let e = find_profile("../../etc/passwd", &dirs, &|_| true).unwrap_err();
         assert!(e.msg.contains("not an app ID"), "{}", e.msg);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn file_argument_hints_for_hidden_host_files() {
+        let d = std::env::temp_dir().join(format!("flatnix-info-hint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let d = d.to_str().unwrap().to_string();
+        let home = format!("{}/home", d);
+        for sub in ["home/docs", "home/shared", "elsewhere", "home/odd\"${x}:y"] {
+            std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
+        }
+        for f in [
+            "home/docs/a.txt",
+            "home/shared/b.txt",
+            "elsewhere/c.txt",
+            "home/top.txt",
+        ] {
+            std::fs::write(format!("{}/{}", d, f), "").unwrap();
+        }
+        std::fs::write(format!("{}/home/odd\"${{x}}:y/e.txt", d), "").unwrap();
+        let home_c = home.clone();
+        // the sandbox sees ~/shared; ~/reserved stands for /usr, the store, ...
+        let mode = move |p: &str| {
+            if util::has_path_prefix(p, &format!("{}/shared", home_c)) {
+                FsMode::ReadOnly
+            } else {
+                FsMode::None
+            }
+        };
+        let reserved = |_: &str| false;
+        let args: Vec<OsString> = [
+            "docs/a.txt",
+            "shared/b.txt",
+            "missing.txt",
+            "--option=docs/a.txt",
+            "-",
+            "https://example.org/x",
+            &format!("{}/elsewhere/c.txt", d),
+            &format!("{}/docs", home),
+            "./top.txt",
+            "odd\"${x}:y/e.txt",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        let got = file_argument_hints(&args, &home, &home, &mode, &reserved);
+        let (c_txt, docs) = (format!("{}/elsewhere/c.txt", d), format!("{}/docs", home));
+        let want = vec![
+            ("docs/a.txt", "~/docs:ro".to_string()),
+            (c_txt.as_str(), format!("{}/elsewhere:ro", d)),
+            (docs.as_str(), "~/docs:ro".to_string()),
+            ("./top.txt", "~/top.txt:ro".to_string()),
+            ("odd\"${x}:y/e.txt", "~/odd\"${x}\\:y:ro".to_string()),
+        ];
+        let got_pairs: Vec<(&str, String)> = got.iter().map(|h| (h.arg.as_str(), h.grant.clone())).collect();
+        assert_eq!(got_pairs, want);
+        assert_eq!(
+            file_argument_hint_text(&got[0]),
+            "docs/a.txt is not visible in the sandbox; open it via the desktop entry or file chooser, \
+             or grant apps.<name>.permissions = [ \"--filesystem=~/docs:ro\" ]"
+        );
+        // a Nix string: quotes, backslashes and interpolations escaped
+        assert!(
+            file_argument_hint_text(&got[4]).ends_with(r#"[ "--filesystem=~/odd\"\${x}\\:y:ro" ]"#),
+            "{}",
+            file_argument_hint_text(&got[4])
+        );
+        // a reserved path (or one below it) gets no hint
+        let none = file_argument_hints(&args, &home, &home, &mode, &|p: &str| p.starts_with(&d));
+        assert_eq!(none, vec![]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

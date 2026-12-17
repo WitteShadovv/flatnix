@@ -264,6 +264,44 @@ impl Permission {
         false
     }
 
+    /// [+] `self` narrowed by `other`: a permission that allows no more
+    /// than `self` and no more than `other`, whatever its conditions
+    /// evaluate to; `None` when that is `self` (nothing to narrow).
+    /// Conditionals are OR-ed (compute_allowed), so the conditionals two
+    /// not-allowed permissions share are a subset of each. Used by
+    /// Context::restrict_to, which must never grant (adds_permissions is a
+    /// lexical diff and not a test of that).
+    fn narrowed_by(&self, other: &Permission) -> Option<Permission> {
+        if other.allowed || (!self.allowed && self.conditionals.is_empty()) {
+            return None;
+        }
+        let conditionals: Vec<String> = if self.allowed {
+            other.conditionals.clone()
+        } else {
+            let kept: Vec<String> = self
+                .conditionals
+                .iter()
+                .filter(|c| other.conditionals.contains(c))
+                .cloned()
+                .collect();
+            if kept.len() == self.conditionals.len() {
+                return None;
+            }
+            kept
+        };
+        Some(Permission {
+            allowed: false,
+            reset: true,
+            conditionals,
+            ..Default::default()
+        })
+    }
+
+    /// `flatpak_permission_adds_permissions`: Flatpak's report-oriented
+    /// diff, which compares conditionals as sorted strings. It is not a
+    /// semantic subset test (`if:all:true` "adds nothing" over
+    /// `if:all:!has-input-device`), so it must not decide what a
+    /// restriction may adopt (Permission::narrowed_by does that).
     fn adds_permissions(old: &Permission, new: &Permission) -> bool {
         if old.allowed {
             return false;
@@ -309,6 +347,18 @@ impl Permissions {
     }
     pub fn allows_unconditionally(&self, name: &str) -> bool {
         self.0.get(name).map(|p| p.allowed).unwrap_or(false)
+    }
+
+    /// The `x11` permission compute_allowed evaluates: an allowed
+    /// `fallback-x11` makes it (also) `if:x11:!has-wayland`, and turns an
+    /// allowed `x11` into that conditional.
+    fn effective_x11(&self) -> Permission {
+        let mut x11 = self.0.get("x11").map(Permission::dup).unwrap_or_default();
+        if self.allows_unconditionally("fallback-x11") {
+            x11.allowed = false;
+            x11.set_allowed_if("!has-wayland");
+        }
+        x11
     }
 
     pub fn to_args(&self, argname: &str, noargname: &str, args: &mut Vec<String>) {
@@ -944,8 +994,16 @@ impl Context {
     /// user made with `flatpak override` / Flatseal, never their grants
     /// (an app with home access could write those files). Returns one note
     /// per change.
+    ///
+    /// A permission is narrowed with Permission::narrowed_by, never by
+    /// adopting `f`'s value: that could swap a conditional that is false
+    /// here for one that is true (`!all;if:all:true;`) and grant. The
+    /// result allows no permission bit that `self` does not, for every
+    /// outcome of the conditions (context tests
+    /// `restrict_to_never_grants_*`).
     pub fn restrict_to(&mut self, f: &Context) -> Vec<String> {
         let mut notes = Vec::new();
+        let sockets_before = self.sockets.clone();
         for (mine, theirs, kind) in [
             (&mut self.shares, &f.shares, "share"),
             (&mut self.sockets, &f.sockets, "socket"),
@@ -954,19 +1012,25 @@ impl Context {
         ] {
             let names: Vec<String> = mine.0.keys().cloned().collect();
             for name in names {
-                let new = match theirs.0.get(&name) {
-                    Some(fp) => fp.dup(),
-                    None => {
-                        let mut p = Permission::default();
-                        p.set_not_allowed();
-                        p
-                    }
-                };
-                if Permission::adds_permissions(&new, &mine.0[&name]) {
+                let absent = Permission::default();
+                let fp = theirs.0.get(&name).unwrap_or(&absent);
+                if let Some(new) = mine.0[&name].narrowed_by(fp) {
                     notes.push(format!("{} {}", kind, name));
                     mine.0.insert(name, new);
                 }
             }
+        }
+        // `fallback-x11` narrows `x11` (compute_allowed), so narrowing the
+        // two one by one can still widen X11 (`!fallback-x11;` over
+        // `x11;fallback-x11;`). Narrow what compute_allowed evaluates as
+        // well: it allows `!has-wayland` again only while `fallback-x11`
+        // stays allowed, which it was before too.
+        let x11_before = sockets_before.effective_x11();
+        if let Some(x11) = self.sockets.effective_x11().narrowed_by(&x11_before) {
+            if !notes.iter().any(|n| n == "socket x11") {
+                notes.push("socket x11".into());
+            }
+            self.sockets.0.insert("x11".into(), x11);
         }
         let fs: Vec<(String, FsMode)> = self.filesystems.clone();
         for (k, m) in fs {
@@ -1080,12 +1144,8 @@ impl Context {
     pub fn compute_allowed(&self, evaluator: &mut dyn FnMut(u32) -> bool) -> Allowed {
         let shares = self.shares.compute_allowed(SHARES, evaluator);
         let mut sockets_perm = self.sockets.clone();
-        if let Some(fb) = self.sockets.0.get("fallback-x11") {
-            if fb.allowed {
-                let x11 = sockets_perm.ensure("x11");
-                x11.allowed = false;
-                x11.set_allowed_if("!has-wayland");
-            }
+        if self.sockets.allows_unconditionally("fallback-x11") {
+            sockets_perm.0.insert("x11".into(), self.sockets.effective_x11());
         }
         sockets_perm.0.remove("fallback-x11");
         let sockets = sockets_perm.compute_allowed(SOCKETS, evaluator);
