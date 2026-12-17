@@ -223,12 +223,14 @@ pub fn strip_trailing_slashes(path: &str) -> Option<String> {
 }
 
 /// `flatpak_validate_path_characters`: valid UTF-8 (guaranteed by &str) and
-/// only graphical characters or spaces.
+/// only characters for which `g_unichar_isgraph` is true, or spaces. That
+/// refuses controls, but also format characters (soft hyphen, zero-width
+/// and bidirectional controls), other space separators (no-break,
+/// ideographic) and unassigned code points (`unichar`, from GLib's tables).
 pub fn validate_path_characters(path: &str) -> std::result::Result<(), String> {
     for c in path.chars() {
-        let cp = c as u32;
-        if cp < 0x20 || cp == 0x7f || (0x80..0xa0).contains(&cp) {
-            return Err(format!("Non-graphical character U+{:04X} in path {:?}", cp, path));
+        if c != ' ' && !crate::unichar::is_graph(c) {
+            return Err(format!("Non-graphical character U+{:04X} in path {:?}", c as u32, path));
         }
     }
     Ok(())
@@ -585,8 +587,48 @@ pub fn check_unix_socket_path(what: &str, path: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Characters real Flatpak refuses in a path ("Non-graphical character"):
+    /// g_unichar_isgraph() is false for them. The first seven were
+    /// accepted before the check used GLib's tables (launcher/fuzz
+    /// tests/replay.rs compares every code point with libglib).
+    pub(crate) const NOT_GRAPH: &[char] = &[
+        '\u{a0}',    // no-break space (Zs)
+        '\u{ad}',    // soft hyphen (Cf)
+        '\u{200b}',  // zero-width space (Cf)
+        '\u{202e}',  // right-to-left override (Cf)
+        '\u{feff}',  // zero-width no-break space (Cf)
+        '\u{3000}',  // ideographic space (Zs)
+        '\u{378}',   // unassigned
+        '\u{e0001}', // language tag (Cf)
+        '\u{1}',     // controls (Cc)
+        '\u{1f}',
+        '\u{7f}',
+        '\u{85}',
+        '\u{9f}',
+    ];
+
+    #[test]
+    fn path_characters_like_flatpak() {
+        for c in NOT_GRAPH {
+            let p = format!("/home/u/a{}b", c);
+            let e = validate_path_characters(&p).unwrap_err();
+            assert!(e.starts_with("Non-graphical character"), "{:?}: {}", c, e);
+        }
+        // graphic characters and the plain space pass, also outside ASCII
+        for ok in [
+            "/a b",
+            "~/Dokumente/Übung",
+            "/srv/日本語",
+            "/x/\u{1f600}",
+            "/\u{2028}",
+            "/\u{e000}",
+        ] {
+            assert_eq!(validate_path_characters(ok), Ok(()), "{:?}", ok);
+        }
+    }
 
     #[test]
     fn unix_socket_path_limit() {

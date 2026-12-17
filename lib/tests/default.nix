@@ -1453,10 +1453,15 @@ let
     );
 
   checks = {
-    unit = pkgs.runCommand "flatnix-mkprofile-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
-        ${../../db/flathub-permissions.json} 2>&1 | tee $out
-    '';
+    unit =
+      pkgs.runCommand "flatnix-mkprofile-unit"
+        { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ]; }
+        ''
+          python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
+            ${../../db/flathub-permissions.json} 2>&1 | tee $out
+          # every code point against libglib's g_unichar_isgraph (PyGObject)
+          python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
+        '';
 
     eval-rules = evalChecks;
 

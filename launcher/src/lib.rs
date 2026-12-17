@@ -13,6 +13,7 @@ pub mod profile;
 pub mod run;
 pub mod shim;
 pub mod spawn;
+pub mod unichar;
 pub mod util;
 
 use std::sync::atomic::{AtomicBool, Ordering};
