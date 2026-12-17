@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# vm-compat: flatnix next to other NixOS modules and other sandboxes.
+#
+#   * programs.firefox: the module's finalPackage (in
+#     environment.systemPackages) is the flatnix wrapper of
+#     org.mozilla.firefox. Its policies (environment.etc
+#     "firefox/policies/policies.json", here a marker preference) are not in
+#     the sandbox's /etc by default: a control profile without the
+#     `extraBinds` entry sees no /etc/firefox, and the browser (headless,
+#     Marionette) does not have the preference. With
+#     `apps.firefox.extraBinds = [ { src = "/etc/firefox"; mode = "ro"; } ]`
+#     the file is readable inside and the browser has the preference,
+#     locked (README, "Per-app overrides").
+#   * another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): a
+#     nixpak-style package (symlinkJoin of a desktop entry and a bin/ script
+#     that starts bwrap) is passed through: its bin/ is the package's own
+#     script, it runs in its own bwrap (no /.flatpak-info, its tmpfs home),
+#     and system.build.flatnixReport marks it CHECK. A nix-bwrapper-style
+#     buildFHSEnv (its own bubblewrap options make the sandbox) runs in FHS
+#     mode in flatnix's sandbox instead, and the report lists the options it
+#     does not apply.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  marker = "flatnix-vmtest-policy-marker";
+  # what a program sees in the sandbox it runs in
+  inner = pkgs.writeShellScriptBin "flatnix-vmtest-inner" ''
+    if [ -e /.flatpak-info ]; then echo flatpak-info=yes; else echo flatpak-info=no; fi
+    if [ -e "$HOME/.ssh" ]; then echo ssh=yes; else echo ssh=no; fi
+  '';
+  # nixpak's shape: the app's desktop entry and a bin/ script that starts
+  # bwrap with the tool's own policy (here: an empty home)
+  otherSandbox = pkgs.symlinkJoin {
+    name = "flatnix-vmtest-nested-1.0";
+    paths = [
+      (pkgs.writeShellScriptBin "flatnix-vmtest-nested" ''
+        exec ${pkgs.bubblewrap}/bin/bwrap --ro-bind /nix/store /nix/store --proc /proc \
+          --dev /dev --tmpfs /home --setenv HOME "$HOME" --unshare-all --die-with-parent \
+          -- ${inner}/bin/flatnix-vmtest-inner "$@"
+      '')
+      (pkgs.makeDesktopItem {
+        name = "flatnix-vmtest-nested";
+        desktopName = "nested";
+        exec = "flatnix-vmtest-nested";
+      })
+    ];
+  };
+  # nix-bwrapper's shape: a buildFHSEnv whose own bubblewrap options make
+  # the sandbox
+  bwrapper = pkgs.buildFHSEnv {
+    name = "flatnix-vmtest-bwrapper";
+    runScript = "${inner}/bin/flatnix-vmtest-inner";
+    extraBwrapArgs = [ "--tmpfs /home" ];
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=bwrapper\nExec=flatnix-vmtest-bwrapper\n' \
+        > $out/share/applications/flatnix-vmtest-bwrapper.desktop
+    '';
+  };
+in
+{
+  name = "flatnix-compat";
+
+  nodes.machine =
+    { config, lib, ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      virtualisation.memorySize = lib.mkForce 3072;
+      virtualisation.cores = lib.mkForce 2;
+      security.flatnix = {
+        enable = true;
+        # the policies of programs.firefox in the sandbox
+        apps.firefox.extraBinds = [
+          {
+            src = "/etc/firefox";
+            mode = "ro";
+          }
+        ];
+      };
+      programs.firefox = {
+        enable = true;
+        # a preference policy (Status "locked")
+        preferences."flatnix.vmtest.marker" = marker;
+      };
+      environment.systemPackages = [
+        otherSandbox
+        bwrapper
+      ];
+      # for the test script
+      environment.etc."flatnix-vmtest/firefox-final".text = "${config.programs.firefox.finalPackage}";
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly marker;
+        report = "${nodes.machine.system.build.flatnixReport}";
+        geckoinspect = "${./geckoinspect.py}";
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      APP_ID = "org.mozilla.firefox"
+      FF = "/run/current-system/sw/bin/firefox"
+      CONTROL_PROF = "/tmp/vmtest-firefox-control.profile.json"
+      CONTROL_BIN = "/tmp/vmtest-firefox-control"
+      PORT = 2828
+      POLICY = "/etc/firefox/policies/policies.json"
+      # in the browser's chrome context: the marker preference and whether
+      # a policy locked it
+      PREF_JS = (
+          'let v = null; try { v = Services.prefs.getStringPref("flatnix.vmtest.marker"); } catch (e) {} '
+          'return { marker: v, locked: Services.prefs.prefIsLocked("flatnix.vmtest.marker"), '
+          "status: Services.policies.status };"
+      )
+      report = sh(f"cat {CFG['report']}/report.txt")
+
+
+      def browser_prefs(bin_path: str, unit: str) -> dict:
+          alice(f"rm -rf {HOME}/.var/app/{APP_ID}")
+          alice(
+              f"systemd-run --user --unit={unit} --property=Type=exec "
+              f"{bin_path} --headless --marionette --remote-allow-system-access --new-instance about:blank"
+          )
+          machine.wait_until_succeeds(
+              f"{CFG['python']} -I -c \"import socket; socket.create_connection(('127.0.0.1', {PORT}), 3)\"",
+              timeout=120,
+          )
+          out = None
+          for _ in range(20):
+              st, out = machine.execute(f"{CFG['python']} -I {CFG['geckoinspect']} marionette {PORT} {shlex.quote(PREF_JS)}")
+              if st == 0:
+                  break
+              machine.sleep(2)
+          alice(f"systemctl --user stop {unit}")
+          machine.wait_until_fails(f"{CFG['python']} -I -c \"import socket; socket.create_connection(('127.0.0.1', {PORT}), 1)\"", timeout=60)
+          check(st == 0, f"{unit}: Marionette failed: {out}")
+          res = json.loads(out.strip().splitlines()[-1])
+          machine.log(f"{unit}: {res}")
+          return res
+
+
+      with subtest("session preconditions (sway, portals, host services)"):
+          start_session()
+
+      if not CFG["preconditionsOnly"]:
+          with subtest("programs.firefox: its finalPackage is wrapped as org.mozilla.firefox"):
+              final = sh("cat /etc/flatnix-vmtest/firefox-final").strip()
+              run, prof_path, orig = wrapper_script(FF)
+              prof = read_json(prof_path)
+              check(prof["appId"] == APP_ID, f"app id {prof['appId']}")
+              check(prof["match"]["source"] == "flathub", f"source {prof['match']}")
+              check(store_root(orig) == final, f"the wrapper runs {orig}, not programs.firefox.finalPackage {final}")
+              check(CFG["marker"] in sh(f"cat {POLICY}"), f"no marker in the host's {POLICY}")
+              binds = prof["permissions"].get("extraBinds") or []
+              check(any(b.get("src") == "/etc/firefox" for b in binds), f"extraBinds {binds}")
+              # the control: the same profile without the entry (the default)
+              ctl = dict(prof, permissions=dict(prof["permissions"], extraBinds=[b for b in binds if b.get("src") != "/etc/firefox"]))
+              machine.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(ctl))} > {CONTROL_PROF} && chmod 644 {CONTROL_PROF}")
+              machine.succeed(f"sed 's|{prof_path}|{CONTROL_PROF}|g' $(readlink -f {FF}) > {CONTROL_BIN} && chmod 755 {CONTROL_BIN}")
+
+          with subtest("programs.firefox policies: not in the sandbox by default"):
+              seen = alice_run(f"{run} --profile {CONTROL_PROF} -- bash -c 'cat {POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-ctl.err")
+              check(seen.strip().splitlines()[-1] == "ABSENT", f"{POLICY} visible without extraBinds: {seen}")
+              res = browser_prefs(CONTROL_BIN, "vmtest-ff-ctl")
+              check(res["marker"] is None, f"the policy's preference applied without extraBinds: {res}")
+
+          with subtest("programs.firefox policies: applied with apps.firefox.extraBinds"):
+              seen = alice_run(f"{run} --profile {prof_path} -- bash -c 'cat {POLICY} 2>/dev/null || echo ABSENT'", "/tmp/vmtest-ff-bind.err")
+              check(CFG["marker"] in seen, f"{POLICY} not readable with extraBinds: {seen}")
+              res = browser_prefs(FF, "vmtest-ff-bind")
+              check(res["marker"] == CFG["marker"] and res["locked"] is True, f"the policy's preference is not applied: {res}")
+
+          with subtest("another tool's bubblewrap: passed through, its own sandbox applies"):
+              nested = "/run/current-system/sw/bin/flatnix-vmtest-nested"
+              text = sh(f"cat $(readlink -f {nested})")
+              check("flatnix-run" not in text and "/bin/bwrap " in text, f"{nested} is not the package's own script:\n{text}")
+              out = alice_run(nested, "/tmp/vmtest-nested.err")
+              check("flatpak-info=no" in out and "ssh=no" in out, f"{nested} did not run in its own sandbox: {out}")
+              d = sh("cat /run/current-system/sw/share/applications/flatnix-vmtest-nested.desktop")
+              check("flatnix-run" not in d and "X-Flatpak" not in d, f"the desktop entry was rewritten:\n{d}")
+              line = next((ln for ln in report.splitlines() if ln.startswith("flatnix-vmtest-nested")), "")
+              check("passthrough" in line and "other-bubblewrap" in line, f"report row: {line!r}")
+              check(
+                  "CHECK: already sandboxed by another bubblewrap wrapper (flatnix-vmtest-nested.desktop: "
+                  in report
+                  and "apps.flatnix-vmtest-nested.enable = false or remove it" in report,
+                  f"no CHECK for the nested sandbox in the report:\n{report}",
+              )
+
+          with subtest("a buildFHSEnv sandbox: FHS mode in flatnix's sandbox"):
+              bw = "/run/current-system/sw/bin/flatnix-vmtest-bwrapper"
+              _brun, bprof_path, _borig = wrapper_script(bw)
+              out = alice_run(bw, "/tmp/vmtest-bwrapper.err")
+              check("flatpak-info=yes" in out and "ssh=no" in out, f"{bw} is not in flatnix's sandbox: {out}")
+              check(
+                  "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --tmpfs /home"
+                  in report,
+                  f"no FHS CHECK for the dropped option in the report:\n{report}",
+              )
+    '';
+}

@@ -17,6 +17,9 @@
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
+#   eval-home-manager-firefox     Home Manager's programs.firefox puts its
+#                                 finalPackage into home.packages, where it is
+#                                 wrapped and matched to org.mozilla.firefox.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -115,6 +118,27 @@ let
         home.username = "alice";
         home.homeDirectory = "/home/alice";
         security.flatnix.enable = true;
+      }
+    ];
+  };
+
+  # Home Manager's programs.firefox (home.packages gets its finalPackage)
+  firefoxHm = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      self.homeManagerModules.default
+      {
+        home = {
+          username = "alice";
+          homeDirectory = "/home/alice";
+          stateVersion = "26.05";
+          enableNixpkgsReleaseCheck = false;
+        };
+        security.flatnix.enable = true;
+        programs.firefox = {
+          enable = true;
+          profiles.default.settings."flatnix.eval.marker" = true;
+        };
       }
     ];
   };
@@ -271,6 +295,26 @@ in
       ]
     ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
+
+  eval-home-manager-firefox =
+    let
+      cfg = firefoxHm.config;
+      ff = cfg.programs.firefox.finalPackage;
+      aliases = (lib.importJSON ../lib/data/aliases.json).byPname;
+      w = lib.findFirst (
+        x: (x.flatnixWrapped or false) && x.unwrapped.drvPath == ff.drvPath
+      ) null cfg.home.packages;
+    in
+    assert lib.assertMsg (
+      w != null && !(lib.any (x: x.drvPath == ff.drvPath) cfg.home.packages)
+    ) "eval-home-manager-firefox: programs.firefox.finalPackage is not wrapped in home.packages";
+    assert lib.assertMsg (
+      (aliases.${toString w.flatnixSpec.package.pname} or null) == "org.mozilla.firefox"
+    ) "eval-home-manager-firefox: the wrapper's name does not match org.mozilla.firefox";
+    assert lib.assertMsg (
+      failed cfg == [ ]
+    ) "eval-home-manager-firefox: failed assertions: ${toString (failed cfg)}";
+    evalCheck "eval-home-manager-firefox" w.drvPath;
 
   # The activation package builds, with the generation's permission
   # manifest and its comparison on activation (docs/updates.md 2).

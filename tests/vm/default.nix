@@ -120,6 +120,14 @@ in
   # apps.<name>.allowUserNamespaces: Gecko's own namespaces and chroot in
   # flatnix's sandbox (firefox --headless), with a control run without it.
   vm-userns = mk ./userns.nix { };
+  # Other modules and sandboxes: programs.firefox (wrapped, its policies
+  # with and without extraBinds), packages that start their own bubblewrap
+  # (passed through) and a buildFHSEnv sandbox (FHS mode).
+  vm-compat = mk ./compat.nix { };
+  # flatnix.lib.wrapPackage without the module: imported but disabled, and
+  # not imported.
+  vm-compat-lib-disabled = mk ./compat-lib.nix { withModule = true; };
+  vm-compat-lib-none = mk ./compat-lib.nix { withModule = false; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,

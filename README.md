@@ -556,9 +556,11 @@ The same gaps, with defaults and recommendations, are summarised in
   `users.users.<name>.packages`, Home Manager's `home.packages`, and on
   NixOS `services.dbus.packages` and `systemd.packages`). Apps installed
   or started with `nix profile install`, `nix-env -i`, `nix run` or
-  `nix shell`, and packages set through other options
-  (`programs.<x>.package`, `services.<x>.package`), run unsandboxed, and a
-  copy in a profile that comes first on `PATH` wins over the wrapped one.
+  `nix shell`, run unsandboxed, and a copy in a profile that comes first on
+  `PATH` wins over the wrapped one. A module that adds its package to these
+  lists (`programs.firefox`, `programs.thunderbird`, `programs.steam`) gets
+  it wrapped; a package that a module references directly (a unit's
+  `ExecStart`, an environment variable, another wrapper) stays unwrapped.
   Install GUI apps through the package lists, or wrap them with
   `config.security.flatnix.wrapPackage` ([Per-app overrides](#per-app-overrides)).
 - **Same app ID as an installed Flatpak.** A Flathub-matched app and the
@@ -673,6 +675,9 @@ The same gaps, with defaults and recommendations, are summarised in
 Requirements: NixOS (or Home Manager on any Linux), unprivileged user
 namespaces (the NixOS default), and an xdg-desktop-portal. Without a portal,
 apps on the strict profile cannot open files.
+
+A new system from the template (flatnix, portals and a sample app, buildable
+as a VM): `nix flake init -t github:WitteShadovv/flatnix`.
 
 ```nix
 # flake.nix
@@ -957,9 +962,11 @@ and all override files, see
 such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi` and `doc`
 sockets in the runtime directory, `/run/systemd`, `/nix/var` and `~/.var`.
 
-Packages installed through other options (`services.*.package`,
-`programs.*.package`) are not seen by the hook. Wrap them yourself, e.g. in
-Home Manager (`services.flameshot` is a Home Manager option):
+Modules that add their package to the package lists (`programs.firefox`,
+`programs.thunderbird`, `programs.steam`) get it wrapped. A package that a
+module references directly (a unit's `ExecStart`, an environment variable,
+another wrapper) is not seen by the hook. Wrap it yourself, e.g. in Home
+Manager (`services.flameshot` is a Home Manager option):
 
 ```nix
 services.flameshot.package = config.security.flatnix.wrapPackage pkgs.flameshot;
@@ -970,6 +977,17 @@ or in NixOS, for a unit that starts an app:
 ```nix
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
+```
+
+The sandbox's `/etc` holds only what flatnix puts there. Files that a module
+writes to `environment.etc` for an app are not visible inside, for example
+the policies of `programs.firefox.policies` (`/etc/firefox/policies`) and
+`programs.thunderbird.policies` (`/etc/thunderbird/policies`). Bind them
+read-only (`vm-compat` checks that Firefox applies its policies only with
+this entry):
+
+```nix
+security.flatnix.apps.firefox.extraBinds = [ { src = "/etc/firefox"; mode = "ro"; } ];
 ```
 
 ## Moving existing app data
@@ -2098,7 +2116,7 @@ Checks:
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
-| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-userns`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
+| `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-userns`, `vm-compat`, `vm-compat-lib-{disabled,none}`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |
 | `vm-sockets` | the sound, X11 and accessibility sockets against real servers in the VM: PipeWire with pipewire-pulse (`sockets=pulseaudio`, `xdg-run/pipewire-0`), Xwayland with cookie authentication (`x11`, `fallback-x11`, the filtered Xauthority) and the at-spi bus proxy |
 | `vm-theming` | host theming: grim screenshots of sandboxed GTK 3 and libadwaita apps take the host's GTK theme and `gtk.css` colours (and the defaults with `hostTheming = false`); symlink refusal, read-only config, cursors |
 | `vm-theming-qt` | host theming for Qt: sandboxed Qt 5 and Qt 6 (PyQt) apps take the host's qt5ct/qt6ct colour schemes and a Kvantum theme from the host profiles' plugins (pixels), skip a plugin built for another Qt, use the default palette with `hostTheming = false` and follow the portal's dark mode without a platform theme |

@@ -237,7 +237,7 @@ probe/VM tests cited, not by long field exposure.
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
 | remotes | OSTree remotes | BY DESIGN via Nix | Substituters, flake inputs. Flathub is contacted only at DB refresh time. | `db/README.md` |
-| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. `programs.*.package` needs `wrapPackage`. Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped (README Known gaps; `security-tradeoffs.md` §5.5). | `modules/wrap.nix:278`; README:408-414 |
+| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. Modules that add their package to these lists (`programs.firefox`, `programs.thunderbird`, `programs.steam`) are covered; a package a module references directly (`ExecStart`, environment variables, other wrappers) needs `wrapPackage`. Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped (README Known gaps; `security-tradeoffs.md` §5.5). | `modules/wrap.nix:278`; README:408-414 |
 | `uninstall --delete-data` | removes `~/.var/app/<id>` | MISSING | | |
 | `--unused`, `pin`, `mask` | yes | BY DESIGN via Nix | GC, GC roots, pinning a nixpkgs version. | |
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |
@@ -342,8 +342,8 @@ probe/VM tests cited, not by long field exposure.
   - `DefaultDisabled` search providers;
   - app-ID prefix filtering of exported names.
 - Coverage: every Flatpak-installed app is sandboxed. flatnix misses
-  imperative Nix installs, `programs.*.package`, raw store paths, excludes
-  and desktop components.
+  imperative Nix installs, packages that modules reference directly, raw
+  store paths, excludes and desktop components.
 - Permission-change prompt on update (flatnix shows the changes on
   activation and with `flatnix-permissions-diff`, without a prompt).
 - Compatibility for 32-bit apps on 64-bit hosts (`PER_LINUX32`, multiarch by
