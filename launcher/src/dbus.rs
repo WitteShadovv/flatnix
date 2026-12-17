@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// A minimal, blocking D-Bus client: SASL EXTERNAL authentication, unix fd
-// passing, and the marshalling needed for the handful of method calls the
-// launcher makes (portal Documents, a11y bus address, Flatpak session
-// helper, systemd StartTransientUnit, property reads). No GLib, no async.
+//! A minimal, blocking D-Bus client: SASL EXTERNAL authentication, unix fd
+//! passing, and the marshalling needed for the handful of method calls the
+//! launcher makes (portal Documents, a11y bus address, Flatpak session
+//! helper, systemd StartTransientUnit, property reads). No GLib, no async.
 
 use std::collections::VecDeque;
 use std::io;

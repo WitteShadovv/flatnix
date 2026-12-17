@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The flatnix profile (launcher/profile.schema.json, docs/profile-schema.md)
-// and the host closure index (host.json).
+//! The flatnix profile (launcher/profile.schema.json, docs/profile-schema.md)
+//! and the host closure index (host.json).
 
 use std::collections::BTreeMap;
 

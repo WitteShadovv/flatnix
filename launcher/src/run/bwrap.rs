@@ -4,9 +4,9 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// bwrap argument builder, a port of the parts of Flatpak's
-// common/flatpak-bwrap.c the launcher needs (args, fds, envp, runtime dir
-// members, sync fd, bundling into a sealed memfd).
+//! bwrap argument builder, a port of the parts of Flatpak's
+//! common/flatpak-bwrap.c the launcher needs (args, fds, envp, runtime dir
+//! members, sync fd, bundling into a sealed memfd).
 //   Copyright © 2014-2019 Red Hat, Inc
 
 use std::collections::BTreeMap;
@@ -74,10 +74,6 @@ impl Bwrap {
         for a in args {
             self.args.push(Arg::S(a.to_string()));
         }
-    }
-
-    pub fn add_string(&mut self, a: String) {
-        self.args.push(Arg::S(a));
     }
 
     pub fn is_empty(&self) -> bool {

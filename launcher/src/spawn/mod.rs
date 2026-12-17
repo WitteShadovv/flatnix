@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// flatnix-spawn: the `FLATPAK` program of flatpak-portal
-// (org.freedesktop.portal.Flatpak; docs/spawn.md). flatpak-portal resolves
-// the caller, validates its fds, renders the Spawn call as a
-// `flatpak run …` command line and starts `$FLATPAK` with the caller
-// instance's `run-environ` as environment. This program then:
-//
-//   * for callers that are not flatnix instances (no FLATNIX_INSTANCE_ID
-//     and no --runtime=org.flatnix.Platform): execs the configured real
-//     `flatpak` with argv, environment and fds unchanged, or exits 125;
-//   * for a call with only one of the two markers: exits 125;
-//   * for flatnix callers: parses the request as data (request.rs),
-//     re-identifies the caller (identity.rs), applies the caller's spawn
-//     access and narrows its permissions (policy.rs), checks every expose
-//     fd (expose.rs) and builds the sub-sandbox in-process with the
-//     launcher's code (run::sub), then supervises it like flatnix-run.
-//
-// It never runs a program the caller names on the host (I10), never puts
-// caller data into a host process environment or an option position
-// (I11), and fails closed with exit 125/126 (I12).
+//! flatnix-spawn: the `FLATPAK` program of flatpak-portal
+//! (org.freedesktop.portal.Flatpak; docs/spawn.md). flatpak-portal resolves
+//! the caller, validates its fds, renders the Spawn call as a
+//! `flatpak run …` command line and starts `$FLATPAK` with the caller
+//! instance's `run-environ` as environment. This program then:
+//!
+//!   * for callers that are not flatnix instances (no FLATNIX_INSTANCE_ID
+//!     and no --runtime=org.flatnix.Platform): execs the configured real
+//!     `flatpak` with argv, environment and fds unchanged, or exits 125;
+//!   * for a call with only one of the two markers: exits 125;
+//!   * for flatnix callers: parses the request as data (request.rs),
+//!     re-identifies the caller (identity.rs), applies the caller's spawn
+//!     access and narrows its permissions (policy.rs), checks every expose
+//!     fd (expose.rs) and builds the sub-sandbox in-process with the
+//!     launcher's code (run::sub), then supervises it like flatnix-run.
+//!
+//! It never runs a program the caller names on the host (I10), never puts
+//! caller data into a host process environment or an option position
+//! (I11), and fails closed with exit 125/126 (I12).
 
 pub mod envfd;
 pub mod expose;
@@ -353,7 +353,7 @@ fn caller_profile(rec: &record::Record) -> Result<Profile> {
     Ok(profile)
 }
 
-/// argv[0] and the arguments: `--command=` (never starting with '-') or the
+/// `argv[0]` and the arguments: `--command=` (never starting with '-') or the
 /// profile's `command.default`, then the request's arguments.
 fn command_and_args(req: &request::Request, profile: &Profile) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     let (command, mut args) = match &req.command {

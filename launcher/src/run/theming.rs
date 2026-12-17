@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// [+] Host theming (architecture.md 6.3 K and 6.13, profile option
-// `hostTheming`): the host's GTK themes, the icon and cursor themes in the
-// user's home and the toolkit configuration (GTK 3/4 `settings.ini` and
-// `gtk.css`, `kdeglobals`, the configuration directories of the selected Qt
-// plugins), all read-only.
-//
-// Every symlink is resolved on the host. A target must be in the store or
-// in one of the user's theme directories, so a link in a theme or config
-// directory never brings an arbitrary host path into the sandbox. Nothing
-// here walks a Nix profile's package list: profile themes are mounted one
-// directory each, like icon themes (architecture.md 6.4).
+//! [+] Host theming (architecture.md 6.3 K and 6.13, profile option
+//! `hostTheming`): the host's GTK themes, the icon and cursor themes in the
+//! user's home and the toolkit configuration (GTK 3/4 `settings.ini` and
+//! `gtk.css`, `kdeglobals`, the configuration directories of the selected Qt
+//! plugins), all read-only.
+//!
+//! Every symlink is resolved on the host. A target must be in the store or
+//! in one of the user's theme directories, so a link in a theme or config
+//! directory never brings an arbitrary host path into the sandbox. Nothing
+//! here walks a Nix profile's package list: profile themes are mounted one
+//! directory each, like icon themes (architecture.md 6.4).
 
 use crate::util;
 

@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Who is calling (docs/spawn.md 3.1). flatpak-portal resolved the caller
-// from its D-Bus connection (proxy pid -> /.flatpak-info -> instance id)
-// and started us with that instance's `run-environ` as our environment, so
-// `FLATNIX_INSTANCE_ID` names the instance the portal resolved. Everything
-// is re-checked here, from files only the launcher writes and from the
-// sandbox's own pid 1 (pidfd-verified), before anything is built:
-//
-//   * the runtime dir is the user's own /run/user/<uid> (0700);
-//   * `.flatpak/<id>/` exists, its `.ref` is locked (the instance is alive)
-//     and its `info` is a flatnix instance of the app in the ref;
-//   * the instance record exists and agrees;
-//   * bwrapinfo.json's child pid -> pidfd -> /proc/<pid>/root/.flatpak-info
-//     names the same instance, and the pidfd is still alive afterwards;
-//   * `--parent-pid`, if given, is that child pid.
+//! Who is calling (docs/spawn.md 3.1). flatpak-portal resolved the caller
+//! from its D-Bus connection (proxy pid -> /.flatpak-info -> instance id)
+//! and started us with that instance's `run-environ` as our environment, so
+//! `FLATNIX_INSTANCE_ID` names the instance the portal resolved. Everything
+//! is re-checked here, from files only the launcher writes and from the
+//! sandbox's own pid 1 (pidfd-verified), before anything is built:
+//!
+//!   * the runtime dir is the user's own `/run/user/<uid>` (0700);
+//!   * `.flatpak/<id>/` exists, its `.ref` is locked (the instance is alive)
+//!     and its `info` is a flatnix instance of the app in the ref;
+//!   * the instance record exists and agrees;
+//!   * bwrapinfo.json's child pid -> pidfd -> `/proc/<pid>/root/.flatpak-info`
+//!     names the same instance, and the pidfd is still alive afterwards;
+//!   * `--parent-pid`, if given, is that child pid.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 
@@ -29,7 +29,7 @@ const MAX_MOUNTINFO: usize = 16 << 20;
 
 pub struct Caller {
     pub id: String,
-    /// realpath of `$XDG_RUNTIME_DIR` (= /run/user/<uid>).
+    /// realpath of `$XDG_RUNTIME_DIR` (= `/run/user/<uid>`).
     pub real_rt: String,
     pub record: Record,
     pub info: KeyFile,
@@ -56,7 +56,7 @@ pub fn instance_id_from_env(v: Option<&str>) -> Result<String> {
     Ok(id.to_string())
 }
 
-/// `XDG_RUNTIME_DIR` must resolve to /run/user/<uid>, owned by the user,
+/// `XDG_RUNTIME_DIR` must resolve to `/run/user/<uid>`, owned by the user,
 /// mode 0700.
 pub fn check_runtime_dir(rt: Option<&str>, uid: u32) -> Result<String> {
     let rt = rt

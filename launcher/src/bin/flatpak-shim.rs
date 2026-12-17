@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The `flatpak` shim (docs/architecture.md 6.15, docs/roadmap-v2.md 0-2).
-// Installed as `bin/flatpak` by the modules: a compiled wrapper that runs
-//
-//   flatpak-shim --flatnix-config=<store json> -- <the caller's argv>
-//
-// `flatpak run <flatnix app id>` execs flatnix-run with that app's profile
-// (if the desktop entry the process was started from, if any, is for that
-// app); everything else execs the real flatpak with the caller's argv
-// unchanged. An invocation started from a desktop entry that names an app
-// may only be `run` of that app, whoever would handle it; without such an
-// entry, a `run --command=…` line must be one the portals wrote for the
-// requested app. An app id that is also an installed Flatpak goes to the
-// real flatpak.
-// Without a real flatpak, `ps` and `kill` of flatnix instances are answered
-// here and the rest exits 127.
+//! The `flatpak` shim (docs/architecture.md 6.15, docs/roadmap-v2.md 0-2).
+//! Installed as `bin/flatpak` by the modules: a compiled wrapper that runs
+//!
+//! ```text
+//! flatpak-shim --flatnix-config=<store json> -- <the caller's argv>
+//! ```
+//!
+//! `flatpak run <flatnix app id>` execs flatnix-run with that app's profile
+//! (if the desktop entry the process was started from, if any, is for that
+//! app); everything else execs the real flatpak with the caller's argv
+//! unchanged. An invocation started from a desktop entry that names an app
+//! may only be `run` of that app, whoever would handle it; without such an
+//! entry, a `run --command=…` line must be one the portals wrote for the
+//! requested app. An app id that is also an installed Flatpak goes to the
+//! real flatpak.
+//! Without a real flatpak, `ps` and `kill` of flatnix instances are answered
+//! here and the rest exits 127.
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -52,7 +54,7 @@ extern "C" fn record_sigpipe() {
 #[link_section = ".init_array"]
 static RECORD_SIGPIPE: extern "C" fn() = record_sigpipe;
 
-/// Exec `prog` with `args` (and `arg0` as argv[0] instead of `prog`).
+/// Exec `prog` with `args` (and `arg0` as `argv[0]` instead of `prog`).
 fn exec(prog: &str, arg0: Option<&str>, args: &[OsString]) -> ! {
     let mut cmd = Command::new(prog);
     if let Some(a) = arg0 {

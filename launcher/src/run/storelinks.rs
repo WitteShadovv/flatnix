@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// [+] Read-only binds of host paths with symlinks into the store
-// (`extraBinds`, cli `binds`; architecture.md 6.11).
-//
-// A NixOS `environment.etc` directory is a real directory of links to
-// `/etc/static/...`, which lead into the store through `/etc/static`. Inside
-// the sandbox neither `/etc/static` nor the store paths behind it exist, so a
-// plain bind shows the app dangling links and it silently reads nothing. Such
-// a directory is re-created on a read-only tmpfs instead: a link that leads to
-// a store path becomes a link to its realpath, and that store path is bound
-// with its closure; every other entry is mounted, or linked, as on the host.
-// A bound path that resolves into the store itself (a file or directory
-// linked to the store) keeps its plain bind and gets its store path's
-// closure, so the store paths it names or links to resolve as well.
-//
-// A link is followed only through paths no user process can change: the
-// store, and outside it directories owned by root that neither group nor
-// others may write, and symlinks owned by root. A directory in the home is
-// never walked: an app that can write there could choose the store paths
-// bound into another sandbox. Store paths that `deny` refuses (the host's
-// Nix profiles, the system and its /etc tree: their closures list the host's
-// packages and configuration) are never bound, and neither is any store path
-// whose closure holds one (a NixOS `/etc` entry such as a unit or a D-Bus
-// configuration names the system's package set): such a link stays as on
-// the host, and a bound path that resolves into one keeps its plain bind.
+//! [+] Read-only binds of host paths with symlinks into the store
+//! (`extraBinds`, cli `binds`; architecture.md 6.11).
+//!
+//! A NixOS `environment.etc` directory is a real directory of links to
+//! `/etc/static/...`, which lead into the store through `/etc/static`. Inside
+//! the sandbox neither `/etc/static` nor the store paths behind it exist, so a
+//! plain bind shows the app dangling links and it silently reads nothing. Such
+//! a directory is re-created on a read-only tmpfs instead: a link that leads to
+//! a store path becomes a link to its realpath, and that store path is bound
+//! with its closure; every other entry is mounted, or linked, as on the host.
+//! A bound path that resolves into the store itself (a file or directory
+//! linked to the store) keeps its plain bind and gets its store path's
+//! closure, so the store paths it names or links to resolve as well.
+//!
+//! A link is followed only through paths no user process can change: the
+//! store, and outside it directories owned by root that neither group nor
+//! others may write, and symlinks owned by root. A directory in the home is
+//! never walked: an app that can write there could choose the store paths
+//! bound into another sandbox. Store paths that `deny` refuses (the host's
+//! Nix profiles, the system and its /etc tree: their closures list the host's
+//! packages and configuration) are never bound, and neither is any store path
+//! whose closure holds one (a NixOS `/etc` entry such as a unit or a D-Bus
+//! configuration names the system's package set): such a link stays as on
+//! the host, and a bound path that resolves into one keeps its plain bind.
 
 use std::collections::BTreeSet;
 

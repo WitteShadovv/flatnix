@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// flatnix-profile-tool: `parse-finish-args` through the launcher's port of
-// flatpak-context.c (a cross-check of the Python builder's parser) and a
-// semantic `check-profile` (store closure, command, seccomp variants, tools).
-// Profiles are generated only by the Python `flatnix-mkprofile` in
-// lib/mkprofile (docs/interfaces.md 3); this binary never writes one.
+//! flatnix-profile-tool: `parse-finish-args` through the launcher's port of
+//! flatpak-context.c (a cross-check of the Python builder's parser) and a
+//! semantic `check-profile` (store closure, command, seccomp variants, tools).
+//! Profiles are generated only by the Python `flatnix-mkprofile` in
+//! lib/mkprofile (docs/interfaces.md 3); this binary never writes one.
 
 use flatnix::context::parse_finish_args;
 use flatnix::profile::Profile;

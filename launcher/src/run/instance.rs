@@ -4,13 +4,13 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's common/flatpak-instance.c (instance id allocation, the
-// `.ref` locking scheme, per-app directories and garbage collection):
+//! Port of Flatpak's common/flatpak-instance.c (instance id allocation, the
+//! `.ref` locking scheme, per-app directories and garbage collection):
 //   Copyright © 2018 Red Hat, Inc
 //   Authors: Matthias Clasen <mclasen@redhat.com>
-//
-// The directories are shared with a real Flatpak installation on purpose
-// (architecture.md 6.1): numeric ids, same layout, same GC rules.
+//!
+//! The directories are shared with a real Flatpak installation on purpose
+//! (architecture.md 6.1): numeric ids, same layout, same GC rules.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 

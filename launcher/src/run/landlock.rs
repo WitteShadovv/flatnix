@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Landlock IPC scoping (docs/wayland-only.md 3). Stricter than Flatpak.
-//
-// Before it execs bwrap, the launcher's child restricts itself with a
-// Landlock ruleset that handles no filesystem or network access right and
-// only the scopes of ABI 6 (Linux 6.12, Documentation/userspace-api/
-// landlock.rst):
-//
-// * LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: connecting (or sending an
-//   unconnected datagram) to an abstract unix socket is only allowed when a
-//   process of the same or a nested domain created it. With
-//   `--share=network` the sandbox shares the host's network namespace and
-//   with it every abstract socket on the host (the X server's
-//   `@/tmp/.X11-unix/X0`, legacy abstract buses, other sandboxes' sockets);
-//   these are refused with EPERM. Path sockets are not affected.
-// * LANDLOCK_SCOPE_SIGNAL: signals may only be sent to processes of the
-//   same or a nested domain.
-//
-// The domain holds bwrap, the app and everything it starts. The launcher
-// (which forwards signals into the sandbox) and the D-Bus proxy (whose
-// upstream bus address may be abstract) stay outside. A ruleset without
-// handled access rights does not restrict mounts, pivot_root or user
-// namespaces, so bwrap's set-up is unaffected (vm-landlock checks it).
-//
-// Raw syscalls (no crate): the child that calls them must stay
-// async-signal-safe after fork.
+//! Landlock IPC scoping (docs/wayland-only.md 3). Stricter than Flatpak.
+//!
+//! Before it execs bwrap, the launcher's child restricts itself with a
+//! Landlock ruleset that handles no filesystem or network access right and
+//! only the scopes of ABI 6 (Linux 6.12, Documentation/userspace-api/
+//! landlock.rst):
+//!
+//! * LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: connecting (or sending an
+//!   unconnected datagram) to an abstract unix socket is only allowed when a
+//!   process of the same or a nested domain created it. With
+//!   `--share=network` the sandbox shares the host's network namespace and
+//!   with it every abstract socket on the host (the X server's
+//!   `@/tmp/.X11-unix/X0`, legacy abstract buses, other sandboxes' sockets);
+//!   these are refused with EPERM. Path sockets are not affected.
+//! * LANDLOCK_SCOPE_SIGNAL: signals may only be sent to processes of the
+//!   same or a nested domain.
+//!
+//! The domain holds bwrap, the app and everything it starts. The launcher
+//! (which forwards signals into the sandbox) and the D-Bus proxy (whose
+//! upstream bus address may be abstract) stay outside. A ruleset without
+//! handled access rights does not restrict mounts, pivot_root or user
+//! namespaces, so bwrap's set-up is unaffected (vm-landlock checks it).
+//!
+//! Raw syscalls (no crate): the child that calls them must stay
+//! async-signal-safe after fork.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 

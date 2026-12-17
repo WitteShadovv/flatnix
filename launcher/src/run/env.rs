@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Sandbox environment (architecture.md 6.6). Deliberately stricter than
-// Flatpak 1.18.6, which forwards the whole host environment: envp is built
-// from an allowlist plus Flatpak's own defaults.
+//! Sandbox environment (architecture.md 6.6). Deliberately stricter than
+//! Flatpak 1.18.6, which forwards the whole host environment: envp is built
+//! from an allowlist plus Flatpak's own defaults.
 
 use std::collections::BTreeMap;
 

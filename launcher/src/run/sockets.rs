@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Ports of Flatpak's common/flatpak-run-sockets.c, flatpak-run-pulseaudio.c
-// and flatpak-run-cups.c:
+//! Ports of Flatpak's common/flatpak-run-sockets.c, flatpak-run-pulseaudio.c
+//! and flatpak-run-cups.c:
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Copyright © 2024 GNOME Foundation, Inc.
 

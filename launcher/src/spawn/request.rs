@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The `flatpak run` command line that flatpak-portal builds for a Spawn call
-// (portal/flatpak-portal.c), parsed as data (docs/spawn.md 4.2). A closed
-// grammar: every token is one the portal can emit, each valued option is a
-// single `--name=value` token, singletons may appear once, and the first
-// token that does not start with `--` is the ref. Everything after the ref
-// is the payload's argv[1..], kept verbatim and never interpreted.
+//! The `flatpak run` command line that flatpak-portal builds for a Spawn call
+//! (portal/flatpak-portal.c), parsed as data (docs/spawn.md 4.2). A closed
+//! grammar: every token is one the portal can emit, each valued option is a
+//! single `--name=value` token, singletons may appear once, and the first
+//! token that does not start with `--` is the ref. Everything after the ref
+//! is the payload's argv[1..], kept verbatim and never interpreted.
 
 use std::collections::BTreeSet;
 use std::os::fd::RawFd;

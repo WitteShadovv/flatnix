@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's common/flatpak-run-wayland.c: Wayland socket handling
-// and the wp_security_context_manager_v1 listener, done in-process.
+//! Port of Flatpak's common/flatpak-run-wayland.c: Wayland socket handling
+//! and the wp_security_context_manager_v1 listener, done in-process.
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Copyright © 2024 Collabora Ltd.
 

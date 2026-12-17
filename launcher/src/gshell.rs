@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// `g_shell_parse_argv` (GLib, glib/gshell.c), byte for byte: how GLib
-// splits a desktop entry's `Exec` into words, and so the words
-// xdg-desktop-portal meant when it wrote one with `g_shell_quote`
-// (docs/architecture.md 6.15).
+//! `g_shell_parse_argv` (GLib, glib/gshell.c), byte for byte: how GLib
+//! splits a desktop entry's `Exec` into words, and so the words
+//! xdg-desktop-portal meant when it wrote one with `g_shell_quote`
+//! (docs/architecture.md 6.15).
 
 /// Split `line` like `g_shell_parse_argv`: first into tokens (unquoted
 /// blanks separate them; quotes and backslashes are kept for the second

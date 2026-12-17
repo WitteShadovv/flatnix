@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Sub-sandbox permissions (docs/spawn.md 5.2, 5.4): a port of
-// `flatpak_context_make_sandboxed` and of the grants flatpak-portal derives
-// from the sandbox flags, intersected with the caller's recorded effective
-// permissions. Every grant needs the request **and** the caller to have it,
-// so the result is a subset of the caller in every dimension (I9).
+//! Sub-sandbox permissions (docs/spawn.md 5.2, 5.4): a port of
+//! `flatpak_context_make_sandboxed` and of the grants flatpak-portal derives
+//! from the sandbox flags, intersected with the caller's recorded effective
+//! permissions. Every grant needs the request **and** the caller to have it,
+//! so the result is a subset of the caller in every dimension (I9).
 
 use super::record::Access;
 use super::request::Request;

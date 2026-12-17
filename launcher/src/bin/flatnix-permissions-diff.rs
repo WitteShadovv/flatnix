@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// flatnix-permissions-diff: which sandboxed apps gained or lost permissions
-// between two generations (docs/updates.md 2). Read-only; needs no network
-// and no evaluation. Also writes the manifests at build time (modules).
+//! flatnix-permissions-diff: which sandboxed apps gained or lost permissions
+//! between two generations (docs/updates.md 2). Read-only; needs no network
+//! and no evaluation. Also writes the manifests at build time (modules).
 
 use flatnix::permdiff;
 
