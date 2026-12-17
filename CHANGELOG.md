@@ -83,9 +83,10 @@ The first release (v1). Everything below is new.
   `fallback-x11`. The policy only takes grants away. It adds no `wayland`
   and no toolkit-specific settings.
   - `deny` removes the X11 socket and `DISPLAY` everywhere. An X server
-    that listens on TCP stays reachable for network apps, and the report
-    flags those that can also read the cookie. `flatpak` keeps the
-    declared permissions.
+    that listens on TCP stays reachable for network apps. The report
+    flags those that can also read the cookie, and the launcher warns at
+    start when something listens on TCP ports 6000 to 6063. `flatpak`
+    keeps the declared permissions.
   - The report marks X11 apps and every rewritten app `CHECK`.
   - This changes what Flathub-matched apps with `wayland` and `x11` get on
     a Wayland session (234 Flathub apps). Those that need X11 anyway have
@@ -699,3 +700,10 @@ Hardening against hostile packages:
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
   per-user profiles and of daemon builds on the host's loopback are
   documented.
+- TCP X displays: at start the launcher reads the host's TCP tables and
+  warns when something listens on an X11 port (6000 to 6063) and the app
+  shares the network but is not granted X11, under every `x11` mode. It
+  says "an X server" only when the display also has a local socket or
+  `$DISPLAY` names it over TCP, and "a service … if it is an X server"
+  otherwise. It never refuses to start
+  ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).

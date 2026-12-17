@@ -288,28 +288,59 @@ Options are under `security.flatnix`.
 
 - **What.** The X11 policy and Landlock keep an app off the local X
   server's Unix sockets, not off TCP.
-- **Why.** Landlock's TCP rules (ABI 4) are an allow-list of ports. Keeping
-  apps off the X11 port range would mean listing every other port, so
-  flatnix does not filter TCP. It reports the case instead.
+- **Why.** Nothing in the sandbox can filter TCP by port without taking
+  the network away. Seccomp cannot look at the address a `connect()` names.
+  A network namespace of its own would remove the host network. Landlock's
+  TCP rules (ABI 4) are an allow-list of ports with no ranges and no deny
+  rules: keeping apps off ports 6000 to 6063 would take about 65,000 rules
+  per sandbox, and would also block those ports on remote hosts. Whether an
+  X server listens on TCP is a fact about the host, which the build cannot
+  see. So flatnix does not filter TCP. The launcher checks the host at
+  start and warns instead.
 - **Risk.** An X server that listens on TCP (`-listen tcp`, `ssh -X` or
   `-Y` forwarding on `localhost:60<n>`, a remote display) stays reachable
   for every app with `--share=network`, also under `x11 = "deny"`. It gives
   full X11 access to an app that can also read the X authority file (home
   or host access), or to any such app when the server needs no cookie
   (`xhost +`, `-ac`).
-- **Default.** Not filtered. The report marks such apps
-  `CHECK: X11 withheld, but network + home access`.
+- **Default.** Not filtered. At start the launcher reads the host's TCP
+  tables (`/proc/net/tcp` and `/proc/net/tcp6`, in the host network
+  namespace, before the sandbox exists). If something listens on an X11
+  port (6000 to 6063, display n on 6000 + n) and the app shares the
+  network but is not granted X11, it prints one warning that names every
+  such address. It warns under every `x11` mode and never refuses to start,
+  also under `x11 = "deny"`: the listener may be another user's forwarded
+  session whose cookie the app cannot read. The build report still marks
+  apps with the network and home or host access
+  `CHECK: X11 withheld, but network + home access`, because the build cannot
+  see the host.
+- **False positives.** A port in that range is weak evidence on its own:
+  TensorBoard listens on 6006 by default and Go's pprof often on 6060. The
+  launcher therefore says "an X server listens on TCP …" only when display
+  n also has a local socket `/tmp/.X11-unix/X<n>` (Xorg or Xwayland with
+  `-listen tcp`) or `$DISPLAY` names display n on this host over TCP
+  (`ssh -X` sets `localhost:10`). For any other listener it says "a service
+  listens on TCP …, the port of an X display (for example ssh -X
+  forwarding); if it is an X server, …".
+- **Limits.** The check runs once, at start. A listener that appears later,
+  such as an `ssh -X` login after the app started, is not reported. An X
+  server on another host is not in the local tables and is not reported
+  either.
 - **Who is affected.** Hosts whose X server listens on TCP, or that forward
   X11 over ssh.
-- **How to decide.** If your X server does not listen on TCP and you do not
-  forward X11 over ssh, nothing changes for you. Otherwise narrow the home
-  access or the network of the apps the report marks.
+- **How to decide.** If no app prints the warning, no X server listened on
+  TCP when it started. If one does, stop the listener (see Recommended) or
+  narrow that app's home access or network. The report's `CHECK` lists the
+  apps that would get full X11 if a listener appeared.
 - **Recommended.** Do not let the X server listen on TCP (the default of
   current Xorg and Xwayland), and do not forward X11 over ssh on a host
   that must not expose X11.
 - **Evidence.** [X11 over TCP](apps.md#x11-over-tcp);
-  [wayland-only.md §8.8](wayland-only.md#88-tcp-x-displays). Check:
-  `vm-landlock` ("a TCP X display stays reachable (documented gap)").
+  [wayland-only.md §8.8](wayland-only.md#88-tcp-x-displays). Checks:
+  `vm-landlock` ("a TCP X display stays reachable (documented gap)": the
+  warning for an X server and for a bare listener, none without a listener
+  or for apps granted X11 or without the network); the table parser and the
+  decision in `launcher/src/run/x11tcp.rs`.
 
 ### 2.3 Wayland security context falls back to the raw socket
 

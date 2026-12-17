@@ -33,7 +33,13 @@
 #     apps off its abstract socket, not off 127.0.0.1:6006: denyhome (deny,
 #     network, --filesystem=home) can read the cookie and gets X11 over
 #     TCP, denynet (no home) is refused by the X server for lack of the
-#     cookie; the report has a CHECK for denyhome only.
+#     cookie; the report has a CHECK for denyhome only. The launcher warns
+#     at start: "an X server listens on TCP" for denynet and denyhome
+#     (/tmp/.X11-unix/X6 exists), nothing for x11net (X11 granted) or x11
+#     (no network); a bare python listener on 127.0.0.1:6040 gets the
+#     softer "if it is an X server" wording, or the strong one when DISPLAY
+#     names it over TCP (as ssh -X does); no warning while nothing listens
+#     on 6000-6063 (Xwayland :5 runs with -nolisten tcp).
 # With withLandlock = false (vm-landlock-unavailable) the VM boots with
 # lsm= without landlock: apps start without it (debug log "Landlock
 # unavailable", dry run null, the host abstract socket is reachable as in
@@ -260,6 +266,9 @@ in
                   check(prof["options"]["landlock"] == want, f"{n}: options.landlock {prof['options']}")
 
           WITHHELD = "withholds X11, but the sandbox shares the host network and Landlock is not used"
+          # the launcher's TCP X display warning (docs/security-tradeoffs.md 2.2)
+          TCPWARN = "listens on TCP"
+          TCPWEAK = "if it is an X server"
 
           with subtest("report: X11 withheld with the network and landlock = off"):
               rep = sh(f"cat {CFG['report']}/report.txt")
@@ -326,6 +335,10 @@ in
                   check(st == 0 and WITHHELD not in err, f"off without DISPLAY: warning:\n{err}")
                   st, out, err = inside("net", "true", X11ENV)
                   check(st == 0 and WITHHELD not in err, f"net: spurious warning:\n{err}")
+                  # nothing listens on TCP 6000-6063 yet (:5 has -nolisten tcp)
+                  for n in ("denynet", "denyoff", "net"):
+                      st, out, err = inside(n, "true", X11ENV)
+                      check(TCPWARN not in err, f"{n}: TCP warning without a listener:\n{err}")
 
               with subtest("x11 = deny: a TCP X display stays reachable (documented gap)"):
                   # like Xorg/Xwayland -listen tcp or ssh -X forwarding on
@@ -345,7 +358,51 @@ in
                   # without it the X server refuses the client
                   st, out, err = inside("denynet", f"env XAUTHORITY={XA} xdpyinfo -display 127.0.0.1:6", X11ENV)
                   check(st != 0, f"denynet: xdpyinfo over TCP worked:\n{out[-1000:]}")
+                  # the launcher sees the listener: an X server, since X6 exists
+                  for n in ("denynet", "denyhome"):
+                      st, out, err = inside(n, "true", X11ENV)
+                      machine.log(f"{n}: stderr\n{err}")  # noqa: F821
+                      check(
+                          st == 0
+                          and err.count(TCPWARN) == 1
+                          and "x11 = deny" in err
+                          and "an X server listens on TCP" in err
+                          and ":6006" in err
+                          and "(display :6)" in err
+                          and TCPWEAK not in err,
+                          f"{n}: no TCP X display warning:\n{err}",
+                      )
+                  # X11 granted, or no network: nothing to warn about
+                  for n in ("x11net", "x11"):
+                      st, out, err = inside(n, "true", X11ENV)
+                      check(st == 0 and TCPWARN not in err, f"{n}: spurious TCP warning:\n{err}")
                   sh("pkill -f '[X]wayland :6' || true")
+                  machine.wait_until_fails("ss -Hltn 'sport = :6006' | grep -q .", timeout=30)  # noqa: F821
+
+              with subtest("a bare listener on an X11 port: the softer warning"):
+                  # no X40 socket: only the port matches (TensorBoard on 6006, pprof on 6060)
+                  alice(
+                      f"{PY} -I -c 'import socket, time; s = socket.socket(); "
+                      f"s.bind((\"127.0.0.1\", 6040)); s.listen(); time.sleep(600)' "
+                      ">/dev/null 2>&1 &"
+                  )
+                  machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
+                  st, out, err = inside("denynet", "true", X11ENV)
+                  check(
+                      st == 0 and "a service listens on TCP 127.0.0.1:6040 (display :40)" in err and TCPWEAK in err,
+                      f"denynet: no soft TCP warning:\n{err}",
+                  )
+                  # DISPLAY names it over TCP (as ssh -X sets localhost:10): an X server
+                  st, out, err = inside("denynet", "true", "DISPLAY=localhost:40")
+                  check(
+                      st == 0 and "an X server listens on TCP 127.0.0.1:6040 (display :40)" in err and TCPWEAK not in err,
+                      f"denynet: DISPLAY=localhost:40 not graded as an X server:\n{err}",
+                  )
+                  sh("pkill -f '[s]ocket.*6040' || true")
+                  machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
+                  # the listener is gone: no warning
+                  st, out, err = inside("denynet", "true", X11ENV)
+                  check(st == 0 and TCPWARN not in err, f"denynet: TCP warning after the listener stopped:\n{err}")
 
               with subtest("abstract sockets inside one sandbox work"):
                   r = inside_json("net", "pair")

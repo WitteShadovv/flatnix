@@ -1461,7 +1461,8 @@ in
           Not covered: an X server that listens on TCP (`-listen tcp`,
           `ssh -X`) stays reachable for apps with the network, and an app
           that can also read the X authority cookie (home or host access)
-          gets X11 there. The report marks such apps.
+          gets X11 there. The report marks such apps, and the launcher warns
+          at start when something listens on TCP ports 6000 to 6063.
         '';
       }
       // dflt [ "x11" ] "wayland-preferred" null

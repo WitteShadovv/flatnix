@@ -30,6 +30,7 @@ pub mod supervise;
 pub mod theming;
 pub mod wayland;
 pub mod x11;
+pub mod x11tcp;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
@@ -862,6 +863,23 @@ fn prepare_full(
              the X server's abstract socket stays reachable",
             profile.options.x11, why
         ));
+    }
+    // [+] TCP X displays (docs/security-tradeoffs.md 2.2): a host fact the
+    // build cannot see, so the launcher looks before the sandbox exists
+    // (still in the host network namespace). Warns only, under any policy.
+    if !x11_allowed && network {
+        let tcp = x11tcp::host_listeners();
+        crate::debug(&format!("x11 tcp: listeners on X11 ports {:?}", tcp));
+        let display = std::env::var("DISPLAY").ok();
+        if let Some(e) = x11tcp::assess(
+            x11_allowed,
+            network,
+            &tcp,
+            |n| util::exists(&format!("/tmp/.X11-unix/X{}", n)),
+            x11tcp::local_tcp_display(display.as_deref(), &x11::nodename()),
+        ) {
+            crate::warn(&x11tcp::message(&profile.options.x11, &e));
+        }
     }
 
     // [+] Desktop integration (fonts, icons, GPU host closures) only for
