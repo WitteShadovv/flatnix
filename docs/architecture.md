@@ -2156,10 +2156,13 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `/nix/store` (except ro store paths). No source or destination under
   `.flatpak`, `.flatpak-helper`, `.dbus-proxy` or `.flatnix`. `dev` mode
   only for `/dev/*`. Paths are canonicalised first (`//`, `/./`; `/var/run`
-  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules refuse more
+  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules
+  and the Nix library (`wrapPackage`, `mkWrapFn` overrides) refuse more
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
-  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`, each with
+  every directory above it (a source `/tmp` or `/nix` is refused, whatever
+  the destination); and `~/.var`.
 * Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
   store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
   directory is a real directory of links to `/etc/static/...`; in the

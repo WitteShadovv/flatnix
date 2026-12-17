@@ -2991,6 +2991,56 @@ let
           };
         };
 
+    # The library refuses the binds the modules refuse (architecture.md
+    # 6.11): without the check, the profile would mount the raw session bus
+    # or X11 socket after the proxies. Evaluation only; the allowed
+    # `~/Games` bind is the `overrides` check above, which builds.
+    bind-refusals =
+      let
+        refusedDrv = w: !(builtins.tryEval w.drvPath).success;
+        bus = [ { src = "$XDG_RUNTIME_DIR/bus"; } ];
+        direct = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = bus;
+        };
+        viaOverrides = fl.mkWrapFn { overrides.swayimg.extraBinds = bus; } pkgs.swayimg;
+        # an app ID key applies to every wrapper
+        viaAppId = fl.mkWrapFn {
+          overrides."org.example.Other".extraBinds = bus;
+        } pkgs.swayimg;
+        x11 = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = [ { src = "/tmp/.X11-unix/X0"; } ];
+        };
+        tmpAncestor = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = [
+            {
+              src = "/tmp";
+              dest = "/mnt/tmp";
+            }
+          ];
+        };
+        allowed = fl.wrapPackage {
+          package = pkgs.swayimg;
+          extraBinds = [
+            {
+              src = "~/Games";
+              mode = "rw";
+            }
+          ];
+        };
+      in
+      assert lib.assertMsg (refusedDrv direct) "bind-refusals: wrapPackage binds $XDG_RUNTIME_DIR/bus";
+      assert lib.assertMsg (refusedDrv viaOverrides)
+        "bind-refusals: mkWrapFn overrides.<pname> binds $XDG_RUNTIME_DIR/bus";
+      assert lib.assertMsg (refusedDrv viaAppId)
+        "bind-refusals: mkWrapFn overrides.<appId> binds $XDG_RUNTIME_DIR/bus";
+      assert lib.assertMsg (refusedDrv x11) "bind-refusals: wrapPackage binds /tmp/.X11-unix/X0";
+      assert lib.assertMsg (refusedDrv tmpAncestor) "bind-refusals: wrapPackage binds /tmp";
+      assert lib.assertMsg (!refusedDrv allowed) "bind-refusals: wrapPackage refuses ~/Games";
+      pkgs.runCommand "flatnix-lib-bind-refusals" { } "touch $out";
+
     appid-override =
       check "appid-override"
         (fl.wrapPackage {

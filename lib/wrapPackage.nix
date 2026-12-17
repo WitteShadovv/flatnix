@@ -139,6 +139,35 @@ let
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
 
+  # The extraBinds refusal rules of the modules (architecture.md 6.11): the
+  # library refuses the same binds, so that `wrapPackage { extraBinds = ...; }`
+  # and `mkWrapFn { overrides = ...; }` cannot mount what `apps.<name>.extraBinds`
+  # may not (the raw session bus, the nix-daemon socket, ...).
+  inherit (import ../modules/common-options.nix { inherit lib pkgs; }) bindErrors;
+  # `entries` (normalised, by key), or a throw listing every refused bind.
+  checkBinds =
+    what: entries:
+    let
+      errors = lib.concatLists (
+        lib.mapAttrsToList (
+          key: e:
+          lib.concatLists (
+            lib.imap0 (
+              i: b:
+              map (
+                err:
+                "overrides.\"${key}\".extraBinds[${toString i}] (src = \"${b.src}\", dest = \"${b.dest}\", mode = ${b.mode}): ${err}"
+              ) (bindErrors b)
+            ) e.extraBinds
+          )
+        ) entries
+      );
+    in
+    if errors == [ ] then
+      entries
+    else
+      throw "flatnix: refused extraBinds (${what}):\n  ${lib.concatStringsSep "\n  " errors}";
+
   # ---------------------------------------------------------------------
   # Eval-time identity rules (architecture.md 5.1). Returns null when the
   # package should be wrapped, else a reason string.
@@ -360,7 +389,9 @@ let
       pname = lib.getName package;
       sel = selectOverrides cfg pname;
       pnameEntry = mergeEntry (sel.${pname} or emptyEntry) (normEntry direct);
-      overrides = sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; };
+      overrides = checkBinds package.name (
+        sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; }
+      );
       outs = outputsOf package;
       built = builtOutputsOf package;
       chromiumSandbox = defaultChromiumSandbox // (cfg.chromiumSandbox or { });
@@ -402,8 +433,10 @@ let
       # launchers, so that other wrappers do not depend on every `apps`
       # entry.
       launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
-        lib.mapAttrs (_: normEntry) (
-          lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
+        checkBinds package.name (
+          lib.mapAttrs (_: normEntry) (
+            lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
+          )
         )
       );
       db = {
