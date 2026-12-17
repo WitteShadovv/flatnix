@@ -664,6 +664,10 @@ The same gaps, with defaults and recommendations, are summarised in
 - [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md) lists every
   security trade-off, caveat and owner decision with its default and a
   recommended configuration.
+- [`docs/comparison.md`](docs/comparison.md) compares flatnix with nixpak, nix-bwrapper, jail.nix, firejail and Flatpak.
+- [`docs/migrating.md`](docs/migrating.md) explains how to move from unsandboxed apps, nixpak, nix-bwrapper, firejail or Flatpak.
+- [`docs/faq.md`](docs/faq.md) answers common questions: GPUs, Home Manager, browsers, start-up time.
+- [`docs/compatibility.md`](docs/compatibility.md) lists the apps known to work, with known issues and the evidence.
 - [`TODO.md`](TODO.md) lists every open gap with priority and effort.
 - [`docs/roadmap-v2.md`](docs/roadmap-v2.md) holds the designs for the
   `flatpak` shim, the portals, Spawn and runtime overrides.
