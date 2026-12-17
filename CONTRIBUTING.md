@@ -229,12 +229,15 @@ user would notice.
 
 ## Code and licence
 
-- Rust: `cargo fmt`, clippy with `-D warnings`. Python: stdlib only in
+- Rust: `cargo fmt`, clippy with `-D warnings`, `cargo doc` without
+  warnings (module docs as `//!`). Python: stdlib only in
   `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`, `statix`.
   C: `clang-format`.
 - flatnix is GPL-3.0-or-later. By contributing you agree that your
   contribution is licensed under GPL-3.0-or-later. Start every new source
-  file with `SPDX-License-Identifier: GPL-3.0-or-later`.
+  file with `SPDX-License-Identifier: GPL-3.0-or-later`; a file that
+  cannot carry a header gets an entry in `REUSE.toml` (`reuse lint`, in
+  `just hygiene`, checks both).
 - Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
   notice and names the upstream file. Its header also says that it is
   derived from Flatpak and distributed under GPL-3.0-or-later as section 3

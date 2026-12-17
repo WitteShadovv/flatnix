@@ -36,12 +36,15 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 
 # The file checks of .pre-commit-config.yaml that need no hook environment
 # (CI does not run pre-commit): trailing whitespace and final newline (not in
-# verbatim data), JSON and TOML syntax, shebang <-> executable bit.
+# verbatim data), JSON and TOML syntax, shebang <-> executable bit. And
+# `reuse lint`: every file has a copyright and licence (its header or
+# REUSE.toml), and every licence has its text in LICENSES/.
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
-    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock)$'
+    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock)$'
     rc=0
+    reuse lint --lines || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty

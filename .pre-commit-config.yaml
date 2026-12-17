@@ -15,7 +15,7 @@ repos:
       # are verbatim captures and the licence texts verbatim copies, likewise
       # never rewritten.
       - id: trailing-whitespace
-        exclude: &verbatim ^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*)$
+        exclude: &verbatim ^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*)$
       - id: end-of-file-fixer
         exclude: *verbatim
       - id: check-yaml

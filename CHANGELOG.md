@@ -621,3 +621,7 @@ The first release (v1). Everything below is new.
   GPL-3.0-or-later as section 3 of the LGPL-2.1 permits, and keeps
   Flatpak's copyright notices. The verbatim
   `seccomp/src/flatpak-syscalls-private.h` stays LGPL-2.1-or-later.
+- REUSE-compliant: the licence texts are in `LICENSES/`, `REUSE.toml`
+  gives the copyright and licence of files without a header (the Flathub
+  data: `LicenseRef-Flathub-data`; the zypak patches: BSD-3-Clause), and
+  `just hygiene` runs `reuse lint`.
