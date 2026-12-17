@@ -59,7 +59,7 @@ static RECORD_SIGPIPE: extern "C" fn() = record_sigpipe;
 /// shim as it would end flatpak: by SIGPIPE, unless the caller ignored it
 /// (then quietly).
 fn emit(s: &str) {
-    match inspect::write_stdout(s) {
+    match flatnix::out::write_stdout(s) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
             if !SIGPIPE_IGNORED.load(Ordering::Relaxed) {
@@ -71,7 +71,7 @@ fn emit(s: &str) {
             }
             std::process::exit(0);
         }
-        Err(e) => die(1, &format!("cannot write to stdout: {}", e)),
+        Err(e) => flatnix::out::exit_on_error(&e),
     }
 }
 

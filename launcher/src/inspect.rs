@@ -9,7 +9,6 @@
 // behind `flatnix-run --show-permissions` and `--file-access`.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use serde::Deserialize;
 
@@ -21,15 +20,6 @@ use crate::util::{self, Error};
 
 /// What the `installation` column and `Installation:` line say.
 pub const INSTALLATION: &str = "flatnix";
-
-/// Write `s` to stdout in one locked write. A closed pipe comes back as
-/// `ErrorKind::BrokenPipe` (Rust ignores SIGPIPE): the callers end quietly
-/// instead of panicking in `print!`.
-pub fn write_stdout(s: &str) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    out.write_all(s.as_bytes())?;
-    out.flush()
-}
 
 // ---------------------------------------------------------------------------
 // the `flatnix` command's configuration

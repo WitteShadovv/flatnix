@@ -39,7 +39,7 @@ bad command line or profile.
 ";
 
 fn die(code: i32, msg: &str) -> ! {
-    eprintln!("flatnix: {}", msg);
+    flatnix::error(msg);
     std::process::exit(code);
 }
 
@@ -49,17 +49,14 @@ fn usage_error(msg: &str) -> ! {
     std::process::exit(EXIT_USAGE);
 }
 
+/// Write `s` to stdout; a closed pipe (`flatnix list | head -1`) ends the
+/// command with 141, as the launcher's other tools (`flatnix::out`).
 fn emit(s: &str) {
-    match inspect::write_stdout(s) {
-        Ok(()) => {}
-        // a reader that went away (`flatnix list | head -1`)
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
-        Err(e) => die(1, &format!("cannot write to stdout: {}", e)),
-    }
+    flatnix::out::print(s);
 }
 
 fn warn(m: String) {
-    eprintln!("flatnix: warning: {}", m);
+    flatnix::warn(&m);
 }
 
 /// The profile of `app_id`: from the app indexes (as the flatpak shim
@@ -101,9 +98,8 @@ fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::
 }
 
 fn main() {
-    if std::env::var("FLATNIX_DEBUG").map(|v| v == "1").unwrap_or(false) {
-        flatnix::set_debug(true);
-    }
+    flatnix::set_program("flatnix");
+    flatnix::set_debug_from_env();
     let all: Vec<OsString> = std::env::args_os().skip(1).collect();
     let (cfg, args) = match (
         all.first().and_then(|a| a.to_str()),
