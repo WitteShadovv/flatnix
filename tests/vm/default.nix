@@ -120,6 +120,10 @@ in
   # apps.<name>.allowUserNamespaces: Gecko's own namespaces and chroot in
   # flatnix's sandbox (firefox --headless), with a control run without it.
   vm-userns = mk ./userns.nix { };
+  # Launch overhead of three wrapped apps against their unwrapped programs
+  # (time to exec, time to window, launcher and proxy memory) and the
+  # portal file chooser screenshot (docs/performance.md, scripts/bench).
+  vm-bench = mk ./bench.nix { };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,

@@ -216,6 +216,19 @@ test-all:
 test-group name:
     scripts/ci-vm-group {{ name }}
 
+# What flatnix costs (docs/performance.md): evaluation, builds and closure
+# of scripts/bench-desktop.nix, launch latency and memory in the vm-bench
+# VM test (needs KVM). Starts no app on the host. E.g.
+# `just bench --only eval,build --out /tmp/bench`; FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+bench *args:
+    scripts/bench {{ args }}
+
+# The demo assets in docs/media (README): the vm-bench screenshot, a
+# report.txt excerpt and `flatnix-run --show-permissions` output. Needs KVM.
+media:
+    scripts/media
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":

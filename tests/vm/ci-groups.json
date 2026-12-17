@@ -47,7 +47,8 @@
         "vm-theming",
         "vm-wayland",
         "vm-sockets",
-        "vm-x11-policy"
+        "vm-x11-policy",
+        "vm-bench"
       ]
     },
     {
