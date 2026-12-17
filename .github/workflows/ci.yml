@@ -4,7 +4,7 @@
 # variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
 #
 #   changes ─┬─ lint
-#            ├─ build-x86_64 (what the VM tests use) ─┬─ vm-tests (8 groups)
+#            ├─ build-x86_64 (what the VM tests use) ─┬─ vm-tests (9 groups)
 #            │                                        └─ checks-x86_64 (the rest)
 #            └─ build-aarch64 (everything but the VM tests)
 #   ci-result: the one required check, green only if all of the above are

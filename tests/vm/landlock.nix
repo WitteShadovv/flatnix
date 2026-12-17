@@ -28,8 +28,8 @@
 #     the X server's abstract socket; denyoff (landlock = "off") can, so its
 #     launcher warns on stderr and the report has a CHECK; the same warning
 #     for the default policy's off app with a local DISPLAY;
-#   * TCP X displays (a documented gap, README Known gaps): a second
-#     Xwayland :6 that also listens on TCP. Landlock keeps x11 = "deny"
+#   * TCP X displays (a documented gap, docs/security-tradeoffs.md 2.2): a
+#     second Xwayland :6 that also listens on TCP. Landlock keeps x11 = "deny"
 #     apps off its abstract socket, not off 127.0.0.1:6006: denyhome (deny,
 #     network, --filesystem=home) can read the cookie and gets X11 over
 #     TCP, denynet (no home) is refused by the X server for lack of the

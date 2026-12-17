@@ -67,8 +67,8 @@ launcher = CASE["launcher"]
 
 # --- outputs -----------------------------------------------------------------
 # Outputs the wrapper does not build are inert mirrors (wrapPackage.nix
-# inertOutput, security audit 2026-12-16): only links into the original's
-# documentation, header, build-metadata and debug trees.
+# inertOutput): only links into the original's documentation, header,
+# build-metadata and debug trees.
 INERT_TREES = {
     "share/man",
     "share/info",
@@ -406,8 +406,8 @@ else:
                     err(f"{sub}/{n} has no X-Flatpak")
         # units and drop-ins: every command line naming a group store path
         # goes through the launcher; units of a group (rewritten files or
-        # links into a group) run nothing else outside it either (escape
-        # review D2), and none is enabled by a .wants/.requires link.
+        # links into a group) run nothing else outside it either, and none is
+        # enabled by a .wants/.requires link.
         for ud in UNIT_DIRS:
             d = os.path.join(wpath, ud)
             for dirpath, _dn, filenames in os.walk(d, followlinks=True):
@@ -445,7 +445,6 @@ else:
                                 " does not go through the launcher"
                             )
         # code that unsandboxed host programs load from every profile
-        # (escape review D3)
         for t in HOST_LOADED:
             for top in [t] if not t.endswith("*") else _glob_prefix(wpath, t[:-1]):
                 d = os.path.join(wpath, top)

@@ -89,7 +89,7 @@ rec {
     flatpak with its arguments unchanged.
     To keep it off and silence this warning, set
       security.flatnix.flatpakShim.enable = false;
-    See README.md, "Background apps, autostart and launchers".
+    See docs/desktop-integration.md, "Background apps, autostart and launchers".
   '';
 
   # Standalone Home Manager, after installPackages (the shim is then in the
