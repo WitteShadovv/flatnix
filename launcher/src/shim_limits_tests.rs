@@ -95,7 +95,7 @@ fn index_refusals() {
     let idx = |name: &str| store.join(format!("0000000000000000000000000000000{}-index/apps.json", name));
     let load = |p: &std::path::Path| {
         let mut warns = vec![];
-        let r = load_index(&c, p.to_str().unwrap(), &mut |m| warns.push(m));
+        let r = load_index(&c.store_dir, p.to_str().unwrap(), &mut |m| warns.push(m));
         (r.map(|i| i.schema_version), warns)
     };
     let write = |p: &std::path::Path, body: &str| {
