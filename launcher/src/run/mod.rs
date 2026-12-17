@@ -9,6 +9,7 @@
 // Copyright © 2014-2019 Red Hat, Inc) as adapted by
 // docs/architecture.md 6.3 (sections A-P below).
 
+pub mod appdata;
 pub mod bwrap;
 pub mod cli;
 pub mod env;
@@ -523,10 +524,10 @@ fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
 }
 
-/// [+] The `--tmpfs` that keeps the runtime override directory masked
-/// below a bind of one of its parents (`src` at `dest`), as export_context
-/// masks it below a filesystem grant (security audit 2026-12-16): an
-/// extraBinds entry `~/.local/share` must not show it read-write.
+/// [+] The `--tmpfs` that keeps the runtime override directory masked below a
+/// bind of one of its parents (`src` at `dest`), as export_context masks it
+/// below a filesystem grant: an extraBinds entry `~/.local/share` must not
+/// show it read-write.
 fn overrides_mask_below(h: &Host, src: &str, dest: &str) -> Option<String> {
     let ov = user_overrides_real(h)?;
     let src_real = util::realpath(src)?;
@@ -719,7 +720,7 @@ fn prepare_full(
     // [+] An app ID that only the package claims (no corroborated Flathub
     // match, no explicit appId) must not take over an installed Flatpak's
     // identity: ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and its portal
-    // permission-store entries (escape review D5).
+    // permission-store entries.
     if profile.match_.source != "flathub" && profile.match_.method != "override" {
         if let Some(dir) = installed_flatpak(&app_id, &flatpak_installations(&h.data_home)) {
             return Err(Error::setup(format!(
@@ -773,9 +774,8 @@ fn prepare_full(
     let mut session = portal::Session::default();
     // [+] The session proxy lets the app own `<appId>.*`. For an ID only
     // the package chose, nobody else may own a name there now: that would
-    // let the app talk to (or replace) a host service or another app
-    // (security audit 2026-12-16; reserved namespaces are refused when the
-    // profile is loaded).
+    // let the app talk to (or replace) a host service or another app.
+    // Reserved namespaces are refused when the profile is loaded.
     if !dry && profile.match_.source != "flathub" && profile.match_.method != "override" {
         if let Some(name) = portal::foreign_name_in_subtree(&mut session, &app_id) {
             return Err(Error::setup(format!(
@@ -926,7 +926,7 @@ fn prepare_full(
     let mut theming_plan = HostThemingPlan::default();
     if host_theming {
         // The host's values (bw.env is the filtered host environment), only
-        // narrowed by the app's own (security review F2).
+        // narrowed by the app's own.
         let var = |k: &str| bw.env.get(k).map(String::as_str);
         let app = |k: &str| ctx.env.get(k).map(Option::as_deref);
         let sel = qttheme::Selection::from_host(
@@ -1002,6 +1002,39 @@ fn prepare_full(
             bw.set_env("TERMINFO", t);
         }
     }
+
+    // eol-rebase data migration (run/appdata.rs, Flatpak's previous_ids):
+    // before the data dir is created, so an app that Flathub renamed finds
+    // the data it kept under its old ID.
+    let previous_app_id_dirs = match (&cli_st, &profile.match_.eol_rebased_from) {
+        (None, Some(old)) => {
+            let installs = flatpak_installations(&h.data_home);
+            let o = appdata::migrate(
+                &format!("{}/.var/app", h.home),
+                &app_id,
+                std::slice::from_ref(old),
+                !dry,
+                &|id| installed_flatpak(id, &installs).is_some(),
+            );
+            for w in &o.warnings {
+                crate::warn(w);
+            }
+            if let Some((from, to)) = &o.moved {
+                crate::warn(&format!(
+                    "{} was renamed {} on Flathub (end-of-life rebase): moved its data {} to {} and left a symlink",
+                    old, app_id, from, to
+                ));
+            }
+            for id in &o.skipped_foreign {
+                crate::debug(&format!(
+                    "eol-rebase: {} is installed as a Flatpak; its ~/.var/app/{} is neither moved nor shared",
+                    id, id
+                ));
+            }
+            o.expose
+        }
+        _ => Vec::new(),
+    };
 
     // Data dir (flatpak_ensure_data_dir).
     let app_dir_fd = if dry {
@@ -1191,7 +1224,7 @@ fn prepare_full(
     } else if bwrap_unprivileged {
         if userns {
             // [+] cli allowUserNamespaces (I4 exception, docs/cli-sandbox.md 5.10),
-            // or a GUI app's options.userNamespaces (README "Firefox-based browsers")
+            // or a GUI app's options.userNamespaces (docs/apps.md, "Firefox-based browsers")
             bw.add(&["--unshare-user"]);
         } else {
             bw.add(&["--unshare-user", "--disable-userns"]);
@@ -1548,7 +1581,16 @@ fn prepare_full(
     // exports (flatpak_context_get_exports_full)
     let mut ex = Exports::new(export_guard(&h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
+    let (xdg_dirs_conf, home_access) = export_context(
+        &ctx,
+        &mut ex,
+        &h,
+        &special,
+        &app_id_dir,
+        &previous_app_id_dirs,
+        is_cli,
+        !dry,
+    );
     if let Some(c) = &cli_st {
         // [+] The project root, read-write at its real path (C1 checked),
         // bound from the fd the checks ran on.
@@ -1664,8 +1706,7 @@ fn prepare_full(
     // [+] Host paths the exports hide (export_context): the permission
     // override directory and Flatpak's user directory. The mirror binds
     // below show xdg-* subpaths a second time, at the app's own XDG
-    // directories, so they get the same refusal and mask there (security
-    // audit 2026-12-16).
+    // directories, so they get the same refusal and mask there.
     let hidden: Vec<String> = [
         format!("{}/flatnix/overrides", h.data_home),
         std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
@@ -2006,7 +2047,7 @@ fn prepare_full(
     if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
         // Bind sources are fds opened below the project root without
         // following a link, so a link swapped in after the check cannot
-        // redirect a bind (security review, low finding).
+        // redirect a bind.
         let root_fd = if dry { None } else { Some(&c.root_fd) };
         for (i, m) in c.mounts.iter().enumerate() {
             match m {
@@ -2680,12 +2721,12 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
     v
 }
 
-/// [+] Store paths that a toolkit configuration may not bring into a
-/// sandbox (security review F3): those of the host's Nix profiles (every
-/// generation link in the profile directories, the system's, the user's),
-/// of the running and booted system and of its /etc tree (`/etc/static`),
-/// and any store path that is a profile (has a profile manifest). Their
-/// closures list the host's packages and configuration.
+/// [+] Store paths that a toolkit configuration may not bring into a sandbox:
+/// those of the host's Nix profiles (every generation link in the profile
+/// directories, the system's, the user's), of the running and booted system and
+/// of its /etc tree (`/etc/static`), and any store path that is a profile (has
+/// a profile manifest). Their closures list the host's packages and
+/// configuration.
 fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
     let state_home = std::env::var("XDG_STATE_HOME")
         .ok()
@@ -3117,9 +3158,10 @@ pub fn flatpak_installations(data_home: &str) -> Vec<String> {
     v
 }
 
-/// The runtime-dir paths no export may reach (README "runtime-dir guard"),
-/// under both the real and the logical `$XDG_RUNTIME_DIR`. Shared with
-/// `--file-access` (run/info.rs).
+/// The runtime-directory paths no export may reach (the runtime-directory
+/// guard, docs/flatpak-comparison.md, "Different from Flatpak"), under both
+/// the real and the logical `$XDG_RUNTIME_DIR`. Shared with `--file-access`
+/// (run/info.rs).
 fn export_guard(h: &Host) -> Vec<String> {
     [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
         .iter()
@@ -3233,7 +3275,7 @@ fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::
 /// app installs its icons, and not a directory the profile merged from
 /// several packages). Mounted under /run/host/profile-share, so that themes
 /// installed with Home Manager or `nix profile` apply in the sandbox without
-/// exposing the profile's package list (parity review D1 / probe F1).
+/// exposing the profile's package list (tests/probe/PARITY.md, F1).
 fn profile_icon_themes(d: &str) -> Vec<(String, String)> {
     theming::profile_entries(d, "icons", &theming::LinkPolicy::new(Vec::new()), |name, real| {
         name != "hicolor" && name != "locolor" && util::is_regular(&format!("{}/index.theme", real))
@@ -3333,14 +3375,11 @@ fn alsa_entries() -> Vec<(String, String)> {
 
 /// [+] Bind a directory of the user's that a sandboxed app may be allowed
 /// to write (the font directories, the fontconfig cache, the icon
-/// directory) read-only at `dest`. Flatpak binds these by path, so bwrap
-/// follows whatever symlink is there at launch: an app with `xdg-cache`
-/// could replace `~/.cache/fontconfig` with a link to the session bus
-/// socket or to `$HOME` and get it mounted in the next sandbox (security
-/// audit 2026-12-16). As host theming does (ThemeBinds), the path itself
-/// may be a symlink only into the store; the target is opened without
-/// following symlinks and bound by fd, must be a directory, and nothing
-/// in, below or above the runtime directory is mounted.
+/// directory) read-only at `dest`. As with host theming (ThemeBinds), the
+/// path itself may be a symlink only into the store; the target is opened
+/// without following symlinks and bound by fd, must be a directory, and
+/// nothing in, below or above the runtime directory is mounted. So a link
+/// an app planted there cannot choose what the next sandbox mounts.
 fn bind_user_dir(bw: &mut Bwrap, binds: &mut ThemeBinds, src: &str, dest: &str) -> bool {
     let (Some(st), Some(real)) = (util::lstat(src), util::realpath(src)) else {
         return false;
@@ -3446,12 +3485,15 @@ fn realpath_existing_prefix(path: &str) -> String {
 
 /// `flatpak_context_export` + the default dirs of
 /// `flatpak_context_get_exports_full`. Returns (xdg_dirs_conf, home_access).
+// flatpak_context_export's arguments, plus the cli and dry-run switches
+#[allow(clippy::too_many_arguments)]
 fn export_context(
     ctx: &Context,
     ex: &mut Exports,
     h: &Host,
     special: &BTreeMap<String, String>,
     app_id_dir: &str,
+    previous_app_id_dirs: &[String],
     is_cli: bool,
     do_create: bool,
 ) -> (String, bool) {
@@ -3638,6 +3680,13 @@ fn export_context(
     } else if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, app_id_dir) {
         log(FsMode::ReadWrite, app_id_dir, &e);
     }
+    // the directories of the IDs the app was rebased from (run/appdata.rs;
+    // flatpak_context_export's extra_app_id_dirs)
+    for d in previous_app_id_dirs {
+        if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, d) {
+            log(FsMode::ReadWrite, d, &e);
+        }
+    }
     // include_default_dirs
     let user_flatpak = std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home));
     if let Err(e) = ex.add_path_tmpfs(&user_flatpak) {
@@ -3668,10 +3717,9 @@ fn export_context(
 mod tests {
     use super::*;
 
-    /// Security review F1: a theme entry checked as a real directory and
-    /// swapped for a symlink (to the runtime directory) before the mount is
-    /// not mounted; the checked one is bound by fd, never by path.
-    /// Security audit 2026-12-16: the user font, font cache and icon
+    /// A theme entry checked as a real directory and swapped for a symlink (to
+    /// the runtime directory) before the mount is not mounted; the checked one
+    /// is bound by fd, never by path. The user font, font cache and icon
     /// directories are bound by fd, never through a link out of the store.
     #[test]
     fn user_dir_binds_refuse_planted_links() {
@@ -3703,8 +3751,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Security audit 2026-12-16: the mirror of an xdg-* subpath grant at
-    /// the app's own XDG directory follows the exports' rules.
+    /// The mirror of an xdg-* subpath grant at the app's own XDG directory
+    /// follows the exports' rules.
     #[test]
     fn xdg_mirror_refusals() {
         let base = "/home/u/.local/share";

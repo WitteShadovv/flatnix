@@ -659,9 +659,9 @@ class Resolution(unittest.TestCase):
 
     def test_corroboration(self):
         # flatnix: a desktop/metainfo ID match is adopted only when the
-        # package's program names agree with the Flathub app (escape review
-        # D1: a package shipping another app's desktop ID must not get its
-        # identity and grants).
+        # package's program names agree with the Flathub app: a package
+        # shipping another app's desktop ID must not get its identity and
+        # grants.
         good = dict(desktop_ids=["org.example.Good.desktop"])
         res = self.r(program_names=["good-app", "pkg"], **good)
         self.assertEqual((res["appId"], res["method"]), ("org.example.Good", "desktop-id"))
@@ -671,7 +671,7 @@ class Resolution(unittest.TestCase):
         self.assertTrue(self.db.corroborated("com.unique.Zapper", ["zapper"]))  # byBinary
         self.assertFalse(self.db.corroborated("org.example.Good", ["evil", "pkg"]))
         # uncorroborated: a candidate only, and the Flathub ID is not taken
-        # as the package's own ID either (escape review D5)
+        # as the package's own ID either
         res = self.r(program_names=["evil"], pname="evil", **good)
         self.assertEqual(
             (res["appId"], res["method"], res["matched"]),
@@ -692,6 +692,95 @@ class Resolution(unittest.TestCase):
         p = self.db.provenance("org.example.Good")
         self.assertEqual(p["dbRef"], "app/org.example.Good/x86_64/stable")
         self.assertEqual(p["dbCommit"], "a" * 64)
+
+
+class UpdateTrust(unittest.TestCase):
+    """docs/updates.md: the report's Flathub database lines and EOL notes."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def test_eol_notice(self):
+        from types import SimpleNamespace as NS
+
+        plan = NS(db=self.db)
+        g = NS(
+            passthrough=None, app_id="org.example.New", res={"eolRebasedFrom": "org.example.Old"}
+        )
+        self.assertEqual(
+            W.Plan.eol_notice(plan, g),
+            {"message": None, "rebasedFrom": "org.example.Old", "rebasedMessage": "renamed"},
+        )
+        # an end-of-life entry without a rebase
+        g = NS(passthrough=None, app_id="org.example.Old", res={"eolRebasedFrom": None})
+        self.assertEqual(W.Plan.eol_notice(plan, g), {"message": "renamed"})
+        g = NS(passthrough=None, app_id="org.example.Good", res={"eolRebasedFrom": None})
+        self.assertIsNone(W.Plan.eol_notice(plan, g))
+        g = NS(passthrough="excluded", app_id="org.example.Old", res={})
+        self.assertIsNone(W.Plan.eol_notice(plan, g))
+
+    def test_eol_report_flags(self):
+        from flatnix_mkprofile.cli import _row_lines, eol_flags
+
+        g = {
+            "appId": "org.example.New",
+            "method": "desktop-id",
+            "source": "flathub",
+            "eol": {"message": None, "rebasedFrom": "org.example.Old", "rebasedMessage": "renamed"},
+        }
+        (note,) = eol_flags(g)
+        self.assertIn("Flathub renamed org.example.Old to org.example.New", note)
+        self.assertIn("(end-of-life rebase: renamed)", note)
+        self.assertIn("~/.var/app/org.example.Old moves to ~/.var/app/org.example.New", note)
+        (note,) = eol_flags({"appId": "a.b.C", "eol": {"message": "gone"}})
+        self.assertTrue(note.startswith("NOTE: end-of-life on Flathub: gone"), note)
+        self.assertEqual(eol_flags({"appId": "a.b.C", "eol": None}), [])
+        self.assertEqual(
+            eol_flags({"appId": "a.b.C", "eol": {"message": "x"}, "passthrough": "x"}), []
+        )
+        row = {"package": "new-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn("Flathub renamed", "\n".join(_row_lines(row)))
+
+    def test_database_lines(self):
+        from flatnix_mkprofile.cli import database_json, database_lines
+
+        meta = os.path.join(FIXDB, "flathub-permissions.meta.json")
+        self.assertEqual(database_lines(None), [])
+        self.assertEqual(
+            database_lines({"meta": meta, "age": None}),
+            ["Flathub database: generated 2026-01-01T00:00:00Z"],
+        )
+        age = {
+            "days": 120,
+            "reference": "2026-05-01",
+            "referenceSource": "nixpkgs",
+            "maxDays": 90,
+            "stale": True,
+        }
+        lines = database_lines({"meta": meta, "age": age})
+        self.assertEqual(
+            lines[0],
+            "Flathub database: generated 2026-01-01T00:00:00Z; 120 days older than"
+            " 2026-05-01 (nixpkgs)",
+        )
+        self.assertIn("CHECK: older than security.flatnix.databaseMaxAgeDays = 90", lines[1])
+        lines = database_lines({"meta": meta, "age": age | {"days": 10, "stale": False}})
+        self.assertEqual(len(lines), 1)
+        lines = database_lines({"meta": meta, "age": age | {"days": -5, "stale": False}})
+        self.assertIn("; 5 days newer than 2026-05-01", lines[0])
+        lines = database_lines({"meta": meta, "age": {"days": None, "referenceSource": "none"}})
+        self.assertIn("age unknown", lines[0])
+        # an unreadable meta file does not break the report
+        self.assertIn("generated unknown", database_lines({"meta": "/nonexistent", "age": None})[0])
+        self.assertEqual(
+            database_json({"meta": meta, "age": None}),
+            {"generated": "2026-01-01T00:00:00Z", "age": None},
+        )
 
 
 class EnvAndPaths(unittest.TestCase):
@@ -719,7 +808,7 @@ class EnvAndPaths(unittest.TestCase):
     def test_entry_differs(self):
         """A launcher named like a Home Manager xdg.desktopEntries entry is
         the configuration's only if it says what the configuration wrote
-        (security review: the derivation name is the package's own)."""
+        (the derivation name is the package's own choice)."""
         from flatnix_mkprofile.keyfile import KeyFile
         from flatnix_mkprofile.wrap import Plan
 
@@ -890,9 +979,10 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(spawn_off_check({"appId": "org.x.A", "spawn": "all"}, off))
 
     def test_user_namespaces_opt_in(self):
-        # README "Firefox-based browsers": apps.<name>.allowUserNamespaces,
-        # by app ID or package name key; nothing sets it on its own (a Gecko
-        # engine alone does not), and it excludes zypak.
+        # docs/apps.md, "Firefox-based browsers":
+        # apps.<name>.allowUserNamespaces, by app ID or package name key;
+        # nothing sets it on its own (a Gecko engine alone does not), and it
+        # excludes zypak.
         from types import SimpleNamespace
 
         from flatnix_mkprofile.wrap import BuildError, Plan
@@ -1066,7 +1156,7 @@ class EnvAndPaths(unittest.TestCase):
 
 
 class FhsMode(unittest.TestCase):
-    """architecture.md 5.10 (review of feat/fhs-env: F1, F2, F4)."""
+    """FHS mode (architecture.md 5.10)."""
 
     def plan(self, fhs_env):
         from flatnix_mkprofile.wrap import Plan
@@ -1780,8 +1870,8 @@ class DisplayPolicyLayer(unittest.TestCase):
 
     def test_no_toolkit_settings(self):
         """The policy adds no per-toolkit variables or arguments and no
-        wayland grant for a detected Electron/Chromium runtime (owner rule:
-        no per-tool knowledge, wayland-only.md 0)."""
+        wayland grant for a detected Electron/Chromium runtime (no per-tool
+        knowledge, wayland-only.md 0)."""
         for kind in ("electron", "chromium"):
             g, layers, perms = self.build(kind=kind)
             self.assertFalse(any(ln.startswith("nix-ozone") for ln in layers), layers)
@@ -1868,7 +1958,7 @@ class DisplayPolicyLayer(unittest.TestCase):
             line,
         )
         self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
-        # the effective policy, not only the mode (review of 5d3d40f, 4)
+        # the effective policy, not only the mode
         self.assertIn('its profile gets x11 = "flatpak" instead of wayland-preferred', line)
         # ... and removed without it (fail-closed)
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
@@ -1920,7 +2010,7 @@ class DisplayPolicyLayer(unittest.TestCase):
 class UserHomeGrants(unittest.TestCase):
     """build_permissions: the writable home grants that apps.<name> entries
     add are listed (userHomeGrants) and the report marks them CHECK
-    (README.md, "Sharing data with unsandboxed programs")."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs")."""
 
     def build(self, overrides):
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
@@ -2187,9 +2277,10 @@ class CliWrapper(unittest.TestCase):
         self.assertEqual((opts["landlock"], opts["hostTheming"]), ("off", False))
 
     def test_project_options_are_generic(self):
-        # the owner's rule: no tool's configuration files or layout in the
-        # builder (no git configuration, no repository layout). The one
-        # exception, the default of protectHostExecuted, is a Nix default
+        # no per-tool knowledge (docs/cli-sandbox.md 2): no tool's
+        # configuration files or layout in the builder (no git
+        # configuration, no repository layout). The one exception, the
+        # default of protectHostExecuted, is a Nix default
         # (lib/cli-host-executed.nix) that reaches the builder as data.
         cli = WC.plan(*self.full_spec())["profile"]["cli"]
         self.assertEqual(
@@ -2364,8 +2455,8 @@ class DesktopComponentSignals(unittest.TestCase):
         self.assertEqual(D.merge_ranges([(60, 10), (3, 0)], 50), [])
 
     def test_crafted_sections_scan_fast(self):
-        """4095 .rodata sections over a 16 MiB file (security review H4):
-        every byte is searched once."""
+        """4095 .rodata sections over a 16 MiB file: every byte is searched
+        once."""
         import struct
         import time
 
@@ -2519,9 +2610,9 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(self.scan(prog), ([prog, real], True))
 
     def test_own_package_any_elf(self):
-        """Review of 03fc0ce, issue 1: a vendor build whose script starts
-        the real program by a relative path ("$HERE/brave") under opt/ or
-        share/, outside lib/: every ELF file of the app's own package."""
+        """A vendor build whose script starts the real program by a
+        relative path ("$HERE/brave") under opt/ or share/, outside lib/:
+        every ELF file of the app's own package."""
         script = self.put("b-app/bin/app", b'#!/bin/sh\nexec "$HERE/app" "$@"\n')
         self.put("b-app/share/doc/README", b"xdg_wm_base\n", 0o644)  # not ELF
         self.put("b-app/opt/vendor/app/data.bin", _elf64(rodata=b"\0"), 0o644)  # no x, no .so
@@ -2549,9 +2640,8 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(s._package_files(root, False), ([ok], True))
 
     def test_depth_cut_only_hides_candidates(self):
-        """Review of 5d3d40f: a tree deeper than the depth bound with no
-        file the search would read (Python sources, javadoc) is no cut;
-        one with such a file is."""
+        """A tree deeper than the depth bound with no file the search would
+        read (Python sources, javadoc) is no cut; one with such a file is."""
         s = D.ExecScanner(store=self.store)
         prog = self.put("d-app/bin/app", _elf64(rodata=b"\0"))
         deep = "d-app/" + "d/" * (D.OWN_DEPTH + 2)
@@ -2565,11 +2655,11 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(s._package_files(self.store + "d-app", True), ([prog], True))
 
     def test_named_library_dirs(self):
-        """Review of 5d3d40f, finding 1: a Qt 5 app's Wayland platform
-        plugin is only on QT_PLUGIN_PATH, in its wrapper. The shared
-        objects under a lib/ directory a wrapper names, and a library it
-        names, are searched; a share/ directory is not, nor the RUNPATH
-        strings of an ELF file that is no binary wrapper."""
+        """A Qt 5 app's Wayland platform plugin is only on QT_PLUGIN_PATH,
+        in its wrapper. The shared objects under a lib/ directory a wrapper
+        names, and a library it names, are searched; a share/ directory is
+        not, nor the RUNPATH strings of an ELF file that is no binary
+        wrapper."""
         h = "a" * 16 + "b" * 16  # a store hash
         plug = self.put(
             h + "-qtwl/lib/qt/plugins/shell/libxdg-shell.so",
@@ -2624,8 +2714,7 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(self.scan(), (None, True))
 
     def test_plugins_bounded(self):
-        """Review of 03fc0ce, issue 3: a bound that cuts the search makes
-        it incomplete."""
+        """A bound that cuts the search makes it incomplete."""
         prog = self.put("a-app/bin/app", _elf64(rodata=b"\0"))
         for i in range(D.MAX_PLUGINS + 5):
             self.put(f"a-app/lib/p/lib{i:05d}.so", b"not elf", 0o644)
@@ -2648,9 +2737,9 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(self.scan(prog), (None, True))
 
     def test_byte_budget_not_cached(self):
-        """Review of 03fc0ce, issue 2: a file cut short by the scan's byte
-        budget is no final answer for a later app of the same build, and
-        the search that hit the budget is incomplete."""
+        """A file cut short by the scan's byte budget is no final answer
+        for a later app of the same build, and the search that hit the
+        budget is incomplete."""
         pad = b"\0" * 600
         b_prog = self.put("b-app/bin/app", _elf64(rodata=pad + b"xdg_wm_base\0"))
         a_prog = self.put("a-app/bin/app", _elf64(rodata=pad + b"\0"))
@@ -2845,7 +2934,7 @@ class EngineSignals(unittest.TestCase):
 
     def test_named_only_does_not_count(self):
         # a host the wrapper only names (an environment value, an argument)
-        # is not a program the group runs (review of 3d83f36, issue 2)
+        # is not a program the group runs
         self.assertIsNone(
             self.detect([self.hit("/nix/store/c/libexec/c/c", self.HOST, exec_=False)])
         )
@@ -2882,7 +2971,7 @@ class EngineSignals(unittest.TestCase):
         # their own, not NAME=value (a superset)
         img = f"\0{P}\0X={Q}\0--b={Q}\0".encode()
         self.assertEqual(T(img, False), {P.encode()})
-        # with it (review of 5d3d40f, finding 2): its first argument only,
+        # with it: its first argument only,
         # not a --set-default value that setenv() gets as a string of its own
         img = f"\0{P}\0{Q}\0\nmakeCWrapper '{P}' \\\n    --set-default 'H' '{Q}'\n".encode()
         self.assertEqual(T(img, False), {P.encode()})
@@ -2906,8 +2995,9 @@ class EngineSignals(unittest.TestCase):
             self.assertTrue(G.is_program(os.path.realpath(sys.executable)))
 
 
-class Audit20261216(unittest.TestCase):
-    """Regressions of the security audit of 2026-12-16."""
+class EscapeRegressions(unittest.TestCase):
+    """Regression tests for sandbox escapes: reserved app ID namespaces,
+    desktop-shell bus names, repeated desktop groups and systemd units."""
 
     def setUp(self):
         self.db = A.Database(
@@ -3088,15 +3178,15 @@ class Audit20261216(unittest.TestCase):
         )
         self.assertIs(res, False)
         # a prefix drop-in reaches host units too, even if the group ships a
-        # unit of that name (review of the 2026-12-16 fixes)
+        # unit of that name
         (text, why), _d = self.unit(
             "[Unit]\nDescription=x\n", dropin_of="app-.service", units=("app-.service",)
         )
         self.assertIsNone(text)
 
     def test_unit_socket_paths_removed(self):
-        """systemd replaces whatever is at a socket path (review of the
-        2026-12-16 fixes): only ports and abstract sockets are kept."""
+        """systemd replaces whatever is at a socket path: only ports and
+        abstract sockets are kept."""
         (text, _w), dropped = self.unit(
             "[Socket]\nListenStream=%t/ssh-agent\nListenStream=/home/u/.bashrc\n"
             "ListenDatagram=%h/x\nListenStream=@io.example.A\nListenStream=127.0.0.1:8080\n"

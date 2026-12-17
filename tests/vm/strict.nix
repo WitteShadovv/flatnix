@@ -17,7 +17,7 @@
 #     app ID, through the per-user profile) and `--file-access` show the
 #     result;
 #   * an app ID the package picked itself is refused once a real Flatpak
-#     with that ID is installed (escape review D5);
+#     with that ID is installed;
 #   * runtime overrides (roadmap-v2.md section 5, enabled here): user
 #     override files are applied, a bad one aborts the launch, and an app
 #     with home access (and an explicit grant of the directory) can neither
@@ -63,7 +63,7 @@ in
           # refused before anything is created inside the directory
           "--filesystem=xdg-data/flatnix/overrides/vmtest-sub:create"
           # a parent: Flatpak also binds it at the app's own $XDG_DATA_HOME,
-          # where the directory must stay masked (security audit 2026-12-16)
+          # where the directory must stay masked
           "--filesystem=xdg-data/flatnix"
         ];
         runtimeOverrides = true;
@@ -233,7 +233,7 @@ in
               check(sh(f"stat -c %a {OVR}").strip() == "700", "override dir is not 0700")
               alice(f"rm -f {OTHER}")
 
-          with subtest("an app ID of an installed Flatpak is refused (escape D5)"):
+          with subtest("an app ID of an installed Flatpak is refused"):
               orun, oprof_path, _ = wrapper_script(f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-ownid-check")
               oprof = read_json(oprof_path)
               OID = "io.github.flatnixvmtest.OwnId"

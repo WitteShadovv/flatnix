@@ -338,7 +338,7 @@ in
 
           with subtest("no Qt configuration for an app without Qt, whatever QT_QPA_PLATFORMTHEME says"):
               # directories are named by the keys of the Qt plugins chosen for
-              # the app, never by a variable alone (security review F2)
+              # the app, never by a variable alone
               res = themecheck(f"QT_QPA_PLATFORMTHEME=qt5ct {CHECK_BIN}", "qt")
               qt = res["config"]["qt5ct"]
               check(not qt["exists"], f"qt5ct mounted for an app without Qt: {qt}")
@@ -379,7 +379,7 @@ in
                   f"gtk.css not bound from its final store target: {cfg4}",
               )
               check(not any(CFG["hmFiles"] in x for _, a in ops for x in a), "the home-manager-files tree is bound")
-              # security review F1: theme and configuration entries from the
+              # theme and configuration entries from the
               # home are bound by fd (opened without following links), never
               # by a path bwrap would resolve again
               def theming_dest(d: str) -> bool:

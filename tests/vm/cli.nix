@@ -133,7 +133,8 @@ in
             extraPackages = [ pkgs.git ];
             envPassthrough = [ "MY_PASSTHROUGH" ];
             env.FIXED_VAR = "fixed";
-            # what a user sets to work on git checkouts (README); the
+            # what a user sets to work on git checkouts (docs/cli-sandbox.md,
+            # "Using CLI sandboxes"); the
             # repository's configuration and hooks are read-only by default
             # (protectHostExecuted)
             projectRootMarkers = [ ".git" ];
@@ -491,10 +492,9 @@ in
               alice(f"rmdir {HOME}/.git")
               status, out = rc_of(f"cd {HOME}/.var && agent ops '[[\"id\"]]'")
               soft(status == 125, f"~/.var as project: {status} {out!r}")
-              # security review: a directory every user can write holds
-              # other programs' sockets (a terminal multiplexer's ran a
-              # command on the host from a sandbox started in /tmp), and so
-              # does a directory that holds one (/var holds /var/tmp)
+              # a directory every user can write holds other programs'
+              # sockets, some of which run commands on the host, and so does
+              # a directory that holds one (/var holds /var/tmp)
               for d in ("/tmp", "/var/tmp"):
                   status, out = rc_of(f"cd {d} && agent ops '[[\"id\"]]'")
                   soft(status == 125 and "every user can write" in out, f"{d} as project: {status} {out!r}")
@@ -506,7 +506,7 @@ in
               soft(status == 0, f"own directory below /tmp: {status} {out!r}")
 
           with subtest("a planted link cannot choose the next project"):
-              # security review: a link the tool plants in its project
+              # a link the tool plants in its project
               # (`notes -> ~/.ssh`) must not make ~/.ssh the project when the
               # user later works in `notes`
               alice(f"ln -s {HOME}/.ssh {P}/notes && ln -s sub {P}/sublink")

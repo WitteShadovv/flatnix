@@ -90,7 +90,7 @@ let
     landlock = null;
     # opt-in only: any entry that sets it (architecture.md 6.7)
     dynamicLauncher = false;
-    # README "Firefox-based browsers": opt-in only, never set by flatnix
+    # docs/apps.md, "Firefox-based browsers": opt-in only, never set by flatnix
     allowUserNamespaces = false;
   };
 
@@ -486,8 +486,8 @@ let
   # environment.extraOutputsToInstall by default, and the original output
   # could carry anything (bin/, etc/xdg/autostart, share/dbus-1,
   # share/systemd, share/applications) unwrapped into the system profile
-  # (security audit 2026-12-16; architecture.md 5.7). Built only when a
-  # profile selects the output, so wrapping still never realises it.
+  # (architecture.md 5.7). Built only when a profile selects the output, so
+  # wrapping still never realises it.
   inertOutput =
     package: o:
     let
@@ -821,6 +821,12 @@ let
         report = map entry packages;
         # { available; status; } of the module (docs/spawn.md 2.4), or null
         spawn = cfg.spawn or null;
+        # docs/updates.md 1: when the DB was generated; with the modules,
+        # its age against the nixpkgs date (modules/wrap.nix databaseAge)
+        database = {
+          meta = "${database}/share/flatnix/flathub-permissions.meta.json";
+          age = cfg.databaseAge or null;
+        };
         sections = map (s: {
           inherit (s) label;
           path = "${s.report}";

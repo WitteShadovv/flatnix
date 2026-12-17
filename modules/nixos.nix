@@ -52,8 +52,8 @@ let
   # option default, mkDefault included).
   spawnExplicit =
     options.security.flatnix.spawn.enable.highestPrio < (lib.mkOptionDefault null).priority;
-  # Owner decision D2a, option B (docs/spawn.md 2.4): with a system Flatpak
-  # and no choice made, Spawn for flatnix apps is off with a warning.
+  # With a system Flatpak and no choice made, Spawn for flatnix apps is off
+  # with a warning: flatnix gives way (docs/spawn.md 2.4, D2a).
   spawnYields = cfg.spawn.enable && flatpakEnabled && !intercept && !spawnExplicit;
   spawnWired = cfg.enable && cfg.spawn.enable && !spawnYields;
   spawnPortalPackage =
@@ -74,9 +74,9 @@ let
     variant = "nixos";
   };
 
-  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
-  # default without a system Flatpak; next to one, opt-in
-  # (`flatpakShim.enable = true`) and a warning while no choice is made.
+  # The `flatpak` shim (docs/architecture.md 6.15): on by default without a
+  # system Flatpak. Next to one it is opt-in (`flatpakShim.enable = true`),
+  # with a warning while no choice is made.
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && (if shimAsked == null then !flatpakEnabled else shimAsked);
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
@@ -235,6 +235,7 @@ let
   hookedPackages =
     config.environment.systemPackages
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
+  permissionsManifest = glue.permissionsManifest hookedPackages;
   candidates = glue.unwrapped hookedPackages;
   # NixOS `apps` entries also apply to every Home Manager user.
   hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
@@ -328,8 +329,8 @@ in
       environment.pathsToLink = [ "/share/flatnix" ];
     })
 
-    # flatnix-migrate (README.md, "Moving existing app data") and the app
-    # index it reads, for the system's and every user's apps.
+    # flatnix-migrate (docs/configuration.md, "Moving existing app data") and
+    # the app index it reads, for the system's and every user's apps.
     (mkIf (cfg.enable || hmEnabled) {
       environment.etc."flatnix/apps.json".source = appIndexFile;
       environment.systemPackages = [ (appIndex.migrate [ "/etc/flatnix/apps.json" ]) ];
@@ -342,7 +343,22 @@ in
     }
 
     (mkIf cfg.enable {
-      environment.systemPackages = cfg.extraPackagesToWrap;
+      environment.systemPackages = cfg.extraPackagesToWrap ++ [ glue.permissionsDiffTool ];
+
+      # docs/updates.md 2: the permissions of this generation's sandboxes,
+      # compared with the running system's on activation and by
+      # flatnix-permissions-diff.
+      environment.etc."flatnix/permissions.json".source = permissionsManifest;
+      system.build.flatnixPermissions = permissionsManifest;
+      system.activationScripts.flatnixPermissions = mkIf cfg.permissionChanges.onActivation {
+        # read-only: also shows the changes of `nixos-rebuild dry-activate`
+        supportsDryActivation = true;
+        text = ''
+          if [ -e /run/current-system ]; then
+            ${cfg.package}/bin/flatnix-permissions-diff --activation /run/current-system "$systemConfig" || true
+          fi
+        '';
+      };
 
       assertions = [
         # Forces type checking of every `apps.*` entry (option values are
@@ -393,10 +409,12 @@ in
       ++ map (e: {
         assertion = false;
         message = "security.flatnix: refused bind: ${e}";
-      }) glue.bindErrors;
+      }) glue.bindErrors
+      ++ glue.updateAssertions "/etc/flatnix/permissions.json";
 
       warnings =
-        lib.optional (!(config.xdg.portal.enable or false)) ''
+        glue.updateWarnings "/etc/flatnix/permissions.json"
+        ++ lib.optional (!(config.xdg.portal.enable or false)) ''
           security.flatnix: `xdg.portal.enable` is false. Sandboxed apps reach
           files, URIs, screenshots, etc. only through xdg-desktop-portal; under
           the strict default profile they cannot open or save any file outside

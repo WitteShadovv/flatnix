@@ -1048,17 +1048,16 @@ ESCAPE_BUS_NAMES = (
     # StartTransientUnit on the user manager
     "org.freedesktop.systemd1",
     # Desktop-shell and compositor services that run code or inject input
-    # for their caller (security audit 2026-12-16). Talking to a name
-    # reaches every interface of the connection that owns it, so the
-    # shell's own name is enough to reach its extension API. The other
-    # names these processes own on the same connection (mutter's
-    # org.gnome.Mutter.IdleMonitor, KScreenLocker's
+    # for their caller. Talking to a name reaches every interface of the
+    # connection that owns it, so the shell's own name is enough to reach its
+    # extension API. The other names these processes own on the same
+    # connection (mutter's org.gnome.Mutter.IdleMonitor, KScreenLocker's
     # org.freedesktop.ScreenSaver in kwin_wayland, plasmashell's
-    # org.freedesktop.Notifications, ...) are not dropped here: the
-    # launcher narrows a grant of one of them, from any layer, to that
-    # service's own object paths (launcher/src/run/proxy.rs
-    # SHARED_CONNECTIONS, architecture.md 6.7). Its escape names must be
-    # in this list (a launcher unit test checks).
+    # org.freedesktop.Notifications, cinnamon's org.cinnamon.ScreenSaver,
+    # ...) are not dropped here: the launcher narrows a grant of one of them,
+    # from any layer, to that service's own object paths
+    # (launcher/src/run/proxy.rs SHARED_CONNECTIONS, architecture.md 6.7).
+    # Its escape names must be in this list (a launcher unit test checks).
     # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
     "org.gnome.Shell",
     # Mutter remote desktop: keyboard and pointer input into any window
@@ -1315,7 +1314,7 @@ def strip_escape_grants(ctx, dropped):
 # to open arbitrary files), but listed in the manifest and the report as
 # `broadGrants` so that they can be narrowed with apps.<name>.permissions.
 # The whole configuration and data directories hold the PERSIST_LOCATIONS
-# too (security audit 2026-12-16).
+# too.
 BROAD_FILESYSTEMS = (
     "host",
     "host-os",
@@ -1340,12 +1339,12 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 
 
 # Filesystem grants that reach into the home directory, where unsandboxed
-# programs of the same configuration keep their data too (README.md,
-# "Sharing data with unsandboxed programs"). Which host program reads which
-# path is not known at build time, so every writable one an apps.<name>
-# entry adds is listed (`userHomeGrants`) and the report says CHECK.
-# xdg-run (the runtime directory) and the host-os/host-etc trees are not the
-# home directory.
+# programs of the same configuration keep their data too
+# (docs/configuration.md, "Sharing data with unsandboxed programs"). Which
+# host program reads which path is not known at build time, so every writable
+# one an apps.<name> entry adds is listed (`userHomeGrants`) and the report
+# says CHECK. xdg-run (the runtime directory) and the host-os/host-etc trees
+# are not the home directory.
 HOME_FILESYSTEMS = ("home", "host", "host-root")
 
 

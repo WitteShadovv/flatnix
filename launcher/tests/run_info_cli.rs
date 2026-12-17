@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // flatnix-run --show-permissions / --file-access as a program, and the
-// fail-closed handling of override files (README "Inspecting the effective
-// permissions"; docs/architecture.md 6.11, 6.16). Everything runs against a
-// throwaway HOME, XDG_RUNTIME_DIR and Flatpak directories.
+// fail-closed handling of override files (docs/troubleshooting.md,
+// "Inspecting the effective permissions"; docs/architecture.md 6.11, 6.16).
+// Everything runs against a throwaway HOME, XDG_RUNTIME_DIR and Flatpak
+// directories.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -259,6 +260,24 @@ fn file_access_answers_like_flatpak() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).ends_with("filesystems=~/Documents:ro;\n\n[Session Bus Policy]\norg.freedesktop.FileManager1=talk\norg.gtk.vfs.*=talk\nread-only\n"), "{}", stdout(&o));
+}
+
+#[test]
+fn file_access_includes_the_previous_id_of_a_renamed_app() {
+    let e = Env::new("renamed");
+    let home = e.home();
+    let old = format!("{}/.var/app/org.example.OldName", home);
+    std::fs::create_dir_all(&old).unwrap();
+    assert_eq!(e.access(&old), "hidden");
+    // a launch exposes the directory of the ID Flathub renamed the app
+    // from (run/appdata.rs); --file-access says so, and moves nothing
+    e.profile(|v| v["match"]["eolRebasedFrom"] = serde_json::json!("org.example.OldName"));
+    assert_eq!(e.access(&old), "read-write");
+    assert!(std::fs::symlink_metadata(&old).unwrap().is_dir());
+    assert!(!std::path::Path::new(&format!("{}/.var/app/{}", home, APP)).exists());
+    // not when the old ID is an installed Flatpak
+    std::fs::create_dir_all(e.p("fp-user/app/org.example.OldName/current")).unwrap();
+    assert_eq!(e.access(&old), "hidden");
 }
 
 #[test]

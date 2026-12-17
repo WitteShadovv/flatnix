@@ -314,9 +314,10 @@ def allowed_store_paths(profile: dict[str, Any]) -> set[str]:
     farms themselves), the LOCALE_ARCHIVE store root."""
     allowed = set(sh(f"cat {shlex.quote(profile['storeClosure'])}").split())
     allowed |= host_closures()
-    # The user's Nix profiles are not walked (probe F1): their packages must
-    # not show up under /nix/store; only their icon themes are mounted, at
-    # /run/host/profile-share/<n>/icons/<theme> (check_bwrap_argv).
+    # The user's Nix profiles are not walked (tests/probe/PARITY.md F1):
+    # their packages must not show up under /nix/store; only their icon
+    # themes are mounted, at /run/host/profile-share/<n>/icons/<theme>
+    # (check_bwrap_argv).
     allowed |= set(
         sh(
             f"{CFG['hostcheck']} icon-roots /run/current-system/sw/share/icons "

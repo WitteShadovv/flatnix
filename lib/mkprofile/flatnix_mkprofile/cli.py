@@ -323,6 +323,7 @@ GROUP_KEYS = (
     "passthrough",
     "escapeGrantsDropped",
     "broadGrants",
+    "eol",
     "userHomeGrants",
     "runtimeDirGrants",
     "innerSandboxDisabled",
@@ -402,11 +403,88 @@ def spawn_off_check(g, spawn):
     )
 
 
+def eol_flags(g):
+    """The report notes of a group whose Flathub entry is end-of-life or
+    was renamed (eol-rebase; docs/updates.md 3)."""
+    e = g.get("eol")
+    if not e or g.get("passthrough"):
+        return []
+    out = []
+    if e.get("rebasedFrom"):
+        out.append(
+            "NOTE: Flathub renamed {} to {} (end-of-life rebase{}); data in"
+            " ~/.var/app/{} moves to ~/.var/app/{} at the first launch".format(
+                e["rebasedFrom"],
+                g["appId"],
+                ": " + e["rebasedMessage"] if e.get("rebasedMessage") else "",
+                e["rebasedFrom"],
+                g["appId"],
+            )
+        )
+    if e.get("message"):
+        out.append(
+            "NOTE: end-of-life on Flathub: {}; its Flathub permissions are no"
+            " longer updated".format(e["message"])
+        )
+    return out
+
+
+def database_lines(db):
+    """The report's Flathub database lines (docs/updates.md 1): when the
+    DB was generated and, with the modules' reference date, how old it is.
+    `db`: {meta: path of flathub-permissions.meta.json, age: the modules'
+    databaseAge or None}, or None."""
+    if not db:
+        return []
+    meta = {}
+    try:
+        with open(db["meta"], encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    gen = meta.get("generated") or "unknown"
+    apps = (meta.get("counts") or {}).get("apps")
+    line = "Flathub database: generated {}{}".format(gen, f" ({apps} apps)" if apps else "")
+    age = db.get("age")
+    out = [line]
+    if age and age.get("days") is not None:
+        out[0] += "; {} days {} than {} ({})".format(
+            abs(age["days"]),
+            "older" if age["days"] >= 0 else "newer",
+            age["reference"],
+            age["referenceSource"],
+        )
+        if age.get("stale"):
+            out.append(
+                "    (CHECK: older than security.flatnix.databaseMaxAgeDays = {}: update"
+                " the flatnix input, e.g. `nix flake update flatnix`, or refresh the"
+                " database, see db/README.md)".format(age["maxDays"])
+            )
+    elif age is not None:
+        out[0] += "; age unknown (no reference date: {})".format(
+            age.get("referenceSource") or "none"
+        )
+    return out
+
+
+def database_json(db):
+    """report.json's `database`: the generation time and the age data."""
+    if not db:
+        return None
+    gen = None
+    try:
+        with open(db["meta"], encoding="utf-8") as f:
+            gen = json.load(f).get("generated")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {"generated": gen, "age": db.get("age")}
+
+
 def user_home_check(grants):
     """The CHECK of the writable home grants an apps.<name> entry added
-    (README.md, "Sharing data with unsandboxed programs"), or None. Which
-    unsandboxed program uses which path is not known at build time, so
-    every such grant is marked."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs"), or
+    None. Which unsandboxed program uses which path is not known at build
+    time, so every such grant is marked."""
     if not grants:
         return None
     by_option = {}
@@ -415,8 +493,8 @@ def user_home_check(grants):
     return (
         "CHECK: writable home grant added by {}: unsandboxed programs that use"
         " the same paths read what the sandboxed app writes there (configuration,"
-        " scripts, plugins: a way out of the sandbox); see README.md, Sharing data"
-        " with unsandboxed programs".format(
+        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
+        " Sharing data with unsandboxed programs".format(
             "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
         )
     )
@@ -424,9 +502,10 @@ def user_home_check(grants):
 
 def runtime_dir_check(grants):
     """The CHECK of the runtime-directory grants an apps.<name> entry added
-    (README.md, "Sharing data with unsandboxed programs"), or None. Which
-    socket there belongs to which host service, and what its protocol
-    allows, is not known at build time, so every such grant is marked."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs"), or
+    None. Which socket there belongs to which host service, and what its
+    protocol allows, is not known at build time, so every such grant is
+    marked."""
     if not grants:
         return None
     by_option = {}
@@ -436,7 +515,7 @@ def runtime_dir_check(grants):
         "CHECK: runtime-directory grant added by {}: the app can connect to the"
         " host sockets there even read-only; a host service that starts programs"
         " on request (a compositor's IPC socket) is a way out of the sandbox; see"
-        " README.md, Sharing data with unsandboxed programs".format(
+        " docs/configuration.md, Sharing data with unsandboxed programs".format(
             "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
         )
     )
@@ -600,7 +679,7 @@ def _row_lines(r, spawn=None):
                 "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
                 " active inside flatnix; its chroot and user/network/IPC"
                 " namespaces are unavailable (as on Flathub) unless"
-                " apps.<name>.allowUserNamespaces is set (README: Firefox-based browsers)"
+                " apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)"
             )
         if g.get("userNamespaces"):
             ident = g.get("userNamespacesIdentity") or []
@@ -611,13 +690,14 @@ def _row_lines(r, spawn=None):
                     "; with chroot it can also hide or forge its /.flatpak-info towards"
                     " services that identify a directly connected client by it (PipeWire"
                     " and its PulseAudio server, Wayland compositors without the security"
-                    " context), reached through: {} (README: Firefox-based browsers)".format(
+                    " context), reached through: {} (docs/apps.md: Firefox-based browsers)".format(
                         " ".join(ident)
                     )
                     if ident
                     else ""
                 )
             )
+        flags += eol_flags(g)
         if g.get("dynamicLauncher") and not g.get("passthrough"):
             # architecture.md 6.7: opt-in per app
             flags.append(
@@ -669,6 +749,8 @@ def cmd_report(argv):
     sections = attrs["flatnix"].get("sections") or []
     # the module's Spawn availability (docs/spawn.md 2.4), or None
     spawn = attrs["flatnix"].get("spawn")
+    # the Flathub DB's generation and age (docs/updates.md 1), or None
+    database = attrs["flatnix"].get("database")
     out = attrs["outputs"]["out"]
     rows = [_report_row(e) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
@@ -745,11 +827,11 @@ def cmd_report(argv):
         and g.get("launcher")
         and g["passthrough"] != "launcher:already-wrapped"
     ]
-    # One app ID used by sandboxed groups of different packages (security
-    # audit 2026-12-16): they share ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id>
-    # and the portals' permissions. Two unmatched packages with the same
-    # pname get the same synthesized ID; a package can also claim another's
-    # own ID. Two builds of one Flathub app (both corroborated) are expected.
+    # One app ID used by sandboxed groups of different packages: they share
+    # ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and the portals' permissions.
+    # Two unmatched packages with the same pname get the same synthesized ID;
+    # a package can also claim another's own ID. Two builds of one Flathub app
+    # (both corroborated) are expected.
     by_id = {}
     for r in rows:
         if r["decision"] != "wrapped":
@@ -774,6 +856,7 @@ def cmd_report(argv):
             {
                 "schemaVersion": 1,
                 "spawn": spawn,
+                "database": database_json(database),
                 "packages": rows,
                 "broadGrants": broad,
                 "userHomeGrants": user_home,
@@ -789,10 +872,11 @@ def cmd_report(argv):
     with open(os.path.join(out, "report.txt"), "w") as f:
         if spawn is not None:
             f.write(
-                "Spawn: {}\n\n".format(
-                    spawn.get("status") or ("on" if spawn["available"] else "off")
-                )
+                "Spawn: {}\n".format(spawn.get("status") or ("on" if spawn["available"] else "off"))
             )
+        f.write("".join(x + "\n" for x in database_lines(database)))
+        if spawn is not None or database:
+            f.write("\n")
         for r in rows:
             f.write("".join(x + "\n" for x in _row_lines(r, spawn)))
         # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):
@@ -830,8 +914,8 @@ def cmd_report(argv):
         if user_home:
             f.write(
                 "\nWritable home grants added by this configuration (CHECK: shared with"
-                " unsandboxed programs that use the same paths; README.md, Sharing data"
-                " with unsandboxed programs):\n"
+                " unsandboxed programs that use the same paths; docs/configuration.md,"
+                " Sharing data with unsandboxed programs):\n"
             )
             for u in user_home:
                 f.write(
@@ -844,8 +928,8 @@ def cmd_report(argv):
         if runtime_dir:
             f.write(
                 "\nRuntime-directory grants added by this configuration (CHECK: host"
-                " sockets the app can connect to; README.md, Sharing data with"
-                " unsandboxed programs):\n"
+                " sockets the app can connect to; docs/configuration.md, Sharing data"
+                " with unsandboxed programs):\n"
             )
             for u in runtime_dir:
                 f.write(

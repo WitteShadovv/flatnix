@@ -12,7 +12,7 @@
 # modules/home-environment.nix declares it without one). It is hooked
 # whatever `home-manager.useUserPackages` says, because with useUserPackages
 # the NixOS side only sees the aggregate `home-manager-path`, which the NixOS
-# hook deliberately leaves alone.
+# hook does not wrap.
 {
   config,
   options,
@@ -167,6 +167,17 @@ let
     defaultShell = cfg.cliShell.default;
   };
 
+  # docs/updates.md 1, 2: the database age and baseline checks. Inside NixOS
+  # with flatnix enabled the NixOS module makes them, unless this user has
+  # its own database or baseline.
+  ownUpdateChecks =
+    !insideNixOS
+    || !(osCfg.enable or false)
+    || cfg.database != osCfg.database
+    || cfg.databaseMaxAgeDays != osCfg.databaseMaxAgeDays
+    || cfg.permissionChanges != osCfg.permissionChanges;
+  hmManifestPath = "<generation>/flatnix-permissions.json (home-manager generations)";
+
   portalEnabled =
     (config.xdg.portal.enable or false) || (insideNixOS && (osConfig.xdg.portal.enable or false));
 
@@ -182,11 +193,11 @@ let
 
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
-  # it is added to home.packages by the `apply` below. `null`: it yields to
-  # a host flatpak found at run time (owner decision: opt-in next to
-  # Flatpak), and activation warns when there is one; when it serves
-  # flatnix apps, activation warns if the systemd user manager's PATH does
-  # not find it first.
+  # it is added to home.packages by the `apply` below. With `null` it yields
+  # to a host flatpak found at run time (next to Flatpak the shim is
+  # opt-in), and activation warns when there is one. When it serves flatnix
+  # apps, activation warns if the systemd user manager's PATH does not find
+  # it first.
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
@@ -198,9 +209,9 @@ let
       hostFlatpak = if shimAsked == true then "dispatch" else "yield";
     };
 
-  # flatnix-migrate (README.md, "Moving existing app data"). Inside NixOS the
-  # NixOS module installs it, and its /etc/flatnix/apps.json indexes
-  # home.packages. Standalone it is added by the `apply` below.
+  # flatnix-migrate (docs/configuration.md, "Moving existing app data").
+  # Inside NixOS the NixOS module installs it, and its /etc/flatnix/apps.json
+  # indexes home.packages. Standalone it is added by the `apply` below.
   migrateFor = wrapped: appIndex.migrate (indexesFor wrapped);
   applyPackages =
     ps:
@@ -281,8 +292,29 @@ in
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {
-          # On NixOS the system module already installs the NixOS list.
-          home.packages = cfg.extraPackagesToWrap;
+          home = {
+            # On NixOS the system module already installs the NixOS list.
+            packages =
+              cfg.extraPackagesToWrap
+              # inside NixOS with flatnix on, the system installs it
+              ++ lib.optional (!(insideNixOS && (osCfg.enable or false))) glue.permissionsDiffTool;
+
+            # docs/updates.md 2: the permissions of this generation's
+            # sandboxes, next to `home-files` in the generation, and the
+            # comparison with the previous generation on activation.
+            extraBuilderCommands = ''
+              ln -s ${glue.permissionsManifest config.home.packages} $out/flatnix-permissions.json
+            '';
+            activation.flatnixPermissions = lib.mkIf cfg.permissionChanges.onActivation {
+              after = [ "linkGeneration" ];
+              before = [ ];
+              data = ''
+                if [ -n "''${oldGenPath:-}" ]; then
+                  ${cfg.package}/bin/flatnix-permissions-diff --activation "$oldGenPath" "$newGenPath" || true
+                fi
+              '';
+            };
+          };
 
           # Forces type checking of every `apps.*` entry (values are lazy).
           assertions = [
@@ -310,17 +342,20 @@ in
           ++ map (e: {
             assertion = false;
             message = "security.flatnix: refused bind: ${e}";
-          }) glue.bindErrors;
+          }) glue.bindErrors
+          ++ lib.optionals ownUpdateChecks (glue.updateAssertions hmManifestPath);
 
           warnings =
-            # Standalone HM cannot see the system portal configuration, and inside
-            # NixOS with flatnix enabled the NixOS module already warns.
-            lib.optional (insideNixOS && !osCfg.enable && !portalEnabled) ''
-              security.flatnix: no xdg-desktop-portal is enabled (`xdg.portal.enable`
-              in NixOS and in Home Manager). Sandboxed apps reach files only through
-              the portal; under the strict default profile they cannot open or save
-              files outside ~/.var/app/<appId>.
-            ''
+            lib.optionals ownUpdateChecks (glue.updateWarnings hmManifestPath)
+            ++
+              # Standalone HM cannot see the system portal configuration, and inside
+              # NixOS with flatnix enabled the NixOS module already warns.
+              lib.optional (insideNixOS && !osCfg.enable && !portalEnabled) ''
+                security.flatnix: no xdg-desktop-portal is enabled (`xdg.portal.enable`
+                in NixOS and in Home Manager). Sandboxed apps reach files only through
+                the portal; under the strict default profile they cannot open or save
+                files outside ~/.var/app/<appId>.
+              ''
             ++ lib.optional (rawRefs != [ ]) ''
               security.flatnix: these programs are started by store path, bypassing the
               sandbox wrapper of the package installed in `home.packages`:
