@@ -23,12 +23,12 @@ or the bug report template, or a pull request that edits this page.
 
 | nixpkgs attribute | Flathub ID matched | status | evidence | notes |
 |---|---|---|---|---|
-| `chromium` | `org.chromium.Chromium` | VM-tested | `vm-zypak`, `vm-electron` | Runs for 20 s with a window in headless sway, with `--disable-gpu`. With Spawn (the default) it keeps Chromium's own sandbox through zypak; chrome://sandbox says "You are adequately sandboxed". Without Spawn it is not wrapped by default (README, "Known gaps"). |
+| `chromium` | `org.chromium.Chromium` | VM-tested | `vm-zypak`, `vm-electron` | Runs for 20 s with a window in headless sway, with `--disable-gpu`. With Spawn (the default) it keeps Chromium's own sandbox through zypak; chrome://sandbox says "You are adequately sandboxed". Without Spawn it is not wrapped by default ([Chromium and Electron apps](apps.md#chromium-and-electron-apps)). |
 | `element-desktop` | `im.riot.Riot` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`; native Wayland, no X11. Renderers in zypak sub-sandboxes. |
 | `signal-desktop` | `org.signal.Signal` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`. Its main window uses `webPreferences.sandbox = false`, so that renderer is not in Chromium's sandbox, as on the host; it is still inside flatnix's. |
 | `mqttx` | `com.emqx.MQTTX`, only with `apps.mqttx.appId` | VM-tested | `vm-zypak` | The package's desktop file does not name the Flathub ID, so the test sets `apps.mqttx.appId = "com.emqx.MQTTX"`; without it the app gets the strict profile. It uses Electron older than 38, which starts on X11 unless told otherwise: the test passes `--ozone-platform=wayland`. |
-| `firefox` | `org.mozilla.firefox` | VM-tested | `vm-userns`, `vm-compat` | Runs headless. Gecko's content sandbox is checked with and without `apps.firefox.allowUserNamespaces` (README, "Firefox-based browsers"). For `programs.firefox.policies` see [`faq.md`](faq.md#does-it-work-with-programsfirefox). |
-| `steam` (`programs.steam.enable`) | `com.valvesoftware.Steam` | known issue | `vm-steam-fhs` | Needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`, and Spawn must be available. Only the offline bootstrap is tested: no login, no games, no Proton (README, "Known gaps", Steam). |
+| `firefox` | `org.mozilla.firefox` | VM-tested | `vm-userns`, `vm-compat` | Runs headless. Gecko's content sandbox is checked with and without `apps.firefox.allowUserNamespaces` ([Firefox-based browsers](apps.md#firefox-based-browsers)). For `programs.firefox.policies` see [`faq.md`](faq.md#does-it-work-with-programsfirefox). |
+| `steam` (`programs.steam.enable`) | `com.valvesoftware.Steam` | known issue | `vm-steam-fhs` | Needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`, and Spawn must be available. Only the offline bootstrap is tested: no login, no games, no Proton ([Steam](apps.md#steam)). |
 | `steam-run-free` | none (`org.flatnix.steam-run`) | VM-tested | `vm-fhs-env` | FHS mode, offline. Its name, `steam-run`, is on the built-in exclude list; the test wraps it with `extraPackagesToWrap`. A 32-bit program runs in it. |
 | `gnome-text-editor` | `org.gnome.TextEditor` | VM-tested | `vm-basic` | Wrapper, profile, desktop entry and D-Bus service, and the bwrap command line are checked; the app is not started. |
 | `swayimg` | none (`org.flatnix.swayimg`, strict profile) | VM-tested | `vm-basic` | Installed through `users.users.<name>.packages`. Wrapper and bwrap command line only; not started. With the strict profile it has no network and no host files. |
@@ -52,28 +52,26 @@ not whether the apps work.
 
 ## Known issues by kind
 
-These affect groups of apps rather than one package. Each is described in
-the README, "Known gaps".
+These affect groups of apps rather than one package. Each is described in [What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed) and in [security-tradeoffs.md](security-tradeoffs.md).
 
 - **Apps that need X11 but also declare Wayland** lose X11 on a Wayland
   session under the default X11 policy, unless the build shows them to be
   X11-only clients: Java apps, Python apps with Tk, tigervnc's viewer, the
   Steam client, and apps that pick X11 themselves. Fix:
-  `apps.<name>.x11 = "flatpak"` (README, "X11 policy: apps that declare
-  Wayland but need X11"; [`wayland-only.md`](wayland-only.md) §2.6).
+  `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11); [`wayland-only.md`](wayland-only.md) §2.6).
 - **Electron apps older than Electron 38** start on X11 unless told
   otherwise; with the X11 policy they then have no display. flatnix sets
   no toolkit variables, so they need their own variable or argument for
-  Wayland (README, "X11 policy: apps that declare Wayland but need X11"),
+  Wayland ([Apps that need X11](apps.md#apps-that-need-x11)),
   or `apps.<name>.x11 = "flatpak"`.
 - **Apps installed with `nix profile`, `nix run`, `nix-env`, or started by
-  store path** are not sandboxed (README, "Known gaps").
+  store path** are not sandboxed ([Packages installed through other options](configuration.md#packages-installed-through-other-options)).
 - **Desktop components that use only one privileged Wayland protocol**
   (some launchers and on-screen displays) are sandboxed and do not work
-  until you exclude them (README, "Known gaps", desktop components).
+  until you exclude them ([Desktop components](flatpak-comparison.md#desktop-components)).
 - **Apps that Flathub grants a host-escape location** (writing autostart
   entries, GNOME Shell extensions, KDE's `org.kde.*` names, native-messaging
-  manifests and others) lose that grant (README, "Threat model";
+  manifests and others) lose that grant ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim);
   [`architecture.md`](architecture.md) §5.3 lists them and the number of
   apps affected).
 
@@ -95,5 +93,4 @@ each with a reason. On `development` it has 279 entries. The kinds:
 | screen lockers, input methods, Nix and Flatpak tooling | `gtklock`, `fcitx5`, `flatpak` | system-wide integration |
 
 `useBuiltinExcludes = false` turns the list off, and
-`extraPackagesToWrap` sandboxes one listed package anyway (README,
-"Options").
+`extraPackagesToWrap` sandboxes one listed package anyway ([Built-in excludes](configuration.md#built-in-excludes)).

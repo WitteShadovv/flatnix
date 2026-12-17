@@ -45,11 +45,10 @@ Each row is explained below, with sources.
 
 - **flatnix** wraps every GUI package in `environment.systemPackages`,
   `users.users.<name>.packages` and Home Manager's `home.packages` once
-  `security.flatnix.enable = true` is set (README, top). One app is left
+  `security.flatnix.enable = true` is set ([README](../README.md)). One app is left
   out with `apps.<name>.enable = false`, `exclude` or
-  `passthru.flatnixSkip` (README, "Options", escape hatches). Packages
-  started by store path or installed imperatively are not wrapped (README,
-  "Known gaps").
+  `passthru.flatnixSkip` ([Configuring apps](../README.md#configuring-apps)). Packages
+  started by store path or installed imperatively are not wrapped ([Packages installed through other options](configuration.md#packages-installed-through-other-options)).
 - **nixpak**: one `mkNixPak` call per app. Its NixOS module,
   `security.nixpak.apps`, adds the wrapped apps to
   `environment.systemPackages` ([nixpak README][np-readme],
@@ -72,8 +71,8 @@ Each row is explained below, with sources.
   table `lib/data/aliases.json`. A match is adopted only when the
   package's program names agree with it. Unknown apps get the strict
   profile: a window and the GPU, no network, no host files, no bus names
-  (README, "Deliberately different"). Flathub grants that run code on the
-  host are not taken (README, "Threat model"). The weak point: Flathub's
+  ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)). Flathub grants that run code on the
+  host are not taken ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). The weak point: Flathub's
   permissions were written for Flathub's build, not for the nixpkgs one
   ([`flatpak-comparison.md`](flatpak-comparison.md), "Summary verdict").
 - **nixpak**: what you write in the app's configuration. `contrib/presets`
@@ -94,7 +93,7 @@ Each row is explained below, with sources.
 
 - **flatnix** passes Flatpak's seccomp filter, generated from a port of
   Flatpak's `setup_seccomp()` and checked byte for byte against the BPF
-  `flatpak run` passes to bwrap (README, "Identical to Flatpak";
+  `flatpak run` passes to bwrap ([Same as Flatpak](flatpak-comparison.md#same-as-flatpak);
   `seccomp/README.md`). The `seccomp-behaviour` check exercises every
   filter under bwrap.
 - **nixpak**: no `--seccomp` argument in `modules/launch.nix` or
@@ -114,7 +113,7 @@ Each row is explained below, with sources.
 All of them use `xdg-dbus-proxy`.
 
 - **flatnix** runs it in its own bwrap with Flatpak's rules, the implicit
-  own names and the accessibility bus (README, "Identical to Flatpak").
+  own names and the accessibility bus ([Same as Flatpak](flatpak-comparison.md#same-as-flatpak)).
   Permissions are per bus name, as in Flatpak.
 - **nixpak** (`dbus.policies`, `dbus.rules.call`,
   `dbus.rules.broadcast`, [dbus.nix][np-dbus]), **nix-bwrapper**
@@ -134,7 +133,7 @@ Wayland security context.
 - **flatnix** writes the full `/.flatpak-info` and the instance directory
   under `$XDG_RUNTIME_DIR/.flatpak/`, so `flatpak ps` lists the app. It
   connects to the compositor through `wp_security_context_v1` with engine
-  `org.flatpak` (README, top; `vm-wayland` checks that sway hides its
+  `org.flatpak` ([README](../README.md); `vm-wayland` checks that sway hides its
   privileged globals from the app; `vm-sandbox` checks the document
   portal).
 - **nixpak** writes a `/.flatpak-info` with a default app ID
@@ -170,7 +169,7 @@ read the input of every other X11 app on that server.
 - **flatnix** gives an app the host's X server only when it asks for it.
   By default an app that also declares Wayland gets no X11 while a Wayland
   display exists, and Landlock stops network apps from reaching the X
-  server's abstract socket (README, "Threat model";
+  server's abstract socket ([X11 policy](flatpak-comparison.md#x11-policy);
   [`wayland-only.md`](wayland-only.md); tests `vm-x11-policy`,
   `vm-landlock`). An app that only speaks X11 still shares the host's X
   server.
@@ -214,8 +213,7 @@ read the input of every other X11 app on that server.
   `bwrap` (`modules/common-options.nix`, the `tools` assertion), and bwrap
   sets `no_new_privs` before it starts the app
   ([bubblewrap.c][bw-nnp]), so setuid programs inside the sandbox do not
-  gain privileges. `/run/wrappers` is not mounted (README, "Known gaps",
-  gamescope).
+  gain privileges. `/run/wrappers` is not mounted ([Gamescope](apps.md#gamescope)).
 - **nixpak**, **nix-bwrapper** and **jail.nix** also run an unprivileged
   bwrap, with the same `no_new_privs`.
 - **Flatpak**: `NoNewPrivs` and no capabilities
@@ -228,10 +226,10 @@ read the input of every other X11 app on that server.
 ### NixOS `programs.*` modules
 
 - **flatnix** wraps what a module puts into `environment.systemPackages`.
-  `programs.steam.enable` is tested this way (`vm-steam-fhs`). A package
+  `programs.steam.enable` is tested this way (`vm-steam-fhs`), and
+  `programs.firefox` (`vm-compat`, `eval-programs-modules`). A package
   a module runs by store path (a systemd unit's `ExecStart`) is not
-  wrapped; use `config.security.flatnix.wrapPackage` there (README, "Known
-  gaps"). Other `programs.*` modules have no test yet.
+  wrapped; use `config.security.flatnix.wrapPackage` there ([Packages installed through other options](configuration.md#packages-installed-through-other-options)). `programs.thunderbird` and Home Manager's `programs.firefox` are checked at evaluation time (`eval-programs-modules`); other `programs.*` modules have no test yet.
 - **nixpak**, **nix-bwrapper** and **jail.nix** document no integration
   with `programs.*` modules: you build the wrapped package and use it
   where you need it.
@@ -251,7 +249,7 @@ read the input of every other X11 app on that server.
 
 - **flatnix**: one author, v1, no release tag, no outside security review.
   The VM tests run on x86_64 only; aarch64 is built but has not been run
-  on hardware (README, top; `flatpak-comparison.md`, "Maturity caveat").
+  on hardware ([Status](../README.md#status); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
 - **nixpak**: GitHub organisation `nixpak`, first commit 2022-06, EUPL-1.2
   ([LICENSE][np-license]).
 - **nix-bwrapper**: first commit 2024-02, releases with semantic versions
@@ -287,7 +285,7 @@ First-commit dates are from each repository's git history at the commit in
   bus name, as Flatpak does.
 - **Control.** nixpak, nix-bwrapper and jail.nix sandbox exactly what you
   configure. flatnix decides from package metadata which packages are
-  GUI apps, desktop components or launchers (README, "Threat model"), and
+  GUI apps, desktop components or launchers ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)), and
   a package can declare signals that leave it unsandboxed. The report
   lists every such decision.
 

@@ -11,7 +11,7 @@
 #     Marionette) does not have the preference. With
 #     `apps.firefox.extraBinds = [ { src = "/etc/firefox"; mode = "ro"; } ]`
 #     the file is readable inside and the browser has the preference,
-#     locked (README, "Per-app overrides").
+#     locked (docs/faq.md, "Does it work with `programs.firefox`?").
 #   * another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): a
 #     nixpak-style package (symlinkJoin of a desktop entry and a bin/ script
 #     that starts bwrap) is passed through: its bin/ is the package's own

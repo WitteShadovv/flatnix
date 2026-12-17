@@ -597,8 +597,8 @@ in
       (wrapperOf ff).drvPath + " " + (wrapperOf tb).drvPath + " " + cfg.system.build.toplevel.drvPath
     );
 
-  # The library without the module (README, "Using the library directly"):
-  # a flatnix.lib.wrapPackage wrapper in environment.systemPackages, with
+  # The library without the module (docs/configuration.md, "Using the
+  # library without the modules"): a flatnix.lib.wrapPackage wrapper in environment.systemPackages, with
   # the module imported but disabled and without the module. The list holds
   # that very wrapper; the disabled module adds nothing to the system and
   # warns about what it would add, the system without it has no warning.
@@ -853,12 +853,12 @@ in
       "eval-home-manager-stub: realFlatpak without interceptFlatpakPortal is not ignored with a warning";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
-  # flatnix-migrate and the app index (README.md, "Moving existing app
-  # data"): installed with /etc/flatnix/apps.json on NixOS (system and
+  # flatnix-migrate and the app index (docs/configuration.md, "Moving existing
+  # app data"): installed with /etc/flatnix/apps.json on NixOS (system and
   # per-user sections, keyed by account name), with a baked index plus
   # /etc/flatnix/apps.json in standalone Home Manager, absent when disabled.
-  # The NixOS index is built and read by flatnix-migrate itself (--list, a
-  # dry run by package name).
+  # The NixOS index is built and read by flatnix-migrate itself (--list, a dry
+  # run by package name).
   inherit (p) flatnix-migrate;
   app-index =
     let
@@ -1027,11 +1027,11 @@ in
     ) "eval-chromium-sandbox: explicit browsers = disabled ${builtins.toJSON espec.chromiumSandbox}";
     evalCheck "eval-chromium-sandbox" (builtins.toJSON dflt.chromiumSandbox);
 
-  # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"; opt-in
-  # only): the option reaches only that app's wrapper spec, every other
+  # apps.<name>.allowUserNamespaces (docs/apps.md, "Firefox-based browsers";
+  # opt-in only): the option reaches only that app's wrapper spec, every other
   # wrapper (also another Gecko browser, firefox next to librewolf) has it
-  # off, it is false by default, and the module adds no warning or
-  # assertion for it (evaluation only: nothing is built).
+  # off, it is false by default, and the module adds no warning or assertion
+  # for it (evaluation only: nothing is built).
   eval-allow-userns =
     let
       specOf = sys: p: (sys.config.security.flatnix.wrapPackage p).flatnixSpec;
@@ -1113,8 +1113,8 @@ in
 
   # Spawn modes (docs/spawn.md 2.2, 2.4). Default: flatnix's own portal
   # unit, the system Flatpak's flatpak-portal.service gets no drop-in. With
-  # services.flatpak.enable and no choice (owner decision D2a, option B):
-  # no error, nothing wired, Spawn unavailable, one warning that names
+  # services.flatpak.enable and no choice (D2a, flatnix gives way): no
+  # error, nothing wired, Spawn unavailable, one warning that names
   # what it affects and both settings. An explicit spawn.enable = true
   # (mkDefault included) there is an evaluation error.
   # interceptFlatpakPortal: the drop-in, no own unit; without
@@ -1343,10 +1343,10 @@ in
     '';
 
   # A writable home grant from apps.<name>.permissions is a report CHECK
-  # (README.md, "Sharing data with unsandboxed programs"); a read-only one,
-  # one outside the home directory and Flathub's own grants are not. A
-  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
-  # too: connect() works through a read-only bind.
+  # (docs/configuration.md, "Sharing data with unsandboxed programs"); a
+  # read-only one, one outside the home directory and Flathub's own grants are
+  # not. A runtime-directory grant (host sockets) is a CHECK of its own,
+  # read-only too: connect() works through a read-only bind.
   report-user-home-grants =
     let
       sys = mkSystem {
@@ -1583,8 +1583,8 @@ in
       touch $out
     '';
 
-  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
-  # default without a system Flatpak (no warning); with
+  # The `flatpak` shim (docs/architecture.md 6.15): on by default
+  # without a system Flatpak (no warning); with
   # services.flatpak.enable off unless chosen, with one warning that names
   # what it costs and both settings; `true` puts it in front of the
   # system's flatpak (meta.priority) with that flatpak as its real one;

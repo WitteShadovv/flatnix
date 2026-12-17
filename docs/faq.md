@@ -31,13 +31,13 @@ puts the drivers of `hardware.graphics`, including NVIDIA's.
 Only Mesa's software renderers are tested: `vm-gpu` runs `eglinfo` and
 `vulkaninfo` against llvmpipe and lavapipe on a virtual GPU
 (`tests/vm/README.md`). No real GPU, and no NVIDIA driver, has been tested
-(README, "Known gaps", "Not yet exercised in tests").
+([Not covered](../tests/vm/README.md#not-covered) in the VM test list).
 
 If your GPU does not work in a sandboxed app, open a bug report with:
 
 - `FLATNIX_DEBUG=1 <app> 2>&1` (remove personal paths first);
 - `flatnix-run --profile <profile> --print-bwrap-args`, which shows the
-  device nodes and driver paths that are bound (README, "Debugging");
+  device nodes and driver paths that are bound ([Debugging commands](troubleshooting.md#debugging-commands));
 - `ls -l /dev/dri /dev/nvidia*` on the host, and your `hardware.graphics`
   and `hardware.nvidia` settings.
 
@@ -53,10 +53,9 @@ tested (`vm-home-manager-standalone`). What it needs:
   restriction for every program on the machine, not just for flatnix.
 - **An xdg-desktop-portal with a backend for your desktop.** Without the
   document portal, apps on the strict profile cannot open files, and the
-  launcher warns at start-up (README, "Quick start").
+  launcher warns at start-up ([Quick start](../README.md#quick-start)).
 - **Drivers and fonts.** Without `/etc/flatnix/host.json` the launcher
-  computes the host closures with `nix-store -qR` and caches them (README,
-  "Quick start", Home Manager). The GPU drivers come from
+  computes the host closures with `nix-store -qR` and caches them ([Standalone Home Manager](configuration.md#standalone-home-manager)). The GPU drivers come from
   `/run/opengl-driver`, which other distributions usually do not have;
   flatnix brings no drivers of its own.
 
@@ -85,8 +84,7 @@ Not tested. What the code does:
   the Firefox package) runs inside the browser's sandbox, with the
   browser's permissions. To talk to the password manager it then needs
   the socket that the password manager listens on; grant that path with
-  `apps.<name>.permissions`. The report marks such a grant (README,
-  "Sharing data with unsandboxed programs").
+  `apps.<name>.permissions`. The report marks such a grant ([Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)).
 
 If you get this working, or it fails, please open an issue with what you
 granted.
@@ -107,7 +105,7 @@ are in the sandbox too.
 `programs.firefox.policies` (and `preferences` and `languagePacks`, which
 the module turns into policies) are written to
 `/etc/firefox/policies/policies.json`. The sandbox has its own small `/etc`
-(README, "Deliberately different"), so Firefox does not see that file
+([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)), so Firefox does not see that file
 unless you bind it in:
 
 ```nix
@@ -124,11 +122,11 @@ applies a preference from `programs.firefox` with this entry and does not
 see the file without it.
 
 Firefox's own content sandbox and `allowUserNamespaces` are explained in
-the README, "Firefox-based browsers".
+[Firefox-based browsers](apps.md#firefox-based-browsers).
 
 ## How do I turn it off for one app?
 
-Any of these (README, "Options", escape hatches):
+Any of these ([Configuring apps](../README.md#configuring-apps)):
 
 ```nix
 security.flatnix.apps.gimp.enable = false;   # by package name
@@ -137,7 +135,7 @@ security.flatnix.exclude = [ "gimp" ];      # names or packages
 
 or `passthru.flatnixSkip = true` on the package. The report then lists the
 app as not wrapped. Turning an app off is also the first step to find out
-whether the sandbox causes a problem (README, "Debugging").
+whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#debugging-commands)).
 
 ## How much slower do apps start?
 
@@ -161,7 +159,7 @@ Electron and Steam, and the options that bring Spawn back, are in
 
 They are sandboxed, and by default they keep Chromium's own sandbox:
 flatnix starts them through zypak, which runs every renderer in a Spawn
-sub-sandbox (README, "Known gaps", Chromium; [`spawn.md`](spawn.md) §6).
+sub-sandbox ([Chromium and Electron apps](apps.md#chromium-and-electron-apps); [`spawn.md`](spawn.md) §6).
 `vm-zypak` checks the renderers of chromium, element-desktop and
 signal-desktop (Chromium's seccomp filter on top of flatnix's, their own
 pid and network namespaces), and that chromium's chrome://sandbox page
@@ -184,7 +182,7 @@ environment.systemPackages = [
 ];
 ```
 
-(README, "Using the library directly"; `flake.nix`, `lib.wrapPackage`.)
+([Using the library without the modules](configuration.md#using-the-library-without-the-modules); `flake.nix`, `lib.wrapPackage`.)
 This is how `tests/probe/PARITY.md` compared four apps with their Flathub
 builds.
 

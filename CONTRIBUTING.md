@@ -1,18 +1,19 @@
 # Contributing to flatnix
 
 Bug reports, test results on hardware or desktops we have not tried, and
-pull requests are welcome. For a security problem, follow
+pull requests are welcome. To report a security problem, follow
 [`SECURITY.md`](SECURITY.md) instead of opening a public issue.
 
 Before you change behaviour, read [`docs/architecture.md`](docs/architecture.md).
-It is the binding design: the threat model (§1), what every component must
-do, and the parity table with Flatpak (§7). A change that departs from
-Flatpak needs a reason there.
+It describes the threat model (§1), what each component must do, and the
+parity table with Flatpak (§7). The code follows it: if the two disagree,
+that is a bug. A change that departs from Flatpak needs a reason in that
+document.
 
 ## Development shell
 
-Everything (the Rust, Python and C toolchains, every linter and formatter,
-`just` and `pre-commit`) comes from the flake's dev shell:
+The flake's dev shell provides everything: the Rust, Python and C
+toolchains, every linter and formatter, `just` and `pre-commit`.
 
 ```sh
 nix develop        # or, with direnv: direnv allow
@@ -22,48 +23,58 @@ just               # lists the tasks
 On first entry the shell installs the git hooks (`pre-commit`,
 `commit-msg`, `pre-push`) and sets `.gitmessage` as the commit template.
 The hooks call tools from the shell, so run `git commit` and `git push`
-inside it (or with direnv active).
+inside it, or with direnv active.
 
-| task | what it does |
+| Task | What it does |
 |---|---|
 | `just fmt` | format Nix, Python, Rust and C in place |
-| `just lint` | every linter, without rewriting (CI runs this) |
-| `just unit` | launcher, mkprofile, database and seccomp unit tests (no VM) |
+| `just lint` | run every linter without rewriting files (CI runs this) |
+| `just unit` | launcher, wrapper builder, database, seccomp and `flatnix-migrate` unit tests (no VM) |
 | `just check` | `lint`, `unit`, then `nix flake check --no-build` (`just flake-eval`) |
-| `just check-changed` | the parts of `just check` that your changes need (the pre-push hook, below) |
-| `just build` | the launcher, the seccomp filters, the database and the probe |
-| `just test <name>` | one NixOS VM test, e.g. `just test vm-strict` (needs KVM) |
-| `just test-group <group>` | one CI group of VM tests ([`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)), as CI runs it (needs KVM) |
+| `just check-changed` | the parts of `just check` that your changes need (the pre-push hook) |
+| `just build` | build the launcher, the seccomp filters, the Flathub database and the probe |
+| `just test <name>` | one VM test, for example `just test vm-strict` (needs KVM) |
+| `just test-group <group>` | one CI group of VM tests from [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json), as CI runs it (needs KVM) |
 | `just test-all` | every VM test (needs KVM; slow) |
 | `just fuzz [seconds] [targets]` | the launcher's parser fuzz targets ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)) |
 | `just seccomp-sanitizers` | the seccomp generator under ASan and UBSan |
+| `just db-update` | refresh the Flathub database ([`db/README.md`](db/README.md)) |
 
-The seccomp unit tests run bwrap and need unprivileged user namespaces (on
-Ubuntu 24.04: `sysctl kernel.apparmor_restrict_unprivileged_userns=0`).
+The seccomp unit tests run `bwrap` and need unprivileged user namespaces.
+On Ubuntu 24.04, enable them with
+`sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
 
-Flakes only see files git knows about. Before `nix build` or `nix flake
-check` on a checkout with new files, `git add -N <file>` them.
+Flakes only see files that git tracks. Before `nix build` or `nix flake
+check` on a checkout with new files, run `git add -N <file>`.
+
+Without the dev shell, the plain Nix commands are:
+
+```sh
+nix flake check                      # everything, VM tests included (x86_64; needs KVM)
+nix flake check --option allow-import-from-derivation false   # also proves evaluation needs no IFD
+nix build .#checks.x86_64-linux.vm-sandbox -L                 # one check
+nix fmt                              # nixfmt
+```
 
 ## Git hooks
 
-- **pre-commit**: file hygiene, detect-secrets, nixfmt, deadnix, statix, no
-  hard-coded store paths, ruff, shellcheck, actionlint, zizmor, cargo fmt,
-  clang-format, and the profile schema, over the staged files.
-- **commit-msg**: the subject must be a Conventional Commit (below).
-- **pre-push**: `just check-changed`: the parts of `just check` that the
-  files you changed need (below). `FLATNIX_FULL_CHECK=1 git push` runs all
-  of `just check`.
+| Hook | What it runs |
+|---|---|
+| pre-commit | over the staged files: file hygiene, detect-secrets, nixfmt, deadnix, statix, a check for hard-coded store paths, ruff, shellcheck, actionlint, zizmor, cargo fmt, clang-format, and the profile schema |
+| commit-msg | checks that the subject is a Conventional Commit ([Commit messages](#commit-messages)) |
+| pre-push | `just check-changed`: the parts of `just check` that the changed files need. `FLATNIX_FULL_CHECK=1 git push` runs all of `just check` |
 
-Do not bypass them with `--no-verify`; CI runs the same checks, plus the
-builds and the VM tests.
+Do not bypass the hooks with `--no-verify`. CI runs the same checks, plus
+the builds and the VM tests.
 
 ### What the pre-push hook runs
 
-[`scripts/check-changed`](scripts/check-changed) compares the working tree
-(and the commits being pushed) with the merge base of `origin/development`
-(else `origin/main`; `FLATNIX_CHECK_BASE=<ref>` picks another) and runs:
+[`scripts/check-changed`](scripts/check-changed) compares the working tree,
+and the commits being pushed, with the merge base of `origin/development`.
+If that branch does not exist it uses `origin/main`, and
+`FLATNIX_CHECK_BASE=<ref>` picks another base. It then runs:
 
-| changed | recipes |
+| Changed | Recipes |
 |---|---|
 | `launcher/` Rust, `Cargo.*`, `rustfmt.toml` | `rs-lint` (rustfmt, clippy), `unit-launcher` |
 | `launcher/profile.schema.json`, `docs/examples/` | `json-lint`, `unit-launcher`, `unit-lib` |
@@ -78,25 +89,58 @@ builds and the VM tests.
 | `.github/` | `actions-lint` (actionlint, zizmor) |
 | `zypak/` | `flake-eval` (its patches are read at evaluation) |
 | Markdown, licences, the probe's reference captures, dotfiles | nothing more |
-| `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check` (they change the tools or the checks) |
-| any other file, any file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
+| `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check`, because they change the tools or the checks |
+| any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
 
-`hygiene` (file hygiene, and that every VM test is in one CI group) always
-runs. A renamed file counts under its old path and its new one.
+`hygiene` always runs: file hygiene, and a check that every VM test is in
+exactly one CI group. A renamed file counts under both its old and its new
+path.
 
-**Trade-off.** A push that only touches `docs/` takes seconds instead of the
-10+ minutes of `just check`, and a launcher change no longer waits for the
-database tests (which download Flathub's summary). What it gives up: a
-change whose effect reaches beyond the rules above (say, a `lib/` change
-that only a launcher test would notice) is caught by CI on the pull request
-instead of before the push. CI always runs everything, and `ci-result`
-gates every merge, so nothing unchecked reaches `development`. Run
-`FLATNIX_FULL_CHECK=1 git push` (or `just check`) before pushing a change
-that cuts across components.
+This is a trade-off. A push that only touches `docs/` takes seconds instead
+of the 10 minutes or more of `just check`, and a launcher change does not
+wait for the database tests, which download Flathub's summary. In return, a
+change whose effect reaches beyond the rules above is caught by CI on the
+pull request instead of before the push. An example is a `lib/` change
+that only a launcher test would notice. CI always runs everything, and
+`ci-result` gates every merge, so nothing unchecked reaches `development`.
+Before pushing a change that cuts across components, run
+`FLATNIX_FULL_CHECK=1 git push` or `just check`.
+
+## Checks
+
+`nix flake check` runs these. The VM tests are described in
+[`tests/vm/README.md`](tests/vm/README.md).
+
+| Check | What it covers |
+|---|---|
+| `launcher`, `spawn-units`, `launcher-probe` | the Rust launcher with `cargo test`; `spawn-units` is the same build, named for the Spawn tests; `launcher-probe` is the launcher built with the probe hook |
+| `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap` |
+| `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
+| `flathub-db`, `db-units`, `db-consistency` | the Flathub database package; the parser unit tests; cross-file consistency (alias and index targets exist) |
+| `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
+| `mkprofile`, `lib-tests` | the wrapper builder and its test suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
+| `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
+| `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
+| `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
+| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
+| `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists; a `flatnix.lib.wrapPackage` wrapper without the module; the flake template evaluates |
+| `consumer` | a minimal NixOS system that uses the module builds |
+| `vm-*` (alias `nixos-basic` for `vm-sandbox`) | VM tests: real launches under a headless compositor, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 ([`tests/vm/README.md`](tests/vm/README.md)) |
+| `options-doc`, `probe` | the rendered option documentation; the static probe |
+
+The comment above each check in `tests/flake-checks.nix`,
+`tests/home-manager.nix` and `tests/vm/default.nix` says exactly what it
+asserts.
+
+The Home Manager checks need the flake input `home-manager`. Only `checks`
+uses it; the modules, packages and library do not. Flake inputs are
+fetched when first accessed, so a configuration that uses flatnix never
+downloads it.
 
 ## Branches
 
-```
+```text
 feature branch  ->  development  ->  main
 ```
 
@@ -107,140 +151,199 @@ feature branch  ->  development  ->  main
   request: lint, unit tests, builds for x86_64 and aarch64 against
   nixos-unstable and the current stable release, and every VM test (see
   [CI](#ci)).
-- Merge with auto-merge, so the pull request merges by itself once
-  `ci-result` is green: `gh pr merge --auto --merge <number>`. Merge
-  commits are the only method the branch rules allow. Auto-merge waits for
-  the required check, not for a review: request one first if you want it,
-  and `gh pr merge --disable-auto <number>` takes it back.
-- `development` is merged into `main` for a release. `main` is what users
-  get from `github:WitteShadovv/flatnix`.
+- Merge with auto-merge, so that the pull request merges once `ci-result`
+  is green: `gh pr merge --auto --merge <number>`. The branch rules allow
+  only merge commits. Auto-merge waits for the required check, not for a
+  review, so request a review first if you want one.
+  `gh pr merge --disable-auto <number>` cancels auto-merge.
+- A release merges `development` into `main`. `main` is what users get
+  from `github:WitteShadovv/flatnix`.
 - Do not force-push shared branches (`development`, `main`).
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml); the one check the
-branch rules require is `ci-result`, which is green only if every other job
-is.
+The workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). The
+branch rules require one check, `ci-result`, which is green only if every
+other job succeeded.
 
-| job | what | waits for |
+| Job | What it does | Waits for |
 |---|---|---|
-| `changes` | is this pull request documentation only? the VM test groups | - |
+| `changes` | decides whether the pull request is documentation only; lists the VM test groups | - |
 | `lint` | `just lint`, `just unit`, `nix flake check --no-build` | - |
-| `build-x86_64` | what the VM tests use from the flake (`prebuild` in [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)), pushed to Cachix | `changes` |
-| `vm-tests` | the VM tests, in 8 groups | `build-x86_64` |
+| `build-x86_64` | builds what the VM tests use from the flake (`prebuild` in [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)) and pushes it to Cachix | `changes` |
+| `vm-tests` | the VM tests, one job per group | `build-x86_64` |
 | `checks-x86_64` | every other package and every check that is not a VM test | `build-x86_64` |
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
-Each of `build-*`, `checks-*` and `vm-tests` runs against nixos-unstable
-(the lock file) and nixos-26.11. `changes` resolves the nixos-26.11 and
-Home Manager release-26.11 commits once, and every job of the run builds
-those, so a branch that moves during a run neither mixes revisions nor
-makes the VM jobs rebuild what `build-x86_64` built.
+The `build-*`, `checks-*` and `vm-tests` jobs each run against
+nixos-unstable (the lock file) and nixos-26.11. `changes` resolves the
+commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
+of the run builds those. A branch that moves during a run therefore neither
+mixes revisions nor makes the VM jobs rebuild what `build-x86_64` built.
 
-The packages and checks are read from the flake, not listed by hand, so a
-new check is built without a workflow change. `scripts/ci-build` skips only
-the VM tests (in groups, below), the aliases of a VM test (`nixos-basic`,
-which `just hygiene` checks is the same derivation as `vm-sandbox`), and
-the checks under `elsewhere` in `tests/vm/ci-groups.json`:
-`seccomp-sanitizers`, which the weekly fuzz workflow builds. If the flake's
-packages or checks fail to evaluate, the job fails.
+CI reads the packages and checks from the flake instead of a hand-written
+list, so a new check is built without a workflow change.
+`scripts/ci-build` skips only these:
 
-**VM test groups.** The 29 VM tests run in 8 groups per nixpkgs branch
-instead of one job each: a group's tests share a runner's Nix install and
-downloads, and 16 jobs fit GitHub's concurrent-job limit where 58 queued
-for minutes. The groups are balanced by measured run time (vm-zypak, the
-longest at about 5 minutes, runs alone); within a group up to `parallel`
-tests run at once (2 for 2-core, 2 GB VMs on the 4-CPU, 16 GB runners; 1
-where a test's VM takes 4 CPUs). Each test's log is its own section,
-headed with its name and result; a failure is named in the job's
-annotations and summary, and the other tests of the group still run. A new
-VM test goes into one group of `tests/vm/ci-groups.json`: `just hygiene`
-fails until every `checks.*.vm-*` is in exactly one. The trade-off: when a
-test fails, re-running the failed job re-runs its group (a few minutes),
-not only that test; run it alone with `just test <name>`.
+- the VM tests, which run in groups (below);
+- aliases of a VM test (`nixos-basic`, which `just hygiene` checks is the
+  same derivation as `vm-sandbox`);
+- the checks under `elsewhere` in `tests/vm/ci-groups.json`:
+  `seccomp-sanitizers`, which the weekly fuzz workflow builds.
 
-**Why `build-x86_64` gates the VM tests.** Every VM test uses the
-launcher, the seccomp filters, the database, the wrapper builder, zypak and
-the probe. With a cold cache (any change to them) the 16 VM jobs would each
-build them at the same time; built once and pushed to Cachix first, the VM
-jobs download them. That costs the gate job's start-up (about half a
-minute) on the critical path, and saves 15 duplicate builds and a failed
-launcher build reaching 16 runners. The other checks (`checks-x86_64`) do
-not gate the VM tests: they run next to them.
+If the flake's packages or checks fail to evaluate, the job fails.
 
-**Documentation-only pull requests.** When a pull request into
-`development` or `main` changes only Markdown files at the top level or
-under `docs/` (but not under `docs/examples/`, which the profile-schema
-check and the launcher's tests read), CI runs only `changes` and `lint`
-and skips the builds and VM tests; `ci-result` accepts
-those skips and no other. The rule is in
-[`scripts/ci-docs-only`](scripts/ci-docs-only). It holds because nothing
-reads those files: `just hygiene` fails if a Nix path, an
-`include_str!`/`include_bytes!` or a Rust or Python file read names a `.md`
-file or a `docs/` path other than `docs/examples`. It fails closed: if the
-list of changed files cannot be read, or is empty, everything runs. A
-renamed file counts under its old path too, so moving code into `docs/`
-is not documentation. Any other file under `docs/`, and Markdown in any
-other directory (a README next to code, or in a directory added later),
-runs everything. A pull
-request into another branch (stacked on another pull request) always runs
-everything: retargeting it starts no new run, and a docs-only green would
-then vouch for the other branch's code. Pushes to `main`, the daily run,
-manual runs and the database update's run (`workflow_call`) always run
-everything.
+### VM test groups
 
-All Nix builds in CI use `fallback = true`: a path the binary cache fails
-to deliver (a Cachix timeout once failed whole runs) is built instead.
+The VM tests run in the groups of `tests/vm/ci-groups.json`, one job per
+group and nixpkgs branch, instead of one job per test. The tests of a
+group share a runner's Nix installation and downloads, and the number of
+jobs stays within GitHub's concurrent-job limit; with one job per test,
+jobs queued for minutes.
+
+The groups are balanced by measured run time. `vm-zypak`, the longest at
+about 5 minutes, runs alone. Within a group, up to `parallel` tests run at
+once: 2 for 2-core, 2 GB VMs on the 4-CPU, 16 GB runners, and 1 where a
+test's VM takes 4 CPUs. Each test's log is its own section, headed with its
+name and result. A failure is named in the job's annotations and summary,
+and the other tests of the group still run.
+
+A new VM test goes into one group of `tests/vm/ci-groups.json`:
+`just hygiene` fails until every `checks.*.vm-*` is in exactly one group.
+
+The cost of grouping: re-running a failed job re-runs its whole group,
+which takes a few minutes. To run one test alone, use `just test <name>`.
+
+### Why `build-x86_64` gates the VM tests
+
+Every VM test uses the launcher, the seccomp filters, the Flathub database,
+the wrapper builder, zypak and the probe. With a cold cache (after any
+change to them), every VM job would build them at the same time. Built once
+and pushed to Cachix first, they are downloaded by the VM jobs. The gate
+adds the job's start-up time (about half a minute) to the critical path. In
+return it saves one duplicate build per VM job, and a broken launcher build
+fails once instead of on every runner. The other checks (`checks-x86_64`)
+do not gate the VM tests; they run next to them.
+
+### Documentation-only pull requests
+
+When a pull request into `development` or `main` changes only Markdown
+files at the top level or under `docs/`, CI runs only `changes` and `lint`
+and skips the builds and VM tests. `ci-result` accepts those skips and no
+others. `docs/examples/` is excluded, because the profile-schema check and
+the launcher's tests read it. The rule is in
+[`scripts/ci-docs-only`](scripts/ci-docs-only).
+
+The rule is safe because no build reads those files: `just hygiene` fails
+if a Nix path, an `include_str!` or `include_bytes!`, or a file read in Rust
+or Python names a `.md` file or a `docs/` path other than `docs/examples`.
+
+The rule fails closed. Everything runs when:
+
+- the list of changed files cannot be read, or is empty;
+- a file is renamed out of a non-documentation path (a rename counts under
+  its old path too, so moving code into `docs/` is not documentation);
+- any other file under `docs/` changes, or Markdown in any other directory
+  (a README next to code, or in a directory added later);
+- the pull request targets another branch, such as one stacked on another
+  pull request. Retargeting it starts no new run, and a docs-only result
+  would then vouch for the other branch's code.
+
+Pushes to `main`, the daily run, manual runs and the Flathub database
+update's run (`workflow_call`) always run everything.
+
+All Nix builds in CI use `fallback = true`: a path that the binary cache
+fails to deliver is built instead. A Cachix timeout once failed whole runs.
 
 ## Commit messages
 
-[Conventional Commits](https://www.conventionalcommits.org/):
+Use [Conventional Commits](https://www.conventionalcommits.org/):
 
-```
+```text
 <type>(<scope>): <description>
 ```
 
-- types: `feat fix docs style refactor perf test build ci chore revert`
-- scopes (optional): `launcher lib modules seccomp db tests probe docs ci flake`
-- the body says what changed and why, and which test shows it works.
+- Types: `feat fix docs style refactor perf test build ci chore revert`.
+- Scopes (optional): `launcher lib modules seccomp db tests probe docs ci flake`.
+- The body says what changed and why, and which test shows that it works.
 
-`git commit` without `-m` opens the template (`.gitmessage`). Add a line to
-the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) for a change a
-user would notice.
+`git commit` without `-m` opens the template (`.gitmessage`). For a change
+that users would notice, add a line to the `[Unreleased]` section of
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Tests
 
 - A behaviour change in the launcher, the wrapper builder or the modules
-  needs a test: a unit test where possible, a NixOS VM test
+  needs a test. Write a unit test where possible, and a VM test
   ([`tests/vm/README.md`](tests/vm/README.md)) for anything that depends on
-  a real session (D-Bus, portals, Wayland, signals).
-- VM tests run headless in QEMU inside the Nix build sandbox and never touch
-  your desktop session. Do not test sandbox behaviour against your own
-  session or your own `~/.var/app`.
+  a real session: D-Bus, portals, Wayland, signals.
+- VM tests run headless in QEMU inside the Nix build sandbox and never
+  touch your desktop session. Do not test sandbox behaviour against your
+  own session or your own `~/.var/app`.
 - A parser change (key files, profiles, finish-args, D-Bus messages, the
-  shim's and Spawn's argv) should keep `just fuzz` quiet; a bug fuzzing
-  finds gets a unit test next to the code it fixes
+  argv of the shim and of Spawn) should keep `just fuzz` quiet. A bug that
+  fuzzing finds gets a unit test next to the code that fixes it
   ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
 - The differential probe ([`tests/probe/README.md`](tests/probe/README.md))
-  compares a sandbox with real Flatpak. Its reference captures are scrubbed
-  of personal and host-specific data; check a recapture's diff before you
-  commit it.
+  compares a flatnix sandbox with real Flatpak. Its reference captures are
+  scrubbed of personal and host-specific data; check a recapture's diff
+  before you commit it.
+
+## Writing documentation
+
+- Describe what the code does now. History goes in `CHANGELOG.md` and the
+  git log.
+- Keep the section numbers of the design documents (`docs/architecture.md`,
+  `docs/spawn.md`, `docs/cli-sandbox.md`, `docs/wayland-only.md`,
+  `docs/interfaces.md`, `docs/profile-schema.md`,
+  `docs/security-tradeoffs.md`). Code comments, option descriptions and
+  error messages cite them by number. When you change a heading's text,
+  update every link to its anchor.
+- Copy report lines and error messages exactly as the code prints them,
+  and update the docs in the same commit when the code changes them.
+- Every security trade-off has one entry in
+  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md); other pages
+  link to it.
+- Use British spelling (behaviour, sanitise, licence as a noun).
+
+## Repository layout
+
+```text
+flake.nix               packages, lib, modules, overlay, checks, devShell
+launcher/               flatnix-run (Rust): profile to bwrap argv, instance dir, D-Bus proxy, Wayland, portals
+  profile.schema.json   the profile format (docs/profile-schema.md)
+  fuzz/                 cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
+lib/                    wrapPackage and related functions (Nix), the wrapper builder flatnix-mkprofile (lib/mkprofile, Python)
+  data/                 curated app ID aliases, built-in excludes, nixpkgs-specific permission fixes
+modules/                NixOS and Home Manager modules (shared options in common-options.nix), the app index
+migrate/                flatnix-migrate (Python): copies existing app data into ~/.var/app/<appId>
+seccomp/                Flatpak's setup_seccomp() ported to a generator, and the pre-generated filters
+db/                     Flathub database snapshot, scraper and refresh script
+zypak/                  zypak with flatnix's patches, for Chromium and Electron apps (docs/spawn.md 6)
+tests/vm/               NixOS VM tests
+tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
+tests/flake-checks.nix  the other integration checks
+scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group)
+nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
+nix/fuzzshell.nix       the fuzzing shell (nix develop .#fuzz: cargo-fuzz, GLib)
+docs/                   design documents, the profile schema, security trade-offs
+```
 
 ## Code and licence
 
-- Rust: `cargo fmt`, clippy with `-D warnings`. Python: stdlib only in
-  `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`, `statix`.
-  C: `clang-format`.
+- Rust: `cargo fmt`, clippy with `-D warnings`. Python: standard library
+  only in `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`,
+  `statix`. C: `clang-format`.
 - flatnix is GPL-3.0-or-later. By contributing you agree that your
   contribution is licensed under GPL-3.0-or-later. Start every new source
   file with `SPDX-License-Identifier: GPL-3.0-or-later`.
 - Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
   notice and names the upstream file. Its header also says that it is
-  derived from Flatpak and distributed under GPL-3.0-or-later as section 3
-  of the LGPL-2.1 permits (copy the note from an existing ported file such
-  as `launcher/src/run/exports.rs`).
-  `seccomp/src/flatpak-syscalls-private.h` stays a verbatim upstream copy
+  derived from Flatpak and distributed under GPL-3.0-or-later, as section 3
+  of the LGPL-2.1 permits. Copy the note from an existing ported file such
+  as `launcher/src/run/exports.rs`.
+- `seccomp/src/flatpak-syscalls-private.h` stays a verbatim upstream copy
   with its LGPL-2.1-or-later notice.
 - No personal data in commits: no user names, home paths, host names or
   machine IDs in code, tests or captured references.

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-compat-lib-disabled, vm-compat-lib-none: the library without the
-# module (README, "Using the library directly"). One wrapper made with
-# flatnix.lib.wrapPackage (the matched test app, app ID forced to
-# org.gnome.Calculator) in environment.systemPackages, with the module
+# module (docs/configuration.md, "Using the library without the
+# modules"). One wrapper made with flatnix.lib.wrapPackage (the matched
+# test app, app ID forced to org.gnome.Calculator) in
+# environment.systemPackages, with the module
 # imported but `security.flatnix.enable = false` ("disabled"), or without
 # the module ("none"):
 #
