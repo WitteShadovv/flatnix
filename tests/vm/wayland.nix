@@ -268,7 +268,8 @@ in
               # off: the user's explicit choice, no warning
               alice_run(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile /tmp/wl-off.profile.json -- {orig}", "/tmp/wl-cage-off.err")
               check(RAW_WARNING not in sh("cat /tmp/wl-cage-off.err"), "cage off: raw-socket warning")
-              sh("pkill -f 'cage -- sh -c' || true")
+              # [b]: the pattern must not match the shell running pkill
+              sh("pkill -f '[b]in/cage -- sh -c' || true")
 
           with subtest("compositor tags the sandboxed window (sway IPC)"):
               machine.succeed(as_alice(f"{WIN_BIN} >/tmp/wl-window.log 2>&1 &"))  # noqa: F821
