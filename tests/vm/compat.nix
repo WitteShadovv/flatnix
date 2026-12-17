@@ -79,13 +79,17 @@ in
       virtualisation.cores = lib.mkForce 2;
       security.flatnix = {
         enable = true;
-        # the policies of programs.firefox in the sandbox
-        apps.firefox.extraBinds = [
-          {
-            src = "/etc/firefox";
-            mode = "ro";
-          }
-        ];
+        apps.firefox = {
+          # the policies of programs.firefox in the sandbox
+          extraBinds = [
+            {
+              src = "/etc/firefox";
+              mode = "ro";
+            }
+          ];
+          # Marionette's chrome context (the test reads preferences there)
+          environment.MOZ_REMOTE_ALLOW_SYSTEM_ACCESS = "1";
+        };
       };
       programs.firefox = {
         enable = true;
@@ -139,7 +143,7 @@ in
           )
           out = None
           for _ in range(20):
-              st, out = machine.execute(f"{CFG['python']} -I {CFG['geckoinspect']} marionette {PORT} {shlex.quote(PREF_JS)}")
+              st, out = machine.execute(f"{CFG['python']} -I {CFG['geckoinspect']} marionette {PORT} {shlex.quote(PREF_JS)} 2>&1")
               if st == 0:
                   break
               machine.sleep(2)

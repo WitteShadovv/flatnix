@@ -14,7 +14,7 @@
 #   * the document portal works: a Documents.Add from inside is granted to
 #     exactly the app's ID;
 #   * the fallback for the missing index: the launcher computed the host
-#     closures with nix-store into $XDG_RUNTIME_DIR/.flatnix/cache;
+#     closures with nix-store into $XDG_RUNTIME_DIR/.flatnix/cache/v<n>/closures;
 #   * what the missing module leaves out: Spawn for flatnix apps (no
 #     org.freedesktop.portal.Flatpak service), the `flatpak` shim; and with
 #     the module imported, the evaluation warning says so
@@ -82,7 +82,7 @@ in
               run, prof_path, orig = wrapper_script(BIN)
               prof = read_json(prof_path)
               check(prof["appId"] == APP and prof["match"]["method"] == "override", f"profile {prof['appId']} {prof['match']}")
-              alice(f"rm -rf {RUNTIME}/.flatnix/cache/closures")
+              alice(f"rm -rf {RUNTIME}/.flatnix/cache")
               secret_unique = host_unique_name("org.flatnix.HostSecret")
               res = run_checker(BIN, f"--doc-add --unique {secret_unique}")
               probe = run_probe(PROBE_BIN)
@@ -93,7 +93,8 @@ in
               check_document_owner(res, APP)
 
           with subtest("fallbacks: host closures from nix-store"):
-              cached = alice(f"ls -A {RUNTIME}/.flatnix/cache/closures 2>/dev/null || true").split()
+              # $XDG_RUNTIME_DIR/.flatnix/cache/v<format>/closures/<store name>
+              cached = alice(f"find {RUNTIME}/.flatnix/cache -path '*/closures/*' -type f 2>/dev/null || true").split()
               machine.log(f"host closures computed with nix-store: {cached}")
               check(cached != [], "no host closure was computed with nix-store without /etc/flatnix/host.json")
 
