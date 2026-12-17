@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The checks behind the fuzz targets (fuzz_targets/*.rs, README.md). Each
-// target hands its input to one function here; a function panics when a
-// parser panics or a property fails, which libFuzzer reports as a crash.
+//! The checks behind the fuzz targets (fuzz_targets/*.rs, README.md). Each
+//! target hands its input to one function here; a function panics when a
+//! parser panics or a property fails, which libFuzzer reports as a crash.
 
 use arbitrary::{Arbitrary, Result as AResult, Unstructured};
 use flatnix::context::{self, parse_filesystem, unparse_filesystem_flags, Context, FsMode, Policy};
