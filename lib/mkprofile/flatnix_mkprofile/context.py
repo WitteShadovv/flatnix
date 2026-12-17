@@ -62,14 +62,14 @@ POLICIES = ["none", "see", "talk", "own"]
 # proxy sockets.
 REFUSED_XDG_RUN = {".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix", "flatpak-info"}
 REFUSED_RUNTIME_SUBDIRS = {".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"}
-_RUN_USER_RE = re.compile(r"^/run(/user(/[0-9]+)?)?$")
+_RUN_USER_RE = re.compile(r"^/run(/user(/[0-9]+)?)?\Z")
 _RUN_USER_SUB_RE = re.compile(r"^/run/user/[0-9]+/([^/]+)(/|$)")
 
-_DBUS_NAME_RE = re.compile(r"^[A-Za-z_-][A-Za-z0-9_-]*(\.[A-Za-z_-][A-Za-z0-9_-]*)+$")
+_DBUS_NAME_RE = re.compile(r"^[A-Za-z_-][A-Za-z0-9_-]*(\.[A-Za-z_-][A-Za-z0-9_-]*)+\Z")
 APP_ID_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*$"
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*\Z"
 )
-ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 class ContextError(Exception):
@@ -591,6 +591,11 @@ class Context:
         if how == "if":
             if table is self.sockets and name == "fallback-x11":
                 raise ContextError("fallback-x11 can not be conditional")
+            # [+] as the launcher's port: Flatpak takes any condition and
+            # never grants an unknown one, so a typo would silently drop
+            # the grant (the Flathub layer drops such entries instead)
+            if (cond[1:] if cond.startswith("!") else cond) not in CONDITIONS:
+                raise ContextError(f"Unknown condition {cond}")
             table.ensure(name).set_allowed_if(cond)
         elif how == "allow":
             table.ensure(name).set_allowed()
@@ -1189,7 +1194,7 @@ PERSIST_LOCATIONS = {
 # libraries.
 _PERSIST_ANYWHERE_RE = re.compile(
     r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
-    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)$"
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)\Z"
 )
 
 

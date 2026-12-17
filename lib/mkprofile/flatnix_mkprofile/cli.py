@@ -12,7 +12,6 @@
 
 import json
 import os
-import re
 import sys
 
 from . import fhs as fhs_mod
@@ -198,11 +197,20 @@ def check_profile(path, schema=None):
     fd = (prof.get("seccomp") or {}).get("filtersDir")
     if fd and not os.path.isfile(os.path.join(fd, "base.bpf")):
         errs.append(f"seccomp.filtersDir {fd} has no base.bpf")
+    from .context import parse_filesystem, refused_filesystem_reason
+
     fs = prof.get("permissions", {}).get("context", {}).get("filesystems", [])
     for f in fs:
-        if re.match(
-            r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
-        ):
+        # every spelling the launcher reads (architecture.md 5.3): xdg-run/
+        # and absolute paths into the runtime directory, with or without a
+        # :mode suffix or `!`, `//` or `/./`
+        negated = isinstance(f, str) and f.startswith("!")
+        try:
+            path, _mode = parse_filesystem(f[1:] if negated else f, negated)
+        except (ContextError, TypeError) as e:
+            errs.append(f"invalid filesystem {f!r}: {e}")
+            continue
+        if refused_filesystem_reason(path):
             errs.append(f"refused filesystem {f}")
     try:
         why = x11_policy_conflict(

@@ -882,13 +882,18 @@ class EnvAndPaths(unittest.TestCase):
 
         g = SimpleNamespace(app_id="org.x.A")
         steam = SimpleNamespace(app_id="com.valvesoftware.Steam")
-        # appId entry first, then pname; the first non-null wins
+        # appId entry first, then pname; the pname-keyed value wins
+        # (architecture.md 5.9), an unset one falls back to the other
         self.assertEqual(
             P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(g),
             "all",
         )
         self.assertEqual(
             P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(g),
+            "all",
+        )
+        self.assertEqual(
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": None})], "none").spawn_access(g),
             "sandbox",
         )
         self.assertEqual(P([], "none").spawn_access(g), "none")

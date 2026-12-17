@@ -177,17 +177,17 @@ UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
 UNIT_STDIO_VALUES = {
     "null", "inherit", "journal", "kmsg", "journal+console", "kmsg+console", "",
 }  # fmt: skip
-STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$")
+STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+\Z")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
-FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]$")
+FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]\Z")
 # The field codes that expand to what the user opens (Desktop Entry spec).
 FILE_FIELD_CODES = ("%f", "%F", "%u", "%U")
 # The "already wrapped" marker. In nix-support/ because pkgs.buildEnv skips
 # that directory: a fixed path in share/ would make two wrapped apps collide
 # in Home Manager's home.path (buildEnv without ignoreCollisions).
 MANIFEST_REL = "nix-support/flatnix-manifest.json"
-LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run$")
-LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n$')
+LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run\Z")
+LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n\Z')
 # Other files through which host programs start an app's executables
 # (architecture.md 5.5 only names desktop/D-Bus/systemd/autostart).
 # Key-file based: rewritten through the launcher (file forwarding), or
@@ -269,7 +269,7 @@ CHROMIUM_SANDBOX_DEFAULTS = {"browsers": "unsandboxed-app", "electron": "disable
 # only, docs/spawn.md 6.4).
 ZYPAK_DEFAULT_HELPER = "chrome-sandbox"
 # Other file names are left to the exec hook (CHROME_DEVEL_SANDBOX).
-HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$")
+HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*\Z")
 # Filesystem grants that expose the user's X authority file (~/.Xauthority
 # or wherever $XAUTHORITY points below the home directory).
 X11_COOKIE_FILESYSTEMS = ("home", "host")
@@ -496,7 +496,7 @@ def unit_lines(text):
 
 def unit_template_of(name):
     """foo@bar.service -> foo@.service (None if `name` is no instance)."""
-    m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)$", name)
+    m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)\Z", name)
     return m.group(1) + "@" + m.group(2) if m else None
 
 
@@ -1975,9 +1975,10 @@ class Plan:
         return any(ent.get("spawn") is not None for _, ent in self.override_entries(g))
 
     def spawn_access(self, g):
-        """Profile options.spawn (docs/spawn.md 5.1): the first apps.<key>.spawn
-        that is set (appId key, then pname), else the global default."""
-        for key, ent in self.override_entries(g):
+        """Profile options.spawn (docs/spawn.md 5.1): apps.<key>.spawn, the
+        pname-keyed entry winning over the appId-keyed one (architecture.md
+        5.9), else the global default."""
+        for key, ent in reversed(self.override_entries(g)):
             v = ent.get("spawn")
             if v is not None:
                 if v not in SPAWN_ACCESS:
@@ -2459,13 +2460,14 @@ class Plan:
 
     def inner_sandbox_policy(self, g):
         """(kind, reason, helper, mode) for Chromium/Electron groups, else
-        None. mode: the first apps.<key>.chromiumSandbox that is set (appId
-        key, then pname), else spec.chromiumSandbox.{browsers,electron}."""
+        None. mode: apps.<key>.chromiumSandbox, the pname-keyed entry
+        winning over the appId-keyed one (architecture.md 5.9), else
+        spec.chromiumSandbox.{browsers,electron}."""
         kind, why, helper = self.inner_sandbox_kind(g)
         if kind is None:
             return None
         mode = None
-        for key, ent in self.override_entries(g):
+        for key, ent in reversed(self.override_entries(g)):
             v = ent.get("chromiumSandbox")
             if v is not None:
                 if v not in CHROMIUM_SANDBOX_MODES:
@@ -2495,7 +2497,7 @@ class Plan:
         e = self.group_engine(g)
         return e is not None and e.kind == "gecko"
 
-    BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
+    BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*\Z")
     # compared after canonicalization (canonical_bind_path)
     FORBIDDEN_DEST = [
         "/",
@@ -2539,7 +2541,7 @@ class Plan:
                 rest = canonical_host_path("/" + p[len(pre) :])
                 return pre[:-1] + ("" if rest == "/" else rest)
         p = canonical_host_path(p)
-        m = re.match(r"^/run/user/[0-9]+(/.*)?$", p)
+        m = re.match(r"^/run/user/[0-9]+(/.*)?\Z", p)
         if m:
             return "$XDG_RUNTIME_DIR" + (m.group(1) or "")
         return p
@@ -3537,7 +3539,7 @@ class Plan:
             allowed = UNIT_ALLOWED_KEYS.get(section)
             if k in EXEC_KEYS and allowed is not None:
                 if v:
-                    pm = re.match(r"^([-@:+!|]*)(.*)$", v)
+                    pm = re.match(r"^([-@:+!|]*)(.*)\Z", v)
                     prefix, rest = pm.group(1), pm.group(2).lstrip()
                     words = rest.split()
                     first = words[0] if words else ""
@@ -4075,7 +4077,7 @@ class Plan:
 
 
 def _sq(s):
-    if re.match(r"^[A-Za-z0-9_@%+=:,./-]+$", s):
+    if re.match(r"^[A-Za-z0-9_@%+=:,./-]+\Z", s):
         return s
     return "'" + s.replace("'", "'\\''") + "'"
 
