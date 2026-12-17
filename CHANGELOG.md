@@ -249,7 +249,15 @@ The first release (v1). Everything below is new.
   process could hide or forge its `/.flatpak-info` towards services that
   identify clients by it. Spawn requests that join their pid namespace
   (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused, and setting it together with
-  `chromiumSandbox = "zypak"` is a build error.
+  `chromiumSandbox = "zypak"` is a build error. Its decision advice
+  (README, docs/security-tradeoffs.md 1.1, the option description) no
+  longer hinges on whether the host allows unprivileged user namespaces:
+  every flatnix host does, because the NixOS module refuses
+  `security.allowUserNamespaces = false` and a zero
+  `user.max_user_namespaces` or `kernel.unprivileged_userns_clone`. The
+  choice it describes is the app's own content-process isolation against
+  more kernel surface for the whole app. The new `eval-host-userns` check
+  pins those assertions.
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
   in `environment.systemPackages`, `users.users.<name>.packages` and
   `home.packages` starts in a bubblewrap sandbox built the way `flatpak run`

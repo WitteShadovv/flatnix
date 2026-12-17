@@ -595,7 +595,8 @@ NixOS module behaviour:
   `home-manager.sharedModules = [ ../modules/home-manager.nix ]` with defaults
   taken from the NixOS config.
 * Assertions and warnings: assert `security.allowUserNamespaces` and a
-  non-zero `max_user_namespaces` (bwrap needs unprivileged userns), and
+  non-zero `user.max_user_namespaces` and `kernel.unprivileged_userns_clone`
+  (bwrap needs unprivileged userns; `eval-host-userns`), and
   that no tool path is setuid or outside the store. Warn when
   `!xdg.portal.enable` (no file access for strict apps), when HM is used
   with `useUserPackages` but `homeManager.enable = false`, and the

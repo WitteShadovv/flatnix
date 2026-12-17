@@ -138,10 +138,16 @@ process running as your user are trusted.
   their namespace and `chroot` layers by default (their seccomp filter and
   file broker still work, as on Flathub). Apps you opt in carry the costs
   above.
-- **How to decide.** Turn it on for a Gecko browser on a single-user
-  desktop that allows unprivileged user namespaces anyway, with a
-  compositor that supports the security context. Leave it off for the
-  smallest kernel surface (hardened kernel, shared machine), for apps with
+- **How to decide.** flatnix requires unprivileged user namespaces on the
+  host (bubblewrap needs them, and the NixOS module refuses to build
+  without them), so any unsandboxed process of your user, including an
+  unsandboxed browser, can already reach this kernel surface. The option gives it back to one sandboxed app, so that
+  the app's own sandbox can isolate its content processes again. The
+  choice is between that inner isolation and more kernel surface for the
+  whole app. Turn it on for a Gecko browser or mail client when you want
+  the inner isolation, and use a compositor that supports the security
+  context. Leave it off if you treat the flatnix sandbox as your
+  kernel-surface boundary (hardened kernel, shared machine), for apps with
   a direct PipeWire grant, for Chromium/Electron apps, for apps that
   relaunch through Spawn, and for any app that does not build its own
   namespace sandbox.
@@ -164,7 +170,10 @@ process running as your user are trusted.
   (probes against every filter), `eval-allow-userns`,
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
   `test_userns_identity_grants`), the build error in
-  `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+  `lib/mkprofile/flatnix_mkprofile/wrap.py`. That every flatnix host
+  allows unprivileged user namespaces: the `modules/nixos.nix` assertions
+  on `security.allowUserNamespaces`, `user.max_user_namespaces` and
+  `kernel.unprivileged_userns_clone`, pinned by `eval-host-userns`.
 
 ### 1.2 Landlock IPC scoping is best effort
 

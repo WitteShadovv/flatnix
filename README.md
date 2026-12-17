@@ -1246,9 +1246,10 @@ frequent source of local privilege escalation bugs. The mount system calls
 stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
 is not part of this surface.
 
-This is the same surface the browser has on a desktop without any sandbox
-(if your distribution allows unprivileged user namespaces), minus the
-mount calls and the other calls Flatpak's filter blocks. flatnix's
+This is the same surface the browser has on a desktop without any sandbox,
+minus the mount calls and the other calls Flatpak's filter blocks. flatnix
+itself needs unprivileged user namespaces on the host, so every
+unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,
 including the browser process, not only to the content processes. A
 compromised content process first has to get past Gecko's own filter.
@@ -1368,10 +1369,21 @@ where user namespaces cannot be disabled. For this reason
 flatnix never turns it on by itself. Whether an app builds its own sandbox
 is your call, not something flatnix guesses from what a package contains.
 
+Every flatnix host allows unprivileged user namespaces: bubblewrap needs
+them, and the NixOS module refuses to build with
+`security.allowUserNamespaces = false` or with
+`user.max_user_namespaces` or `kernel.unprivileged_userns_clone` set to 0
+(standalone Home Manager cannot check this, but without them no sandbox
+starts there either). Any unsandboxed process of your user, including an unsandboxed browser,
+can already reach this kernel surface. The option does not open it on
+the host; it gives it back to one sandboxed app, so that the app's own
+sandbox can isolate its content processes again. The real choice is
+between that inner isolation and more kernel surface for the whole app.
+
 | Your situation | Recommendation |
 |---|---|
-| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser, ...) or Thunderbird on a single-user desktop that allows unprivileged user namespaces anyway, with a Wayland compositor that supports the security context | **Turn it on**, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix; the kernel surface is the one the browser has without flatnix. |
-| You want the smallest kernel attack surface (a hardened kernel, a shared or multi-user machine) | **Leave it off.** Gecko's filter and broker still work, as on Flathub. |
+| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser, ...) or Thunderbird whose content processes you want isolated again, with a Wayland compositor that supports the security context | **Turn it on**, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix; the kernel surface is the one the browser has without flatnix. |
+| You treat the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a shared or multi-user machine) | **Leave it off.** Gecko's filter and broker still work, as on Flathub. |
 | Your compositor does not support the security context, and you rely on its per-app restrictions | **Leave it off**, or accept that a compromised browser can claim another identity there. |
 | The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `host`, `host-root`) that you need | **Leave it off**, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
 | A Chromium-family browser or an Electron app | **No.** zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
@@ -2095,7 +2107,7 @@ Checks:
 | `flathub-db`, `db-units`, `db-consistency` | the DB package; parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit`, `eval-host-userns` | module evaluation; with `enable = false` the system is unchanged; a host without unprivileged user namespaces is refused; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`, `vm-strict`, `vm-process`, `vm-wayland`, `vm-gpu`, `vm-dbus-precedence-*`, `vm-electron`, `vm-electron-inner-sandbox`, `vm-spawn`, `vm-zypak`, `vm-zypak-off`, `vm-userns`, `vm-home-manager-{nixos,standalone}` | NixOS VM tests: real launches (under a headless sway where the test needs a display), the probe inside the sandbox, the invariants of `docs/architecture.md` §1, signals and terminals, GPU devices and drivers, Electron and Chromium apps, Home Manager-installed apps (see [`tests/vm/README.md`](tests/vm/README.md)) |

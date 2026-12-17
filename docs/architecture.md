@@ -348,7 +348,7 @@ options and has no host index: the launcher then falls back to
   validate against the JSON Schema), `lib-tests` (the wrapper-builder suite:
   real wrappers of several apps, each profile accepted by
   `flatnix-run --check-profile`), `eval-nixos`, `eval-nixos-disabled`,
-  `eval-home-manager-stub`, `eval-graphics-32bit`,
+  `eval-home-manager-stub`, `eval-graphics-32bit`, `eval-host-userns`,
   `eval-home-manager-{nixos,standalone}` and `home-manager-standalone` (the
   real Home Manager, from the checks-only flake input `home-manager`),
   `consumer` (a minimal NixOS system using the module builds), and the VM
