@@ -36,6 +36,26 @@
 #     and Chromium 140 and later default to --ozone-platform=auto);
 #   * the window owner has no DISPLAY and an empty /tmp/.X11-unix.
 #
+# An x11-only Electron app on this Wayland session (the bug report of
+# dev.ftb.ftb-app: Flathub grants --socket=x11 and no Wayland): a minimal
+# Electron app (nixpkgs' electron, Chromium 156, which picks its Ozone
+# platform from XDG_SESSION_TYPE alone) with replacePermissions
+# [ipc, x11]:
+#   * flatnix-vmtest-electron-x11 gets XDG_SESSION_TYPE=x11 (the only
+#     display in its sandbox, architecture.md 6.6 step 6), picks
+#     --ozone-platform=x11 and maps an Xwayland window;
+#   * the negative control flatnix-vmtest-electron-x11-forced is the same
+#     app with apps.<n>.environment.XDG_SESSION_TYPE = "wayland" (the app's
+#     own value wins, so its sandbox environment is what every launch had
+#     before the fix): it picks Wayland and exits with "Failed to connect to
+#     Wayland display";
+#   * Chromium's process singleton across sandboxes (the second part of the
+#     report): a second launch while the first runs reaches it through the
+#     per-app /tmp and exits (requestSingleInstanceLock() is false, the first
+#     gets 'second-instance'); after SIGKILL of the whole instance the
+#     SingletonLock (<hostname>-<pid>) stays behind, and the next launch
+#     takes the lock and maps its window anyway.
+#
 # With innerSandbox = true (vm-electron-inner-sandbox, the negative control)
 # the user layer unsets the variable again, and chromium's own wrapper
 # script is started through flatnix-run with the same profile but as an
@@ -76,6 +96,64 @@ let
       # no --ozone-platform: Chromium picks Wayland on its own
       args = "--disable-gpu --no-first-run about:blank";
     };
+  };
+  # A minimal Electron app: one window titled after the app, the Ozone
+  # platform Chromium picked and the single-instance lock on stdout.
+  electronX11App = pkgs.writeTextDir "share/flatnix-vmtest-electron/main.js" ''
+    const { app, BrowserWindow } = require("electron");
+    const title = "flatnix-vmtest-electron-x11";
+    const say = (m) => console.log("FLATNIX-VMTEST: " + m);
+    if (!app.requestSingleInstanceLock()) {
+      say("no-lock");
+      app.quit();
+    } else {
+      say("lock");
+      app.on("second-instance", () => say("second-instance"));
+      app.whenReady().then(() => {
+        say("ozone=" + app.commandLine.getSwitchValue("ozone-platform"));
+        const w = new BrowserWindow({ width: 640, height: 480, title, backgroundColor: "#ff00ff" });
+        w.on("page-title-updated", (e) => e.preventDefault());
+        w.loadURL("data:text/html,<body style='background:%23ff00ff'><h1>" + title + "</h1></body>");
+        w.once("ready-to-show", () => say("shown"));
+      });
+    }
+  '';
+  electronX11Pkg = pkgs.writeTextDir "share/flatnix-vmtest-electron/package.json" (
+    builtins.toJSON {
+      name = "flatnix-vmtest-electron";
+      main = "main.js";
+    }
+  );
+  mkElectronX11 =
+    pname:
+    pkgs.runCommand "${pname}-1" { } ''
+      mkdir -p $out/bin $out/share/applications $out/share/flatnix-vmtest-electron
+      cp ${electronX11App}/share/flatnix-vmtest-electron/main.js ${electronX11Pkg}/share/flatnix-vmtest-electron/package.json \
+        $out/share/flatnix-vmtest-electron/
+      cat > $out/bin/${pname} <<EOF
+      #!${pkgs.bash}/bin/bash
+      exec ${pkgs.electron}/bin/electron $out/share/flatnix-vmtest-electron "\$@"
+      EOF
+      chmod 0755 $out/bin/${pname}
+      cat > $out/share/applications/${pname}.desktop <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=flatnix VM test (${pname})
+      Exec=${pname}
+      Terminal=false
+      Categories=Utility;
+      EOF
+    '';
+  x11Electron = {
+    flatnix-vmtest-electron-x11 = mkElectronX11 "flatnix-vmtest-electron-x11";
+    flatnix-vmtest-electron-x11-forced = mkElectronX11 "flatnix-vmtest-electron-x11-forced";
+  };
+  x11Only = {
+    replacePermissions = true;
+    permissions = [
+      "--share=ipc"
+      "--socket=x11"
+    ];
   };
   # Distinct colours and non-black pixel share of a binary PPM (grim -t ppm):
   # an empty sway output is one colour.
@@ -125,6 +203,13 @@ in
           # raw X11 granted by the user next to Wayland (test fixture,
           # docs/wayland-only.md 2.1): still rewritten to fallback-x11
           { signal-desktop.permissions = [ "--socket=x11" ]; }
+          # Flathub's dev.ftb.ftb-app shape: X11, no Wayland
+          {
+            flatnix-vmtest-electron-x11 = x11Only;
+            flatnix-vmtest-electron-x11-forced = x11Only // {
+              environment.XDG_SESSION_TYPE = "wayland";
+            };
+          }
           (lib.mkIf innerSandbox (
             lib.mapAttrs (_: _: { environment.ELECTRON_DISABLE_SANDBOX = null; }) (
               lib.filterAttrs (_: a: a.kind == "electron") apps
@@ -136,7 +221,8 @@ in
         pkgs.element-desktop
         pkgs.signal-desktop
         pkgs.chromium
-      ];
+      ]
+      ++ lib.attrValues x11Electron;
     };
 
   testScript =
@@ -313,5 +399,148 @@ in
 
               with subtest(f"{name}: stop"):
                   alice(f"systemctl --user stop {unit}")
+
+      if not CFG["preconditionsOnly"] and not INNER_SANDBOX:
+          XE = "/run/current-system/sw/bin/flatnix-vmtest-electron-x11"
+          XE_TITLE = "flatnix-vmtest-electron-x11"
+          XE_UNIT = "vmtest-electron-x11"
+
+
+          def named_views(node, acc):
+              if node.get("shell") and node.get("name") == XE_TITLE:
+                  acc.append({k: node.get(k) for k in ("pid", "shell", "name", "sandbox_app_id")})
+              for k in ("nodes", "floating_nodes"):
+                  for n in node.get(k, []):
+                      named_views(n, acc)
+              return acc
+
+
+          def xe_window():
+              for _ in range(90):
+                  mine = named_views(json.loads(alice(f"{SWAYMSG} -t get_tree")), [])
+                  if mine:
+                      return mine
+                  machine.sleep(1)
+              return []
+
+
+          def xe_log(unit):
+              return machine.execute(f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service")[1]
+
+
+          def xe_browser():
+              """Host pid of the Electron browser process: the electron
+              executable, our app directory on its command line, no --type=."""
+              found = []
+              for p in machine.execute("pgrep -u alice -f share/flatnix-vmtest-electron")[1].split():
+                  cmd = machine.execute(f"tr '\\0' ' ' < /proc/{p}/cmdline")[1]
+                  exe = machine.execute(f"readlink /proc/{p}/exe")[1].strip()
+                  found.append((p, exe, cmd[:200]))
+                  if "--type=" not in cmd and exe.endswith("/electron"):
+                      return p
+              machine.log(f"no Electron browser process among {found}")
+              return None
+
+
+          def xe_start(unit):
+              alice(f"systemd-run --user --unit={unit} --property=Type=exec --setenv=DISPLAY=:0 {XE} --disable-gpu")
+
+
+          with subtest("x11-only Electron app: profile"):
+              xprof = {}
+              for n in ("flatnix-vmtest-electron-x11", "flatnix-vmtest-electron-x11-forced"):
+                  _run, path, _orig = wrapper_script(f"/run/current-system/sw/bin/{n}")
+                  p = read_json(path)
+                  xprof[n] = p
+                  env = p["permissions"].get("environment", {})
+                  machine.log(f"{n}: app id {p['appId']}, layers {p['match']['layers']}, environment {env}")
+                  check(p["permissions"]["context"]["sockets"] == ["x11"], f"{n}: sockets {p['permissions']['context']['sockets']}")
+                  # no Flathub entry: detected from the program (spawn.md 6.5)
+                  check("nix-electron:program" in p["match"]["layers"], f"{n}: layers {p['match']['layers']}")
+                  check(env.get("ELECTRON_DISABLE_SANDBOX") == "1", f"{n}: environment {env}")
+              forced_env = xprof["flatnix-vmtest-electron-x11-forced"]["permissions"]["environment"]
+              check(forced_env.get("XDG_SESSION_TYPE") == "wayland", f"forced: environment {forced_env}")
+              XE_ID = xprof["flatnix-vmtest-electron-x11"]["appId"]
+              # the sandbox environment itself, through the app's profile
+              # (bash, the wrapper's interpreter, is in its closure)
+              for n, want in (("flatnix-vmtest-electron-x11", "x11"), ("flatnix-vmtest-electron-x11-forced", "wayland")):
+                  run, path, orig = wrapper_script(f"/run/current-system/sw/bin/{n}")
+                  interp = sh(f"head -n1 {orig}")[2:].split()[0]
+                  probe = shlex.quote('echo "SESSION=''${XDG_SESSION_TYPE-unset} DISPLAY=''${DISPLAY-unset} WL=''${WAYLAND_DISPLAY-unset}"')
+                  out = alice(f"DISPLAY=:0 {run} --profile {path} -- {interp} -c {probe}").strip()
+                  host = alice("echo host-session=''${XDG_SESSION_TYPE-unset}").strip()
+                  machine.log(f"{n}: {out} ({host})")
+                  # the host must say wayland, or x11 inside proves nothing
+                  check(host == "host-session=wayland", f"{n}: host {host}")
+                  check(out.startswith(f"SESSION={want} DISPLAY=:0 WL=unset"), f"{n}: {out} ({host})")
+              # the units below start from the user manager's environment:
+              # without wayland there, Chromium 156 would pick X11 on its own
+              # and the window subtest would prove nothing
+              umgr = alice("systemctl --user show-environment")
+              check("XDG_SESSION_TYPE=wayland" in umgr.splitlines(), f"user manager environment:\n{umgr}")
+
+              LOCK = f"{HOME}/.var/app/{XE_ID}/config/flatnix-vmtest-electron/SingletonLock"
+
+          with subtest("x11-only Electron app with XDG_SESSION_TYPE=wayland inside dies (negative control)"):
+              # the sandbox environment of every launch before the fix: X11
+              # only, the host's session type
+              t0 = time.monotonic()
+              rc, out = machine.execute(as_alice(
+                  f"ulimit -c 0; DISPLAY=:0 timeout {DEATH_TIMEOUT} /run/current-system/sw/bin/flatnix-vmtest-electron-x11-forced --disable-gpu 2>&1"
+              ))
+              machine.log(f"forced: exit {rc} after {time.monotonic() - t0:.0f} s\n{out[-4000:]}")
+              check(rc not in (0, 124), f"forced: still running or clean exit ({rc})")
+              check("Failed to connect to Wayland display" in out, f"forced: not the Wayland failure:\n{out[-4000:]}")
+              check("FLATNIX-VMTEST: ozone=" not in out, "forced: reached app.whenReady()")
+
+          with subtest("x11-only Electron app picks X11 and maps an Xwayland window"):
+              xe_start(XE_UNIT)
+              mine = xe_window()
+              log = xe_log(XE_UNIT)
+              machine.log(f"x11 electron: views {mine}\n{log[-4000:]}")
+              check(bool(mine), f"no window titled {XE_TITLE}:\n{log[-4000:]}")
+              check(mine[0]["shell"] == "xwayland", f"shell {mine[0]['shell']}")
+              check("FLATNIX-VMTEST: ozone=x11" in log, f"Ozone platform:\n{log[-4000:]}")
+              check("FLATNIX-VMTEST: lock" in log, f"single-instance lock:\n{log[-4000:]}")
+              bp = xe_browser()
+              check(bp is not None, "no Electron browser process")
+              # (its /proc/<pid>/environ is empty: Chromium reuses that memory
+              # for its process title, so the profile probe above checks the
+              # environment)
+              check(f"name={XE_ID}" in sh(f"cat /proc/{bp}/root/.flatpak-info"), f"pid {bp} is not in the app's sandbox")
+              check(status_field(bp, "Seccomp") == "2", "browser process has no seccomp filter")
+
+          with subtest("x11-only Electron app: a second launch reaches the first instance"):
+              # another sandbox (own pid namespace) of the same app: the
+              # singleton socket is in the per-app /tmp, as in Flatpak
+              rc, out = machine.execute(as_alice(f"DISPLAY=:0 timeout {DEATH_TIMEOUT} {XE} --disable-gpu 2>&1"))
+              machine.log(f"second launch: exit {rc}\n{out[-3000:]}")
+              check(rc == 0 and "FLATNIX-VMTEST: no-lock" in out, f"second launch: exit {rc}:\n{out[-3000:]}")
+              machine.wait_until_succeeds(
+                  f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={XE_UNIT}.service | grep -q 'FLATNIX-VMTEST: second-instance'",
+                  timeout=30,
+              )
+
+          with subtest("x11-only Electron app: a stale SingletonLock does not block the next start"):
+              first = sh(f"readlink {LOCK}").strip()
+              alice(f"systemctl --user kill --signal=SIGKILL {XE_UNIT}")
+              machine.wait_until_fails(as_alice(f"systemctl --user is-active {XE_UNIT}"), timeout=30)
+              machine.wait_until_fails("pgrep -u alice -f share/flatnix-vmtest-electron", timeout=30)
+              stale = sh(f"readlink {LOCK}").strip()
+              hostname = sh("hostname").strip()
+              machine.log(f"SingletonLock: {first} while running, {stale} after SIGKILL")
+              check(stale == first and stale.startswith(hostname + "-"), f"no stale lock: {stale!r} (running: {first!r})")
+              # the bug report's case: the stale lock names pid 2, the pid
+              # the next start has in its own namespace
+              check(stale == f"{hostname}-2", f"stale lock does not name pid 2: {stale!r}")
+              alice(f"systemctl --user reset-failed {XE_UNIT} || true")
+              xe_start(XE_UNIT + "-again")
+              mine = xe_window()
+              log = xe_log(XE_UNIT + "-again")
+              again = machine.execute(f"readlink {LOCK}")[1].strip()
+              machine.log(f"after restart: SingletonLock {again} (stale {stale}); views {mine}\n{log[-3000:]}")
+              check(bool(mine) and "FLATNIX-VMTEST: lock" in log, f"restart after SIGKILL failed:\n{log[-4000:]}")
+              check(again.startswith(hostname + "-"), f"lock after restart: {again!r}")
+              alice(f"systemctl --user stop {XE_UNIT}-again")
     '';
 }

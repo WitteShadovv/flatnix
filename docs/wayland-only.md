@@ -147,6 +147,14 @@ grant and adds nothing.
   `xdg_shell` window). An older app that only uses Wayland when told to
   gets the variable or argument from the user:
   `apps.<name>.environment` or `apps.<name>.permissions`.
+* **The session type follows the sockets.** Chromium up to 156 (Electron
+  up to 45) chooses its Ozone platform from `XDG_SESSION_TYPE` alone, so
+  an app whose X11 the policy withheld would pick X11 on a session whose
+  type is `tty` or unset, and an x11-only app would pick Wayland on a
+  Wayland session; both exit at start. The launcher therefore sets
+  `XDG_SESSION_TYPE` to the only display the sandbox has (architecture.md
+  §6.6 step 6). This is not a toolkit setting: it describes the sandbox,
+  applies to every app, and is what Chromium 157 does itself.
 * **No upgrade of x11-only apps.** An x11-only app keeps X11 under
   `wayland-preferred` (report `CHECK: X11 app`) and has no display under
   `deny`, whatever its runtime. The user grants Wayland with

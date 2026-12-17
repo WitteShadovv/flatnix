@@ -218,6 +218,22 @@ The first release (v1). Everything below is new.
 
 ### Sandboxing
 
+- `XDG_SESSION_TYPE` inside the sandbox names the only display the app
+  has: `x11` when it has X11 and no Wayland socket, `wayland` when it has
+  Wayland and no X11; with both or neither it stays the host's value, and
+  a value the app's own environment sets (`apps.<name>.environment`), or
+  a Spawn or relaunch caller passes explicitly, wins. Chromium 140 to 156 (Electron 38 to 45) choose their display
+  backend from this variable alone, so an x11-only Electron app on a
+  Wayland session (Flathub's `--socket=x11` without Wayland, e.g. FTB)
+  exited at start with "Failed to connect to Wayland display", and an app
+  whose X11 the X11 policy withheld exited with "Missing X server" on a
+  compositor started from a console (`XDG_SESSION_TYPE=tty`). Flatpak
+  passes the host's value; Chromium 157 applies the same rule itself
+  (architecture.md §6.6 step 6, `vm-x11-policy`, `vm-electron`).
+  Chromium's process singleton needed no change: a stale `SingletonLock`
+  after a crash is removed by Chromium on the next start, and a second
+  launch reaches the running instance through the per-app `/tmp`, as in
+  Flatpak (architecture.md §9.2, `vm-electron`).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers (README "Firefox-based
   browsers"). It keeps `--unshare-user`, drops `--disable-userns` and uses

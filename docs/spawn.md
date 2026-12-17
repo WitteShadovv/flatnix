@@ -727,6 +727,17 @@ runtime dir; the host network namespace when both have `shared=network`).
 Sandbox-mode sub-sandboxes are unchanged: their runtime dir is fresh, so a
 caller's nested socket is not there anyway (Flatpak the same).
 
+**[+] `XDG_SESSION_TYPE`** (architecture.md §6.6 step 6). After the
+socket set-up, a sub-instance with exactly one display gets
+`XDG_SESSION_TYPE` set to it (`x11` or `wayland`), in both modes. A
+value the caller sets in `--env-fd` or names in `--unset-env` wins and
+is not changed; on a relaunch, so does the profile's `[Environment]`.
+Sandbox mode applies no `[Environment]`, so a per-app
+`apps.<name>.environment.XDG_SESSION_TYPE` does not reach it unless the
+caller passes the variable. Chromium child processes that zypak starts
+this way get the browser's `--ozone-platform` on their command line, so
+they do not depend on it.
+
 env-fd limits: ≤ 1 MiB, ≤ 4096 entries; each entry `NAME=VALUE`, NAME
 non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.
 
