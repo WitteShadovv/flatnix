@@ -84,7 +84,7 @@ runCommand "flatnix-flathub-db-${builtins.substring 0 10 meta'.generated}"
       homepage = "https://github.com/WitteShadovv/flatnix";
       # No `license`: the data is derived from Flathub's per-app manifests
       # and upstream AppStream metainfo, and no single licence covers them
-      # (db/README.md, "Licensing note"; REUSE.toml names it
+      # ("Licensing" in db/README.md; REUSE.toml names it
       # LicenseRef-Flathub-data, LICENSES/LicenseRef-Flathub-data.txt).
       platforms = lib.platforms.linux;
     };
