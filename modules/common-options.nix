@@ -973,8 +973,14 @@ let
     "all"
   ];
 
+  # The default of a package option: built from the configuration's own
+  # `pkgs` (not taken from flatnix's flake outputs), from `rel` in the
+  # flatnix source.
+  builtFromPkgs = rel: literalExpression ''pkgs.callPackage "''${flatnix}/${rel}" { }'';
+
+  # A package option built from `path` (`rel` in the flatnix source).
   pkgOpt =
-    attr: path: text: desc:
+    attr: path: rel: desc:
     mkOption (
       {
         type = types.package;
@@ -989,7 +995,7 @@ let
         else
           {
             default = pkgs.callPackage path { };
-            defaultText = literalExpression text;
+            defaultText = builtFromPkgs rel;
           }
       )
     );
@@ -1086,12 +1092,10 @@ in
     );
 
     package =
-      pkgOpt "package" ../launcher/package.nix "flatnix.packages.\${system}.flatnix-run"
+      pkgOpt "package" ../launcher/package.nix "launcher/package.nix"
         "flatnix launcher package (provides `bin/flatnix-run`).";
 
-    database =
-      pkgOpt "database" ../db "flatnix.packages.\${system}.flathub-db"
-        "Flathub permission database (see `db/README.md`).";
+    database = pkgOpt "database" ../db "db" "Flathub permission database (see `db/README.md`).";
 
     seccompFilters = mkOption (
       {
@@ -1107,7 +1111,7 @@ in
         else
           {
             default = pkgs.callPackage ../seccomp/filters.nix { };
-            defaultText = literalExpression "flatnix.packages.\${system}.seccomp-filters";
+            defaultText = builtFromPkgs "seccomp/filters.nix";
           }
       )
     );
@@ -1329,7 +1333,8 @@ in
       example = literalExpression ''[ "kitty" pkgs.thunderbird ]'';
       description = ''
         Never wrap these. Strings are package names; packages are compared by
-        `lib.getName`.
+        `lib.getName`. A string that matches no installed package has no
+        effect, and evaluation warns about it.
         ${lib.optionalString (!isNixOS) "Inside NixOS the NixOS list is appended."}
       '';
     };
@@ -1780,7 +1785,7 @@ in
       };
 
     zypakPackage =
-      pkgOpt "zypakPackage" ../zypak/package.nix "flatnix.packages.\${system}.zypak"
+      pkgOpt "zypakPackage" ../zypak/package.nix "zypak/package.nix"
         "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md 6.1).";
 
     hostTheming = mkOption (

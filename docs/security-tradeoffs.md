@@ -1129,18 +1129,27 @@ Options are under `security.flatnix`.
 ### 6.4 The document portal asks the installed Flatpak
 
 - **What.** For FileChooser exports, xdg-desktop-portal asks the installed
-  Flatpak with the same app ID for its file access, not flatnix.
-- **Why.** xdg-desktop-portal makes this check, not flatnix, and flatnix
-  does not provide an answer of its own yet.
+  Flatpak with the same app ID for its file access, not flatnix. Without
+  such a Flatpak, the `flatpak` shim answers `flatpak info --file-access`
+  from the flatnix profile, when the shim is the `flatpak` the portal
+  runs.
+- **Why.** xdg-desktop-portal makes this check, not flatnix. The shim
+  leaves an app ID that is also an installed Flatpak to the real flatpak,
+  as it does for `flatpak run`.
 - **Risk.** With a broader Flathub copy installed, the portal may return a
   host path that the flatnix sandbox cannot open. It never happens the
-  other way round.
+  other way round. When the shim answers, a wrong answer has the same
+  effect at worst: the answer grants nothing, and it comes from the
+  export code a launch uses (`run/info.rs`).
 - **Default.** No switch.
 - **Who is affected.** Only users with the same app installed as a Flatpak
   (4.5).
 - **How to decide.** Install an app one way only.
 - **Recommended.** One installation per app.
 - **Evidence.** [The document portal asks the installed Flatpak](flatpak-comparison.md#the-document-portal-asks-the-installed-flatpak).
+  A positive answer only makes the portal return the host path instead of
+  a document (`XDP:document-portal/document-portal.c`
+  `app_has_file_access`). The shim's answer: `launcher/tests/shim_cli.rs`.
   Open item in [`TODO.md`](../TODO.md): "Document portal file access".
 
 ## 7. FHS mode and Steam

@@ -2087,6 +2087,7 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   The document portal's own permission check for `AS_NEEDED_BY_APP` exports
   (FileChooser) asks the *installed Flatpak* of that app ID
   (`flatpak info --file-access`, metadata fallback), not the flatnix profile.
+  Without such a Flatpak, the `flatpak` shim answers from the profile.
   If a Flathub copy with broader filesystem access is installed, the portal
   may return a raw host path that the flatnix sandbox cannot open; it can
   never grant more than the flatnix profile mounts. A file `--file-forwarding` argument between `@@`

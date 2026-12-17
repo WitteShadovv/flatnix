@@ -619,6 +619,14 @@ The first release (v1). Everything below is new.
   messages (`flatnix-run[<appId>]: `) and says when a file named on the
   command line is not visible in the sandbox, with the permission that
   would grant it.
+- The `flatnix` command, installed by the modules: `flatnix list`,
+  `flatnix info <appId> [--show-permissions] [--file-access <path>]` and
+  `flatnix report`. The report is linked to `/etc/flatnix/report.txt` and
+  `report.json` (standalone Home Manager: `~/.local/share/flatnix`). The
+  `flatpak` shim answers `flatpak info` for flatnix apps, and `flatpak list`
+  when there is no real flatpak.
+- Unmatched string entries of `exclude` give a warning with did-you-mean
+  hints, as unmatched `apps.<name>` keys do.
 - A static sandbox probe and a differential comparison against real
   Flatpak (`tests/probe/`).
 - A check that the D-Bus proxy rules of every Flathub app are Flatpak's,
