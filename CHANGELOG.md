@@ -161,6 +161,15 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see [Steam](#steam)).
   The other game launchers stay excluded for now, and `steam-run` is
   sandboxed on request (`extraPackagesToWrap`).
+- The report says `CHECK` for every app whose profile turns on the
+  `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
+  filtered), not only for multi-arch FHS roots. It names the layers that
+  granted the filter: the matched Flathub entry, `nix-overrides`, the FHS
+  root or `apps.<name>.permissions` (manifest: `multiarch.from`). A
+  Flathub grant was written for Flathub's build, and the nixpkgs build may
+  be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
+  removes the filter and the `CHECK`
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -591,6 +600,18 @@ The first release (v1). Everything below is new.
 - `db/README.md` states what is verified about the downloaded Flathub
   data: `summary.idx` is not signature-checked and the AppStream objects
   are not checksummed.
+- `just check-aliases` (`db/check_aliases.py`) checks the alias table
+  `lib/data/aliases.json` against Flathub (targets that are gone, end of
+  life or renamed) and the locked nixpkgs (pnames, desktop files and
+  programs that no longer exist, and unrelated packages behind a key). The
+  weekly database update pull request includes its report. Its first run
+  fixed 33 entries. Thunderbird now gets `org.mozilla.thunderbird`, the
+  release app, instead of following the old ID's rename to
+  `org.mozilla.thunderbird_esr`. Nheko gets `im.nheko.Nheko`, and `zoom`,
+  a Z-machine interpreter, no longer gets the Zoom client's ID through
+  `bin/zoom`. The `ark` pname alias is gone: it gave `ark`, posit-dev's
+  Jupyter kernel, KDE Ark's ID, and `kdePackages.ark` gets `org.kde.ark`
+  from its own AppStream file.
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling
@@ -613,8 +634,29 @@ The first release (v1). Everything below is new.
   `flatpak info --show-permissions` and `--file-access`. On NixOS,
   `share/flatnix` is linked into the system and per-user profiles so that
   the app ID is found.
+- The launcher's tools exit with a status instead of aborting with a core
+  dump when stdout is a closed pipe (141) or full (1), all have
+  `--help` and `--version`, and `flatnix-run` names the app in its
+  messages (`flatnix-run[<appId>]: `) and says when a file named on the
+  command line is not visible in the sandbox, with the permission that
+  would grant it.
+- The `flatnix` command, installed by the modules: `flatnix list`,
+  `flatnix info <appId> [--show-permissions] [--file-access <path>]` and
+  `flatnix report`. The report is linked to `/etc/flatnix/report.txt` and
+  `report.json` (standalone Home Manager: `~/.local/share/flatnix`). The
+  `flatpak` shim answers `flatpak info` for flatnix apps, and `flatpak list`
+  when there is no real flatpak.
+- Unmatched string entries of `exclude` give a warning with did-you-mean
+  hints, as unmatched `apps.<name>` keys do.
 - A static sandbox probe and a differential comparison against real
   Flatpak (`tests/probe/`).
+- A check that the D-Bus proxy rules of every Flathub app are Flatpak's,
+  apart from the documented differences, by argv and against the real
+  xdg-dbus-proxy (`proxy-parity`, `tests/proxy_parity.py`), and a VM test
+  of bus names an app asks for from its sandbox (`vm-dbus-names`).
+  [Troubleshooting](docs/troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)
+  explains the error an app gets for a name outside its grants, as under
+  Flatpak, and how to grant a tray item's name narrowly.
 - VM tests for the sandbox invariants, D-Bus activation with dbus-broker
   and dbus-daemon, the strict profile, Wayland security contexts, process
   and signal handling, GPU devices and the host's driver closure, sound
@@ -694,8 +736,26 @@ Hardening against hostile packages:
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
   security context.
+- The X11 policy documentation
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
+  the configuration guide, the `x11` option description) says that
+  withholding X11 from an app with the network depends on Landlock, that
+  without it the launcher only warns, and that apps which keep X11 and
+  have the network get only the signal scope. The recommended
+  configuration adds `landlock = "require"` with its kernel requirement.
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
   per-user profiles and of daemon builds on the host's loopback are
   documented.
+- Wayland without `wp_security_context_v1`: with
+  `wayland.securityContext = "auto"` the launcher still falls back to the
+  raw compositor socket, as Flatpak does, but now warns once per launch
+  when that socket offers privileged globals (screen capture, clipboard
+  access without focus, virtual input, layer shell, window and output
+  control) and names them. Compositors that offer none of them (GNOME,
+  Weston) and `"off"` print nothing; `"require"` still refuses to start.
+  The list holds protocol names only
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+  Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
+  headless cage next to sway.

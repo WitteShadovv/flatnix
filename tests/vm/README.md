@@ -19,6 +19,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-theming`](#vm-theming) | `theming.nix` | host theming for GTK |
 | [`vm-theming-qt`](#vm-theming-qt) | `theming-qt.nix` | host theming for Qt |
 | [`vm-dbus-precedence-*`](#vm-dbus-precedence-broker-vm-dbus-precedence-dbus-daemon) | `precedence.nix` | D-Bus activation with `wrapServicePackages = false` |
+| [`vm-dbus-names`](#vm-dbus-names) | `dbusnames.nix` | bus names an app asks for, answered as under Flatpak; tray item names and their grants |
 | [`vm-electron`](#vm-electron) | `electron.nix` | Electron and Chromium apps with `chromiumSandbox = "disabled"`, the X11 policy, `XDG_SESSION_TYPE` |
 | [`vm-electron-inner-sandbox`](#vm-electron-inner-sandbox) | `electron.nix` | negative control: Chromium's own sandbox cannot start without zypak |
 | [`vm-fhs-env`](#vm-fhs-env) | `fhs.nix` | FHS mode for `buildFHSEnv` packages (x86_64 only) |
@@ -78,9 +79,10 @@ must be listed; closure files equal `nix-store -qR`) and
 
 Escape and integration regressions: a GUI package's user unit with an inline
 `/bin/sh -c` command and a `default.target.wants` link does not run at
-login, its command goes through `flatnix-run`, and started by hand it runs
-sandboxed (host `/tmp` untouched); its fish `vendor_conf.d` script is not
-exported; with `services.gnome.evolution-data-server` and
+login, its command goes through `flatnix-run` (also the copy that
+`systemd.packages` puts in `/etc/systemd/user`), and started by hand it
+runs sandboxed (host `/tmp` untouched); its fish `vendor_conf.d` script is
+not exported; with `services.gnome.evolution-data-server` and
 `gnome-online-accounts` enabled their session services stay activatable and
 EDS activates; with the default `runtimeOverrides = false` profiles have
 `runtimeOverrides` false and a planted user `global` override file does not
@@ -426,6 +428,32 @@ Verification item §8.1, with `wrapServicePackages = false`: the bus has a
 wrapped copy (sw/) and a raw copy (`services.dbus.packages`) of the same
 service. The test asserts that activation starts the sandboxed copy. If it
 fails, `wrapServicePackages = false` is unsafe with that bus implementation.
+
+### `vm-dbus-names`
+
+File: `dbusnames.nix`.
+
+Session-bus names that an app asks for from inside its sandbox, with a
+StatusNotifierWatcher and an `org.kde.KWin` stand-in on the host bus. A
+dbus-python client asks for each name with `dbus.service.BusName`, as a
+tray icon does.
+
+- An app with a Flathub ID whose tray item name is outside its grants
+  (`com.protonvpn.www`, which asks for
+  `org.kde.StatusNotifierItem-proton.vpn.app.gtk-<pid>`): the proxy hides
+  that name (`ServiceUnknown`), as under Flatpak. Names under the app ID,
+  the MPRIS name and the app's own grant are granted. The watcher, which
+  the app may talk to, is visible and refused (`AccessDenied`). The app
+  runs as PID 2, as under Flatpak.
+- `FLATNIX_LOG_DBUS=session` logs the refused `RequestName`.
+- An app with the grants that docs/troubleshooting.md recommends
+  (`--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*` and
+  `--own-name=org.kde.StatusNotifierItem-2-1`, through
+  `apps.<name>.permissions`) gets those names and no other under
+  `org.kde`.
+
+The `proxy-parity` flake check compares the same proxy rules with Flatpak's
+for every Flathub app without a VM.
 
 ### `vm-electron`
 

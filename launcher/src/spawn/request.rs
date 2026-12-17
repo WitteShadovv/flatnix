@@ -497,4 +497,195 @@ mod tests {
         let r = parse(&a).unwrap();
         assert_eq!(r.args, vec![vec![0xff, 0xfe]]);
     }
+
+    fn err(r: Result<Request>) -> String {
+        let e = r.unwrap_err();
+        assert_eq!(e.code, crate::util::EXIT_USAGE, "{}", e.msg);
+        e.msg
+    }
+
+    const REF: &str = "org.example.App/x86_64/stable";
+
+    fn with(opts: &[&str]) -> Result<Request> {
+        let mut a = v(opts);
+        a.push(REF.as_bytes().to_vec());
+        parse(&a)
+    }
+
+    /// Sandbox-only grants without --sandbox (a relaunch) are refused; the
+    /// same options with --sandbox are accepted.
+    #[test]
+    fn sandbox_only_options_need_sandbox() {
+        for opt in ["--socket=wayland", "--device=dri", "--share=ipc"] {
+            assert_eq!(
+                err(with(&["--unshare=network", opt])),
+                "--socket/--device/--share=ipc are only emitted with --sandbox",
+                "{}",
+                opt
+            );
+            let r = with(&["--sandbox", "--unshare=network", opt]).unwrap();
+            assert!(!r.is_relaunch());
+        }
+        assert!(with(&["--unshare=network"]).unwrap().is_relaunch());
+    }
+
+    #[test]
+    fn option_refusals() {
+        let cases: &[(&[&str], &str)] = &[
+            (
+                &["--sandbox", "--unshare=network", "--env-fd=65536"],
+                "--env-fd: fd 65536 out of range",
+            ),
+            (
+                &[
+                    "--sandbox",
+                    "--unshare=network",
+                    "--parent-pid=0abc",
+                    "--parent-expose-pids",
+                ],
+                "--parent-pid: malformed pid \"0abc\"",
+            ),
+            (
+                &["--sandbox", "--unshare=network", "--device=dri", "--device=dri"],
+                "--device=dri given twice",
+            ),
+            (
+                &["--unshare=network", "--app-path=", "--app-fd=5"],
+                "--app-fd and an empty --app-path are exclusive",
+            ),
+            (
+                &["--sandbox", "--unshare=network", "--app-fd=5"],
+                "--usr-fd/--app-fd/--app-path are for relaunches, not --sandbox",
+            ),
+            (
+                &["--sandbox", "--unshare=network", "--app-path="],
+                "--usr-fd/--app-fd/--app-path are for relaunches, not --sandbox",
+            ),
+            (
+                &["--sandbox", "--unshare=network", "--usr-fd=5"],
+                "--usr-fd/--app-fd/--app-path are for relaunches, not --sandbox",
+            ),
+            (
+                &["--sandbox", "--unshare=network", "--env-fd=2"],
+                "option fds must not be stdin/stdout/stderr",
+            ),
+            (
+                &["--sandbox", "--unshare=network", "--no-session-bus"],
+                "--no-session-bus and --nosocket=session-bus come together",
+            ),
+            (
+                &["--sandbox", "--share=network", "--unshare=network"],
+                "--share/--unshare=network given twice",
+            ),
+        ];
+        for (opts, want) in cases {
+            assert_eq!(err(with(opts)), *want, "{:?}", opts);
+        }
+        // positive controls
+        assert_eq!(
+            with(&["--sandbox", "--unshare=network", "--env-fd=65535"])
+                .unwrap()
+                .env_fd,
+            Some(MAX_FD)
+        );
+        let r = with(&["--unshare=network", "--app-fd=5", "--usr-fd=6"]).unwrap();
+        assert_eq!((r.app_fd, r.usr_fd), (Some(5), Some(6)));
+        assert!(with(&["--sandbox", "--unshare=network", "--device=dri", "--device=kvm"]).is_ok());
+    }
+
+    /// The --unset-env count is bounded by MAX_ARGS before its own cap of
+    /// 4096 can be reached: as many as fit are accepted, 4097 are refused.
+    #[test]
+    fn unset_env_limit() {
+        let b = |n: usize| {
+            let mut a: Vec<String> = vec!["--unshare=network".into()];
+            a.extend((0..n).map(|i| format!("--unset-env=V{}", i)));
+            a.push(REF.into());
+            parse(&a.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>())
+        };
+        assert_eq!(b(MAX_ARGS - 2).unwrap().unset_env.len(), MAX_ARGS - 2);
+        assert_eq!(err(b(MAX_ARGS - 1)), format!("more than {} arguments", MAX_ARGS));
+        assert_eq!(err(b(4097)), format!("more than {} arguments", MAX_ARGS));
+    }
+
+    /// Every size limit is accepted at N and refused at N+1.
+    #[test]
+    fn limits_at_the_boundary() {
+        let base = || v(&["--unshare=network", REF]);
+        // MAX_ARGS
+        let mut a = base();
+        a.extend(std::iter::repeat(b"x".to_vec()).take(MAX_ARGS - 2));
+        assert_eq!(a.len(), MAX_ARGS);
+        assert!(parse(&a).is_ok());
+        a.push(b"x".to_vec());
+        assert_eq!(err(parse(&a)), format!("more than {} arguments", MAX_ARGS));
+        // MAX_TOKEN
+        let mut a = base();
+        a.push(vec![b'x'; MAX_TOKEN]);
+        assert!(parse(&a).is_ok());
+        a.last_mut().unwrap().push(b'x');
+        assert_eq!(err(parse(&a)), "argument too long");
+        // MAX_TOTAL (each token plus its NUL), with every token below MAX_TOKEN
+        let mut a = base();
+        let mut total: usize = a.iter().map(|t| t.len() + 1).sum();
+        while total < MAX_TOTAL {
+            let n = (MAX_TOTAL - total - 1).min(MAX_TOKEN - 1);
+            a.push(vec![b'x'; n]);
+            total += n + 1;
+        }
+        assert_eq!(total, MAX_TOTAL);
+        assert!(a.iter().all(|t| t.len() < MAX_TOKEN));
+        assert!(parse(&a).is_ok());
+        a.last_mut().unwrap().push(b'x');
+        assert_eq!(err(parse(&a)), "arguments too long in total");
+        // MAX_FD
+        assert!(with(&["--sandbox", "--unshare=network", "--ro-bind-fd=65535"]).is_ok());
+        assert_eq!(
+            err(with(&["--sandbox", "--unshare=network", "--ro-bind-fd=65536"])),
+            "--ro-bind-fd: fd 65536 out of range"
+        );
+        // MAX_EXPOSE_FDS, counted over both kinds
+        let fds = |n: usize| {
+            let mut a: Vec<String> = vec!["--sandbox".into(), "--unshare=network".into()];
+            for i in 0..n {
+                let kind = if i % 2 == 0 { "--bind-fd" } else { "--ro-bind-fd" };
+                a.push(format!("{}={}", kind, 10 + i));
+            }
+            a.push(REF.into());
+            parse(&a.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>())
+        };
+        let r = fds(MAX_EXPOSE_FDS).unwrap();
+        assert_eq!(r.bind_fds.len() + r.ro_bind_fds.len(), MAX_EXPOSE_FDS);
+        assert_eq!(
+            err(fds(MAX_EXPOSE_FDS + 1)),
+            format!("more than {} expose fds", MAX_EXPOSE_FDS)
+        );
+    }
+
+    #[test]
+    fn fd_and_pid_numbers() {
+        assert_eq!(parse_fd("--x", b"0").unwrap(), 0);
+        assert_eq!(parse_fd("--x", b"10").unwrap(), 10);
+        for bad in ["00", "07", "123456", "", "+1", "-1", "1a", " 1"] {
+            assert_eq!(
+                parse_fd("--x", bad.as_bytes()).unwrap_err().msg,
+                format!("--x: malformed fd {:?}", bad)
+            );
+        }
+        assert_eq!(parse_fd("--x", b"65536").unwrap_err().msg, "--x: fd 65536 out of range");
+        assert_eq!(parse_fd("--x", &[0xff]).unwrap_err().msg, "--x: not a number");
+        assert_eq!(parse_pid(b"2").unwrap(), 2);
+        assert_eq!(parse_pid(i32::MAX.to_string().as_bytes()).unwrap(), i32::MAX);
+        assert_eq!(parse_pid(b"1").unwrap_err().msg, "--parent-pid: out of range");
+        assert_eq!(
+            parse_pid((i32::MAX as i64 + 1).to_string().as_bytes()).unwrap_err().msg,
+            "--parent-pid: out of range"
+        );
+        for bad in ["01", "0", "", "+5", "12345678901", "1 "] {
+            assert_eq!(
+                parse_pid(bad.as_bytes()).unwrap_err().msg,
+                format!("--parent-pid: malformed pid {:?}", bad)
+            );
+        }
+    }
 }
