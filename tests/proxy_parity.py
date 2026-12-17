@@ -66,6 +66,46 @@ ADDR = {
 # PORTAL_SERVICE_NAMES).
 PORTAL_SERVICE_NAMES = ("org.freedesktop.portal.Desktop", "org.freedesktop.background.Monitor")
 
+# The services of desktop shells' shared connections (launcher/src/run/proxy.rs
+# SHARED_CONNECTIONS): a talk or own grant of one becomes see plus call and
+# broadcast rules on the service's own object paths.
+SHARED_SERVICE_NAMES = (
+    "org.gnome.Mutter.IdleMonitor",
+    "org.gnome.Mutter.DisplayConfig",
+    "org.gnome.Mutter.ScreenCast",
+    "org.gnome.Mutter.InputCapture",
+    "org.gnome.Mutter.InputMapping",
+    "org.gnome.Mutter.ServiceChannel",
+    "org.gnome.Mutter.DebugControl",
+    "org.gnome.Mutter.Devkit",
+    "org.gnome.Mutter.X11",
+    "org.freedesktop.a11y.Manager",
+    "org.gtk.Notifications",
+    "org.gnome.keyring.SystemPrompter",
+    "org.gtk.MountOperationHandler",
+    "org.freedesktop.ScreenSaver",
+    "org.kde.screensaver",
+    "org.kde.kglobalaccel",
+    "org.kde.keyboard",
+    "org.kde.kappmenuview",
+    "org.kde.touchpad",
+    "org.freedesktop.Notifications",
+    "org.kde.JobViewServer",
+    "org.kde.kuiserver",
+    "org.kde.klipper",
+    "com.canonical.Unity",
+    "org.freedesktop.impl.portal.desktop.plasmanotify",
+    "org.cinnamon.ScreenSaver",
+    "org.cinnamon.Screenshot",
+    "org.cinnamon.Muffin.IdleMonitor",
+    "org.cinnamon.Muffin.DisplayConfig",
+    "org.cinnamon.Muffin.ScreenCast",
+    "org.cinnamon.Muffin.Debug",
+    "org.gnome.Magnifier",
+    "org.gnome.Caribou.Keyboard",
+    "org.gnome.Panel",
+)
+
 # Differences flatnix makes on purpose. Every difference the check finds
 # must be one of these; the doc anchor says why it is there.
 ALLOWED = {
@@ -74,6 +114,10 @@ ALLOWED = {
     "portal-call-rules": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
     "portal-grant-lowered": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
     "portal-app-id-refused": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
+    "shared-connection-narrowed": (
+        "docs/security-tradeoffs.md"
+        "#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed"
+    ),
 }
 
 A11Y_FIXED = [
@@ -272,6 +316,22 @@ def portal_call_rule(rule):
     return name_covers("org.freedesktop.portal.*", name[:-2] if name.endswith(".*") else name)
 
 
+def shared_rule_service(rule):
+    """The service of a --call/--broadcast rule that the launcher adds for a
+    narrowed SHARED_SERVICE_NAMES grant (`NAME=*@PATH`), else None."""
+    for flag in ("--call=", "--broadcast="):
+        if rule.startswith(flag):
+            name, _, r = rule[len(flag) :].partition("=")
+            if name in SHARED_SERVICE_NAMES and r.startswith("*@"):
+                return name
+    return None
+
+
+def shared_narrowed(fn_name):
+    """The SHARED_SERVICE_NAMES that a grant of `fn_name` covers."""
+    return {n for n in SHARED_SERVICE_NAMES if name_covers(fn_name, n)}
+
+
 def escape_drops(dropped):
     """(bus names, sockets) that strip_escape_grants dropped."""
     esc = [d for d in dropped if d.get("reason", "").startswith("host-escape grant")]
@@ -308,6 +368,7 @@ def compare(app_id, ref, got, dropped):
                 missing.remove("--call=org.freedesktop.portal.*=*")
                 extra = [x for x in extra if x not in narrowed]
                 out.append(("portal-call-rules", bus, f"{len(narrowed)} interface rules"))
+        narrowed = set()
         for m in list(missing):
             fn = bus_rule_name(m)
             if bus != "session" or not fn or fn[0] not in ("talk", "own"):
@@ -316,10 +377,16 @@ def compare(app_id, ref, got, dropped):
             if fn[1] in dropped_names:
                 missing.remove(m)
                 out.append(("escape-grant", bus, m))
+            elif lowered in extra and shared_narrowed(fn[1]):
+                missing.remove(m)
+                extra.remove(lowered)
+                narrowed |= shared_narrowed(fn[1])
+                out.append(("shared-connection-narrowed", bus, f"{m} -> {lowered}"))
             elif lowered in extra and any(name_covers(fn[1], n) for n in PORTAL_SERVICE_NAMES):
                 missing.remove(m)
                 extra.remove(lowered)
                 out.append(("portal-grant-lowered", bus, f"{m} -> {lowered}"))
+        extra = [x for x in extra if shared_rule_service(x) not in narrowed]
         for m in missing:
             out.append(("UNEXPECTED", bus, f"Flatpak has {m}, flatnix does not"))
         for x in extra:
@@ -562,10 +629,20 @@ def live_compare(bus, proxy_bin, app_id, ref_rules, got_rules):
 
 def explained(key, ref_rules, got_rules):
     """A live difference that an allowed argv difference explains: a name
-    under a dropped escape grant or a lowered portal grant, or a call to the
-    portal namespace."""
+    under a dropped escape grant, a lowered portal grant or a narrowed
+    shared-connection grant, or a call to the portal namespace. host_services
+    owns every HOST_NAMES on one connection, so a narrowed grant of one of
+    them also changes calls to the others."""
     name = key.split(" ", 1)[1]
     extra = set(ref_rules) ^ set(got_rules)
+    if name in HOST_NAMES and any(
+        (fn := bus_rule_name(r))
+        and fn[0] in ("talk", "own")
+        and shared_narrowed(fn[1])
+        and any(name_covers(fn[1], h) for h in HOST_NAMES)
+        for r in set(ref_rules) - set(got_rules)
+    ):
+        return True
     for r in extra:
         fn = bus_rule_name(r)
         if fn and name_covers(fn[1], name):
