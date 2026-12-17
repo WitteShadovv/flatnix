@@ -16,6 +16,8 @@ Start with the [README](../README.md) for installation and a quick start.
   coding agents, with their design.
 - [`troubleshooting.md`](troubleshooting.md): reading the report, debugging
   commands, exit codes, effective permissions.
+- [`updates.md`](updates.md): the Flathub database's age, permission
+  changes between generations, end-of-life and renamed apps.
 
 ## Security
 

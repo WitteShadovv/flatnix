@@ -263,6 +263,24 @@ fn file_access_answers_like_flatpak() {
 }
 
 #[test]
+fn file_access_includes_the_previous_id_of_a_renamed_app() {
+    let e = Env::new("renamed");
+    let home = e.home();
+    let old = format!("{}/.var/app/org.example.OldName", home);
+    std::fs::create_dir_all(&old).unwrap();
+    assert_eq!(e.access(&old), "hidden");
+    // a launch exposes the directory of the ID Flathub renamed the app
+    // from (run/appdata.rs); --file-access says so, and moves nothing
+    e.profile(|v| v["match"]["eolRebasedFrom"] = serde_json::json!("org.example.OldName"));
+    assert_eq!(e.access(&old), "read-write");
+    assert!(std::fs::symlink_metadata(&old).unwrap().is_dir());
+    assert!(!std::path::Path::new(&format!("{}/.var/app/{}", home, APP)).exists());
+    // not when the old ID is an installed Flatpak
+    std::fs::create_dir_all(e.p("fp-user/app/org.example.OldName/current")).unwrap();
+    assert_eq!(e.access(&old), "hidden");
+}
+
+#[test]
 fn app_id_lookup_and_usage_errors() {
     let e = Env::new("lookup");
     // found in XDG_DATA_DIRS, but not a store path

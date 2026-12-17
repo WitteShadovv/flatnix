@@ -282,7 +282,8 @@ zypak and FHS mode add.
       "heuristicCandidates": [],       // recorded only, never adopted (architecture.md 5.2),
                                        // including uncorroborated desktop/metainfo ID hits
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
-      "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
+      "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
+                                       // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added: [{ grant, option }]
@@ -552,9 +553,13 @@ Spawn and Chromium sandboxing are in §6.5.
 | `apps` | attrsOf (submodule, §5.2) | `{ }` | per-app overrides; key = pname (eval-time match) or app ID (build-time match) |
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; a package is compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
-| `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a Flathub `filesystems=home`/`host`/`host-os`/`host-root` grant that no override revokes |
+| `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a broad Flathub filesystem grant that no override revokes: `home`, `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or `~/.local` |
+| `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
+| `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
+| `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current database (updates.md §2.3) |
+| `permissionChanges.baselineCheck` | enum `"warn"` `"error"` | `"warn"` | a difference from the baseline is a warning or a failed assertion |
 | `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these (ignores no-gui, system-component and built-in excludes, but not `exclude`); also added to `environment.systemPackages` (NixOS) or `home.packages` (Home Manager) |
-| `fhs.enable` | bool | `true` | FHS mode for `buildFHSEnv` packages (architecture.md 5.10); `false` passes them through (reason `fhs-disabled`) |
+| `fhs.enable` | bool | `true` | FHS mode for `buildFHSEnv` packages (architecture.md 5.10); `false` passes them through (reason `fhs-disabled`). NixOS warns when a wrapped multi-arch FHS package is installed without `hardware.graphics.enable32Bit` |
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
@@ -648,6 +653,7 @@ Top-level keys of `report.json`:
 |---|---|---|
 | `schemaVersion` | `1` | |
 | `spawn` | `{ available, status }`: the module's Spawn availability (`spawn.available`, `spawn.status`; spawn.md §2.4) | first line `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
+| `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `packages` | one entry per candidate package, with its groups | one block per package |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | the groups are marked `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
@@ -676,6 +682,8 @@ Other markings in `report.txt`:
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
   Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
   covers every app.
+- Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage? }` or
+  null), marked `NOTE` (updates.md §3).
 
 The NixOS report ends with one section per Home Manager user that loads
 the flatnix module: `=== Home Manager user <name> (...) ===` in
@@ -704,6 +712,13 @@ Home Manager configuration. Its `report.json` is
   one on the same option.
 - `environment.etc."flatnix/host.json".source` is generated with
   closureInfo roots as in architecture.md §6.4.
+- With `enable`, `environment.etc."flatnix/permissions.json".source` (also
+  `system.build.flatnixPermissions`) is the permission manifest of the
+  hooked package lists, written by `flatnix-permissions-diff
+  --write-manifest`. The activation script `flatnixPermissions`
+  (`supportsDryActivation`) compares it with `/run/current-system`'s, and
+  `flatnix-permissions-diff` is added to `environment.systemPackages`
+  (updates.md §2).
 - With `lib.optionalAttrs (options ? home-manager)` it adds
   `home-manager.sharedModules = [ ../modules/home-manager.nix ]`, with
   defaults taken from the NixOS configuration.
@@ -729,6 +744,11 @@ Inside NixOS, its defaults come from `osConfig.security.flatnix` and
 (default `nix-store`), `tools.nixStore` is
 `"${config.nix.package or pkgs.nix}/bin/nix-store"`, and `tools.gpgconf`
 comes from `programs.gpg.package` when `programs.gpg.enable` is set.
+
+The Home Manager module links the permission manifest as
+`<generation>/flatnix-permissions.json` (`home.extraBuilderCommands`) and
+compares `$oldGenPath` with `$newGenPath` after `linkGeneration`
+(updates.md §2).
 
 ## 6. Spawn, zypak and FHS mode
 

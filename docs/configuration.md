@@ -18,7 +18,11 @@ full reference with every option's description.
 | `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics and the built-in excludes (but not `exclude`). |
 | `desktopComponents` | `"unsandboxed"` | Detected desktop components: `unsandboxed`, or `report-only` to sandbox them anyway. |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
-| `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a Flathub `home` or `host` filesystem grant. |
+| `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
+| `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
+| `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
+| `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
+| `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
 | `fhs.enable` | `true` | Sandbox `buildFHSEnv` packages in FHS mode. `false` passes them through unsandboxed. |
 
 ### Sandbox

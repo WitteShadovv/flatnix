@@ -168,6 +168,31 @@ Lines marked `CHECK` need a look, and lines marked `NOTE` are for
 information. [Reading the report](docs/troubleshooting.md#reading-the-report)
 explains every line and what to do about it.
 
+## Updates and permission changes
+
+An update of nixpkgs, flatnix or its Flathub database can change an app's
+sandbox. Where Flatpak asks "New permissions ... Proceed?", flatnix shows
+the change:
+
+- The report starts with the database's generation date. Evaluation warns
+  when the database is more than `databaseMaxAgeDays` (90) days older than
+  the nixpkgs you build with.
+- Activation prints the apps whose sandbox widened, narrowed, appeared or
+  disappeared. `flatnix-permissions-diff` compares any two generations,
+  also before a switch:
+
+  ```sh
+  nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
+  ```
+
+- `permissionChanges.baseline`, a reviewed copy of the permission
+  manifest, makes evaluation warn (or fail) when an app's Flathub
+  permissions change.
+- A renamed app's data in `~/.var/app/<old ID>` moves to the new ID at its
+  first launch, as with Flatpak.
+
+[`docs/updates.md`](docs/updates.md) has the details.
+
 ## Configuring apps
 
 Options live under `security.flatnix`, with the same names in NixOS and Home
@@ -275,6 +300,8 @@ Using flatnix:
   command-line tools and coding agents.
 - [Troubleshooting](docs/troubleshooting.md): the report, debugging
   commands, exit codes, effective permissions.
+- [Updates](docs/updates.md): the database's age, permission changes
+  between generations, end-of-life and renamed apps.
 
 Security:
 

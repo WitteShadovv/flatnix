@@ -29,8 +29,38 @@ A full refresh takes about 10 HTTP requests and 18 MB, with no per-app
 requests and no flathub.org API. The scrape takes about 8 seconds on a
 fast link; most of that is the 12 MB AppStream download, so it can take
 minutes on a slow one. `--validate` adds about a minute of
-`flatpak remote-info` calls. The subsummary is checked against the sha256
-in `summary.idx`, and the OSTree objects are content-addressed by sha256.
+`flatpak remote-info` calls.
+
+### What is verified, and what is not
+
+- Each subsummary is checked against the sha256 that `summary.idx` lists
+  for it, so the per-app metadata is as trustworthy as `summary.idx`.
+- `summary.idx` itself is not checked against Flathub's GPG signature
+  (`summary.idx.sig`). It is trusted because it comes from
+  `https://dl.flathub.org` over TLS.
+- The AppStream objects (`.commit`, `.dirtree`, `.filez`) are not
+  checksummed. OSTree names its objects by their sha256, but `scrape.py`
+  does not recompute it, so a changed object goes unnoticed. These objects
+  feed only `desktop-id-index.json`, which maps a package's desktop and
+  metainfo IDs to Flathub app IDs. They never change an entry's
+  permissions, but a wrong mapping would give a package another app's
+  entry: its permissions and its `~/.var/app` directory.
+- `--validate` compares a sample (15 fixed and 20 random apps) with what
+  `flatpak remote-info` reports. Flatpak checks the remote's signature for
+  its own reads, with the key in `flathub.flatpakrepo`, which is itself
+  fetched over TLS. This is a spot check, not a check of every entry.
+- Nothing changes the checked-in files without review. The weekly job
+  (`.github/workflows/db-update.yml`) opens a pull request into
+  `development` that lists the apps whose permissions changed, and a
+  person merges it.
+
+The remaining risk is a compromised or impersonated `dl.flathub.org` TLS
+endpoint, or a compromised CI runner, together with a reviewer who misses
+the change. Checking the signature of `summary.idx` and the checksums of
+the AppStream objects is planned (TODO.md, "Verify Flathub DB
+provenance"). [`docs/updates.md`](../docs/updates.md) describes what
+flatnix shows when the data changes: the database's age, and the
+permission changes between generations.
 
 ### GVariant decoding
 
@@ -190,8 +220,10 @@ nix run .#flathub-db-update -- db              # scrape and swap in the new file
 nix run .#flathub-db-update -- db --validate   # also cross-check a sample against `flatpak remote-info`
 ```
 
-Then review the diff, run `nix flake check`, and commit. Wrappers read the
-database at build time, so a refresh rebuilds all wrappers; they are small.
+Then review the diff, run `nix flake check`, and commit.
+[What is verified, and what is not](#what-is-verified-and-what-is-not)
+covers the trust in the download. Wrappers read the database at build
+time, so a refresh rebuilds all wrappers; they are small.
 A weekly workflow (`.github/workflows/db-update.yml`) runs the same
 command with `--validate`. When an app or runtime changed, it tests the
 result with the full CI and opens a pull request that lists the added,

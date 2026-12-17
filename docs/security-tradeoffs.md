@@ -55,7 +55,7 @@ running as your user are trusted.
   - [4.5 Sharing `~/.var/app/<id>` with a real Flatpak of the same ID](#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)
   - [4.6 Flatpak override files: restrictions only, fail closed](#46-flatpak-override-files-restrictions-only-fail-closed)
   - [4.7 `runtimeOverrides` (experimental)](#47-runtimeoverrides-experimental)
-  - [4.8 Silent permission changes on update](#48-silent-permission-changes-on-update)
+  - [4.8 Permission changes on update: shown, not prompted](#48-permission-changes-on-update-shown-not-prompted)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -95,6 +95,8 @@ Options are under `security.flatnix`.
 | broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](#43-host-escape-grants-are-not-taken-from-flathub) |
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
+| permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
+| database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
@@ -625,8 +627,10 @@ Options are under `security.flatnix`.
 ### 4.2 Flathub's broad grants and `warnBroadGrants`
 
 - **What.** flatnix applies Flathub's grants as Flatpak does, including
-  `filesystems=home`, `host`, `host-os` and `host-root`. In the database
-  snapshot 1094 apps (about a quarter) have one of these.
+  `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
+  whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
+  `~/.local`. In the database snapshot 1098 apps (about a quarter) have
+  one of these.
 - **Why.** flatnix gives an app about the confinement it would have as
   the Flathub Flatpak, and these grants are part of it. Most apps use them
   to open arbitrary files.
@@ -660,8 +664,10 @@ Options are under `security.flatnix`.
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
-    or a directory that contains them, such as `xdg-config`, `xdg-data` or
-    `~/.local`.
+    or a directory between one of them and its base directory, such as
+    `xdg-config/systemd`. A grant of a whole base directory (`home`,
+    `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
+    grant instead (4.2).
 
   This is a denylist of known mechanisms, so it cannot be complete.
 - **Why.** Each of these grants lets the app run code on the host, outside
@@ -795,28 +801,53 @@ Options are under `security.flatnix`.
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
   "runtime overrides: a home app cannot see or write the directory").
 
-### 4.8 Silent permission changes on update
+### 4.8 Permission changes on update: shown, not prompted
 
-- **What.** An app's permissions follow the vendored database and nixpkgs.
-  Updating flatnix (a flake bump) can change them. flatnix shows no "new
-  permissions" prompt as Flatpak does. It does not warn about a stale
-  database, and does not move `~/.var/app` data when Flathub renames an app
-  (end-of-life rebase).
-- **Why.** Permissions are part of the build, so they change with its
-  inputs like any other package. The prompt, the staleness warning and the
-  data migration are not implemented yet (see Evidence).
-- **Risk.** An app can gain permissions on update without you noticing.
-- **Default.** Changes apply on the next build.
-- **Who is affected.** Everybody who updates.
-- **How to decide.** Before switching, compare the reports
-  (`system.build.flatnixReport`, `report.json`) of the old and the new
-  generation.
-- **Recommended.** Compare the reports before switching. NixOS generations
-  roll back apps, wrappers and the database together.
-- **Evidence.** [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
-  in the Flatpak comparison. Open items in [`TODO.md`](../TODO.md):
-  "Permission-change visibility", "DB staleness warning", "eol-rebase data
-  migration".
+- **What.** An app's permissions follow the vendored database and
+  nixpkgs, so updating flatnix (a flake bump) can change them. flatnix
+  shows the change instead of asking:
+  - each generation records its sandboxes in a manifest, and activation
+    prints the apps whose sandbox the new generation widens or narrows;
+  - `flatnix-permissions-diff` compares any two generations;
+  - an optional baseline (`permissionChanges.baseline`) warns, or fails
+    the evaluation, when an app's Flathub permissions changed;
+  - the report shows the database's generation date, and evaluation warns
+    when it is more than `databaseMaxAgeDays` older than nixpkgs;
+  - when Flathub renames an app (end-of-life rebase), `~/.var/app/<old>`
+    moves to the new ID at the first launch, with a symlink left behind,
+    unless a real Flatpak of the old ID is installed.
+- **Why.** A declarative switch has no point at which to ask "Proceed?"
+  as Flatpak does.
+- **Risk.** The activation notice never stops a switch: an app can gain
+  permissions if nobody reads it. The baseline covers only the Flathub
+  layer of the apps it lists, not your own `apps.*` settings, new apps or
+  flatnix's policy layers. The manifest in `/etc` is world-readable, as
+  are the profiles and the store. The age check needs a reference date: a
+  non-flake nixpkgs evaluated purely gives none, and then nothing is
+  checked. Two packages of one renamed app with different pinned IDs can
+  end up sharing one data directory.
+- **Default.** `permissionChanges.onActivation = true` (a notice on every
+  switch), no baseline, `databaseMaxAgeDays = 90`, migration on.
+- **Who is affected.** Everybody who updates, and most of all
+  configurations that update unattended (CI, auto-upgrade).
+- **How to decide.** Do you read the activation output? If updates run
+  unattended, set a baseline with `baselineCheck = "error"`, so that a
+  Flathub permission change stops the update until someone reviews it. If
+  you pin flatnix on purpose, `databaseMaxAgeDays = null` turns off the
+  age warning.
+- **Recommended.** Keep the defaults and update the flatnix input together
+  with nixpkgs. Before switching, compare with
+  `nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result`.
+  For unattended updates, set `permissionChanges.baseline` with
+  `baselineCheck = "error"`. To keep a renamed app's old ID and data, pin
+  `apps.<name>.appId` to the old ID on every package that provides it.
+- **Evidence.** [updates.md](updates.md) (§1 age, §2 permission changes,
+  §3 end-of-life and data migration);
+  [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
+  in the Flatpak comparison. Checks `eval-updates` and
+  `permission-changes`; `launcher/src/permdiff.rs`,
+  `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
+  `lib/tests/test_mkprofile.py` `UpdateTrust`.
 
 ## 5. What stays unsandboxed
 

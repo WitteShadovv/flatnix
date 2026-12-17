@@ -73,7 +73,7 @@
       "pattern": "^!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal)$"
     },
     "match": {
-      "description": "Provenance. Informational for the launcher (logged with FLATNIX_DEBUG); consumed by the report and tests.",
+      "description": "Provenance. Informational for the launcher (logged with FLATNIX_DEBUG), except eolRebasedFrom (the eol-rebase data migration, docs/updates.md 3); consumed by the report and tests.",
       "type": "object",
       "additionalProperties": false,
       "required": ["source", "method", "package", "layers", "dropped"],

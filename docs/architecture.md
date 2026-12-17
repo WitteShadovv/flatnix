@@ -346,18 +346,25 @@ It re-declares `environment.systemPackages`, `users.users.<n>.packages`,
 (`wrapSystemdPackages`) with only `apply = map wrap`. This is legal because
 nixpkgs declares no `apply` on them (`lib/modules.nix` merges declarations
 and throws only on a second `apply`). The module also writes
-`environment.etc."flatnix/host.json"` and, when Home Manager's NixOS module
-is present, adds the Home Manager module through `home-manager.sharedModules`.
-Options are listed in interfaces.md §5.
+`environment.etc."flatnix/host.json"` and the generation's permission
+manifest `environment.etc."flatnix/permissions.json"`, with an activation
+script that compares it with the running system's (`docs/updates.md` §2).
+When Home Manager's NixOS module is present, it adds the Home Manager
+module through `home-manager.sharedModules`. Options are listed in
+interfaces.md §5.
 
-Diagnostics are warnings, never errors. The modules warn about:
+Diagnostics are warnings, never errors, except where noted. The modules
+warn about:
 
 * programs started by raw store path (user units, XDG autostart entries)
   that bypass a wrapped package;
 * `apps.<name>` keys that match no package (with a "did you mean");
 * installed editors, game launchers and admin tools left unsandboxed only
   by the built-in excludes;
-* `defaultPolicy = "unsandboxed"`.
+* `defaultPolicy = "unsandboxed"`;
+* a Flathub database older than `databaseMaxAgeDays`;
+* with `permissionChanges.baseline`, apps whose Flathub permissions differ
+  from it (an assertion with `baselineCheck = "error"`; `docs/updates.md`).
 
 ### 4.5 Home Manager module
 
@@ -1504,6 +1511,15 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
    if a real Flatpak with the same app ID is installed, both share `tmp`,
    `xdg-run` and `~/.var/app/<appId>`. This is intended: the same identity
    shares the same data, and the user documentation says so.
+8. **eol-rebase data migration** (`run/appdata.rs`, `docs/updates.md` §3).
+   When the profile's `match.eolRebasedFrom` names the ID that Flathub
+   renamed the app from, the launcher handles `~/.var/app/<old>` before it
+   creates `~/.var/app/<appId>`, as Flatpak's `previous_ids` handling does.
+   If the new directory is missing, it renames the old one and leaves a
+   symlink `<old> -> <appId>`. Every previous directory that exists is
+   exposed read-write. A failure is only a warning. [+] An old ID that is
+   installed as a real Flatpak is skipped: its directory is neither moved
+   nor exposed.
 
 ### 6.2 `/.flatpak-info` content
 
@@ -2617,10 +2633,13 @@ with `[X-DConf]` keys prints that group too.
 those permissions (`export_context` in a dry run, nothing created), with
 the app's `~/.var/app/<appId>` visible and the other directories Flatpak
 hides hidden. flatnix's `extraBinds` count too (a bind of a path to itself
-decides for what is below it). The read-only Nix store paths of the app
-and document-portal access are not covered (Flatpak's answer does not
-cover the runtime either). cli profiles are refused: what they see depends
-on the project directory.
+decides for what is below it). [+] So do the previous data directories of
+an app Flathub renamed (`docs/updates.md` §3.2, computed without moving
+anything), which a launch exposes read-write. Flatpak's `--file-access`
+leaves them out, although its launches expose them too. The read-only Nix
+store paths of the app and document-portal access are not covered
+(Flatpak's answer does not cover the runtime either). CLI sandbox profiles
+are refused: what they see depends on the project directory.
 
 The app is named either by `--profile <profile.json>` or by app ID. An app
 ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
@@ -2660,6 +2679,8 @@ wrapper's `exec` line names it) for such an app.
 | GL extension | adapted | host `/run/opengl-driver` (+32) and its closure, always mounted |
 | fonts, icons | adapted | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
 | ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
+| end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
+| permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
 | app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | stricter | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
 | Flatpak override files | restrictions only | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |

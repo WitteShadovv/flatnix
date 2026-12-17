@@ -235,6 +235,7 @@ let
   hookedPackages =
     config.environment.systemPackages
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
+  permissionsManifest = glue.permissionsManifest hookedPackages;
   candidates = glue.unwrapped hookedPackages;
   # NixOS `apps` entries also apply to every Home Manager user.
   hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
@@ -342,7 +343,22 @@ in
     }
 
     (mkIf cfg.enable {
-      environment.systemPackages = cfg.extraPackagesToWrap;
+      environment.systemPackages = cfg.extraPackagesToWrap ++ [ glue.permissionsDiffTool ];
+
+      # docs/updates.md 2: the permissions of this generation's sandboxes,
+      # compared with the running system's on activation and by
+      # flatnix-permissions-diff.
+      environment.etc."flatnix/permissions.json".source = permissionsManifest;
+      system.build.flatnixPermissions = permissionsManifest;
+      system.activationScripts.flatnixPermissions = mkIf cfg.permissionChanges.onActivation {
+        # read-only: also shows the changes of `nixos-rebuild dry-activate`
+        supportsDryActivation = true;
+        text = ''
+          if [ -e /run/current-system ]; then
+            ${cfg.package}/bin/flatnix-permissions-diff --activation /run/current-system "$systemConfig" || true
+          fi
+        '';
+      };
 
       assertions = [
         # Forces type checking of every `apps.*` entry (option values are
@@ -393,10 +409,12 @@ in
       ++ map (e: {
         assertion = false;
         message = "security.flatnix: refused bind: ${e}";
-      }) glue.bindErrors;
+      }) glue.bindErrors
+      ++ glue.updateAssertions "/etc/flatnix/permissions.json";
 
       warnings =
-        lib.optional (!(config.xdg.portal.enable or false)) ''
+        glue.updateWarnings "/etc/flatnix/permissions.json"
+        ++ lib.optional (!(config.xdg.portal.enable or false)) ''
           security.flatnix: `xdg.portal.enable` is false. Sandboxed apps reach
           files, URIs, screenshots, etc. only through xdg-desktop-portal; under
           the strict default profile they cannot open or save any file outside

@@ -211,7 +211,10 @@ listed on stderr.
 `flatnix-run --file-access <path> <appId>` answers like
 `flatpak info --file-access`: `hidden`, `read-only` or `read-write` for a
 host path. It takes the answer from those permissions, the app's own
-`~/.var/app/<appId>` and your `extraBinds`. It does not cover the read-only
+`~/.var/app/<appId>` and your `extraBinds`. For an app that Flathub
+renamed, it also covers the old `~/.var/app/<old ID>`, which a launch
+exposes too ([updates.md §3.2](updates.md)); Flatpak's `--file-access`
+leaves it out. It does not cover the read-only
 Nix store paths the app runs from, nor files the app gets through the
 FileChooser portal. It is not available for CLI sandboxes.
 

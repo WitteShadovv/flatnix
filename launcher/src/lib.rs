@@ -8,6 +8,7 @@ pub mod dbus;
 pub mod gshell;
 pub mod keyfile;
 pub mod overrides;
+pub mod permdiff;
 pub mod profile;
 pub mod run;
 pub mod shim;

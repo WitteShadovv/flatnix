@@ -32,7 +32,7 @@ Rules that hold for every profile:
 |---|---|---|
 | `schemaVersion` | `1` | format version |
 | `appId` | app ID | the identity in `/.flatpak-info [Application] name`, `FLATPAK_ID`, `~/.var/app/<appId>`, the proxy's implicit `--own=<appId>.*`, the Wayland security context, the document portal's `by-app/<appId>`, and the per-app `.flatpak/<appId>/` directory |
-| `match` | object | provenance (§1); informational for the launcher |
+| `match` | object | provenance (§1); informational for the launcher, except `eolRebasedFrom` |
 | `command` | object | executables and search paths (§2) |
 | `permissions` | object | the merged Flatpak permissions in normalised metadata form (§3) |
 | `storeClosure` | path | file of store paths to `--ro-bind` (§4) |
@@ -51,7 +51,7 @@ Rules that hold for every profile:
 | `source` | the base layer: `flathub` (Flathub database entry), `strict` (the strict profile's context), `empty` (`replacePermissions = true`) or `cli` (§10) |
 | `method` | the resolution step: `override`, `metainfo`, `launchable`, `desktop-id`, `alias`, `heuristic`, `own-id`, `synthesized` or `cli` (§10) |
 | `dbRef`, `dbCommit`, `dbGenerated` | identify the Flathub database record |
-| `eolRebasedFrom` | optional: the matched app ID when that Flathub app is end-of-life and rebased to `appId` |
+| `eolRebasedFrom` | optional: the ID that Flathub renamed the app from (`eolRebase`). The one `match` field the launcher acts on: it moves `~/.var/app/<eolRebasedFrom>` to `~/.var/app/<appId>` (`docs/updates.md` §3) |
 | `heuristicCandidates` | optional: app IDs that were found but not adopted (see below) |
 | `package` | the original `name`, `pname`, `version`, `outputs` and `owner` (the group owner's store path, which differs from `outputs.out` for aggregates) |
 | `desktopFiles` | the desktop files that share the profile, primary first |

@@ -565,6 +565,34 @@ The first release (v1). Everything below is new.
   planted autostart entries, and lines naming another app or carrying
   `--file-forwarding` through both portals.
 
+#### Updates and the Flathub database
+
+- The report starts with the Flathub database's generation date and its
+  age against the date of the nixpkgs you build with.
+  `databaseMaxAgeDays` (default 90, `null` turns it off) warns at
+  evaluation time when the database is older than that. In an impure
+  evaluation the current time counts too.
+- Permission changes between generations. Every generation records its
+  sandboxes in `/etc/flatnix/permissions.json` (Home Manager:
+  `<generation>/flatnix-permissions.json`, also
+  `system.build.flatnixPermissions`). Activation, including
+  `nixos-rebuild dry-activate`, lists the apps whose sandbox widened,
+  narrowed, appeared or disappeared (`permissionChanges.onActivation`, on
+  by default). The new `flatnix-permissions-diff OLD [NEW]` compares any
+  two generations or a build result (`--json`, `--exit-code`).
+- The optional `permissionChanges.baseline`, a reviewed manifest, warns at
+  evaluation time when an app's Flathub permissions changed, or fails with
+  `baselineCheck = "error"`. It needs no network and no
+  import-from-derivation.
+- End-of-life apps: the report shows Flathub's EOL message and renames
+  (eol-rebase). A renamed app's data in `~/.var/app/<old ID>` moves to the
+  new ID at its first launch, with a symlink left behind, as Flatpak does.
+  Data of an installed Flatpak with the old ID is left alone.
+- `db/README.md` states what is verified about the downloaded Flathub
+  data: `summary.idx` is not signature-checked and the AppStream objects
+  are not checksummed.
+- See [`docs/updates.md`](docs/updates.md).
+
 #### Tooling
 
 - `flatnix-migrate`, installed with the modules, copies chosen host data of

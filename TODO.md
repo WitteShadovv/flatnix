@@ -20,50 +20,6 @@ Each item has a priority and an effort:
 An item that is in progress names its branch and pull request. Sections
 are ordered by the highest priority they contain.
 
-## Updates, identity and Flathub database trust
-
-- [ ] **Permission-change visibility**: diff the reports of the old and new
-  generation (or database), list the apps whose permissions changed, and
-  offer an optional evaluation warning or assertion. This is the
-  counterpart of Flatpak's "New permissions" prompt
-  (`app/flatpak-cli-transaction.c:1264,1522` in Flatpak). (P1, M)
-- [ ] **DB staleness warning**: show `dbGenerated` in `report.txt` and warn
-  when it is older than N days. The builder already writes it to the
-  profile's `match.dbGenerated` (`lib/mkprofile/flatnix_mkprofile/appid.py`).
-  (P1, S)
-- [ ] **eol-rebase data migration**: when `eolRebasedFrom` is set and only
-  `~/.var/app/<old>` exists, move it and leave a symlink, as Flatpak does
-  (`common/flatpak-run.c:3436-3512` in Flatpak). Otherwise a database
-  refresh can make an app's data look lost. (P1, M)
-- [ ] **Verify Flathub DB provenance**: GPG-verify `summary.idx.sig`,
-  checksum-verify the AppStream OSTree objects (`load_subsummary` and
-  `fetch_appstream` in `db/scrape.py`), and make
-  [`db/README.md`](db/README.md) state exactly what is checked; it
-  currently overstates it. (P2, M)
-- [ ] **EOL notices**: show the `eol` message and `eolRebasedFrom` in the
-  report. (P2, S)
-- [ ] **Use the `verified` and FLOSS flags**: the database records them
-  (`verified` and `floss` in `db/scrape.py`). Show them in the report and
-  offer an optional policy for unverified entries. (P2, S)
-- [ ] **Per-app update and rollback pattern**: document how to pin or
-  overlay one app; optionally add a helper. (P2, M)
-- [ ] **`wrap` helper for imperative use**: optionally add a
-  `nix run flatnix#wrap -- <installable>` helper. Imperative installs are
-  not wrapped today
-  ([security-tradeoffs.md 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
-  (P3, S)
-- [ ] **App identity binding**: a stronger binding than heuristics plus a
-  corroborated Flathub match
-  ([architecture.md §1](docs/architecture.md#1-goal-and-threat-model),
-  [§5.2](docs/architecture.md#52-app-id-resolution-per-group)). (P3, L)
-- [ ] **Same-ID `~/.var/app` sharing**: documented in
-  [security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id).
-  Still open: an isolation switch, and a test of a flatnix app next to an
-  installed Flatpak of the same Flathub app ID (`vm-strict` covers only the
-  refusal of an app ID the package claims). (P3, S)
-- [ ] **Beta-branch permissions**: scrape flathub-beta and test it
-  ([`db/README.md`](db/README.md)). (P3, S)
-
 ## Testing and validation
 
 - [ ] **Independent human security review**: a review of the launcher, the
@@ -130,6 +86,35 @@ are ordered by the highest priority they contain.
 - [ ] **i18n of user-facing messages**. (P3, M)
 - [ ] **nixpkgs upstreaming**: check whether a package exists; package the
   launcher and filters. (P3, L)
+
+## Updates, identity and Flathub database trust
+
+- [ ] **Verify Flathub DB provenance**: GPG-verify `summary.idx.sig` and
+  checksum-verify the AppStream OSTree objects (`load_subsummary` and
+  `fetch_appstream` in `db/scrape.py`).
+  [`db/README.md`](db/README.md#what-is-verified-and-what-is-not) states
+  what is checked today. (P2, M)
+- [ ] **Use the `verified` and FLOSS flags**: the database records them
+  (`verified` and `floss` in `db/scrape.py`). Show them in the report and
+  offer an optional policy for unverified entries. (P2, S)
+- [ ] **Per-app update and rollback pattern**: document how to pin or
+  overlay one app; optionally add a helper. (P2, M)
+- [ ] **`wrap` helper for imperative use**: optionally add a
+  `nix run flatnix#wrap -- <installable>` helper. Imperative installs are
+  not wrapped today
+  ([security-tradeoffs.md 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  (P3, S)
+- [ ] **App identity binding**: a stronger binding than heuristics plus a
+  corroborated Flathub match
+  ([architecture.md §1](docs/architecture.md#1-goal-and-threat-model),
+  [§5.2](docs/architecture.md#52-app-id-resolution-per-group)). (P3, L)
+- [ ] **Same-ID `~/.var/app` sharing**: documented in
+  [security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id).
+  Still open: an isolation switch, and a test of a flatnix app next to an
+  installed Flatpak of the same Flathub app ID (`vm-strict` covers only the
+  refusal of an app ID the package claims). (P3, S)
+- [ ] **Beta-branch permissions**: scrape flathub-beta and test it
+  ([`db/README.md`](db/README.md)). (P3, S)
 
 ## Sub-sandboxes and nested sandboxes
 

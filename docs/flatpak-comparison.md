@@ -62,9 +62,9 @@ confines more. Flatpak is stronger in these places:
   Spawn for flatnix apps is off unless you set
   `spawn.interceptFlatpakPortal`. Without Spawn, Chromium's own sandbox
   and Steam's games do not work inside flatnix.
-- **Updates.** Flatpak asks before an update adds permissions, warns about
-  end-of-life apps and migrates their data. flatnix applies permission
-  changes silently on a flake bump.
+- **Updates.** Flatpak asks before an update adds permissions. flatnix
+  lists the changes on activation and with `flatnix-permissions-diff`, but
+  never stops a switch ([trade-off 4.8](security-tradeoffs.md#48-permission-changes-on-update-shown-not-prompted)).
 - **32-bit apps on 64-bit hosts.** flatnix has no `PER_LINUX32`
   personality and does not select multiarch by app architecture. This is a
   compatibility gap, not a seccomp weakness.
@@ -353,8 +353,8 @@ flatnix limits what a package can get by declaring it:
   - the unfiltered `session-bus` and `system-bus` sockets;
   - docker, podman and libvirt sockets;
   - write access to autostart, systemd, D-Bus service, `~/.local/bin` or
-    shell and session start-up locations, or to a directory that contains
-    them (`xdg-config`, `xdg-data`, `~/.local`).
+    shell and session start-up locations, or to a directory between one of
+    them and its base directory (such as `xdg-config/systemd`).
 
   The report lists them as `CHECK`. Grant one with
   `apps.<name>.permissions` if you want Flatpak's behaviour for that app.
@@ -365,8 +365,9 @@ flatnix limits what a package can get by declaring it:
   unsandboxed programs load.
 
 `filesystems=home` or `host` with write access stays as powerful as under
-Flatpak: such an app can edit your shell start-up files. flatnix keeps
-these grants and reports them as broad grants
+Flatpak: such an app can edit your shell start-up files. So can a grant of
+the whole `xdg-config` (`~/.config`) or `xdg-data` (`~/.local/share`).
+flatnix keeps these grants and reports them as broad grants
 ([trade-off 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 [Trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)
@@ -514,8 +515,9 @@ has the entry.
   unless you turn the `flatpak` shim on there (`flatpakShim.enable = true`,
   [trade-off 3.5](security-tradeoffs.md#35-the-flatpak-shim)).
 - The per-launch options of `flatpak run`, and `--devel`.
-- Permission-change prompts on update, and eol-rebase data migration
-  ([trade-off 4.8](security-tradeoffs.md#48-silent-permission-changes-on-update)).
+- Permission-change prompts on update. flatnix shows the changes on
+  activation and with `flatnix-permissions-diff` instead
+  ([trade-off 4.8](security-tradeoffs.md#48-permission-changes-on-update-shown-not-prompted)).
 - Parental controls.
 
 Nix covers many lifecycle features (remotes, install, update, rollback,
@@ -678,12 +680,12 @@ Abbreviations in the Evidence column:
 | `uninstall --delete-data` | removes `~/.var/app/<appId>` | MISSING | | |
 | `--unused`, `pin`, `mask` | yes | BY DESIGN via Nix | Garbage collection, GC roots, pinning a nixpkgs version. | |
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |
-| permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream, the weekly database pull request lists changed apps for review. Users get the change silently on a flake bump. | `.github/workflows/db-update.yml`; `FP:app/flatpak-cli-transaction.c:1264,1522` |
+| permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream, the weekly database pull request lists changed apps for review. For users, activation lists the sandboxes a new generation widens or narrows, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline (`permissionChanges.baseline`) warns or fails on Flathub permission changes. There is no interactive prompt. | `launcher/src/permdiff.rs`; [updates.md §2](updates.md#2-permission-changes-between-generations); `FP:app/flatpak-cli-transaction.c:1264,1522` |
 | rollback | `update --commit` per ref | BETTER (atomic) | NixOS and Home Manager generations roll back apps, wrappers and the database together. | |
 | payload signatures | GPG on commits and summary | BY DESIGN via Nix | narinfo signatures, `trusted-public-keys`. | [Binary cache](../README.md#binary-cache) |
-| integrity of the Flathub database | not applicable | PARTIAL | Subsummaries are checked against their sha256. `summary.idx.sig` is not GPG-verified. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py:258-328`; [trade-off 4.1](security-tradeoffs.md#41-the-flathub-database-trust-model) |
-| freshness | live | PARTIAL | A weekly reviewed snapshot. `dbGenerated` is recorded but not reported, and there is no staleness warning. | `mkp/appid.py:226-228` |
-| EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | PARTIAL | IDs are mapped, but no warning is shown and no data is migrated, so data can seem lost after a database refresh. | `mkp/appid.py:304-332`; `FP:common/flatpak-run.c:3436-3512` |
+| integrity of the Flathub database | not applicable | PARTIAL | Subsummaries are checked against their sha256. `summary.idx.sig` is not GPG-verified. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py:258-328`; [db/README.md](../db/README.md#what-is-verified-and-what-is-not); [trade-off 4.1](security-tradeoffs.md#41-the-flathub-database-trust-model) |
+| freshness | live | PARTIAL | A weekly reviewed snapshot. The report shows its generation date, and evaluation warns when it is more than `databaseMaxAgeDays` (90) days older than nixpkgs. | `modules/wrap.nix` `databaseAgeWith`; [updates.md §1](updates.md#1-database-age) |
+| EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | EXACT (migration), DIFFERENT (notices) | IDs are mapped. The report shows EOL and rename notices, and `~/.var/app/<old>` is moved and symlinked at launch. An installed Flatpak of the old ID is left alone. | `launcher/src/run/appdata.rs`; `FP:common/flatpak-run.c:3436-3512` |
 | verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:583` |
 | extensions (GL, codecs, locale, Debug, themes) | runtime extensions | PARTIAL | Nix closures cover most. There are no theme or Debug extensions. | arch §7 |
 | software centres, libflatpak | GNOME Software, Discover | MISSING | Flatseal and software centres cannot see flatnix apps. | rm2 §5 |
@@ -735,5 +737,5 @@ Abbreviations in the Evidence column:
 | game launchers, FHS environments | Flathub builds are ordinary sandboxed apps; Steam games use Spawn sub-sandboxes | Steam sandboxed in FHS mode with Spawn relaunches; other FHS game launchers excluded and unsandboxed | Flatpak stronger for launchers other than Steam |
 | what is sandboxed | everything installed as a Flatpak | declared packages only; imperative Nix installs bypass | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
-| update visibility | permission prompt | reviewed database pull request upstream; silent for users | Flatpak stronger for users |
+| update visibility | permission prompt | reviewed database pull request upstream; changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
 | maturity and review | long history, external reports, CVE process | v1, one author, no external review | Flatpak stronger |
