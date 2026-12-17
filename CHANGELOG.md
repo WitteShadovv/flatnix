@@ -707,6 +707,13 @@ Hardening against hostile packages:
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
   security context.
+- The X11 policy documentation
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
+  the configuration guide, the `x11` option description) says that
+  withholding X11 from an app with the network depends on Landlock, that
+  without it the launcher only warns, and that apps which keep X11 and
+  have the network get only the signal scope. The recommended
+  configuration adds `landlock = "require"` with its kernel requirement.
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
