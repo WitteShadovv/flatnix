@@ -45,7 +45,9 @@ The values of `x11`:
 - `wayland-preferred`: no X11 for apps that declare Wayland while Wayland
   is available, unless the build shows them to be X11-only clients. This
   breaks other apps that need X11; see
-  [Apps that need X11](apps.md#apps-that-need-x11).
+  [Apps that need X11](apps.md#apps-that-need-x11). For apps that share
+  the network it holds only where Landlock works (Linux 6.12 or later);
+  without Landlock the launcher warns and starts the app anyway.
 - `deny`: no X11 for any app. Apps that share the network need Landlock.
 
 ### Portals and Spawn

@@ -613,8 +613,29 @@ The first release (v1). Everything below is new.
   `flatpak info --show-permissions` and `--file-access`. On NixOS,
   `share/flatnix` is linked into the system and per-user profiles so that
   the app ID is found.
+- The launcher's tools exit with a status instead of aborting with a core
+  dump when stdout is a closed pipe (141) or full (1), all have
+  `--help` and `--version`, and `flatnix-run` names the app in its
+  messages (`flatnix-run[<appId>]: `) and says when a file named on the
+  command line is not visible in the sandbox, with the permission that
+  would grant it.
+- The `flatnix` command, installed by the modules: `flatnix list`,
+  `flatnix info <appId> [--show-permissions] [--file-access <path>]` and
+  `flatnix report`. The report is linked to `/etc/flatnix/report.txt` and
+  `report.json` (standalone Home Manager: `~/.local/share/flatnix`). The
+  `flatpak` shim answers `flatpak info` for flatnix apps, and `flatpak list`
+  when there is no real flatpak.
+- Unmatched string entries of `exclude` give a warning with did-you-mean
+  hints, as unmatched `apps.<name>` keys do.
 - A static sandbox probe and a differential comparison against real
   Flatpak (`tests/probe/`).
+- A check that the D-Bus proxy rules of every Flathub app are Flatpak's,
+  apart from the documented differences, by argv and against the real
+  xdg-dbus-proxy (`proxy-parity`, `tests/proxy_parity.py`), and a VM test
+  of bus names an app asks for from its sandbox (`vm-dbus-names`).
+  [Troubleshooting](docs/troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)
+  explains the error an app gets for a name outside its grants, as under
+  Flatpak, and how to grant a tray item's name narrowly.
 - VM tests for the sandbox invariants, D-Bus activation with dbus-broker
   and dbus-daemon, the strict profile, Wayland security contexts, process
   and signal handling, GPU devices and the host's driver closure, sound
@@ -694,6 +715,13 @@ Hardening against hostile packages:
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
   security context.
+- The X11 policy documentation
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
+  the configuration guide, the `x11` option description) says that
+  withholding X11 from an app with the network depends on Landlock, that
+  without it the launcher only warns, and that apps which keep X11 and
+  have the network get only the signal scope. The recommended
+  configuration adds `landlock = "require"` with its kernel requirement.
 - The Wayland security context documentation
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket),
   the app and configuration guides, the option description) names the
