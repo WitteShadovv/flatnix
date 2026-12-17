@@ -18,7 +18,8 @@ const USAGE: &str = "usage:
   flatnix-run --version | --help
 ";
 
-// --help only: USAGE plus what a user debugging an app needs (README.md, Debugging).
+// --help only: USAGE plus what a user debugging an app needs
+// (docs/troubleshooting.md, "Debugging commands").
 const HELP_EXTRA: &str = "
 options:
   --profile <profile.json>         the app's profile (the wrappers pass it)

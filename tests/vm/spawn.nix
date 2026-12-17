@@ -31,8 +31,8 @@
 #     hidden path (--nofilesystem) or a :ro sub-grant below it is refused,
 #     so a sub-sandbox cannot read what the caller cannot, write what the
 #     caller has read-only, or reach the runtime override directory and
-#     the Flatpak user directory through an xdg-data expose (security
-#     review: bwrap mounts --bind-fd by path, recursively);
+#     the Flatpak user directory through an xdg-data expose (bwrap binds
+#     the whole tree below an expose);
 #   * env: caller variables (LD_PRELOAD, BASH_ENV, FLATNIX_INSTANCE_ID,
 #     XDG_RUNTIME_DIR, FLATPAK_ID) reach only the payload, fixed variables
 #     win, nothing runs on the host;

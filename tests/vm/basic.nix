@@ -56,7 +56,7 @@ in
         common.iconTheme
         common.userIcons
       ];
-      # desktop services whose session D-Bus services must survive (UX review 1)
+      # desktop services whose session D-Bus services must survive
       services.gnome.evolution-data-server.enable = true;
       services.gnome.gnome-online-accounts.enable = true;
     };
@@ -205,7 +205,7 @@ in
               check(("--unshare-net", []) in ops3, "a user override file applied with runtimeOverrides off")
               alice(f"rm -f {ovr}/global")
 
-          with subtest("user profile: icon themes only, no package list (probe F1)"):
+          with subtest("user profile: icon themes only, no package list"):
               theme_src = f"{CFG['iconTheme']}/share/icons/FlatnixVmTheme"
               check(
                   any(o == "--ro-bind" and a[0] == theme_src
@@ -215,7 +215,7 @@ in
               leaked = [(o, a) for o, a in ops2 if any(CFG["userIcons"] in x for x in a)]
               check(leaked == [], f"a user-profile package is bound into the sandbox: {leaked}")
 
-          with subtest("package units and shell scripts never run unsandboxed (escape D2/D3)"):
+          with subtest("package units and shell scripts never run unsandboxed"):
               machine.wait_for_unit("default.target", CFG["user"])
               sh("test ! -e /tmp/flatnix-vmtest-evil-ran")
               unit = alice("systemctl --user cat flatnix-vmtest-evil.service")
@@ -227,7 +227,7 @@ in
               machine.execute(as_alice("systemctl --user start flatnix-vmtest-evil.service"))
               sh("test ! -e /tmp/flatnix-vmtest-evil-ran")
 
-          with subtest("desktop services keep their D-Bus services (UX review 1)"):
+          with subtest("desktop services keep their D-Bus services"):
               names = alice(f"{CFG['gdbus']} call --session --dest org.freedesktop.DBus "
                             "--object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListActivatableNames")
               for n in ("org.gnome.evolution.dataserver.Sources5", "org.gnome.OnlineAccounts"):

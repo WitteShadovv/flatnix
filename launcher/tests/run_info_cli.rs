@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // flatnix-run --show-permissions / --file-access as a program, and the
-// fail-closed handling of override files (README "Inspecting the effective
-// permissions"; docs/architecture.md 6.11, 6.16). Everything runs against a
-// throwaway HOME, XDG_RUNTIME_DIR and Flatpak directories.
+// fail-closed handling of override files (docs/troubleshooting.md,
+// "Inspecting the effective permissions"; docs/architecture.md 6.11, 6.16).
+// Everything runs against a throwaway HOME, XDG_RUNTIME_DIR and Flatpak
+// directories.
 
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
