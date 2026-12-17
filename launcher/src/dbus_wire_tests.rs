@@ -160,6 +160,19 @@ fn nesting_limit() {
     assert!(parse_message(&m).unwrap().is_some());
     let m = reply_to(1, 1, &[nested_variants(depth + 1)]);
     assert_eq!(parse_message(&m).unwrap_err(), "message nested too deeply");
+    // signatures: MAX_DEPTH arrays around a byte, and one more
+    let sig = format!("{}y", "a".repeat(depth));
+    assert_eq!(split_signature(&sig), Ok(vec![sig.clone()]));
+    assert_eq!(
+        split_signature(&format!("a{}", sig)).unwrap_err(),
+        "signature nested too deeply"
+    );
+    let sig = format!("{}y{}", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(split_signature(&sig), Ok(vec![sig.clone()]));
+    assert_eq!(
+        split_signature(&format!("({})", sig)).unwrap_err(),
+        "signature nested too deeply"
+    );
 }
 
 /// Depth counts nesting, not containers read: many siblings are fine.
