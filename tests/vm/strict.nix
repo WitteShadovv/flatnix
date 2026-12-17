@@ -60,11 +60,13 @@ let
   # stand-ins for xdg-dbus-proxy (profile copies set tools.xdgDbusProxy):
   # one exits at once, one never writes the sync byte (it keeps the sync fd
   # open; the launcher sets SIGTERM to ignored for the proxy, so it is
-  # stopped with SIGKILL)
+  # stopped with SIGKILL). The waiting process is a shell named
+  # vmtest-proxy-hang: coreutils is one binary that picks the tool by
+  # argv[0], so `exec -a` on sleep would end it at once.
   failProxy = pkgs.writeShellScript "vmtest-proxy-fail" "exit 1";
   hangProxy = pkgs.writeShellScript "vmtest-proxy-hang" ''
     echo started > /tmp/vmtest-proxy-hang.started
-    exec -a vmtest-proxy-hang ${pkgs.coreutils}/bin/sleep infinity
+    exec -a vmtest-proxy-hang ${pkgs.bash}/bin/bash -c 'while :; do ${pkgs.coreutils}/bin/sleep 1000; done'
   '';
 in
 {

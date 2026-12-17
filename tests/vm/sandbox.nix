@@ -273,7 +273,7 @@ in
                   f"{PC}/reference/flatpak-org.gnome.Calculator.json /tmp/vmtest-probe-calculator.json 2>&1"
               )
               machine.log(cmp)
-              machine.copy_from_vm("/tmp/vmtest-probe-calculator.json", "")
+              machine.copy_from_machine("/tmp/vmtest-probe-calculator.json", "")
               check(st == 0, f"the sandbox is more permissive than Flatpak's:\n{cmp[:6000]}")
 
           with subtest("desktop entry Exec= with file forwarding"):

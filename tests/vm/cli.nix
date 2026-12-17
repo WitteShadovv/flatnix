@@ -593,7 +593,8 @@ in
                   f"{CFG['gdbus']} call --session --dest org.freedesktop.portal.Documents "
                   "--object-path /org/freedesktop/portal/documents --method org.freedesktop.portal.Documents.GetMountPoint"
               )
-              machine.wait_until_succeeds(f"test -d {RUNTIME}/doc/by-app", timeout=30)
+              # the FUSE mount is alice's alone (no allow_other): root gets EACCES
+              machine.wait_until_succeeds(as_alice(f"test -d {RUNTIME}/doc/by-app"), timeout=30)
               absent = ["/dev/dri", "/run/host/fonts", "/run/host/share/icons", "/run/flatpak/doc", f"{RUNTIME}/doc", "/run/flatpak/bus"]
               cenv = (f"WAYLAND_DISPLAY=wayland-1 DISPLAY=:0 PULSE_SERVER=unix:{RUNTIME}/pulse/native "
                       f"AT_SPI_BUS_ADDRESS=unix:path={RUNTIME}/at-spi/bus")
