@@ -353,6 +353,16 @@ The first release (v1). Everything below is new.
   Landlock, an app with the network refuses to start under `x11 = "deny"`
   (`apps.<name>.landlock = "off"` accepts the risk), and under `wayland-preferred` the launcher warns that the X server's
   abstract socket stays reachable.
+- A launch without Landlock on Linux 6.12 or later, which always has
+  Landlock ABI 6, now warns on stderr and names the cause: Landlock is
+  built in but missing from `lsm=` (on NixOS: from `security.lsm`), the
+  kernel has no Landlock syscalls (built without
+  `CONFIG_SECURITY_LANDLOCK`, or a seccomp filter blocks them), or another
+  probe error. Before, `auto` only logged a debug line, so the missing IPC
+  scoping went unnoticed. On older kernels it stays a debug line; the
+  errors of `require` and of `x11 = "deny"` with the network name the same
+  cause; `landlock = "off"` silences it (security-tradeoffs.md 1.2,
+  `vm-landlock-unavailable`).
 - Launch points are rewritten: `bin/*`, desktop files, D-Bus services,
   systemd user units and autostart entries all go through the launcher.
   Shell start-up and completion scripts and plugin directories of sandboxed

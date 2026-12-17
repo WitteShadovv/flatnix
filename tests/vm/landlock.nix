@@ -34,13 +34,15 @@
 #     network, --filesystem=home) can read the cookie and gets X11 over
 #     TCP, denynet (no home) is refused by the X server for lack of the
 #     cookie; the report has a CHECK for denyhome only.
-# With withLandlock = false (vm-landlock-unavailable) the VM boots with
-# lsm= without landlock: apps start without it (debug log "Landlock
-# unavailable", dry run null, the host abstract socket is reachable as in
-# Flatpak, and with a local DISPLAY the launcher warns that the withheld
-# X server stays reachable), apps.<n>.landlock = "require" refuses to start
-# (exit 126) and so does denynet (x11 = "deny" with the network fails
-# closed).
+# With withLandlock = false (vm-landlock-unavailable) the VM boots a 6.12+
+# kernel with lsm= without landlock: apps start without it (dry run null,
+# the host abstract socket is reachable as in Flatpak), and the launcher
+# warns once per launch that Landlock is not enabled at boot, naming lsm=
+# (not for landlock = "off"; with Landlock, vm-landlock checks no app
+# warns); with a local DISPLAY it also warns that the withheld X server
+# stays reachable. apps.<n>.landlock = "require" refuses to start (exit
+# 126) and so does denynet (x11 = "deny" with the network fails closed),
+# both naming lsm= as the cause.
 {
   pkgs,
   flatnixModule,
@@ -276,6 +278,31 @@ in
               for n in ("denynet", "denyoff", "net", "off"):
                   check(TCPCHECK not in line[n], f"{n}: {line[n]}")
 
+          NOTE = "IPC scoping (abstract sockets, signals) is off"
+
+          with subtest("Linux 6.12+: a missing Landlock is a warning that names the cause"):
+              rel = sh("uname -r").strip()
+              m = re.match(r"(\d+)\.(\d+)", rel)
+              check(m is not None and (int(m[1]), int(m[2])) >= (6, 12), f"precondition: test kernel {rel} < 6.12")
+              # without FLATNIX_DEBUG; no DISPLAY, so the X11 warning stays out
+              for n in ("net", "x11", "x11net", "off"):
+                  st, out, err = inside(n, "true", "unset DISPLAY;")
+                  machine.log(f"{n}: rc {st}, stderr:\n{err[-1500:]}")  # noqa: F821
+                  check(st == 0, f"{n} did not start:\n{err[-2000:]}")
+                  if WITH_LANDLOCK or n == "off":
+                      # negative control: Landlock present, or landlock = "off"
+                      check("not using Landlock" not in err and NOTE not in err, f"{n}: spurious warning:\n{err}")
+                  else:
+                      check(
+                          "flatnix-run: warning: not using Landlock" in err and "lsm=" in err and NOTE in err,
+                          f"{n}: no warning naming lsm=:\n{err}",
+                      )
+                      check(err.count("not using Landlock") == 1, f"{n}: repeated warning:\n{err}")
+              if WITH_LANDLOCK:
+                  # how to verify it (docs/security-tradeoffs.md 1.2)
+                  st, out, err = inside("net", "true", "FLATNIX_DEBUG=1")
+                  check(st == 0 and "landlock: ABI " in err and "scoped abstract-unix-socket,signal" in err, f"net: no debug line:\n{err[-3000:]}")
+
           if WITH_LANDLOCK:
               with subtest("dry runs: the scope decision"):
                   for n, env, want in (
@@ -425,11 +452,14 @@ in
 
               with subtest("landlock = require refuses to start"):
                   st, out, err = inside("req", "true")
-                  check(st == 126 and "landlock = require" in err, f"req: {st}\n{err[-2000:]}")
+                  check(st == 126 and "landlock = require" in err and "lsm=" in err, f"req: {st}\n{err[-2000:]}")
 
               with subtest("x11 = deny with the network fails closed; others warn"):
                   st, out, err = inside("denynet", "true", X11ENV)
-                  check(st == 126 and "x11 = deny" in err and 'landlock = "off"' in err, f"denynet: {st}\n{err[-2000:]}")
+                  check(
+                      st == 126 and "x11 = deny" in err and 'landlock = "off"' in err and "lsm=" in err,
+                      f"denynet: {st}\n{err[-2000:]}",
+                  )
                   st, out, err = inside("denyoff", "true", X11ENV)
                   check(st == 0 and WITHHELD in err, f"denyoff: {st}\n{err[-2000:]}")
                   st, out, err = inside("net", "true", X11ENV)

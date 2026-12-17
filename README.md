@@ -178,7 +178,9 @@ Two defaults are stricter than Flatpak
   every network app under `x11 = "deny"`. `apps.<name>.landlock = "off"`
   accepts the risk for one app (the error says so); the default
   `wayland-preferred` never refuses, it warns. `landlock = "require"`
-  refuses for every app.
+  refuses for every app. On Linux 6.12 or later, which always has
+  Landlock, every launch without it warns and names the cause (for
+  example Landlock missing from `lsm=`); `landlock = "off"` silences that.
 
 **What a sandboxed package ships is untrusted too.** Flatpak ties an app ID
 to the remote that signed the app; a Nix package names its own desktop and

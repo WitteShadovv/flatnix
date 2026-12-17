@@ -503,8 +503,13 @@ visible where a wrapper names them.
      `{handled_access_fs: 0, handled_access_net: 0, scoped: S}` (24-byte
      attribute);
   3. if the ABI is < 6, or the call fails with `ENOSYS`/`EOPNOTSUPP` (no
-     Landlock, or Landlock not in `lsm=`), log at debug level and continue
-     without it.
+     Landlock, or Landlock not in `lsm=`), continue without it. On Linux
+     6.12 or later (`uname` release), which always has ABI 6, this is
+     unexpected: the launcher warns at each launch and names the cause by
+     the errno (`EOPNOTSUPP`: built in but not in `lsm=`; `ENOSYS`: not
+     compiled in, or a seccomp filter blocks the syscalls). On older
+     kernels it logs at debug level only, since running without it there
+     is Flatpak's behaviour.
 * Child, after `setpgid`/`tcsetpgrp` and before `execve(bwrap)`:
   `prctl(PR_SET_NO_NEW_PRIVS, 1)`, then `landlock_restrict_self(fd, 0)`.
   If that fails (for example `E2BIG`, the 16-layer nesting limit), the
@@ -576,9 +581,12 @@ security.flatnix.apps.<name>.landlock = null;
 The task text proposed a boolean. An enum like `wayland.securityContext` is
 better, because `require` lets a user insist on the guarantee that makes
 `wayland-preferred` effective for network apps. `auto` applies Landlock
-when the kernel supports it and logs at debug level when it does not (a
-warning when X11 is withheld from a network app; `require` under
-`x11 = "deny"` with the network, §8).
+when the kernel supports it. When it does not, it logs at debug level on
+kernels older than 6.12 and warns, naming the cause, on 6.12 or later
+(§3.2). It also warns when X11 is withheld from a network app, and acts
+as `require` under `x11 = "deny"` with the network (§8). `off` is silent.
+To check that Landlock is in use, `FLATNIX_DEBUG=1 <app>` prints
+`landlock: ABI N, scoped ...`, and the dry run shows the plan.
 `require` refuses to start (exit 126) when the ABI is below 6 or bwrap is
 setuid. `off` is for an app that needs host abstract sockets (§3.6). The
 profile carries `options.landlock`.
@@ -751,9 +759,10 @@ available and a run with `xwayland disable`:
    X11 granted without network: works with both scopes;
 6. ssh-agent (`ssh-add -l` with `socket=ssh-auth`) and gpg-agent through
    path sockets;
-7. fallback: a VM variant with `security.lsm` without `landlock`. Apps
-   start, the debug log says "Landlock unavailable", and
-   `landlock = "require"` exits 126 with a message.
+7. fallback: a VM variant with `security.lsm` without `landlock` on the
+   6.12+ test kernel. Apps start, each launch warns "not using Landlock"
+   and names `lsm=` (`landlock = "off"` does not), and
+   `landlock = "require"` exits 126 with a message naming the same cause.
 
 **Regression (Landlock on by default):** vm-sockets (pulse, pipewire, X11
 cookie, a11y), vm-process (signal forwarding, ^C, ^Z/job control, exit

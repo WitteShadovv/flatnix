@@ -1966,8 +1966,10 @@ loses the host's abstract sockets, including the X server's
 is a local display and the network is shared, only the signal scope is
 used, because libxcb falls back from the abstract to the path socket only on
 `ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
-enabled or a setuid bwrap: without it; the reason is a debug log line, a
-warning for a setuid bwrap), `require` (exit 126 instead), `off`. Under
+enabled or a setuid bwrap: without it; the reason is a warning on Linux
+6.12+, which always has ABI 6, naming the cause from the probe's errno,
+and a debug log line on older kernels; a setuid bwrap always warns),
+`require` (exit 126 instead, the error names the same cause), `off`. Under
 `options.x11 = "deny"` with `shared=network`, `auto` acts as `require`: the
 abstract-socket scope is all that keeps such an app off the X server. When
 an X11 policy other than `flatpak` withholds X11 from an app with

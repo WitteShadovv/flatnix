@@ -173,8 +173,9 @@ process running as your user are trusted.
   stricter than Flatpak, where an app with `--share=network` shares every
   abstract socket of the host (the X server's `@/tmp/.X11-unix/X0`, other
   sandboxes', legacy D-Bus or IBus sockets). Where the kernel lacks it
-  (older kernel, Landlock not in `lsm=`, a setuid bwrap) `auto` silently
-  goes without it (a debug log line; a warning for a setuid bwrap).
+  (older kernel, Landlock not in `lsm=`, a setuid bwrap) `auto` runs
+  without it. How loudly depends on whether that is expected (see
+  Default).
 - **Risk.** Without Landlock a network app can reach the host's abstract
   sockets, as under Flatpak; in particular it can reach the X server's
   abstract socket even when the X11 policy took X11 away from it, and an X
@@ -183,7 +184,19 @@ process running as your user are trusted.
   that is granted a local X11 display and the network gets only the signal
   scope (libxcb does not fall back to the path socket), and two instances
   of one network app cannot reach each other's abstract sockets.
-- **Default.** `auto`. The launcher warns at each launch when an X11
+- **Default.** `auto`. On Linux 6.12 or later without working Landlock
+  the launcher warns at each launch and names the cause: Landlock is
+  built in but not in `lsm=` (the probe returns `EOPNOTSUPP`), the kernel
+  has no Landlock syscalls (`ENOSYS`: built without
+  `CONFIG_SECURITY_LANDLOCK`, or a seccomp filter of a container or outer
+  sandbox blocks them), or another probe error. Every 6.12+ kernel has
+  Landlock ABI 6, so on these hosts something left it out. On older
+  kernels running without it is Flatpak's behaviour, so the launcher
+  logs a debug line only. A setuid bwrap warns as before. `require` and
+  the `x11 = "deny"` refusal below name the same cause in their error.
+  `landlock = "off"` (global or per app) is silent. Sub-sandboxes started
+  through Spawn log at debug level; their app's own launch already
+  warned. The launcher also warns at each launch when an X11
   policy withheld X11, the app has the network, `DISPLAY` is local and no
   scope applies. Under `x11 = "deny"` an app with the network refuses to
   start without Landlock (`auto` acts as `require`, exit 126). The report
@@ -194,7 +207,15 @@ process running as your user are trusted.
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto` or set
   `require` to refuse launches without it. On an older kernel, `auto`
-  gives Flatpak's behaviour.
+  gives Flatpak's behaviour. If you left Landlock out of `lsm=` on
+  purpose, set `landlock = "off"` to silence the warning; that accepts the
+  risk above.
+- **How to verify.** `FLATNIX_DEBUG=1 <app>` prints
+  `landlock: ABI N, scoped abstract-unix-socket,signal (...)` on stderr
+  when Landlock is in use. The dry run
+  (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
+  shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
+  without it.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS
   the default `security.lsm` includes it), `landlock = "auto"`;
   `"require"` on hosts where you want a guarantee.
@@ -203,7 +224,11 @@ process running as your user are trusted.
   [architecture.md §6.9](architecture.md#69-x11);
   [wayland-only.md §3](wayland-only.md); `vm-landlock` (abstract sockets
   refused, signals refused, X11 + network signal scope only, second
-  instance), `vm-landlock-unavailable`.
+  instance; no app warns), `vm-landlock-unavailable` (a 6.12+ kernel
+  booted with `lsm=` without `landlock`: each launch warns and names
+  `lsm=`, `landlock = "off"` does not, `require` and `x11 = "deny"` name
+  it in their error); `launcher/src/run/landlock.rs` unit tests
+  `missing_cause_by_release_and_errno`, `unused_notice_and_refusal_cause`.
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
