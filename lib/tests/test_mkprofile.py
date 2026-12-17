@@ -603,6 +603,50 @@ class DbLayer(unittest.TestCase):
         self.assertGreater(checked, 1000)
         self.assertEqual(survivors, {})
 
+    def test_escape_grants_keep_tray_names(self):
+        # a dropped org.kde.*=own also took the tray names it covers: Zoom
+        # (only org.kde.*=own) lost the watcher, Avalonia apps crash on the
+        # refused org.kde.StatusNotifierItem-<pid>-<n>
+        if not os.path.exists(FULLDB):
+            self.skipTest(f"no database at {FULLDB}")
+        with open(FULLDB) as f:
+            db = json.load(f)
+        items = {f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)}
+        for app in ("us.zoom.Zoom", "me.timschneeberger.GalaxyBudsClient"):
+            dropped = []
+            ctx = C.flathub_base_context(C.entry_for_arch(db[app], "x86_64"), dropped)
+            kde = {k: v for k, v in ctx.session_bus.items() if k.startswith("org.kde.")}
+            self.assertEqual(kde, {"org.kde.StatusNotifierWatcher": "talk", **items}, app)
+            self.assertIn("org.kde.*=own", [d["value"] for d in dropped], app)
+            kept = [d.get("kept") for d in dropped if d["value"] == "org.kde.*=own"]
+            self.assertEqual(
+                kept, [["org.kde.StatusNotifierWatcher=talk"] + [f"{k}=own" for k in items]]
+            )
+        # talk does not imply own: only the watcher
+        dropped = []
+        ctx = C.flathub_base_context(
+            C.entry_for_arch(db["io.github.nyre221.kiview"], "x86_64"), dropped
+        )
+        self.assertNotIn("org.kde.*", ctx.session_bus)
+        self.assertEqual(ctx.session_bus.get("org.kde.StatusNotifierWatcher"), "talk")
+        self.assertFalse(any(k.startswith("org.kde.StatusNotifierItem") for k in ctx.session_bus))
+        # an exact escape name or a wildcard that does not cover the tray
+        # keeps nothing
+        ctx = C.Context()
+        ctx.session_bus.update({"org.kde.KWin": "own", "org.gnome.Shell.*": "own"})
+        dropped = []
+        C.strip_escape_grants(ctx, dropped)
+        self.assertEqual(ctx.session_bus, {})
+        self.assertEqual([d.get("kept") for d in dropped], [None, None])
+        # a kept name never lowers a grant the entry already has
+        ctx = C.Context()
+        ctx.session_bus.update({"org.kde.*": "talk", "org.kde.StatusNotifierWatcher": "own"})
+        C.strip_escape_grants(ctx, [])
+        self.assertEqual(ctx.session_bus, {"org.kde.StatusNotifierWatcher": "own"})
+        # none of the kept names is itself an escape name
+        for n in items:
+            self.assertFalse(any(C._bus_name_covers(n, e) for e in C.ESCAPE_BUS_NAMES))
+
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")
         self.assertNotIn("dconf", e)
@@ -759,6 +803,31 @@ class UpdateTrust(unittest.TestCase):
         )
         row = {"package": "new-1", "decision": "wrapped", "reason": None, "groups": [g]}
         self.assertIn("Flathub renamed", "\n".join(_row_lines(row)))
+
+    def test_tray_names_report_flag(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {
+            "appId": "us.zoom.Zoom",
+            "method": "desktop-id",
+            "source": "flathub",
+            "escapeGrantsDropped": ["org.kde.*=own"],
+            "escapeTrayNamesKept": [
+                "org.kde.StatusNotifierWatcher=talk",
+                "org.kde.StatusNotifierItem-2-1=own",
+            ],
+        }
+        row = {"package": "zoom-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        text = "\n".join(_row_lines(row))
+        self.assertIn("CHECK: host-escape grants not applied: org.kde.*=own", text)
+        self.assertIn(
+            "CHECK: tray names kept from the dropped wildcards:"
+            " org.kde.StatusNotifierWatcher=talk org.kde.StatusNotifierItem-2-1=own;",
+            text,
+        )
+        self.assertIn('"--own-name=<name>"', text)
+        g["escapeTrayNamesKept"] = []
+        self.assertNotIn("tray names kept", "\n".join(_row_lines(row)))
 
     def test_database_lines(self):
         from flatnix_mkprofile.cli import database_json, database_lines
@@ -3104,7 +3173,10 @@ class EscapeRegressions(unittest.TestCase):
             ctx.filesystems[fs] = mode
         dropped = []
         C.strip_escape_grants(ctx, dropped)
-        self.assertEqual(list(ctx.session_bus), ["org.example.Fine"])
+        # org.kde.* leaves only its tray names (test_escape_grants_keep_tray_names)
+        self.assertEqual(
+            [n for n in ctx.session_bus if n not in C.TRAY_BUS_NAMES], ["org.example.Fine"]
+        )
         self.assertEqual(
             sorted(ctx.filesystems),
             ["xdg-config", "~/.gnupg/pubring.kbx", "~/.local/share", "~/Documents"],
