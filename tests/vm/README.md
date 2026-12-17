@@ -821,6 +821,8 @@ and `x11`, the host's value for `flatpak` (both displays) and `deny-xo`
 File: `landlock.nix`.
 
 Landlock IPC scoping (docs/wayland-only.md §3) on the 6.18 test kernel.
+No app's launch warns "not using Landlock", and `FLATNIX_DEBUG=1` prints
+`landlock: ABI N, scoped abstract-unix-socket,signal`.
 
 Dry runs: `{"abi": >= 6, "scoped": ["abstract-unix-socket", "signal"]}` for
 network apps, `null` with `landlock = "off"`, `["signal"]` for an app
@@ -864,9 +866,11 @@ has `CHECK: X11 withheld, but network + home access` in the report.
 
 File: `landlock.nix` (`withLandlock = false`).
 
-The same VM booted with `lsm=` without `landlock`: apps start without it
-(`FLATNIX_DEBUG` says "Landlock unavailable", the dry run has `"landlock":
-null`, the host's abstract socket is reachable as in Flatpak, abstract
+The same VM booted with `lsm=` without `landlock` (the test checks that
+the kernel is 6.12 or later): apps start without it, and each launch warns
+once "not using Landlock" and names `lsm=` (not with `landlock = "off"`;
+the errors of `require` and `denynet` name it too). The dry run has
+`"landlock": null`, the host's abstract socket is reachable as in Flatpak, abstract
 sockets inside work), and `apps.<n>.landlock = "require"` refuses to start
 with exit 126, as does `denynet` (`x11 = "deny"` with the network fails
 closed); a network app with a local `DISPLAY` and `denyoff` start with the
