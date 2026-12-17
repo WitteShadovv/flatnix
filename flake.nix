@@ -168,6 +168,13 @@
         }
       );
 
+      # `nix flake init -t github:WitteShadovv/flatnix`: a NixOS system with
+      # flatnix, portals and one sample app (checked by `template-default`).
+      templates.default = {
+        path = ./templates/default;
+        description = "A NixOS system with flatnix, xdg-desktop-portal and a sample app";
+      };
+
       # The development shell: linters, formatters, test runners and the git
       # hooks (nix/devshell.nix, CONTRIBUTING.md).
       devShells = forAllSystems (
