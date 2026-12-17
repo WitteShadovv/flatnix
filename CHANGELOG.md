@@ -699,3 +699,10 @@ Hardening against hostile packages:
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
   per-user profiles and of daemon builds on the host's loopback are
   documented.
+- `warnHostX11Exposure` (NixOS, on by default): one evaluation warning when
+  sshd forwards X11 (`services.openssh.settings.X11Forwarding = true`) or
+  `services.xserver.displayManager.xserverArgs` contain `-listen tcp`.
+  Sandboxed apps with the network reach such a display under every `x11`
+  mode. `services.xserver.enableTCP` alone and `ssh -X` as a client open no
+  listener and do not warn. Home Manager cannot see these host options
+  ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).

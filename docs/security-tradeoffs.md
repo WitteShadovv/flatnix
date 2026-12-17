@@ -298,18 +298,43 @@ Options are under `security.flatnix`.
   or host access), or to any such app when the server needs no cookie
   (`xhost +`, `-ac`).
 - **Default.** Not filtered. The report marks such apps
-  `CHECK: X11 withheld, but network + home access`.
-- **Who is affected.** Hosts whose X server listens on TCP, or that forward
-  X11 over ssh.
-- **How to decide.** If your X server does not listen on TCP and you do not
-  forward X11 over ssh, nothing changes for you. Otherwise narrow the home
-  access or the network of the apps the report marks.
+  `CHECK: X11 withheld, but network + home access`. The NixOS module warns
+  at evaluation when sshd forwards X11
+  (`services.openssh.settings.X11Forwarding = true` with
+  `services.openssh.enable`) or `services.xserver.displayManager.xserverArgs`
+  contain `-listen tcp` (with `services.xserver.enable`).
+  `security.flatnix.warnHostX11Exposure = false` silences that warning.
+- **Who is affected.** Hosts whose X server listens on TCP, or that run
+  sshd with X11 forwarding.
+  - `services.xserver.enableTCP = true` alone opens no listener. It only
+    drops `-nolisten tcp`, and Xorg 1.17 and later listen on TCP only with
+    `-listen tcp`.
+  - sshd with `X11Forwarding` puts the risk on the host where sshd runs.
+    While a forwarded session is open, sshd listens on `127.0.0.1:6010` and
+    up on that host and writes the cookie to `~/.Xauthority` there. The
+    display behind it is the ssh client's, so sandboxed apps on the sshd
+    host can reach the X display of the machine the user connects from.
+  - `ssh -X` or `-Y` as a client (`programs.ssh.forwardX11`) opens no
+    listener on the client.
+- **Limits.** The evaluation warning reads only the options above. It does
+  not see `X11Forwarding` set in a `Match` block through
+  `services.openssh.extraConfig`, lightdm's own `xserver-allow-tcp`,
+  Xwayland started with `-listen tcp` by a compositor, or an X server
+  started outside NixOS options. Home Manager cannot see these host
+  options, so a Home-Manager-only install gets no warning; the NixOS
+  module warns for its Home Manager users' apps too.
+- **How to decide.** If your X server does not listen on TCP and sshd on
+  this host does not forward X11, nothing changes for you. Otherwise narrow
+  the home access or the network of the apps the report marks.
 - **Recommended.** Do not let the X server listen on TCP (the default of
   current Xorg and Xwayland), and do not forward X11 over ssh on a host
   that must not expose X11.
 - **Evidence.** [X11 over TCP](apps.md#x11-over-tcp);
-  [wayland-only.md §8.8](wayland-only.md#88-tcp-x-displays). Check:
-  `vm-landlock` ("a TCP X display stays reachable (documented gap)").
+  [wayland-only.md §8.8](wayland-only.md#88-tcp-x-displays). Checks:
+  `vm-landlock` ("a TCP X display stays reachable (documented gap)");
+  `eval-host-x11-tcp` (the warning for `X11Forwarding` and `-listen tcp`,
+  none for `enableTCP` alone, sshd off, `programs.ssh.forwardX11` or
+  `warnHostX11Exposure = false`).
 
 ### 2.3 Wayland security context falls back to the raw socket
 

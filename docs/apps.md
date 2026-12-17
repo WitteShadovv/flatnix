@@ -680,6 +680,15 @@ points below the home directory), or with an X server that accepts clients
 without a cookie (`xhost +`, `-ac`). The report marks such apps
 `CHECK: X11 withheld, but network + home access`.
 
+The NixOS module warns at evaluation when a host option opens such a
+listener: `services.openssh.settings.X11Forwarding = true` (sshd listens on
+`127.0.0.1:6010` and up during forwarded sessions and exposes the connecting
+client's display on this host), or `-listen tcp` in
+`services.xserver.displayManager.xserverArgs`. `services.xserver.enableTCP`
+alone and `ssh -X` as a client open no listener here and do not warn.
+`security.flatnix.warnHostX11Exposure = false` silences the warning. Home
+Manager cannot see these host options.
+
 On a host that must not expose X11, do not let the X server listen on TCP
 (the default of current Xorg and Xwayland) and do not forward X11 over ssh.
 Otherwise narrow the app's home access or its network.
