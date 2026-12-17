@@ -1,0 +1,58 @@
+# Throwaway measurement for the app-matrix design (not for development):
+# runner disk, KVM, vsock, user namespaces, nspawn/podman, and how fast app
+# closures substitute from cache.nixos.org on a standard runner.
+name: probe-appmatrix-runner
+on:
+  push:
+    branches: [probe/appmatrix-runner]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Runner facts
+        run: |
+          set -x
+          nproc
+          free -m
+          df -BG / /mnt || true
+          lsblk -o NAME,SIZE,MOUNTPOINT || true
+          uname -r
+          ls -l /dev/kvm || true
+          if sudo modprobe vhost_vsock; then ls -l /dev/vhost-vsock; else echo "no vhost_vsock"; fi
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          if unshare -Ur true; then echo "userns: allowed"; else echo "userns: blocked"; fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if unshare -Ur true; then echo "userns after sysctl: allowed"; else echo "userns after sysctl: blocked"; fi
+          command -v systemd-nspawn podman docker || true
+          cat /sys/kernel/security/lsm || true
+          systemctl --version | head -n1
+      - name: Disk gained by removing preinstalled toolchains
+        run: |
+          df -BG /
+          time sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -BG /
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Substitution throughput from cache.nixos.org
+        run: |
+          np=github:NixOS/nixpkgs/a349d4b3ce421fa2a68b233bf13609665ebf0884
+          t0=$(date +%s.%N)
+          # shellcheck disable=SC2016 # a Nix expression, not a shell one
+          paths=$(nix eval --json "$np#legacyPackages.x86_64-linux" --apply 'p: map (n: p.${n}.outPath) [ "gnome-calculator" "loupe" "gimp" "libreoffice" "firefox" "kicad" ]' | jq -r '.[]')
+          echo "eval: $(echo "$(date +%s.%N) - $t0" | bc) s"
+          for p in $paths; do
+            nix build --dry-run "$p" 2>&1 | grep -E 'will be fetched' || true
+            s=$(date +%s.%N)
+            nix-store --realise "$p" > /dev/null 2>&1
+            echo "$p: realised in $(echo "$(date +%s.%N) - $s" | bc) s"
+            df -BG / | tail -n1
+          done
+          s=$(date +%s.%N)
+          nix-store --gc > /dev/null 2>&1 || true
+          echo "gc of everything: $(echo "$(date +%s.%N) - $s" | bc) s"
+          df -BG / | tail -n1
+          du -sh /nix/store
