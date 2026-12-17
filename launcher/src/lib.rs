@@ -42,10 +42,15 @@ pub fn debug_enabled() -> bool {
     DEBUG.load(Ordering::Relaxed)
 }
 
-/// Whether a `FLATNIX_DEBUG` value asks for debug output: any non-empty
-/// value other than `0` (`1`, `true`, `yes`, ...).
+/// Whether a `FLATNIX_DEBUG` value asks for debug output: any value but
+/// empty, `0`, `false`, `no` or `off` (in any case).
 pub fn debug_value_enabled(v: Option<&std::ffi::OsStr>) -> bool {
-    v.is_some_and(|v| !v.is_empty() && v != "0")
+    v.is_some_and(|v| {
+        !v.is_empty()
+            && !["0", "false", "no", "off"]
+                .iter()
+                .any(|off| v.to_str().is_some_and(|v| v.eq_ignore_ascii_case(off)))
+    })
 }
 
 /// `set_debug` from `FLATNIX_DEBUG` in this process's environment.
@@ -164,7 +169,9 @@ mod tests {
         for v in ["1", "true", "yes", "2", "on"] {
             assert!(debug_value_enabled(Some(OsStr::new(v))), "{}", v);
         }
-        assert!(!debug_value_enabled(Some(OsStr::new("0"))));
+        for v in ["0", "false", "FALSE", "no", "Off"] {
+            assert!(!debug_value_enabled(Some(OsStr::new(v))), "{}", v);
+        }
         assert!(!debug_value_enabled(Some(OsStr::new(""))));
         assert!(!debug_value_enabled(None));
     }

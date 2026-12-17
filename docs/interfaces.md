@@ -133,9 +133,10 @@ host file or directory (absolute, or relative to the working directory)
 which the sandbox will not see gets one line on stderr:
 `flatnix-run[<appId>]: <path> is not visible in the sandbox; open it via
 the desktop entry or file chooser, or grant apps.<name>.permissions = [
-"--filesystem=<dir>:ro" ]`. The launch goes on. There is no such line with
-`--file-forwarding`, for CLI profiles, or for paths no permission can
-expose (`/usr`, `/etc`, the Nix store).
+"--filesystem=<dir>:ro" ]`, where `<dir>` is the file's directory (the
+file itself when it is directly in the home directory). The launch goes
+on. There is no such line with `--file-forwarding`, for CLI profiles, or
+for paths no permission can expose (`/usr`, `/etc`, the Nix store).
 
 ### 2.1 Environment read by the launcher
 
@@ -148,7 +149,7 @@ expose (`/usr`, `/etc`, the Nix store).
 
 | variable | effect |
 |---|---|
-| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up. Any value other than empty or `0` turns it on |
+| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up. Any value other than empty, `0`, `false`, `no` or `off` turns it on |
 | `FLATNIX_LOG_DBUS=session,system,a11y` | add `--log` for those buses on the proxy (as `flatpak run --log-*-bus`) |
 | `FLATNIX_PROBE`, `FLATNIX_PROBE_DIR` | probe hook, only in `withProbeHook` builds (§2.4) |
 

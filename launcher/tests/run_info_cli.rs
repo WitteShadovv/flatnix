@@ -369,11 +369,20 @@ fn not_found_names_no_directories_unless_debugging() {
     assert_eq!(o.status.code(), Some(125));
     assert_eq!(
         stderr(&o),
-        "flatnix-run: no flatnix app org.example.Missing is installed; list installed apps with \
-         flatnix-migrate --list (or the flatnixReport), or pass --profile <profile.json>\n"
+        "flatnix-run: no flatnix app org.example.Missing is installed; list the installed apps with \
+         flatnix-migrate --list, or pass --profile <profile.json>\n"
     );
-    // any value but empty or 0 turns debug output on; it lists the search path
-    for (v, on) in [("1", true), ("true", true), ("yes", true), ("0", false), ("", false)] {
+    // any value but empty, 0, false, no or off turns debug output on; it lists
+    // the search path
+    for (v, on) in [
+        ("1", true),
+        ("true", true),
+        ("yes", true),
+        ("0", false),
+        ("", false),
+        ("false", false),
+        ("off", false),
+    ] {
         let mut c = e.cmd(&["--show-permissions", "org.example.Missing"]);
         c.env("FLATNIX_DEBUG", v);
         let o = forking(|| c.output().unwrap());
@@ -413,7 +422,7 @@ fn help_version_and_usage() {
         "--check-profile <profile.json> ",
         "docs/interfaces.md",
         "FLATNIX_DEBUG=1",
-        "any value but empty or 0",
+        "any value but empty, 0, false, no or off",
     ] {
         assert!(help.contains(opt), "--help lacks {:?}:\n{}", opt, help);
     }

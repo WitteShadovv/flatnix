@@ -34,7 +34,7 @@ options:
 
 environment:
   FLATNIX_DEBUG=1                         log every launcher decision to stderr
-                                          (any value but empty or 0 turns it on)
+                                          (any value but empty, 0, false, no or off)
   FLATNIX_LOG_DBUS=session,system,a11y    log the D-Bus traffic the proxy filters
 
 exit status:

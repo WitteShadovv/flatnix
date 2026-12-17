@@ -57,8 +57,8 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
     // the directories name the user's home: only in debug output
     crate::debug(&format!("no flatnix/{}.profile.json in {}", app_id, dirs.join(":")));
     Err(Error::usage(format!(
-        "no flatnix app {} is installed; list installed apps with flatnix-migrate --list \
-         (or the flatnixReport), or pass --profile <profile.json>",
+        "no flatnix app {} is installed; list the installed apps with flatnix-migrate --list, \
+         or pass --profile <profile.json>",
         app_id
     )))
 }
@@ -180,7 +180,8 @@ pub struct HiddenArg {
     /// The argument as given.
     pub arg: String,
     /// The `--filesystem=` value that would expose it read-only: its
-    /// directory (the argument itself when it is one).
+    /// directory (the argument itself when it is a directory, or a file
+    /// directly in the home directory or one of its parents).
     pub grant: String,
 }
 
@@ -216,12 +217,19 @@ pub fn file_argument_hints(
         if reserved(&abs) || reserved(&real) || mode(&abs) > FsMode::None {
             continue;
         }
+        let home = home.trim_end_matches('/');
         let dir = if util::is_dir(&real) {
             abs.clone()
         } else {
-            util::dirname(&abs)
+            let parent = util::dirname(&abs);
+            // a file directly in the home directory (or in /, /home, ...):
+            // grant the file, not everything around it
+            if parent == "/" || (!home.is_empty() && util::has_path_prefix(home, &parent)) {
+                abs.clone()
+            } else {
+                parent
+            }
         };
-        let home = home.trim_end_matches('/');
         let location = if !home.is_empty() && dir == home {
             "home".to_string()
         } else if !home.is_empty() && util::has_path_prefix(&dir, home) {
@@ -345,7 +353,7 @@ mod tests {
             ("docs/a.txt", "~/docs:ro".to_string()),
             (c_txt.as_str(), format!("{}/elsewhere:ro", d)),
             (docs.as_str(), "~/docs:ro".to_string()),
-            ("./top.txt", "home:ro".to_string()),
+            ("./top.txt", "~/top.txt:ro".to_string()),
             ("odd\"${x}:y/e.txt", "~/odd\"${x}\\:y:ro".to_string()),
         ];
         let got_pairs: Vec<(&str, String)> = got.iter().map(|h| (h.arg.as_str(), h.grant.clone())).collect();
