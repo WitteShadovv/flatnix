@@ -287,8 +287,11 @@ entries`, with all their `Exec` lines.
   directories, `~/.var/app/<appid>`, the document portal and
   `--file-forwarding`.
 - Wayland security-context-v1 (engine `org.flatpak`). When the compositor
-  lacks it, flatnix falls back to the raw socket, as Flatpak does; the
-  `require` option refuses to start instead.
+  lacks it (Mutter/GNOME, Weston, Wayfire, Cage, gamescope), flatnix falls
+  back to the raw socket, as Flatpak does; the `require` option refuses to
+  start instead. `--socket=inherit-wayland-socket` passes a raw compositor
+  connection from `WAYLAND_SOCKET` into the sandbox, as in Flatpak
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Deliberately different
 
@@ -808,7 +811,7 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `extraPackagesToWrap` | `[ ]` | force-wrap (and install) these, ignoring heuristics and built-in excludes |
 | `fhs.enable` | `true` | sandbox `buildFHSEnv` packages in FHS mode (`false`: pass them through) |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
-| `wayland.securityContext` | `"auto"` | `auto`, `require` or `off` |
+| `wayland.securityContext` | `"auto"` | `auto` (the security context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`; see [security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | `x11` | `"wayland-preferred"` | X11 policy: `flatpak` (as declared), `wayland-preferred` (no X11 for apps that declare Wayland while Wayland is available, unless the build shows them to be X11-only clients; breaks other apps that need X11, see Known gaps), `deny` (no X11 at all; apps with the network need Landlock) |
 | `landlock` | `"auto"` | Landlock scoping of abstract unix sockets and signals: `auto`, `require` or `off` |
 | `systemdScope` | `true` | one transient scope per app instance |
@@ -1427,10 +1430,14 @@ identity changes for recording. For an app with `devices=all` (Firefox,
 Thunderbird) there is little left to gain there. If you need
 neither sound nor the microphone, add `"--nosocket=pulseaudio"`.
 
-**Wayland.** Leave `security.flatnix.wayland.securityContext` at `"auto"`,
-or set it to `"require"` so that apps refuse to start without the security
-context. With it, the compositor gets the app ID from the launcher, not
-from `/.flatpak-info`.
+**Wayland.** With the security context, the compositor gets the app ID
+from the launcher, not from `/.flatpak-info`, so a forged `/.flatpak-info`
+does not mislead it. Sway, Hyprland, KWin, niri, labwc, river, COSMIC and
+phoc support the context; Mutter (GNOME), Weston, Wayfire, Cage and
+gamescope do not. On a supporting compositor that is your only session,
+set `security.flatnix.wayland.securityContext = "require"` so that apps
+refuse to start without the context. Otherwise leave it at `"auto"`
+([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Reading the report
 

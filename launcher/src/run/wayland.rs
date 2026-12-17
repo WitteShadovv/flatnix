@@ -322,11 +322,109 @@ pub fn add_wayland_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Serialises the tests that set `WAYLAND_SOCKET` or `WAYLAND_DISPLAY`.
+    static ENV: Mutex<()> = Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A plain socketpair without CLOEXEC, standing in for a compositor
+    /// connection handed to the launcher in `WAYLAND_SOCKET`.
+    fn socketpair() -> [RawFd; 2] {
+        let mut fds = [0; 2];
+        // SAFETY: valid out-array; plain socketpair without CLOEXEC.
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) },
+            0
+        );
+        fds
+    }
+
+    fn cloexec(fd: RawFd) -> bool {
+        // SAFETY: F_GETFD on an fd we own.
+        unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
+    }
+
+    /// Runs `f` with `WAYLAND_DISPLAY` naming a socket that does not exist
+    /// under `/nonexistent`, so no test reaches a compositor of the machine
+    /// running it (an absolute `WAYLAND_DISPLAY` would be used as is).
+    fn with_test_display<T>(f: impl FnOnce() -> T) -> T {
+        let saved = std::env::var_os("WAYLAND_DISPLAY");
+        std::env::set_var("WAYLAND_DISPLAY", "wayland-flatnix-test");
+        let r = f();
+        match saved {
+            Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
+            None => std::env::remove_var("WAYLAND_DISPLAY"),
+        }
+        r
+    }
+
+    /// `--socket=inherit-wayland-socket` (docs/security-tradeoffs.md 2.3):
+    /// with the Wayland grant the fd named by WAYLAND_SOCKET stays open
+    /// across exec and the variable is set again for the app, as in
+    /// Flatpak. This is a raw compositor connection without a security
+    /// context. Without the grant the same fd is closed on exec and the
+    /// variable is dropped, even when the app has Wayland access.
+    #[test]
+    fn inherit_wayland_socket_passes_the_fd_only_with_the_grant() {
+        let _g = env_lock();
+        let fds = socketpair();
+        assert!(!cloexec(fds[0]));
+        std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
+        let (with, without) = with_test_display(|| {
+            let mut with = Bwrap::new(false);
+            let r = add_wayland_args(&mut with, "/nonexistent", "a.b.c", "1", true, true, "auto");
+            assert_eq!(r, Ok(false));
+            assert!(!cloexec(fds[0]), "the inherited connection must survive exec");
+
+            let mut without = Bwrap::new(false);
+            without.set_env("WAYLAND_SOCKET", "99");
+            let r = add_wayland_args(&mut without, "/nonexistent", "a.b.c", "1", true, false, "auto");
+            assert_eq!(r, Ok(false));
+            (with, without)
+        });
+        std::env::remove_var("WAYLAND_SOCKET");
+        assert_eq!(with.env.get("WAYLAND_SOCKET"), Some(&fds[0].to_string()));
+        assert_eq!(without.env.get("WAYLAND_SOCKET"), None);
+        assert!(cloexec(fds[0]), "without the grant the connection is closed on exec");
+        // SAFETY: closing our own fds.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
+
+    /// Without a Wayland socket (an X11 session, or a compositor that is
+    /// not running) `require` refuses to start and `auto` and `off` go on
+    /// without Wayland: the reason `require` is not the default.
+    #[test]
+    fn require_refuses_without_a_wayland_socket() {
+        let _g = env_lock();
+        with_test_display(|| {
+            let mut bw = Bwrap::new(true);
+            let e = add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require").unwrap_err();
+            assert!(e.contains("no Wayland socket"), "{}", e);
+            for mode in ["auto", "off"] {
+                let mut bw = Bwrap::new(true);
+                assert_eq!(
+                    add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, mode),
+                    Ok(false),
+                    "{}",
+                    mode
+                );
+                assert!(bw.runtime_dir_members.is_empty(), "{}", mode);
+            }
+        });
+    }
 
     /// Security audit 2026-12-16: without a Wayland grant the fd named by
     /// WAYLAND_SOCKET is closed on exec, so it never reaches the sandbox.
     #[test]
     fn wayland_socket_fd_closed_without_grant() {
+        let _g = env_lock();
         let mut fds = [0; 2];
         // SAFETY: valid out-array; plain socketpair without CLOEXEC.
         assert_eq!(

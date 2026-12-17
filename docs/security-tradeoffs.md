@@ -294,22 +294,88 @@ process running as your user are trusted.
   a Wayland connection through `wp_security_context_v1` (engine
   `org.flatpak`, the app ID set by the launcher) when the compositor
   supports it, and otherwise binds the raw Wayland socket, as Flatpak does.
+  When the compositor offers the protocol but setting up the context
+  fails, `auto` gives the app no Wayland socket at all, as Flatpak does,
+  and no X11 instead: the X11 fallback depends on whether the host has a
+  Wayland display, not on whether the context was created.
 - **Risk.** On the raw socket the app sees every global the compositor
-  offers unsandboxed clients (in `vm-wayland`, under sway: screen capture,
-  clipboard data control, virtual keyboard and pointer, layer shell; all
-  hidden behind the security context), and the compositor gets no app ID
-  from the launcher.
-  Compositors that identify such clients by
+  offers unsandboxed clients, and the compositor gets no app ID from the
+  launcher. What that exposes depends on the compositor:
+  - Compositors that offer privileged globals to every client, which most
+    wlroots-based ones do (Cage and Wayfire, for example, offer
+    `wlr-screencopy` and the virtual pointer but not the security context):
+    screen capture, clipboard control without focus, virtual keyboard and
+    pointer (input injection into other windows), layer shell and the list
+    of other windows (foreign toplevel). These are the globals sway hides
+    behind the security context in `vm-wayland`.
+  - Mutter (GNOME) does not support the protocol, and per the
+    [wayland.app protocol tables](https://wayland.app/protocols/) it offers
+    none of the wlr or ext screen-capture, data-control or virtual-input
+    protocols to ordinary clients; screen capture goes through the
+    ScreenCast portal. The extra exposure of the raw socket there is small.
+
+  Compositors that identify clients without the context by
   `/proc/<pid>/root/.flatpak-info` can be misled by an app with
-  `allowUserNamespaces` (1.1).
+  `allowUserNamespaces` (1.1); that identity issue does not depend on the
+  Wayland socket.
+- **Inherited connections.** `--socket=inherit-wayland-socket` (on Flathub
+  only `org.fcitx.Fcitx5`, 1 of 4199 apps) passes the compositor
+  connection named by `WAYLAND_SOCKET` into the sandbox, as Flatpak does.
+  That connection is a raw one: the app holds it next to the restricted
+  socket even when the security context exists. Without the grant the fd
+  is closed on exec and the variable is dropped. Spawn sub-sandboxes never
+  inherit it.
 - **Default.** `auto`.
 - **Who is affected.** Users of compositors without
-  `wp_security_context_v1`.
-- **How to decide / Recommended.** Use a compositor that supports it;
-  `"require"` makes apps refuse to start without it.
+  `wp_security_context_v1`. The
+  [wayland.app support table](https://wayland.app/protocols/security-context-v1)
+  lists which compositors support it, and the list changes over time. It
+  currently includes Sway, Hyprland, KWin (Plasma), niri, labwc, river,
+  COSMIC and phoc, and not Mutter (GNOME), Weston, Wayfire, Cage or
+  gamescope. To check your own session, run
+  `wayland-info | grep wp_security_context_manager_v1` on the host, or
+  start an app with `FLATNIX_DEBUG=1` and look for
+  `Created Wayland socket with security context` (the context was used)
+  or `Using ordinary Wayland socket, without security context` (the raw
+  socket).
+- **How to decide.** `require` makes every app with a Wayland grant refuse
+  to start when no security context can be created: on a compositor
+  without the protocol, inside gamescope or Cage, and in an X11 session
+  (no Wayland socket at all). That is why it is not the default. It is
+  worth it when you use only compositors that support the protocol: a
+  later session on one that does not fails loudly instead of handing out
+  the raw socket. With `auto` there is nothing to set on GNOME or Weston,
+  and a failed setup on a supporting compositor already ends without
+  Wayland rather than on the raw socket.
+- **Recommended.** On a compositor that supports the protocol and is your
+  only session:
+
+  ```nix
+  security.flatnix.wayland.securityContext = "require";
+  ```
+
+  Otherwise leave the default, `auto`.
 - **Evidence.** README Identical to Flatpak; `vm-wayland` ("sandboxed
   client: security context, privileged globals hidden", "control: the raw
-  socket (waylandSecurityContext = off) shows everything").
+  socket (waylandSecurityContext = off) shows everything": the host's
+  `wayland-info` under sway lists screencopy, image-copy-capture, wlr and
+  ext data control, virtual keyboard and pointer, layer shell and foreign
+  toplevel, the sandboxed one none of them). `add_wayland_args` in
+  `launcher/src/run/wayland.rs` and its unit tests
+  (`inherit_wayland_socket_passes_the_fd_only_with_the_grant`,
+  `wayland_socket_fd_closed_without_grant`,
+  `require_refuses_without_a_wayland_socket`). Compositor support: the
+  wayland.app pages for
+  [security-context-v1](https://wayland.app/protocols/security-context-v1),
+  [wlr-screencopy](https://wayland.app/protocols/wlr-screencopy-unstable-v1),
+  [ext-image-copy-capture](https://wayland.app/protocols/ext-image-copy-capture-v1),
+  [ext-data-control](https://wayland.app/protocols/ext-data-control-v1),
+  [wlr-data-control](https://wayland.app/protocols/wlr-data-control-unstable-v1),
+  [virtual-keyboard](https://wayland.app/protocols/virtual-keyboard-unstable-v1)
+  and
+  [wlr-virtual-pointer](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1).
+  The count of `inherit-wayland-socket` apps is from
+  `db/flathub-permissions.json`.
 
 ---------------------------------------------------------------------------
 ## 3. Portals and process creation

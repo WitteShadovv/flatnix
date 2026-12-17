@@ -1408,7 +1408,11 @@ in
           Wayland security-context-v1 (engine `org.flatpak`): `auto` uses it
           when the compositor supports it, else binds the raw socket (as
           Flatpak does); `require` refuses to start without it; `off` always
-          binds the raw socket.
+          binds the raw socket. `require` stops every app with Wayland
+          access on compositors without the protocol (Mutter/GNOME, Weston,
+          Wayfire, Cage, gamescope) and in X11 sessions; set it only when
+          every session you use supports the protocol. See
+          docs/security-tradeoffs.md 2.3.
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null

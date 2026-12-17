@@ -277,6 +277,14 @@ The first release (v1). Everything below is new.
   and `--file-forwarding`, Wayland `wp_security_context_v1` (engine
   `org.flatpak`), and Flatpak's seccomp filter in all 16 variants,
   byte-identical to Flatpak 1.18.6 on x86_64.
+- `wayland.securityContext` documentation (docs/security-tradeoffs.md
+  2.3, README, the option description) names the compositors with and
+  without `wp_security_context_v1`, what the raw socket exposes on each
+  kind, how to check a session (`wayland-info`, `FLATNIX_DEBUG=1`), when
+  to set `require` and why it is not the default, and that
+  `--socket=inherit-wayland-socket` passes a raw compositor connection
+  even where the context exists. Unit tests pin the inherited connection
+  (kept open only with the grant) and `require` without a Wayland socket.
 - Export sanitisation with Flatpak's export rules (architecture.md
   §5.4.1): desktop entries, autostart entries and D-Bus service files of a
   sandboxed app keep only Flatpak's allowed keys (`X-KDE-SubstituteUID`,
