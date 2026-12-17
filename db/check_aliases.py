@@ -40,6 +40,7 @@ module or the brotli program.
 import argparse
 import codecs
 import concurrent.futures
+import contextlib
 import gzip
 import hashlib
 import json
@@ -165,9 +166,14 @@ class Cache:
         if rel.endswith(".gz"):
             data = gzip.compress(data, compresslevel=6, mtime=0)
         tmp = f"{p}.tmp.{os.getpid()}.{threading.get_ident()}"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, p)
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, p)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
     def read_json(self, rel):
         data = self.read(rel)
@@ -556,15 +562,23 @@ def build_db(path, schema, insert, rows, index=""):
     tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
     if os.path.exists(tmp):
         os.unlink(tmp)
-    con = sqlite3.connect(tmp)
-    con.execute("PRAGMA journal_mode = OFF")
-    con.execute("PRAGMA synchronous = OFF")
-    con.executescript(schema)
-    con.executemany(insert, rows)
-    con.executescript(index)
-    con.commit()
-    con.close()
-    os.replace(tmp, path)
+    try:
+        con = sqlite3.connect(tmp)
+        try:
+            con.execute("PRAGMA journal_mode = OFF")
+            con.execute("PRAGMA synchronous = OFF")
+            con.executescript(schema)
+            con.executemany(insert, rows)
+            con.executescript(index)
+            con.commit()
+        finally:
+            con.close()
+        os.replace(tmp, path)
+    except BaseException:
+        # `rows` streams a download: a failed parse leaves no partial file
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     return None
 
 
@@ -1151,13 +1165,27 @@ def check_consistency(table, key, target, perms, index):
     }
 
 
-def suggest_for_name(new, target, aliases):
+def suggest_for_name(new, target, aliases, shared=()):
+    """`shared`: other top-level attributes with pname `new`, which a key
+    `new` would give the same app ID (transmission_4-gtk's pname is also
+    the daemon's)."""
     other = aliases["byPname"].get(new)
     if other == target:
         return f"remove: {new} is already a key with the same target"
     if other:
         return f"{new} is already a key, for {other}: check which is right"
+    if shared:
+        names = ", ".join(shared[:4]) + (", ..." if len(shared) > 4 else "")
+        verb = "has" if len(shared) == 1 else "have"
+        return (
+            f"check before renaming the key to {new}: {names} also {verb} that "
+            "pname and would get this app ID too"
+        )
     return f"rename the key to {new}"
+
+
+def _shared(nd, pname, attr):
+    return [a for a in nd.with_pname(pname) if "." not in a and a != attr]
 
 
 def check_pname(nd, key, target, aliases):
@@ -1171,11 +1199,11 @@ def check_pname(nd, key, target, aliases):
     if nd.rec(key):
         p = nd.rec(key)[0]
         res["detail"] = f"no package has pname {key}; attribute {key} has pname {p}"
-        res["suggestion"] = suggest_for_name(p, target, aliases)
+        res["suggestion"] = suggest_for_name(p, target, aliases, _shared(nd, p, key))
     elif expl and expl[0] == "alias" and nd.rec(expl[1]):
         p = nd.rec(expl[1])[0]
         res["detail"] = f"no package has pname {key}; aliases.nix: alias of {expl[1]} (pname {p})"
-        res["suggestion"] = suggest_for_name(p, target, aliases)
+        res["suggestion"] = suggest_for_name(p, target, aliases, _shared(nd, p, expl[1]))
     elif expl and expl[0] == "removed":
         msg = expl[1] if len(expl[1]) <= 200 else expl[1][:197] + "..."
         res["detail"] = f"removed from nixpkgs (aliases.nix: {msg})"

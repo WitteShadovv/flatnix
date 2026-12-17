@@ -321,15 +321,19 @@ just check-aliases --fix-renames                     # rewrite unambiguous renam
 
 Downloads are cached in `$XDG_CACHE_HOME/flatnix/alias-check` (about 55 MB
 per nixpkgs release, the last three kept). The first run after a
-`flake.lock` change downloads about 20 MB and takes 30 to 60 seconds, most
+`flake.lock` change downloads about 20 MB and takes 25 to 45 seconds, most
 of it parsing the 420 MB package list as a stream (under 250 MB of memory).
 After that a run makes one conditional request for `summary.idx` and takes
-about a second. `--fix-renames` only
-rewrites a target whose replacement is live and is the only live app with
-that homepage. It leaves the rest, such as a rename to Thunderbird ESR
-while Thunderbird itself shares the homepage, to a person. The weekly
-database update runs the check with `--flathub db` and puts its report in
-the pull request.
+about a second.
+
+The check never edits a key. When a key's attribute now has another pname,
+it suggests that pname and names the other packages that share it, since a
+key matches all of them (`transmission_4-gtk`'s pname, `transmission`, is
+also the daemon's). `--fix-renames` only rewrites a target whose
+replacement is live and is the only live app with that homepage. It leaves
+the rest, such as a rename to Thunderbird ESR while Thunderbird itself
+shares the homepage, to a person. The weekly database update runs the
+check with `--flathub db` and puts its report in the pull request.
 
 ## How the flake uses the database
 

@@ -332,6 +332,14 @@ class SummaryCacheTest(Tmp):
 
 
 class NixpkgsTest(Tmp):
+    def test_failed_build_leaves_nothing(self):
+        # a truncated download fails mid-stream: no partial index, no temp file
+        path = self.cache.path("nixpkgs/r/packages.v1.sqlite")
+        rows = ca.package_rows(ca.parse_packages([b'{"packages":{"a":{"name":"a-1"']))
+        with self.assertRaises(ca.CheckFailed):
+            ca.build_db(path, ca.PACKAGES_SCHEMA, ca.INSERT_PKG, rows, ca.PACKAGES_INDEX)
+        self.assertEqual(os.listdir(os.path.dirname(path)), [])
+
     def test_pname_checks(self):
         nd = world_nixpkgs()
         al = WORLD["aliases"]
@@ -346,7 +354,9 @@ class NixpkgsTest(Tmp):
         r = check("viewer-qt")
         self.assertEqual(r["status"], "error")
         self.assertIn("has pname viewer", r["detail"])
-        self.assertEqual(r["suggestion"], "rename the key to viewer")
+        # viewer-gtk has that pname too: a viewer key would match it
+        self.assertIn("check before renaming the key to viewer", r["suggestion"])
+        self.assertIn("viewer-gtk", r["suggestion"])
         r = check("removed")
         self.assertEqual((r["status"], r["suggestion"]), ("error", "remove"))
         self.assertIn("relied on gtk2", r["detail"])
@@ -358,6 +368,9 @@ class NixpkgsTest(Tmp):
         al = {"byPname": {"a": "org.x.A", "a-bin": "org.x.A", "b": "org.x.B"}}
         self.assertTrue(ca.suggest_for_name("a", "org.x.A", al).startswith("remove"))
         self.assertIn("org.x.B", ca.suggest_for_name("b", "org.x.A", al))
+        self.assertEqual(ca.suggest_for_name("c", "org.x.A", al), "rename the key to c")
+        shared = ca.suggest_for_name("c", "org.x.A", al, ["c-daemon"])
+        self.assertTrue(shared.startswith("check before renaming"), shared)
 
     def test_candidates_prefer_same_target(self):
         nd = world_nixpkgs()
