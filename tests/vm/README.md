@@ -230,11 +230,14 @@ stopped; the shell has the terminal back afterwards. An app that ignores a
 group-wide SIGINT (^C) keeps the launcher and the terminal until it exits.
 Stopping the sandbox's group stops the launcher, SIGCONT to the launcher
 resumes the app; the sandbox's process group differs from the launcher's
-(CVE-2026-97029). An app that runs `kill(0, SIGTERM)` and
-`killpg(own group, SIGKILL)` kills only the sandbox: the `sh -c` that
-started the launcher gets 137, the launcher's cleanup removes the instance
-record (it was not killed with the app), and a `sleep` in the launcher's
-own process group survives.
+(CVE-2026-97029). An app that runs `kill(-1, SIGTERM)`,
+`kill(0, SIGTERM)` and `killpg(own group, SIGKILL)` kills only the sandbox:
+the `sh -c` that started the launcher gets 137, the launcher's cleanup
+removes the instance record (it was not killed with the app), and a `sleep`
+in the launcher's own process group survives. The pid namespace alone keeps
+`kill(-1)` in; `kill(0)` and `killpg` are kept in by both the pid namespace
+and the sandbox's own process group, so only removing both makes those two
+reach the launcher.
 
 ### `vm-wayland`
 
