@@ -122,6 +122,12 @@
             program = "${self.packages.${system}.flathub-db.update}/bin/flathub-db-update";
             meta.description = "Refresh the vendored Flathub permission database";
           };
+          # Check lib/data/aliases.json against Flathub and nixpkgs (run from a checkout).
+          check-aliases = {
+            type = "app";
+            program = "${self.packages.${system}.flathub-db.checkAliases}/bin/flatnix-check-aliases";
+            meta.description = "Check the nixpkgs-to-Flathub alias table";
+          };
         }
       );
 

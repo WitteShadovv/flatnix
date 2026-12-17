@@ -15,6 +15,9 @@
 #   db.update               -> script that refreshes the JSON in a checkout:
 #                              nix run .#flathub-db-update -- db --validate --check-glib
 #                              (run from the repo root; see README.md)
+#   db.checkAliases         -> lib/data/aliases.json against Flathub and nixpkgs:
+#                              nix run .#check-aliases -- [--offline] [--help]
+#                              (run from the repo root; see README.md)
 {
   lib,
   runCommand,
@@ -49,6 +52,26 @@ let
     else
       longest;
 
+  # db/check_aliases.py with what it imports; it reads the checkout it runs in.
+  checkAliasesSrc = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ./check_aliases.py
+      ./scrape.py
+      ./gvariant.py
+      ../lib/mkprofile/flatnix_mkprofile/__init__.py
+      ../lib/mkprofile/flatnix_mkprofile/appid.py
+      ../lib/mkprofile/flatnix_mkprofile/context.py
+    ];
+  };
+  checkAliases = writeShellApplication {
+    name = "flatnix-check-aliases";
+    runtimeInputs = [ (python3.withPackages (ps: [ ps.brotli ])) ];
+    text = ''
+      exec python3 -I -B ${checkAliasesSrc}/db/check_aliases.py "$@"
+    '';
+  };
+
   update = writeShellApplication {
     name = "flathub-db-update";
     runtimeInputs = [
@@ -76,6 +99,7 @@ runCommand "flatnix-flathub-db-${builtins.substring 0 10 meta'.generated}"
         meta'
         appIdForDesktopId
         update
+        checkAliases
         ;
       lookup = appId: permissions.${appId} or null;
     };

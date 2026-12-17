@@ -46,8 +46,14 @@ only python3.
 ## Data
 
 - `data/aliases.json`: `{ byPname, byDesktopId, byBinary }`, mapping
-  nixpkgs names to Flathub IDs (step 4 of app ID resolution). Every target
-  was checked to exist in the Flathub database.
+  nixpkgs names to Flathub IDs (step 4 of app ID resolution). The
+  `db-consistency` check requires every target to be in the Flathub
+  database. `just check-aliases` (`db/check_aliases.py`) also checks that
+  no target is end of life or renamed, that every key still names a
+  package, desktop file or program at the locked nixpkgs, and that the
+  packages behind a key are the Flathub app. The weekly database update
+  pull request includes its report. See
+  [Checking the alias table](../db/README.md#checking-the-alias-table).
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
 - `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`. It is
   currently empty.
