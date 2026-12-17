@@ -305,11 +305,20 @@ and its `~/.var/app` directory. `check_aliases.py` checks every entry:
   `mainProgram` is a `byBinary` key, are the Flathub app. The evidence is a
   homepage that shares a project name with the app's homepage or ID.
   Program names do not count: `zoom`, a Z-machine interpreter, and
-  `zoom-us` both install `bin/zoom`.
+  `zoom-us` both install `bin/zoom`. Neither do `kde`, `gnome`, `mozilla`
+  and `freedesktop` alone, which every app of that project shares. A
+  package whose homepage only repeats its name as a repository name
+  (`github.com/posit-dev/ark`) does not count when another project with
+  the same pname (`kdePackages.ark`) has evidence. A package whose homepage
+  is that of another live app is an error: the entry points at the wrong
+  app.
 
 Unfree packages that Hydra does not build have no file lists. Their checks
 are `skip` and do not change the exit status: 0 nothing to report, 1 an
-error, 2 warnings only, 3 the check could not run.
+error, 2 warnings only, 3 the check could not run. A failed download, a
+Flathub summary with fewer than 1,000 apps, or a package list or
+store-path list with fewer than 20,000 entries exits 3, so a format change
+cannot pass as a clean report.
 
 ```sh
 just check-aliases                                   # nix run .#check-aliases

@@ -43,6 +43,7 @@ import concurrent.futures
 import contextlib
 import gzip
 import hashlib
+import http.client
 import json
 import lzma
 import os
@@ -79,6 +80,12 @@ MISSING_RETRY = 24 * 3600  # a .ls 404 is retried after a day
 KEEP_RELEASES = 3
 KEEP_FLATHUB = 2
 MARKDOWN_LIMIT = 20000
+# Fewer than this many is a format change or a broken download, not the
+# real data: the check fails instead of reporting every entry missing (or,
+# for store paths, skipping every file check).
+MIN_FLATHUB_APPS = 1000
+MIN_PACKAGES = 20000
+MIN_STORE_PATHS = 20000
 
 EXIT_OK, EXIT_ERROR, EXIT_WARN, EXIT_FAILED = 0, 1, 2, 3
 
@@ -127,7 +134,12 @@ class Net:
                     last = e
                     time.sleep(1.5 * (attempt + 1))
                     continue
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            except (
+                urllib.error.URLError,
+                http.client.HTTPException,  # IncompleteRead: a cut-off body
+                TimeoutError,
+                ConnectionError,
+            ) as e:
                 last = e
                 time.sleep(1.5 * (attempt + 1))
                 continue
@@ -247,6 +259,16 @@ class SummaryFetcher:
         self.net = net
         self.cache = cache
         self.not_modified = False
+        self._pending = None
+
+    def commit(self):
+        """Cache the summary.idx just downloaded, once it parsed: a bad copy
+        cached with its ETag would be served back (304) until it changes."""
+        if self._pending:
+            body, etag = self._pending
+            self.cache.write("flathub/summary.idx", body)
+            self.cache.write("flathub/summary.idx.etag", etag)
+            self._pending = None
 
     def get(self, path, cacheable=True):
         if path != "summary.idx":
@@ -258,8 +280,7 @@ class SummaryFetcher:
         if status == 304:
             self.not_modified = True
             return old
-        self.cache.write("flathub/summary.idx", body)
-        self.cache.write("flathub/summary.idx.etag", (rh.get("ETag") or "").encode())
+        self._pending = (body, (rh.get("ETag") or "").encode())
         return body
 
 
@@ -288,10 +309,16 @@ def flathub_from_summary(net, cache):
                     rec["eol"] = md["eol"][1]
                 if "eolr" in md:
                     rec["eolRebase"] = rebase_id(md["eolr"][1])
+        if len(table) < MIN_FLATHUB_APPS:
+            raise CheckFailed(
+                f"the Flathub summary lists {len(table)} apps (expected at least "
+                f"{MIN_FLATHUB_APPS}): its format may have changed"
+            )
         cache.write_json(rel, table)
         cache.prune("flathub", KEEP_FLATHUB, lambda n: n.startswith("apps-"))
     else:
         cache.touch(rel)
+    f.commit()
     source = {
         "kind": "summary",
         "digests": dict(zip(ARCHES, digests, strict=True)),
@@ -600,6 +627,19 @@ def package_rows(records):
         yield attr, pname, name, json.dumps(homepage), main, int(unfree)
 
 
+def at_least(rows, minimum, what):
+    """Pass `rows` through; fail at the end if there were fewer than
+    `minimum` (inside build_db, so no index is kept)."""
+    n = 0
+    for row in rows:
+        n += 1
+        yield row
+    if n < minimum:
+        raise CheckFailed(
+            f"{what}: {n} entries (expected at least {minimum}): its format may have changed"
+        )
+
+
 _ALIAS_DEF = re.compile(r'^[ \t]*"?([A-Za-z0-9_+.\'-]+)"?[ \t]*=', re.M)
 
 
@@ -741,7 +781,7 @@ def load_packages(net, cache, info):
     got = hashlib.sha256(br).hexdigest()
     if got != want:
         raise CheckFailed(f"packages.json.br: sha256 {got}, expected {want}")
-    rows = package_rows(parse_packages(brotli_chunks(br)))
+    rows = at_least(package_rows(parse_packages(brotli_chunks(br))), MIN_PACKAGES, "packages.json")
     build_db(path, PACKAGES_SCHEMA, INSERT_PKG, rows, PACKAGES_INDEX)
     return path
 
@@ -753,8 +793,12 @@ def load_store_paths(net, cache, info):
     if net.offline:
         return None
     xz = net.get(release_url(info, "store-paths.xz"))
-    text = lzma.decompress(xz).decode()
-    build_db(path, PATHS_SCHEMA, INSERT_PATH, parse_store_paths(text), PATHS_INDEX)
+    try:
+        text = lzma.decompress(xz).decode()
+    except (lzma.LZMAError, UnicodeDecodeError) as e:
+        raise CheckFailed(f"store-paths.xz: {e}") from None
+    rows = at_least(parse_store_paths(text), MIN_STORE_PATHS, "store-paths")
+    build_db(path, PATHS_SCHEMA, INSERT_PATH, rows, PATHS_INDEX)
     return path
 
 
@@ -850,16 +894,30 @@ class Listings:
             self.cache.write_json(rel, {"missing": int(time.time())})
             return None
         enc = (rh.get("Content-Encoding") or "").lower()
-        if enc == "zstd" or body[:4] == b"\x28\xb5\x2f\xfd":
-            if self._zstd is None:
-                raise CheckFailed("the .ls listings are zstd: this needs Python 3.14")
-            body = self._zstd.decompress(body)
-        elif enc in ("br", "brotli"):
-            body = b"".join(brotli_chunks(body))
-        elif enc == "gzip":
-            body = gzip.decompress(body)
+        try:
+            if enc == "zstd" or body[:4] == b"\x28\xb5\x2f\xfd":
+                if self._zstd is None:
+                    raise CheckFailed("the .ls listings are zstd: this needs Python 3.14")
+                body = self._zstd.decompress(body)
+            elif enc in ("br", "brotli"):
+                body = b"".join(brotli_chunks(body))
+            elif enc == "gzip":
+                body = gzip.decompress(body)
+            root = json.loads(body).get("root")
+        except CheckFailed:
+            raise
+        # zstd, gzip and JSON errors alike
+        except Exception as e:  # noqa: BLE001
+            raise CheckFailed(f"{BINARY_CACHE}{h}.ls: {type(e).__name__}: {e}") from None
+        if not isinstance(root, dict) or root.get("type") not in (
+            "directory",
+            "regular",
+            "symlink",
+        ):
+            # read as an empty store path, it would report every file missing
+            raise CheckFailed(f"{BINARY_CACHE}{h}.ls: no listing in it (format change?)")
         flat = {}
-        _flatten(json.loads(body).get("root") or {}, "", flat)
+        _flatten(root, "", flat)
         self.cache.write_json(rel, flat)
         return flat
 
@@ -923,52 +981,99 @@ FORGES = set(
 STOP = set(
     "www com org net io co app apps desktop client docs doc wiki web site home homepage "
     "download downloads get projects project p invent gitlab github codeberg sourceforge "
-    "en de the".split()
+    "pages en de the".split()
 )
+# umbrella organisations: two of their apps share these tokens, so they say
+# nothing on their own (okular -> org.kde.dolphin); on their sites the first
+# path component names the project (apps.kde.org/ark, mozilla.org/firefox)
+UMBRELLA = {"kde", "gnome", "mozilla", "freedesktop"}
 
 
 def norm(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
-def url_tokens(url):
-    """Project tokens of a homepage: domain labels without the TLD and
-    generic labels; on a forge, owner and repository; <x>.github.io -> x."""
+def _urls(url):
     if isinstance(url, list):
-        return set().union(*(url_tokens(u) for u in url)) if url else set()
-    if not isinstance(url, str) or not url.strip():
-        return set()
-    s = urllib.parse.urlsplit(url.strip().lower())
+        return [u for u in url if isinstance(u, str) and u.strip()]
+    return [url] if isinstance(url, str) and url.strip() else []
+
+
+def url_token_kinds(url):
+    """{token: kind} of a homepage. Kinds: 'domain' (a domain label without
+    the TLD and generic labels), 'owner' (a forge owner, <x>.github.io),
+    'repo' (a forge repository: usually just the package's name again) and
+    'path' (the project on an umbrella site)."""
+    out = {}
+
+    def add(tok, kind):
+        t = norm(tok) if tok.lower() not in STOP else ""
+        if t and (t not in out or out[t] == "repo"):
+            out[t] = kind
+
+    for u in _urls(url):
+        s = urllib.parse.urlsplit(u.strip().lower())
+        host = re.sub(r"^www\.", "", s.hostname or "")
+        path = [p for p in s.path.split("/") if p]
+        labels = host.split(".")
+        if host.endswith(".github.io") or host.endswith(".gitlab.io"):
+            add(labels[0], "owner")
+            for p in path[:1]:
+                add(p, "repo")
+        elif host in FORGES:
+            if path and path[0] in ("projects", "p", "~") and len(path) > 1:
+                path = path[1:]
+            for p, kind in zip(path[:2], ("owner", "repo"), strict=False):
+                add(p, kind)
+        else:
+            for lab in labels[:-1]:
+                add(lab, "domain")
+            if any(norm(lab) in UMBRELLA for lab in labels):
+                rest = [
+                    p
+                    for p in path
+                    if p not in STOP and not re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", p)
+                ]
+                for p in rest[:1]:
+                    add(p, "path")
+        if host == "kde.org" or host.endswith(".kde.org"):
+            add("kde", "domain")
+        if host == "gnome.org" or host.endswith(".gnome.org"):
+            add("gnome", "domain")
+    return out
+
+
+def url_tokens(url):
+    """The project tokens of a homepage (url_token_kinds)."""
+    return set(url_token_kinds(url))
+
+
+def project_key(url):
+    """What tells two projects apart: a forge's host/owner/repo, else the
+    host (None without a homepage)."""
+    us = _urls(url)
+    if not us:
+        return None
+    s = urllib.parse.urlsplit(us[0].strip().lower())
     host = re.sub(r"^www\.", "", s.hostname or "")
     path = [p for p in s.path.split("/") if p]
-    labels = host.split(".")
-    toks = set()
-    if host.endswith(".github.io") or host.endswith(".gitlab.io"):
-        toks.add(labels[0])
-        toks.update(path[:1])
-    elif host in FORGES:
-        if path and path[0] in ("projects", "p", "~") and len(path) > 1:
-            path = path[1:]
-        toks.update(path[:2])
-    else:
-        toks.update(labels[:-1])
-    if host == "kde.org" or host.endswith(".kde.org"):
-        toks.add("kde")
-    if host == "gnome.org" or host.endswith(".gnome.org"):
-        toks.add("gnome")
-    return {norm(t) for t in toks if t not in STOP} - {""}
+    if host in FORGES:
+        return "/".join([host, *path[:2]])
+    return host
 
 
 def id_tokens(app_id):
     """io.github.Owner.App -> {owner}; org.kde.okular -> {kde, okular};
     me.proton.Mail -> {proton, mail, protonmail} (adjacent components
-    joined, as in a forge owner such as github.com/ProtonMail)."""
+    joined, as in a forge owner such as github.com/ProtonMail);
+    org.gnome.Rhythmbox3 -> also rhythmbox."""
     p = app_id.split(".")
     if len(p) > 2 and p[1].lower() in ("github", "gitlab", "codeberg", "sourceforge"):
         return {norm(p[2])} - {""}
     parts = [norm(x) for x in p[1:] if x.lower() not in STOP]
     joined = {a + b for a, b in zip(parts, parts[1:], strict=False)}
-    return (set(parts) | joined) - {""}
+    bare = {x.rstrip("0123456789") for x in parts if len(x.rstrip("0123456789")) >= 3}
+    return (set(parts) | joined | bare) - {""}
 
 
 def top_level(attr):
@@ -978,24 +1083,54 @@ def top_level(attr):
 
 class Identity:
     """Evidence that a nixpkgs package is a Flathub app. Only the homepage
-    counts as strong: program and package names are shared by unrelated
-    projects (zoom, the Z-machine interpreter, and zoom-us both install
-    bin/zoom)."""
+    counts: program and package names are shared by unrelated projects
+    (zoom, the Z-machine interpreter, and zoom-us both install bin/zoom).
+    A homepage that agrees only in a forge repository's name is weaker: it
+    is usually the package's name again (github.com/posit-dev/ark against
+    org.kde.ark)."""
 
     def __init__(self, perms, index):
         self.perms = perms
         self.apps = index.get("apps") or {}
+        self.homes = homepages(index)
         self.binaries = {}
         for b, apps in (index.get("byBinary") or {}).items():
             for a in apps if isinstance(apps, list) else [apps]:
                 self.binaries.setdefault(a, set()).add(b)
 
-    def evidence(self, nd, attr, target):
-        """Strong evidence that nixpkgs `attr` is Flathub `target`."""
+    def strength(self, nd, attr, target):
+        """(strength, detail): 'exact' (the same homepage), 'strong' (a
+        domain, owner or umbrella-site project in common), 'name' (only a
+        forge repository's name in common) or None."""
         app = self.apps.get(target) or {}
         homepage = nd.rec(attr)[2]
-        common = url_tokens(homepage) & (url_tokens(app.get("homepage")) | id_tokens(target))
-        return [f"homepage {', '.join(sorted(common))}"] if common else []
+        app_home = norm_home(app.get("homepage"))
+        if app_home and app_home in {norm_home(u) for u in _urls(homepage)}:
+            return "exact", "homepage equal"
+        mine = url_token_kinds(homepage)
+        theirs = (url_tokens(app.get("homepage")) | id_tokens(target)) - UMBRELLA
+        common = sorted(set(mine) & theirs)
+        if not common:
+            return None, None
+        detail = f"homepage {', '.join(common)}"
+        if any(mine[t] != "repo" for t in common):
+            return "strong", detail
+        return "name", detail
+
+    def evidence(self, nd, attr, target):
+        """Evidence that nixpkgs `attr` is Flathub `target` (a list)."""
+        _s, detail = self.strength(nd, attr, target)
+        return [detail] if detail else []
+
+    def contrary(self, nd, attr, target):
+        """The live Flathub apps other than `target` whose homepage is
+        `attr`'s."""
+        found = set()
+        for u in _urls(nd.rec(attr)[2]):
+            for a in self.homes.get(norm_home(u), []):
+                if a != target and a in self.perms and not self.perms[a].get("eol"):
+                    found.add(a)
+        return sorted(found)
 
     def weak(self, nd, attrs, key, target):
         """Only a name agrees: the key or a mainProgram against the app's
@@ -1021,14 +1156,25 @@ class Identity:
     def check(self, nd, attrs, key, target):
         if target not in self.apps and target not in self.perms:
             return {"status": "skip", "detail": f"no data on {target} in the checked-in DB"}
-        per = {a: self.evidence(nd, a, target) for a in attrs}
-        good = [a for a in attrs if per[a]]
+        per = {a: self.strength(nd, a, target) for a in attrs}
+        good = [a for a in attrs if per[a][0]]
+        # Different projects with evidence: a top-level one that agrees only
+        # in the repository name is a namesake (ark, posit-dev's Jupyter
+        # kernel, next to kdePackages.ark)
+        projects = {project_key(nd.rec(a)[2]) for a in good}
+        if len(projects) > 1:
+            good = [
+                a
+                for a in good
+                if not (top_level(a) and per[a][0] == "name")
+                or all(project_key(nd.rec(b)[2]) == project_key(nd.rec(a)[2]) for b in good)
+            ]
         if good:
             res = {
                 "status": "ok",
-                "detail": "; ".join(f"{a}: {', '.join(per[a])}" for a in good[:4]),
+                "detail": "; ".join(f"{a}: {per[a][1]}" for a in good[:4]),
             }
-            others = [a for a in attrs if not per[a]]
+            others = [a for a in attrs if a not in good]
             top = [a for a in others if top_level(a)]
             if top:
                 res["status"] = "warn"
@@ -1041,6 +1187,12 @@ class Identity:
                 res["detail"] += "; no evidence for " + ", ".join(others[:6])
             return res
         detail = self.describe(nd, attrs, target)
+        other = sorted({o for a in attrs if top_level(a) for o in self.contrary(nd, a, target)})
+        if other:
+            return {
+                "status": "error",
+                "detail": f"wrong app: the homepage is that of {', '.join(other[:4])}: {detail}",
+            }
         if self.weak(nd, attrs, key, target):
             return {"status": "warn", "detail": "only the name matches: " + detail}
         return {"status": "warn", "detail": "no evidence: " + detail}
@@ -1637,7 +1789,8 @@ def main(argv=None):
     net = Net(offline=args.offline)
     try:
         entries, sources, fixes = run(args, net)
-    except (CheckFailed, OSError, ValueError, KeyError) as e:
+    # anything: an uncaught exception's exit status 1 would read as "errors found"
+    except Exception as e:  # noqa: BLE001
         print(f"check-aliases: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_FAILED
     for f in fixes:

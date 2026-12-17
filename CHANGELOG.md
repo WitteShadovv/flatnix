@@ -596,11 +596,13 @@ The first release (v1). Everything below is new.
   life or renamed) and the locked nixpkgs (pnames, desktop files and
   programs that no longer exist, and unrelated packages behind a key). The
   weekly database update pull request includes its report. Its first run
-  fixed 32 entries. Thunderbird now gets `org.mozilla.thunderbird`, the
+  fixed 33 entries. Thunderbird now gets `org.mozilla.thunderbird`, the
   release app, instead of following the old ID's rename to
   `org.mozilla.thunderbird_esr`. Nheko gets `im.nheko.Nheko`, and `zoom`,
   a Z-machine interpreter, no longer gets the Zoom client's ID through
-  `bin/zoom`.
+  `bin/zoom`. The `ark` pname alias is gone: it gave `ark`, posit-dev's
+  Jupyter kernel, KDE Ark's ID, and `kdePackages.ark` gets `org.kde.ark`
+  from its own AppStream file.
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling

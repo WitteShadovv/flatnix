@@ -92,6 +92,10 @@ class Tmp(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = self._tmp.name
         self.cache = ca.Cache(os.path.join(self.tmp, "cache"))
+        # the fixtures are far smaller than the real data
+        floors = mock.patch.multiple(ca, MIN_FLATHUB_APPS=1, MIN_PACKAGES=1, MIN_STORE_PATHS=1)
+        floors.start()
+        self.addCleanup(floors.stop)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -198,9 +202,27 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(ca.url_tokens(["https://a.org", "https://b.net/x"]), {"a", "b"})
         self.assertEqual(ca.url_tokens(None), set())
 
+    def test_url_token_kinds(self):
+        self.assertEqual(
+            ca.url_token_kinds("https://github.com/posit-dev/ark"),
+            {"positdev": "owner", "ark": "repo"},
+        )
+        # an umbrella site's project is the first path component (not a locale)
+        self.assertEqual(
+            ca.url_token_kinds("http://www.mozilla.com/en-US/firefox/"),
+            {"mozilla": "domain", "firefox": "path"},
+        )
+        self.assertEqual(ca.url_tokens("https://apps.kde.org/ark"), {"kde", "ark"})
+        self.assertEqual(
+            ca.project_key("https://github.com/Posit-dev/ark/x"), "github.com/posit-dev/ark"
+        )
+        self.assertEqual(ca.project_key(["https://www.gimp.org/"]), "gimp.org")
+        self.assertIsNone(ca.project_key(None))
+
     def test_id_tokens(self):
         self.assertEqual(ca.id_tokens("io.github.celluloid_player.Celluloid"), {"celluloidplayer"})
         self.assertEqual(ca.id_tokens("org.kde.okular"), {"kde", "okular", "kdeokular"})
+        self.assertIn("rhythmbox", ca.id_tokens("org.gnome.Rhythmbox3"))
         self.assertIn("protonmail", ca.id_tokens("me.proton.Mail"))
         self.assertNotIn("desktop", ca.id_tokens("com.example.desktop"))
 
@@ -215,6 +237,61 @@ class IdentityTest(unittest.TestCase):
         res = ident.check(nd, ["haskellPackages.talk"], "talk", "org.example.Talk")
         self.assertEqual(res["status"], "warn")
         self.assertIn("only the name matches", res["detail"])
+
+    def identity_world(self, packages, apps):
+        pk = {
+            a: {"name": f"{p}-1", "pname": p, "meta": {"homepage": h}}
+            for a, (p, h) in packages.items()
+        }
+        nd = world_nixpkgs(packages=pk)
+        index = {"apps": {a: {"homepage": h} for a, h in apps.items()}}
+        return nd, ca.Identity({a: {} for a in apps}, index)
+
+    def test_wrong_app_is_an_error(self):
+        # the package's homepage is another live app's: a swapped entry
+        nd, ident = self.identity_world(
+            {
+                "gimp": ("gimp", "https://www.gimp.org/"),
+                "inkscape": ("inkscape", "https://inkscape.org"),
+            },
+            {
+                "org.gimp.GIMP": "https://www.gimp.org/",
+                "org.inkscape.Inkscape": "https://inkscape.org/",
+            },
+        )
+        res = ident.check(nd, ["gimp"], "gimp", "org.inkscape.Inkscape")
+        self.assertEqual(res["status"], "error")
+        self.assertIn("org.gimp.GIMP", res["detail"])
+        self.assertEqual(ident.check(nd, ["gimp"], "gimp", "org.gimp.GIMP")["status"], "ok")
+
+    def test_umbrella_token_is_no_evidence(self):
+        # org.kde.okular and org.kde.dolphin share only "kde"
+        nd, ident = self.identity_world(
+            {"okular": ("okular", "https://invent.kde.org/graphics/okular")},
+            {
+                "org.kde.dolphin": "https://apps.kde.org/dolphin",
+                "org.kde.okular": "https://okular.kde.org/",
+            },
+        )
+        self.assertEqual(ident.check(nd, ["okular"], "okular", "org.kde.dolphin")["status"], "warn")
+        self.assertEqual(ident.check(nd, ["okular"], "okular", "org.kde.okular")["status"], "ok")
+
+    def test_namesake_project_with_only_the_repo_name(self):
+        # two projects with pname ark: posit-dev's kernel (top level) matches
+        # org.kde.ark only in its repository's name
+        nd, ident = self.identity_world(
+            {
+                "ark": ("ark", "https://github.com/posit-dev/ark"),
+                "kdePackages.ark": ("ark", "https://invent.kde.org/utilities/ark"),
+            },
+            {"org.kde.ark": "https://apps.kde.org/ark"},
+        )
+        res = ident.check(nd, ["ark", "kdePackages.ark"], "ark", "org.kde.ark")
+        self.assertEqual(res["status"], "warn")
+        self.assertIn("no evidence for ark (homepage", res["detail"])
+        # one project only: the repository's name is enough
+        res = ident.check(nd, ["kdePackages.ark"], "ark", "org.kde.ark")
+        self.assertEqual(res["status"], "ok")
 
     def test_collision(self):
         nd = world_nixpkgs()
@@ -329,6 +406,77 @@ class SummaryCacheTest(Tmp):
             self.assertEqual(subs, 2)
         kept = [f for f in os.listdir(self.cache.path("flathub")) if f.startswith("apps-")]
         self.assertEqual(len(kept), ca.KEEP_FLATHUB)
+
+    def test_unparsed_summary_not_cached(self):
+        # cached with its ETag, a bad copy would come back as 304 next time
+        net = FakeNet({ca.FLATHUB + "summary.idx": (200, {"ETag": '"e9"'}, b"garbage")})
+
+        def load_index(f):
+            f.get("summary.idx", cacheable=False)
+            raise ValueError("not a GVariant")
+
+        with mock.patch.object(ca.scrape, "load_summary_index", load_index):
+            with self.assertRaises(ValueError):
+                ca.flathub_from_summary(net, self.cache)
+        self.assertIsNone(self.cache.read("flathub/summary.idx"))
+        self.assertIsNone(self.cache.read("flathub/summary.idx.etag"))
+
+    def test_too_few_apps_fails(self):
+        with mock.patch.object(ca, "MIN_FLATHUB_APPS", 10):
+            with self.assertRaisesRegex(ca.CheckFailed, "2 apps"):
+                self.run_summary(["8" * 64, "9" * 64], 200)
+        self.assertIsNone(self.cache.read("flathub/summary.idx"))
+
+
+class RobustnessTest(Tmp):
+    def test_floors(self):
+        with mock.patch.object(ca, "MIN_PACKAGES", 100):
+            path = self.cache.path("nixpkgs/r/packages.v1.sqlite")
+            rows = ca.at_least(ca.package_rows(package_records()), ca.MIN_PACKAGES, "packages.json")
+            with self.assertRaisesRegex(ca.CheckFailed, "format may have changed"):
+                ca.build_db(path, ca.PACKAGES_SCHEMA, ca.INSERT_PKG, rows, ca.PACKAGES_INDEX)
+            self.assertEqual(os.listdir(os.path.dirname(path)), [])
+
+    def test_bad_listing_fails(self):
+        h = "k" * 32
+        url = f"{ca.BINARY_CACHE}{h}.ls"
+        for body in (b"{not json", b'{"version": 2}', b"\x1f\x8b\x08\x00garbage"):
+            enc = "gzip" if body.startswith(b"\x1f") else ""
+            net = FakeNet({url: (200, {"Content-Encoding": enc}, body)})
+            with self.assertRaises(ca.CheckFailed):
+                ca.Listings(net, self.cache).get(h)
+            self.assertIsNone(self.cache.read(f"nar/{h}.json"))
+
+    def test_bad_store_paths(self):
+        base = f"{ca.RELEASES}nixos/unstable/{RELEASE}/"
+        net = FakeNet({base + "store-paths.xz": (200, {}, lzma.compress(b"x" * 100)[:-10])})
+        with self.assertRaisesRegex(ca.CheckFailed, "store-paths.xz"):
+            ca.load_store_paths(net, self.cache, dict(INFO))
+
+    def test_incomplete_read_is_retried(self):
+        import http.client
+
+        calls = []
+
+        class Opener:
+            def open(self, req, timeout):
+                calls.append(req.full_url)
+                raise http.client.IncompleteRead(b"partial", 10)
+
+        net = ca.Net(retries=2)
+        net._plain = Opener()
+        with mock.patch.object(ca.time, "sleep"), self.assertRaises(ca.CheckFailed):
+            net.get("https://example.invalid/x")
+        self.assertEqual(len(calls), 2)
+
+    def test_unexpected_exception_exits_3(self):
+        with (
+            mock.patch.object(ca, "run", side_effect=RuntimeError("checksum mismatch")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            rc = ca.main(["--offline", "--cache-dir", self.tmp])
+        self.assertEqual(rc, ca.EXIT_FAILED)
+        self.assertIn("checksum mismatch", err.getvalue())
 
 
 class NixpkgsTest(Tmp):
