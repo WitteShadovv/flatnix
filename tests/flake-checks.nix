@@ -258,19 +258,30 @@ in
       ''
         cp -r ${
           lib.fileset.toSource {
-            root = root + "/db";
+            inherit root;
             fileset = lib.fileset.unions [
               (root + "/db/scrape.py")
               (root + "/db/gvariant.py")
+              (root + "/db/check_aliases.py")
               (root + "/db/tests/test_units.py")
+              (root + "/db/tests/test_check_aliases.py")
+              (root + "/db/tests/fixtures/aliascheck.json")
+              # check_aliases.py --fix-renames checks IDs with these
+              (root + "/lib/mkprofile/flatnix_mkprofile/__init__.py")
+              (root + "/lib/mkprofile/flatnix_mkprofile/appid.py")
+              (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
             ];
           }
-        } db
+        }/. .
+        chmod -R u+w .
         # A synthetic, valid summary.idx (one NUL byte: an empty
         # `(a{s(ayaaya{sv})}a{sv})`), so the tests run offline; the fuzz
         # mutates that.
         printf '\0' > summary.idx
         python3 -I -B db/tests/test_units.py --summary-idx summary.idx --fuzz 300 | tee $out
+        # db/check_aliases.py (lib/data/aliases.json against Flathub and
+        # nixpkgs), with fixtures and no network
+        python3 -I -B db/tests/test_check_aliases.py 2>&1 | tee -a $out
       '';
   # Cross-file consistency of the vendored DB and the curated lib/data.
   db-consistency =
