@@ -37,6 +37,7 @@ running as your user are trusted.
   - [1.1 `apps.<name>.allowUserNamespaces`](#11-appsnameallowusernamespaces)
   - [1.2 Landlock IPC scoping is best effort](#12-landlock-ipc-scoping-is-best-effort)
   - [1.3 Seccomp: the multiarch filter and i386](#13-seccomp-the-multiarch-filter-and-i386)
+  - [1.4 Host requirement: unprivileged user namespaces](#14-host-requirement-unprivileged-user-namespaces)
 - [2. Display](#2-display)
   - [2.1 X11 policy: Wayland preferred, X11 only on positive evidence](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
   - [2.2 X11 over TCP](#22-x11-over-tcp)
@@ -86,6 +87,7 @@ Options are under `security.flatnix`.
 |---|---|---|---|
 | user namespaces and `chroot` for an app | off | `apps.<name>.allowUserNamespaces` | [1.1](#11-appsnameallowusernamespaces) |
 | Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
+| unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](#14-host-requirement-unprivileged-user-namespaces) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | DynamicLauncher portal | off per app | `apps.<name>.dynamicLauncher` | [3.1](#31-dynamiclauncher-is-opt-in) |
@@ -303,6 +305,72 @@ Options are under `security.flatnix`.
   `--disallow=multiarch` removes it, single-arch packages get none) and
   `fhs-report`; the `MultiarchGrants` unit tests in
   `lib/tests/test_mkprofile.py`.
+
+### 1.4 Host requirement: unprivileged user namespaces
+
+- **What.** flatnix runs `bwrap` from the Nix store as your user, without
+  setuid. bwrap then needs unprivileged user namespaces to build the
+  sandbox. NixOS allows them by default. Ubuntu 23.10 and later restrict
+  them with AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`):
+  only a program whose AppArmor profile allows `userns` gets a usable user
+  namespace. The store `bwrap` has no such profile, so with standalone
+  Home Manager on Ubuntu no flatnix app starts. There are two ways to
+  allow it:
+  1. Turn the restriction off for the whole system with
+     `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, and make it
+     permanent in `/etc/sysctl.d/`.
+  2. Give the store `bwrap` an AppArmor profile that allows `userns`. Its
+     store path changes with most nixpkgs updates, so the profile either
+     names the current path and must be updated after such an update, or
+     matches a glob such as `/nix/store/*/bin/bwrap`.
+- **Why.** A setuid bwrap needs no user namespaces, but the modules do
+  not use one: they accept only a `tools.bwrap` that is a plain store
+  path, and the Nix store holds no setuid files. With a setuid bwrap the
+  launcher cannot pass `--disable-userns` (invariant I4), so only the
+  seccomp filter blocks nested user namespaces. A setuid binary is also
+  attack surface for every local user.
+- **Risk.** Option 1 gives every program on the machine, sandboxed or
+  not, unprivileged user namespaces again. That is the kernel attack
+  surface Ubuntu's restriction removes, and the state NixOS and most
+  other distributions ship with. Option 2 keeps the restriction for
+  everything else. A glob over `/nix/store` matches any program named
+  `bwrap` that a local user adds to the store, so on a machine with
+  several users it is close to option 1. With either option, flatnix
+  still blocks user namespaces inside the sandbox (`--disable-userns` and
+  the seccomp filter).
+- **Default.** flatnix changes no host setting. On NixOS nothing is
+  needed.
+- **Who is affected.** Standalone Home Manager on Ubuntu 23.10 and later.
+  Other systems can turn unprivileged user namespaces off in other ways,
+  for example with `user.max_user_namespaces = 0`. An AppArmor profile does
+  not help there: that setting must be raised above 0.
+- **How to decide.** On a single-user desktop, option 1 is simple and
+  matches NixOS. If other people use the machine, or you want to keep
+  Ubuntu's restriction for other programs, use option 2 with the exact
+  store path.
+- **Recommended.** Option 2 with the exact path of the store `bwrap`.
+  `jq -r .tools.bwrap` on the profile that a wrapped program's script
+  names prints it. For example, in `/etc/apparmor.d/flatnix-bwrap`:
+
+  ```
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile flatnix-bwrap /nix/store/<hash>-bubblewrap-<version>/bin/bwrap flags=(unconfined) {
+    userns,
+  }
+  ```
+
+  Load it with `sudo apparmor_parser -r /etc/apparmor.d/flatnix-bwrap`,
+  and update the path after a Home Manager switch that changes it.
+- **Evidence.** Invariant I4 in
+  [architecture.md §1](architecture.md#1-goal-and-threat-model); the
+  `tools.bwrap` check (`toolErrors` in `modules/common-options.nix`, used
+  by `modules/wrap.nix`); `bwrap_unprivileged` in `launcher/src/run/mod.rs`, which detects a
+  setuid bwrap;
+  [`CONTRIBUTING.md`](../CONTRIBUTING.md) (the same sysctl for the
+  seccomp unit tests). Not tested: no CI job runs on Ubuntu or with the
+  restriction on.
 
 ## 2. Display
 
