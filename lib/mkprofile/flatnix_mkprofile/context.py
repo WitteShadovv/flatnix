@@ -1305,6 +1305,14 @@ def strip_escape_grants(ctx, dropped):
     return ctx
 
 
+def flathub_base_context(entry, dropped):
+    """The base layer of a Flathub-matched app: the database entry (already
+    for one architecture: entry_for_arch) without its host-escape grants.
+    tests/proxy_parity.py compares the D-Bus proxy rules this gives with
+    Flatpak's."""
+    return strip_escape_grants(load_db_entry(entry, dropped), dropped)
+
+
 # Flathub grants that expose the whole home directory or the host file
 # system. Kept (about a quarter of Flathub uses one and many apps need them
 # to open arbitrary files), but listed in the manifest and the report as
