@@ -324,6 +324,8 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "broadGrants",
     "eol",
+    "userHomeGrants",
+    "runtimeDirGrants",
     "innerSandboxDisabled",
     "innerSandbox",
     "chromiumKind",
@@ -335,6 +337,7 @@ GROUP_KEYS = (
     "hostTheming",
     "x11",
     "landlock",
+    "dynamicLauncher",
     "layers",
     "launcher",
     "launcherDefault",
@@ -477,6 +480,46 @@ def database_json(db):
     return {"generated": gen, "age": db.get("age")}
 
 
+def user_home_check(grants):
+    """The CHECK of the writable home grants an apps.<name> entry added
+    (README.md, "Sharing data with unsandboxed programs"), or None. Which
+    unsandboxed program uses which path is not known at build time, so
+    every such grant is marked."""
+    if not grants:
+        return None
+    by_option = {}
+    for x in grants:
+        by_option.setdefault(x["option"], []).append(x["grant"])
+    return (
+        "CHECK: writable home grant added by {}: unsandboxed programs that use"
+        " the same paths read what the sandboxed app writes there (configuration,"
+        " scripts, plugins: a way out of the sandbox); see README.md, Sharing data"
+        " with unsandboxed programs".format(
+            "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
+        )
+    )
+
+
+def runtime_dir_check(grants):
+    """The CHECK of the runtime-directory grants an apps.<name> entry added
+    (README.md, "Sharing data with unsandboxed programs"), or None. Which
+    socket there belongs to which host service, and what its protocol
+    allows, is not known at build time, so every such grant is marked."""
+    if not grants:
+        return None
+    by_option = {}
+    for x in grants:
+        by_option.setdefault(x["option"], []).append(x["grant"])
+    return (
+        "CHECK: runtime-directory grant added by {}: the app can connect to the"
+        " host sockets there even read-only; a host service that starts programs"
+        " on request (a compositor's IPC socket) is a way out of the sandbox; see"
+        " README.md, Sharing data with unsandboxed programs".format(
+            "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
+        )
+    )
+
+
 def zypak_hint(spawn):
     """How the report says that zypak would keep Chromium's own sandbox:
     `chromiumSandbox = "zypak"`, or, while Spawn is not wired (docs/spawn.md
@@ -606,6 +649,12 @@ def _row_lines(r, spawn=None):
                 "NOTE: broad Flathub filesystem grant: {}; narrow it with"
                 " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
             )
+        home = None if g.get("passthrough") else user_home_check(g.get("userHomeGrants"))
+        if home:
+            flags.append(home)
+        rundir = None if g.get("passthrough") else runtime_dir_check(g.get("runtimeDirGrants"))
+        if rundir:
+            flags.append(rundir)
         if g.get("innerSandboxDisabled"):
             # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
@@ -648,6 +697,12 @@ def _row_lines(r, spawn=None):
                 )
             )
         flags += eol_flags(g)
+        if g.get("dynamicLauncher") and not g.get("passthrough"):
+            # architecture.md 6.7: opt-in per app
+            flags.append(
+                "CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher):"
+                " the app can add launchers to the menu"
+            )
         off = spawn_off_check(g, spawn)
         if off:
             flags.append(off)
@@ -711,6 +766,33 @@ def cmd_report(argv):
         for g in r["groups"]
         if g.get("broadGrants") and not g.get("passthrough")
     ]
+    # Writable home grants the configuration added (apps.<name>.permissions,
+    # extraBinds): shared with the unsandboxed programs that use those paths.
+    user_home = [
+        {
+            "package": r["package"],
+            "pname": r["pname"],
+            "appId": g["appId"],
+            "grants": g["userHomeGrants"],
+        }
+        for r in rows
+        if r["decision"] == "wrapped"
+        for g in r["groups"]
+        if g.get("userHomeGrants") and not g.get("passthrough")
+    ]
+    # Runtime-directory grants the configuration added: host sockets.
+    runtime_dir = [
+        {
+            "package": r["package"],
+            "pname": r["pname"],
+            "appId": g["appId"],
+            "grants": g["runtimeDirGrants"],
+        }
+        for r in rows
+        if r["decision"] == "wrapped"
+        for g in r["groups"]
+        if g.get("runtimeDirGrants") and not g.get("passthrough")
+    ]
     # Everything that runs unsandboxed because of a package-level signal
     # (architecture.md 5.1.1, 5.1.2): listed loudly with its evidence.
     components = [
@@ -744,6 +826,19 @@ def cmd_report(argv):
         and g.get("launcher")
         and g["passthrough"] != "launcher:already-wrapped"
     ]
+    # One app ID used by sandboxed groups of different packages (security
+    # audit 2026-12-16): they share ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id>
+    # and the portals' permissions. Two unmatched packages with the same
+    # pname get the same synthesized ID; a package can also claim another's
+    # own ID. Two builds of one Flathub app (both corroborated) are expected.
+    by_id = {}
+    for r in rows:
+        if r["decision"] != "wrapped":
+            continue
+        for g in r["groups"]:
+            if not g.get("passthrough") and g.get("source") != "flathub":
+                by_id.setdefault(g["appId"], set()).add(r["package"])
+    shared = {i: sorted(p) for i, p in sorted(by_id.items()) if len(p) > 1}
     included = []
     for sec in sections:
         try:
@@ -763,8 +858,11 @@ def cmd_report(argv):
                 "database": database_json(database),
                 "packages": rows,
                 "broadGrants": broad,
+                "userHomeGrants": user_home,
+                "runtimeDirGrants": runtime_dir,
                 "unsandboxedComponents": components,
                 "unsandboxedLaunchers": launchers,
+                "sharedAppIds": shared,
                 "sections": [{"label": lbl, "report": rep} for lbl, rep, _t in included],
             },
             f,
@@ -794,6 +892,13 @@ def cmd_report(argv):
             for on, label in ((True, "on"), (False, "off")):
                 if theming[on]:
                     f.write("    {:<4}{}\n".format(label + ":", " ".join(sorted(set(theming[on])))))
+        if shared:
+            f.write(
+                "\nCHECK: one app ID for several packages (they share ~/.var/app/<id> and"
+                " portal permissions; give one an apps.<name>.appId):\n"
+            )
+            for i, pk in shared.items():
+                f.write("    {!s:<40} {}\n".format(i, " ".join(pk)))
         if broad:
             f.write(
                 "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"
@@ -803,6 +908,34 @@ def cmd_report(argv):
                 f.write(
                     "    {!s:<40} {!s:<40} {}\n".format(
                         b["pname"] or b["package"], b["appId"], " ".join(b["filesystems"])
+                    )
+                )
+        if user_home:
+            f.write(
+                "\nWritable home grants added by this configuration (CHECK: shared with"
+                " unsandboxed programs that use the same paths; README.md, Sharing data"
+                " with unsandboxed programs):\n"
+            )
+            for u in user_home:
+                f.write(
+                    "    {!s:<40} {!s:<40} {}\n".format(
+                        u["pname"] or u["package"],
+                        u["appId"],
+                        " ".join(f"{x['grant']} ({x['option']})" for x in u["grants"]),
+                    )
+                )
+        if runtime_dir:
+            f.write(
+                "\nRuntime-directory grants added by this configuration (CHECK: host"
+                " sockets the app can connect to; README.md, Sharing data with"
+                " unsandboxed programs):\n"
+            )
+            for u in runtime_dir:
+                f.write(
+                    "    {!s:<40} {!s:<40} {}\n".format(
+                        u["pname"] or u["package"],
+                        u["appId"],
+                        " ".join(f"{x['grant']} ({x['option']})" for x in u["grants"]),
                     )
                 )
         if components:

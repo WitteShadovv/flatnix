@@ -93,6 +93,187 @@ pub fn request_session(s: &mut Session) -> Option<SessionData> {
     }
 }
 
+/// [+] The trusted part of a RequestSession reply. flatpak-session-helper
+/// answers with `<runtime dir>/.flatpak-helper/monitor` (a directory) and
+/// `<runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid>` (a socket); both
+/// are bound into the sandbox, so anything else is dropped: whoever owns
+/// the name must not choose host paths to mount (security audit
+/// 2026-12-16). Each path is checked without following symlinks, must be
+/// owned by `uid` and directly inside the user's `.flatpak-helper`
+/// directory, itself a directory of `uid`. Returns the checked paths.
+pub fn checked_session_data(sd: SessionData, real_rt: &str, uid: u32) -> SessionData {
+    let helper_dir = format!("{}/.flatpak-helper", real_rt);
+    let dir_ok = match util::lstat(&helper_dir) {
+        Some(st) => util::is_type(&st, libc::S_IFDIR) && st.st_uid == uid,
+        None => false,
+    };
+    let check = |p: Option<String>, what: &str, kind: libc::mode_t, name_ok: &dyn Fn(&str) -> bool| {
+        let p = p?;
+        let ok = dir_ok
+            && util::realpath(&util::dirname(&p)).as_deref() == util::realpath(&helper_dir).as_deref()
+            && name_ok(&util::basename(&p))
+            && util::lstat(&format!("{}/{}", helper_dir, util::basename(&p)))
+                .is_some_and(|st| util::is_type(&st, kind) && st.st_uid == uid);
+        if ok {
+            Some(format!("{}/{}", helper_dir, util::basename(&p)))
+        } else {
+            crate::warn(&format!(
+                "flatpak-session-helper: ignoring {} {:?}: not flatpak-session-helper's own path in {}",
+                what, p, helper_dir
+            ));
+            None
+        }
+    };
+    SessionData {
+        monitor_path: check(sd.monitor_path, "monitor path", libc::S_IFDIR, &|n| n == "monitor"),
+        pkcs11_socket: check(sd.pkcs11_socket, "pkcs11 socket", libc::S_IFSOCK, &|n| {
+            n.strip_prefix("pkcs11-flatpak-")
+                .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+        }),
+    }
+}
+
+/// [+] The app ID in `/.flatpak-info` of process `pid`'s root, i.e. of the
+/// flatnix (or Flatpak) sandbox it runs in; None for a host process.
+pub fn instance_app_id(pid: u32) -> Option<String> {
+    let data = std::fs::read_to_string(format!("/proc/{}/root/.flatpak-info", pid)).ok()?;
+    crate::keyfile::KeyFile::parse(&data).get_string("Application", "name")
+}
+
+/// [+] A bus name the app could own through its implicit `--own=<appId>.*`
+/// (or `org.mpris.MediaPlayer2.<appId>.*`) that some other connection owns
+/// now: a host service, or another app whose ID lies below this one. Names
+/// owned by instances of the same app (their sandbox's `/.flatpak-info`
+/// names `app_id`) are fine. Used for app IDs that only the package chose
+/// (security audit 2026-12-16); None if the bus cannot be asked.
+pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> {
+    let c = s.get()?;
+    let m = c
+        .call(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "ListNames",
+            vec![],
+            vec![],
+            TIMEOUT,
+        )
+        .ok()?;
+    let names: Vec<String> = match m.body.first() {
+        Some(Value::Array(_, v)) => v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        _ => return None,
+    };
+    let mpris = format!("org.mpris.MediaPlayer2.{}", app_id);
+    for n in names
+        .into_iter()
+        .filter(|n| in_subtree(n, app_id) || in_subtree(n, &mpris))
+    {
+        let pid = match c.call(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            vec![Value::Str(n.clone())],
+            vec![],
+            TIMEOUT,
+        ) {
+            Ok(m) => m.body.first().and_then(|v| v.as_u32()),
+            Err(e) if e.name == "org.freedesktop.DBus.Error.NameHasNoOwner" => continue,
+            Err(_) => None,
+        };
+        if pid.and_then(instance_app_id).as_deref() != Some(app_id) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// [+] A bus name the app could reach through its implicit `--own=<appId>.*`
+/// (or `org.mpris.MediaPlayer2.<appId>.*`) that nobody owns yet but the bus
+/// can start (ListActivatableNames), and whose D-Bus service file in
+/// `service_dirs` starts something other than this app: talking to the name
+/// would start that host program, outside any sandbox, for the app (security
+/// audit 2026-12-16). A service file counts as the app's own when its Exec
+/// runs a launcher with `--profile` P and P's app ID is `app_id`. A name
+/// whose service file is not found in `service_dirs` is not reported (the
+/// bus may read other directories). None if the bus cannot be asked.
+pub fn foreign_activatable_in_subtree(s: &mut Session, app_id: &str, service_dirs: &[String]) -> Option<String> {
+    let c = s.get()?;
+    let m = c
+        .call(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "ListActivatableNames",
+            vec![],
+            vec![],
+            TIMEOUT,
+        )
+        .ok()?;
+    let names: Vec<String> = match m.body.first() {
+        Some(Value::Array(_, v)) => v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        _ => return None,
+    };
+    let mpris = format!("org.mpris.MediaPlayer2.{}", app_id);
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| in_subtree(n, app_id) || in_subtree(n, &mpris))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let files = service_files(service_dirs);
+    names
+        .into_iter()
+        .find(|n| files.iter().any(|(name, exec)| name == n && !exec_is_app(exec, app_id)))
+}
+
+/// (Name, Exec) of every `*.service` file in `dirs` (D-Bus session service
+/// files; the bus reads every file of a directory, whatever its name).
+pub fn service_files(dirs: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("service") {
+                continue;
+            }
+            let Ok(data) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let kf = crate::keyfile::KeyFile::parse(&data);
+            if let Some(name) = kf.get_string("D-BUS Service", "Name") {
+                out.push((name, kf.get_string("D-BUS Service", "Exec").unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
+/// A service file's Exec runs a launcher with a profile of `app_id`
+/// (`<launcher> --profile <P> -- ...`, as lib/mkprofile writes it).
+pub fn exec_is_app(exec: &str, app_id: &str) -> bool {
+    let argv: Vec<&str> = exec.split_whitespace().collect();
+    if argv.get(1) != Some(&"--profile") {
+        return false;
+    }
+    let Some(p) = argv.get(2) else { return false };
+    let Ok(data) = std::fs::read_to_string(p) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&data)
+        .ok()
+        .and_then(|v| v.get("appId").and_then(|a| a.as_str()).map(|a| a == app_id))
+        .unwrap_or(false)
+}
+
+/// `name` is `prefix` or below it (`prefix.*`).
+pub fn in_subtree(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+}
+
 /// `org.freedesktop.portal.Documents.GetMountPoint`.
 pub fn documents_mount_point(s: &mut Session) -> Option<String> {
     let c = s.get()?;
@@ -317,6 +498,92 @@ pub fn run_in_transient_unit(uid: u32, app_id: &str, instance_id: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security audit 2026-12-16: only flatpak-session-helper's own paths
+    /// in the user's .flatpak-helper directory are bound into the sandbox.
+    #[test]
+    fn session_helper_reply_is_checked() {
+        let d = std::env::temp_dir().join(format!("flatnix-fsh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let rt = format!("{}/rt", d.to_str().unwrap());
+        let hd = format!("{}/.flatpak-helper", rt);
+        std::fs::create_dir_all(format!("{}/monitor", hd)).unwrap();
+        std::fs::create_dir_all(format!("{}/monitor", rt)).unwrap();
+        let sock = format!("{}/pkcs11-flatpak-42", hd);
+        let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let ask = |m: &str, p: &str| {
+            checked_session_data(
+                SessionData {
+                    monitor_path: Some(m.into()),
+                    pkcs11_socket: Some(p.into()),
+                },
+                &rt,
+                uid,
+            )
+        };
+        let ok = ask(&format!("{}/monitor", hd), &sock);
+        assert_eq!(ok.monitor_path, Some(format!("{}/monitor", hd)));
+        assert_eq!(ok.pkcs11_socket, Some(sock.clone()));
+        // another owner of the name answering with paths of its choice
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        for (m, p) in [
+            (home.as_str(), format!("{}/x/pkcs11-flatpak-1", rt)),
+            ("/", format!("{}/monitor", hd)),
+            (&format!("{}/monitor", rt) as &str, format!("{}/pkcs11-flatpak-x", hd)),
+        ] {
+            let r = ask(m, &p);
+            assert_eq!((r.monitor_path, r.pkcs11_socket), (None, None), "{} {}", m, p);
+        }
+        // a symlink in place of the monitor directory
+        std::fs::rename(format!("{}/monitor", hd), format!("{}/m", hd)).unwrap();
+        std::os::unix::fs::symlink("/", format!("{}/monitor", hd)).unwrap();
+        assert_eq!(ask(&format!("{}/monitor", hd), &sock).monitor_path, None);
+        assert!(in_subtree("org.example.App", "org.example.App"));
+        assert!(in_subtree("org.example.App.Helper", "org.example.App"));
+        assert!(!in_subtree("org.example.AppX", "org.example.App"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security audit 2026-12-16 (review): a host service the bus starts on
+    /// demand under the app's own ID is told from the app's own service
+    /// files by the profile its Exec names.
+    #[test]
+    fn activatable_service_owner() {
+        let d = std::env::temp_dir().join(format!("flatnix-svc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let svc = d.join("services");
+        std::fs::create_dir_all(&svc).unwrap();
+        let prof = d.join("profile.json");
+        std::fs::write(&prof, r#"{"appId":"org.example.Term"}"#).unwrap();
+        let p = prof.to_str().unwrap();
+        let ours = format!("/nix/store/x-flatnix-run/bin/flatnix-run --profile {} -- /bin/term", p);
+        std::fs::write(
+            svc.join("a.service"),
+            format!("[D-BUS Service]\nName=org.example.Term.Helper\nExec={}\n", ours),
+        )
+        .unwrap();
+        std::fs::write(
+            svc.join("b.service"),
+            "[D-BUS Service]\nName=org.example.Term\nExec=/usr/bin/term-server\n",
+        )
+        .unwrap();
+        std::fs::write(svc.join("c.txt"), "[D-BUS Service]\nName=org.example.Term.X\nExec=/x\n").unwrap();
+        let files = service_files(&[svc.to_str().unwrap().to_string(), "/nonexistent".into()]);
+        assert_eq!(files.len(), 2, "{:?}", files);
+        assert!(exec_is_app(&ours, "org.example.Term"));
+        assert!(!exec_is_app(&ours, "org.example.Other"));
+        assert!(!exec_is_app("/usr/bin/term-server", "org.example.Term"));
+        assert!(!exec_is_app("/x --profile /nonexistent --", "org.example.Term"));
+        let foreign: Vec<_> = files
+            .iter()
+            .filter(|(n, e)| in_subtree(n, "org.example.Term") && !exec_is_app(e, "org.example.Term"))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(foreign, ["org.example.Term"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn escape() {

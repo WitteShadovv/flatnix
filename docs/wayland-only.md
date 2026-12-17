@@ -147,6 +147,14 @@ grant and adds nothing.
   `xdg_shell` window). An older app that only uses Wayland when told to
   gets the variable or argument from the user:
   `apps.<name>.environment` or `apps.<name>.permissions`.
+* **The session type follows the sockets.** Chromium up to 156 (Electron
+  up to 45) chooses its Ozone platform from `XDG_SESSION_TYPE` alone, so
+  an app whose X11 the policy withheld would pick X11 on a session whose
+  type is `tty` or unset, and an x11-only app would pick Wayland on a
+  Wayland session; both exit at start. The launcher therefore sets
+  `XDG_SESSION_TYPE` to the only display the sandbox has (architecture.md
+  §6.6 step 6). This is not a toolkit setting: it describes the sandbox,
+  applies to every app, and is what Chromium 157 does itself.
 * **No upgrade of x11-only apps.** An x11-only app keeps X11 under
   `wayland-preferred` (report `CHECK: X11 app`) and has no display under
   `deny`, whatever its runtime. The user grants Wayland with
@@ -431,6 +439,15 @@ server reaches GStreamer's GL library), the Steam client, Python X11
 programs (Tk), emacs' GTK 3 build and xscreensaver (GTK 3 forced to X11),
 and apps whose X11 code is loaded in ways the search cannot see
 (avalonia-ilspy, Steam); each needs `apps.<name>.x11 = "flatpak"`.
+
+Code that an app downloads at run time is never in the store when the
+wrapper is built, so the search cannot see it at all: a game launcher that
+fetches LWJGL and its GLFW natives for each game version, a client that
+updates itself, plugins installed from inside the app. Such an app is
+judged by what its package ships (often a JRE or a GUI toolkit with
+Wayland code, so it loses X11); if the downloaded part needs X11, it needs
+`apps.<name>.x11 = "flatpak"`. This is a limit of any build-time decision,
+not a bound that could be raised.
 
 The depth bounds cut only where they hide a file the search would read:
 directories deeper than eight levels (own package) or four (`lib/`, named

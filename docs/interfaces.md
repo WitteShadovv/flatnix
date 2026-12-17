@@ -13,7 +13,7 @@ flake.nix                         packages, lib, modules, overlay, checks, devSh
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse/merge/evaluate/serialize, finish-args parser
@@ -23,6 +23,8 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatnix-run.rs
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals as a program
+  src/shim.rs  src/bin/flatpak-shim.rs  the `flatpak` shim (architecture.md §6.15)
+  tests/shim_cli.rs               the shim's dispatch, pass-through and refusals as a program
   src/bin/flatnix-profile-tool.rs debug: parse-finish-args / check-profile through the Rust code
 lib/default.nix                   wrapPackage & co
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
@@ -265,6 +267,7 @@ of the wrapper's primary output):
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
       },
       "landlock": "auto",              // effective options.landlock
+      "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
       // "userNamespaces": true        // apps.<name>.allowUserNamespaces (absent: off)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
@@ -309,13 +312,14 @@ of the wrapper's primary output):
     , hostTheming ? null          # null = options.hostTheming; bool overrides it for this package
     , x11 ? null                  # X11 policy of this app (null: options.x11)
     , landlock ? null             # Landlock scoping of this app (null: options.landlock)
+    , dynamicLauncher ? false     # let this app reach the DynamicLauncher portal (architecture.md 6.7)
     , allowUserNamespaces ? false # profile options.userNamespaces (README "Firefox-based browsers"); opt-in only
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or appId)
-    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; }
+    , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true; documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true; x11 ? "wayland-preferred"; landlock ? "auto"; dynamicLauncher ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? …; xdgDbusProxy ? …; }
     , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
@@ -386,6 +390,7 @@ flake's nixpkgs) and as `lib.wrapPackage { pkgs, package, ... }`.
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null;
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
+    overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; dynamicLauncher; }; };
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough; hostTheming; x11; landlock; allowUserNamespaces; }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
@@ -445,8 +450,10 @@ $out/
   everything else                   symlinks into the original output (cp -rs semantics; directories are real dirs)
 ```
 
-The result's other outputs (`dev`, `debug`, …) are the original package's
-own outputs (not built or fetched by wrapping). The default profile path
+The result's other outputs (`dev`, `debug`, `doc`, …) are inert mirrors of
+the original package's outputs: links to their documentation, header,
+build-metadata and debug-symbol trees only (architecture.md §5.7), built
+only when a profile selects them, never by wrapping. The default profile path
 used by D-Bus services, autostart entries and units is that of the group that
 owns the file.
 
@@ -459,7 +466,7 @@ names under `security.flatnix`.
 | option | type | default | meaning |
 |---|---|---|---|
 | `enable` | bool | `false` | turn on wrapping |
-| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run` and `bin/flatnix-spawn` |
+| `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run`, `bin/flatnix-spawn` and `bin/flatpak-shim` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub DB (db/README.md) |
 | `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | 16 Flatpak BPF filters plus 16 flatnix-only `userns` and 16 flatnix-only `nsnomount` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
@@ -508,6 +515,7 @@ names under `security.flatnix`.
 | `hostTheming` | nullOr bool | `null` | profile `options.hostTheming` for this app (`null` = the global option) |
 | `x11` | nullOr (enum `"flatpak"` `"wayland-preferred"` `"deny"`) | `null` | this app's X11 policy (null: the global `x11`); the only way to keep raw `x11` next to `wayland` under `wayland-preferred` |
 | `landlock` | nullOr (enum `"auto"` `"require"` `"off"`) | `null` | this app's Landlock scoping (null: the global `landlock`) |
+| `dynamicLauncher` | bool | `false` | profile `options.dynamicLauncher`: the app may call the DynamicLauncher portal (architecture.md §6.7); on when any entry of the app (pname or app ID key) sets it; the report marks it with a `CHECK` |
 | `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; README "Firefox-based browsers"); never set by flatnix; a build error with `chromiumSandbox = "zypak"`; report `CHECK` |
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
@@ -525,7 +533,12 @@ listing every candidate package, its decision, reason, app ID, method and
 source. `report.json` also has a top-level `broadGrants` list
 (`[{ package, pname, appId, filesystems }]`): the groups of wrapped packages
 whose manifest `broadGrants` is not empty; `report.txt` marks those groups
-`NOTE` and repeats the list at the end. `unsandboxedComponents`
+`NOTE` and repeats the list at the end. `sharedAppIds`
+(`{ <appId>: [ package, ... ] }`) lists app IDs that sandboxed groups of
+more than one package use without a Flathub match (two unmatched packages
+with the same `pname`, or a package that claims another's own ID): they
+share `~/.var/app/<appId>` and portal permissions, and `report.txt` marks
+them `CHECK` (security audit 2026-12-16). `unsandboxedComponents`
 (`[{ package, owner, evidence, desktopFiles? }]`; `desktopFiles` for a
 component started by launcher entries of another package) and
 `unsandboxedLaunchers`
@@ -608,7 +621,10 @@ the port of Flatpak's option parser (`flatnix-mkprofile parse-finish-args`):
 `--no-talk-name=`, `--system-own-name=`, `--system-talk-name=`,
 `--system-no-talk-name=`, `--a11y-own-name=`, `--add-policy=S.K=V`,
 `--remove-policy=S.K=V`, `--usb=`, `--nousb=`, `--usb-list=`, and
-`--share-if=`. `--usb-list=` takes Flatpak's list syntax (lines, `#`
+`--share-if=`. Stricter than Flatpak, an `--env`/`--unset-env`
+name or an `S.K` of `--add-policy`/`--remove-policy` must be a name
+`/.flatpak-info` can hold as written (docs/profile-schema.md,
+`environment`). `--usb-list=` takes Flatpak's list syntax (lines, `#`
 comment lines, `;`-separated queries, `!` for a hidden one); an invalid
 query in it is an error (Flatpak skips it), empty items are skipped.
 `--no-desktop` (no value) is accepted and ignored, as Flatpak ignores it.

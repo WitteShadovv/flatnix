@@ -189,10 +189,11 @@ How a flatnix app reaches the service in mode A: zypak, pressure-vessel
 and `flatpak-spawn` call the well-known name
 `org.freedesktop.portal.Flatpak` on the session bus. Inside the sandbox
 that bus is the instance's xdg-dbus-proxy, which allows
-`--call=org.freedesktop.portal.*=*` and
+calls to `org.freedesktop.portal.Flatpak` (`--call=org.freedesktop.portal.Flatpak=*`;
+Flatpak's `--call=org.freedesktop.portal.*=*`, narrowed only for the
+DynamicLauncher interface, architecture.md §6.7) and
 `--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*`
-(`launcher/src/run/proxy.rs`, as Flatpak), so the call reaches the host
-bus. There D-Bus activation finds flatnix's service file and starts
+(`launcher/src/run/proxy.rs`), so the call reaches the host bus. There D-Bus activation finds flatnix's service file and starts
 `flatnix-flatpak-portal.service`; `SpawnStarted`/`SpawnExited` are
 unicast signals to the caller's connection, which the proxy passes. The
 portal identifies the caller through the proxy's pid exactly as in mode B
@@ -725,6 +726,17 @@ it, through what the relaunch already shares with the caller (the per-app
 runtime dir; the host network namespace when both have `shared=network`).
 Sandbox-mode sub-sandboxes are unchanged: their runtime dir is fresh, so a
 caller's nested socket is not there anyway (Flatpak the same).
+
+**[+] `XDG_SESSION_TYPE`** (architecture.md §6.6 step 6). After the
+socket set-up, a sub-instance with exactly one display gets
+`XDG_SESSION_TYPE` set to it (`x11` or `wayland`), in both modes. A
+value the caller sets in `--env-fd` or names in `--unset-env` wins and
+is not changed; on a relaunch, so does the profile's `[Environment]`.
+Sandbox mode applies no `[Environment]`, so a per-app
+`apps.<name>.environment.XDG_SESSION_TYPE` does not reach it unless the
+caller passes the variable. Chromium child processes that zypak starts
+this way get the browser's `--ozone-platform` on their command line, so
+they do not depend on it.
 
 env-fd limits: ≤ 1 MiB, ≤ 4096 entries; each entry `NAME=VALUE`, NAME
 non-empty, without `=` or NUL, ≤ 4 KiB. A violation fails the request.

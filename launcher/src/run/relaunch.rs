@@ -196,7 +196,8 @@ pub fn apply_caller_display(
     x11_allowed: bool,
     wayland_allowed: bool,
     run_dir: &str,
-) {
+) -> bool {
+    let mut wayland_kept = false;
     if let Some(v) = &d.x11 {
         if !x11_allowed {
             crate::debug(&format!("caller DISPLAY={} ignored: X11 is not granted", v));
@@ -215,8 +216,10 @@ pub fn apply_caller_display(
         } else {
             crate::debug(&format!("caller WAYLAND_DISPLAY={} kept", v));
             bw.set_env("WAYLAND_DISPLAY", v);
+            wayland_kept = true;
         }
     }
+    wayland_kept
 }
 
 /// Loader-cache entries of a custom /usr (`<usr>/etc/<name>`).
@@ -718,7 +721,7 @@ mod tests {
         };
         let get = |bw: &Bwrap, k: &str| bw.env.get(k).cloned();
         let mut bw = session();
-        apply_caller_display(&mut bw, &d, true, true, "/run/user/1000");
+        assert!(apply_caller_display(&mut bw, &d, true, true, "/run/user/1000"));
         assert_eq!(get(&bw, "DISPLAY").as_deref(), Some(":1"));
         assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("gamescope-0"));
         assert_eq!(get(&bw, "XAUTHORITY").as_deref(), Some("/run/flatpak/Xauthority"));
@@ -726,18 +729,18 @@ mod tests {
         // no X11 grant: a caller-supplied DISPLAY never appears
         let mut bw = Bwrap::new(true);
         apply_caller_env(&mut bw, &env, &[]);
-        apply_caller_display(&mut bw, &d, false, false, "/run/user/1000");
+        assert!(!apply_caller_display(&mut bw, &d, false, false, "/run/user/1000"));
         assert!(!bw.env.contains_key("DISPLAY") && !bw.env.contains_key("WAYLAND_DISPLAY"));
         // no Wayland grant: the session's stays
         let mut bw = session();
-        apply_caller_display(&mut bw, &d, true, false, "/run/user/1000");
+        assert!(!apply_caller_display(&mut bw, &d, true, false, "/run/user/1000"));
         assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("wayland-1"));
         // Wayland granted, but the session has no Wayland socket (an X11
         // session): the caller's nested compositor is taken, as in Flatpak
         let mut bw = Bwrap::new(true);
         apply_caller_env(&mut bw, &env, &[]);
         bw.set_env("DISPLAY", ":0");
-        apply_caller_display(&mut bw, &d, true, true, "/run/user/1000");
+        assert!(apply_caller_display(&mut bw, &d, true, true, "/run/user/1000"));
         assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("gamescope-0"));
         // unusable values are not taken
         for (x, w) in [
@@ -751,7 +754,7 @@ mod tests {
                 x11: Some(x.into()),
                 wayland: Some(w.into()),
             };
-            apply_caller_display(&mut bw, &bad, true, true, "/run/user/1000");
+            assert!(!apply_caller_display(&mut bw, &bad, true, true, "/run/user/1000"));
             assert_eq!(get(&bw, "WAYLAND_DISPLAY").as_deref(), Some("wayland-1"), "{:?}", bad);
             if x != ":1" {
                 assert_eq!(get(&bw, "DISPLAY").as_deref(), Some(":0"), "{:?}", bad);

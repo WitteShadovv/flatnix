@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Exit 0 if every path on stdin (one per line: the files a pull request
+# changes) is documentation that no build, check or VM test reads, so that CI
+# may skip the builds and VM tests (.github/workflows/ci.yml, job `changes`).
+# Anything else, an empty list included, exits 1: CI then runs everything.
+#
+# Documentation: Markdown files (*.md) at the top level or under docs/,
+# except under docs/examples/ (the example profiles, read by the
+# profile-schema check and the launcher's unit tests). Markdown anywhere
+# else (a README next to code, tests or CI, or in a directory added later)
+# and any other file under docs/ (an image, a schema) is not documentation
+# here: the rule names what it accepts, so it errs towards testing.
+# That nothing reads a Markdown file is checked by `just hygiene`: no Nix
+# path, include_str!/include_bytes!, Rust or Python file read may name a
+# docs/ path other than docs/examples, or a .md file.
+set -euo pipefail
+
+n=0
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    case "$f" in
+        docs/examples/*)
+            echo "not documentation: $f"
+            exit 1
+            ;;
+        docs/*.md) ;;
+        */*)
+            echo "not documentation: $f"
+            exit 1
+            ;;
+        *.md) ;;
+        *)
+            echo "not documentation: $f"
+            exit 1
+            ;;
+    esac
+done
+if [ "$n" -eq 0 ]; then
+    echo "no changed files: not treated as documentation-only"
+    exit 1
+fi
+echo "documentation only ($n files)"

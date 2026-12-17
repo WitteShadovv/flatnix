@@ -374,9 +374,31 @@ pub fn project_read_only(
         for i in 0..comps.len() {
             let key: Vec<String> = comps[..=i].iter().map(|s| s.to_string()).collect();
             let p = util::build_filename(root, &key.join("/"));
-            let kind = match util::lstat(&p) {
-                None => 2,
-                Some(st) if util::is_type(&st, libc::S_IFLNK) => {
+            let kind = match util::lstat_errno(&p) {
+                Err(libc::ENOENT) => 2,
+                // [+] Only a path that does not exist is missing. Any other
+                // failure (EACCES below a directory the tool made
+                // unsearchable, ELOOP, EIO, ...) refuses the launch: for
+                // protectHostExecuted, "missing" would mean no protection
+                // at all (security audit 2026-12-16).
+                Err(errno) => {
+                    let parent = util::build_filename(root, &key[..key.len() - 1].join("/"));
+                    let mode = util::lstat(&parent)
+                        .map(|st| format!("{:o}", st.st_mode & 0o7777))
+                        .unwrap_or_else(|| "?".into());
+                    return Err(format!(
+                        "{} {}: cannot check {} ({}; {} has mode {}); refusing to start (the \
+                         path could not be protected). Restore the permissions, e.g. chmod u+rwx {}",
+                        if optional { "protectHostExecuted" } else { what },
+                        e,
+                        p,
+                        std::io::Error::from_raw_os_error(errno),
+                        parent,
+                        mode,
+                        parent
+                    ));
+                }
+                Ok(st) if util::is_type(&st, libc::S_IFLNK) => {
                     // protectHostExecuted: the link may be one a sandboxed
                     // tool planted, so the way out is never to drop the
                     // protection
@@ -395,8 +417,8 @@ pub fn project_read_only(
                         opt, e, p, what
                     ));
                 }
-                Some(st) if util::is_type(&st, libc::S_IFDIR) && i + 1 < comps.len() => 0,
-                Some(_) => 1,
+                Ok(st) if util::is_type(&st, libc::S_IFDIR) && i + 1 < comps.len() => 0,
+                Ok(_) => 1,
             };
             walk.push((key, kind));
             if kind != 0 {
@@ -1099,6 +1121,39 @@ mod tests {
                 r
             );
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security audit 2026-12-16: a directory the tool made unsearchable
+    /// (chmod 000 .git) is not "missing": the launch is refused instead of
+    /// dropping the protection of everything below it.
+    #[test]
+    fn unsearchable_directory_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root searches any directory
+        }
+        let d = tmp("eacces");
+        std::fs::create_dir_all(format!("{}/.git/hooks", d)).unwrap();
+        std::fs::write(format!("{}/.git/config", d), "x").unwrap();
+        let git = format!("{}/.git", d);
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (ro, present) in [
+            (vec![], vec![".git/config", ".git/hooks"]),
+            (vec![".git/config"], vec![]),
+        ] {
+            let r = project_read_only(&d, &e(&ro), &e(&present), "projectReadOnly");
+            assert!(
+                r.as_ref()
+                    .is_err_and(|m| m.contains("cannot check") && m.contains("mode 0")),
+                "{:?}",
+                r
+            );
+        }
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(project_read_only(&d, &[], &e(&[".git/config", ".git/hooks"]), "x").is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 

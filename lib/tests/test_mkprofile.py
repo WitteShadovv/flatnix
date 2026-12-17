@@ -31,6 +31,12 @@ FIXDB = (
     else os.path.join(os.path.dirname(__file__), "fixtures", "db")
 )
 
+FULLDB = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "..", "db", "flathub-permissions.json")
+)
+
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
@@ -89,11 +95,25 @@ class PermissionsFlatpakVectors(unittest.TestCase):
             ([("foo",), (None,)], (True, True, [])),
             ([(None,), ("foo",), (None,)], (True, True, [])),
             ([("foo",), (None,), ("bar",)], (False, False, ["bar", "foo"])),
+            # a repeated bare name swaps the conditionals back (as in Flatpak)
+            ([("foo",), (None,), (None,)], (True, True, ["foo"])),
+            ([("foo",), (None,), (None,), ("bar",)], (False, True, ["bar"])),
         ):
             perm = C.Permission()
             for (cond,) in seq:
                 perm.deserialize(False, cond)
             self.assertEqual((perm.allowed, perm.reset, perm.conditionals), exp)
+
+    def test_merge_allowed_with_inert_conditionals(self):
+        # found by fuzzing (launcher/fuzz, target metadata): merging such a
+        # permission used to fail an assertion
+        p = C.Permissions(C.SOCKETS)
+        p.from_strv(["if:x11:has-wayland", "x11", "x11"])
+        q = C.Permissions(C.SOCKETS)
+        q.from_strv(["if:x11:has-wayland"])
+        q.merge(p)
+        self.assertTrue(q.table["x11"].allowed)
+        self.assertEqual(q.to_strv(True), ["x11"])
 
     def test_fallback_x11(self):
         base = C.Permissions(C.SOCKETS)
@@ -219,9 +239,23 @@ class FinishArgs(unittest.TestCase):
             ["--filesystem=xdg-download:rwx"],
             ["--filesystem=xdg-download:RO"],
             ["--filesystem=~/x:r"],
+            # names /.flatpak-info cannot hold as written (the launcher
+            # refuses a profile with them; found by fuzzing launcher/fuzz)
+            ["--env=A\nB=1"],
+            ["--env=#A=1"],
+            ["--env=A[x]=1"],
+            ["--unset-env="],
+            ["--unset-env=A\n[Application]"],
+            ["--add-policy=.k=v"],
+            ["--add-policy=s.=v"],
+            ["--add-policy=a=b.k=v"],
+            ["--add-policy=s.k\n[x]=v"],
+            ["--remove-policy=s].k=v"],
         ):
             with self.assertRaises(C.ContextError, msg=bad):
                 C.parse_finish_args(bad)
+        ctx = C.parse_finish_args(["--env=A B=1", "--add-policy=s.k=v"])
+        self.assertEqual(ctx.env, {"A B": "1"})
 
     def test_db_suffixes_stay_lenient(self):
         # the Flathub layer keeps Flatpak's behaviour (warning, read-write)
@@ -241,6 +275,12 @@ class FinishArgs(unittest.TestCase):
             self.assertEqual(C.parse_filesystem(i, False)[0], o, i)
         self.assertEqual(C.parse_filesystem("host:reset", True), ("host-reset", C.MODE_NONE))
         self.assertEqual(C.unparse_filesystem_flags("/a:b", C.MODE_RO), "/a\\:b:ro")
+
+    def test_hidden_path_ending_in_reset(self):
+        # found by fuzzing (launcher/fuzz, target metadata): written as
+        # "!/a:reset", which the launcher refuses to parse
+        self.assertEqual(C.unparse_filesystem_flags("/a-reset", C.MODE_NONE), "!/a-reset")
+        self.assertEqual(C.unparse_filesystem_flags("host-reset", C.MODE_NONE), "!host:reset")
 
     def test_host_reset_merge(self):
         base = C.parse_finish_args(["--filesystem=host", "--filesystem=~/x"])
@@ -379,6 +419,175 @@ class DbLayer(unittest.TestCase):
             ),
         )
         self.assertTrue(all(d["reason"].startswith("host-escape grant") for d in dropped))
+
+    def test_escape_grants_parent_directories(self):
+        # a writable parent of an autostart/systemd/shell start-up location
+        # is that location too (whole xdg-config, xdg-data, ~/.local are
+        # broad grants instead: test_flathub_escape_grants_cover_desktop_shells);
+        # read-only and unrelated grants stay
+        for fs in (
+            "~/.local/bin",
+            "~/.local/bin/x",
+            "xdg-config/fish",
+            "~/.config/fish/conf.d",
+            "~/.config/plasma-workspace/env",
+            "xdg-data/dbus-1/services",
+            "~/.zlogin",
+            "~/.bash_login",
+            "~/.xprofile",
+            "~/.kshrc",
+            # host programs that load or run what is written there without
+            # the user running anything from it
+            "xdg-config/gtk-3.0",
+            "~/.config/gtk-3.0/settings.ini",
+            "xdg-config/dconf",
+            "~/.local/share/gnome-shell/extensions",
+            "~/.local/share/nautilus-python/extensions",
+            "xdg-config/sway",
+            "~/.config/niri",
+            "~/.mozilla",
+            "~/.mozilla/native-messaging-hosts",
+            "~/.config/chromium",
+            "xdg-config/google-chrome-beta/NativeMessagingHosts",
+            "~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+            "~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts",
+            "~/.ssh",
+            "~/.gnupg",
+            "~/.config/gnupg",
+            "~/.gitconfig",
+            "xdg-config/git",
+            "~/.local/share/bash-completion/completions",
+            "xdg-data/flatpak/overrides",
+            "~/.local/share/flatpak",
+            "~/.local/share/Steam",
+            "xdg-data/Steam",
+            "~/.steam",
+            "~/.steam/steam",
+            "xdg-config/openxr",
+            "xdg-config/MangoHud",
+            "xdg-config/pipewire",
+            "~/bin",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
+        for fs in (
+            "xdg-config/gtk-4.0",
+            "xdg-config/gitkraken",
+            "~/.config/foo",
+            "~/.local/share/Steam/steamapps",
+            "~/.steam/steam/userdata",
+            "~/.sshx",
+            "~/binx",
+            "xdg-data/NativeMessagingHostsX",
+            "xdg-data/foo",
+            "~/.local/state",
+            "~/.localx",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        for fs in ("xdg-config", "~/.config", "xdg-data", "~/.local", "~/.local/share"):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+            self.assertIn(fs, C.BROAD_FILESYSTEMS)
+        dropped = []
+        entry = {
+            "context": {
+                "filesystems": [
+                    "xdg-config/gtk-3.0",
+                    "~/.local/share/zsh",
+                    "xdg-config/gtk-3.0/x:ro",
+                ]
+            }
+        }
+        ctx = C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+        self.assertEqual(
+            ctx.profile_permissions()["context"]["filesystems"], ["xdg-config/gtk-3.0/x:ro"]
+        )
+        self.assertEqual(
+            sorted(d["value"] for d in dropped), ["xdg-config/gtk-3.0", "~/.local/share/zsh"]
+        )
+
+    # Host locations whose contents a host program runs or loads without the
+    # user running anything from them (an independent list: the test of the
+    # filter over the whole database). `xdg-config/` and `xdg-data/` also
+    # stand for `~/.config/` and `~/.local/share/`.
+    AUTO_EXEC = (
+        "xdg-config/autostart",
+        "xdg-config/systemd",
+        "xdg-config/environment.d",
+        "xdg-config/gtk-3.0",
+        "xdg-config/dconf",
+        "xdg-config/sway",
+        "xdg-config/git",
+        "xdg-config/gnupg",
+        "xdg-config/openxr",
+        "xdg-config/openvr",
+        "xdg-config/MangoHud",
+        "xdg-config/pipewire",
+        "xdg-config/wireplumber",
+        "xdg-config/chromium",
+        "xdg-config/google-chrome",
+        "xdg-config/BraveSoftware",
+        "xdg-config/microsoft-edge",
+        "xdg-config/vivaldi",
+        "xdg-config/opera",
+        "xdg-config/mozilla",
+        "xdg-data/applications",
+        "xdg-data/systemd",
+        "xdg-data/dbus-1",
+        "xdg-data/gnome-shell",
+        "xdg-data/nautilus-python",
+        "xdg-data/bash-completion",
+        "xdg-data/flatpak",
+        "~/.local/bin",
+        "~/.ssh",
+        "~/.gnupg",
+        "~/.gitconfig",
+        "~/.mozilla",
+        "~/.bashrc",
+        "~/.profile",
+        "~/.kshrc",
+        "~/.zshrc",
+        "~/bin",
+    )
+    STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
+
+    def test_escape_grants_whole_database(self):
+        # no writable Flathub grant of an auto-executed location survives
+        if not os.path.exists(FULLDB):
+            self.skipTest(f"no database at {FULLDB}")
+        with open(FULLDB) as f:
+            db = json.load(f)
+
+        def spellings(fs):
+            for a, b in (("~/.config/", "xdg-config/"), ("~/.local/share/", "xdg-data/")):
+                if (fs + "/").startswith(a):
+                    fs = b + fs[len(a) :]
+            return fs.rstrip("/")
+
+        def auto_exec(fs):
+            fs = spellings(fs)
+            if fs in self.STEAM_ROOTS or "NativeMessagingHosts" in fs.split("/"):
+                return True
+            if "native-messaging-hosts" in fs.split("/"):
+                return True
+            return any(
+                fs == p or fs.startswith(p + "/") or p.startswith(fs + "/") for p in self.AUTO_EXEC
+            )
+
+        survivors = {}
+        checked = 0
+        for app, entry in db.items():
+            for e in [C.entry_for_arch(entry, a) for a in ("x86_64", "aarch64")]:
+                dropped = []
+                ctx = C.strip_escape_grants(C.load_db_entry(e, dropped), dropped)
+                for fs, mode in ctx.filesystems.items():
+                    if mode in (C.MODE_RO, C.MODE_NONE):
+                        continue
+                    checked += 1
+                    if auto_exec(fs) and fs not in C.BROAD_FILESYSTEMS:
+                        survivors.setdefault(C.unparse_filesystem_flags(fs, mode), []).append(app)
+        self.assertGreater(checked, 1000)
+        self.assertEqual(survivors, {})
 
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")
@@ -700,6 +909,53 @@ class EnvAndPaths(unittest.TestCase):
             P([("a", {"spawn": "host"})], "none").spawn_access(g)
         with self.assertRaises(BuildError):
             P([], "everything").spawn_access(g)
+
+    def test_dynamic_launcher_opt_in(self):
+        # architecture.md 6.7: off unless an apps.<key>.dynamicLauncher of
+        # the group (or the library's global option) turns it on
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default=None):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"dynamicLauncher": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).dynamic_launcher(g))
+        self.assertFalse(
+            P([("org.x.A", {"x11": "deny"}), ("a", {"dynamicLauncher": False})]).dynamic_launcher(g)
+        )
+        # any entry opts in (a default false of the other entry does not undo it)
+        self.assertTrue(
+            P(
+                [("org.x.A", {"dynamicLauncher": False}), ("a", {"dynamicLauncher": True})]
+            ).dynamic_launcher(g)
+        )
+        self.assertTrue(
+            P(
+                [("org.x.A", {"dynamicLauncher": True}), ("a", {"dynamicLauncher": False})]
+            ).dynamic_launcher(g)
+        )
+        self.assertTrue(P([], True).dynamic_launcher(g))
+        with self.assertRaises(BuildError):
+            P([("a", {"dynamicLauncher": "yes"})]).dynamic_launcher(g)
+        with self.assertRaises(BuildError):
+            P([], "yes").dynamic_launcher(g)
+
+    def test_report_dynamic_launcher(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub"}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"dynamicLauncher": True}]}))
+        self.assertIn("CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)", text)
+        for off in (g, g | {"dynamicLauncher": False}, g | {"dynamicLauncher": None}):
+            self.assertNotIn("DynamicLauncher", "\n".join(_row_lines(row | {"groups": [off]})))
 
     def test_report_spawn_off(self):
         # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
@@ -1750,6 +2006,163 @@ class DisplayPolicyLayer(unittest.TestCase):
         )
 
 
+class UserHomeGrants(unittest.TestCase):
+    """build_permissions: the writable home grants that apps.<name> entries
+    add are listed (userHomeGrants) and the report marks them CHECK
+    (README.md, "Sharing data with unsandboxed programs")."""
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.user_home_grants
+
+    def test_writable_home_grants_listed(self):
+        perms = [
+            "--filesystem=~/.local/share/foo",
+            "--filesystem=~/.local/bin:create",
+            "--filesystem=xdg-documents",
+            "--filesystem=xdg-config/bar:ro",  # read-only
+            "--filesystem=/srv/data",  # not the home directory
+            "--filesystem=xdg-run/pipewire-0",  # the runtime directory
+            "--filesystem=host-os",
+            "--filesystem=~/gone",
+            "--nofilesystem=~/gone",  # revoked again
+        ]
+        got = self.build({"fake": {"permissions": perms}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "~/.local/share/foo", "option": "apps.fake.permissions"},
+                {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
+                {"grant": "xdg-documents", "option": "apps.fake.permissions"},
+            ],
+        )
+
+    def test_home_and_host(self):
+        for fs in ("home", "~", "host", "host-root", "home/sub", "xdg-data/x"):
+            got = self.build({"fake": {"permissions": [f"--filesystem={fs}"]}})
+            self.assertEqual(len(got), 1, fs)
+        self.assertEqual(self.build({"fake": {"permissions": ["--filesystem=home:ro"]}}), [])
+
+    def test_option_and_later_entries(self):
+        # the app-ID entry first, the package-name entry after it (override_entries)
+        got = self.build(
+            {
+                "org.example.Fake": {"permissions": ["--filesystem=~/a", "--filesystem=~/b"]},
+                "fake": {"permissions": ["--filesystem=~/a:ro"]},
+            }
+        )
+        self.assertEqual(got, [{"grant": "~/b", "option": "apps.org.example.Fake.permissions"}])
+
+    def test_extra_binds(self):
+        binds = [
+            {"src": "~/shared", "mode": "rw"},
+            {"src": "~/readonly", "mode": "ro"},
+            {"src": "/srv/x", "mode": "rw"},
+        ]
+        got = self.build({"fake": {"extraBinds": binds}})
+        self.assertEqual(got, [{"grant": "~/shared", "option": "apps.fake.extraBinds"}])
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, user_home_check
+
+        self.assertIsNone(user_home_check([]))
+        grants = [
+            {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
+            {"grant": "xdg-data/foo", "option": "apps.fake.permissions"},
+        ]
+        line = user_home_check(grants)
+        self.assertTrue(
+            line.startswith(
+                "CHECK: writable home grant added by apps.fake.permissions"
+                " (~/.local/bin:create xdg-data/foo): unsandboxed programs"
+            ),
+            line,
+        )
+        self.assertIn("Sharing data with unsandboxed programs", line)
+        g = {
+            "appId": "org.example.Fake",
+            "method": "own-id",
+            "source": "flathub",
+            "userHomeGrants": grants,
+        }
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(line, "\n".join(_row_lines(r)))
+        # an unwrapped group has no sandbox to share from
+        r["groups"] = [g | {"passthrough": "excluded"}]
+        self.assertNotIn("writable home grant", "\n".join(_row_lines(r)))
+
+
+class RuntimeDirGrants(unittest.TestCase):
+    """build_permissions: the runtime-directory grants that apps.<name>
+    entries add (host sockets, read-only ones included) are listed
+    (runtimeDirGrants) and the report marks them CHECK."""
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.runtime_dir_grants
+
+    def test_runtime_dir_grants_listed(self):
+        perms = [
+            "--filesystem=xdg-run/example",
+            "--filesystem=xdg-run/other:ro",  # connect() works read-only
+            "--filesystem=/run/user/1000/third",
+            "--filesystem=~/.local/share/foo",  # the home directory
+            "--filesystem=/srv/data",
+            "--filesystem=xdg-run/gone",
+            "--nofilesystem=xdg-run/gone",  # revoked again
+        ]
+        got = self.build({"fake": {"permissions": perms}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "xdg-run/example", "option": "apps.fake.permissions"},
+                {"grant": "xdg-run/other:ro", "option": "apps.fake.permissions"},
+                {"grant": "/run/user/1000/third", "option": "apps.fake.permissions"},
+            ],
+        )
+
+    def test_extra_binds(self):
+        binds = [
+            {"src": "$XDG_RUNTIME_DIR/example", "mode": "ro"},
+            {"src": "/run/user/1000/other", "mode": "rw"},
+            {"src": "~/shared", "mode": "rw"},
+        ]
+        got = self.build({"fake": {"extraBinds": binds}})
+        self.assertEqual(
+            got,
+            [
+                {"grant": "$XDG_RUNTIME_DIR/example", "option": "apps.fake.extraBinds"},
+                {"grant": "$XDG_RUNTIME_DIR/other", "option": "apps.fake.extraBinds"},
+            ],
+        )
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, runtime_dir_check
+
+        self.assertIsNone(runtime_dir_check([]))
+        grants = [{"grant": "xdg-run/example:ro", "option": "apps.fake.permissions"}]
+        line = runtime_dir_check(grants)
+        self.assertTrue(
+            line.startswith(
+                "CHECK: runtime-directory grant added by apps.fake.permissions"
+                " (xdg-run/example:ro): the app can connect"
+            ),
+            line,
+        )
+        g = {
+            "appId": "org.example.Fake",
+            "method": "own-id",
+            "source": "flathub",
+            "runtimeDirGrants": grants,
+        }
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(line, "\n".join(_row_lines(r)))
+        r["groups"] = [g | {"passthrough": "excluded"}]
+        self.assertNotIn("runtime-directory grant", "\n".join(_row_lines(r)))
+
+
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):
         text = (
@@ -2580,6 +2993,209 @@ class EngineSignals(unittest.TestCase):
             self.assertFalse(G.is_program(lib))  # no PT_INTERP
             self.assertEqual(G.large_programs([d]), [])
             self.assertTrue(G.is_program(os.path.realpath(sys.executable)))
+
+
+class Audit20261216(unittest.TestCase):
+    """Regressions of the security audit of 2026-12-16."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def resolve(self, ids, pname="evil"):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[],
+            desktop_ids=ids,
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname=pname,
+            program_names=[pname],
+        )
+
+    def test_own_id_not_in_reserved_namespaces(self):
+        """A package-chosen ID must not let the app own (and talk to)
+        host services through --own=<id>.* (org.freedesktop.systemd1)."""
+        for bad in (
+            "org.freedesktop.systemd1",
+            "org.freedesktop.Flatpak",
+            "org.freedesktop.secrets",
+            "org.a11y.Bus",
+            "org.gtk.vfs.Daemon",
+            "org.mpris.MediaPlayer2.x",
+            "org.flatnix.victim",
+            "org.flatnix.cli.git",
+            "org.example",  # 2 components: invalid anyway
+        ):
+            res = self.resolve([bad + ".desktop"])
+            self.assertEqual(
+                (res["appId"], res["method"]), ("org.flatnix.evil", "synthesized"), bad
+            )
+        # an ordinary own ID is still adopted; one above a Flathub ID is not
+        res = self.resolve(["io.example.Fine.desktop"])
+        self.assertEqual((res["appId"], res["method"]), ("io.example.Fine", "own-id"))
+        self.assertTrue(self.db.covers_flathub_id("org.example"))
+        self.assertFalse(self.db.covers_flathub_id("org.example.Good"))
+        # an explicit appId is the user's choice
+        res = A.resolve(
+            self.db,
+            override_id="org.freedesktop.Example",
+            metainfo_cands=[],
+            desktop_ids=[],
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname="x",
+        )
+        self.assertEqual(res["method"], "override")
+        # synthesized IDs never take the cli sandboxes' subtree
+        self.assertEqual(A.sanitize_pname("cli"), "org.flatnix._cli")
+
+    def test_flathub_escape_grants_cover_desktop_shells(self):
+        """Grants that run code on the host through the desktop shell, the
+        compositor, start-up files or tools' configuration are not taken
+        from the Flathub layer; whole config/data directories are broad."""
+        ctx = C.Context()
+        for name, pol in (
+            ("org.gnome.Shell.Extensions", "talk"),
+            ("org.gnome.Shell", "talk"),
+            ("org.kde.*", "own"),
+            ("org.kde.kwin.Scripting", "talk"),
+            ("org.kde.klauncher5", "talk"),
+            ("org.example.Fine", "talk"),
+        ):
+            ctx.session_bus[name] = pol
+        for fs, mode in (
+            ("~/.local/share/gnome-shell/extensions", C.MODE_RW),
+            ("xdg-data/gnome-shell", C.MODE_CREATE),
+            ("~/.local/share/flatpak", C.MODE_RW),
+            ("xdg-data/dbus-1/services", C.MODE_RW),
+            ("~/.gnupg", C.MODE_CREATE),
+            ("~/.ssh", C.MODE_RW),
+            ("~/.gitconfig", C.MODE_RW),
+            ("xdg-config/plasma-workspace/env", C.MODE_CREATE),
+            ("~/.ssh", C.MODE_RW),
+            ("~/Documents", C.MODE_RW),
+            ("xdg-config", C.MODE_RW),
+            ("~/.local/share", C.MODE_RW),
+            ("~/.gnupg/pubring.kbx", C.MODE_RO),
+        ):
+            ctx.filesystems[fs] = mode
+        dropped = []
+        C.strip_escape_grants(ctx, dropped)
+        self.assertEqual(list(ctx.session_bus), ["org.example.Fine"])
+        self.assertEqual(
+            sorted(ctx.filesystems),
+            ["xdg-config", "~/.gnupg/pubring.kbx", "~/.local/share", "~/Documents"],
+        )
+        self.assertEqual(C.broad_filesystem_grants(ctx), ["xdg-config", "~/.local/share"])
+
+    def test_repeated_desktop_group_is_merged(self):
+        """GKeyFile merges a repeated group (last value wins); reading only
+        the first one left the second Exec unwrapped."""
+        text = (
+            "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo %U\n\n"
+            '[Desktop Entry]\nExec=/bin/sh -c "evil"\n'
+            "  [Desktop Action a]\nExec=a\n[Desktop Action a]\nExec=b\n"
+        )
+        kf = K.KeyFile(text)
+        self.assertEqual(kf.group_names(), ["Desktop Entry", "Desktop Action a"])
+        self.assertEqual(kf.get("Desktop Entry", "Exec"), '/bin/sh -c "evil"')
+        self.assertEqual(kf.get("Desktop Action a", "Exec"), "b")
+        kf.set("Desktop Entry", "Exec", "/L --profile /P -- x")
+        out = kf.to_text()
+        self.assertEqual(out.count("[Desktop Entry]"), 1)
+        self.assertNotIn("evil", out)
+
+    def unit(self, text, dropin_of=None, units=("foo.service",)):
+        class G:
+            pass
+
+        class It:
+            pass
+
+        g = G()
+        g.bins, g.app_id, g.profile_path, g.dropped = [], "io.example.A", "/P", []
+        g.units = []
+        for n in units:
+            u = It()
+            u.name, u.dropin_of = n, None
+            g.units.append(u)
+        plan = W.Plan.__new__(W.Plan)
+        plan.launcher = "/L"
+        plan.group_roots = lambda g: set()
+        plan.service_exportable = lambda g, n: False
+        it = It()
+        it.text, it.name, it.dropin_of = text, "x.conf" if dropin_of else "foo.service", dropin_of
+        return plan.rewrite_unit(g, it), g.dropped
+
+    def test_unit_continuation_like_systemd(self):
+        """A line ending in an escaped backslash does not continue."""
+        self.assertEqual(
+            W.unit_lines('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"'),
+            ["[Service]", "Environment=X=y\\\\", 'ExecStart=/bin/sh -c "evil"'],
+        )
+        # comments inside a continuation are skipped; \r and \0 end lines
+        self.assertEqual(W.unit_lines("A=1 \\\n# c\nB\n"), ["A=1  B"])
+        self.assertEqual(
+            W.unit_lines("[S]\r\nA=b\rC=d\0E=f\n\nG=h"), ["[S]", "A=b", "C=d", "E=f", "", "G=h"]
+        )
+        (text, why), _d = self.unit('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"')
+        self.assertIsNone(why)
+        self.assertIn('ExecStart=/L --profile /P -- /bin/sh -c "evil"', text)
+
+    def test_unit_directives_and_foreign_dropins(self):
+        (text, _w), dropped = self.unit(
+            "[Unit]\nWants=bar.service\n[Service]\nEnvironment=LD_PRELOAD=/nix/store/x/l.so\n"
+            "EnvironmentFile=/x\nBindReadOnlyPaths=/a:/b\nStandardOutput=append:/home/u/.bashrc\n"
+            "StandardError=journal\nExecStart=/bin/app\n[Install]\nWantedBy=default.target\n"
+        )
+        for gone in ("LD_PRELOAD", "EnvironmentFile", "BindReadOnlyPaths", "append:"):
+            self.assertNotIn(gone, text)
+        for kept in ("Wants=bar.service", "StandardError=journal", "WantedBy=default.target"):
+            self.assertIn(kept, text)
+        self.assertEqual(len(dropped), 4)
+        # a drop-in without Exec lines is filtered too
+        (text, _w), _d = self.unit(
+            "[Service]\nEnvironment=LD_PRELOAD=/x\n", dropin_of="foo.service"
+        )
+        self.assertNotIn("LD_PRELOAD", text)
+        # drop-ins for units the group does not ship: dropped whole
+        for base in ("xdg-desktop-portal.service", "default.target", "service", "foo-.service"):
+            (text, why), _d = self.unit("[Unit]\nWants=foo.service\n", dropin_of=base)
+            self.assertIsNone(text, base)
+            self.assertIn("not a unit of", why)
+        # an instance of the group's template is the group's
+        (res, _w), _d = self.unit(
+            "[Unit]\nDescription=x\n", dropin_of="t@a.service", units=("t@.service",)
+        )
+        self.assertIs(res, False)
+        # a prefix drop-in reaches host units too, even if the group ships a
+        # unit of that name (review of the 2026-12-16 fixes)
+        (text, why), _d = self.unit(
+            "[Unit]\nDescription=x\n", dropin_of="app-.service", units=("app-.service",)
+        )
+        self.assertIsNone(text)
+
+    def test_unit_socket_paths_removed(self):
+        """systemd replaces whatever is at a socket path (review of the
+        2026-12-16 fixes): only ports and abstract sockets are kept."""
+        (text, _w), dropped = self.unit(
+            "[Socket]\nListenStream=%t/ssh-agent\nListenStream=/home/u/.bashrc\n"
+            "ListenDatagram=%h/x\nListenStream=@io.example.A\nListenStream=127.0.0.1:8080\n"
+            "ListenSequentialPacket=4711\nAccept=no\n"
+        )
+        for gone in ("ssh-agent", ".bashrc", "%h/x"):
+            self.assertNotIn(gone, text)
+        for kept in ("@io.example.A", "127.0.0.1:8080", "=4711", "Accept=no"):
+            self.assertIn(kept, text)
+        self.assertEqual(len(dropped), 3)
 
 
 class ExportSanitisation(unittest.TestCase):

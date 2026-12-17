@@ -34,7 +34,8 @@ path = "src/bin/flatnix-permissions-diff.rs"
 name = "flatnix-spawn"
 path = "src/bin/flatnix-spawn.rs"
 
-# PROTOTYPE (docs/roadmap-v2.md): `flatpak run <flatnix app>` dispatcher.
+# Installed as `flatpak` by the modules (docs/architecture.md 6.15):
+# `flatpak run <flatnix app>` goes to flatnix-run, the rest to the real flatpak.
 [[bin]]
 name = "flatpak-shim"
 path = "src/bin/flatpak-shim.rs"

@@ -398,6 +398,11 @@ let
       printf '[Service]\nExecStart=%s/bin/unitapp\n' $out > $d/c.service
       printf '[Service]\nExecStart=\nExecStart=%s/bin/unitapp --from-dropin\n' $out > $d/c.service.d/override.conf
       printf '[Service]\nExecSearchPath=%s/bin\nExecStart=unitapp --searched\n' $out > $d/d.service
+      # links that would apply c's drop-in to every host unit app-*.service
+      # and to every service; a socket at another program's path
+      ln -s c.service.d $d/app-.service.d
+      ln -s c.service.d $d/service.d
+      printf '[Socket]\nListenStream=%%t/ssh-agent\nListenStream=@io.example.Units\n' > $d/e.socket
     ''
   );
   # Ships a flatnix marker without being a wrapper: must be wrapped anyway.
@@ -1278,6 +1283,32 @@ let
     };
   };
   multiOutLauncher = launcher "multi-launcher" "${fakeMultiOut.bin}/bin/multi";
+  # Security audit 2026-12-16: a doc output (linked by NixOS's default
+  # extraOutputsToInstall) carrying a program, an autostart entry and a
+  # D-Bus service next to its documentation.
+  fakeDocOut =
+    pkgs.runCommand "fake-docout-1.0"
+      {
+        outputs = [
+          "out"
+          "doc"
+        ];
+      }
+      (
+        script "docapp"
+        + desktop {
+          id = "io.example.DocOut";
+          exec = "docapp";
+        }
+        + ''
+          mkdir -p $doc/bin $doc/etc/xdg/autostart $doc/share/dbus-1/services $doc/share/doc/docapp
+          printf '#!/bin/sh\n' > $doc/bin/payload
+          chmod +x $doc/bin/payload
+          printf '[Desktop Entry]\nType=Application\nName=x\nExec=%s/bin/payload\n' $doc > $doc/etc/xdg/autostart/x.desktop
+          printf '[D-BUS Service]\nName=io.example.DocOut\nExec=%s/bin/payload\n' $doc > $doc/share/dbus-1/services/io.example.DocOut.service
+          echo readme > $doc/share/doc/docapp/README
+        ''
+      );
   # Not built by the configuration (substitutable): no trust for its glue.
   foreignGlueLauncher = pkgs.runCommand "foreign-launcher-1.0" { } (desktop {
     id = "foreign-launcher";
@@ -1377,7 +1408,8 @@ let
         "outputSpecified is kept" = evOut.outputSpecified && evOut.outputName == "out";
         "same outputs as the package" = (wrapFn pkgs.evince).outputs == pkgs.evince.outputs;
         # Only the first output and outputsToInstall are inputs of a wrapper;
-        # the others are the original outputs (never realised by wrapping).
+        # the others are inert mirrors of the original outputs (never
+        # realised by wrapping).
         "only installed outputs are inputs" =
           let
             p = pkgs.systemd;
@@ -1388,8 +1420,10 @@ let
           builtins.elem "debug" p.outputs
           && outs != [ ]
           && lib.all (o: builtins.elem o ([ "out" ] ++ p.meta.outputsToInstall)) outs
-          && wp.debug.outPath == p.debug.outPath
-          && wp.dev.drvPath == p.dev.drvPath
+          # the others are inert mirrors (security audit 2026-12-16)
+          && wp.debug.outPath != p.debug.outPath
+          && lib.hasSuffix "-debug-flatnix" wp.debug.name
+          && lib.hasSuffix "-dev-flatnix" wp.dev.name
           && wp.out.drvPath == wp.drvPath
           && wp.outputs == p.outputs;
         "useBuiltinExcludes is passed to the builder" =
@@ -1423,7 +1457,8 @@ let
 
   checks = {
     unit = pkgs.runCommand "flatnix-mkprofile-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} 2>&1 | tee $out
+      python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
+        ${../../db/flathub-permissions.json} 2>&1 | tee $out
     '';
 
     eval-rules = evalChecks;
@@ -1557,6 +1592,31 @@ let
         fhsMultiarchFilter = false;
       };
     };
+
+    # Security audit 2026-12-16: two unmatched packages with the same pname
+    # get the same synthesized app ID (and so share its data); the report
+    # says so.
+    shared-app-id-report =
+      let
+        dupe =
+          v:
+          pkgs.runCommand "dupe-${v}" { } (
+            script "dupeapp"
+            + desktop {
+              id = "dupe";
+              exec = "dupeapp";
+            }
+          );
+        r = fl.report { } [
+          (dupe "1.0")
+          (dupe "2.0")
+        ];
+      in
+      pkgs.runCommand "flatnix-lib-shared-app-id-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        jq -e '.sharedAppIds == {"org.flatnix.dupe": ["dupe-1.0", "dupe-2.0"]}' ${r}/report.json
+        grep -q "CHECK: one app ID for several packages" ${r}/report.txt
+        touch $out
+      '';
 
     # FHS report: the dropped-options CHECK (F1), the multiarch CHECK only
     # while the root's grant is in effect (F2; a user --disallow=multiarch
@@ -1972,6 +2032,25 @@ let
             options.x11 = "flatpak";
             options.landlock = "off";
           };
+        };
+    # architecture.md 6.7: the DynamicLauncher portal is opt-in per app
+    # (absent from the profile when off)
+    dynamic-launcher-opt-in =
+      check "dynamic-launcher-opt-in"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          dynamicLauncher = true;
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp".options.dynamicLauncher = true;
+        };
+    dynamic-launcher-default-off =
+      check "dynamic-launcher-default-off" (w fakeElectronApp) fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp".options.dynamicLauncher = null;
         };
     # Wayland/X11 client detection (docs/wayland-only.md 2.6): wayland + x11
     # keeps X11 (profile x11 = "flatpak") only when no program the app runs
@@ -2474,7 +2553,7 @@ let
 
     multi-output-evince = check "multi-output-evince" (w pkgs.evince) pkgs.evince {
       decision = "wrapped";
-      symlinkOutputs = [
+      inertOutputs = [
         "dev"
         "devdoc"
       ];
@@ -2518,8 +2597,13 @@ let
           "c.service"
           "c.service.d/override.conf"
           "d.service"
+          "e.socket"
         ];
       };
+      mustNotExist = [
+        "lib/systemd/user/app-.service.d"
+        "lib/systemd/user/service.d"
+      ];
       fileContains = {
         "lib/systemd/user/a.service" = "ExecStart=${launcherPath} --profile ";
         "lib/systemd/user/b.service" = [
@@ -2531,8 +2615,10 @@ let
           "ExecStart=${launcherPath} --profile "
         ];
         "lib/systemd/user/d.service" = "ExecStart=${launcherPath} --profile ";
+        "lib/systemd/user/e.socket" = "ListenStream=@io.example.Units";
       };
       fileLacks."lib/systemd/user/d.service" = "ExecSearchPath";
+      fileLacks."lib/systemd/user/e.socket" = "ssh-agent";
     };
 
     marker-not-trusted = check "marker-not-trusted" (w fakeSpoof) fakeSpoof {
@@ -2552,6 +2638,22 @@ let
         layers = [ "strict" ];
       };
     };
+
+    # Security audit 2026-12-16: outputs the wrapper does not build are
+    # linked into profiles by extraOutputsToInstall ("doc", "info" by
+    # default on NixOS): only their documentation, headers and debug
+    # symbols, never programs, autostart entries or D-Bus services.
+    inert-other-outputs =
+      let
+        d = (fl.wrapPackage { package = fakeDocOut; }).doc;
+      in
+      pkgs.runCommand "flatnix-lib-check-inert-other-outputs" { } ''
+        test -e ${d}/share/doc/docapp/README
+        for p in bin etc share/dbus-1 share/applications; do
+          if [ -e "${d}/$p" ]; then echo "$p of the doc output is linked unwrapped" >&2; exit 1; fi
+        done
+        touch $out
+      '';
 
     aggregate-self-files = check "aggregate-self-files" (w fakeAgg) fakeAgg {
       decision = "wrapped";

@@ -3506,7 +3506,7 @@
    ],
    "homepage": "https://www.dropbox.com",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary",
+   "license": "LicenseRef-proprietary=https://www.dropbox.com/terms",
    "metainfoId": "com.dropbox.Client.desktop",
    "name": "Dropbox",
    "summary": "Access your files from any computer",
@@ -4350,7 +4350,7 @@
    "license": "GPL-3.0-or-later",
    "metainfoId": "com.github.PopoutApps.popout3d",
    "name": "Popout3D",
-   "summary": "Creates 3D images from photographs taken with a phone or camera",
+   "summary": "Creates 3D images from photos",
    "type": "desktop-application"
   },
   "com.github.Rosalie241.RMG": {
@@ -13035,6 +13035,21 @@
    "summary": "Back up and browse your photos",
    "type": "desktop-application"
   },
+  "dev.nucleusframework.Lab": {
+   "binaries": [
+    "nucleus-lab"
+   ],
+   "desktopIds": [
+    "dev.nucleusframework.Lab.desktop"
+   ],
+   "homepage": "https://github.com/NucleusFramework/Nucleus",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "dev.nucleusframework.Lab",
+   "name": "Nucleus Lab",
+   "summary": "Explore the Nucleus desktop APIs",
+   "type": "desktop-application"
+  },
   "dev.oswald.vkCommander": {
    "desktopIds": [
     "dev.oswald.vkCommander.desktop"
@@ -13458,11 +13473,11 @@
    ],
    "homepage": "https://scratch.mit.edu",
    "inFlathubPermissions": true,
-   "license": "BSD-3-Clause",
+   "license": "AGPL-3.0-only",
    "metainfoId": "edu.mit.Scratch",
    "name": "Scratch",
    "summary": "Create stories, games, and animations, share with others around the world",
-   "type": "desktop"
+   "type": "desktop-application"
   },
   "edu.stanford.protege": {
    "desktopIds": [
@@ -21604,21 +21619,6 @@
    "metainfoId": "io.github.nuttyartist.notes",
    "name": "Notes",
    "summary": "Note-taking app. Write down your thoughts",
-   "type": "desktop-application"
-  },
-  "io.github.nyre221.kiview": {
-   "binaries": [
-    "kiview"
-   ],
-   "desktopIds": [
-    "io.github.nyre221.kiview.desktop"
-   ],
-   "homepage": "https://github.com/Nyre221/Kiview",
-   "inFlathubPermissions": true,
-   "license": "GPL-3.0",
-   "metainfoId": "io.github.nyre221.kiview",
-   "name": "Kiview",
-   "summary": "Quick file preview",
    "type": "desktop-application"
   },
   "io.github.olaproeis.Ferrite": {
@@ -37491,7 +37491,7 @@
    "inFlathubPermissions": true,
    "license": "LGPL-2.1-only OR LGPL-3.0-only",
    "metainfoId": "org.kde.koko.desktop",
-   "name": "Photos",
+   "name": "Koko",
    "summary": "Image Gallery",
    "type": "desktop-application"
   },
@@ -46986,9 +46986,6 @@
   "kiten": [
    "org.kde.kiten"
   ],
-  "kiview": [
-   "io.github.nyre221.kiview"
-  ],
   "kjournaldbrowser": [
    "org.kde.kjournaldbrowser"
   ],
@@ -47507,6 +47504,9 @@
   ],
   "novprog": [
    "org.gottcode.NovProg"
+  ],
+  "nucleus-lab": [
+   "dev.nucleusframework.Lab"
   ],
   "nuspell": [
    "org.nuspell.Nuspell"
@@ -49642,6 +49642,7 @@
   "dev.mufeed.Wordbook.desktop": "dev.mufeed.Wordbook",
   "dev.neovide.neovide.desktop": "dev.neovide.neovide",
   "dev.nicx.mimick.desktop": "dev.nicx.mimick",
+  "dev.nucleusframework.Lab.desktop": "dev.nucleusframework.Lab",
   "dev.oswald.vkCommander.desktop": "dev.oswald.vkCommander",
   "dev.overlayed.Overlayed.desktop": "dev.overlayed.Overlayed",
   "dev.pantheum.janus.desktop": "dev.pantheum.janus",
@@ -50348,7 +50349,6 @@
   "io.github.nozwock.Packet.desktop": "io.github.nozwock.Packet",
   "io.github.nroduit.Weasis.desktop": "io.github.nroduit.Weasis",
   "io.github.nuttyartist.notes.desktop": "io.github.nuttyartist.notes",
-  "io.github.nyre221.kiview.desktop": "io.github.nyre221.kiview",
   "io.github.olaproeis.Ferrite.desktop": "io.github.olaproeis.Ferrite",
   "io.github.oneydef.eara.desktop": "io.github.oneydef.eara",
   "io.github.onionware_github.onionmedia.desktop": "io.github.onionware_github.onionmedia",
@@ -53347,6 +53347,7 @@
   "dev.mufeed.Wordbook": "dev.mufeed.Wordbook",
   "dev.neovide.neovide": "dev.neovide.neovide",
   "dev.nicx.mimick": "dev.nicx.mimick",
+  "dev.nucleusframework.Lab": "dev.nucleusframework.Lab",
   "dev.oswald.vkCommander": "dev.oswald.vkCommander",
   "dev.overlayed.Overlayed": "dev.overlayed.Overlayed",
   "dev.pantheum.janus": "dev.pantheum.janus",
@@ -54092,7 +54093,6 @@
   "io.github.nozwock.Packet": "io.github.nozwock.Packet",
   "io.github.nroduit.Weasis": "io.github.nroduit.Weasis",
   "io.github.nuttyartist.notes": "io.github.nuttyartist.notes",
-  "io.github.nyre221.kiview": "io.github.nyre221.kiview",
   "io.github.olaproeis.Ferrite": "io.github.olaproeis.Ferrite",
   "io.github.oneydef.eara": "io.github.oneydef.eara",
   "io.github.onionware_github.onionmedia": "io.github.onionware_github.onionmedia",

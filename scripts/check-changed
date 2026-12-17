@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The pre-push gate (.pre-commit-config.yaml; `just check-changed`): the
+# parts of `just check` that the changed files need.
+#
+# Changed files: those that differ between the merge base with the upstream
+# branch and the working tree (which is what the checks read), untracked
+# ones included, and those of the commits being pushed. The upstream branch
+# is $FLATNIX_CHECK_BASE if set, else origin/development, else origin/main;
+# with no merge base, everything runs.
+#
+#   launcher/ (Rust, Cargo, rustfmt)     rs-lint unit-launcher
+#   launcher/profile.schema.json,
+#   docs/examples/                       json-lint unit-launcher unit-lib
+#   lib/                                 unit-lib
+#   db/                                  unit-db
+#   seccomp/                             unit-seccomp
+#   migrate/                             unit-migrate
+#   *.py, ruff.toml                      py-lint
+#   *.c, *.h, .clang-format              c-lint
+#   *.sh, shell shebangs                 sh-lint
+#   *.nix                                nix-lint flake-eval
+#   .github/                             actions-lint
+#   zypak/                               flake-eval (patches read at eval)
+#   flake.lock, nix/, justfile,
+#   .pre-commit-config.yaml, scripts/check-changed
+#                                        everything (they change the tools
+#                                        or the checks themselves)
+#   Markdown, licences, the probe's reference captures, dotfiles:
+#                                        hygiene only
+#   anything else, and any file in a top-level directory this script
+#   does not know (a new component)      everything
+#
+# hygiene (file hygiene, the VM test groups) always runs. FLATNIX_FULL_CHECK=1
+# runs everything (`just check`), as does any file this list does not know.
+# FLATNIX_CHECK_DRY_RUN=1 only prints what would run.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+just=${JUST:-just}
+
+full() {
+    echo "check-changed: $1: running everything (just check)"
+    [ -z "${FLATNIX_CHECK_DRY_RUN:-}" ] || exit 0
+    exec "$just" check
+}
+
+[ "${FLATNIX_FULL_CHECK:-}" != 1 ] || full "FLATNIX_FULL_CHECK=1"
+
+base=""
+for upstream in ${FLATNIX_CHECK_BASE:-origin/development origin/main}; do
+    if base=$(git merge-base HEAD "$upstream" 2>/dev/null); then
+        echo "check-changed: changes since the merge base with $upstream (${base:0:12})"
+        break
+    fi
+    base=""
+done
+[ -n "$base" ] || full "no merge base with ${FLATNIX_CHECK_BASE:-origin/development or origin/main}"
+
+# PRE_COMMIT_TO_REF: the commit pre-commit's pre-push hook is pushing
+# (not always HEAD: `git push origin other-branch`).
+files=$(
+    {
+        git diff --no-renames --name-only "$base" &&
+            git ls-files --others --exclude-standard &&
+            if [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
+                git diff --no-renames --name-only "$base...$PRE_COMMIT_TO_REF"
+            fi
+    } | sort -u
+) || full "could not list the changed files"
+
+declare -A want=([hygiene]=1)
+add() { for r in "$@"; do want[$r]=1; done; }
+
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    known=""
+    case "$f" in
+        flake.lock | nix/* | justfile | .pre-commit-config.yaml | scripts/check-changed)
+            full "$f changed"
+            ;;
+        # a new top-level directory may have tests of its own that no rule
+        # below runs (its *.py would otherwise only get py-lint)
+        */*)
+            case "${f%%/*}" in
+                .github | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
+                *) full "no rule for the directory of $f" ;;
+            esac
+            ;;
+    esac
+    case "$f" in
+        launcher/*.rs | launcher/Cargo.toml | launcher/Cargo.lock | launcher/rustfmt.toml | rustfmt.toml)
+            add rs-lint unit-launcher
+            known=1
+            ;;
+        launcher/profile.schema.json | docs/examples/*)
+            add json-lint unit-launcher unit-lib
+            known=1
+            ;;
+    esac
+    case "$f" in
+        lib/*)
+            add unit-lib
+            known=1
+            ;;
+        db/*)
+            add unit-db
+            known=1
+            ;;
+        seccomp/*)
+            add unit-seccomp
+            known=1
+            ;;
+        migrate/*)
+            add unit-migrate
+            known=1
+            ;;
+        .github/*)
+            add actions-lint
+            known=1
+            ;;
+        zypak/*)
+            # zypak/package.nix reads its patches at evaluation time
+            add flake-eval
+            known=1
+            ;;
+    esac
+    case "$f" in
+        *.py | ruff.toml)
+            add py-lint
+            known=1
+            ;;
+        *.c | *.h | .clang-format)
+            add c-lint
+            known=1
+            ;;
+        *.sh)
+            add sh-lint
+            known=1
+            ;;
+        *.nix)
+            add nix-lint flake-eval
+            known=1
+            ;;
+        # read by nothing but hygiene (which checks the VM test groups)
+        *.md | LICENSE | seccomp/COPYING.* | tests/probe/reference/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
+            known=1
+            ;;
+    esac
+    # a script without an extension: by its shebang
+    if [ -z "$known" ] && [ -f "$f" ] && [ "$(head -c2 "$f")" = "#!" ]; then
+        if head -n1 "$f" | grep -qE '^#!.*sh'; then
+            add sh-lint
+            known=1
+        fi
+    fi
+    [ -n "$known" ] || full "no rule for $f"
+done <<< "$files"
+
+# lint recipes first, in the order of `just lint`, then the unit tests
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate flake-eval)
+recipes=()
+for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
+# a rule naming a recipe missing from the order would drop it silently
+for r in "${!want[@]}"; do
+    [[ " ${order[*]} " == *" $r "* ]] || full "recipe $r is not in this script's order"
+done
+echo "check-changed: $(grep -c . <<< "$files" || true) changed files: just ${recipes[*]}"
+[ -z "${FLATNIX_CHECK_DRY_RUN:-}" ] || exit 0
+exec "$just" "${recipes[@]}"

@@ -55,6 +55,9 @@
           flathub-db = pkgs.callPackage ./db { };
           # The build-time wrapper builder (Python, stdlib only).
           mkprofile = pkgs.buildPackages.callPackage ./lib/mkprofile/package.nix { };
+          # Copies existing app data into ~/.var/app/<appId> (the modules
+          # install it with their app indexes; this one reads /etc/flatnix/apps.json).
+          flatnix-migrate = pkgs.callPackage ./migrate/package.nix { };
           # Rendered option docs (markdown + JSON) for both modules.
           options-doc = pkgs.callPackage ./modules/options-doc.nix { };
           # zypak + flatnix's entry into it (docs/spawn.md 6.1).
@@ -170,6 +173,8 @@
       devShells = forAllSystems (
         _system: pkgs: {
           default = pkgs.callPackage ./nix/devshell.nix { };
+          # cargo-fuzz for launcher/fuzz (`just fuzz`)
+          fuzz = pkgs.callPackage ./nix/fuzzshell.nix { };
         }
       );
 
