@@ -370,6 +370,12 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see Steam above); the
   other game launchers stay excluded for now; `steam-run` is sandboxed on
   request (`extraPackagesToWrap`).
+- The report flags non-FHS packages that ship dynamically linked 32-bit
+  programs while their profile has no multiarch grant (`CHECK: 32-bit
+  programs in the package`): without the multiarch seccomp filter those
+  programs die with `Bad system call`. The manifest lists them in
+  `compatPrograms`. Nothing is granted automatically, and the absence of
+  the `CHECK` proves nothing (docs/security-tradeoffs.md 1.3).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with

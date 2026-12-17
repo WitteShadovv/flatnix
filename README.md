@@ -653,7 +653,13 @@ The same gaps, with defaults and recommendations, are summarised in
   pressure-vessel-shaped relaunches). Setuid bwrap is refused by the module.
   [`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover.
 - **Seccomp on i386:** only x86_64, aarch64 and their multiarch filters are
-  pre-generated.
+  pre-generated. Outside FHS mode an app gets the multiarch filter only
+  from its Flathub metadata or your `permissions`; without it, seccomp
+  kills 32-bit programs (`Bad system call`). The report flags packages
+  that ship dynamically linked 32-bit programs without the grant
+  (`CHECK: 32-bit programs in the package`); 32-bit code that a launcher
+  downloads at run time is not seen
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 
 ## Status and roadmap
 

@@ -168,6 +168,17 @@ small DB in the same shape, used for edge cases.
   `CHECK`). A launcher whose `/init` cannot be found (none or several in
   its bubblewrap command) fails the build (`BuildError`). `fhs.enable = false` gives passthrough reason
   `fhs-disabled`.
+* 32-bit programs (docs/security-tradeoffs.md 1.3): for a non-FHS group
+  whose final features have no `multiarch` grant (after the user's
+  overrides, `multiarch` and `if:multiarch:*` alike), the manifest's
+  `compatPrograms` lists up to eight dynamically linked 32-bit programs
+  (`component.compat_program`: ELFCLASS32 of the 32-bit machine of
+  `flatpakInfo.arch`, `ET_EXEC` or `ET_DYN`, with a `PT_INTERP`) among
+  what the group runs (`ExecScanner.compat_programs`: its programs, the
+  exec targets of its wrappers, every ELF file of those programs' own
+  packages), with `cut` when there may be more; `null` when not searched.
+  The report says `CHECK` when the list is not empty. Report only: the
+  profile does not change.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized

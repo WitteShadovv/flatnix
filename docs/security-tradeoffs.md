@@ -211,21 +211,52 @@ process running as your user are trusted.
   x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families (`AF_ALG`, `AF_VSOCK`, `AF_PACKET`, ... reach the
   kernel). In FHS mode a multi-arch root turns it on, so a package's
-  metadata decides it. Filters for i386 hosts are not pre-generated.
+  metadata decides it. Outside FHS mode only the app's Flathub metadata or
+  your `permissions` turn it on. Without it, seccomp kills a process at its
+  first 32-bit system call. Filters for i386 hosts are not pre-generated.
 - **Risk.** A package with a multi-arch FHS root reaches socket families
   that the default filter blocks, as a Flathub app with `multiarch` does.
+  The other way round, a 32-bit program that runs without the filter
+  crashes.
 - **Default.** Multi-arch FHS roots get the `multiarch` filter; the report
-  says `CHECK`.
+  says `CHECK`. For other packages the build looks for dynamically linked
+  32-bit programs (32-bit ELF files for the 32-bit half of the host
+  architecture, i386 on x86_64 and 32-bit Arm on aarch64, with a program
+  interpreter) in what the app runs: its programs, the programs their
+  wrappers start, and every file of those programs' own packages. When
+  the profile has no multiarch grant, the report says `CHECK: 32-bit
+  programs in the package` and names up to eight of them. The search never
+  grants multiarch and never takes it away. Statically linked 32-bit
+  images (boot ROMs, boot loader images) and relocatable objects (boot
+  loader modules) do not count: the app does not run them as programs.
 - **Who is affected.** FHS packages with 32-bit libraries (Steam, and
-  `steam-run` when you sandbox it with `extraPackagesToWrap`); i386-only
-  systems (not supported).
-- **How to decide.** If the package does not need 32-bit programs, remove
-  it.
+  `steam-run` when you sandbox it with `extraPackagesToWrap`); other
+  packages that ship 32-bit programs without a multiarch grant (the report
+  names them); i386-only systems (not supported).
+- **How to decide.** If the package runs no 32-bit programs, remove the
+  multiarch grant (`--disallow=multiarch`). If it does run one, the
+  removal shows: that program dies with `Bad system call` (SIGSYS, exit
+  status 159). In FHS mode the root's 32-bit `ldconfig` then fails
+  silently and the 64-bit one builds the library cache (`mkFhsInit` in
+  `lib/wrapPackage.nix`), so 64-bit programs keep working. For a package
+  the report flags with `CHECK: 32-bit programs in the package`, add
+  `--allow=multiarch` only if those programs must run, since it also turns
+  off socket-family filtering. A missing `CHECK` proves nothing: game
+  launchers and Wine front ends download their 32-bit code at run time,
+  outside the package.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  for FHS packages that run no 32-bit code.
+  for FHS packages that run no 32-bit code;
+  `apps.<name>.permissions = [ "--allow=multiarch" ]` for a flagged
+  package whose 32-bit programs you use.
 - **Evidence.** README Known gaps ("FHS mode", "Seccomp on i386");
   [`seccomp/README.md`](../seccomp/README.md); `seccomp-filters`,
-  `seccomp-behaviour`, `vm-fhs-env` (a 32-bit program).
+  `seccomp-behaviour`; `vm-fhs-env` (with `--disallow=multiarch` a 32-bit
+  program exits with status 159 and the 64-bit `ldconfig` still builds the
+  cache); the lib check `compat32-report` (the `CHECK` names a dynamically
+  linked 32-bit program; none with `--allow=multiarch`, for a Flathub app
+  that declares multiarch, for a static 32-bit image or in FHS mode; the
+  profile is unchanged) and the unit tests `CompatPrograms` in
+  `lib/tests/test_mkprofile.py`.
 
 ---------------------------------------------------------------------------
 ## 2. Display

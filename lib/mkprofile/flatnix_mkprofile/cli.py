@@ -336,6 +336,7 @@ GROUP_KEYS = (
     "fhs",
     "hostTheming",
     "x11",
+    "compatPrograms",
     "landlock",
     "dynamicLauncher",
     "layers",
@@ -725,6 +726,17 @@ def _row_lines(r, spawn=None):
                 " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
                 ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
                 " 32-bit program runs"
+            )
+        compat = g.get("compatPrograms") or {}
+        if compat.get("programs"):
+            # docs/security-tradeoffs.md 1.3: positive evidence only
+            flags.append(
+                "CHECK: 32-bit programs in the package ({}{}); without multiarch,"
+                " seccomp kills them (Bad system call, SIGSYS); if they must run:"
+                ' apps.<name>.permissions = [ "--allow=multiarch" ], which also'
+                " turns off socket-family filtering (docs/security-tradeoffs.md 1.3)".format(
+                    ", ".join(compat["programs"]), ", ..." if compat.get("cut") else ""
+                )
             )
         if g.get("removedServices"):
             flags.append(

@@ -191,7 +191,11 @@ the same name: metadata `features=`, overrides, or `--allow=`):
 - Faithful to upstream, but important for wrappers: a non-multiarch x86_64
   filter kills processes that make i386 syscalls (libseccomp's bad-arch
   action). nixpkgs apps that ship i686 parts (Steam, Wine and similar) need
-  `multiarch` even if their Flathub metadata does not declare it.
+  `multiarch` even if their Flathub metadata does not declare it. The
+  report flags a package that ships dynamically linked 32-bit programs
+  without a multiarch grant (`CHECK: 32-bit programs in the package`,
+  `docs/security-tradeoffs.md` 1.3); it never adds the grant itself, and
+  32-bit code downloaded at run time is not seen.
 - Not ported because it is outside `setup_seccomp()`: Flatpak's
   `personality(PER_LINUX)` call before bwrap, and bwrap's own options such as
   `--unshare-user`, `--disable-userns` and `--die-with-parent`. The wrapper
