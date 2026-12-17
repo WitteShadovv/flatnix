@@ -196,7 +196,7 @@ pub fn parse(args: &[Vec<u8>]) -> Result<Request> {
             }
             ("--session-bus", None) | ("--a11y-bus", None) | ("--a11y-own-name", Some(_)) => {
                 return Err(refuse(format!(
-                    "{}: D-Bus access for sub-sandboxes is not supported (docs/spawn.md 5.2)",
+                    "{}: D-Bus access for sub-sandboxes is not supported (see \"Sandbox mode (`SANDBOX`; zypak)\" in docs/spawn.md)",
                     name_s
                 )));
             }

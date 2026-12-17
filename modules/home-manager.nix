@@ -329,7 +329,8 @@ in
                 security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
                 Spawn for flatnix apps, which is off: ${cfg.spawn.status}
                 (zypak starts Chromium's child processes through the
-                org.freedesktop.portal.Flatpak Spawn portal; docs/spawn.md 2.4).
+                org.freedesktop.portal.Flatpak Spawn portal; see "Mode A next
+                to a system Flatpak" in docs/spawn.md).
               '';
             }
           ]

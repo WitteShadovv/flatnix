@@ -505,7 +505,8 @@ let
             that start them in the sandbox `org.flatnix.cli.${name}`, with
             priority over an unwrapped copy of the same package in the same
             profile (an unwrapped copy in a profile earlier on `PATH`, such
-            as a per-user one, still wins; docs/cli-sandbox.md §6.1).
+            as a per-user one, still wins; see "Module options" in
+            docs/cli-sandbox.md).
             `null`: no programs, a sandbox for `flatnix-shell -s ${name}`
             only.
           '';
@@ -591,7 +592,8 @@ let
             `.envrc`), made read-only when they exist at launch, so the tool
             cannot get code run outside its sandbox through them. This
             built-in list is the one exception to flatnix's rule of no
-            per-tool knowledge (docs/cli-sandbox.md §2, §5.4).
+            per-tool knowledge (see "Read-only project paths" in
+            docs/cli-sandbox.md).
 
             A missing path is left alone: the tool can create it (list it in
             `projectReadOnly` to mask it). Paths are relative to the project
@@ -599,8 +601,8 @@ let
             prints a notice when it sees some). A symbolic link on the way
             refuses the launch. Set a shorter list to drop entries, or `[ ]`
             to turn the protection off (the report then flags the entry).
-            This is not a boundary: docs/cli-sandbox.md §4.3 lists what no
-            list of paths covers.
+            This is not a boundary: "Residual host escape: code you run
+            later" in docs/cli-sandbox.md lists what no list of paths covers.
           '';
         };
         homePerProject = mkOption {
@@ -832,7 +834,8 @@ let
           default = null;
           description = ''
             Which `org.freedesktop.portal.Flatpak` Spawn requests this app may
-            make (profile `options.spawn`, docs/spawn.md 5.1): `none`,
+            make (profile `options.spawn`; see "Who may spawn what" in
+            docs/spawn.md): `none`,
             `sandbox` (sub-sandboxes only, each strictly narrower than the
             app; `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches
             of the app itself with the same permissions, optionally with its
@@ -856,7 +859,8 @@ let
           default = null;
           description = ''
             What happens to Chromium's own sandbox for this app, if it is a
-            Chromium-family browser or an Electron app (docs/spawn.md 6.4):
+            Chromium-family browser or an Electron app (see "Policy and
+            option" in docs/spawn.md):
             `zypak`, `disabled` or `unsandboxed-app`; see
             `security.flatnix.chromiumSandbox`. `null` uses that global
             setting for the app's kind.
@@ -906,7 +910,8 @@ let
             (`org.freedesktop.portal.Desktop`,
             `org.freedesktop.background.Monitor`, or a wildcard over them)
             is lowered to `see` with a warning, and an app ID that covers
-            one does not start (architecture.md §6.7). The report marks an
+            one does not start (see "D-Bus proxy" in docs/architecture.md).
+            The report marks an
             app that opts in with a `CHECK`.
           '';
         };
@@ -1148,7 +1153,8 @@ in
           with the evidence.
 
           A desktop component is detected from generic signals, never from
-          program names (docs/architecture.md 5.1.1): its programs (and the
+          program names (see "Desktop components" in
+          docs/architecture.md): its programs (and the
           wrapper chains and libraries of its own) carry the client code of
           privileged Wayland protocols of at least two kinds (layer shell,
           session lock, window management, screen capture, output control,
@@ -1183,7 +1189,8 @@ in
       description = ''
         Launcher packages (nothing but desktop entries) that this
         configuration wrote, compared by store path. Their entries are
-        trusted like the configuration itself (docs/architecture.md 5.1.2):
+        trusted like the configuration itself (see "Launcher-only packages"
+        in docs/architecture.md):
         one that starts an app's program takes that app's identity and
         permissions whatever its arguments and actions, one that starts a
         script or small helper without an app identity, or a program from
@@ -1517,15 +1524,16 @@ in
       {
         type = types.bool;
         description = ''
-          Experimental (docs/roadmap-v2.md section 5): at every launch, merge
+          Experimental (see "Per-user permission overrides (`flatpak
+          override`, Flatseal)" in docs/roadmap-v2.md): at every launch, merge
           `/etc/flatnix/overrides/{global,<appId>}` and
           `$XDG_DATA_HOME/flatnix/overrides/{global,<appId>}` (the
           `flatpak override` keyfile format) over the profile's permissions.
           The files can grant as well as restrict. The user directory is
           hidden from every sandbox whether or not this is enabled; an app
           with read-write `home` or `xdg-data` can still replace a parent
-          directory and plant files there (docs/roadmap-v2.md section 5,
-          "Limit of the mask"), so enable this only if no sandboxed app you
+          directory and plant files there (the "Limit of the mask" item of
+          "flatnix design" in docs/roadmap-v2.md), so enable this only if no sandboxed app you
           distrust has such a grant.
         '';
       }
@@ -1613,7 +1621,8 @@ in
                   owns it. Unless you choose, flatnix gives way: its own
                   service is not installed, Flatpak is untouched, Spawn for
                   flatnix apps is off (`spawn.available = false`) and a
-                  warning says what that affects (docs/spawn.md 2.4). Set
+                  warning says what that affects (see "Mode A next to a
+                  system Flatpak" in docs/spawn.md). Set
                   `spawn.interceptFlatpakPortal = true` to get Spawn through
                   the system's portal, or `spawn.enable = false` to silence
                   the warning. Setting this to `true` explicitly next to
@@ -1626,7 +1635,8 @@ in
                   If it finds one, flatnix gives way: its D-Bus service file
                   is removed again, Flatpak is untouched, Spawn for flatnix
                   apps is off and activation prints a warning that says what
-                  that affects (docs/spawn.md 2.4). Set
+                  that affects (see "Mode A next to a system Flatpak" in
+                  docs/spawn.md). Set
                   `spawn.interceptFlatpakPortal = true` (plus
                   `spawn.realFlatpak`) to get Spawn anyway, or
                   `spawn.enable = false` to silence the warning. Setting this
@@ -1678,7 +1688,7 @@ in
             (also relaunches; Flatpak parity). Grant Spawn per app instead:
             Flatpak has no permission for it, so nothing tells which app
             needs it, and relaunches (`all`, e.g. Steam's pressure-vessel)
-            in particular (docs/spawn.md 5.1).
+            in particular (see "Who may spawn what" in docs/spawn.md).
           '';
         }
         // dflt [ "spawn" "defaultAccess" ] "none" null
@@ -1703,7 +1713,8 @@ in
         description = ''
           Read-only: whether Spawn for flatnix apps is wired (`enable` and
           `spawn.enable` on, and, on NixOS, not given way to a system
-          Flatpak: docs/spawn.md 2.4). Features that depend on Spawn read
+          Flatpak: see "Mode A next to a system Flatpak" in docs/spawn.md).
+          Features that depend on Spawn read
           this, not `spawn.enable`. ${
             if isNixOS then
               ""
@@ -1751,7 +1762,7 @@ in
           wrapped at all (build-time passthrough, reason
           `chromium-own-sandbox`), so Chromium's own sandbox works on the
           host; the report marks it `CHECK`. `null` (default): automatic,
-          see docs/spawn.md 6.4.
+          see "Policy and option" in docs/spawn.md.
         '';
       in
       {
@@ -1781,7 +1792,7 @@ in
 
     zypakPackage =
       pkgOpt "zypakPackage" ../zypak/package.nix "flatnix.packages.\${system}.zypak"
-        "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md 6.1).";
+        "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md).";
 
     hostTheming = mkOption (
       {

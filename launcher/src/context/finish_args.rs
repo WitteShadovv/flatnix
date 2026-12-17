@@ -222,7 +222,10 @@ impl Context {
             }
             "usb-list" => self.add_usb_list(value)?,
             other => {
-                return Err(format!("unsupported option --{} (see docs/interfaces.md 5.3)", other));
+                return Err(format!(
+                    "unsupported option --{} (see \"Accepted finish-args (for `permissions`)\" in docs/interfaces.md)",
+                    other
+                ));
             }
         }
         Ok(())
