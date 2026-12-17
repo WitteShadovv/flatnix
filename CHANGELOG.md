@@ -155,9 +155,9 @@ The first release (v1). Everything below is new.
   without Landlock warns on stderr and names the cause: Landlock is built
   in but missing from `lsm=` (on NixOS, from `security.lsm`), the kernel
   has no Landlock syscalls (built without `CONFIG_SECURITY_LANDLOCK`, or
-  a seccomp filter blocks them), or another probe error. Before, `auto`
-  logged only a debug line, so missing IPC scoping went unnoticed. On
-  older kernels it is still a debug line. The errors of `require` and of
+  a seccomp filter blocks them), or another probe error. On older
+  kernels, where running without Landlock is the normal case, it is a
+  debug line. The errors of `require` and of
   `x11 = "deny"` with the network name the same cause, and
   `landlock = "off"` silences the warning (security-tradeoffs.md 1.2;
   `vm-landlock-unavailable`).

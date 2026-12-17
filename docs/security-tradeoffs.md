@@ -202,13 +202,14 @@ Options are under `security.flatnix`.
   or a seccomp filter of a container or outer sandbox blocks them), or
   the probe failed with another error. On older kernels, where running
   without Landlock is Flatpak's behaviour, the launcher logs a debug line
-  only. A setuid `bwrap` warns as before. The errors of `require` and of
+  only. A setuid `bwrap` always warns. The errors of `require` and of
   `x11 = "deny"` (below) name the same cause. `landlock = "off"` is
   silent. Sub-sandboxes started through Spawn log at debug level, because
   the app's own launch already warned. The launcher also warns at each
-  launch when the X11 policy withheld X11, the app has the network, `DISPLAY` is local and no
-  scope applies. Under `x11 = "deny"` an app with the network refuses to
-  start without Landlock: `auto` acts as `require` (exit 126). The report
+  launch when the X11 policy withheld X11, the app has the network,
+  `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
+  with the network refuses to start without Landlock: `auto` acts as
+  `require` (exit 126). The report
   marks `landlock = "off"` with a `CHECK`.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. Apps that rely on
