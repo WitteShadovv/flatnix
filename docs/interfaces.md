@@ -653,6 +653,7 @@ Top-level keys of `report.json`:
 |---|---|---|
 | `schemaVersion` | `1` | |
 | `spawn` | `{ available, status }`: the module's Spawn availability (`spawn.available`, `spawn.status`; spawn.md §2.4) | first line `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
+| `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `packages` | one entry per candidate package, with its groups | one block per package |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | the groups are marked `NOTE`; the list is repeated at the end |
@@ -682,6 +683,12 @@ Other markings in `report.txt`:
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
   Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
   covers every app.
+- Groups with `apps.<name>.dynamicLauncher` are marked `CHECK:
+  DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)`. While
+  the `flatpak` shim does not serve flatnix apps (`flatpakShim.active` is
+  false), the same line adds that the launchers the app installs do not
+  start, or start a Flatpak of the same ID
+  (security-tradeoffs.md §3.1).
 - Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage? }` or
   null), marked `NOTE` (updates.md §3).
 

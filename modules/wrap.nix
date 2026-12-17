@@ -134,14 +134,20 @@ let
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
 
-  # Spawn availability for the report only (`spawn.available`/`status`,
-  # docs/spawn.md 2.4); not part of wrapCfg's profile inputs, so it never
-  # changes a wrapper.
+  # Spawn availability (`spawn.available`/`status`, docs/spawn.md 2.4) and
+  # whether the `flatpak` shim serves flatnix apps (`flatpakShim.active`,
+  # docs/security-tradeoffs.md 3.1) for the report only; not part of
+  # wrapCfg's profile inputs, so they never change a wrapper.
   reportCfg =
     wrapCfg
     // lib.optionalAttrs (cfg.spawn ? available) {
       spawn = {
         inherit (cfg.spawn) available status;
+      };
+    }
+    // lib.optionalAttrs (cfg.flatpakShim ? active) {
+      flatpakShim = {
+        inherit (cfg.flatpakShim) active;
       };
     }
     // {

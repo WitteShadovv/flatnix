@@ -355,16 +355,27 @@ Options are under `security.flatnix`.
 - **Why.** Defence in depth: with the portal, an app can add menu entries
   that start it again later.
 - **Risk.** With the option, the app can add menu entries that run
-  `flatpak run` of itself, which the `flatpak` shim serves (3.5). An app
-  with `--socket=session-bus` reaches the portal either way. flatnix never
-  takes that grant from Flathub (4.3).
+  `flatpak run` of itself. The `flatpak` shim serves them (3.5). Without
+  the shim these lines reach the real `flatpak`: they do not start, or they
+  run under an installed Flatpak of the same ID with that Flatpak's
+  permissions (4.5). Those permissions can include grants that flatnix
+  withholds (4.3). The build then warns and names the apps that have the
+  option, also after an explicit `flatpakShim.enable = false`, and their
+  report `CHECK` line says that the shim is off. The warning flags a
+  configuration whose launchers do not work. It does not close the route:
+  a compromised flatnix app reaches a same-ID Flatpak through the shared
+  data directory anyway (4.5) and, while the shim is off, through the
+  Background portal, which needs no flatnix option (3.5). An app with `--socket=session-bus`
+  reaches the portal either way. flatnix never takes that grant from
+  Flathub (4.3).
 - **Default.** Off for every app. No Flathub app in the database has a
   grant that the rule above lowers.
 - **Who is affected.** Apps that add their own menu entries (a browser's
   "install as app", game or shortcut launchers): they report that the
   portal refused. A wildcard grant loses `talk` to the other names it
   covers, which then need their own grant.
-- **How to decide.** Turn it on only for an app whose launchers you want.
+- **How to decide.** Turn it on only for an app whose launchers you want,
+  and only while the `flatpak` shim is on (3.5).
 - **Recommended.** Leave it off, and set it per app.
 - **Evidence.** [The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in);
   [architecture.md §6.7](architecture.md#67-d-bus-proxy). Unit tests in
@@ -372,7 +383,11 @@ Options are under `security.flatnix`.
   grant tests) and `launcher/src/profile.rs`
   (`dynamic_launcher_default_off`). Check: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
-  "an installed launcher starts the app sandboxed").
+  "an installed launcher starts the app sandboxed"). `eval-flatpak-shim`
+  checks the build warning with the shim off (unset next to Flatpak, and
+  `false` with and without Flatpak), its absence with the shim on, and the
+  Home Manager cases. `test_report_dynamic_launcher_shim_off` in
+  `lib/tests/test_mkprofile.py` checks the report line.
 
 ### 3.2 Spawn: on by default, and what happens next to Flatpak
 
@@ -552,8 +567,16 @@ Options are under `security.flatnix`.
     `--cwd=` and the other per-run options are refused too.
   - Next to a real Flatpak the shim is off by default. The portal-written
     lines of flatnix apps then reach the real `flatpak` and fail, or start
-    a real Flatpak app of the same ID, and the real `flatpak` runs them
-    without the shim's checks.
+    a real Flatpak app of the same ID with that Flatpak's permissions and
+    the command and arguments that the flatnix app chose. The real
+    `flatpak` runs them without the shim's checks. The Background portal
+    needs only the portal's own consent, not a flatnix option, and its
+    permission store is shared with the same-ID Flatpak (4.5).
+    DynamicLauncher needs `apps.<name>.dynamicLauncher` (3.1). While the
+    shim is off, the build warns and names the apps that have it. The
+    shim only binds these lines to the app they were written for. What
+    removes the route is 4.5's recommendation: one installation per app,
+    or another ID with `apps.<name>.appId`.
   - Standalone Home Manager: the shim is in `~/.nix-profile/bin`. Where the
     systemd user manager's `PATH` does not have it first, the lines reach
     another `flatpak`; activation warns.
@@ -567,7 +590,9 @@ Options are under `security.flatnix`.
   Flatpak.
 - **How to decide.** Next to Flatpak, set `flatpakShim.enable = true` if the
   autostart entries and launchers of flatnix apps should work. Set it to
-  `false` to silence the warning if they need not.
+  `false` to silence the warning if they need not. With `false`, apps
+  with `dynamicLauncher = true` still get a warning: remove the option from
+  them too.
 - **Recommended.** The default without Flatpak; `true` next to Flatpak.
   Standalone Home Manager on another distribution: put `~/.nix-profile/bin`
   first in the user manager's `PATH` (`~/.config/environment.d/`).
@@ -744,6 +769,13 @@ Options are under `security.flatnix`.
   compromised flatnix build can affect the Flatpak's data, and the other
   way round. Permissions granted through portals to one apply to the
   other. The document portal answers from the Flatpak's metadata (6.4).
+  While the `flatpak` shim is off (3.5), the autostart entries and
+  launchers that the portals write for the flatnix app start the Flatpak
+  instead, with the Flatpak's permissions and the command and arguments
+  the flatnix app chose. Those permissions can include grants that flatnix
+  withholds (4.3). The shim binds these lines to the flatnix app; one
+  installation per app, or another ID, removes the route, as it removes
+  the shared data directory.
 - **Default.** Shared for Flathub-matched apps.
 - **Who is affected.** Users who install the same app both through Nix and
   through Flatpak.
@@ -755,9 +787,11 @@ Options are under `security.flatnix`.
 - **Recommended.** One installation per app.
 - **Evidence.** [Same app ID as an installed Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak); the
   refusal is in `launcher/src/run/mod.rs`. Check: `vm-strict` ("an app ID
-  of an installed Flatpak is refused"). No test covers a flatnix app next
-  to an installed Flatpak of the same Flathub ID. Open items in
-  [`TODO.md`](../TODO.md): an isolation switch and that coexistence test.
+  of an installed Flatpak is refused"). `eval-flatpak-shim` checks the
+  build warning that names DynamicLauncher apps while the shim is off. No
+  test covers a flatnix app next to an installed Flatpak of the same
+  Flathub ID. Open items in [`TODO.md`](../TODO.md): an isolation switch
+  and that coexistence test.
 
 ### 4.6 Flatpak override files: restrictions only, fail closed
 

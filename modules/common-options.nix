@@ -907,7 +907,12 @@ let
             `org.freedesktop.background.Monitor`, or a wildcard over them)
             is lowered to `see` with a warning, and an app ID that covers
             one does not start (architecture.md §6.7). The report marks an
-            app that opts in with a `CHECK`.
+            app that opts in with a `CHECK`. The launchers start the app
+            only through the `flatpak` shim (`flatpakShim`): while it does
+            not serve flatnix apps, a warning names every app with this
+            option, because its launchers then do not start, or start an
+            installed Flatpak of the same ID with that Flatpak's
+            permissions.
           '';
         };
         allowUserNamespaces = mkOption {
