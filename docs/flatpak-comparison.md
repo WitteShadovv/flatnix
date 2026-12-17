@@ -534,9 +534,9 @@ the nixpkgs build with flatnix.
 
 Versions compared:
 
-- flatnix: the `development` branch as of 2026-12-17. Line numbers in the
-  Evidence column (such as `run/mod.rs:508`) were taken at commit `dbcd602`
-  and may have moved since; the file and function names are current.
+- flatnix: the `development` branch. Line numbers in the Evidence column
+  (such as `run/mod.rs:508`) were taken at commit `dbcd602` and may have
+  moved since; the file and function names are current.
 - Flatpak 1.18.6: the installed binary, used for `flatpak --help` and the
   probe runs in [`tests/probe/PARITY.md`](../tests/probe/PARITY.md).
   Source line numbers refer to a Flatpak 1.19.5-dev checkout

@@ -297,12 +297,12 @@ Options are under `security.flatnix`.
      store path changes with most nixpkgs updates, so the profile either
      names the current path and must be updated after such an update, or
      matches a glob such as `/nix/store/*/bin/bwrap`.
-- **Why.** A setuid bwrap needs no user namespaces, and flatnix refuses
-  it. With a setuid bwrap the sandbox gets no user namespace of its own,
-  so `--disable-userns` cannot be used and only the seccomp filter blocks
-  nested user namespaces. A setuid binary is also attack surface for
-  every local user. The modules accept only a `tools.bwrap` that is a
-  plain store path (invariant I4).
+- **Why.** A setuid bwrap needs no user namespaces, but the modules do
+  not use one: they accept only a `tools.bwrap` that is a plain store
+  path, and the Nix store holds no setuid files. With a setuid bwrap the
+  launcher cannot pass `--disable-userns` (invariant I4), so only the
+  seccomp filter blocks nested user namespaces. A setuid binary is also
+  attack surface for every local user.
 - **Risk.** Option 1 gives every program on the machine, sandboxed or
   not, unprivileged user namespaces again. That is the kernel attack
   surface Ubuntu's restriction removes, and the state NixOS and most
@@ -340,7 +340,8 @@ Options are under `security.flatnix`.
 - **Evidence.** Invariant I4 in
   [architecture.md §1](architecture.md#1-goal-and-threat-model); the
   `tools.bwrap` check (`toolErrors` in `modules/common-options.nix`, used
-  by `modules/wrap.nix`); the setuid check in `launcher/src/run/mod.rs`;
+  by `modules/wrap.nix`); `bwrap_unprivileged` in `launcher/src/run/mod.rs`, which detects a
+  setuid bwrap;
   [`CONTRIBUTING.md`](../CONTRIBUTING.md) (the same sysctl for the
   seccomp unit tests). Not tested: no CI job runs on Ubuntu or with the
   restriction on.
