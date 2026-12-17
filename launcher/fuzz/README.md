@@ -38,7 +38,7 @@ input.
 | `finish_args` | `parse_finish_args` (mostly well-formed options) | the same round trips |
 | `filesystem` | `parse_filesystem` | the result is normalised (no `..`, `//`, `/`); `unparse_filesystem_flags` parses back to it |
 | `profile` | `Profile::from_json` (seeded with docs/examples) | a valid profile serialises back to itself; its permissions survive the round trips |
-| `shim_argv` | `shim::parse_run` (`flatpak run …` argv) | a valid app ID; the app's arguments are the argv's tail and reach flatnix-run only after `--` |
+| `shim_argv` | `shim::classify` and `parse_run_options` (`flatpak run …` argv) | a valid app ID; the app's arguments are the argv's tail and reach flatnix-run only after `--` |
 | `dbus_message` | `dbus::parse_message` (bytes from the bus) | no panic, bounded recursion; the body matches its signature |
 | `dbus_roundtrip` | `dbus::marshal_call` then `parse_message` | typed values of every D-Bus type (nested, variants) read back |
 | `dbus_address` | `dbus::parse_address` | no panic; a fully %-escaped `unix:path=` gives its bytes back |

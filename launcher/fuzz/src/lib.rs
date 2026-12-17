@@ -9,14 +9,19 @@ use flatnix::context::{self, parse_filesystem, unparse_filesystem_flags, Context
 use flatnix::dbus::{self, Value};
 use flatnix::keyfile::{self, KeyFile};
 use flatnix::profile::Profile;
-use flatnix::shim::{self, ParseError};
+use flatnix::shim::{self, Invocation};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::sync::OnceLock;
 
 pub mod glib;
 #[cfg(feature = "glib")]
 pub mod glib_ffi;
 
 // ---------------------------------------------------------------- keyfile
+
+/// A key file's groups, each with its keys and their raw values.
+type KeyFileShape = Vec<(String, Vec<(String, Option<String>)>)>;
 
 /// Any text: the parser and the getters must not panic, and what
 /// `to_data` writes must parse back to the same key file.
@@ -32,7 +37,7 @@ pub fn keyfile(data: &[u8]) {
     // A raw value that ends in `\r` loses it: `to_data` ends the line with
     // `\n`, and a reader drops a `\r` before it (GLib's format does the same).
     let again = KeyFile::parse(&kf.to_data());
-    let shape = |k: &KeyFile| -> Vec<(String, Vec<(String, Option<String>)>)> {
+    let shape = |k: &KeyFile| -> KeyFileShape {
         k.groups()
             .map(|g| {
                 let kv = k
@@ -606,22 +611,55 @@ pub fn profile(data: &[u8]) {
 
 // ---------------------------------------------------------------- shim
 
-/// `flatpak run` argv: no panic, a valid app id, the app's arguments are
-/// the argv's tail, and flatnix-run gets them after `--` only.
+/// The profile `run` options are checked against (a docs/examples profile).
+fn shim_profile() -> &'static Profile {
+    static P: OnceLock<Profile> = OnceLock::new();
+    P.get_or_init(|| {
+        Profile::from_json(include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json"))
+            .expect("the example profile is valid")
+    })
+}
+
+/// `flatpak` argv: no panic; a `run` has a valid app id, the app's
+/// arguments are the argv's tail, its options come between `run` and the
+/// app ref, and flatnix-run gets the arguments after `--` (and the
+/// command) only. Random strings seldom make a `run` of a valid app id,
+/// so the same strings are also tried as the options (those starting with
+/// `-`) and the arguments of a `run` of the example profile's app.
 pub fn shim_argv(argv: Vec<String>) {
-    match shim::parse_run(&argv) {
-        Err(ParseError::NotRun) => assert_ne!(argv.first().map(String::as_str), Some("run")),
-        Err(_) => {}
-        Ok(r) => {
-            assert_eq!(argv[0], "run");
-            assert!(context::is_valid_app_id(&r.app_id), "{:?}", r.app_id);
-            assert!(argv.ends_with(&r.args), "{:?} {:?}", argv, r.args);
-            let out = shim::flatnix_run_argv(&r, "/p.json", &["/nix/store/x/bin/x".to_string()]);
-            let dd = out.iter().position(|a| a == "--").expect("no --");
-            assert!(dd <= 3, "{:?}", out);
-            assert!(out.ends_with(&r.args), "{:?}", out);
-        }
+    let argv: Vec<OsString> = argv.into_iter().map(OsString::from).collect();
+    shim_invocation(&argv);
+    let mut run: Vec<OsString> = vec!["run".into()];
+    run.extend(argv.iter().filter(|a| a.as_encoded_bytes().starts_with(b"-")).cloned());
+    run.push(shim_profile().app_id.clone().into());
+    run.extend(argv);
+    assert!(shim_invocation(&run), "{:?}", run);
+}
+
+/// The checks of `shim_argv` for one argv; whether it was a `run`.
+fn shim_invocation(argv: &[OsString]) -> bool {
+    let Invocation::Run(r) = shim::classify(argv) else {
+        return false;
+    };
+    assert!(argv.iter().any(|a| a == "run"), "{:?}", argv);
+    assert!(context::is_valid_app_id(&r.app_id), "{:?}", r.app_id);
+    assert!(argv.ends_with(&r.args), "{:?} {:?}", argv, r.args);
+    assert!(
+        r.options.iter().all(|o| o.as_encoded_bytes().starts_with(b"-")),
+        "{:?}",
+        r.options
+    );
+    let profile = shim_profile();
+    let Ok(opts) = shim::parse_run_options(&r, profile) else {
+        return true;
+    };
+    let out = shim::flatnix_run_argv("/p.json", &opts, &r.args, profile);
+    assert_eq!(out[..3], ["--profile", "/p.json", "--"], "{:?}", out);
+    if let Some(c) = &opts.command {
+        assert_eq!(out[3], c.as_str(), "{:?}", out);
     }
+    assert!(out.ends_with(&r.args), "{:?}", out);
+    true
 }
 
 // ---------------------------------------------------------------- D-Bus
