@@ -61,12 +61,16 @@ let
   # one exits at once, one never writes the sync byte (it keeps the sync fd
   # open; the launcher sets SIGTERM to ignored for the proxy, so it is
   # stopped with SIGKILL). The waiting process is a shell named
-  # vmtest-proxy-hang: coreutils is one binary that picks the tool by
-  # argv[0], so `exec -a` on sleep would end it at once.
+  # vmtest-proxy-hang that blocks in its builtin `read` on a FIFO it holds
+  # open for writing as well: no child process (bwrap's init would wait for
+  # an orphaned one, so the proxy's bwrap would outlive the proxy), and no
+  # `exec -a` on coreutils, which picks its tool by argv[0].
   failProxy = pkgs.writeShellScript "vmtest-proxy-fail" "exit 1";
   hangProxy = pkgs.writeShellScript "vmtest-proxy-hang" ''
+    fifo=/tmp/vmtest-proxy-hang.fifo
+    rm -f "$fifo" && ${pkgs.coreutils}/bin/mkfifo "$fifo"
     echo started > /tmp/vmtest-proxy-hang.started
-    exec -a vmtest-proxy-hang ${pkgs.bash}/bin/bash -c 'while :; do ${pkgs.coreutils}/bin/sleep 1000; done'
+    exec -a vmtest-proxy-hang ${pkgs.bash}/bin/bash -c 'read -r _ <> "$1"' vmtest-proxy-hang "$fifo"
   '';
 in
 {
