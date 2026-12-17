@@ -165,7 +165,12 @@ flake-eval:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
 
+# (the dry-run launches of launcher/tests/run_refusals_cli.rs need real
+# seccomp filters)
 unit-launcher:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
     cargo test --manifest-path launcher/Cargo.toml
     cargo test --manifest-path launcher/Cargo.toml --features probe-hook
 
