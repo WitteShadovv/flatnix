@@ -7,7 +7,7 @@ import re
 import shlex
 from typing import Any
 
-CFG: dict[str, Any] = json.loads(CFG_JSON)  # noqa: F821
+CFG: dict[str, Any] = json.loads(CFG_JSON)
 UID: int = CFG["uid"]
 HOME: str = CFG["home"]
 RUNTIME: str = f"/run/user/{UID}"
@@ -180,7 +180,7 @@ FORBIDDEN_HOST_SOCKETS: dict[str, str] = {
 
 
 def sh(cmd: str) -> str:
-    return machine.succeed(cmd)  # noqa: F821
+    return machine.succeed(cmd)
 
 
 def as_alice(cmd: str) -> str:
@@ -190,15 +190,15 @@ def as_alice(cmd: str) -> str:
 
 
 def alice(cmd: str) -> str:
-    return machine.succeed(as_alice(cmd))  # noqa: F821
+    return machine.succeed(as_alice(cmd))
 
 
 def alice_run(cmd: str, err_file: str) -> str:
     """Run `cmd` as alice with stderr to `err_file`; on failure the error
     includes the stderr (flatnix-run's own diagnostics, exit 125-127)."""
-    status, out = machine.execute(as_alice(f"{cmd} 2>{err_file}"))  # noqa: F821
+    status, out = machine.execute(as_alice(f"{cmd} 2>{err_file}"))
     if status != 0:
-        err = machine.execute(f"cat {err_file}")[1]  # noqa: F821
+        err = machine.execute(f"cat {err_file}")[1]
         raise AssertionError(
             f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}"
         )
@@ -248,6 +248,20 @@ def wait_gone(fn: Any, timeout: float = 30) -> list[Any]:
     return left
 
 
+def report_entries(text: str) -> list[str]:
+    """report.txt with each logical line on one line: a line indented by 2,
+    6 or 8+ columns (a wrapped continuation, or a group's CHECK/NOTE line)
+    joins the line above it with one space (lib/tests/report-entries.awk)."""
+    out: list[str] = []
+    for ln in text.splitlines():
+        ind = len(ln) - len(ln.lstrip(" "))
+        if out and ln.strip() and (ind in (2, 6) or ind >= 8):
+            out[-1] += " " + ln.strip()
+        else:
+            out.append(ln)
+    return out
+
+
 def wrapper_script(bin_path: str) -> tuple[str, str, str]:
     """Parse a wrapped bin/ entry: (flatnix-run path, profile path, original program)."""
     text = sh(f"cat {shlex.quote(bin_path)}")
@@ -294,7 +308,7 @@ def host_closures() -> set[str]:
     # security.flatnix.extraHostClosureRoots (taken from the node config)
     extra = set(CFG.get("extraHostClosureRoots", []))
     roots = expected_host_roots() | extra
-    if machine.execute("test -e /etc/flatnix/host.json")[0] == 0:  # noqa: F821
+    if machine.execute("test -e /etc/flatnix/host.json")[0] == 0:
         idx = read_json("/etc/flatnix/host.json")
         listed = set(idx.get("closures", {}))
         check(
@@ -709,7 +723,7 @@ def check_bwrap_argv(
                 a[1] != "/.flatpak-info" and not under(a[1], "/run/flatpak/.flatpak"),
                 f"--chmod {a[0]} {a[1]}",
             )
-    machine.log(f"dry run: {n_store} store binds, {len(ops)} options")  # noqa: F821
+    machine.log(f"dry run: {n_store} store binds, {len(ops)} options")
 
 
 # ---------------------------------------------------------------- session
@@ -736,13 +750,13 @@ def start_session(control: bool = True) -> None:
         "systemctl --user start vmtest-listener.service vmtest-hostsecret.service "
         "vmtest-sway.service"
     )
-    machine.wait_until_succeeds(  # noqa: F821
+    machine.wait_until_succeeds(
         as_alice('test -n "$WAYLAND_DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"'),
         timeout=60,
     )
     alice("systemctl --user start vmtest-session.target")
     wl = alice("echo $WAYLAND_DISPLAY").strip()
-    machine.log(f"headless sway is up on {wl}")  # noqa: F821
+    machine.log(f"headless sway is up on {wl}")
     # The compositor must offer wp_security_context_manager_v1, else the
     # sandboxed tests below silently test the fallback (raw socket) path.
     globals_ = alice(f"{CFG['waylandInfo']}")
@@ -755,7 +769,7 @@ def start_session(control: bool = True) -> None:
         f"{CFG['gdbus']} call --session --dest org.flatnix.HostSecret --object-path / "
         "--method org.freedesktop.DBus.Peer.Ping"
     )
-    machine.wait_until_succeeds(  # noqa: F821
+    machine.wait_until_succeeds(
         as_alice(
             f'{CFG["python"]} -I -c "import socket; '
             f"socket.create_connection(('127.0.0.1', {CFG['port']}), 3)\""
@@ -821,7 +835,7 @@ def start_session(control: bool = True) -> None:
         ctl["env"].get("VMTEST_BASH_ENV_RAN") == "1",
         "BASH_ENV hook did not fire in the host control run",
     )
-    machine.log(f"host control: BecomeMonitor -> {ctl.get('become_monitor')}")  # noqa: F821
+    machine.log(f"host control: BecomeMonitor -> {ctl.get('become_monitor')}")
     check(ctl["host_tcp"] == "OK", f"host cannot reach its own listener: {ctl['host_tcp']}")
     p = ctl["paths"]
     for f in (
@@ -842,8 +856,8 @@ def start_session(control: bool = True) -> None:
             any(under(e, q) for e in hv for q in HOST_SEARCH_PREFIXES),
             f"host {var} has no profile entry (control for the sandbox check): {hv}",
         )
-    machine.log(f"host control: unshare(CLONE_NEWUSER) -> {ctl['unshare_newuser']}")  # noqa: F821
-    machine.log(f"host control: activatable names {ctl.get('list_activatable_names')}")  # noqa: F821
+    machine.log(f"host control: unshare(CLONE_NEWUSER) -> {ctl['unshare_newuser']}")
+    machine.log(f"host control: activatable names {ctl.get('list_activatable_names')}")
 
 
 def check_portal_environment() -> None:
@@ -855,7 +869,7 @@ def check_portal_environment() -> None:
     dirs = next(
         (ln.split("=", 1)[1] for ln in env.splitlines() if ln.startswith("XDG_DATA_DIRS=")), ""
     )
-    machine.log(f"xdg-desktop-portal XDG_DATA_DIRS={dirs}")  # noqa: F821
+    machine.log(f"xdg-desktop-portal XDG_DATA_DIRS={dirs}")
     for want in ("/run/current-system/sw/share", f"/etc/profiles/per-user/{CFG['user']}/share"):
         check(want in dirs.split(":"), f"portal XDG_DATA_DIRS lacks {want}: {dirs!r}")
 
@@ -1107,7 +1121,7 @@ def check_common_sandbox(
     ):
         check(not paths[f]["exists"], f"{f} visible in the sandbox")
 
-    # closure-only /nix/store (I5)
+    # only the closure in /nix/store (I5)
     store = res["nix_store"]
     check(isinstance(store, list), f"/nix/store unreadable: {store}")
     forbidden = {p.split("/")[3] for p in forbidden_store_roots()}
@@ -1125,7 +1139,7 @@ def check_common_sandbox(
     )
     check(CFG["hello"].split("/")[3] not in store, "unrelated store path (hello) visible")
     host_count = int(sh("ls /nix/store | wc -l").strip())
-    machine.log(f"sandbox sees {len(store)} of {host_count} store entries")  # noqa: F821
+    machine.log(f"sandbox sees {len(store)} of {host_count} store entries")
     for p in (
         "/run/current-system",
         "/run/wrappers",
@@ -1446,9 +1460,9 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
     cmd = checker_cmd(bin_path, "--hold-file vmtest-release")
     sh(f"{as_alice(cmd)} >/tmp/vmtest-hold.json 2>/tmp/vmtest-hold.err &")
     try:
-        machine.wait_until_succeeds("grep -q HOLDING /tmp/vmtest-hold.err", timeout=90)  # noqa: F821
+        machine.wait_until_succeeds("grep -q HOLDING /tmp/vmtest-hold.err", timeout=90)
     except Exception as e:
-        err = machine.execute("cat /tmp/vmtest-hold.err /tmp/vmtest-hold.json")[1]  # noqa: F821
+        err = machine.execute("cat /tmp/vmtest-hold.err /tmp/vmtest-hold.json")[1]
         raise AssertionError(f"held sandbox did not start: {e}\n{err[-4000:]}") from e
     res = json.loads(sh("cat /tmp/vmtest-hold.json").strip().splitlines()[-1])
     info = parse_keyfile(res["flatpak_info"])
@@ -1461,7 +1475,7 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
     check(isinstance(bi.get("child-pid"), int), f"bwrapinfo.json without child-pid: {bi}")
     cp = bi["child-pid"]
     # child-pid is the sandbox's pid 1 seen from the host: the portal maps pids with it
-    child_info = machine.execute(f"cat /proc/{cp}/root/.flatpak-info")[1]  # noqa: F821
+    child_info = machine.execute(f"cat /proc/{cp}/root/.flatpak-info")[1]
     check(
         child_info == res["flatpak_info"],
         f"bwrapinfo child-pid {cp} does not carry the instance /.flatpak-info",
@@ -1498,7 +1512,7 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
             stat_id(f"/proc/{p}/root/") != host_root,
             f"xdg-dbus-proxy {p} runs on the host root (unsandboxed)",
         )
-        st, txt = machine.execute(f"cat /proc/{p}/root/.flatpak-info")  # noqa: F821
+        st, txt = machine.execute(f"cat /proc/{p}/root/.flatpak-info")
         check(st == 0, f"xdg-dbus-proxy {p} has no /.flatpak-info")
         # it outlives a stop of the whole unit (SIGTERM to every process)
         # and exits with its sandbox (architecture.md 6.7)
@@ -1546,7 +1560,7 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
     alice(f"touch {release}")
     machine.wait_until_succeeds(
         f"! {CFG['hostcheck']} locked {base}/{iid}/.ref | grep -qx locked", timeout=60
-    )  # noqa: F821
+    )
     return res
 
 
@@ -1561,7 +1575,7 @@ def concurrent_instances(bin_path: str, app_id: str) -> None:
         )
     machine.wait_until_succeeds(
         "grep -q HOLDING /tmp/vmtest-c1.err && grep -q HOLDING /tmp/vmtest-c2.err", timeout=90
-    )  # noqa: F821
+    )
     ids = []
     for n in (1, 2):
         r = json.loads(sh(f"cat /tmp/vmtest-c{n}.json").strip().splitlines()[-1])
@@ -1576,7 +1590,7 @@ def concurrent_instances(bin_path: str, app_id: str) -> None:
     for i in ids:
         machine.wait_until_succeeds(
             f"! {CFG['hostcheck']} locked {RUNTIME}/.flatpak/{i}/.ref | grep -qx locked", timeout=60
-        )  # noqa: F821
+        )
 
 
 # ------------------------------------------------ more D-Bus / portal / desktop helpers
@@ -1613,7 +1627,7 @@ def check_document_owner(res: dict[str, Any], app_id: str) -> None:
         "--method org.freedesktop.portal.Documents.Info "
         f"{shlex.quote(doc_id)}"
     )
-    # (b'<path>', {'<app id>': ['read', 'write', ...]})
+    # the reply: the path, then each app ID with its permissions (read, write, ...)
     apps = set(re.findall(r"'([^']+)':\s*\[", out))
     check(
         apps == {app_id},

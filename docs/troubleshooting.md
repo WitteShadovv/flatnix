@@ -41,10 +41,17 @@ for flatnix apps, for example `Spawn: off (Flatpak enabled, see warning)`.
 When `spawn.defaultAccess` is not `none`, it also names that level, for
 example `Spawn: on (flatnix-flatpak-portal.service), default access all
 (every app without apps.<name>.spawn)`.
-Then each package gets a line with its decision and reason, and each app in
-it a line with the app ID, the match method and the permission source.
-Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
-`NOTE` are for information.
+A summary line follows that counts the packages: sandboxed, not sandboxed
+and skipped (no GUI entry), and how many of them need a look. A legend
+explains the decisions, methods and markers. Then come the packages:
+`=== Need a look ===` (packages with `CHECK` or `NOTE` lines, and errors),
+`=== Sandboxed ===` and `=== Not sandboxed ===`. Each package gets a line
+with its decision and reason, and each app in it a line with the app ID,
+the match method and the permission source, with its flags on their own
+lines below it. Packages without a GUI entry are only counted there;
+`report.json` lists them. Lines marked `CHECK` need a look; lines marked
+`NOTE` are for information. Long lines wrap onto indented continuation
+lines.
 
 ### Matching and permissions
 

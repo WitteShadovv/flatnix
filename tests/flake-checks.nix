@@ -2495,20 +2495,57 @@ in
     in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
-      head -n 1 ${r}/report.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
-      [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      sed -n 2p entries.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
+      [ "$(grep -c 'CHECK: Spawn access' entries.txt)" = 1 ]
+      grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' entries.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
-      ! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt
+      ! grep -q 'CHECK: Spawn with allowUserNamespaces' entries.txt
 
       cat ${on}/report.txt
-      head -n 1 ${on}/report.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
-      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt)" = 1 ]
-      grep 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt | grep -q swayimg
-      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt)" = 1 ]
-      grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
-      ! grep -q 'but Spawn is' ${on}/report.txt
+      awk -f ${../lib/tests/report-entries.awk} ${on}/report.txt > on.txt
+      head -n 1 on.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
+      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' on.txt)" = 1 ]
+      grep 'CHECK: Spawn access all (apps.<name>.spawn)' on.txt | grep -q swayimg
+      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' on.txt)" = 1 ]
+      grep 'CHECK: Spawn with allowUserNamespaces' on.txt | grep -q swayimg
+      ! grep -q 'but Spawn is' on.txt
       grep -q '"defaultAccess": "sandbox"' ${on}/report.json
+      touch $out
+    '';
+
+  # A stock system (documentation on, no extra packages) with flatnix
+  # enabled: its report has nothing that needs a look (lib/data/excludes.json
+  # covers nixos-help), apart from the database age, which depends on the
+  # nixpkgs date.
+  report-stock-system =
+    let
+      sys = nixpkgs.lib.nixosSystem {
+        modules = [
+          self.nixosModules.default
+          {
+            nixpkgs.hostPlatform = system;
+            boot.loader.grub.enable = false;
+            fileSystems."/" = {
+              device = "none";
+              fsType = "tmpfs";
+            };
+            system.stateVersion = "26.05";
+            security.flatnix.enable = true;
+          }
+        ];
+      };
+      r = sys.config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-stock-system-test" { } ''
+      cat ${r}/report.txt
+      grep -qx 'Summary: sandboxed 0, not sandboxed [0-9]*, skipped [0-9]* (no GUI entry)'
+      grep -qx 'nixos-help  *not-wrapped  *builtin-exclude' ${r}/report.txt
+      if grep -q '^=== Need a look ===$' ${r}/report.txt \
+        || sed '/^Flathub database/,/^$/d; /^Legend:$/,/^$/d' ${r}/report.txt | grep -E 'CHECK|NOTE'; then
+        echo "a stock system's report has CHECK or NOTE lines" >&2
+        exit 1
+      fi
       touch $out
     '';
 
@@ -2555,28 +2592,29 @@ in
     in
     pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       cat ${r}/report.txt
-      [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: writable home grant added by apps.swayimg.extraBinds (/home/alice/x); apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by apps.swayimg.permissions (xdg-run/hypr)' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: not meaningfully sandboxed' ${r}/report.txt)" = 1 ]
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      [ "$(grep -c 'CHECK: writable home grant' entries.txt)" = 1 ]
+      grep 'CHECK: writable home grant added by security.flatnix.apps.swayimg.extraBinds (/home/alice/x); security.flatnix.apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
+        entries.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: runtime-directory grant' entries.txt)" = 1 ]
+      grep 'CHECK: runtime-directory grant added by security.flatnix.apps.swayimg.permissions (xdg-run/example:ro)' \
+        entries.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
+      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
+        entries.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: not meaningfully sandboxed' entries.txt)" = 1 ]
       grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
+        entries.txt | grep -q org.flatnix.swayimg
       python3 -I - ${r}/report.json <<'PY'
       import json, sys
       rep = json.load(open(sys.argv[1]))
-      opt = "apps.swayimg.permissions"
+      opt = "security.flatnix.apps.swayimg.permissions"
       u = rep["userHomeGrants"]
       assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
       assert u[0]["grants"] == [
           {"grant": "~/.local/share/example:create", "option": opt},
           {"grant": "/home/alice/.local/bin", "option": opt},
-          {"grant": "/home/alice/x", "option": "apps.swayimg.extraBinds"},
+          {"grant": "/home/alice/x", "option": "security.flatnix.apps.swayimg.extraBinds"},
       ], u
       d = rep["runtimeDirGrants"]
       assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
@@ -2611,7 +2649,8 @@ in
     pkgs.runCommand "flatnix-report-runtime-overrides-test" { } ''
       cat ${r}/report.txt
       [ "$(grep -c '^NOTE: runtimeOverrides is on:' ${r}/report.txt)" = 1 ]
-      grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' ${r}/report.txt \
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' entries.txt \
         | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
       grep -q '"runtimeOverrides": true' ${r}/report.json
       ! grep -q 'runtimeOverrides is on' ${off}/report.txt

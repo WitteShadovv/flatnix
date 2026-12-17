@@ -282,7 +282,7 @@ in
               sprof = read_json(sprof_path)
               check(sprof["options"]["hostTheming"] is False, f"apps.<n>.hostTheming = false not applied: {sprof['options']}")
               rep = sh(f"cat {CFG['report']}/report.txt")
-              summary = rep[rep.index("Host theming"):].splitlines()
+              summary = report_entries(rep[rep.index("=== Host theming ==="):])
               on = next(ln for ln in summary if ln.strip().startswith("on:"))
               off = next(ln for ln in summary if ln.strip().startswith("off:"))
               check(APP in on and aprof["appId"] in on, f"report summary: {summary}")

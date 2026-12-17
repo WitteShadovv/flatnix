@@ -1382,6 +1382,7 @@ documentation recommends, in this order:
 
 ```text
 flatnix-shell [-s|--sandbox NAME] [DIR] [-- CMD [ARG...]]
+flatnix-shell --help | --version
 ```
 
 * Starts `CMD` (default: the entry's `shell` option, default
@@ -1406,8 +1407,9 @@ flatnix-shell [-s|--sandbox NAME] [DIR] [-- CMD [ARG...]]
   run inside any sandbox is refused, because `/.flatpak-info` exists.
 
 `flatnix-shell` is a generated script (one per NixOS or Home Manager
-configuration) with a `case` from entry names to profile paths. It holds
-no host state and needs no index file.
+configuration) with a `case` from entry names to profile paths. It holds no
+host state and needs no index file. A bad command line exits 125 and names
+the bad argument; bash and zsh complete its options and entry names.
 
 ### 5.12 Landlock (optional, not a dependency)
 

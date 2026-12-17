@@ -113,6 +113,8 @@ let
     );
 
   wrapCfg = {
+    # build errors and the report name per-app settings by this option
+    origin.apps = "security.flatnix.apps";
     inherit chromiumSandbox;
     zypak = cfg.zypakPackage;
     overrides =

@@ -12,6 +12,7 @@
   indexes ? [ "/etc/flatnix/apps.json" ],
 }:
 let
+  version = "0.1.0";
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
@@ -20,7 +21,7 @@ let
     ];
   };
 in
-runCommand "flatnix-migrate-0.1.0"
+runCommand "flatnix-migrate-${version}"
   {
     config = builtins.toJSON {
       inherit indexes;
@@ -55,4 +56,5 @@ runCommand "flatnix-migrate-0.1.0"
     # the unit and CLI tests (a fake home and store below $TMPDIR)
     HOME=$TMPDIR python3 -I -B ${src}/tests/test_migrate.py $out/lib/flatnix-migrate
     $out/bin/flatnix-migrate --help > /dev/null
+    [ "$($out/bin/flatnix-migrate --version)" = "flatnix-migrate ${version}" ]
   ''
