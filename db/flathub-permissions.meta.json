@@ -5,13 +5,13 @@
  ],
  "branch": "stable",
  "counts": {
-  "apps": 4198,
-  "apps_aarch64": 3612,
-  "apps_x86_64": 4198,
-  "eol": 748,
+  "apps": 4199,
+  "apps_aarch64": 3614,
+  "apps_x86_64": 4199,
+  "eol": 749,
   "extraData": 162,
   "runtimes": 71,
-  "verified": 2562,
+  "verified": 2564,
   "withArchOverrides": 52
  },
  "desktopIndex": {
@@ -20,14 +20,14 @@
   "byDesktopId": 3653,
   "byMetainfoId": 3873,
   "conflicts": 6,
-  "dbAppsWithoutAppstream": 754,
+  "dbAppsWithoutAppstream": 755,
   "refreshed": true
  },
  "download": {
-  "bytes": 18221701,
+  "bytes": 18273438,
   "requests": 10
  },
- "generated": "2026-12-14T07:41:51Z",
+ "generated": "2026-12-14T23:18:11Z",
  "missingFields": [],
  "missingRuntimes": [
   "org.gnome.Platform/i386/3.32"
@@ -36,13 +36,13 @@
  "repo": "https://dl.flathub.org/repo/",
  "schemaVersion": 2,
  "sources": {
-  "appstream": "appstream2/x86_64@8ccc2045ca9b77e48e25a9c6d186a31afaf6e9ee29f10a57486cd65881afcced",
-  "subsummary:aarch64": "78867633efb61942e75f9710ecee8cf5cd262404b0fff033a7cb0c4089d1f049",
-  "subsummary:floss-aarch64": "96d143cec1486a7d4b6e3a75c916abe42f7ae7f9e9454830b863c42e811022cf",
-  "subsummary:floss-x86_64": "cda14004785e7d24ac579ffe7a07f56b7ac40b3fed79c7fad442c442432acb3a",
-  "subsummary:verified-aarch64": "02cf4997fe4b57635cc4c6ee50108b0205bb9e01024cf9e08f2a2d1024f152e3",
-  "subsummary:verified-x86_64": "ccece81c060b390db82049bc35ed5efad6bb6d5670e4c2db27d6548fcd5614b6",
-  "subsummary:x86_64": "969a1a6a0be58a30c423da4ddead876e65ca0d91261897d0d1a5b639f77bb33a",
+  "appstream": "appstream2/x86_64@26f83b1d838cee0a02a289b5ce6b06674516f351da0bad90ac669c32627f9a01",
+  "subsummary:aarch64": "a21cbc376697772413350aa3bbbcf9d9c3ac66a8b6c83f0bb2dd55752ffc7cd5",
+  "subsummary:floss-aarch64": "52bce19848f545c02075fb37d1bb1c7376f3c136d1dc8cd16857f7901a1fd930",
+  "subsummary:floss-x86_64": "872fe1ba9704640add4bdc754cc02760495f61581d6ebe879b9b33c6543c77f4",
+  "subsummary:verified-aarch64": "370424e3f53ba3f381b9ffe908e00f469733e1d8b3e3e6fccecbb25a88a4ec9e",
+  "subsummary:verified-x86_64": "a62ce73204b37b33c431d4c540d5c1409054e33f3cef8edf72cf4b3f2c36b65d",
+  "subsummary:x86_64": "41d4fa328cfbb5a53008d8cff2fc5b699948b825c3f596915bdf631304fbba4c",
   "summary.idx": "https://dl.flathub.org/repo/summary.idx"
  }
 }

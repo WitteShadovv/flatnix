@@ -13,6 +13,9 @@
 #     portal treats it as sandboxed, /.flatpak-info);
 #   * Documents.Add from inside is granted to exactly the synthesized app ID;
 #   * restrictions in Flatpak override files apply, their grants do not;
+#     a broken one stops the launch; `flatnix-run --show-permissions` (by
+#     app ID, through the per-user profile) and `--file-access` show the
+#     result;
 #   * an app ID the package picked itself is refused once a real Flatpak
 #     with that ID is installed (escape review D5);
 #   * runtime overrides (roadmap-v2.md section 5, enabled here): user
@@ -59,6 +62,9 @@ in
           "--filesystem=xdg-data/flatnix/overrides:create"
           # refused before anything is created inside the directory
           "--filesystem=xdg-data/flatnix/overrides/vmtest-sub:create"
+          # a parent: Flatpak also binds it at the app's own $XDG_DATA_HOME,
+          # where the directory must stay masked (security audit 2026-12-16)
+          "--filesystem=xdg-data/flatnix"
         ];
         runtimeOverrides = true;
       };
@@ -160,6 +166,31 @@ in
               check(st != 0 and "writable by group or others" in err, f"group-writable override accepted: exit {st}: {err}")
               alice(f"rm -f {OVR}/global {OVR}/{APP}")
 
+          with subtest("effective permissions and broken Flatpak override files"):
+              # by app ID, through the per-user profile's share/flatnix
+              DD = f"XDG_DATA_DIRS=/etc/profiles/per-user/{CFG['user']}/share"
+              out = alice_run(f"{DD} {run} --show-permissions {APP}", "/tmp/show.err")
+              check(
+                  out.strip() == "[Context]\nshared=ipc;\nsockets=fallback-x11;wayland;\ndevices=dri;",
+                  f"--show-permissions: {out!r}",
+              )
+              ov = f"{HOME}/.local/share/flatpak/overrides"
+              alice(f"mkdir -p {ov} && printf '[Context]\\nshared=!ipc;network;\\n' > {ov}/{APP}")
+              out = alice_run(f"{DD} {run} --show-permissions {APP}", "/tmp/show.err")
+              check(out.startswith("[Context]\nsockets="), f"--show-permissions with an override: {out!r}")
+              acc = alice_run(f"{run} --profile {prof_path} --file-access {HOME}/secret.txt", "/tmp/show.err")
+              check(acc.strip() == "hidden", f"--file-access ~/secret.txt: {acc!r}")
+              acc = alice_run(f"{run} --profile {prof_path} --file-access {HOME}/.var/app/{APP}", "/tmp/show.err")
+              check(acc.strip() == "read-write", f"--file-access ~/.var/app/{APP}: {acc!r}")
+              # a broken file stops the launch (as `flatpak run` does), the
+              # app does not start without the restriction in it
+              alice(f"printf '[Context]\\nshared=!network;\\nnot a key\\n' > {ov}/global")
+              for cmd in (f"{run} --profile {prof_path} --print-bwrap-args", f"{DD} {run} --show-permissions {APP}", BIN):
+                  st, _ = machine.execute(as_alice(f"{cmd} >/dev/null 2>/tmp/fpov.err"))
+                  err = sh("cat /tmp/fpov.err")
+                  check(st == 125 and f"{ov}/global: line 3" in err, f"{cmd}: broken override accepted: exit {st}: {err}")
+              alice(f"rm -rf {HOME}/.local/share/flatpak")
+
           with subtest("runtime overrides: a home app cannot see or write the directory"):
               HBIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-homeovr-check"
               _, hprof_path, _ = wrapper_script(HBIN)
@@ -171,10 +202,13 @@ in
               OVR = f"{HOME}/.local/share/flatnix/overrides"
               OTHER = f"{OVR}/org.flatnix.vmtest.Other"
               alice(f"mkdir -p {OVR} && printf '[Context]\\nshared=network;\\n' > {OTHER}")
+              # the sandbox's own $XDG_DATA_HOME (~/.var/app/<id>/data)
+              MIR = f"{HOME}/.var/app/{HAPP}/data/flatnix/overrides"
               hres = run_checker(
                   HBIN,
                   f"--path {OVR} --path {OTHER} --write {OVR}/global --write {OVR}/{HAPP} "
-                  f"--write {OTHER} --rename {OVR}",
+                  f"--write {OTHER} --rename {OVR} "
+                  f"--path {MIR} --path {MIR}/org.flatnix.vmtest.Other --write {MIR}/global",
               )
               herr = sh("cat /tmp/vmtest-checker.err")
               # premise: the real home is there
@@ -183,6 +217,12 @@ in
               check(o["exists"] and o.get("entries") == [], f"override dir content visible: {o}")
               check(not hres["paths"][OTHER]["exists"], f"override file visible: {hres['paths'][OTHER]}")
               check(hres["renames"][OVR] != "OK", "override dir renamed from inside")
+              m = hres["paths"][MIR]
+              check(not m["exists"] or m.get("entries") == [], f"override dir visible at $XDG_DATA_HOME: {m}")
+              check(
+                  not hres["paths"][f"{MIR}/org.flatnix.vmtest.Other"]["exists"],
+                  "override file visible at the sandbox's $XDG_DATA_HOME",
+              )
               check("is never exported" in herr, f"grant of the override dir not refused:\n{herr}")
               # whatever the app wrote stayed in its tmpfs
               sh(f"test ! -e {OVR}/global && test ! -e {OVR}/{HAPP}")

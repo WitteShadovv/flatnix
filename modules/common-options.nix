@@ -44,6 +44,7 @@ let
   acceptedFinishArgs = [
     "share"
     "unshare"
+    "share-if"
     "socket"
     "nosocket"
     "socket-if"
@@ -69,6 +70,7 @@ let
     "remove-policy"
     "usb"
     "nousb"
+    "usb-list"
   ];
 
   finishArgType =
@@ -77,11 +79,13 @@ let
       let
         m = builtins.match "--([a-z0-9-]+)=(.+)" s;
       in
-      m != null && builtins.elem (builtins.head m) acceptedFinishArgs
+      # `--no-desktop` is the one option without a value: deprecated and
+      # ignored by Flatpak, accepted (and ignored) here too.
+      s == "--no-desktop" || (m != null && builtins.elem (builtins.head m) acceptedFinishArgs)
     )
     // {
       name = "flatnixFinishArg";
-      description = "Flatpak finish-arg: one string `--<option>=<value>` (no space; <option> one of ${lib.concatStringsSep ", " acceptedFinishArgs})";
+      description = "Flatpak finish-arg: one string `--<option>=<value>` (no space; <option> one of ${lib.concatStringsSep ", " acceptedFinishArgs}), or `--no-desktop` (ignored)";
     };
 
   # Same as launcher/profile.schema.json $defs/appId and Flatpak's
@@ -499,8 +503,11 @@ let
           description = ''
             The tool. Its programs (`programs`) are installed as wrappers
             that start them in the sandbox `org.flatnix.cli.${name}`, with
-            priority over an unwrapped copy of the same package. `null`: no
-            programs, a sandbox for `flatnix-shell -s ${name}` only.
+            priority over an unwrapped copy of the same package in the same
+            profile (an unwrapped copy in a profile earlier on `PATH`, such
+            as a per-user one, still wins; docs/cli-sandbox.md §6.1).
+            `null`: no programs, a sandbox for `flatnix-shell -s ${name}`
+            only.
           '';
         };
         programs = mkOption {
@@ -768,10 +775,13 @@ let
             Flatpak finish-args in `flatpak override` syntax, applied in
             order on top of the Flathub (or strict) permissions and the
             curated nixpkgs fixes. Accepted options (each as
-            `--<option>=<value>`): ${lib.concatMapStringsSep ", " (o: "`${o}`") acceptedFinishArgs}.
-            Anything else (also `--env-fd`, `--usb-list-file`,
-            `--require-version`) is rejected at evaluation time; invalid
-            values and refused filesystems are a build error naming the app.
+            `--<option>=<value>`): ${lib.concatMapStringsSep ", " (o: "`${o}`") acceptedFinishArgs},
+            and `--no-desktop` (ignored, as by Flatpak). Anything else (also
+            `--env-fd`, `--usb-list-file`, `--require-version`) is rejected
+            at evaluation time; invalid values and refused filesystems are a
+            build error naming the app. Instead of `--usb-list-file`, read
+            the file into `--usb-list`:
+            `"--usb-list=''${builtins.readFile ./usb-devices}"`.
           '';
         };
         replacePermissions = mkOption {
@@ -879,6 +889,25 @@ let
             `security.flatnix.landlock`); `null` uses the global value.
           '';
         };
+        dynamicLauncher = mkOption {
+          type = types.bool;
+          default = false;
+          example = true;
+          description = ''
+            Let the app reach the DynamicLauncher portal
+            (`org.freedesktop.portal.DynamicLauncher`, profile
+            `options.dynamicLauncher`): web apps and launchers that add
+            their own desktop entries (`PrepareInstall`, `Install`,
+            `Launch`). Off by default as defence in depth. All other
+            portals stay reachable either way. Without it, a session-bus
+            `talk`/`own` grant that covers the portal's connection
+            (`org.freedesktop.portal.Desktop`,
+            `org.freedesktop.background.Monitor`, or a wildcard over them)
+            is lowered to `see` with a warning, and an app ID that covers
+            one does not start (architecture.md §6.7). The report marks an
+            app that opts in with a `CHECK`.
+          '';
+        };
         allowUserNamespaces = mkOption {
           type = types.bool;
           default = false;
@@ -966,6 +995,7 @@ in
 {
   inherit
     acceptedFinishArgs
+    finishArgType
     bindErrors
     appBindErrors
     toolErrors
@@ -1206,6 +1236,89 @@ in
       // dflt [ "warnBroadGrants" ] false null
     );
 
+    databaseMaxAgeDays = mkOption (
+      {
+        type = types.nullOr types.ints.positive;
+        example = 30;
+        description = ''
+          Warn at evaluation time when the Flathub permission database
+          (`database`) was generated more than this many days before the
+          reference date: the date of the nixpkgs you build with (from
+          `lib.trivial.versionSuffix`, set by the nixpkgs flake), or the
+          current time in an impure evaluation, whichever is later. A
+          database that old no longer describes the apps you install:
+          permissions Flathub added or removed since then are missing. The
+          report (${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"})
+          always shows when the database was generated. Without a reference
+          date (pure evaluation of a nixpkgs that is not a flake) nothing is
+          checked. `null` turns the check off. See `docs/updates.md`.
+        '';
+      }
+      // dflt [ "databaseMaxAgeDays" ] 90 null
+    );
+
+    permissionChanges = {
+      onActivation = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Print, when a new generation is activated
+            (${
+              if isNixOS then "`nixos-rebuild switch`, `test` and `dry-activate`" else "`home-manager switch`"
+            }), the sandboxed apps whose permissions were added, widened,
+            narrowed or removed compared with the running generation. The
+            comparison reads the permission manifests of both generations
+            (${
+              if isNixOS then "`/etc/flatnix/permissions.json`" else "`<generation>/flatnix-permissions.json`"
+            }), needs no network and never fails the activation.
+            `flatnix-permissions-diff OLD NEW` shows the same for any two
+            generations or a build result. See `docs/updates.md`.
+          '';
+        }
+        // dflt [ "permissionChanges" "onActivation" ] true null
+      );
+
+      baseline = mkOption (
+        {
+          type = types.nullOr types.path;
+          example = literalExpression "./flatnix-permissions.json";
+          description = ''
+            A permission manifest you reviewed (a copy of
+            ${
+              if isNixOS then "`/etc/flatnix/permissions.json`" else "`<generation>/flatnix-permissions.json`"
+            }, kept with your configuration). At evaluation time, for every
+            app in it whose base layer is a Flathub entry, the Flathub
+            permissions in the current `database` are compared with the
+            ones the baseline recorded, and every app whose Flathub entry
+            changed or disappeared is listed (`baselineCheck`). This catches
+            permission changes that a flatnix or database update brings
+            before anything is built. It covers the Flathub layer only:
+            changes of your own `apps.*` settings, of the app ID that a
+            package resolves to and newly installed apps are shown at
+            activation (`onActivation`) and by `flatnix-permissions-diff`.
+            Refresh the file after reviewing the changes.
+          '';
+        }
+        // dflt [ "permissionChanges" "baseline" ] null null
+      );
+
+      baselineCheck = mkOption (
+        {
+          type = types.enum [
+            "warn"
+            "error"
+          ];
+          description = ''
+            What a Flathub permission change against `baseline` does:
+            `warn` (an evaluation warning) or `error` (a failed assertion,
+            for configurations that must not pick up new permissions
+            unreviewed).
+          '';
+        }
+        // dflt [ "permissionChanges" "baselineCheck" ] "warn" null
+      );
+    };
+
     exclude = mkOption {
       type = types.listOf (types.either types.str types.package);
       default = [ ];
@@ -1387,11 +1500,73 @@ in
           `$XDG_DATA_HOME/flatnix/overrides/{global,<appId>}` (the
           `flatpak override` keyfile format) over the profile's permissions.
           The files can grant as well as restrict. The user directory is
-          hidden from every sandbox whether or not this is enabled.
+          hidden from every sandbox whether or not this is enabled; an app
+          with read-write `home` or `xdg-data` can still replace a parent
+          directory and plant files there (docs/roadmap-v2.md section 5,
+          "Limit of the mask"), so enable this only if no sandboxed app you
+          distrust has such a grant.
         '';
       }
       // dflt [ "runtimeOverrides" ] false null
     );
+
+    flatpakShim.enable = mkOption (
+      {
+        type = types.nullOr types.bool;
+        description = ''
+          Install flatnix's `flatpak` shim first in `PATH` (docs/architecture.md
+          6.15). xdg-desktop-portal's Background portal (autostart) and
+          DynamicLauncher portal (app-installed launchers) write command lines
+          `flatpak run [--command=…] <app id> …`; the shim starts the flatnix
+          app for the app id of an installed flatnix app (its profile from a
+          store-backed index, the arguments only as the sandboxed command's
+          arguments) and passes every other call to the real `flatpak` with its
+          arguments unchanged. Without a real flatpak it answers `flatpak ps`
+          and `flatpak kill` for flatnix instances itself.
+
+          `null` (default): ${
+            if isNixOS then
+              ''
+                on, unless `services.flatpak.enable` is set: next to a system
+                Flatpak it is off and a warning says what that costs
+                (autostart and app-installed launchers of flatnix apps do
+                not start, and the real Flatpak runs their lines without
+                the shim's checks). `true` puts it in front of the
+                system's flatpak, `false` turns it off without a warning.''
+            else
+              ''
+                inside NixOS the NixOS setting decides (the system installs
+                the shim for every user and indexes Home Manager's packages
+                too). Standalone: installed, but if a host `flatpak` is
+                found (in `PATH`, `/run/current-system/sw/bin`, `/usr/local/bin`,
+                `/usr/bin`, `/bin`) it
+                passes every call to it unchanged and activation prints a
+                warning saying what that costs. `true`: the shim also
+                serves flatnix apps next to a host Flatpak; `false`: not
+                installed. When it serves flatnix apps, activation also
+                warns if the systemd user manager's `PATH` does not find it
+                first.''
+          }
+        '';
+      }
+      // dflt [ "flatpakShim" "enable" ] null null
+    );
+    flatpakShim.active = mkOption {
+      type = types.bool;
+      readOnly = true;
+      description = ''
+        Read-only: whether the `flatpak` shim serves flatnix apps (`enable`
+        on and `flatpakShim.enable` resolved to on). ${
+          if isNixOS then
+            ""
+          else
+            ''
+              Standalone Home Manager with `flatpakShim.enable = null`:
+              `true`, but a host flatpak found at run time takes every
+              call (activation warns).''
+        }
+      '';
+    };
 
     spawn = {
       enable = mkOption (

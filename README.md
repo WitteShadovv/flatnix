@@ -41,10 +41,14 @@ storage therefore work as they do for Flatpak apps.
 - [Quick start](#quick-start)
 - [Options](#options)
 - [Per-app overrides](#per-app-overrides)
+- [Moving existing app data](#moving-existing-app-data)
+- [Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)
 - [Firefox-based browsers](#firefox-based-browsers)
 - [Sandboxing CLI tools and coding agents](#sandboxing-cli-tools-and-coding-agents)
+- [Background apps, autostart and launchers](#background-apps-autostart-and-launchers)
 - [Theming](#theming)
 - [Debugging](#debugging)
+- [Updates and permission changes](#updates-and-permission-changes)
 - [Refreshing the Flathub database](#refreshing-the-flathub-database)
 - [Using the library directly](#using-the-library-directly)
 - [Development](#development)
@@ -99,6 +103,12 @@ Flatpak. The guarantee is no stronger than the permissions involved: an app
 that Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, just as it can under Flatpak.
 
+Every security trade-off, caveat and default you may want to change is
+listed in one place, each with its risk, who it affects, how to choose and
+a recommended configuration:
+[`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). This section
+and Known gaps below have the details.
+
 Two defaults are stricter than Flatpak
 ([`docs/wayland-only.md`](docs/wayland-only.md)):
 
@@ -131,9 +141,10 @@ Two defaults are stricter than Flatpak
   only takes grants away: it never adds `wayland` to an app that did not
   ask for it, and it sets no toolkit-specific variables or arguments (an
   x11-only app gets Wayland only through
-  `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the 4197 Flathub
-  apps, 1141 get X11 on a Wayland session under Flatpak; with this policy
-  907 do (the `x11`-only apps) plus those of the 234 `wayland` + `x11` apps
+  `apps.<name>.permissions = [ "--socket=wayland" ]`). Of the 4199 Flathub
+  apps (database of 2026-12-14), 1141 get X11 on a Wayland session under
+  Flatpak; with this policy 908 do (the `x11`-only apps) plus those of the
+  233 `wayland` + `x11` apps
   whose packages are X11-only clients, with `x11 = "deny"` none, provided
   Landlock is in effect for the apps that share the network (below).
   **This breaks apps that need X11 although they declare Wayland**
@@ -181,7 +192,9 @@ metainfo IDs. So flatnix:
   `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
   `org.freedesktop.systemd1` on the session bus, the unfiltered
   `session-bus`/`system-bus` sockets, docker/podman/libvirt sockets, and
-  write access to autostart, systemd or shell start-up locations. The report
+  write access to autostart, systemd, D-Bus service, `~/.local/bin` or shell
+  and session start-up locations, or to a directory that contains them
+  (`xdg-config`, `xdg-data`, `~/.local`). The report
   lists them as `CHECK`; grant one with `apps.<name>.permissions` if you
   want Flatpak's behaviour for that app;
 - routes every command of a sandboxed package's user units through the
@@ -290,11 +303,13 @@ entries`, with all their `Exec` lines.
 | themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-dir guard | extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | — |
 | app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
-| Flathub grants that run code on the host | not applied unless you grant them per app | applied |
-| `flatpak override` / Flatseal files | their restrictions apply, their grants do not | both apply |
+| Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from (see "Sharing data with unsandboxed programs") | applied |
+| `flatpak override` / Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appid>-<id>.scope`, and none inside a `.service` | `app-flatpak-…` |
 | X11 next to Wayland | `x11` becomes `fallback-x11` (`x11 = "wayland-preferred"`) | as declared |
+| `XDG_SESSION_TYPE` | names the only display in the sandbox (`x11` for an app without Wayland, `wayland` for one without X11), so Chromium and Electron up to Chromium 156 pick a display they can reach; an app's own `environment` value wins | the host's value |
 | abstract unix sockets, signals | Landlock scopes both to the sandbox (`landlock = "auto"`, Linux 6.12+) | shared with the host netns (`--share=network`); signals only limited by the pid namespace |
+| DynamicLauncher portal | not reachable unless `apps.<name>.dynamicLauncher = true`; every other portal as in Flatpak | reachable by every app |
 
 The strict default profile is `--share=ipc --socket=wayland
 --socket=fallback-x11 --device=dri`: a window and the GPU, but no network,
@@ -303,10 +318,21 @@ the FileChooser and Documents portals.
 
 ### Known gaps
 
-- **Background portal, dynamic-launcher portal.** These are not supported,
-  because they generate `flatpak run <appid>` command lines or need a
-  Flatpak deployment. If a real Flatpak with the same app ID is installed, a
-  Background-portal autostart starts *that* Flatpak, not the flatnix app.
+The same gaps, with defaults and recommendations, are summarised in
+[`docs/security-tradeoffs.md`](docs/security-tradeoffs.md).
+
+- **Background portal, dynamic-launcher portal next to Flatpak.** They write
+  `flatpak run <app id>` command lines, which flatnix's `flatpak` shim
+  serves ([Background apps, autostart and
+  launchers](#background-apps-autostart-and-launchers)). With
+  `services.flatpak.enable` (standalone Home Manager: a host `flatpak`)
+  the shim is off unless you set `flatpakShim.enable = true`, with a
+  warning: the autostart entries and app-installed launchers of flatnix
+  apps then reach the real Flatpak and fail, or start a real Flatpak app
+  of the same ID, and the real Flatpak runs these lines without the
+  shim's checks (below). Launchers installed through the DynamicLauncher portal
+  get no `TryExec`, so they stay in the menu after the app is removed
+  (starting one then fails).
 - **`org.freedesktop.portal.Flatpak` Spawn: only on request.** With
   `spawn.enable` (on by default) an app whose `apps.<name>.spawn` (or
   `spawn.defaultAccess`) is `sandbox` or `all` can start sub-sandboxes
@@ -372,6 +398,10 @@ the FileChooser and Documents portals.
     not wrapped at all (reason `chromium-own-sandbox`), so
     Chromium's sandbox works as on any desktop but the browser has your
     whole home directory and session; the report marks it `CHECK`.
+    The detection signal is declared by the package and easy to forge, so
+    any package can claim to be such a browser and stay unwrapped. Set
+    `chromiumSandbox.browsers = "disabled"` to keep every detected browser
+    wrapped (fail-closed) when Spawn is not available.
 
   `zypak` needs Spawn (evaluation error otherwise); without it the report
   and the Spawn-off warning say which apps this affects. Standalone Home
@@ -473,6 +503,38 @@ the FileChooser and Documents portals.
   cache; with an older bubblewrap flatnix-run warns and only the first
   game starts (`docs/spawn.md` §5.12 A).
   `exclude = [ "steam" ]` restores the unsandboxed Steam.
+- **Gamescope with a sandboxed Steam.** Run gamescope inside Steam's
+  sandbox, nested in your Wayland session: add it to Steam's FHS
+  environment (`programs.steam.extraPackages = [ pkgs.gamescope ];`) and
+  start a game with the launch option `gamescope <options> -- %command%`.
+  Gamescope is then a Wayland client of your compositor like any window,
+  and the game runs on gamescope's own Xwayland inside the same sandbox.
+  Flathub's Steam does the same (its gamescope extension runs inside the
+  Flatpak sandbox). This is not covered by a VM test (it needs a real GPU)
+  [unverified]. `programs.gamescope.capSysNice` does not apply there: the
+  capability is on a wrapper in `/run/wrappers`, which the sandbox
+  neither contains nor could use (no new privileges), so gamescope runs
+  without raising its own priority.
+  Gamescope does not need your compositor's IPC socket when it is nested,
+  and flatnix adds none for it: do not grant one (`$NIRI_SOCKET`,
+  `$SWAYSOCK`, Hyprland's sockets below `$XDG_RUNTIME_DIR/hypr`). Their
+  commands include starting programs (`niri msg action spawn`,
+  `swaymsg exec`, `hyprctl dispatch exec`), which the compositor runs
+  outside any sandbox with your full rights, so an app that can reach such
+  a socket can leave the sandbox, also through a read-only grant
+  (`connect()` works on a read-only bind). flatnix does not refuse such a
+  grant: an `xdg-run/<x>` grant from Flathub is applied as it is, and one
+  you add (`apps.<name>.permissions`, `extraBinds`) is applied and marked
+  in the report (see "Sharing data with unsandboxed programs").
+  A gamescope login session (`programs.steam.gamescopeSession.enable`) is
+  something else: the display manager starts nixpkgs' `steam-gamescope`
+  script by its store path, unsandboxed, and its gamescope is the session's
+  compositor, unsandboxed like any compositor. The script starts `steam` by
+  name from the session's `PATH`; in the nixpkgs flatnix is tested with
+  that is the flatnix wrapper when `programs.steam` is sandboxed, but this
+  session has no VM test either [unverified]: check with
+  `flatpak ps` (flatnix instances are listed) whether Steam runs sandboxed
+  there, and treat everything else that session starts as unsandboxed.
 - **Desktop components run unsandboxed**, detected from signals the package
   declares (see the threat model above and `docs/architecture.md` §5.1.1).
   A component that uses only one privileged Wayland protocol (a launcher or
@@ -489,11 +551,40 @@ the FileChooser and Documents portals.
   entry that points into the unwrapped package. flatnix warns about the
   cases it can see at evaluation time. Use
   `config.security.flatnix.wrapPackage pkgs.foo` in such places.
+- **Imperative installs are not wrapped.** flatnix wraps the declarative
+  package lists (`environment.systemPackages`,
+  `users.users.<name>.packages`, Home Manager's `home.packages`, and on
+  NixOS `services.dbus.packages` and `systemd.packages`). Apps installed
+  or started with `nix profile install`, `nix-env -i`, `nix run` or
+  `nix shell`, and packages set through other options
+  (`programs.<x>.package`, `services.<x>.package`), run unsandboxed, and a
+  copy in a profile that comes first on `PATH` wins over the wrapped one.
+  Install GUI apps through the package lists, or wrap them with
+  `config.security.flatnix.wrapPackage` ([Per-app overrides](#per-app-overrides)).
 - **Same app ID as an installed Flatpak.** A Flathub-matched app and the
   installed Flatpak of the same app share `~/.var/app/<appid>` and the
   per-app runtime directories. This is intended: they have the same
   identity. An app ID that only the package claims (no corroborated Flathub
   match, no `appId` override) is refused while such a Flatpak is installed.
+- **App IDs that only the package chose.** The app may own (and so talk
+  to) `<appId>.*` on the session bus. Such an ID is never taken in the
+  `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
+  namespaces or above a Flathub ID, and the launch is refused while another
+  program owns a bus name below it, or the session bus would start a host
+  program for a name below it (architecture.md §5.2). Not covered: a
+  service that starts after the app or whose D-Bus service file is outside
+  `$XDG_DATA_HOME`/`$XDG_DATA_DIRS`/the system profile, and two unmatched
+  packages with the same `pname`, which get the same
+  `org.flatnix.<pname>` ID and share its data and portal permissions. Give
+  unmatched apps you rely on an explicit `apps.<name>.appId`.
+- **cli wrappers and per-user profiles.** NixOS installs
+  `security.flatnix.cli.<name>` wrappers into the system profile with high
+  priority, which wins only inside that profile. A copy of the same tool in
+  a per-user profile (`users.users.<u>.packages`, Home Manager with
+  `useUserPackages`, `~/.nix-profile`, `nix profile install`) or in
+  `~/.local/bin` comes first on `PATH` and runs **unsandboxed**. Install the
+  tool only through the cli entry, or use the Home Manager cli option for
+  that user.
 - **X11 policy: apps that declare Wayland but need X11.** Under Flatpak,
   `wayland` + `x11` without `fallback-x11` means "X11 even on Wayland", and
   `wayland-preferred` (the default) rewrites exactly that. Only an app the
@@ -511,6 +602,12 @@ the FileChooser and Documents portals.
   code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
   `SDL_VIDEODRIVER=x11` in their own environment or Exec line, or link a
   library whose package ships a Wayland window backend they do not use).
+  The detection reads only what is in the Nix store when the wrapper is
+  built. A toolkit or native library that an app downloads at run time
+  (for example a game launcher that fetches LWJGL and its GLFW natives for
+  each game version, or a client that updates itself) is invisible to it,
+  so such an app is judged by what it ships and usually loses X11; if the
+  downloaded part needs X11, set `apps.<name>.x11 = "flatpak"`.
   Each is a report `CHECK` (`x11 -> fallback-x11` or `X11 removed`), and
   `apps.<name>.x11 = "flatpak"` gives it its X11 back (or unset the
   variable with `apps.<name>.environment`). flatnix sets no
@@ -564,6 +661,9 @@ the FileChooser and Documents portals.
   flatnix with Flatpak feature by feature, including the security
   mechanisms. It lists where flatnix is stricter and where Flatpak is
   stronger.
+- [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md) lists every
+  security trade-off, caveat and owner decision with its default and a
+  recommended configuration.
 - [`TODO.md`](TODO.md) lists every open gap with priority and effort.
 - [`docs/roadmap-v2.md`](docs/roadmap-v2.md) holds the designs for the
   `flatpak` shim, the portals, Spawn and runtime overrides.
@@ -697,9 +797,14 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `desktopComponents` | `"unsandboxed"` | detected desktop components: `unsandboxed`, or `report-only` (sandbox them anyway) |
 | `userLaunchers` | `[ ]` | launcher packages your configuration wrote, trusted like it (Home Manager's `xdg.desktopEntries` are recognised without this) |
 | `apps.<name>` | `{ }` | per-app overrides, see below |
+| `apps.<name>.dynamicLauncher` | `false` | let the app call the DynamicLauncher portal (launchers in the menu, web apps); off: the D-Bus proxy refuses it, every other portal stays reachable ([Background apps, autostart and launchers](#background-apps-autostart-and-launchers)) |
 | `exclude` | `[ ]` | never wrap these (pnames or packages) |
 | `useBuiltinExcludes` | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | `false` | one informational warning listing apps that keep a Flathub home/host filesystem grant |
+| `databaseMaxAgeDays` | `90` | warn when the Flathub database is this many days older than the nixpkgs you build with (impure evaluation: the current time); `null` = off ([Updates](#updates-and-permission-changes)) |
+| `permissionChanges.onActivation` | `true` | print the sandboxes a new generation widens, narrows, adds or removes when it is activated |
+| `permissionChanges.baseline` | `null` | a reviewed copy of `/etc/flatnix/permissions.json`: warn at evaluation time when an app's Flathub permissions differ from it |
+| `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a baseline difference |
 | `extraPackagesToWrap` | `[ ]` | force-wrap (and install) these, ignoring heuristics and built-in excludes |
 | `fhs.enable` | `true` | sandbox `buildFHSEnv` packages in FHS mode (`false`: pass them through) |
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, `$HOME` as a tmpfs |
@@ -710,6 +815,8 @@ Manager). The full rendered reference is in `nix build .#options-doc`.
 | `documentPortal` | `true` | document portal mount and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus |
 | `runtimeOverrides` | `false` | experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch |
+| `flatpakShim.enable` | `null` = on, unless `services.flatpak.enable` (standalone HM: a host `flatpak` takes every call) | the `flatpak` shim for portal-written `flatpak run` lines (autostart, app-installed launchers); `true`: also next to Flatpak, `false`: off without a warning ([Background apps, autostart and launchers](#background-apps-autostart-and-launchers)) |
+| `flatpakShim.active` | read-only | whether the shim serves flatnix apps |
 | `spawn.enable` | `true` | Spawn for flatnix apps (`org.freedesktop.portal.Flatpak`, sub-sandboxes, relaunches) through flatnix's own `flatnix-flatpak-portal.service`; Flatpak is not touched. With `services.flatpak.enable` and neither this nor `interceptFlatpakPortal` set: Spawn is off with a warning; `false` silences it, an explicit `true` is an error |
 | `spawn.available`, `spawn.status` | read-only | whether Spawn is wired (`false` when flatnix gave way to Flatpak), and why, as in the report. `apps.<name>.spawn` (e.g. Steam's `"all"`) only works when this is `true` |
 | `spawn.interceptFlatpakPortal` | `false` | opt-in: the system Flatpak's `flatpak-portal.service` starts `flatnix-spawn` instead (needs `services.flatpak.enable`; standalone HM: `spawn.realFlatpak`; ignored with a warning without it); real Flatpak apps' Spawn calls are passed to the real `flatpak` unchanged |
@@ -792,6 +899,9 @@ security.flatnix.apps = {
   # other instances (Flatpak's behaviour)
   legacyapp.landlock = "off";
 
+  # may add launchers to the menu through the DynamicLauncher portal (web
+  # apps, shortcuts); off by default
+  webbrowser.dynamicLauncher = true;
   # a browser that builds its own namespace sandbox (more kernel attack
   # surface; see "Firefox-based browsers")
   librewolf.allowUserNamespaces = true;
@@ -803,23 +913,45 @@ security.flatnix.apps = {
 
 `permissions` accepts the context options of `flatpak override`:
 
-- `--share`, `--socket`, `--device`, `--allow` and their negations and `-if`
-  forms;
+- `--share`, `--socket`, `--device`, `--allow`, their negations
+  (`--unshare`, `--nosocket`, `--nodevice`, `--disallow`) and their `-if`
+  forms (`--share-if`, `--socket-if`, `--device-if`, `--allow-if`);
 - `--filesystem`, `--nofilesystem` and `--persist`;
 - `--env` and `--unset-env`;
 - `--own-name`, `--talk-name` and `--no-talk-name`, plus the `--system-*`
   and `--a11y-own-name` forms;
 - `--add-policy` and `--remove-policy`;
-- `--usb` and `--nousb`.
+- `--usb`, `--nousb` and `--usb-list` (Flatpak's list syntax: `;`-separated
+  queries, `!` for a hidden one, one or more lines);
+- `--no-desktop`, which Flatpak ignores and flatnix ignores too.
 
-Each value is one string `--<option>=<value>`. Anything else, an unknown
+Each value is one string `--<option>=<value>`. `--env-fd` and
+`--usb-list-file` are refused: an fd number means nothing in a Nix
+option (use `--env`), and instead of a list file write
+`"--usb-list=${builtins.readFile ./usb-devices}"`. Anything else, an unknown
 filesystem mode suffix (`:rwx`, `:RO`; only `:ro`, `:rw` and `:create`), or
 a path that would expose flatnix's or Flatpak's bookkeeping, is rejected
-when the configuration is evaluated or built.
+when the configuration is evaluated or built. So are names that
+`/.flatpak-info` cannot hold as written, which Flatpak accepts and then
+leaves out of that file: an `--env`/`--unset-env` name that is empty or has
+a control character, `[`, a leading `#` or a space at either end, and an
+`--add-policy`/`--remove-policy` key whose subsystem or key is not a valid
+key-file name.
 
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID (or globally) also apply to the flatnix app at launch; grants in those
-files do not.
+files do not. If such a file is broken (GLib cannot parse it, or it holds
+an invalid value) the launch stops with exit status 125 and names the file
+and line, as `flatpak run` does: starting without it could drop a
+restriction such as `!network`. flatnix also stops when the file exists but
+cannot be read, where Flatpak would ignore it. Fix the file or remove it
+with `flatpak override --reset <appId>` (`--user` for your own overrides).
+See [architecture.md §6.11](docs/architecture.md#611-hardening-beyond-flatpak-all-)
+for the trade-off.
+
+To see what an app finally gets, after the Flathub entry, your Nix options
+and all override files, see
+[Inspecting the effective permissions](#inspecting-the-effective-permissions).
 
 `extraBinds` refuses destinations and sources that would break the sandbox,
 such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi` and `doc`
@@ -839,6 +971,128 @@ or in NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+## Moving existing app data
+
+A sandboxed app keeps its settings and data in `~/.var/app/<appId>`, as it
+would under Flatpak: its `$XDG_CONFIG_HOME` is `~/.var/app/<appId>/config`,
+`$XDG_DATA_HOME` is `.../data`, `$XDG_CACHE_HOME` is `.../cache` and
+`$XDG_STATE_HOME` is `.../.local/state`. So every app starts empty the first
+time it runs sandboxed: what it wrote to `~/.config/<x>` before is still
+there, but the app no longer sees it. flatnix does not move or share that
+data by itself. `flatnix-migrate`, installed with the module, copies the
+parts you choose:
+
+```sh
+flatnix-migrate --list                         # the installed flatnix apps
+flatnix-migrate example ~/.config/example      # shows the plan, asks before copying
+flatnix-migrate --yes example ~/.config/example ~/.local/share/example
+```
+
+- **The app** is named by its app ID, its package name or one of its
+  program names, looked up in the app index of your configuration
+  (`/etc/flatnix/apps.json` on NixOS, with a section per user; standalone
+  Home Manager installs its own index and also reads that file). An index
+  or a profile that does not resolve into the Nix store is ignored, so a
+  file planted in your home directory cannot redirect the copy.
+- **Each path goes where the app looks for it**, below
+  `~/.var/app/<appId>`: `$XDG_CONFIG_HOME/<x>` (`~/.config/<x>`) to
+  `config/<x>`, `$XDG_DATA_HOME/<x>` (`~/.local/share/<x>`) to `data/<x>`,
+  `$XDG_CACHE_HOME/<x>` to `cache/<x>`, `$XDG_STATE_HOME/<x>` to
+  `.local/state/<x>`. Another path in your home directory (`~/.<x>`) is
+  accepted only if the app's permissions persist it (`--persist=.<x>`,
+  which keeps it in `~/.var/app/<appId>/.<x>`). `--to <dir>` chooses the
+  destination below `~/.var/app/<appId>` yourself (one path at a time).
+- **Paths the app does not read from its own directory are refused**: one
+  covered by an `xdg-config/<x>` (`xdg-data`, `xdg-cache`) grant, which
+  binds the host's directory over the app's own, and a persisted path of
+  an app with `home` or `host` access, which sees the host's file itself.
+- **It copies.** The host copy is not changed, moved or bound into the
+  sandbox; later changes on either side stay on that side.
+- **It asks.** It prints the plan (what goes where, the number of files,
+  directories and links, the size, existing files) and copies only after
+  you answer `y` on a terminal, or with `--yes`. Without a terminal, or
+  with `--dry-run`, nothing is copied.
+- **Existing files are kept.** The app may have written its own defaults
+  on its first start: a file that exists in the app's directory is
+  replaced only with `--force`, and without it nothing at all is copied.
+  Directories are merged. The check happens before copying: if the copy
+  fails part way (a full disk, or the app writing at the same time), what
+  was copied until then stays, and nothing is rolled back.
+- **Symbolic links are copied as links**, with the same target, and never
+  followed. A link that points outside what is copied (an absolute path,
+  `../..`, a dotfile manager's link into another directory) usually points
+  to something the sandbox does not contain; the plan lists each one. To
+  copy what such a link points to, name the target and choose the
+  destination with `--to`. The app's directory is writable by the app, so
+  nothing there is opened through a symbolic link: a link at
+  `~/.var/app/<appId>` or at one of its `config`, `data`, `cache` or
+  `.local/state` directories is refused; without `--force` a link anywhere
+  in the destination is refused, and with `--force` a link inside the
+  copied tree is replaced (by a directory or a file), never written
+  through.
+- **Close the app first**: copying under a running app can mix old and new
+  files.
+- **Copy from host locations**: the source's directories are resolved when
+  the plan is made and opened without following links when copying, so one
+  that became a symbolic link in between stops the copy. Still, a source
+  that a sandboxed app can write (another app's directory, named with
+  `--to`) holds what that app put there.
+- **The permissions are those of the installed profile**: grants added
+  only at launch (the experimental `runtimeOverrides`) are not seen, so
+  such a path may be copied although the app reads the host's own.
+
+`flatnix-migrate` knows nothing about particular apps: which paths an app
+uses is up to you (its documentation, or what it wrote before).
+
+## Sharing data with unsandboxed programs
+
+A writable filesystem grant lets the sandboxed app change host files that
+other programs, unsandboxed ones included, use as well. If such a program
+trusts what it finds there, the app can change what that program does: a
+script in a directory on your `PATH` (`~/.local/bin`), a plugin,
+extension, theme or configuration that an unsandboxed program loads
+(`~/.local/share/<x>`, `~/.config/<x>`), or a document it opens later. That
+is a way out of the sandbox, under Flatpak as under flatnix.
+
+flatnix leaves out of the Flathub permissions the grants of well-known
+locations the host runs code from by itself (autostart, systemd user
+units, shell start-up files: "Flathub grants of well-known host-run
+locations" above). Flathub's other grants are applied, including narrow
+ones that a particular host program may load code or commands from (a
+desktop shell's extension directory, a compositor's configuration or IPC
+socket); the report lists only the broad ones (`home`, `host`, ...) as
+`NOTE`. Check the Flathub permissions of an app before you trust it, and
+narrow them with `apps.<name>.permissions` (`--nofilesystem=...`). flatnix
+also applies every grant you add yourself. Which unsandboxed program uses which
+path is not known when the configuration is built, so the report marks
+every writable grant into your home directory (`home`, `host`,
+`host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`apps.<name>.permissions` or `apps.<name>.extraBinds` add with
+`CHECK: writable home grant added by apps.<name>...`, and lists them under
+"Writable home grants added by this configuration" (`userHomeGrants` in
+`report.json`). Read-only grants, grants revoked by a later entry and
+grants outside the home directory are not marked; an absolute path into
+the home directory (`--filesystem=/home/...`, an `extraBinds` source
+`/home/...`) is not recognised as one, so spell home paths with `~/`.
+
+Every grant into the runtime directory (`xdg-run/<x>`,
+`/run/user/<uid>/<x>`, an `extraBinds` source in `$XDG_RUNTIME_DIR`) that
+`apps.<name>.permissions` or `apps.<name>.extraBinds` add is marked as
+well, read-only ones included, with `CHECK: runtime-directory grant added
+by apps.<name>...` and listed under "Runtime-directory grants added by this
+configuration" (`runtimeDirGrants` in `report.json`): the sockets there
+belong to host services, a read-only bind does not keep the app from
+connecting to them, and a service that starts programs on request (a
+compositor's IPC socket) is a way out of the sandbox.
+For each marked grant:
+
+- prefer a read-only grant (`:ro`) or the file chooser portal (no grant);
+- grant the narrowest directory the app needs, not its parent;
+- do not grant a directory that an unsandboxed program loads code,
+  plugins or settings from, or one on your `PATH`;
+- to exchange files with another program, use a directory that holds only
+  data, and open what the app wrote there with care.
 
 ## Firefox-based browsers
 
@@ -1326,9 +1580,14 @@ tools, not configuration of the sandboxed tool. The default:
 
 Each path that **exists** when the sandbox starts is read-only inside
 (the directories above it cannot be renamed, and a symbolic link in the
-way refuses the launch). When `.git` is a file (a linked worktree or a
-submodule checkout), that file is read-only, so the tool cannot point it
-at a git directory of its own. Commits still work: objects, refs and the
+way, or a directory on the way that cannot be searched, refuses the
+launch). When `.git` is a file (a linked worktree or a submodule
+checkout), that file is read-only, so the tool cannot point it at a git
+directory of its own. If that git directory lies **inside** the project
+(a bare repository in `.bare` with a `.git` file saying `gitdir:
+./.bare`, or `git init --separate-git-dir` into the project), its
+configuration and hooks are not protected: add them to `projectReadOnly`
+(e.g. `[ ".bare/config" ".bare/hooks" ]`). Commits still work: objects, refs and the
 index stay writable; commands that change the repository's
 configuration (`git config`, `git remote add`, setting an upstream
 branch) fail inside. Setting an upstream fails quietly: `git switch
@@ -1444,6 +1703,129 @@ Manager) list the entries and their grants in a section `cli sandboxes`;
 `system.build.flatnixCliReport` is that section alone. Design,
 threat model and tests: [`docs/cli-sandbox.md`](docs/cli-sandbox.md).
 
+## Background apps, autostart and launchers
+
+Two portals let an app arrange to be started later:
+
+- **Background** (`RequestBackground` with `autostart`): xdg-desktop-portal
+  writes `~/.config/autostart/<app id>.desktop` with
+  `Exec=flatpak run --command=<cmd> <app id> <args>`. At the next login the
+  session (or `systemd-xdg-autostart-generator`) runs it.
+- **DynamicLauncher** (`PrepareInstall`/`Install`, used for web apps and
+  shortcuts): a desktop entry in
+  `~/.local/share/xdg-desktop-portal/applications/` with
+  `Exec=flatpak run --command=<cmd> '<app id>' <args>`, shown in the menu.
+  **Opt-in per app** (defence in depth): only apps with
+  `apps.<name>.dynamicLauncher = true` can call it; for the others the
+  D-Bus proxy answers `AccessDenied`. Every other portal stays reachable,
+  and so does the portal's `version` property. The report marks an app
+  that opts in with a `CHECK`. Who is affected: apps that add their own
+  menu entries (browsers' "install as app", launchers for games or
+  shortcuts); they report that the portal refused, and need the option.
+  Without it, a session-bus `talk`/`own` grant that covers the portal's
+  connection (`org.freedesktop.portal.Desktop`,
+  `org.freedesktop.background.Monitor`, or a wildcard such as
+  `org.freedesktop.portal.*`) is lowered to `see`, with a warning at
+  launch: the proxy would otherwise let every call through to it. The
+  other portals stay reachable; a wildcard loses `talk` to the other names
+  it covers, which then need their own grant. No Flathub app has such a
+  grant today. An app ID that covers those names (its implicit
+  `--own=<app id>.*`) does not start without the option. Recommended:
+  leave it off and set it only for an app whose launchers you want; an
+  app with `--socket=session-bus` (never taken from Flathub) reaches the
+  portal either way ([architecture §6.7](docs/architecture.md#67-d-bus-proxy)).
+
+Both resolve the word `flatpak` through `PATH`. flatnix installs a `flatpak`
+shim first in `PATH` (on NixOS in the system profile and in a profile of
+its own ahead of all others, so the login shell, the systemd user manager
+and xdg-desktop-portal all find it, also when a user's profile has a
+`flatpak`): `flatpak run` of the app ID of an installed flatnix app starts
+that app in its flatnix sandbox; every other call (`flatpak install`,
+`flatpak run` of a real Flatpak app, ...) goes to the real `flatpak` with
+its arguments unchanged. An app ID that is also installed as a real
+Flatpak is the real one's: `flatpak run` starts it (its exported desktop
+entries and `exports/bin` call `flatpak run`); flatnix's own desktop
+entries start the flatnix app through `flatnix-run`.
+
+| | no Flatpak (default) | `services.flatpak.enable` |
+|---|---|---|
+| `flatpakShim.enable = null` | on | off, with a warning |
+| `flatpakShim.enable = true` | on | on, in front of the system's `flatpak` |
+| `flatpakShim.enable = false` | off | off |
+
+Standalone Home Manager installs the shim in `home.packages`; with the
+default `null`, a host `flatpak` found at run time (in `PATH`,
+`/run/current-system/sw/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`) takes
+every call and activation prints the warning (activation looks in those
+directories, and in its own `PATH`); `true` serves flatnix apps next to it. The shim is
+then in `~/.nix-profile/bin`, so it is used only where that directory is
+in `PATH` before any other `flatpak`: the login shell (Nix's profile
+script) usually has it; on many distributions the systemd user manager
+(which `systemd-xdg-autostart-generator` and xdg-desktop-portal use) does
+not, which `systemctl --user show-environment` shows. Activation then
+warns (when the shim serves flatnix apps): the portal-written lines of
+flatnix apps would reach the `flatpak` found there, or none. Put the
+profile first, for example with
+`~/.config/environment.d/50-nix-profile.conf` containing
+`PATH=$HOME/.nix-profile/bin:$PATH`, and log in again. Inside NixOS the
+NixOS setting decides, and the system's index includes each user's Home
+Manager packages.
+
+What the shim honours for a flatnix app:
+
+- The app ID selects the app, and nothing else does. It is looked up in an
+  index built from the installed packages (`/etc/flatnix/apps.json` on
+  NixOS: system packages for everyone, `users.users.<name>.packages` and
+  Home Manager packages for that user; standalone Home Manager: an index in
+  the store). The index and every profile must resolve into `/nix/store`;
+  an app ID that two packages provide is refused.
+- `--command=<cmd>` must be a program name or an absolute path (no `.` or
+  `..`), and it must be in the app's own closure, as for any flatnix launch.
+  The arguments after the app ID are only the sandboxed command's
+  arguments: they cannot choose another app, another profile or a host
+  program.
+- `--file-forwarding` is refused (exit status 125): no portal writes it,
+  and flatnix's own desktop entries open files without it.
+- When the shim was started from a desktop entry it can identify (GLib's
+  launch, including the portal's `Launch`, `gio launch` and entries with
+  `Terminal=true`, or a systemd-xdg-autostart-generator unit) and that
+  entry names an app (`X-Flatpak`, `X-XDP-Autostart`, which the portals
+  write), the invocation must be `flatpak run` of that app, whether or not
+  it is a flatnix app: an app cannot use its autostart entry or its
+  launchers to start another app, flatnix or Flatpak, or to reach the real
+  `flatpak` otherwise. The entry is read exactly as GLib reads it; one
+  with a key that only looks like `X-Flatpak` or `X-XDP-Autostart` is
+  refused.
+- Otherwise (launchers and autostart programs that give no such signal:
+  rofi, fuzzel, Quickshell-based shells, dex, a shell), a
+  command line of the form the portals write, `flatpak run --command=…`
+  with `--command=` first, runs only if it is the line of an autostart
+  entry (`~/.config/autostart/<app id>.desktop`) or launcher
+  (`~/.local/share/xdg-desktop-portal/applications/<app id>.*.desktop`)
+  the portals wrote for the requested app, word for word (field codes
+  such as `%u` may be left out, empty or kept; a launcher that fills in a
+  file there is refused), however the launcher splits it into words.
+  This check applies to every app ID, real Flatpak apps included,
+  whenever the shim is the `flatpak` that runs the line.
+  To run such a command yourself, put another option
+  first: `flatpak run --user --command=sh <app id>` (or `--system`;
+  for a flatnix app both are ignored), or use the app's desktop entry.
+- `--arch` (and `<id>/<arch>/<branch>`) must be the app's arch. `--branch`,
+  `--user`, `--system` and `--installation` are accepted and ignored: a
+  flatnix app has one build, from the configuration that installed it.
+- `--no-a11y-bus`, `--a11y-bus` and `--no-documents-portal` are accepted
+  only when the profile already says the same. Every other option
+  (`--sandbox`, `--filesystem=`, `--devel`, `--env=`, `--cwd=`, ...) is
+  refused with exit status 125, never ignored.
+
+Without a real `flatpak` the shim answers `flatpak ps` and
+`flatpak kill <app id|instance>` for flatnix instances itself (`kill`
+checks that the process really is that instance's sandbox), and every other
+call exits 127 with a message. With a real one, `ps`, `kill` and the
+portal's background monitor see flatnix instances directly. The monitor
+works in both cases: an app in the background without the permission is
+killed, and its `SetStatus` message is shown.
+
 ## Theming
 
 A Flatpak app sees the host's dark-mode preference, accent colour and
@@ -1539,7 +1921,12 @@ $ cat $(command -v gnome-text-editor)
 exec /nix/store/…-flatnix-run-…/bin/flatnix-run --profile /nix/store/…/share/flatnix/org.gnome.TextEditor.profile.json -- /nix/store/…-gnome-text-editor-…/bin/gnome-text-editor "$@"
 ```
 
-Useful commands, with `P` set to that profile path:
+Useful commands, with `P` set to that profile path. `flatnix-run` is the
+launcher named on the `exec` line; it is not installed on `PATH`:
+
+```sh
+alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
+```
 
 ```sh
 # The exact bwrap argv, without starting anything (dry run, no side effects)
@@ -1555,11 +1942,21 @@ FLATNIX_LOG_DBUS=session,system,a11y gnome-text-editor
 # Validate a profile
 flatnix-run --check-profile "$P"
 
-# Inspect the permissions and why they were chosen
+# The effective permissions, as `flatpak info --show-permissions` prints them
+flatnix-run --show-permissions org.gnome.TextEditor
+
+# Can the app reach a host path? (hidden, read-only or read-write)
+flatnix-run --file-access ~/Documents org.gnome.TextEditor
+
+# Why the build chose those permissions (Flathub match, layers, dropped grants)
 jq '.match, .permissions' "$P"
 
-# Running instances (flatnix instances are listed like Flatpak ones)
+# Running instances (flatnix instances are listed like Flatpak ones; the
+# shim answers this itself when there is no real flatpak)
 flatpak ps
+
+# What the `flatpak` shim does with a command line (FLATNIX_DEBUG logs it)
+FLATNIX_DEBUG=1 flatpak run --command=gnome-text-editor org.gnome.TextEditor
 ```
 
 Launcher exit codes: `125` for a bad profile, command line or refused
@@ -1582,6 +1979,59 @@ override:
 The differential probe in [`tests/probe/`](tests/probe/README.md) compares
 what an app sees under flatnix and under real Flatpak.
 
+### Inspecting the effective permissions
+
+`flatnix-run --show-permissions <appId>` prints the permissions a launch of
+the app applies, in the format of `flatpak info --show-permissions`: the
+Flathub entry (or the strict profile) with your `apps.<name>` options, then
+the runtime overrides if `runtimeOverrides` is on, then the restrictions
+of your `flatpak override` / Flatseal files, then the X11 policy. It uses
+the launcher's own code, so a broken override file fails here as it fails a
+launch, and restrictions taken from Flatpak's files are listed on stderr.
+
+`flatnix-run --file-access <path> <appId>` answers like `flatpak info
+--file-access`: `hidden`, `read-only` or `read-write` for a host path,
+from those permissions, the app's own `~/.var/app/<appId>` and your
+`extraBinds`, and, for an app Flathub renamed, its old `~/.var/app/<old ID>`
+(which a launch exposes too, [`docs/updates.md`](docs/updates.md) §3.2;
+Flatpak's `--file-access` leaves it out). It does not cover the read-only Nix store paths the app runs
+from, nor files the app gets through the FileChooser portal. It is not
+available for cli sandboxes.
+
+The app ID is looked up as `flatnix/<appId>.profile.json` in
+`$XDG_DATA_DIRS` and `/run/current-system/sw/share` (the NixOS module links
+`share/flatnix` into the system and per-user profiles for this);
+`--profile "$P"` names a profile directly, which you need when two
+installed packages carry the same app ID. Both options only read files.
+
+## Updates and permission changes
+
+An update of nixpkgs, flatnix or its Flathub database can change an app's
+sandbox. Flatpak asks "New permissions ... Proceed?"; flatnix shows the
+change instead ([`docs/updates.md`](docs/updates.md)):
+
+- The report starts with the database's generation date, and evaluation
+  warns when the database is more than `databaseMaxAgeDays` (90) days older
+  than the nixpkgs you build with.
+- Every generation records its sandboxes in `/etc/flatnix/permissions.json`
+  (Home Manager: `<generation>/flatnix-permissions.json`). Activation prints
+  the apps whose sandbox widened, narrowed, appeared or disappeared, and
+  `flatnix-permissions-diff` compares any two generations. It works before
+  a switch too:
+
+  ```sh
+  nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
+  ```
+
+- Optionally, `permissionChanges.baseline = ./flatnix-permissions.json;`
+  (a reviewed copy of the manifest) makes evaluation warn, or fail with
+  `baselineCheck = "error"`, when an app's Flathub permissions changed.
+- Apps that Flathub marks end-of-life or renames are marked in the report.
+  A renamed app's data in `~/.var/app/<old ID>` moves to the new ID at its
+  first launch, with a symlink left behind, as Flatpak does. The exception
+  is data that belongs to an installed Flatpak of the old ID, which is left
+  alone.
+
 ## Refreshing the Flathub database
 
 `db/*.json` is a vendored snapshot of Flathub's built app metadata, taken
@@ -1593,8 +2043,9 @@ nix run .#flathub-db-update -- db            # scrape and swap in the new files
 nix run .#flathub-db-update -- db --validate # also cross-check a sample against `flatpak remote-info`
 ```
 
-Then review the diff, run `nix flake check`, and commit. The format is
-described in [`db/README.md`](db/README.md). Wrappers read the DB at build
+Then review the diff, run `nix flake check`, and commit. The format, and
+what is and is not verified about the download, are described in
+[`db/README.md`](db/README.md). Wrappers read the DB at build
 time, so a refresh rebuilds all wrappers. They are small.
 
 ## Using the library directly
@@ -1624,10 +2075,13 @@ nix flake check --option allow-import-from-derivation false   # also proves eval
 nix build .#checks.x86_64-linux.vm-sandbox -L                 # one check
 nix fmt                              # nixfmt
 just                                 # lists the lint, unit-test and VM-test tasks (inside the dev shell)
+just check-changed                   # what the pre-push hook runs: the checks your changes need
+just test-group session              # one CI group of VM tests (tests/vm/ci-groups.json)
+just fuzz 60                         # every fuzz target of the launcher's parsers for 60 s (launcher/fuzz/README.md)
 ```
 
-How to contribute (dev shell, git hooks, branches, commit messages) is in
-[`CONTRIBUTING.md`](CONTRIBUTING.md); how to report a vulnerability is in
+How to contribute (dev shell, git hooks, branches, commit messages, how CI
+is laid out) is in [`CONTRIBUTING.md`](CONTRIBUTING.md); how to report a vulnerability is in
 [`SECURITY.md`](SECURITY.md). Changes are listed in
 [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -1637,6 +2091,7 @@ Checks:
 |---|---|
 | `launcher`, `launcher-probe` | the Rust launcher with `cargo test` |
 | `seccomp-filters`, `seccomp-behaviour` | the 16 filters, each exercised under bwrap |
+| `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the DB package; parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
@@ -1664,15 +2119,18 @@ add `inputs.flatnix.inputs.home-manager.follows = "";`.
 flake.nix               packages, lib, modules, overlay, checks, devShell
 launcher/               flatnix-run (Rust): profile → bwrap argv, instance dir, D-Bus proxy, Wayland, portals
   profile.schema.json   the profile format (docs/profile-schema.md)
+  fuzz/                 cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/                    wrapPackage & co (Nix) and the wrapper builder flatnix-mkprofile (lib/mkprofile, Python)
   data/                 curated app-ID aliases, built-in excludes, nixpkgs-specific permission fixes
-modules/                NixOS and Home Manager modules (shared options in common-options.nix)
+modules/                NixOS and Home Manager modules (shared options in common-options.nix), the app index
+migrate/                flatnix-migrate (Python): copies existing app data into ~/.var/app/<appId>
 seccomp/                Flatpak's setup_seccomp() ported to a generator; the 16 pre-generated filters
 db/                     Flathub permission DB snapshot, scraper and refresh script
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
+nix/fuzzshell.nix       the fuzzing shell (`nix develop .#fuzz`: cargo-fuzz, GLib)
 docs/                   architecture (decisions, parity table), interfaces, profile schema
 ```
 

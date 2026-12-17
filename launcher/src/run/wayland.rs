@@ -238,6 +238,14 @@ pub fn add_wayland_args(
     inherit_wayland_socket: bool,
     mode: &str,
 ) -> Result<bool, String> {
+    // [+] A compositor connection handed to us in WAYLAND_SOCKET reaches the
+    // sandbox only where it is passed on below on purpose: on every other
+    // way out (no Wayland grant, a failed security context, a sub-sandbox)
+    // it is closed on exec. bwrap passes every inherited fd to the app, and
+    // that connection has no security context (security audit 2026-12-16).
+    if let Some(fd) = socket_fd_env() {
+        let _ = util::set_cloexec(fd, true);
+    }
     if !allowed {
         bw.unset_env("WAYLAND_DISPLAY");
         bw.unset_env("WAYLAND_SOCKET");
@@ -306,8 +314,6 @@ pub fn add_wayland_args(
                 let _ = util::set_cloexec(fd, false);
             }
             bw.set_env("WAYLAND_SOCKET", &fd.to_string());
-        } else {
-            let _ = util::set_cloexec(fd, true);
         }
     }
     Ok(res)
@@ -316,6 +322,33 @@ pub fn add_wayland_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security audit 2026-12-16: without a Wayland grant the fd named by
+    /// WAYLAND_SOCKET is closed on exec, so it never reaches the sandbox.
+    #[test]
+    fn wayland_socket_fd_closed_without_grant() {
+        let mut fds = [0; 2];
+        // SAFETY: valid out-array; plain socketpair without CLOEXEC.
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) },
+            0
+        );
+        let flags = |fd| unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(flags(fds[0]) & libc::FD_CLOEXEC, 0);
+        std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
+        let mut bw = Bwrap::new(true);
+        assert_eq!(
+            add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", false, true, "auto"),
+            Ok(false)
+        );
+        std::env::remove_var("WAYLAND_SOCKET");
+        assert_ne!(flags(fds[0]) & libc::FD_CLOEXEC, 0);
+        // SAFETY: closing our own fds.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
 
     #[test]
     fn wl_socket_path_limit() {

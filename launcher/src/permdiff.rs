@@ -1,0 +1,991 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Permission-change visibility (docs/updates.md 2): the permissions
+// manifest of a generation and the difference between two of them.
+//
+// The manifest (`/etc/flatnix/permissions.json` in a NixOS system,
+// `flatnix-permissions.json` in a Home Manager generation) is written at
+// build time from the profiles of the generation's wrappers: per app the
+// merged permissions and options the launcher applies, plus (for apps whose
+// base layer is a Flathub entry) the raw Flathub permissions, which the
+// modules' `permissionChanges.baseline` check compares at evaluation time.
+// Store paths in it are replaced by a placeholder: they change on every
+// update and never widen a sandbox (the store is world-readable).
+//
+// The comparison needs neither network nor evaluation: two manifests, two
+// generations, or a generation and a `nixos-rebuild build` result.
+
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MANIFEST_KIND: &str = "flatnix-permissions";
+pub const MANIFEST_SCHEMA: u64 = 1;
+/// Where a manifest lives inside a NixOS system and a Home Manager generation.
+pub const SYSTEM_MANIFEST: &str = "etc/flatnix/permissions.json";
+pub const HOME_MANIFEST: &str = "flatnix-permissions.json";
+/// The Flathub entry keys copied into `apps.<id>.flathub` (the modules'
+/// baseline check reads the same keys, modules/wrap.nix).
+pub const FLATHUB_KEYS: [&str; 5] = ["context", "sessionBus", "systemBus", "usb", "policy"];
+const STORE: &str = "/nix/store/";
+const STORE_PLACEHOLDER: &str = "/nix/store/<path>";
+
+// ---------------------------------------------------------------------------
+// manifest
+
+/// Replace every `/nix/store/<hash>-<name>` in `s` by a placeholder.
+pub fn normalize_store_paths(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(STORE) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + STORE.len()..];
+        let b = after.as_bytes();
+        let hash_ok =
+            b.len() > 33 && b[..32].iter().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()) && b[32] == b'-';
+        if hash_ok {
+            let end = after
+                .find(|c: char| c == '/' || c == ':' || c == ';' || c.is_whitespace() || c == '"')
+                .unwrap_or(after.len());
+            out.push_str(STORE_PLACEHOLDER);
+            rest = &after[end..];
+        } else {
+            out.push_str(STORE);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn normalize(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(normalize_store_paths(s)),
+        Value::Array(a) => Value::Array(a.iter().map(normalize).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (normalize_store_paths(k), normalize(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The Flathub permissions of `entry` (a `flathub-permissions.json` value)
+/// on `arch`: `archOverrides.<arch>.<key>` replaces the whole key, `null`
+/// drops it (lib/mkprofile context.py entry_for_arch).
+pub fn flathub_permissions(entry: &Value, arch: &str) -> Value {
+    let ov = entry
+        .get("archOverrides")
+        .and_then(|o| o.get(arch))
+        .and_then(Value::as_object);
+    let mut out = Map::new();
+    for k in FLATHUB_KEYS {
+        let v = match ov.and_then(|o| o.get(k)) {
+            Some(v) => Some(v),
+            None => entry.get(k),
+        };
+        if let Some(v) = v {
+            if !v.is_null() {
+                out.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// The manifest entry of one profile (a parsed `*.profile.json`), or None
+/// for something that is not a flatnix profile.
+pub fn manifest_entry(profile: &Value, db: Option<(&Value, &str)>) -> Option<(String, Value)> {
+    let app_id = profile.get("appId")?.as_str()?.to_string();
+    let m = profile.get("match").cloned().unwrap_or(Value::Null);
+    let pkg = m.get("package").cloned().unwrap_or(Value::Null);
+    let source = m.get("source").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut e = Map::new();
+    e.insert("appId".into(), json!(app_id));
+    e.insert("package".into(), pkg.get("name").cloned().unwrap_or(Value::Null));
+    e.insert("source".into(), json!(source));
+    for k in ["method", "layers", "eolRebasedFrom", "dbGenerated"] {
+        if let Some(v) = m.get(k) {
+            e.insert(k.into(), normalize(v));
+        }
+    }
+    e.insert(
+        "permissions".into(),
+        normalize(profile.get("permissions").unwrap_or(&Value::Null)),
+    );
+    e.insert(
+        "options".into(),
+        normalize(profile.get("options").unwrap_or(&Value::Null)),
+    );
+    if let Some(c) = profile.get("cli") {
+        e.insert("cli".into(), normalize(c));
+    }
+    if source == "flathub" {
+        if let Some((perms, arch)) = db {
+            if let Some(entry) = perms.get(&app_id) {
+                e.insert("flathub".into(), flathub_permissions(entry, arch));
+            }
+        }
+    }
+    Some((app_id, Value::Object(e)))
+}
+
+/// Build a manifest from the profiles found in `roots` (wrapper outputs;
+/// their `share/flatnix/*.profile.json`). `db`: the Flathub permissions
+/// (`flathub-permissions.json`) and the Flatpak arch, for `flathub`.
+pub fn build_manifest(
+    roots: &[String],
+    db: Option<(&Value, &str)>,
+    db_generated: Option<&str>,
+) -> Result<Value, String> {
+    let mut files = BTreeSet::new();
+    for r in roots {
+        let dir = format!("{}/share/flatnix", r.trim_end_matches('/'));
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".profile.json") {
+                files.insert(format!("{}/{}", dir, name));
+            }
+        }
+    }
+    // the same profile reached through several roots counts once
+    let mut seen = BTreeSet::new();
+    let mut apps = Map::new();
+    for f in files {
+        let real = std::fs::canonicalize(&f)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(f.clone());
+        if !seen.insert(real) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {}", f, e))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {}", f, e))?;
+        let Some((id, entry)) = manifest_entry(&v, db) else {
+            continue;
+        };
+        if apps.get(&id) == Some(&entry) {
+            continue;
+        }
+        let mut key = id.clone();
+        if apps.contains_key(&key) {
+            // two packages with the same app ID: keep both, apart
+            let pkg = entry.get("package").and_then(Value::as_str).unwrap_or("?").to_string();
+            key = format!("{} ({})", id, pkg);
+            let mut n = 2;
+            while apps.contains_key(&key) {
+                key = format!("{} ({} #{})", id, pkg, n);
+                n += 1;
+            }
+        }
+        apps.insert(key, entry);
+    }
+    Ok(json!({
+        "kind": MANIFEST_KIND,
+        "schemaVersion": MANIFEST_SCHEMA,
+        "dbGenerated": db_generated,
+        "apps": apps,
+    }))
+}
+
+/// Read a manifest: a file, or a NixOS system / Home Manager generation
+/// directory that contains one. `Ok(None)`: the directory has none (a
+/// generation built before flatnix wrote manifests, or without flatnix).
+pub fn load(path: &str) -> Result<Option<(String, Value)>, String> {
+    let p = std::path::Path::new(path);
+    let file = if p.is_dir() {
+        match [SYSTEM_MANIFEST, HOME_MANIFEST]
+            .iter()
+            .map(|r| p.join(r))
+            .find(|f| f.exists())
+        {
+            Some(f) => f,
+            None => return Ok(None),
+        }
+    } else if p.exists() {
+        p.to_path_buf()
+    } else {
+        return Err(format!("{}: no such file or directory", path));
+    };
+    let shown = file.to_string_lossy().into_owned();
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {}", shown, e))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {}", shown, e))?;
+    if v.get("kind").and_then(Value::as_str) != Some(MANIFEST_KIND) {
+        return Err(format!("{}: not a flatnix permissions manifest", shown));
+    }
+    if v.get("schemaVersion").and_then(Value::as_u64) != Some(MANIFEST_SCHEMA) {
+        return Err(format!("{}: unsupported manifest schemaVersion", shown));
+    }
+    Ok(Some((shown, v)))
+}
+
+// ---------------------------------------------------------------------------
+// diff
+
+/// Which way a change moves the sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dir {
+    /// More access (a grant added, a bus name raised, a restriction removed).
+    Widen,
+    /// Less access.
+    Narrow,
+    /// Neither, or not decidable (environment, provenance, cli settings).
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub dir: Dir,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Added,
+    Removed,
+    Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDiff {
+    pub key: String,
+    pub kind: Kind,
+    pub old_package: Option<String>,
+    pub new_package: Option<String>,
+    /// The new entry is the old key under its eol-rebased ID.
+    pub renamed_from: Option<String>,
+    pub changes: Vec<Change>,
+}
+
+impl AppDiff {
+    pub fn widened(&self) -> bool {
+        self.changes.iter().any(|c| c.dir == Dir::Widen)
+    }
+    pub fn narrowed(&self) -> bool {
+        self.changes.iter().any(|c| c.dir == Dir::Narrow)
+    }
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            Kind::Added => "new app",
+            Kind::Removed => "removed",
+            Kind::Changed => match (self.widened(), self.narrowed()) {
+                (true, true) => "widened and narrowed",
+                (true, false) => "WIDENED",
+                (false, true) => "narrowed",
+                (false, false) => "changed",
+            },
+        }
+    }
+}
+
+fn change(dir: Dir, text: String) -> Change {
+    Change { dir, text }
+}
+
+fn show(v: Option<&Value>) -> String {
+    match v {
+        None | Some(Value::Null) => "(unset)".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn str_set(v: Option<&Value>) -> BTreeSet<String> {
+    match v {
+        Some(Value::Array(a)) => a.iter().map(|x| show(Some(x))).collect(),
+        Some(Value::Null) | None => BTreeSet::new(),
+        Some(other) => [show(Some(other))].into_iter().collect(),
+    }
+}
+
+/// A Flatpak filesystem entry that takes access away (`!path`, `host-reset`).
+fn is_negation(key: &str, item: &str) -> bool {
+    key == "filesystems" && (item.starts_with('!') || item == "host-reset")
+}
+
+fn diff_context(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let a = str_set(old.and_then(|o| o.get(&k)));
+        let b = str_set(new.and_then(|o| o.get(&k)));
+        for x in b.difference(&a) {
+            let d = if is_negation(&k, x) { Dir::Narrow } else { Dir::Widen };
+            out.push(change(d, format!("+ {}={}", k, x)));
+        }
+        for x in a.difference(&b) {
+            let d = if is_negation(&k, x) { Dir::Widen } else { Dir::Narrow };
+            out.push(change(d, format!("- {}={}", k, x)));
+        }
+    }
+}
+
+/// see < talk < own (Flatpak's FlatpakPolicy; "none" never appears after
+/// the merge, an absent name is no access).
+fn bus_level(v: Option<&Value>) -> i32 {
+    match v.and_then(Value::as_str) {
+        None | Some("none") => 0,
+        Some("see") => 1,
+        Some("talk") => 2,
+        Some("own") => 3,
+        Some(_) => 1,
+    }
+}
+
+fn diff_bus(what: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let names: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for n in names {
+        let (a, b) = (old.and_then(|o| o.get(&n)), new.and_then(|o| o.get(&n)));
+        if a == b {
+            continue;
+        }
+        let (la, lb) = (bus_level(a), bus_level(b));
+        let d = match lb.cmp(&la) {
+            std::cmp::Ordering::Greater => Dir::Widen,
+            std::cmp::Ordering::Less => Dir::Narrow,
+            std::cmp::Ordering::Equal => Dir::Other,
+        };
+        let sign = match (a, b) {
+            (None, _) => "+",
+            (_, None) => "-",
+            _ => "~",
+        };
+        let text = match (a, b) {
+            (None, Some(v)) => format!("+ {} {}={}", what, n, show(Some(v))),
+            (Some(v), None) => format!("- {} {}={}", what, n, show(Some(v))),
+            _ => format!("{} {} {}: {} -> {}", sign, what, n, show(a), show(b)),
+        };
+        out.push(change(d, text));
+    }
+}
+
+/// Leaves of a JSON value as `path=value` strings.
+fn flatten(prefix: &str, v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                flatten(&format!("{}.{}", prefix, k), x, out);
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                match x {
+                    Value::Object(_) | Value::Array(_) => out.insert(format!("{}[]={}", prefix, x)),
+                    _ => out.insert(format!("{}[]={}", prefix, show(Some(x)))),
+                };
+            }
+        }
+        other => {
+            out.insert(format!("{}={}", prefix, show(Some(other))));
+        }
+    }
+}
+
+/// Leaf-wise difference; `added` says which way an added leaf moves the
+/// sandbox (a removed one moves it the other way), `None`: neither.
+fn diff_leaves(prefix: &str, old: Option<&Value>, new: Option<&Value>, added: Option<Dir>, out: &mut Vec<Change>) {
+    let (mut a, mut b) = (BTreeSet::new(), BTreeSet::new());
+    if let Some(v) = old {
+        flatten(prefix, v, &mut a);
+    }
+    if let Some(v) = new {
+        flatten(prefix, v, &mut b);
+    }
+    let (plus, minus) = match added {
+        Some(Dir::Widen) => (Dir::Widen, Dir::Narrow),
+        Some(Dir::Narrow) => (Dir::Narrow, Dir::Widen),
+        _ => (Dir::Other, Dir::Other),
+    };
+    for x in b.difference(&a) {
+        out.push(change(plus, format!("+ {}", x)));
+    }
+    for x in a.difference(&b) {
+        out.push(change(minus, format!("- {}", x)));
+    }
+}
+
+fn diff_permissions(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let get = |v: Option<&Value>, k: &str| v.and_then(|p| p.get(k)).filter(|x| !x.is_null()).cloned();
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let (a, b) = (get(old, &k), get(new, &k));
+        if a == b {
+            continue;
+        }
+        let (a, b) = (a.as_ref(), b.as_ref());
+        match k.as_str() {
+            "context" => diff_context(a, b, out),
+            "sessionBus" | "systemBus" | "a11yBus" => diff_bus(&k, a, b, out),
+            "environment" => {
+                let names: BTreeSet<String> = [a, b]
+                    .iter()
+                    .filter_map(|v| v.and_then(Value::as_object))
+                    .flat_map(|o| o.keys().cloned())
+                    .collect();
+                for n in names {
+                    let (x, y) = (a.and_then(|o| o.get(&n)), b.and_then(|o| o.get(&n)));
+                    if x != y {
+                        out.push(change(
+                            Dir::Other,
+                            format!("~ environment {}: {} -> {}", n, show(x), show(y)),
+                        ));
+                    }
+                }
+            }
+            "usb" => {
+                // hidden-devices is a block list
+                let part = |v: Option<&Value>, key: &str| v.and_then(|u| u.get(key)).cloned();
+                let enumerable = "enumerable-devices";
+                let hidden = "hidden-devices";
+                diff_leaves(
+                    "usb.enumerable-devices",
+                    part(a, enumerable).as_ref(),
+                    part(b, enumerable).as_ref(),
+                    Some(Dir::Widen),
+                    out,
+                );
+                diff_leaves(
+                    "usb.hidden-devices",
+                    part(a, hidden).as_ref(),
+                    part(b, hidden).as_ref(),
+                    Some(Dir::Narrow),
+                    out,
+                );
+                let rest = |v: Option<&Value>| {
+                    v.and_then(Value::as_object).map(|o| {
+                        Value::Object(
+                            o.iter()
+                                .filter(|(k, _)| *k != enumerable && *k != hidden)
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                        )
+                    })
+                };
+                diff_leaves("usb", rest(a).as_ref(), rest(b).as_ref(), None, out);
+            }
+            "policies" | "extraBinds" => diff_leaves(&k, a, b, Some(Dir::Widen), out),
+            _ => diff_leaves(&k, a, b, None, out),
+        }
+    }
+}
+
+/// The order of the flatnix options whose values are strictly wider or
+/// narrower than each other (the profile schema; absent = its default).
+fn option_rank(key: &str, v: Option<&Value>) -> Option<i32> {
+    let s = v.and_then(Value::as_str);
+    let b = v.and_then(Value::as_bool);
+    match key {
+        "spawn" => match s.unwrap_or("none") {
+            "none" => Some(0),
+            "sandbox" => Some(1),
+            "all" => Some(2),
+            _ => None,
+        },
+        "x11" => match s.unwrap_or("flatpak") {
+            "deny" => Some(0),
+            "wayland-preferred" => Some(1),
+            "flatpak" => Some(2),
+            _ => None,
+        },
+        "landlock" | "waylandSecurityContext" => match s.unwrap_or("auto") {
+            "require" => Some(0),
+            "auto" => Some(1),
+            "off" => Some(2),
+            _ => None,
+        },
+        // a read-only root is narrower
+        "readOnlyRoot" => Some(if b.unwrap_or(true) { 0 } else { 1 }),
+        "runtimeOverrides" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
+        "hostTheming" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
+        "a11yBus" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
+        "documentPortal" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
+        // apps.<name>.allowUserNamespaces (absent = false)
+        "userNamespaces" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
+        _ => None,
+    }
+}
+
+/// The order of the `cli` settings whose values are strictly wider or
+/// narrower than each other (docs/cli-sandbox.md 6.2).
+fn cli_rank(key: &str, v: Option<&Value>) -> Option<i32> {
+    match key {
+        "sessionBus" | "nixDaemon" | "userNamespaces" | "inheritPath" => {
+            Some(if v.and_then(Value::as_bool).unwrap_or(false) {
+                1
+            } else {
+                0
+            })
+        }
+        "nixStore" => match v.and_then(Value::as_str).unwrap_or("closure") {
+            "closure" => Some(0),
+            "all" => Some(1),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The difference of two `cli` sections: binds added widen, read-only
+/// project paths added narrow, the switches of [`cli_rank`] by their order.
+fn diff_cli(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let (a, b) = (old.and_then(|o| o.get(&k)), new.and_then(|o| o.get(&k)));
+        if a == b {
+            continue;
+        }
+        match k.as_str() {
+            "binds" => diff_leaves("cli.binds", a, b, Some(Dir::Widen), out),
+            "project" => {
+                let part = |v: Option<&Value>, key: &str| v.and_then(|p| p.get(key)).cloned();
+                let ro = ["readOnly", "readOnlyIfPresent"];
+                for key in ro {
+                    diff_leaves(
+                        &format!("cli.project.{}", key),
+                        part(a, key).as_ref(),
+                        part(b, key).as_ref(),
+                        Some(Dir::Narrow),
+                        out,
+                    );
+                }
+                let rest = |v: Option<&Value>| {
+                    v.and_then(Value::as_object).map(|o| {
+                        Value::Object(
+                            o.iter()
+                                .filter(|(k, _)| !ro.contains(&k.as_str()))
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                        )
+                    })
+                };
+                diff_leaves("cli.project", rest(a).as_ref(), rest(b).as_ref(), None, out);
+            }
+            _ => match (cli_rank(&k, a), cli_rank(&k, b)) {
+                (Some(x), Some(y)) => {
+                    let d = if y > x { Dir::Widen } else { Dir::Narrow };
+                    out.push(change(d, format!("~ cli {}: {} -> {}", k, show(a), show(b))));
+                }
+                _ => diff_leaves(&format!("cli.{}", k), a, b, None, out),
+            },
+        }
+    }
+}
+
+fn diff_options(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let (a, b) = (old.and_then(|o| o.get(&k)), new.and_then(|o| o.get(&k)));
+        if a == b {
+            continue;
+        }
+        if k == "extraEnvPassthrough" {
+            diff_leaves("options.extraEnvPassthrough", a, b, Some(Dir::Widen), out);
+            continue;
+        }
+        let d = match (option_rank(&k, a), option_rank(&k, b)) {
+            (Some(x), Some(y)) if y > x => Dir::Widen,
+            (Some(x), Some(y)) if y < x => Dir::Narrow,
+            _ => Dir::Other,
+        };
+        out.push(change(d, format!("~ option {}: {} -> {}", k, show(a), show(b))));
+    }
+}
+
+/// The changes between two manifest entries of one app.
+pub fn diff_entry(old: &Value, new: &Value) -> Vec<Change> {
+    let mut out = Vec::new();
+    diff_permissions(old.get("permissions"), new.get("permissions"), &mut out);
+    diff_options(old.get("options"), new.get("options"), &mut out);
+    if old.get("cli") != new.get("cli") {
+        diff_cli(old.get("cli"), new.get("cli"), &mut out);
+    }
+    if old.get("source") != new.get("source") {
+        out.push(change(
+            Dir::Other,
+            format!(
+                "~ base layer: {} -> {}",
+                show(old.get("source")),
+                show(new.get("source"))
+            ),
+        ));
+    }
+    // Widened first: they are what a reviewer looks for.
+    out.sort_by_key(|c| c.dir);
+    out
+}
+
+fn apps(m: &Value) -> BTreeMap<String, Value> {
+    m.get("apps")
+        .and_then(Value::as_object)
+        .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
+fn package(v: &Value) -> Option<String> {
+    v.get("package").and_then(Value::as_str).map(normalize_store_paths)
+}
+
+/// Every app whose permissions differ between the manifests `old` and
+/// `new`, apps added and removed included. An app that Flathub renamed
+/// (the new entry's `eolRebasedFrom` is an old key that is gone) is
+/// compared with its old entry.
+pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
+    let (a, b) = (apps(old), apps(new));
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new(); // old key -> new key
+    for (k, v) in &b {
+        if a.contains_key(k) {
+            continue;
+        }
+        if let Some(from) = v.get("eolRebasedFrom").and_then(Value::as_str) {
+            if a.contains_key(from) && !b.contains_key(from) {
+                renamed.insert(from.to_string(), k.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (k, v) in &b {
+        let from = renamed.iter().find(|(_, n)| *n == k).map(|(o, _)| o.clone());
+        let old_entry = a.get(k).or_else(|| from.as_ref().and_then(|f| a.get(f)));
+        match old_entry {
+            None => out.push(AppDiff {
+                key: k.clone(),
+                kind: Kind::Added,
+                old_package: None,
+                new_package: package(v),
+                renamed_from: None,
+                changes: Vec::new(),
+            }),
+            Some(o) => {
+                let changes = diff_entry(o, v);
+                if !changes.is_empty() || from.is_some() {
+                    out.push(AppDiff {
+                        key: k.clone(),
+                        kind: Kind::Changed,
+                        old_package: package(o),
+                        new_package: package(v),
+                        renamed_from: from,
+                        changes,
+                    });
+                }
+            }
+        }
+    }
+    for (k, v) in &a {
+        if !b.contains_key(k) && !renamed.contains_key(k) {
+            out.push(AppDiff {
+                key: k.clone(),
+                kind: Kind::Removed,
+                old_package: package(v),
+                new_package: None,
+                renamed_from: None,
+                changes: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+/// The human-readable report of `diff`.
+pub fn format(diffs: &[AppDiff]) -> String {
+    let mut s = String::new();
+    for d in diffs {
+        let pkg = match (&d.old_package, &d.new_package) {
+            (Some(a), Some(b)) if a != b => format!("{} -> {}", a, b),
+            (_, Some(b)) => b.clone(),
+            (Some(a), None) => a.clone(),
+            (None, None) => "?".into(),
+        };
+        let renamed = d
+            .renamed_from
+            .as_ref()
+            .map(|r| format!(", renamed from {}", r))
+            .unwrap_or_default();
+        s.push_str(&format!("  {} ({}{}): {}\n", d.key, pkg, renamed, d.label()));
+        for c in &d.changes {
+            s.push_str(&format!("      {}\n", c.text));
+        }
+    }
+    let count = |f: &dyn Fn(&AppDiff) -> bool| diffs.iter().filter(|d| f(d)).count();
+    s.push_str(&format!(
+        "  {} widened, {} narrowed, {} other changes, {} new, {} removed\n",
+        count(&|d| d.kind == Kind::Changed && d.widened()),
+        count(&|d| d.kind == Kind::Changed && !d.widened() && d.narrowed()),
+        count(&|d| d.kind == Kind::Changed && !d.widened() && !d.narrowed()),
+        count(&|d| d.kind == Kind::Added),
+        count(&|d| d.kind == Kind::Removed),
+    ));
+    s
+}
+
+/// The machine-readable report of `diff` (`--json`).
+pub fn to_json(diffs: &[AppDiff]) -> Value {
+    Value::Array(
+        diffs
+            .iter()
+            .map(|d| {
+                json!({
+                    "app": d.key,
+                    "status": match d.kind {
+                        Kind::Added => "added",
+                        Kind::Removed => "removed",
+                        Kind::Changed => match (d.widened(), d.narrowed()) {
+                            (true, true) => "widened-and-narrowed",
+                            (true, false) => "widened",
+                            (false, true) => "narrowed",
+                            (false, false) => "changed",
+                        },
+                    },
+                    "oldPackage": d.old_package,
+                    "newPackage": d.new_package,
+                    "renamedFrom": d.renamed_from,
+                    "changes": d.changes.iter().map(|c| json!({
+                        "direction": match c.dir { Dir::Widen => "widen", Dir::Narrow => "narrow", Dir::Other => "other" },
+                        "change": c.text,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(apps: Value) -> Value {
+        json!({"kind": MANIFEST_KIND, "schemaVersion": 1, "apps": apps})
+    }
+    fn entry(pkg: &str, perms: Value, options: Value) -> Value {
+        json!({"appId": "x", "package": pkg, "source": "flathub", "permissions": perms, "options": options})
+    }
+
+    #[test]
+    fn store_paths_are_normalized() {
+        let h = "a".repeat(32);
+        assert_eq!(
+            normalize_store_paths(&format!("/nix/store/{}-gst-1.0/lib:/nix/store/{}-b", h, h)),
+            "/nix/store/<path>/lib:/nix/store/<path>"
+        );
+        assert_eq!(normalize_store_paths("/nix/store/short"), "/nix/store/short");
+        assert_eq!(normalize_store_paths("~/Music:ro"), "~/Music:ro");
+    }
+
+    #[test]
+    fn widened_narrowed_and_other() {
+        let old = manifest(json!({
+            "org.a.A": entry("a-1", json!({"context": {"shared": ["ipc"], "filesystems": ["xdg-music:ro", "!~/.ssh"]},
+                                         "sessionBus": {"org.x": "talk", "org.y": "own"}}), json!({"x11": "wayland-preferred"})),
+            "org.b.B": entry("b-1", json!({"context": {"sockets": ["x11", "wayland"]}}), json!({})),
+            "org.c.C": entry("c-1", json!({"environment": {"FOO": "1"}}), json!({})),
+            "org.gone.G": entry("g-1", json!({}), json!({})),
+        }));
+        let new = manifest(json!({
+            "org.a.A": entry("a-2", json!({"context": {"shared": ["ipc", "network"], "filesystems": ["xdg-music:ro"]},
+                                         "sessionBus": {"org.x": "own", "org.y": "own"}}), json!({"x11": "flatpak"})),
+            "org.b.B": entry("b-2", json!({"context": {"sockets": ["wayland"]}}), json!({})),
+            "org.c.C": entry("c-1", json!({"environment": {"FOO": "2"}}), json!({})),
+            "org.new.N": entry("n-1", json!({}), json!({})),
+        }));
+        let d = diff(&old, &new);
+        let by = |k: &str| d.iter().find(|x| x.key == k).unwrap();
+        let a = by("org.a.A");
+        assert_eq!(a.label(), "WIDENED");
+        let texts: Vec<&str> = a.changes.iter().map(|c| c.text.as_str()).collect();
+        assert!(texts.contains(&"+ shared=network"), "{:?}", texts);
+        assert!(texts.contains(&"- filesystems=!~/.ssh"), "{:?}", texts);
+        assert!(texts.contains(&"~ sessionBus org.x: talk -> own"), "{:?}", texts);
+        assert!(
+            texts.contains(&"~ option x11: wayland-preferred -> flatpak"),
+            "{:?}",
+            texts
+        );
+        assert!(a.changes.iter().all(|c| c.dir == Dir::Widen), "{:?}", a.changes);
+        assert_eq!(by("org.b.B").label(), "narrowed");
+        assert_eq!(by("org.c.C").label(), "changed");
+        assert_eq!(by("org.new.N").kind, Kind::Added);
+        assert_eq!(by("org.gone.G").kind, Kind::Removed);
+        assert_eq!(d.len(), 5);
+        let text = format(&d);
+        assert!(text.contains("org.a.A (a-1 -> a-2): WIDENED"), "{}", text);
+        assert!(
+            text.contains("1 widened, 1 narrowed, 1 other changes, 1 new, 1 removed"),
+            "{}",
+            text
+        );
+        assert_eq!(to_json(&d)[0]["status"], "widened");
+    }
+
+    #[test]
+    fn identical_manifests_have_no_diff() {
+        let m = manifest(json!({"org.a.A": entry("a-1", json!({"context": {"shared": ["ipc"]}}), json!({}))}));
+        assert!(diff(&m, &m).is_empty());
+        // a version bump alone is not a permission change
+        let n = manifest(json!({"org.a.A": entry("a-2", json!({"context": {"shared": ["ipc"]}}), json!({}))}));
+        assert!(diff(&m, &n).is_empty());
+    }
+
+    #[test]
+    fn eol_rebase_is_compared_with_the_old_id() {
+        let old = manifest(json!({"org.old.O": entry("o-1", json!({"context": {"shared": ["ipc"]}}), json!({}))}));
+        let mut e = entry("o-2", json!({"context": {"shared": ["ipc", "network"]}}), json!({}));
+        e["eolRebasedFrom"] = json!("org.old.O");
+        let new = manifest(json!({"org.new.N": e}));
+        let d = diff(&old, &new);
+        assert_eq!(d.len(), 1, "{:?}", d);
+        assert_eq!(d[0].renamed_from.as_deref(), Some("org.old.O"));
+        assert!(d[0].widened());
+    }
+
+    #[test]
+    fn option_order_and_defaults() {
+        let mut out = Vec::new();
+        diff_options(Some(&json!({})), Some(&json!({"spawn": "all"})), &mut out);
+        diff_options(
+            Some(&json!({"readOnlyRoot": true})),
+            Some(&json!({"readOnlyRoot": false})),
+            &mut out,
+        );
+        diff_options(
+            Some(&json!({"landlock": "off"})),
+            Some(&json!({"landlock": "require"})),
+            &mut out,
+        );
+        diff_options(
+            Some(&json!({"systemdScope": true})),
+            Some(&json!({"systemdScope": false})),
+            &mut out,
+        );
+        diff_options(Some(&json!({})), Some(&json!({"userNamespaces": true})), &mut out);
+        diff_options(
+            Some(&json!({"documentPortal": true})),
+            Some(&json!({"documentPortal": false})),
+            &mut out,
+        );
+        let dirs: Vec<Dir> = out.iter().map(|c| c.dir).collect();
+        assert_eq!(
+            dirs,
+            vec![Dir::Widen, Dir::Widen, Dir::Narrow, Dir::Other, Dir::Widen, Dir::Narrow]
+        );
+    }
+
+    #[test]
+    fn cli_settings_widen_and_narrow() {
+        let base = json!({
+            "name": "tool", "home": {"perProject": false},
+            "project": {"mode": "cwd", "rootMarkers": [], "readOnly": [".git/hooks"]},
+            "sessionBus": false, "nixStore": "closure", "nixDaemon": false,
+            "userNamespaces": false, "inheritPath": false, "shell": "/bin/sh", "binds": []
+        });
+        let wide = |e: &mut Value| {
+            e["nixStore"] = json!("all");
+            e["nixDaemon"] = json!(true);
+            e["binds"] = json!([{"src": "~/.ssh", "mode": "ro"}]);
+        };
+        let mut w = base.clone();
+        wide(&mut w);
+        let old = json!({"permissions": {}, "options": {}, "cli": base});
+        let new = json!({"permissions": {}, "options": {}, "cli": w});
+        let c = diff_entry(&old, &new);
+        assert_eq!(c.len(), 3, "{:?}", c);
+        assert!(c.iter().all(|x| x.dir == Dir::Widen), "{:?}", c);
+        assert!(c.iter().any(|x| x.text == "~ cli nixDaemon: false -> true"), "{:?}", c);
+        // the other way round narrows; a read-only project path added narrows
+        let mut n = base.clone();
+        n["project"]["readOnly"] = json!([".git/hooks", ".envrc"]);
+        let c = diff_entry(&new, &json!({"permissions": {}, "options": {}, "cli": n}));
+        assert!(c.iter().all(|x| x.dir == Dir::Narrow), "{:?}", c);
+        // neither: the shell
+        let mut s = base.clone();
+        s["shell"] = json!("/bin/bash");
+        let c = diff_entry(&old, &json!({"permissions": {}, "options": {}, "cli": s}));
+        assert!(c.iter().all(|x| x.dir == Dir::Other) && !c.is_empty(), "{:?}", c);
+    }
+
+    #[test]
+    fn usb_hidden_devices_narrow() {
+        let mut out = Vec::new();
+        diff_permissions(
+            Some(&json!({"usb": {"enumerable-devices": ["all"]}})),
+            Some(&json!({"usb": {"enumerable-devices": ["all"], "hidden-devices": ["vnd:1234"]}})),
+            &mut out,
+        );
+        assert_eq!(out.len(), 1, "{:?}", out);
+        assert_eq!(out[0].dir, Dir::Narrow);
+    }
+
+    #[test]
+    fn flathub_section_applies_arch_overrides() {
+        let e = json!({
+            "context": {"shared": ["network"]},
+            "sessionBus": {"org.x": "talk"},
+            "environment": {"A": "1"},
+            "archOverrides": {"aarch64": {"context": {"shared": []}, "sessionBus": null}}
+        });
+        assert_eq!(
+            flathub_permissions(&e, "x86_64"),
+            json!({"context": {"shared": ["network"]}, "sessionBus": {"org.x": "talk"}})
+        );
+        assert_eq!(flathub_permissions(&e, "aarch64"), json!({"context": {"shared": []}}));
+    }
+
+    #[test]
+    fn manifest_from_profiles() {
+        let d = std::env::temp_dir().join(format!("flatnix-permdiff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let root = d.join("wrapper");
+        std::fs::create_dir_all(root.join("share/flatnix")).unwrap();
+        let h = "a".repeat(32);
+        let prof = json!({
+            "appId": "org.a.A",
+            "match": {"source": "flathub", "method": "metainfo", "layers": ["flathub:org.a.A"],
+                      "dbGenerated": "2026-12-14T07:41:51Z", "package": {"name": "a-1"}},
+            "permissions": {"context": {"shared": ["network"]},
+                            "environment": {"GST": format!("/nix/store/{}-gst/lib", h)}},
+            "options": {"x11": "wayland-preferred"},
+            "storeClosure": "/nix/store/whatever"
+        });
+        std::fs::write(root.join("share/flatnix/org.a.A.profile.json"), prof.to_string()).unwrap();
+        std::fs::write(root.join("share/flatnix/org.a.A.closure"), "").unwrap();
+        let db = json!({"org.a.A": {"context": {"shared": ["network"]}, "sessionBus": {}}});
+        let r = root.to_str().unwrap().to_string();
+        // the same root twice: one entry
+        let m = build_manifest(&[r.clone(), r], Some((&db, "x86_64")), Some("2026-12-14T07:41:51Z")).unwrap();
+        let a = &m["apps"]["org.a.A"];
+        assert_eq!(m["apps"].as_object().unwrap().len(), 1);
+        assert_eq!(a["package"], "a-1");
+        assert_eq!(a["permissions"]["environment"]["GST"], "/nix/store/<path>/lib");
+        assert_eq!(
+            a["flathub"],
+            json!({"context": {"shared": ["network"]}, "sessionBus": {}})
+        );
+        assert!(a.get("storeClosure").is_none());
+        // load: file and generation directory forms
+        let gen = d.join("gen");
+        std::fs::create_dir_all(gen.join("etc/flatnix")).unwrap();
+        std::fs::write(gen.join(SYSTEM_MANIFEST), m.to_string()).unwrap();
+        let (_, l) = load(gen.to_str().unwrap()).unwrap().unwrap();
+        assert_eq!(l, m);
+        assert!(load(d.to_str().unwrap()).unwrap().is_none());
+        assert!(load(root.join("share/flatnix/org.a.A.profile.json").to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

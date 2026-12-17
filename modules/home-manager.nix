@@ -167,8 +167,60 @@ let
     defaultShell = cfg.cliShell.default;
   };
 
+  # docs/updates.md 1, 2: the database age and baseline checks. Inside NixOS
+  # with flatnix enabled the NixOS module makes them, unless this user has
+  # its own database or baseline.
+  ownUpdateChecks =
+    !insideNixOS
+    || !(osCfg.enable or false)
+    || cfg.database != osCfg.database
+    || cfg.databaseMaxAgeDays != osCfg.databaseMaxAgeDays
+    || cfg.permissionChanges != osCfg.permissionChanges;
+  hmManifestPath = "<generation>/flatnix-permissions.json (home-manager generations)";
+
   portalEnabled =
     (config.xdg.portal.enable or false) || (insideNixOS && (osConfig.xdg.portal.enable or false));
+
+  # The app index of the standalone packages (modules/app-index.nix): the
+  # `flatpak` shim and flatnix-migrate read it first, then the system index
+  # of a NixOS host with flatnix. Built from the (wrapped) packages before
+  # them, so nothing refers to itself.
+  appIndex = import ./app-index.nix { inherit lib pkgs; };
+  indexesFor = wrapped: [
+    "${appIndex.index { apps = wrapped; }}"
+    "/etc/flatnix/apps.json"
+  ];
+
+  # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
+  # module installs it for every user and indexes home.packages. Standalone
+  # it is added to home.packages by the `apply` below. `null`: it yields to
+  # a host flatpak found at run time (owner decision: opt-in next to
+  # Flatpak), and activation warns when there is one; when it serves
+  # flatnix apps, activation warns if the systemd user manager's PATH does
+  # not find it first.
+  shimAsked = cfg.flatpakShim.enable;
+  shimOn = cfg.enable && !insideNixOS && shimAsked != false;
+  shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
+  shimFor =
+    wrapped:
+    shimWiring.package {
+      realFlatpak = null;
+      indexes = indexesFor wrapped;
+      hostFlatpak = if shimAsked == true then "dispatch" else "yield";
+    };
+
+  # flatnix-migrate (README.md, "Moving existing app data"). Inside NixOS the
+  # NixOS module installs it, and its /etc/flatnix/apps.json indexes
+  # home.packages. Standalone it is added by the `apply` below.
+  migrateFor = wrapped: appIndex.migrate (indexesFor wrapped);
+  applyPackages =
+    ps:
+    let
+      wrapped = glue.apply ps;
+    in
+    wrapped
+    ++ lib.optional shimOn (shimFor wrapped)
+    ++ lib.optional (cfg.enable && !insideNixOS) (migrateFor wrapped);
 in
 {
   options = {
@@ -176,8 +228,9 @@ in
       wrapPackage = common.wrapPackageOption glue.wrap;
     };
 
-    # Hook: only `apply`.
-    home.packages = mkOption { inherit (glue) apply; };
+    # Hook: only `apply` (wrapping, plus the standalone `flatpak` shim and
+    # flatnix-migrate).
+    home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (
       glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections
@@ -217,11 +270,51 @@ in
                 "on (${spawnWiring.unitName}.service; off if activation finds a host Flatpak portal, see its warning)";
           };
     }
+    {
+      security.flatnix.flatpakShim.active =
+        if insideNixOS then osCfg.flatpakShim.active or false else shimOn;
+    }
+    (lib.mkIf shimOn {
+      home.activation.flatnixFlatpakShim = {
+        after = [ "installPackages" ];
+        before = [ ];
+        data = shimWiring.hmActivationCheck {
+          yieldWarning =
+            if shimAsked == null then
+              shimWiring.offWarning ''
+                a host flatpak is installed
+                  (@FOUND@).''
+            else
+              null;
+        };
+      };
+    })
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {
-          # On NixOS the system module already installs the NixOS list.
-          home.packages = cfg.extraPackagesToWrap;
+          home = {
+            # On NixOS the system module already installs the NixOS list.
+            packages =
+              cfg.extraPackagesToWrap
+              # inside NixOS with flatnix on, the system installs it
+              ++ lib.optional (!(insideNixOS && (osCfg.enable or false))) glue.permissionsDiffTool;
+
+            # docs/updates.md 2: the permissions of this generation's
+            # sandboxes, next to `home-files` in the generation, and the
+            # comparison with the previous generation on activation.
+            extraBuilderCommands = ''
+              ln -s ${glue.permissionsManifest config.home.packages} $out/flatnix-permissions.json
+            '';
+            activation.flatnixPermissions = lib.mkIf cfg.permissionChanges.onActivation {
+              after = [ "linkGeneration" ];
+              before = [ ];
+              data = ''
+                if [ -n "''${oldGenPath:-}" ]; then
+                  ${cfg.package}/bin/flatnix-permissions-diff --activation "$oldGenPath" "$newGenPath" || true
+                fi
+              '';
+            };
+          };
 
           # Forces type checking of every `apps.*` entry (values are lazy).
           assertions = [
@@ -249,17 +342,20 @@ in
           ++ map (e: {
             assertion = false;
             message = "security.flatnix: refused bind: ${e}";
-          }) glue.bindErrors;
+          }) glue.bindErrors
+          ++ lib.optionals ownUpdateChecks (glue.updateAssertions hmManifestPath);
 
           warnings =
-            # Standalone HM cannot see the system portal configuration, and inside
-            # NixOS with flatnix enabled the NixOS module already warns.
-            lib.optional (insideNixOS && !osCfg.enable && !portalEnabled) ''
-              security.flatnix: no xdg-desktop-portal is enabled (`xdg.portal.enable`
-              in NixOS and in Home Manager). Sandboxed apps reach files only through
-              the portal; under the strict default profile they cannot open or save
-              files outside ~/.var/app/<appId>.
-            ''
+            lib.optionals ownUpdateChecks (glue.updateWarnings hmManifestPath)
+            ++
+              # Standalone HM cannot see the system portal configuration, and inside
+              # NixOS with flatnix enabled the NixOS module already warns.
+              lib.optional (insideNixOS && !osCfg.enable && !portalEnabled) ''
+                security.flatnix: no xdg-desktop-portal is enabled (`xdg.portal.enable`
+                in NixOS and in Home Manager). Sandboxed apps reach files only through
+                the portal; under the strict default profile they cannot open or save
+                files outside ~/.var/app/<appId>.
+              ''
             ++ lib.optional (rawRefs != [ ]) ''
               security.flatnix: these programs are started by store path, bypassing the
               sandbox wrapper of the package installed in `home.packages`:
@@ -301,6 +397,25 @@ in
               section of `home.flatnixReport` lists every app. Set
               `security.flatnix.warnBroadGrants = false` to silence this.
             ''
+            # Inside NixOS with the NixOS module off, Spawn is unavailable
+            # (the NixOS module wires it) and nothing else says what that
+            # does to the automatic chromiumSandbox modes.
+            ++
+              lib.optional
+                (
+                  insideNixOS
+                  && !(osCfg.enable or false)
+                  && lib.any (v: v == null) (lib.attrValues cfg.chromiumSandbox)
+                )
+                ''
+                  security.flatnix: Spawn for flatnix apps is OFF: the NixOS module wires
+                  it, and security.flatnix.enable is off in NixOS. What this affects:
+                  ${lib.concatMapStringsSep "\n" (
+                    b: "  - " + lib.concatStringsSep "\n    " (lib.splitString "\n" b)
+                  ) (spawnWiring.offAffectsChromiumEvaluated (lib.mapAttrs (_: v: v == null) cfg.chromiumSandbox))}
+                  Enable security.flatnix in the NixOS configuration too, or set
+                  security.flatnix.chromiumSandbox here to silence this warning.
+                ''
             ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
               Flathub entry or an `apps.*` override run without any sandbox.

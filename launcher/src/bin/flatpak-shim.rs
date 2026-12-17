@@ -1,101 +1,184 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// PROTOTYPE `flatpak` shim (docs/roadmap-v2.md). Installed as `flatpak` in
-// front of the real one: `flatpak run <flatnix app id>` goes to flatnix-run,
-// everything else is exec'd on the real flatpak.
+// The `flatpak` shim (docs/architecture.md 6.15, docs/roadmap-v2.md 0-2).
+// Installed as `bin/flatpak` by the modules: a compiled wrapper that runs
 //
-//   FLATNIX_REAL_FLATPAK  absolute path of the real flatpak (module sets it)
+//   flatpak-shim --flatnix-config=<store json> -- <the caller's argv>
+//
+// `flatpak run <flatnix app id>` execs flatnix-run with that app's profile
+// (if the desktop entry the process was started from, if any, is for that
+// app); everything else execs the real flatpak with the caller's argv
+// unchanged. An invocation started from a desktop entry that names an app
+// may only be `run` of that app, whoever would handle it; without such an
+// entry, a `run --command=…` line must be one the portals wrote for the
+// requested app. An app id that is also an installed Flatpak goes to the
+// real flatpak.
+// Without a real flatpak, `ps` and `kill` of flatnix instances are answered
+// here and the rest exits 127.
 
-use flatnix::shim::{self, ParseError};
+use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-fn real_flatpak() -> Option<String> {
-    if let Ok(p) = std::env::var("FLATNIX_REAL_FLATPAK") {
-        return Some(p);
-    }
-    let me = std::fs::canonicalize("/proc/self/exe").ok();
-    for d in std::env::var("PATH").unwrap_or_default().split(':') {
-        let c = format!("{}/flatpak", d);
-        if let Ok(rc) = std::fs::canonicalize(&c) {
-            if Some(&rc) != me.as_ref() {
-                return Some(c);
-            }
-        }
-    }
-    None
+use flatnix::shim::{self, Config, Invocation, Lookup, EXIT_NOT_FOUND, EXIT_REFUSED};
+
+const ME: &str = "flatpak (flatnix shim)";
+
+fn die(code: i32, msg: &str) -> ! {
+    eprintln!("{}: {}", ME, msg);
+    std::process::exit(code);
 }
 
-fn exec(prog: &str, args: &[String]) -> ! {
-    let e = Command::new(prog).args(args).exec();
-    eprintln!("flatpak (flatnix shim): cannot exec {}: {}", prog, e);
-    std::process::exit(127);
+// Whether SIGPIPE was ignored when the process started: recorded before
+// Rust's runtime (which ignores it for itself) runs main, and restored for
+// the program the shim execs (Command resets it to the default), so that a
+// caller's SIG_IGN (systemd units have IgnoreSIGPIPE=yes) reaches it as it
+// would without the shim.
+static SIGPIPE_IGNORED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn record_sigpipe() {
+    // SAFETY: sigaction(2) only reads the current disposition.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut old) == 0 {
+            SIGPIPE_IGNORED.store(old.sa_sigaction == libc::SIG_IGN, Ordering::Relaxed);
+        }
+    }
+}
+
+#[used]
+#[link_section = ".init_array"]
+static RECORD_SIGPIPE: extern "C" fn() = record_sigpipe;
+
+/// Exec `prog` with `args` (and `arg0` as argv[0] instead of `prog`).
+fn exec(prog: &str, arg0: Option<&str>, args: &[OsString]) -> ! {
+    let mut cmd = Command::new(prog);
+    if let Some(a) = arg0 {
+        cmd.arg0(a);
+    }
+    cmd.args(args);
+    if SIGPIPE_IGNORED.load(Ordering::Relaxed) {
+        // SAFETY: signal(2) is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+    let e = cmd.exec();
+    die(EXIT_NOT_FOUND, &format!("cannot execute {}: {}", prog, e));
+}
+
+fn runtime_dir() -> String {
+    std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|d| d.starts_with('/'))
+        // SAFETY: getuid cannot fail.
+        .unwrap_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() }))
 }
 
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let dirs = shim::data_dirs_from_env(std::env::var("XDG_DATA_DIRS").ok().as_deref());
-    match shim::parse_run(&argv) {
-        Ok(r) => match shim::find_profile(&r.app_id, &dirs) {
-            Some(p) => {
-                let me = std::env::current_exe().ok();
-                let run = me
-                    .and_then(|m| m.parent().map(|d| d.join("flatnix-run")))
-                    .filter(|p| p.exists())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "flatnix-run".into());
-                let default_cmd = match flatnix::profile::Profile::load(&p) {
-                    Ok(prof) => prof.command.default,
-                    Err(e) => {
-                        eprintln!("flatpak (flatnix shim): {}", e);
-                        std::process::exit(125);
-                    }
-                };
-                exec(&run, &shim::flatnix_run_argv(&r, &p, &default_cmd));
-            }
-            None => match real_flatpak() {
-                Some(f) => exec(&f, &argv),
-                None => {
-                    eprintln!(
-                        "flatpak (flatnix shim): {} is not a flatnix app and no real flatpak found",
-                        r.app_id
-                    );
-                    std::process::exit(1);
-                }
-            },
-        },
-        Err(ParseError::Unsupported(o)) => {
-            // Only refuse for flatnix apps; real Flatpak apps keep working.
-            // (skip the value of a separate `--command X`)
-            let app = argv
-                .iter()
-                .skip(1)
-                .scan(false, |skip, a| {
-                    let s = std::mem::replace(skip, a == "--command");
-                    Some((s, a))
-                })
-                .find(|(s, a)| !s && !a.starts_with('-'))
-                .map(|(_, a)| a.clone())
-                .unwrap_or_default();
-            let id = app.split('/').next().unwrap_or("").to_string();
-            if shim::find_profile(&id, &dirs).is_some() {
-                eprintln!(
-                    "flatpak (flatnix shim): option {} is not supported for flatnix app {}",
-                    o, id
-                );
-                std::process::exit(125);
-            }
-            match real_flatpak() {
-                Some(f) => exec(&f, &argv),
-                None => std::process::exit(1),
+    if std::env::var("FLATNIX_DEBUG").map(|v| v == "1").unwrap_or(false) {
+        flatnix::set_debug(true);
+    }
+    let all: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let cfg_path = match (
+        all.first().and_then(|a| a.to_str()),
+        all.get(1).and_then(|a| a.to_str()),
+    ) {
+        (Some(a), Some("--")) if a.starts_with("--flatnix-config=") => a["--flatnix-config=".len()..].to_string(),
+        _ => die(
+            EXIT_REFUSED,
+            "usage: flatpak-shim --flatnix-config=<config.json> -- <flatpak arguments> \
+             (the modules install it as `flatpak` with its configuration)",
+        ),
+    };
+    let cfg = match Config::load(&cfg_path) {
+        Ok(c) => c,
+        Err(e) => die(EXIT_REFUSED, &e),
+    };
+    let argv = &all[2..];
+    let self_exe = std::fs::canonicalize("/proc/self/exe")
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string));
+    let real = shim::real_flatpak(&cfg, std::env::var_os("PATH").as_deref(), self_exe.as_deref());
+    flatnix::debug(&format!("shim: real flatpak {:?}", real));
+    let pass = |why: &str| -> ! {
+        match &real {
+            // argv[0] as callers of flatpak give it (the shim's own is the
+            // flatpak-shim binary its wrapper runs)
+            Some(r) => exec(r, Some("flatpak"), argv),
+            None => die(EXIT_NOT_FOUND, &format!("{}, and no real flatpak is installed", why)),
+        }
+    };
+    let inv = shim::classify(argv);
+    // the entry a portal-written line came from decides, before anything is
+    // run; with no entry that names an app, the line must be one the portals
+    // wrote for the requested app
+    let dirs = shim::EntryDirs::from_env();
+    let origins = shim::launch_origins(&dirs);
+    for entry in &origins {
+        flatnix::debug(&format!("shim: started from {}", entry));
+    }
+    match shim::check_launch(&origins, &inv) {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Err(e) = shim::check_portal_line(argv, &inv, &dirs) {
+                die(EXIT_REFUSED, &e);
             }
         }
-        Err(_) => match real_flatpak() {
-            Some(f) => exec(&f, &argv),
-            None => {
-                eprintln!("flatpak (flatnix shim): no real flatpak installed; only `run` of flatnix apps is supported");
-                std::process::exit(1);
+        Err(e) => die(EXIT_REFUSED, &e),
+    }
+    if cfg.host_flatpak == "yield" && real.is_some() {
+        flatnix::debug("shim: hostFlatpak = yield and a real flatpak exists: passing everything through");
+        pass("unreachable");
+    }
+    match inv {
+        Invocation::Run(req) => {
+            let user = shim::user_name();
+            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+            match shim::lookup(&cfg, &req.app_id, user.as_deref(), &mut warn) {
+                Lookup::Found(path, profile) => {
+                    // the same app id installed as a real Flatpak: `flatpak
+                    // run` means that one (its exported entries and
+                    // exports/bin call `flatpak run`; flatnix's own entries
+                    // call flatnix-run)
+                    if real.is_some() {
+                        if let Some(dir) = shim::installed_flatpak(&req.app_id, dirs.data_home.as_deref()) {
+                            flatnix::debug(&format!(
+                                "shim: {} is also a Flatpak installed in {}: the real flatpak runs it",
+                                req.app_id, dir
+                            ));
+                            pass("unreachable");
+                        }
+                    }
+                    let opts = match shim::parse_run_options(&req, &profile) {
+                        Ok(o) => o,
+                        Err(e) => die(EXIT_REFUSED, &e),
+                    };
+                    let args = shim::flatnix_run_argv(&path, &opts, &req.args, &profile);
+                    flatnix::debug(&format!("shim: {} -> {} {:?}", req.app_id, cfg.flatnix_run, args));
+                    exec(&cfg.flatnix_run, None, &args);
+                }
+                Lookup::Refused(e) => die(EXIT_REFUSED, &e),
+                Lookup::NotFlatnix => pass(&format!("{} is not an installed flatnix app", req.app_id)),
             }
-        },
+        }
+        Invocation::Ps(args) if real.is_none() => {
+            match shim::ps(&args, &runtime_dir(), std::io::stdout().is_terminal()) {
+                Ok(out) => print!("{}", out),
+                Err(e) => die(1, &e),
+            }
+        }
+        Invocation::Kill(args) if real.is_none() => {
+            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+            if let Err(e) = shim::kill(&args, &runtime_dir(), &mut warn) {
+                die(1, &e);
+            }
+        }
+        _ => pass("only `run` of flatnix apps, `ps` and `kill` are handled without one"),
     }
 }

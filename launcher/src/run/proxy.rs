@@ -88,8 +88,46 @@ impl ProxyArgs {
         Ok(Some(p))
     }
 
+    /// The session bus's rules: the context's (`flatpak_context_add_bus_filters`)
+    /// and Flatpak's default portal rules (`portal_call_rules`). Without
+    /// `dynamic_launcher`, a `talk`/`own` grant that covers a name of
+    /// xdg-desktop-portal's connection (`PORTAL_SERVICE_NAMES`) becomes
+    /// `see` (`portal_grant_policy`), and an app ID whose implicit
+    /// `--own=<appId>.*` would cover one is an error: either would let every
+    /// call through to the portal, the DynamicLauncher interface included.
+    fn add_session_filters(&mut self, ctx: &Context, app_id: &str, dynamic_launcher: bool) -> Result<()> {
+        if !dynamic_launcher {
+            if let Some(n) = covered_portal_name(&format!("{}.*", app_id)) {
+                return Err(Error::setup(format!(
+                    "the app ID {} covers the bus name {} (its implicit --own={}.*); \
+                     refused without options.dynamicLauncher",
+                    app_id, n, app_id
+                )));
+            }
+        }
+        self.add_bus_filters_with(ctx, Some(app_id), Bus::Session, &|name, pol| {
+            portal_grant_policy(name, pol, dynamic_launcher)
+        });
+        self.args.extend(portal_call_rules(dynamic_launcher));
+        self.args
+            .push("--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*".into());
+        Ok(())
+    }
+
     /// `flatpak_context_add_bus_filters`.
     fn add_bus_filters(&mut self, ctx: &Context, app_id: Option<&str>, bus: Bus) {
+        self.add_bus_filters_with(ctx, app_id, bus, &|_, pol| pol);
+    }
+
+    /// `flatpak_context_add_bus_filters`, with each grant's policy passed
+    /// through `policy`.
+    fn add_bus_filters_with(
+        &mut self,
+        ctx: &Context,
+        app_id: Option<&str>,
+        bus: Bus,
+        policy: &dyn Fn(&str, Policy) -> Policy,
+    ) {
         self.args.push("--filter".into());
         let map = match bus {
             Bus::Session => {
@@ -103,20 +141,150 @@ impl ProxyArgs {
             Bus::A11y => &ctx.a11y_bus,
         };
         for (name, pol) in map {
-            if *pol > Policy::None {
+            let pol = policy(name, *pol);
+            if pol > Policy::None {
                 self.args.push(format!("--{}={}", pol.as_str(), name));
             }
         }
     }
 }
 
-/// `flatpak_run_add_session_dbus_args`.
+/// [+] The well-known names of xdg-desktop-portal's own connection
+/// (xdg-desktop-portal 1.22: the portal and its background monitor). A
+/// call to any of them, or to the connection's unique name, which
+/// xdg-dbus-proxy checks against the rules of every name it owns, reaches
+/// every interface the connection exports, `DynamicLauncher` included.
+pub const PORTAL_SERVICE_NAMES: &[&str] = &["org.freedesktop.portal.Desktop", "org.freedesktop.background.Monitor"];
+
+/// Whether a bus policy name (`NAME`, or `NAME.*` for `NAME` and the names
+/// below it) covers `target`, as xdg-dbus-proxy matches it
+/// (`flatpak_proxy_client_get_max_policy_and_matched`).
+pub fn name_covers(granted: &str, target: &str) -> bool {
+    match granted.strip_suffix(".*") {
+        Some(p) => target == p || target.strip_prefix(p).is_some_and(|r| r.starts_with('.')),
+        None => granted == target,
+    }
+}
+
+/// The first of `PORTAL_SERVICE_NAMES` that `granted` covers.
+pub fn covered_portal_name(granted: &str) -> Option<&'static str> {
+    PORTAL_SERVICE_NAMES.iter().copied().find(|n| name_covers(granted, n))
+}
+
+/// [+] The policy a session-bus grant gets (architecture.md 6.7). With
+/// `dynamic_launcher`, the grant's own. Without, `talk` or `own` on a name
+/// that covers one of `PORTAL_SERVICE_NAMES` becomes `see`: xdg-dbus-proxy
+/// lets every call through to a name the app may talk to, so the grant
+/// would reach the DynamicLauncher interface. The portal rules
+/// (`portal_call_rules`) still allow every other portal interface there,
+/// so the app loses only that interface (and, for a grant that also
+/// covers other names, `talk` to those).
+pub fn portal_grant_policy(name: &str, pol: Policy, dynamic_launcher: bool) -> Policy {
+    if dynamic_launcher || pol < Policy::Talk {
+        return pol;
+    }
+    match covered_portal_name(name) {
+        Some(n) => {
+            crate::warn(&format!(
+                "session bus: --{}={} covers {}, which serves the DynamicLauncher portal; it is lowered \
+                 to --see={} (set apps.<name>.dynamicLauncher = true to keep it)",
+                pol.as_str(),
+                name,
+                n,
+                name
+            ));
+            Policy::See
+        }
+        None => pol,
+    }
+}
+
+/// [+] Interfaces that every name under `org.freedesktop.portal.*` may be
+/// called on (architecture.md 6.7): the portal API of xdg-desktop-portal
+/// 1.22 (its `data/org.freedesktop.portal.*.xml`, which include the
+/// document portal) and of the Flatpak portal, without
+/// `org.freedesktop.portal.DynamicLauncher`, and the standard interfaces
+/// (version discovery through `Properties.Get`, introspection, `Ping`).
+/// Flatpak allows every call (`org.freedesktop.portal.*=*`), which
+/// `options.dynamicLauncher` restores.
+pub const PORTAL_INTERFACES: &[&str] = &[
+    "org.freedesktop.DBus.Introspectable",
+    "org.freedesktop.DBus.Peer",
+    "org.freedesktop.DBus.Properties",
+    "org.freedesktop.portal.Account",
+    "org.freedesktop.portal.Background",
+    "org.freedesktop.portal.Camera",
+    "org.freedesktop.portal.Clipboard",
+    "org.freedesktop.portal.Documents",
+    "org.freedesktop.portal.Email",
+    "org.freedesktop.portal.FileChooser",
+    "org.freedesktop.portal.FileTransfer",
+    "org.freedesktop.portal.Flatpak",
+    "org.freedesktop.portal.Flatpak.UpdateMonitor",
+    "org.freedesktop.portal.GameMode",
+    "org.freedesktop.portal.GlobalShortcuts",
+    "org.freedesktop.portal.Inhibit",
+    "org.freedesktop.portal.InputCapture",
+    "org.freedesktop.portal.Location",
+    "org.freedesktop.portal.MemoryMonitor",
+    "org.freedesktop.portal.NetworkMonitor",
+    "org.freedesktop.portal.Notification",
+    "org.freedesktop.portal.OpenURI",
+    "org.freedesktop.portal.PowerProfileMonitor",
+    "org.freedesktop.portal.Print",
+    "org.freedesktop.portal.ProxyResolver",
+    "org.freedesktop.portal.Realtime",
+    "org.freedesktop.portal.RemoteDesktop",
+    "org.freedesktop.portal.Request",
+    "org.freedesktop.portal.ScreenCast",
+    "org.freedesktop.portal.Screenshot",
+    "org.freedesktop.portal.Secret",
+    "org.freedesktop.portal.Session",
+    "org.freedesktop.portal.Settings",
+    "org.freedesktop.portal.Trash",
+    "org.freedesktop.portal.Usb",
+    "org.freedesktop.portal.Wallpaper",
+];
+
+/// [+] The other services under `org.freedesktop.portal.*` (not owned by
+/// xdg-desktop-portal): they keep Flatpak's `*` rule by their exact name.
+/// Input-method and search portals export interfaces outside the portal
+/// API.
+pub const PORTAL_OTHER_SERVICES: &[&str] = &[
+    "org.freedesktop.portal.Documents",
+    "org.freedesktop.portal.Fcitx",
+    "org.freedesktop.portal.Flatpak",
+    "org.freedesktop.portal.IBus",
+    "org.freedesktop.portal.Tracker",
+];
+
+/// The `--call` rules for the portals (Flatpak's default session-bus
+/// rules). With `dynamic_launcher`: Flatpak's `org.freedesktop.portal.*=*`.
+/// Without: the same names, but no interface rule matches
+/// `org.freedesktop.portal.DynamicLauncher` (nor a call without an
+/// interface), so xdg-dbus-proxy answers such calls to
+/// `org.freedesktop.portal.Desktop` with `AccessDenied`.
+pub fn portal_call_rules(dynamic_launcher: bool) -> Vec<String> {
+    if dynamic_launcher {
+        return vec!["--call=org.freedesktop.portal.*=*".into()];
+    }
+    let mut v: Vec<String> = PORTAL_INTERFACES
+        .iter()
+        .map(|i| format!("--call=org.freedesktop.portal.*={}.*", i))
+        .collect();
+    v.extend(PORTAL_OTHER_SERVICES.iter().map(|n| format!("--call={}=*", n)));
+    v
+}
+
+/// `flatpak_run_add_session_dbus_args`. `dynamic_launcher`: the profile's
+/// `options.dynamicLauncher` (see `portal_call_rules`).
 pub fn add_session_dbus_args(
     bw: &mut Bwrap,
     px: &mut ProxyArgs,
     sockets: u32,
     ctx: &Context,
     app_id: &str,
+    dynamic_launcher: bool,
     log: bool,
 ) -> Result<bool> {
     let unrestricted = sockets & SOCKET_SESSION_BUS != 0;
@@ -148,10 +316,7 @@ pub fn add_session_dbus_args(
         px.args.push(addr);
         px.args.push(sock.clone());
         if !unrestricted {
-            px.add_bus_filters(ctx, Some(app_id), Bus::Session);
-            px.args.push("--call=org.freedesktop.portal.*=*".into());
-            px.args
-                .push("--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*".into());
+            px.add_session_filters(ctx, app_id, dynamic_launcher)?;
         }
         if log {
             px.args.push("--log".into());
@@ -461,6 +626,434 @@ mod tests {
         let fd = util::open_fd("/dev/null", libc::O_RDONLY, 0).unwrap();
         assert!(fds_to_close(&open_fds(), &[]).contains(&fd.as_raw_fd()));
         assert!(!fds_to_close(&open_fds(), &[fd.as_raw_fd()]).contains(&fd.as_raw_fd()));
+    }
+
+    /// One `--call=NAME=RULE` as xdg-dbus-proxy reads it (dbus-proxy.c
+    /// parse_generic_args, flatpak-proxy.c filter_new_from_rule): (name,
+    /// name is a subtree, interface, member, path, path is a subtree).
+    type Rule = (String, bool, Option<String>, Option<String>, Option<String>, bool);
+
+    fn parse_call(arg: &str) -> Rule {
+        let rest = arg.strip_prefix("--call=").expect("a --call rule");
+        let (name, rule) = rest.split_once('=').expect("NAME=RULE");
+        let (name, name_sub) = match name.strip_suffix(".*") {
+            Some(n) => (n.to_string(), true),
+            None => (name.to_string(), false),
+        };
+        let (method, path) = match rule.split_once('@') {
+            Some((m, p)) if !p.is_empty() => (m, Some(p)),
+            Some((m, _)) => (m, None),
+            None => (rule, None),
+        };
+        let (path, path_sub) = match path {
+            Some(p) => match p.strip_suffix("/*") {
+                Some(q) => (Some(q.to_string()), true),
+                None => (Some(p.to_string()), false),
+            },
+            None => (None, false),
+        };
+        let (iface, member) = if method.is_empty() || method.starts_with('*') {
+            (None, None)
+        } else {
+            match method.rsplit_once('.') {
+                Some((i, "*")) => (Some(i.to_string()), None),
+                Some((i, m)) => (Some(i.to_string()), Some(m.to_string())),
+                None => (Some(method.to_string()), None),
+            }
+        };
+        (name, name_sub, iface, member, path, path_sub)
+    }
+
+    /// Whether xdg-dbus-proxy passes a method call to `dest` (a well-known
+    /// name) under these `--call` rules (flatpak_proxy_client_get_max_policy_and_matched,
+    /// filter_matches; no --talk/--own for the name).
+    fn proxy_passes(rules: &[String], dest: &str, path: &str, iface: Option<&str>, member: &str) -> bool {
+        rules.iter().map(|r| parse_call(r)).any(|(n, sub, ri, rm, rp, rpsub)| {
+            let name_ok = if sub {
+                dest.starts_with(&format!("{}.", n))
+            } else {
+                dest == n
+            };
+            let path_ok = match &rp {
+                None => true,
+                Some(p) if rpsub => path == p || path.starts_with(&format!("{}/", p)),
+                Some(p) => path == p,
+            };
+            name_ok
+                && path_ok
+                && ri.as_deref().map_or(true, |i| Some(i) == iface)
+                && rm.as_deref().map_or(true, |m| m == member)
+        })
+    }
+
+    const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+    const P: &str = "/org/freedesktop/portal/desktop";
+    const DL: &str = "org.freedesktop.portal.DynamicLauncher";
+
+    #[test]
+    fn portal_rules_opted_in_are_flatpaks() {
+        assert_eq!(portal_call_rules(true), ["--call=org.freedesktop.portal.*=*"]);
+        let r = portal_call_rules(true);
+        for m in [
+            "PrepareInstall",
+            "Install",
+            "Launch",
+            "RequestInstallToken",
+            "Uninstall",
+        ] {
+            assert!(proxy_passes(&r, DESKTOP, P, Some(DL), m));
+        }
+    }
+
+    #[test]
+    fn portal_rules_deny_dynamic_launcher() {
+        let r = portal_call_rules(false);
+        assert!(!r.iter().any(|a| a.contains("DynamicLauncher")), "{:?}", r);
+        assert!(!r.contains(&"--call=org.freedesktop.portal.*=*".to_string()));
+        for m in [
+            "PrepareInstall",
+            "RequestInstallToken",
+            "Install",
+            "Uninstall",
+            "Launch",
+            "GetDesktopEntry",
+            "GetIcon",
+        ] {
+            assert!(!proxy_passes(&r, DESKTOP, P, Some(DL), m), "{}", m);
+            // also without an interface, and through any path
+            assert!(!proxy_passes(&r, DESKTOP, P, None, m), "{}", m);
+            assert!(!proxy_passes(&r, DESKTOP, "/", Some(DL), m), "{}", m);
+        }
+        // every rule is one xdg-dbus-proxy parses as an interface rule on
+        // the portal names, or a whole other service by its exact name
+        for a in &r {
+            let (n, sub, i, m, p, _) = parse_call(a);
+            assert!(m.is_none() && p.is_none(), "{}", a);
+            if sub {
+                assert_eq!(n, "org.freedesktop.portal", "{}", a);
+                assert!(i.is_some(), "{}", a);
+            } else {
+                assert!(
+                    PORTAL_OTHER_SERVICES.contains(&n.as_str()) && n != DESKTOP && i.is_none(),
+                    "{}",
+                    a
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn portal_rules_keep_other_portals() {
+        let r = portal_call_rules(false);
+        let req = "/org/freedesktop/portal/desktop/request/1_23/t";
+        let ses = "/org/freedesktop/portal/desktop/session/1_23/t";
+        for (iface, member, path) in [
+            ("org.freedesktop.portal.Background", "RequestBackground", P),
+            ("org.freedesktop.portal.Background", "SetStatus", P),
+            ("org.freedesktop.portal.OpenURI", "OpenURI", P),
+            ("org.freedesktop.portal.Settings", "ReadOne", P),
+            ("org.freedesktop.portal.FileChooser", "OpenFile", P),
+            ("org.freedesktop.portal.Notification", "AddNotification", P),
+            ("org.freedesktop.portal.ScreenCast", "CreateSession", P),
+            ("org.freedesktop.portal.Usb", "EnumerateDevices", P),
+            ("org.freedesktop.portal.Request", "Close", req),
+            ("org.freedesktop.portal.Session", "Close", ses),
+            // version discovery of every portal, DynamicLauncher's too
+            ("org.freedesktop.DBus.Properties", "Get", P),
+            ("org.freedesktop.DBus.Properties", "GetAll", P),
+            ("org.freedesktop.DBus.Introspectable", "Introspect", P),
+            ("org.freedesktop.DBus.Introspectable", "Introspect", "/"),
+            ("org.freedesktop.DBus.Peer", "Ping", P),
+        ] {
+            assert!(
+                proxy_passes(&r, DESKTOP, path, Some(iface), member),
+                "{}.{}",
+                iface,
+                member
+            );
+        }
+        // the document and Flatpak portals, and the other services of the
+        // namespace, as in Flatpak
+        assert!(proxy_passes(
+            &r,
+            "org.freedesktop.portal.Documents",
+            "/org/freedesktop/portal/documents",
+            Some("org.freedesktop.portal.Documents"),
+            "GetMountPoint"
+        ));
+        assert!(proxy_passes(
+            &r,
+            "org.freedesktop.portal.Flatpak",
+            "/org/freedesktop/portal/Flatpak",
+            Some("org.freedesktop.portal.Flatpak"),
+            "Spawn"
+        ));
+        assert!(proxy_passes(
+            &r,
+            "org.freedesktop.portal.IBus",
+            "/org/freedesktop/IBus",
+            Some("org.freedesktop.IBus.Portal"),
+            "CreateInputContext"
+        ));
+        // a portal interface on an unknown service of the namespace
+        assert!(proxy_passes(
+            &r,
+            "org.freedesktop.portal.Example",
+            "/x",
+            Some("org.freedesktop.DBus.Properties"),
+            "Get"
+        ));
+        // nothing outside the namespace
+        assert!(!proxy_passes(
+            &r,
+            "org.freedesktop.portalx.Desktop",
+            P,
+            Some("org.freedesktop.portal.Settings"),
+            "ReadOne"
+        ));
+        assert!(!proxy_passes(
+            &r,
+            "org.freedesktop.Flatpak",
+            "/org/freedesktop/Flatpak/Development",
+            Some("org.freedesktop.Flatpak.Development"),
+            "HostCommand"
+        ));
+    }
+
+    #[test]
+    fn session_filters_follow_the_option() {
+        let mut ctx = Context::new();
+        ctx.session_bus.insert("org.example.Other".into(), Policy::Talk);
+        for dl in [false, true] {
+            let mut px = ProxyArgs::new(true, "/run/user/1000");
+            px.add_session_filters(&ctx, "org.example.App", dl).unwrap();
+            let mut want: Vec<String> = [
+                "--filter",
+                "--own=org.example.App.*",
+                "--own=org.mpris.MediaPlayer2.org.example.App.*",
+                "--talk=org.example.Other",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            want.extend(portal_call_rules(dl));
+            want.push("--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*".into());
+            assert_eq!(px.args, want);
+        }
+    }
+
+    /// Whether xdg-dbus-proxy (0.1.9, flatpak-proxy.c) passes a method call
+    /// to a destination that owns `owners` (one well-known name, or every
+    /// name a unique name owns, whose rules it merges) under the whole
+    /// session-bus argv `args`: `--see/--talk/--own` (all message types),
+    /// `--call` (calls, TALK); policy < TALK is denied, OWN passes
+    /// everything, TALK needs a matching TALK-or-better filter
+    /// (flatpak_proxy_client_get_max_policy_and_matched, filter_matches).
+    fn proxy_allows(args: &[String], owners: &[&str], path: &str, iface: Option<&str>, member: &str) -> bool {
+        // (name, subtree, policy, call rule: None for --see/--talk/--own)
+        let mut filters: Vec<(String, bool, Policy, Option<Rule>)> = vec![];
+        for a in args {
+            if a.starts_with("--call=") {
+                let r = parse_call(a);
+                filters.push((r.0.clone(), r.1, Policy::Talk, Some(r)));
+                continue;
+            }
+            for (flag, pol) in [
+                ("--see=", Policy::See),
+                ("--talk=", Policy::Talk),
+                ("--own=", Policy::Own),
+            ] {
+                if let Some(n) = a.strip_prefix(flag) {
+                    let (n, sub) = match n.strip_suffix(".*") {
+                        Some(m) => (m.to_string(), true),
+                        None => (n.to_string(), false),
+                    };
+                    filters.push((n, sub, pol, None));
+                }
+            }
+        }
+        let mut max = Policy::None;
+        let mut matched = vec![];
+        for dest in owners {
+            let mut name = dest.to_string();
+            let mut exact = true;
+            loop {
+                for f in filters.iter().filter(|f| f.0 == name && (exact || f.1)) {
+                    max = max.max(f.2);
+                    matched.push(f);
+                }
+                exact = false;
+                match name.rfind('.') {
+                    Some(i) => name.truncate(i),
+                    None => break,
+                }
+            }
+        }
+        if max < Policy::Talk {
+            return false;
+        }
+        if max == Policy::Own {
+            return true;
+        }
+        matched.iter().any(|f| {
+            f.2 >= Policy::Talk
+                && match &f.3 {
+                    None => true,
+                    Some(r) => rule_matches(r, path, iface, member),
+                }
+        })
+    }
+
+    /// `filter_matches` for one parsed `--call` rule (name already matched).
+    fn rule_matches(r: &Rule, path: &str, iface: Option<&str>, member: &str) -> bool {
+        let (_, _, ri, rm, rp, rpsub) = r;
+        let path_ok = match rp {
+            None => true,
+            Some(p) if *rpsub => path == p || path.starts_with(&format!("{}/", p)),
+            Some(p) => path == p,
+        };
+        path_ok && ri.as_deref().map_or(true, |i| Some(i) == iface) && rm.as_deref().map_or(true, |m| m == member)
+    }
+
+    fn session_args(ctx: &Context, app_id: &str, dl: bool) -> Vec<String> {
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        px.add_session_filters(ctx, app_id, dl).unwrap();
+        px.args
+    }
+
+    const MONITOR: &str = "org.freedesktop.background.Monitor";
+
+    #[test]
+    fn name_covers_like_the_proxy() {
+        assert!(name_covers("org.freedesktop.portal.Desktop", DESKTOP));
+        assert!(name_covers("org.freedesktop.portal.Desktop.*", DESKTOP));
+        assert!(name_covers("org.freedesktop.portal.*", DESKTOP));
+        assert!(name_covers("org.freedesktop.*", DESKTOP));
+        assert!(name_covers("org.*", MONITOR));
+        assert!(name_covers("org.freedesktop.background.*", MONITOR));
+        assert!(!name_covers("org.freedesktop.portal.Desktop2", DESKTOP));
+        assert!(!name_covers("org.freedesktop.portal.Desk*", DESKTOP));
+        assert!(!name_covers("org.freedesktop.port.*", DESKTOP));
+        assert!(!name_covers("org.freedesktop.portal.Desktop.Foo.*", DESKTOP));
+        assert!(!name_covers("org.freedesktop.portal.Documents", DESKTOP));
+    }
+
+    #[test]
+    fn portal_grants_lowered_without_the_option() {
+        for (grant, pol) in [
+            ("org.freedesktop.portal.Desktop", Policy::Talk),
+            ("org.freedesktop.portal.Desktop", Policy::Own),
+            ("org.freedesktop.portal.*", Policy::Talk),
+            ("org.freedesktop.*", Policy::Own),
+            ("org.freedesktop.background.Monitor", Policy::Talk),
+            ("org.freedesktop.background.*", Policy::Talk),
+        ] {
+            let mut ctx = Context::new();
+            ctx.session_bus.insert(grant.into(), pol);
+            ctx.session_bus.insert("org.example.Other".into(), Policy::Talk);
+            let a = session_args(&ctx, "org.example.App", false);
+            let g = format!("={}", grant);
+            assert!(a.contains(&format!("--see{}", g)), "{} {:?}", grant, a);
+            assert!(
+                !a.contains(&format!("--talk{}", g)) && !a.contains(&format!("--own{}", g)),
+                "{}",
+                grant
+            );
+            assert!(a.contains(&"--talk=org.example.Other".to_string()));
+            // DynamicLauncher by either name, and by the unique name of the
+            // connection that owns both, with or without an interface
+            for owners in [&[DESKTOP][..], &[MONITOR][..], &[DESKTOP, MONITOR][..]] {
+                for m in ["PrepareInstall", "Install", "Launch"] {
+                    assert!(
+                        !proxy_allows(&a, owners, P, Some(DL), m),
+                        "{} {:?} {}",
+                        grant,
+                        owners,
+                        m
+                    );
+                    assert!(!proxy_allows(&a, owners, P, None, m), "{} {:?} {}", grant, owners, m);
+                }
+            }
+            // the other portals and the version property still work
+            assert!(proxy_allows(
+                &a,
+                &[DESKTOP],
+                P,
+                Some("org.freedesktop.portal.Settings"),
+                "ReadOne"
+            ));
+            assert!(proxy_allows(
+                &a,
+                &[DESKTOP],
+                P,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get"
+            ));
+            assert!(proxy_allows(
+                &a,
+                &[DESKTOP, MONITOR],
+                P,
+                Some("org.freedesktop.portal.OpenURI"),
+                "OpenURI"
+            ));
+            assert!(proxy_allows(
+                &a,
+                &["org.example.Other"],
+                "/",
+                Some("org.example.Other"),
+                "Do"
+            ));
+            // with the option, the grant is the profile's
+            let a = session_args(&ctx, "org.example.App", true);
+            assert!(a.contains(&format!("--{}{}", pol.as_str(), g)), "{} {:?}", grant, a);
+            assert!(proxy_allows(&a, &[DESKTOP], P, Some(DL), "Install"));
+        }
+    }
+
+    #[test]
+    fn other_grants_unchanged_without_the_option() {
+        let mut ctx = Context::new();
+        for (n, p) in [
+            ("org.freedesktop.portal.Documents", Policy::Talk),
+            ("org.freedesktop.portal.Fcitx", Policy::Talk),
+            ("org.freedesktop.portalx.*", Policy::Talk),
+            ("org.freedesktop.secrets", Policy::Talk),
+            ("org.kde.*", Policy::Own),
+            ("org.freedesktop.portal.Desktop", Policy::See),
+            ("org.freedesktop.Notifications", Policy::None),
+        ] {
+            ctx.session_bus.insert(n.into(), p);
+        }
+        let a = session_args(&ctx, "org.example.App", false);
+        for want in [
+            "--talk=org.freedesktop.portal.Documents",
+            "--talk=org.freedesktop.portal.Fcitx",
+            "--talk=org.freedesktop.portalx.*",
+            "--talk=org.freedesktop.secrets",
+            "--own=org.kde.*",
+            "--see=org.freedesktop.portal.Desktop",
+        ] {
+            assert!(a.contains(&want.to_string()), "{} {:?}", want, a);
+        }
+        assert!(!a.iter().any(|x| x.ends_with("=org.freedesktop.Notifications")));
+        assert!(!proxy_allows(&a, &[DESKTOP], P, Some(DL), "Install"));
+    }
+
+    #[test]
+    fn app_id_covering_the_portal_is_refused_without_the_option() {
+        let ctx = Context::new();
+        for id in ["org.freedesktop.portal.Desktop", "org.freedesktop.background"] {
+            let mut px = ProxyArgs::new(true, "/run/user/1000");
+            let e = px.add_session_filters(&ctx, id, false).unwrap_err();
+            assert!(e.msg.contains("dynamicLauncher"), "{}", e.msg);
+            let mut px = ProxyArgs::new(true, "/run/user/1000");
+            px.add_session_filters(&ctx, id, true).unwrap();
+        }
+        // a sibling or child name is not covered
+        for id in ["org.freedesktop.portal.Example", "org.freedesktop.portal.Desktop2"] {
+            let a = session_args(&ctx, id, false);
+            assert!(!proxy_allows(&a, &[DESKTOP], P, Some(DL), "Install"), "{}", id);
+        }
     }
 
     /// A runtime dir whose `.dbus-proxy/<template>` path is exactly `len` bytes.

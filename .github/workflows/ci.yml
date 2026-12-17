@@ -2,6 +2,16 @@
 # lock file) and nixos-26.11, and push what was built (the launcher, the seccomp
 # filters, the VM test closures) to the Cachix cache named by the repository
 # variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
+#
+#   changes ─┬─ lint
+#            ├─ build-x86_64 (what the VM tests use) ─┬─ vm-tests (8 groups)
+#            │                                        └─ checks-x86_64 (the rest)
+#            └─ build-aarch64 (everything but the VM tests)
+#   ci-result: the one required check, green only if all of the above are
+#
+# A pull request that changes only documentation (scripts/ci-docs-only) runs
+# changes and lint, and skips the builds and VM tests; every other event runs
+# everything. CONTRIBUTING.md (CI) explains the layout and its trade-offs.
 name: CI
 on:
   # main, and every pull request (one run per change: a branch pushed to this
@@ -36,6 +46,80 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
+  # Whether this is a documentation-only pull request, and the VM test groups
+  # (tests/vm/ci-groups.json). Fail-closed: docs_only is "true" only if the
+  # list of changed files was read and every one of them is documentation;
+  # if this job fails, everything that needs it is skipped and ci-result fails.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      vm_groups: ${{ steps.plan.outputs.vm_groups }}
+      pin_branch: ${{ steps.pin.outputs.branch }}
+      pin_nixpkgs: ${{ steps.pin.outputs.nixpkgs }}
+      pin_home_manager: ${{ steps.pin.outputs.home_manager }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          # a pull request checks out the merge of its head into the base
+          # branch: HEAD^1 is the base, so HEAD^1..HEAD is what it changes
+          fetch-depth: 2
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ inputs.ref }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          # Only into development or main: a pull request stacked on another
+          # branch may be retargeted later without a new run (`edited` is not
+          # a trigger), and its docs-only green would then cover the other
+          # branch's code. --no-renames: a renamed file is listed under its
+          # old path too, so moving code to docs/x.md is not documentation.
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && { [ "$BASE" = development ] || [ "$BASE" = main ]; } &&
+            git rev-parse -q --verify HEAD^2 > /dev/null; then
+            if files=$(git diff --no-renames --name-only HEAD^1 HEAD) && scripts/ci-docs-only <<< "$files"; then
+              docs_only=true
+            fi
+          fi
+          vm_groups=$(jq -c '[.groups[].name]' tests/vm/ci-groups.json)
+          echo "docs_only=$docs_only"
+          echo "vm_groups=$vm_groups"
+          {
+            echo "docs_only=$docs_only"
+            echo "vm_groups=$vm_groups"
+          } >> "$GITHUB_OUTPUT"
+      # The commits of nixos-26.11 and Home Manager's release-26.11, resolved
+      # once, so that every job of this run builds the same ones
+      # (scripts/ci-build).
+      - id: pin
+        env:
+          BRANCH: "26.11"
+        run: |
+          rev() { # REPO REF: the commit, retried; fails the job if unresolved
+            local out
+            for _ in 1 2 3; do
+              if out=$(git ls-remote "https://github.com/$1" "refs/heads/$2") && [[ $out =~ ^([0-9a-f]{40})[[:space:]] ]]; then
+                echo "${BASH_REMATCH[1]}"
+                return
+              fi
+              sleep 10
+            done
+            echo "::error::could not resolve $1 $2" >&2
+            return 1
+          }
+          nixpkgs=$(rev NixOS/nixpkgs "nixos-$BRANCH")
+          home_manager=$(rev nix-community/home-manager "release-$BRANCH")
+          echo "nixos-$BRANCH: $nixpkgs, home-manager release-$BRANCH: $home_manager"
+          {
+            echo "branch=$BRANCH"
+            echo "nixpkgs=$nixpkgs"
+            echo "home_manager=$home_manager"
+          } >> "$GITHUB_OUTPUT"
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -45,7 +129,12 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      - name: Linters (nixfmt, deadnix, statix, ruff, rustfmt, clippy, clang-format, shellcheck, actionlint, zizmor, check-jsonschema, file hygiene)
+        with:
+          # build locally what a substituter fails to deliver (a cache
+          # timeout once failed whole runs)
+          extra_nix_config: |
+            fallback = true
+      - name: Linters (nixfmt, deadnix, statix, ruff, rustfmt, clippy, clang-format, shellcheck, actionlint, zizmor, check-jsonschema, file hygiene, VM test groups)
         run: nix develop --command just lint
       - name: Unit tests (launcher, mkprofile, database, seccomp filters)
         run: |
@@ -57,118 +146,117 @@ jobs:
       - name: Every output of the flake evaluates
         run: nix flake check --no-build
 
-  # x86_64 and aarch64 are separate jobs, so that the x86_64 VM tests need not wait
-  # for the aarch64 builds
+  # What the VM tests use from this flake (tests/vm/ci-groups.json
+  # "prebuild": the launcher, the seccomp filters, the database, the wrapper
+  # builder, zypak, the probe), built once and pushed to Cachix before the 16
+  # VM test jobs start, so that they substitute it instead of each building it.
   build-x86_64:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        runner: [ubuntu-24.04]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    env:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env: &nixpkgs-env
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-    steps: &build-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      PIN_BRANCH: ${{ needs.changes.outputs.pin_branch }}
+      PIN_NIXPKGS: ${{ needs.changes.outputs.pin_nixpkgs }}
+      PIN_HOME_MANAGER: ${{ needs.changes.outputs.pin_home_manager }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - &install-nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
+          # fallback: build locally what a substituter fails to deliver (a
+          # cache timeout once failed whole runs)
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
-      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+            fallback = true
+      - &cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
         with:
           name: ${{ vars.CACHIX_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build the packages and every check except the VM tests
+      - name: Build what the VM tests use
+        run: scripts/ci-build prebuild
+
+  # Every other package and every check that is not a VM test. It waits for
+  # build-x86_64 (whose outputs most checks use, so that a changed launcher is
+  # built once, not twice at the same time) and runs alongside the VM tests.
+  checks-x86_64:
+    needs: [changes, build-x86_64]
+    if: needs.changes.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env: *nixpkgs-env
+    steps:
+      - *checkout
+      - *install-nix
+      - *cachix
+      - name: Build every package and every check except the VM tests
         run: |
           # seccomp-behaviour runs bwrap inside the Nix build sandbox (see the
           # lint job's unit tests for why this is needed on Ubuntu 24.04)
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          NIXPKGS="" HM=""
-          # Home Manager (checks-only input) from the matching release branch
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH" \
-            HM="github:nix-community/home-manager/release-$NIXPKGS_BRANCH"
-          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           # db-consistency fails when an alias names an app that left Flathub:
           # the check a database update needs
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
-            ${HM:+--override-input home-manager "$HM"} \
-            ".#packages.$SYSTEM.flatnix-run" ".#packages.$SYSTEM.flatnix-run-probe" \
-            ".#packages.$SYSTEM.seccomp-filters" ".#packages.$SYSTEM.flathub-db" \
-            ".#packages.$SYSTEM.probe" ".#checks.$SYSTEM.profile-schema" \
-            ".#checks.$SYSTEM.lib-tests" ".#checks.$SYSTEM.consumer" \
-            ".#checks.$SYSTEM.db-consistency" ".#checks.$SYSTEM.db-units" \
-            ".#checks.$SYSTEM.seccomp-behaviour" ".#checks.$SYSTEM.options-doc" \
-            ".#checks.$SYSTEM.mkprofile" \
-            ".#checks.$SYSTEM.eval-home-manager-nixos" \
-            ".#checks.$SYSTEM.eval-home-manager-standalone" \
-            ".#checks.$SYSTEM.home-manager-standalone"
+          scripts/ci-build rest
 
+  # aarch64 has no VM tests (GitHub's arm64 runners have no /dev/kvm,
+  # 2026-12): one job per nixpkgs builds everything else.
   build-aarch64:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        runner: [ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
-    env:
-      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-    steps: *build-steps
+    env: *nixpkgs-env
+    steps:
+      - *checkout
+      - *install-nix
+      - *cachix
+      - name: Build every package and every check except the VM tests
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          scripts/ci-build all
 
-  vm-tests-x86_64:
-    needs: build-x86_64
+  # The VM tests in groups (tests/vm/ci-groups.json, balanced by measured
+  # run time), each group a job per nixpkgs branch. A failed test is named in
+  # the job's annotations and step summary; the rest of its group still runs.
+  vm-tests:
+    name: vm-tests (${{ matrix.nixpkgs }}, ${{ matrix.group }})
+    needs: [changes, build-x86_64]
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        # nixos-basic is an alias of vm-sandbox (tests/vm/default.nix)
-        test:
-          - vm-basic
-          - vm-sandbox
-          - vm-sandbox-dbus-daemon
-          - vm-strict
-          - vm-process
-          - vm-wayland
-          - vm-gpu
-          - vm-sockets
-          - vm-theming
-          - vm-theming-qt
-          - vm-dbus-precedence-broker
-          - vm-dbus-precedence-dbus-daemon
-          - vm-electron
-          - vm-electron-inner-sandbox
-          - vm-fhs-env
-          - vm-steam-fhs
-          - vm-fhs-libs
-          - vm-x11-policy
-          - vm-landlock
-          - vm-landlock-unavailable
-          - vm-cli
-          - vm-cli-grants
-          - vm-spawn
-          - vm-spawn-intercept
-          - vm-zypak
-          - vm-zypak-off
-          - vm-userns
-          - vm-home-manager-nixos
-          - vm-home-manager-standalone
-        runner: [ubuntu-24.04]
-    runs-on: ${{ matrix.runner }}
-    # the VM tests' own globalTimeout is 30 minutes
-    timeout-minutes: 90
+        group: ${{ fromJSON(needs.changes.outputs.vm_groups) }}
+    runs-on: ubuntu-24.04
+    # the VM tests' own globalTimeout is 30 minutes each
+    timeout-minutes: 120
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-      TEST: ${{ matrix.test }}
+      PIN_BRANCH: ${{ needs.changes.outputs.pin_branch }}
+      PIN_NIXPKGS: ${{ needs.changes.outputs.pin_nixpkgs }}
+      PIN_HOME_MANAGER: ${{ needs.changes.outputs.pin_home_manager }}
+      GROUP: ${{ matrix.group }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+      - *checkout
       - name: Enable KVM
         # Without KVM a VM test would not finish in time; fail rather than skip, so
         # that a green run means the tests ran. (GitHub's arm64 runners have no
@@ -182,41 +270,46 @@ jobs:
             echo "::error::no /dev/kvm on $RUNNER_ARCH: the VM tests cannot run"
             exit 1
           fi
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        if: env.HAVE_KVM == '1'
-        with:
-          extra_nix_config: |
-            system-features = nixos-test benchmark big-parallel kvm
-      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
-        if: env.HAVE_KVM == '1' && vars.CACHIX_NAME != ''
-        with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Run the VM test
-        if: env.HAVE_KVM == '1'
-        run: |
-          NIXPKGS="" HM=""
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH" \
-            HM="github:nix-community/home-manager/release-$NIXPKGS_BRANCH"
-          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
-            ${HM:+--override-input home-manager "$HM"} ".#checks.$SYSTEM.$TEST"
+      - *install-nix
+      - *cachix
+      - name: Run the VM tests of the group
+        run: scripts/ci-vm-group "$GROUP"
 
-  # The one check that branch rules require: green only if every job above
-  # succeeded (a skipped or cancelled job counts as a failure), so the rules
-  # need not name each matrix entry.
+  # The one check that branch rules require, so that they need not name each
+  # matrix entry. Green only if every job above succeeded; a skipped job is
+  # accepted only for a documentation-only pull request, where changes (which
+  # must itself succeed) skipped the builds and VM tests on purpose. Any other
+  # skip, a cancellation or a failure is red.
   ci-result:
     name: ci-result
     if: always()
-    needs: [lint, build-x86_64, build-aarch64, vm-tests-x86_64]
+    needs: [changes, lint, build-x86_64, checks-x86_64, build-aarch64, vm-tests]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Require every CI job to have succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint.result }}
+          BUILD_X86_64: ${{ needs.build-x86_64.result }}
+          CHECKS_X86_64: ${{ needs.checks-x86_64.result }}
+          BUILD_AARCH64: ${{ needs.build-aarch64.result }}
+          VM_TESTS: ${{ needs.vm-tests.result }}
         run: |
-          echo "job results: $RESULTS"
-          for r in $RESULTS; do
-            [ "$r" = success ] || { echo "::error::a CI job did not succeed ($r)"; exit 1; }
+          echo "event $EVENT, docs_only=$DOCS_ONLY"
+          rc=0
+          for job in CHANGES LINT BUILD_X86_64 CHECKS_X86_64 BUILD_AARCH64 VM_TESTS; do
+            r=${!job}
+            echo "$job: $r"
+            [ "$r" = success ] && continue
+            if [ "$r" = skipped ] && [ "$CHANGES" = success ] && [ "$DOCS_ONLY" = true ] &&
+              [ "$EVENT" = pull_request ] && [ "$job" != CHANGES ] && [ "$job" != LINT ]; then
+              echo "  skipped: documentation-only pull request"
+              continue
+            fi
+            echo "::error::CI job $job did not succeed ($r)"
+            rc=1
           done
+          exit $rc

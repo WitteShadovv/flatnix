@@ -12,7 +12,8 @@
 #   eval-home-manager-standalone  homeManagerConfiguration with the module:
 #                                 wrapped packages, no warnings or failed
 #                                 assertions, nix-store tool set.
-#   home-manager-standalone       the standalone activationPackage builds.
+#   home-manager-standalone       the standalone activationPackage builds, with
+#                                 its permission manifest (docs/updates.md 2).
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
@@ -225,9 +226,26 @@ in
           ];
         };
         s = hmOnly.config.home-manager.users.alice.security.flatnix.spawn;
+        # security audit 2026-12-16: the silent unsandboxed-app fallback warns
+        w = hmOnly.config.home-manager.users.alice.warnings;
       in
-      !s.available && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
-    ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM";
+      !s.available
+      && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
+      && lib.any (lib.hasInfix "Chromium-family browsers are not wrapped") w
+    ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM and warns";
+    # The `flatpak` shim (docs/architecture.md 6.15): the NixOS module
+    # installs it and indexes home.packages under the user's name; the HM
+    # module adds none of its own and reports the NixOS state.
+    assert lib.assertMsg (
+      let
+        shimIn = list: lib.any (x: lib.getName x == "flatnix-flatpak-shim") list;
+        users = cfg.environment.etc."flatnix/apps.json".source.flatnix.users;
+      in
+      shimIn cfg.environment.systemPackages
+      && !(shimIn hm.home.packages)
+      && hm.security.flatnix.flatpakShim.active
+      && builtins.elem "${byName hm.home.packages "gnome-calculator"}" (users.alice or [ ])
+    ) "eval-home-manager-nixos: the shim or its index of home.packages is wrong";
     evalCheck "eval-home-manager-nixos" cfg.system.build.toplevel.drvPath;
 
   eval-home-manager-standalone =
@@ -241,6 +259,12 @@ in
     assert lib.assertMsg (
       failed cfg == [ ]
     ) "eval-home-manager-standalone: failed assertions: ${toString (failed cfg)}";
+    # standalone: the shim is in home.packages (yielding to a host flatpak
+    # by default) and activation looks for one
+    assert lib.assertMsg (
+      lib.any (x: lib.getName x == "flatnix-flatpak-shim") cfg.home.packages
+      && cfg.home.activation ? flatnixFlatpakShim
+    ) "eval-home-manager-standalone: no flatpak shim";
     assert lib.assertMsg (
       map (s: s.label) cfg.home.flatnixReport.flatnix.sections == [
         "cli sandboxes (security.flatnix.cli)"
@@ -248,7 +272,17 @@ in
     ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
 
-  home-manager-standalone = standalone.activationPackage;
+  # The activation package builds, with the generation's permission
+  # manifest and its comparison on activation (docs/updates.md 2).
+  home-manager-standalone =
+    let
+      g = standalone.activationPackage;
+    in
+    pkgs.runCommand "flatnix-home-manager-standalone" { } ''
+      grep -q '"org.gnome.Calculator"' ${g}/flatnix-permissions.json
+      grep -qF 'flatnix-permissions-diff --activation "$oldGenPath" "$newGenPath"' ${g}/activate
+      ln -s ${g} $out
+    '';
 
   # The NixOS report with the Home Manager user's section: the launcher
   # entry is sandboxed as gnome-calculator (org.gnome.Calculator).

@@ -29,7 +29,7 @@ Ground rules:
 |---|---|---|
 | `schemaVersion` | `1` | format version |
 | `appId` | app ID | the identity in `/.flatpak-info [Application] name`, `FLATPAK_ID`, `~/.var/app/<appId>`, the proxy's implicit `--own=<appId>.*`, the Wayland security context, the document portal `by-app/<appId>`, and the per-app `.flatpak/<appId>/` directory |
-| `match` | object | provenance (§1). Informational for the launcher |
+| `match` | object | provenance (§1). Informational for the launcher, except `eolRebasedFrom` |
 | `command` | object | executables and search paths (§2) |
 | `permissions` | object | the merged Flatpak permissions in normalized metadata form (§3) |
 | `storeClosure` | path | file of store paths to `--ro-bind` (§4) |
@@ -49,7 +49,11 @@ step: `override | metainfo | launchable | desktop-id | alias | heuristic | own-i
 `heuristic` is reserved and never produced: heuristic and prefix matches,
 and desktop/metainfo ID hits that the package's program names do not
 corroborate, are only listed in `heuristicCandidates` (architecture.md §5.2).
-`dbRef`, `dbCommit` and `dbGenerated` identify the DB record. `package`
+`dbRef`, `dbCommit` and `dbGenerated` identify the DB record.
+`eolRebasedFrom` is the ID that Flathub renamed the app from (`eolRebase`).
+It is the one `match` field the launcher acts on: it moves
+`~/.var/app/<eolRebasedFrom>` to `~/.var/app/<appId>` (docs/updates.md §3).
+`package`
 holds the original `name`, `pname`, `version`, `outputs` and `owner` (the
 group owner store path, which differs from `outputs.out` for aggregates).
 `desktopFiles` lists the desktop files sharing the profile, primary first.
@@ -139,9 +143,15 @@ contains a port and must not reinterpret them:
 * `environment`: values from the Flathub layer that point at `/app`, `/usr`,
   `/lib*`, `/bin`, `/sbin` or `/run/host/` were dropped
   (`match.dropped`). Values from overrides are kept as given.
-  `unset-environment` entries become `null`.
+  `unset-environment` entries become `null`. Names are keys of
+  `/.flatpak-info`'s `[Environment]`, so the launcher refuses a profile
+  with a name a key file cannot hold as written (empty, `=`, `[`, `]`, a
+  control character, `#` or a space at the start, a space at the end; the
+  schema says the same). Flatpak would set such a variable and leave it out
+  of `/.flatpak-info`; the builder refuses it already.
 * `policies`, `usb` and `dconf` have no bwrap effect. They are written to
-  `/.flatpak-info` for portals and GLib.
+  `/.flatpak-info` for portals and GLib, so policy subsystems and keys and
+  dconf keys follow the same key-file rules.
 * `extraBinds` is a flatnix extension. It is not written to
   `/.flatpak-info`, so prefer `--filesystem` overrides, which portals can see.
   `src` and `dest` accept `/abs`, `~/…` and `$XDG_RUNTIME_DIR/…`. `dest`
@@ -247,7 +257,8 @@ flatpak-version`).
 | `x11` | `"flatpak"` when absent; the builder writes the effective policy (default `"wayland-preferred"`; `"flatpak"` for an app whose X11 it kept because it is an X11-only client without Wayland window code, docs/wayland-only.md 2.6) | X11 policy (docs/wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`. A profile whose `context.sockets` contradicts it (`x11` next to `wayland`, also a conditional `if:wayland:…`, without `fallback-x11` under `wayland-preferred`; any X11 under `deny`) is refused (exit 125, also `--check-profile`). The launcher applies the policy again after runtime overrides |
 | `userNamespaces` | `false` (may be absent) | [+] allow user namespaces (`apps.<name>.allowUserNamespaces`, never set by the builder on its own; README "Firefox-based browsers"): no `--disable-userns`, the seccomp variant with the flatnix-only `nsnomount` flag (namespaces and `chroot`, no mount syscalls; I4 exception; `cli.userNamespaces` gets `userns` instead). Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused (exit 125); the builder refuses it together with zypak. Recorded in the instance record's `seccomp` name |
 | `landlock` | `"auto"` | Landlock IPC scoping (docs/wayland-only.md 3): `auto` scopes abstract unix sockets and signals when the kernel has Landlock ABI >= 6, `require` refuses to start without (exit 126), `off` never. X11 allowed with a local `DISPLAY` and `shared=network`: signals only. With `x11 = "deny"` and `shared=network`, `auto` acts as `require` |
-| `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it) and never exported, whatever this says |
+| `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher` (Flatpak's `--call=org.freedesktop.portal.*=*`). `false`: every other portal interface, the standard `Properties`/`Introspectable`/`Peer` interfaces and the other portal services stay reachable, that one is refused with `AccessDenied` (architecture.md 6.7). The builder sets it from `apps.<name>.dynamicLauncher` |
+| `runtimeOverrides` | `false` (may be absent) | experimental: merge `global` then `<appId>` from `/etc/flatnix/overrides` and then `$XDG_DATA_HOME/flatnix/overrides` over `permissions` at launch (`flatpak override` keyfile format; a bad file aborts). `$XDG_DATA_HOME/flatnix/overrides` is hidden from every sandbox (a tmpfs wherever an export would show it, also at the app's own `$XDG_DATA_HOME` when an `xdg-data/<sub>` grant mirrors a parent of it there) and never exported, whatever this says; an app with read-write `home` or `xdg-data` can still rename a parent and plant files (roadmap-v2.md §5, "Limit of the mask") |
 | `spawn` | `"none"` (may be absent) | which `org.freedesktop.portal.Flatpak` Spawn requests this app's instances may make: `none` (every request exits 125), `sandbox` (sub-sandboxes, `flatpak-spawn --sandbox`, zypak) or `all` (also relaunches of the same app, with pressure-vessel's `usr-fd`/`app-fd`; docs/spawn.md 5.3). The builder takes it from `apps.<name>.spawn`, else `security.flatnix.spawn.defaultAccess` (default `none`), and gives apps in zypak mode at least `sandbox`; it never derives `all` from the app (Steam needs `apps.steam.spawn = "all"`). Recorded in the instance record; see docs/spawn.md 5.1 |
 
 ## 10. `cli` (sandboxes for command-line tools)

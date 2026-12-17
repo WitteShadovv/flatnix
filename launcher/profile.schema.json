@@ -73,7 +73,7 @@
       "pattern": "^!?(true|false|has-input-device|has-usb-device|has-wayland|has-usb-portal)$"
     },
     "match": {
-      "description": "Provenance. Informational for the launcher (logged with FLATNIX_DEBUG); consumed by the report and tests.",
+      "description": "Provenance. Informational for the launcher (logged with FLATNIX_DEBUG), except eolRebasedFrom (the eol-rebase data migration, docs/updates.md 3); consumed by the report and tests.",
       "type": "object",
       "additionalProperties": false,
       "required": ["source", "method", "package", "layers", "dropped"],
@@ -303,14 +303,20 @@
         "environment": {
           "description": "[Environment]: string = set (may be empty), null = unset (from unset-environment / --unset-env).",
           "type": "object",
-          "propertyNames": { "type": "string", "pattern": "^[^=\\u0000\\n]+$" },
+          "propertyNames": {
+            "description": "A key /.flatpak-info's [Environment] can hold as written: no =, [, ] or control character, no # or space at the start, no space at the end.",
+            "type": "string",
+            "pattern": "^(?![# ])[^=\\[\\]\\u0000-\\u001f\\u007f]*[^=\\[\\]\\u0000-\\u001f\\u007f ]$"
+          },
           "additionalProperties": { "type": ["string", "null"] }
         },
         "policies": {
-          "description": "[Policy <subsystem>] groups: subsystem -> key -> values.",
+          "description": "[Policy <subsystem>] groups: subsystem -> key -> values. Subsystem and key are key-file names (no ., =, [, ] or control character in the subsystem; keys as environment names).",
           "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^[^.=\\[\\]\\u0000-\\u001f\\u007f]+$" },
           "additionalProperties": {
             "type": "object",
+            "propertyNames": { "type": "string", "pattern": "^(?![# ])[^=\\[\\]\\u0000-\\u001f\\u007f]*[^=\\[\\]\\u0000-\\u001f\\u007f ]$" },
             "additionalProperties": { "type": "array", "items": { "type": "string" } }
           }
         },
@@ -324,8 +330,9 @@
           }
         },
         "dconf": {
-          "description": "[X-DConf] group, copied verbatim into /.flatpak-info (no bind effect in v1).",
+          "description": "[X-DConf] group, copied verbatim into /.flatpak-info (no bind effect in v1). Keys are key-file key names.",
           "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^(?![# ])[^=\\[\\]\\u0000-\\u001f\\u007f]*[^=\\[\\]\\u0000-\\u001f\\u007f ](\\[[A-Za-z0-9._@-]*\\])?$" },
           "additionalProperties": { "type": "string" }
         },
         "extraBinds": {
@@ -419,6 +426,7 @@
         "hostTheming": { "type": "boolean", "description": "Expose the host's GTK themes, icon/cursor themes in the home directory and toolkit configuration (GTK settings.ini/gtk.css, qt5ct/qt6ct, Kvantum, kdeglobals) read-only (architecture.md 6.13). Absent = true." },
         "x11": { "enum": ["flatpak", "wayland-preferred", "deny"], "description": "X11 policy (wayland-only.md 2). The launcher refuses a context that contradicts it and applies it again after runtime overrides. Absent = flatpak." },
         "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },
+        "dynamicLauncher": { "type": "boolean", "description": "Let the app call the DynamicLauncher portal (org.freedesktop.portal.DynamicLauncher; architecture.md 6.7). Absent = false: the session-bus proxy allows every other portal interface." },
         "userNamespaces": { "type": "boolean", "description": "Allow user namespaces (apps.<name>.allowUserNamespaces, opt-in): no --disable-userns, the flatnix-only nsnomount seccomp variant: namespaces and chroot, no mount syscalls (I4 exception; README Firefox-based browsers). Absent = false." },
         "extraEnvPassthrough": {
           "type": "array",

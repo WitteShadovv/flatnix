@@ -96,6 +96,30 @@ fn finish_args_translation() {
 }
 
 #[test]
+fn usb_list_and_no_desktop() {
+    let c = parse_finish_args(&[
+        "--no-desktop",
+        "--usb=vnd:0fd9",
+        "--usb-list=# comment;vnd:dead\nvnd:0fd9;!all;;cls:0e:*\r\n!dev:1234+vnd:beef",
+    ])
+    .unwrap();
+    assert_eq!(c.usb_enumerable, vec!["vnd:0fd9".to_string(), "cls:0e:*".to_string()]);
+    assert_eq!(c.usb_hidden, vec!["all".to_string(), "dev:1234+vnd:beef".to_string()]);
+    // the same as the separate options; `--no-desktop` changes nothing
+    let d = parse_finish_args(&[
+        "--usb=vnd:0fd9",
+        "--nousb=all",
+        "--usb=cls:0e:*",
+        "--nousb=dev:1234+vnd:beef",
+    ])
+    .unwrap();
+    assert_eq!(c, d);
+    for bad in ["--usb-list=vnd:0fd9;bogus", "--usb-list=!", "--no-desktop=1"] {
+        assert!(parse_finish_args(&[bad]).is_err(), "{} should fail", bad);
+    }
+}
+
+#[test]
 fn finish_args_errors() {
     for bad in [
         "--socket=bogus",
@@ -456,4 +480,131 @@ fn x11_policy_at_launch() {
         assert_eq!(a & SOCKET_WAYLAND != 0, hw);
         assert_eq!(a & SOCKET_X11 != 0, !hw);
     }
+}
+
+// Regression tests for the bugs found with launcher/fuzz (target in
+// brackets; README.md there).
+
+/// [metadata] A bare name repeated after a conditional (Flatpak swaps the
+/// conditionals back in) used to fail a debug assertion when merged.
+#[test]
+fn merge_allowed_with_inert_conditionals() {
+    let mut p = Permissions::default();
+    p.from_strv(&["if:x11:has-wayland", "x11", "x11"]).unwrap();
+    assert!(p.0["x11"].allowed && !p.0["x11"].conditionals.is_empty());
+    let mut q = Permissions::default();
+    q.from_strv(&["if:x11:has-wayland"]).unwrap();
+    q.merge(&p);
+    assert!(q.allows_unconditionally("x11"));
+    assert_eq!(q.to_strv(true), vec!["x11"]);
+}
+
+/// [metadata] A value GLib cannot interpret fails the load, as in
+/// flatpak_context_load_metadata, instead of being read leniently.
+#[test]
+fn load_metadata_refuses_uninterpretable_lists() {
+    let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
+    let mut d = Vec::new();
+    for bad in [
+        "[Context]\nsockets=!x11;\\q;\n",
+        "[Context]\nfilesystems=~/a\\\n",
+        "[USB Devices]\nenumerable-devices=all\\x;\n",
+    ] {
+        assert!(Context::new().load_metadata(&kf(bad), &mut d).is_err(), "{:?}", bad);
+    }
+    // an escaped separator stays inside its element
+    let mut c = Context::new();
+    c.load_metadata(&kf("[Context]\npersistent=a\\;b;c\\\\;\n"), &mut d)
+        .unwrap();
+    assert_eq!(c.persistent, vec!["a;b", "c\\"]);
+}
+
+/// [finish_args, metadata] Names /.flatpak-info cannot hold as written
+/// (they would add lines to it, or not read back) are refused or dropped
+/// on every input path.
+#[test]
+fn names_that_keyfiles_cannot_hold() {
+    for bad in [
+        "--env=A\nB=1",
+        "--env=#A=1",
+        "--env=A[x]=1",
+        "--unset-env=",
+        "--unset-env=A\n[Application]",
+        "--add-policy=.k=v",
+        "--add-policy=s.=v",
+        "--add-policy=a=b.k=v",
+        "--add-policy=s.k\n[x]=v",
+        "--remove-policy=s].k=v",
+    ] {
+        assert!(parse_finish_args(&[bad]).is_err(), "{:?}", bad);
+    }
+    let c = parse_finish_args(&["--env=A B=1", "--add-policy=s.k=v"]).unwrap();
+    assert_eq!(c.env.get("A B"), Some(&Some("1".to_string())));
+
+    let mut d = Vec::new();
+    let mut c = Context::new();
+    let kf = crate::keyfile::KeyFile::parse(
+        "[Environment]\n#A=1\nA\x01=2\nB=3\n[Context]\nunset-environment=C\\nD;E;\n[Policy s=x]\nk=v;\n",
+    );
+    c.load_metadata(&kf, &mut d).unwrap();
+    assert_eq!(c.env.keys().collect::<Vec<_>>(), vec!["B", "E"]);
+    assert!(c.generic_policy.is_empty());
+    assert_eq!(d.len(), 3, "{:?}", d);
+
+    let mut p = parse_finish_args(&["--env=A=1"]).unwrap().to_profile();
+    p.environment.insert("A\nB".into(), None);
+    assert!(Context::from_profile(&p).is_err());
+    let mut p = parse_finish_args(&["--env=A=1"]).unwrap().to_profile();
+    p.dconf.insert("k\n[Application]".into(), "v".into());
+    assert!(Context::from_profile(&p).is_err());
+}
+
+/// [metadata] A hidden path ending in `-reset` was written as `path:reset`,
+/// which does not parse (a profile with it was refused).
+#[test]
+fn hidden_path_ending_in_reset() {
+    let c = parse_finish_args(&["--nofilesystem=/a-reset", "--nofilesystem=host:reset"]).unwrap();
+    assert_eq!(unparse_filesystem_flags("/a-reset", FsMode::None), "!/a-reset");
+    assert_eq!(unparse_filesystem_flags("host-reset", FsMode::None), "!host:reset");
+    let p = c.to_profile();
+    assert_eq!(p.context.filesystems, vec!["!host:reset", "!/a-reset", "!host"]);
+    assert_eq!(
+        Context::from_profile(&p).unwrap().filesystem_mode("/a-reset"),
+        Some(FsMode::None)
+    );
+}
+
+/// [metadata] An unknown permission name with a leading form feed sorts
+/// first and read back from /.flatpak-info as a real one (`\x0cx11` as
+/// `x11`); such entries are dropped on load.
+#[test]
+fn control_characters_in_permission_names() {
+    let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
+    let mut d = Vec::new();
+    let mut c = Context::new();
+    c.load_metadata(
+        &kf("[Context]\nsockets=wayland;\x0cx11;\nshared=a;\x0cnetwork;\n"),
+        &mut d,
+    )
+    .unwrap();
+    assert_eq!(d.len(), 2, "{:?}", d);
+    assert!(!c.sockets.0.contains_key("\x0cx11") && !c.shares.0.contains_key("\x0cnetwork"));
+    let mut out = crate::keyfile::KeyFile::new();
+    c.save_metadata(true, &mut out);
+    let mut back = Context::new();
+    back.load_metadata(&kf(&out.to_data()), &mut d).unwrap();
+    assert!(!back.sockets.allows_unconditionally("x11"));
+    assert!(!back.shares.allows_unconditionally("network"));
+    // the conditional form of such a name goes too (its bare name is written)
+    let mut c = Context::new();
+    c.load_metadata(&kf("[Context]\nsockets=wayland;if:\x0cx11:true;\n"), &mut d)
+        .unwrap();
+    assert!(!c.sockets.0.contains_key("\x0cx11"));
+    // a control character in a condition only: the entry stays, and with it
+    // Flatpak's reading (x11 only under that condition, i.e. never)
+    let mut c = Context::new();
+    c.load_metadata(&kf("[Context]\nsockets=x11;if:x11:\x01;\n"), &mut d)
+        .unwrap();
+    assert!(!c.sockets.allows_unconditionally("x11"));
+    assert_eq!(c.sockets.0["x11"].conditionals, vec!["\x01"]);
 }

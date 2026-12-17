@@ -2538,8 +2538,8 @@
   ],
   "command": "prelora-desktop",
   "commits": {
-   "aarch64": "4e05e1224e678f3a474800aa9bd3e33035e1836655e2403f5974441e8c3e7cf1",
-   "x86_64": "8f4863b43d2c3133cc651c97e9a1e1b4395fdf1317b8f308b3b1a7a094002f2c"
+   "aarch64": "a49df7b2ee17967737adcadb43db4155c004798bbaa07ef24973a2cfd74fdd47",
+   "x86_64": "6757b24c8aa8b091e85034a45d10e386606223dc03a9a49ffce1771d172caed3"
   },
   "context": {
    "devices": [
@@ -2757,8 +2757,8 @@
   ],
   "command": "risuko",
   "commits": {
-   "aarch64": "b4c23f990a6a2e32184d0ea8fb71227b07e726dae31b05614597d0d14ec98499",
-   "x86_64": "a454b266f878049a6f4c44df0add9cd03f7be895c1a6fec41cee62cdddcec196"
+   "aarch64": "5f8e81149c55b33767ef132e32de5e6e96a8f01c253e1e4566e5cd1f2aca1458",
+   "x86_64": "ffb84d65cfee153ee81896ba1060dbe57e5c48a62e94f1074a8acf9edb053e12"
   },
   "context": {
    "devices": [
@@ -7594,8 +7594,8 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "run.sh",
   "commits": {
-   "aarch64": "751f4565ff4d78a2114f9ba371469a8147907b4329900265f416c423b182f770",
-   "x86_64": "338dd51c216d67082c4f0634f6dee77bdfe847d74b162e82aaf1d532a187f7bc"
+   "aarch64": "48f0cd6d0f76ae3f1226bbbe51a0c8251fbaa9e38a2d094ce172fc4698946f6d",
+   "x86_64": "e1ea6bfab5cd21631c13a7b53ce8fc587c31664889a31a4c4d1507af4e5624b8"
   },
   "context": {
    "devices": [
@@ -7837,7 +7837,7 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "rocketchat-desktop",
   "commits": {
-   "x86_64": "152ba3e433670d54cfc57786adfc58b84557edb95c3f30e9381e622e33c074c7"
+   "x86_64": "355030ce52475b07101906db1966399c5fe0849467209f69f2bf8f49f9377686"
   },
   "context": {
    "devices": [
@@ -7934,8 +7934,8 @@
   ],
   "command": "simplex",
   "commits": {
-   "aarch64": "3605669376996b4acb3255cb31b69eaeb81bbf37b2a0f26ca4a04ae1ac8f2498",
-   "x86_64": "b1bf9b1481fec2f1e8fdcf8eb72724c429eefdce51d9eeceea31895539f88f2b"
+   "aarch64": "8e8db41706a120e8e0fe3018625c81b90499947d688134c69dd075e629d440f9",
+   "x86_64": "98f21600f4c4869a8654500f6253c7fb4675cb670f2ea9081c61acc2724dfafd"
   },
   "context": {
    "devices": [
@@ -8248,8 +8248,8 @@
   ],
   "command": "classin-wrapper",
   "commits": {
-   "aarch64": "e10a906a14aa73bcd39cb618763c1a330a74cf41bcd8e628793e76c766fe6d92",
-   "x86_64": "e44d476100a2d6a208dacd8418357e173143f490912b5f994f06b4017b4f038f"
+   "aarch64": "77f59c5da48f202bc108db463751c6ee0740eed87c661ae4722aec6fde9f34b1",
+   "x86_64": "71b0cc60e3a8d52660969c3ffda6ab9ad4579efcaef399d696eb2f8e1fbcc783"
   },
   "context": {
    "devices": [
@@ -10760,8 +10760,8 @@
   ],
   "command": "eso-addon-manager",
   "commits": {
-   "aarch64": "740f9af9310d510630ae406e87c337a042c13a8539b03754af1a88b89493a537",
-   "x86_64": "165e2815001bf5459cdf504d79b2507973f24f15a03988f96975dfa21621be17"
+   "aarch64": "898fe2443ee7c21c77cd4f7a408d24b9243ba843a818bc33340c4818d302ac7a",
+   "x86_64": "9536eb2ef875e5e336260037fac4d39c7c7595f8627406689c41928015aac7b9"
   },
   "context": {
    "devices": [
@@ -10787,8 +10787,8 @@
   "environment": {},
   "floss": true,
   "name": "com.arviceblot.eso-addon-manager",
-  "runtime": "org.freedesktop.Platform/x86_64/25.08",
-  "sdk": "org.freedesktop.Sdk/x86_64/25.08",
+  "runtime": "org.freedesktop.Platform/x86_64/26.08",
+  "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {},
   "systemBus": {},
   "verified": true
@@ -15538,7 +15538,7 @@
   ],
   "command": "dropbox-launcher",
   "commits": {
-   "x86_64": "f8253033a9e9d5c3609dfee5711e1824382c35f8a1f9d69b3d368a31b0d47d1d"
+   "x86_64": "ecc90a243922dfc0e509472cb7024debea5b410c988c1aabbacf52054f0f4e60"
   },
   "context": {
    "filesystems": [
@@ -15563,16 +15563,16 @@
    }
   },
   "extraData": {
-   "checksum": "2e454262081211f9333c5ea8df545aa6867cebd823d8907995facc87e8334122",
+   "checksum": "85caa447ea522d078547600497401d5882143c12659af202a1bd5d0dea6478dd",
    "name": "dropbox.tar.gz",
-   "size": "91481600",
-   "uri": "https://clientupdates.dropboxstatic.com/dbx-releng/client/dropbox-lnx.x86_64-277.4.4974.tar.gz"
+   "size": "88975592",
+   "uri": "https://clientupdates.dropboxstatic.com/dbx-releng/client/dropbox-lnx.x86_64-282.4.9012.tar.gz"
   },
-  "extraDataSize": 91481600,
+  "extraDataSize": 88975592,
   "floss": false,
   "name": "com.dropbox.Client",
-  "runtime": "org.gnome.Platform/x86_64/50",
-  "sdk": "org.gnome.Sdk/x86_64/50",
+  "runtime": "org.gnome.Platform/x86_64/51",
+  "sdk": "org.gnome.Sdk/x86_64/51",
   "sessionBus": {
    "org.freedesktop.Notifications": "talk",
    "org.kde.*": "own",
@@ -19638,8 +19638,8 @@
   ],
   "command": "popout3d",
   "commits": {
-   "aarch64": "6230ebafddf47df55ff89d19316fe8928060d5c000ae0fa3670c8ae4e5f31e97",
-   "x86_64": "50fd2637a2b49709f4d08ea7a7e3a354f6ee85517531ba31dd434f60abbb611e"
+   "aarch64": "e722037e20199eff59b7c049fa1f31c069b82eb2deba5f75f4a7f7fcbc5f863a",
+   "x86_64": "37f109540be29d89ff6af137f74fd61ae6f34d9676490846ad53c429cb113b47"
   },
   "context": {
    "devices": [
@@ -30681,8 +30681,8 @@
   ],
   "command": "easyeffects",
   "commits": {
-   "aarch64": "9c4e992517e6053e3a9cfa3411435177cf10e9c8f43cc33e8e46b8eff38f56d8",
-   "x86_64": "db0248a68e1aed5cae1923df6fa649aecc8c6b3d61601578d004fd5c27e9bfc3"
+   "aarch64": "f8b1f62d5765a66343ab62940e396d5ba35986f0e65198b78b08503d19c38ba3",
+   "x86_64": "61d4e9eb61ac0d89ed1f3547d89e7cfc7888e89c69a6f7318f49c73b3803a6f6"
   },
   "context": {
    "devices": [
@@ -34524,7 +34524,7 @@
   ],
   "command": "indidatabase",
   "commits": {
-   "x86_64": "69db9ab7719deae402cf736d29eb6f6dca47ab56174154dfd83dad32eca14e1d"
+   "x86_64": "4355d84a744364e1e7b9e0e454f49b55a449e0ca65e96754174ae7e0ceba4532"
   },
   "context": {
    "devices": [
@@ -34568,7 +34568,7 @@
   ],
   "command": "indipdf",
   "commits": {
-   "x86_64": "d7886ddb9e41bc375551a1634744b0969514dc4ab3e676d9cce2d701455fcc97"
+   "x86_64": "ad704c981f8e88edbb3c72a10f2a8ceb860165defdf64e212cc9bfb5405c9d97"
   },
   "context": {
    "devices": [
@@ -34953,8 +34953,8 @@
   ],
   "command": "admin",
   "commits": {
-   "aarch64": "601d828b90c8748887342773dbb50257133aa9c399befbb9f53b3d68c885be70",
-   "x86_64": "a476fa472ffa8e7e5b3855bda7103c15f52bf4190ec97422d0a7b1870e99b2ae"
+   "aarch64": "a3f7ceba5c8a9f7731de726461a86eb0a6ebce1eea78f186801413e8db4b9580",
+   "x86_64": "485b9b62f0bf2fe65919d13b9bea2c0694736357346bad8b449d0b5044106b0d"
   },
   "context": {
    "devices": [
@@ -39598,8 +39598,8 @@
   ],
   "command": "lotti",
   "commits": {
-   "aarch64": "836a3f84888e1760a5185cde2abb50491b5a37a04f7efcbc1d1d363c5c767abf",
-   "x86_64": "efcf2f62ae6fbc148cb769fc719f44033423bb48d5726b58cb6e2d611c43d488"
+   "aarch64": "42190b0fde4c914622d7b4965a26c2ccb0ab8b9df128cdf0212137e4b0593ee1",
+   "x86_64": "9884cd974c1999cbb5d601e0cc60e2fa64cff12b518761803132827c87fb86bd"
   },
   "context": {
    "devices": [
@@ -45367,7 +45367,7 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/25.08",
   "command": "start-remnote",
   "commits": {
-   "x86_64": "a2335d8d53a3d68206a8f7dbeaa5d928fe6cbcdeeca578ecf98b5910f5d16802"
+   "x86_64": "9d61558ece80f62b094e802a6bcf845b34b658910eeb78c46325053e4583ba9e"
   },
   "context": {
    "devices": [
@@ -48116,8 +48116,8 @@
   ],
   "command": "TreeSheets",
   "commits": {
-   "aarch64": "4d2879782a473efa4854c9bcdcd5b833918b9d62a09e9ad49235c774071152b4",
-   "x86_64": "daa80a0846fe74f786a7edbc641f0b2548055698c246e412e35ed83036fc989b"
+   "aarch64": "9d50a9c0ee4fc6728666401fda3d1ef0703e543465ad27622696c1b3db658497",
+   "x86_64": "aef213cc0f7fa19ecde6b4e046e73afaf948ed52bba46a962fad0537469f6a83"
   },
   "context": {
    "devices": [
@@ -52198,8 +52198,8 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "code",
   "commits": {
-   "aarch64": "914f0113f02627b3e9d9dac9c98f5de3d9d79c81f3c2d9eec17e2ae2931e6a09",
-   "x86_64": "bce77513e2965414cf2808bcdfc0dc4ab934c346273037e64698dbe34d927932"
+   "aarch64": "32ee7c4fae5d75700af658a3f17c44c0263605e8c1d8c90d0c70a2cce909087b",
+   "x86_64": "c20d63228c8bbb2049b156a978b092f4a1f599a6d1f5e5d521cb9cd94a1acdde"
   },
   "context": {
    "devices": [
@@ -52239,7 +52239,7 @@
     "directory": "tools",
     "no-autodownload": "true",
     "subdirectories": "true",
-    "version": "26.08"
+    "versions": "stable;26.08"
    }
   },
   "extraData": {
@@ -55045,8 +55045,8 @@
   ],
   "command": "yanklog",
   "commits": {
-   "aarch64": "d57e0e4dc8d9207462705bee4e401e6f1a996a3857d313225e3585020786f689",
-   "x86_64": "252aed3729b57005ef55defbd77a69b34b8fb98738ac28f791407bcfe45ffd12"
+   "aarch64": "99c7a30469688097eb635ace674712287da4b03ebda6f48d663aae34168e2cdf",
+   "x86_64": "8847ab49bbc094b71b8665387051036ae216a42bf6ed054dcad08d2a703c02da"
   },
   "context": {
    "devices": [
@@ -57138,8 +57138,8 @@
   ],
   "command": "videoscrap2000",
   "commits": {
-   "aarch64": "cfabc2cbba50052420f8b61cb38b4587791a4ff27acb36847ac2cbf2c0cd9b91",
-   "x86_64": "11436939ffbb22c4519d3a57818114bbe740d987a41bdac20c911a02960cb233"
+   "aarch64": "0a4d099d50a8c0b35526047461433e65f8cae116768a0832f29e6bdad11a58f1",
+   "x86_64": "27f430d0cfe2c211b7e0021ffcc6066bfea0631cdfb4089221f90e1044330ceb"
   },
   "context": {
    "devices": [
@@ -57162,13 +57162,13 @@
     "no-autodownload": "true"
    }
   },
-  "floss": false,
+  "floss": true,
   "name": "de.gruetze_software.VideoScrap2000",
   "runtime": "org.freedesktop.Platform/x86_64/26.08",
   "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {},
   "systemBus": {},
-  "verified": false
+  "verified": true
  },
  "de.gunibert.Hackgregator": {
   "arches": [
@@ -58134,8 +58134,8 @@
   ],
   "command": "qv",
   "commits": {
-   "aarch64": "2765d7e1f0a86a68b15cd50609162001dda41a76bfe1c3444607cf3ccb3a6f9d",
-   "x86_64": "890dd556f5cef82339a24757661d1b05863b26fb4491648e395597c3bd8b5375"
+   "aarch64": "6ac93cf235b9ab1624e63ba8dac1f674de7393cbccbfdfd150a67432f2c311c3",
+   "x86_64": "c6aced2b2fbcd1a8028f387cea25c9c2ce7bb0700245a3cb65c37c969881de00"
   },
   "context": {
    "devices": [
@@ -58679,8 +58679,8 @@
   ],
   "command": "tubefeeder",
   "commits": {
-   "aarch64": "ba026b3dd6f88aa11929f8e7c02a0259ae4a990fca74f6edffffb45e385a53ad",
-   "x86_64": "997917ae8ae7c3340aa3b1e500a5376a0b03c5eccdfb55ad052ef1bcac2038e0"
+   "aarch64": "6ed96c6707e07409ae3b1e10c90e0f07124e7476269eac2449244f02dcb109c4",
+   "x86_64": "94a86d5cf024582d4e7948d2598d4f1b8472ac146427f0fff18b9319a2b5290e"
   },
   "context": {
    "devices": [
@@ -59863,7 +59863,7 @@
   ],
   "command": "webrendie",
   "commits": {
-   "x86_64": "79e7c9436b2479898819c43d52c63fe5320490a14c1a7f64d3738427f268569c"
+   "x86_64": "5327d867678cb9f406def6fd65e34ec87202fa449e8c11134382e128741f9e85"
   },
   "context": {
    "devices": [
@@ -60436,8 +60436,8 @@
   ],
   "command": "limon",
   "commits": {
-   "aarch64": "ca2703b75b3bc68c5d2694afae0ccc8644320d51bd5328730b49d1c9d5624bf5",
-   "x86_64": "d1794bf6b9dec3a4a71ef32a30e70dd72ac4ae2afdfb217fbc656e50afb46ac6"
+   "aarch64": "50bf559de3c5bfc68a70d065df54c24a698ad2399d05c24dc4e2b7e7dc8f8f4e",
+   "x86_64": "890370071cfef348487e57ddb5e01f0d25ccd2f5ace3df3a21e8cb8805b80855"
   },
   "context": {
    "devices": [
@@ -62449,8 +62449,8 @@
   ],
   "command": "SIM_65C02",
   "commits": {
-   "aarch64": "7e7916789d85a366eef138ff0cf8ca4c675d51a608408fd194d91df21006bc06",
-   "x86_64": "08accf72788328a7d57e7513d7dd414c5680d973f8597ce19180aadcf3fa88ec"
+   "aarch64": "5b2952d348f96cde82e9943f10a9cd656ea4423907b299640f2cd5c0246afa81",
+   "x86_64": "f134ded63cb86f8a4e86283640ab01a55e67c0f08602e948bd7f5a9d789fae4b"
   },
   "context": {
    "devices": [
@@ -62496,8 +62496,8 @@
   "base": "app/com.system76.Cosmic.BaseApp/x86_64/stable",
   "command": "cedilla",
   "commits": {
-   "aarch64": "0a8d506690dae6eae74af3731db88b31332064e09c4f1a81f8395c6e78af8da0",
-   "x86_64": "7a3ed11ec8abedf3c23a7e1e28d6382278441fc4a8823db6eb4d7fd7749f5c09"
+   "aarch64": "e521ff4232815c51c27c5108a9e6ed4c82a51b0b12a1aaa203194b984df5ff3b",
+   "x86_64": "f363911ed365ce1ac65d3cec918c57365dfcb90b293fa79ccc43cac409486f77"
   },
   "context": {
    "devices": [
@@ -62971,6 +62971,45 @@
   },
   "systemBus": {},
   "verified": true
+ },
+ "dev.nucleusframework.Lab": {
+  "arches": [
+   "x86_64",
+   "aarch64"
+  ],
+  "command": "nucleus-lab",
+  "commits": {
+   "aarch64": "774a07ccccd736b92c2dcea6a407aa9252a2ecf1b3292fbf177e16fa24bbf000",
+   "x86_64": "baf1f5733c4ad15c5c170164b739d6e68f64677f5058285ca9064f7995d1a6b7"
+  },
+  "context": {
+   "devices": [
+    "dri"
+   ],
+   "shared": [
+    "ipc",
+    "network"
+   ],
+   "sockets": [
+    "fallback-x11",
+    "wayland"
+   ]
+  },
+  "environment": {},
+  "extensions": {
+   "dev.nucleusframework.Lab.Debug": {
+    "autodelete": "true",
+    "directory": "lib/debug",
+    "no-autodownload": "true"
+   }
+  },
+  "floss": false,
+  "name": "dev.nucleusframework.Lab",
+  "runtime": "org.gnome.Platform/x86_64/51",
+  "sdk": "org.gnome.Sdk/x86_64/51",
+  "sessionBus": {},
+  "systemBus": {},
+  "verified": false
  },
  "dev.omerkurt.Tureng": {
   "arches": [
@@ -64537,8 +64576,8 @@
   ],
   "command": "gqrx",
   "commits": {
-   "aarch64": "2db3fffad701b3ccdda2043a28a937249adfc18c80c0a9bfd16b214c6588fe51",
-   "x86_64": "22cdb15375c90aa2556a7a57d1b727b453f6d88269f4b9191a2649d1e6bbf6a0"
+   "aarch64": "9d257a166f0180e1665af8b76688dcfe26954ca42dd0411ea444b67201aa020e",
+   "x86_64": "422e6e1ad1783977c6893d2726ed53bc930b4dca76cfa39056968cdd1257e8d7"
   },
   "context": {
    "devices": [
@@ -64781,24 +64820,24 @@
    "x86_64",
    "aarch64"
   ],
-  "base": "app/org.electronjs.Electron2.BaseApp/x86_64/22.08",
+  "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "scratch-desktop",
   "commits": {
-   "aarch64": "2807b7b4518f00dfe43420e8d036a48b888c28a33f73cbd4686ddeec04ba3d82",
-   "x86_64": "831a338380e353da577c14fe2e194e56b758ea81f8f91de35d7bff6874c0b76b"
+   "aarch64": "61b3c885f67d0faed46c2e133cc98ebef2dfd18b961afa29a94665ed0523c127",
+   "x86_64": "9f6ee97ed0aa7e94c89d1d17174165a7afda6f1008e046f6cfa71375a0dcdb9c"
   },
   "context": {
    "devices": [
-    "dri",
     "all"
    ],
    "shared": [
-    "network",
-    "ipc"
+    "ipc",
+    "network"
    ],
    "sockets": [
-    "x11",
-    "pulseaudio"
+    "fallback-x11",
+    "pulseaudio",
+    "wayland"
    ]
   },
   "environment": {},
@@ -64811,8 +64850,8 @@
   },
   "floss": true,
   "name": "edu.mit.Scratch",
-  "runtime": "org.freedesktop.Platform/x86_64/22.08",
-  "sdk": "org.freedesktop.Sdk/x86_64/22.08",
+  "runtime": "org.freedesktop.Platform/x86_64/26.08",
+  "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {
    "org.freedesktop.Notifications": "talk"
   },
@@ -66622,8 +66661,8 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "pia",
   "commits": {
-   "aarch64": "4bfaec96010813eb2a8d2924b9c8d881e4822f1f82c6d03ebedecbf238125997",
-   "x86_64": "eedc2059d4bc616606a8e3294015b6f756c45ea9af9aeb4748ae81dfe3f9bfa6"
+   "aarch64": "742c3f04285008c44a7081ab193462a7516465851eeecac9d4b4c44ce3bb54c2",
+   "x86_64": "b6eacbdb8c0e595a871c356d9fbf1dd2563a5a4d795a611a12fdcfbb7c172d9b"
   },
   "context": {
    "devices": [
@@ -66646,13 +66685,13 @@
     "no-autodownload": "true"
    }
   },
-  "floss": false,
+  "floss": true,
   "name": "fr.cnil.PIA",
   "runtime": "org.freedesktop.Platform/x86_64/26.08",
   "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {},
   "systemBus": {},
-  "verified": false
+  "verified": true
  },
  "fr.dwightstudio.JArmEmu": {
   "arches": [
@@ -67235,8 +67274,8 @@
   ],
   "command": "antrenamer-qt",
   "commits": {
-   "aarch64": "4b2c0807d3a84612fb647c4dfcda8828d641eb0ef0c27a8f7728a8bec9f6bff1",
-   "x86_64": "7779c7d12ade322651ab68e2ab0c18a66b281f566ab364e5a5e7affe240d24c3"
+   "aarch64": "83726a4a1d362e997eab9b287a3be3bdfd205895d9373df1eae24b2c9415d1cb",
+   "x86_64": "ef8e41d49b3e56e4475b2bd2b08e95ddfe0511f198affc30af7eaabf01a664db"
   },
   "context": {
    "devices": [
@@ -67678,8 +67717,8 @@
   ],
   "command": "Switchfin",
   "commits": {
-   "aarch64": "65aeb2a6f7cd8b8565630b47c6d2547ef5c7cce6fd9e8f8bdaef38c55ece8da3",
-   "x86_64": "564cadc2410ae6e81f771bfc4608c571ad5e126034670c7534267a516f971435"
+   "aarch64": "b3c04b18301d781b399ee2f1ab381c9763922960a015cb2d97dc7f48a67f17cf",
+   "x86_64": "2bdeee8e2234ea918f1d8f92eba25ddc45030e81d3326d4db87865fedd3f1ef3"
   },
   "context": {
    "devices": [
@@ -69247,8 +69286,8 @@
   ],
   "command": "kaidan",
   "commits": {
-   "aarch64": "9910054afd624e25a28d9b36e7aaa90a18501973efc6301a5a8ed9c960fd9396",
-   "x86_64": "8f32bc970c9c12c44ac806c1698846df8d8fc848d299e9674bd894439b756b14"
+   "aarch64": "68eae5513e493a9d4ecde4df36e00f72f650ff12740b09362853daf177aacfef",
+   "x86_64": "0d07ba6d9d9828c965d2e7ff90d787da936cf8a3152b41baa10b19e696c54c81"
   },
   "context": {
    "devices": [
@@ -71957,8 +71996,8 @@
   ],
   "command": "editide",
   "commits": {
-   "aarch64": "f0593f0686d2b7b8fe0a34e93f88bb30e7587c397e51ee81f96b3d16dfe36c1c",
-   "x86_64": "f5fe1beb89fbf26ad48750c232afae59aff7d0768e127390aa472a3cfda1f6f6"
+   "aarch64": "f60067ea241498d8a3fcd3b4a4fd14f00fc6c36c1abf65a1071293461766f921",
+   "x86_64": "1e72577d226e711bdf20612e80127f3e4c19c1004f161e13c9f33eceba639763"
   },
   "context": {
    "devices": [
@@ -80195,8 +80234,8 @@
   ],
   "command": "ferrumpix",
   "commits": {
-   "aarch64": "2edabd7d4c7c0dc7bcba9f06d2931832e5692ffb599750cd979ee6273e5404e2",
-   "x86_64": "79d7b7a19c1299d312a4c253edea751e0646805fecaea8d2b96fbe3af4e0d4fa"
+   "aarch64": "5373f9c17d6d57482bb08202cb2946ad165030563a651a82edc04fae8949a673",
+   "x86_64": "caf4dfda5bbebd8b361b460fd442c0dfa7af179d3f7f3fb50b79d7a566c29541"
   },
   "context": {
    "devices": [
@@ -83893,8 +83932,8 @@
   ],
   "command": "queue",
   "commits": {
-   "aarch64": "79719cd8cf4c6817a6a8576dc39a94ef5f9453dd430687b326a1d990af732220",
-   "x86_64": "b0664fa762b8af4ffd66d9beaf2d969d78fc3f6a3dc1d45ca49a6926dd4d18bd"
+   "aarch64": "610d584270736f5f3948b77c77b755868d6d9eb194fac0af6e3779eaed887225",
+   "x86_64": "1aa1027f8d293fc0f4f114bb89dc9131e196bbe162fe62140e32449b99fa8e70"
   },
   "context": {
    "devices": [
@@ -85425,8 +85464,8 @@
   ],
   "command": "eqonomize",
   "commits": {
-   "aarch64": "51893e45eef974f7ddadbc34a63651a11f9236fd38658d9a5d5f0db88a2d442f",
-   "x86_64": "18a23d1c6755a76b043226df0e32dfd17840dbe7ee7e8ba6b1e668c52bde60c9"
+   "aarch64": "3099ca137e3a2a30f41f68c8d4995416a5a50fafb2db65fdd161da9e976d92d6",
+   "x86_64": "7b740c0e10a7ae42311712af6183aa9829e74453fabe4f7d762ccd9347d779ac"
   },
   "context": {
    "devices": [
@@ -86817,8 +86856,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "qlog",
   "commits": {
-   "aarch64": "ede1e9356a37820324a5f24cd544d51b5a8e42ceb84fb2bb55d1899a031c9a0f",
-   "x86_64": "c214339c7884d9a784f48418b5f6112587fddbde8d45236e8567fdea0df279d4"
+   "aarch64": "fc6b3f1321f621a3b784a00a714b61fe3a04127fe2fc9bc7e7835078409694a5",
+   "x86_64": "ec2d56b797245a4127d237c93cfdb2780db65dbf3744b53db3d141e4ff397def"
   },
   "context": {
    "devices": [
@@ -89612,12 +89651,14 @@
  },
  "io.github.hmlendea.geforcenow-electron": {
   "arches": [
-   "x86_64"
+   "x86_64",
+   "aarch64"
   ],
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "start-geforcenow-electron",
   "commits": {
-   "x86_64": "b5e0f8d0c4ef5e579a5233b2c19a560a48b49fd3e6df08c08dfd7f8f6e91b435"
+   "aarch64": "80010b77f9fa19cf7f0127cb8d6d7fbd618c8f8393061c70ae9ffb596d65fc98",
+   "x86_64": "dcadf9bddcd568c952c798efb202fe18e3ba0306c0e2f2d6a1b8c2913226cc3e"
   },
   "context": {
    "devices": [
@@ -95251,8 +95292,8 @@
   "base": "app/io.qt.PySide.BaseApp/x86_64/6.11",
   "command": "io.github.mak448a.QTCord",
   "commits": {
-   "aarch64": "272deb9dfef546bdd12576484cd46a47ba18ca3e74b03b88428d65e55e0dfd46",
-   "x86_64": "827e660acf4b6aa1540bc649e6b9d9dacfa712e949078ef67faae3b574cd7626"
+   "aarch64": "bbbb8528002b72951295d60195726f87d9da85ac51eb1030096b615763dc1822",
+   "x86_64": "16ae77bb5d4f0c7c51a38767acc05b76fb6eacde227dd4fce2b17fce984e2879"
   },
   "context": {
    "devices": [
@@ -96153,8 +96194,8 @@
   ],
   "command": "sshpilot",
   "commits": {
-   "aarch64": "9dd14acd5e7ecdba31c58d1b1ec03668535fb5ff2b2344bfcf596b50946e15b0",
-   "x86_64": "fcf80336aab779c4c3e2206fa53db7620ca163edb676204a0370458c07166287"
+   "aarch64": "47c950e7ab4be9ebf95d74de30fd5efba74991e248dd7dd50bbd23c7bc77ccc4",
+   "x86_64": "946ca286984272fea18fc241fda0b7ed217903a907533fdcfcf11f9ed02794a9"
   },
   "context": {
    "devices": [
@@ -99024,8 +99065,8 @@
   ],
   "command": "high-tide",
   "commits": {
-   "aarch64": "b75d6f57c7247bffa318ef7369ef005b420c5c3038f09cfaba1eddefd65241dd",
-   "x86_64": "899d72d6e62c71ca176c78ebbe5b4e56733980b10f2e9bdff2e3c922b24f7d5e"
+   "aarch64": "3e19caadaf6fe4bae4e7a220c87e5f082015397d7e81d649dbf91168ab16d90c",
+   "x86_64": "0e94204a9240509d01ae56abf2f6bd58344d840500b695ed70e130d8ed8ac851"
   },
   "context": {
    "devices": [
@@ -99624,7 +99665,7 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.10",
   "command": "kiview",
   "commits": {
-   "x86_64": "fb61a23245afd28f9270b34ee912b4fd9f83aa6cabf7a88822c9b4451d138563"
+   "x86_64": "a8563a80103792015376c8d64553a9f9b8316af599b5d5ba642180599ff276bf"
   },
   "context": {
    "devices": [
@@ -99647,6 +99688,7 @@
   "environment": {
    "QML_IMPORT_PATH": "/app/qml"
   },
+  "eol": "This version is no longer maintained and will be removed once the official KDE release is available.",
   "extensions": {
    "io.github.nyre221.kiview.Debug": {
     "autodelete": "true",
@@ -103081,8 +103123,8 @@
   ],
   "command": "samaya",
   "commits": {
-   "aarch64": "f9b7ae1adf5a8a6be9a58b0e7f0b91c4c24c03bd26c6672f8964cfb3f98be640",
-   "x86_64": "7ac41bb0b77f017934668c2d23c8c894318ff1d925cb4b587d4201a64508bedf"
+   "aarch64": "5753a97a12cbcb312299c5c4ad5e1039e7c589bc5f7e03a5c4de3f8e0ebf96c9",
+   "x86_64": "5311fdf2ac474e06cb9cfc32367671929d4d9b46a9abd71a2abe2e758ad7c402"
   },
   "context": {
    "devices": [
@@ -103092,10 +103134,9 @@
     "ipc"
    ],
    "sockets": [
-    "x11",
-    "wayland",
+    "fallback-x11",
     "pulseaudio",
-    "fallback-x11"
+    "wayland"
    ]
   },
   "environment": {},
@@ -106506,8 +106547,8 @@
   ],
   "command": "ymir-sdl3",
   "commits": {
-   "aarch64": "31f1ee2877b30b2f475eadeafbc82d1f05cdc7e1e4012b6338431f1101dfb891",
-   "x86_64": "84ebc4fe44b210d2b3f9ed5a8cbb76a62d8c5096159a3e84693a75ba43c0cd8e"
+   "aarch64": "ba27a4e5622da95b741ee3f1225182bfa55ec0c84389fc5723ed1932bf759314",
+   "x86_64": "9eabe8db1bbae5153c4e4a030b5b1e292ac4a310359bdfea19780d6c568e5454"
   },
   "context": {
    "devices": [
@@ -106537,8 +106578,8 @@
   },
   "floss": true,
   "name": "io.github.strikerx3.ymir",
-  "runtime": "org.freedesktop.Platform/x86_64/25.08",
-  "sdk": "org.freedesktop.Sdk/x86_64/25.08",
+  "runtime": "org.freedesktop.Platform/x86_64/26.08",
+  "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {},
   "systemBus": {},
   "verified": false
@@ -108608,8 +108649,8 @@
   ],
   "command": "rustconn",
   "commits": {
-   "aarch64": "ec560cc13857a4cd8d8971c9055081ab3908ed8754a3877ba2dfa00e1992cc9e",
-   "x86_64": "569d3ff45c205fa9ffd92e016e890f2f44e9328d6291bed0f136367e9099d89f"
+   "aarch64": "2ac5658a4bb2ad4b6dd9e432d70fa16da2c14cbfb7a7f71c54e41a3576c3b86b",
+   "x86_64": "3fa89f88134a684fbcf522f2f59c395fa8bfa5acc679ddb92045190b57ae5e28"
   },
   "context": {
    "devices": [
@@ -109164,8 +109205,8 @@
   "base": "app/org.chromium.Chromium.BaseApp/x86_64/26.08",
   "command": "chromium",
   "commits": {
-   "aarch64": "a9e7a67be2907d79b8de2d0ab1aed6914c7feacf7050246eca61dd1c90836750",
-   "x86_64": "3227426ff5dbf1f6491d7aeb301121bebfe815f0b7a211c9410d9116453e2685"
+   "aarch64": "f530daa126ac8672d3b117c6332f5e0a867166650d7f39e0cf637a45680d79d9",
+   "x86_64": "d231ef6434a803ab8e42223ad42a6666d761db7a5c38d04ed2fc42b05dc42424"
   },
   "context": {
    "devices": [
@@ -110866,8 +110907,8 @@
   ],
   "command": "scidCommunity",
   "commits": {
-   "aarch64": "501d18b2a282bb3cd94a84100cc0d514b08bd0a240942eeccf21cc868eb85d03",
-   "x86_64": "302dda74ff0a1ca17f9c529a04e7a7f15fcf1d7691a357b04db413991597c920"
+   "aarch64": "cdab02d8859ce35ab1e1148d314871438367d4ce15b9468f19274bf53a2265c3",
+   "x86_64": "1a6cf0e99c568cf8885f3228d3f11a16db54ff3a6f4e1dbc6ed99d7f7f491f7f"
   },
   "context": {
    "devices": [
@@ -111097,8 +111138,8 @@
   ],
   "command": "word-sys-pdf-editor",
   "commits": {
-   "aarch64": "0d398eda69c02d41ac00353df24a822834208b3ac389baf633cc9c68ba716a15",
-   "x86_64": "895000cf07f2a7fc72dd900b1648435344cc6cfd07d1ae01cfe86d6ba945bd14"
+   "aarch64": "fa9f541b8ac7f3128ce716b88162678d6be2e43f5d799c637509404e29229706",
+   "x86_64": "6e879d84131b720272676cf672f6b7edd79646466ab2b19ae8cdf72afda85306"
   },
   "context": {
    "devices": [
@@ -111778,8 +111819,8 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "electron-wrapper",
   "commits": {
-   "aarch64": "ad404ef3a89c80647d720f150c9161c8a0b9e1f9943a4b783405b0e9f2a9510b",
-   "x86_64": "b52a68f3b6f78779ca7a95d27920caab50fc4460a7564aedd39e175d0f6e8a9c"
+   "aarch64": "0dbb3e72ee680c13940508ad6bfe4333e7e67eeef52a84554372a591bb64a857",
+   "x86_64": "74d921d487cfdde0a57359269fae8b5251acd6c8d175d1f13073d07810d795a4"
   },
   "context": {
    "devices": [
@@ -116312,8 +116353,8 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/25.08",
   "command": "Keet",
   "commits": {
-   "aarch64": "2fe91e73f37e17dba53e7673bad65b259413c74eec98c5940742274916f32154",
-   "x86_64": "af969e4fe93d333621e99536340072023ed45ccac256dba5e8ab6d0527440809"
+   "aarch64": "74b66017633be2007121fcb56b9243a3b8c2ebeacab09f2663363c6fa4ce9a88",
+   "x86_64": "b319822000b3de4d4441eed59d457880827e0448074fcfdc6b6f62fd7e059d02"
   },
   "context": {
    "devices": [
@@ -117017,8 +117058,8 @@
   ],
   "command": "mpv-wrapper",
   "commits": {
-   "aarch64": "7b820128d2f6ba70c1f85b6f1d31f128dc282422149db0da10031dbdab400cd8",
-   "x86_64": "c6b9a7aada5b2c45cb2ada57365d2bb57e4a1eb72e1b6732dbf26781c792e543"
+   "aarch64": "596f1835ff06e65f0bc0d313eb752cad92607996182fd1011bb8429beefed31d",
+   "x86_64": "97416e46234dbc3b0a4a464a25d6e66c1c6f6eacf5f2011340e41671b5deddb1"
   },
   "context": {
    "devices": [
@@ -117051,11 +117092,6 @@
     "autodelete": "true",
     "directory": "lib/debug",
     "no-autodownload": "true"
-   },
-   "io.mpv.Mpv.Locale": {
-    "autodelete": "true",
-    "directory": "share/runtime/locale",
-    "locale-subset": "true"
    }
   },
   "floss": true,
@@ -118741,7 +118777,7 @@
   ],
   "command": "tdarr-node-flatpak",
   "commits": {
-   "x86_64": "652f01b6429e633a66d567fe8ab759146cfedf032113d52e7ca92d380bdd7b5c"
+   "x86_64": "312c4209c09e3d603c7f9c9da6f97d3cba062a9da1cf974c4fb8cdff154cb8cd"
   },
   "context": {
    "devices": [
@@ -118783,7 +118819,7 @@
   ],
   "command": "tdarr-server-flatpak",
   "commits": {
-   "x86_64": "18d02c0052741d79c4d552a0771c9820a589c597c398c1c0e9caba523b1cd428"
+   "x86_64": "568537f73b40ed074b654d07cd8e070cb8e93c8ba5e73f8e38920aa849edf36c"
   },
   "context": {
    "devices": [
@@ -121915,8 +121951,8 @@
   "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "start-proton-pass",
   "commits": {
-   "aarch64": "8c50b67943bfb09aa22c57ed7db4d878a4f87ad6054ebf18f58821e8adbb8cfe",
-   "x86_64": "adf1a212e85ca47aa44bf84151b411358ee44fd05a1ade9d28a30e01cd244448"
+   "aarch64": "11403e92fe20cb5ee3ff3ffffa4c3fb4c0a3c72b842311cbeaf0840ec2552eab",
+   "x86_64": "212a9c4028ad15d6fc454c829023ecbc4be2540b61e98ce18c5a3bc7257e84b5"
   },
   "context": {
    "devices": [
@@ -125800,8 +125836,8 @@
   ],
   "command": "converseen",
   "commits": {
-   "aarch64": "086198e4f6736deda2e053a2d0600cf4963cd859567413229db21c8c1c2b355f",
-   "x86_64": "833f7ecc66536da8b13cf5f90853a11328e05b406fc622a8dd6f3dcc0d915ff0"
+   "aarch64": "bc48db566346199318179ae7c9d3c8cb79c535dea8c93be8ab501e7c964d0c02",
+   "x86_64": "2e73387ff432555c81ed41282aea1887a6f3e05a7b95b6ecb661d1769ffffc7e"
   },
   "context": {
    "devices": [
@@ -126305,11 +126341,11 @@
    "x86_64",
    "aarch64"
   ],
-  "base": "app/org.electronjs.Electron2.BaseApp/x86_64/25.08",
+  "base": "app/org.electronjs.Electron2.BaseApp/x86_64/26.08",
   "command": "startgpro",
   "commits": {
-   "aarch64": "69c2e0069f2f77ba59c10e37ffbd2a92178a1b3622f45e0cc081b040fdf069ef",
-   "x86_64": "ca89a15469dcda9233bb3421f293880ebec5329332bb8ff2f1155b0858f51b86"
+   "aarch64": "84d919bfc8058ed1546e9db2020771ac16a0987521b36b312c29021d50e6121a",
+   "x86_64": "a2779c13c5718bdfa3efa6144c319294ae1f80cbe05fa95684c6f25e4d623f77"
   },
   "context": {
    "devices": [
@@ -126338,8 +126374,8 @@
   },
   "floss": true,
   "name": "net.gpro.gproapp",
-  "runtime": "org.freedesktop.Platform/x86_64/25.08",
-  "sdk": "org.freedesktop.Sdk/x86_64/25.08",
+  "runtime": "org.freedesktop.Platform/x86_64/26.08",
+  "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {
    "org.kde.StatusNotifierWatcher": "talk"
   },
@@ -127677,8 +127713,8 @@
   ],
   "command": "lockbook-desktop",
   "commits": {
-   "aarch64": "412923e9bebc3cad0d34a432ab1515b0209d2cb3795e9b4fe236189749b72878",
-   "x86_64": "b2227d5bd8448102d575b35241f317bfbbb20815c06f9ac413a6d0841d5faad0"
+   "aarch64": "27942e41b49d6b80e2657d21a55545c18dadb87a337dc2bcb7ef67ef90272e69",
+   "x86_64": "06ffd8655639aaaf7113e00ea3f9ce7a0c356b04bc0e453e4b4df06a2ea6b77e"
   },
   "context": {
    "devices": [
@@ -128807,8 +128843,8 @@
   "base": "app/io.gitlab.android_translation_layer.BaseApp/x86_64/stable",
   "command": "newpipe.sh",
   "commits": {
-   "aarch64": "20628c7407d9585b588f484256ef80361bd4420913e8d9265a8443975e2b2726",
-   "x86_64": "13b70985beabcaf6fa58c67c6adebc1eafca2637f8c45ab39a6cd7b1c5ec1c71"
+   "aarch64": "078e34f49ff5b5c9fc53d7f42a63ca6acd0bc5ba7706559fc0c285ac1d5e375f",
+   "x86_64": "7329f95dabc2cc2ea75d70371e79be08a75aa3b370b90cedec3181deda5e2688"
   },
   "context": {
    "devices": [
@@ -129086,8 +129122,8 @@
   ],
   "command": "kobodl",
   "commits": {
-   "aarch64": "1fcd57fad6c86b767ca64ce60a31dd2abe5fb9cface45d64b42139fc8b345344",
-   "x86_64": "c3c3a09c025b73c54f52a3a1b2701b11f9e411bce08a0fdb1fe3b8b0f5c512e8"
+   "aarch64": "5f744c10a038029115337f30d9b54e9e60a6deb3df499db9f1595e589865fc29",
+   "x86_64": "9d191785a5216ef1510eda66a1b289d6da56df151b10b91b7493faaee230c2c2"
   },
   "context": {
    "devices": [
@@ -137572,8 +137608,8 @@
   ],
   "command": "audacious",
   "commits": {
-   "aarch64": "4d6ea69fb075612094af0209b5ce70053637dea79ddb6e32e79748e2d50eadb2",
-   "x86_64": "3f652186ae22ea512af31b3f093d85b5f210549ad6268f3d3a01a5b0af2f95eb"
+   "aarch64": "3b08e186d22b7b5fa93ebb0c9b3c13ce3c0c790a5f1743ae672f92c09d9b075b",
+   "x86_64": "1d2aafd3474b21123be234dda97e2b83a1feb92b31ae86c9f9b15aa418c1dabe"
   },
   "context": {
    "devices": [
@@ -137597,7 +137633,9 @@
     "x11"
    ]
   },
-  "environment": {},
+  "environment": {
+   "NOTIFY_IGNORE_PORTAL": "1"
+  },
   "extensions": {
    "org.atheme.audacious.Debug": {
     "autodelete": "true",
@@ -138097,16 +138135,21 @@
   ],
   "command": "bino",
   "commits": {
-   "aarch64": "45633426beec93761156aa4a652272dec290b2dfcf67f5eecfa16f46b053e94d",
-   "x86_64": "e92754311bef78def0e9021e9f45dd6e7577dd52be24211c40ed8ea2d57d943e"
+   "aarch64": "4303ae323a37d4a1293681715a1bff1c7b18f55720c3579485785cc9c1f93a18",
+   "x86_64": "d786d01e950d77995abc75833577b43036f383b4dcbc62c9098a258f789fd632"
   },
   "context": {
    "devices": [
-    "all"
+    "all",
+    "shm"
    ],
    "filesystems": [
+    "~/.local/share/Steam/logs",
+    "xdg-config/openvr:ro",
     "xdg-config/kdeglobals:ro",
-    "host:ro"
+    "host:ro",
+    "~/.steam:ro",
+    "~/.local/share/Steam:ro"
    ],
    "shared": [
     "ipc",
@@ -142174,8 +142217,8 @@
   ],
   "command": "dupot_easy_flatpak",
   "commits": {
-   "aarch64": "13af51115e9339b6722ac52583bf9e02dd0f9dcf4671598a7d84a192c65628ca",
-   "x86_64": "396ff6aaab7c78c4d96a60de2b7be3c4c33ae167b91d5a639887574f8ac0ef49"
+   "aarch64": "f8ec1e5dbe308adb84953592dd19165b34d9043975bb96ba66f8b7b7ac96af64",
+   "x86_64": "62d50b282550e610319ca77e9398feb9b199d7493f27fb42a9b6a3f3fb81c417"
   },
   "context": {
    "devices": [
@@ -143195,8 +143238,8 @@
   ],
   "command": "entangle",
   "commits": {
-   "aarch64": "3329ece75ea52a6ece03471f2e1003add5ffdc92f85841f7df2feb6950add316",
-   "x86_64": "b0166b21f9ccc6e56c0a7a4f0b53b91fb538017591c0d702083cef2a2a6d65be"
+   "aarch64": "0fe07d4904326229a7fc0805196db34d8ec44bb594c35ff79b07bc06eaaebe49",
+   "x86_64": "f5f86aace3417a4326430abd2bfa784e4294e8a0750bdd429e0ef8249ae47efa"
   },
   "context": {
    "devices": [
@@ -143209,13 +143252,12 @@
     "xdg-run/gvfsd"
    ],
    "shared": [
-    "network",
-    "ipc"
+    "ipc",
+    "network"
    ],
    "sockets": [
-    "x11",
-    "wayland",
-    "fallback-x11"
+    "fallback-x11",
+    "wayland"
    ]
   },
   "dconf": {
@@ -143236,8 +143278,8 @@
   },
   "floss": true,
   "name": "org.entangle_photo.Manager",
-  "runtime": "org.gnome.Platform/x86_64/49",
-  "sdk": "org.gnome.Sdk/x86_64/49",
+  "runtime": "org.gnome.Platform/x86_64/51",
+  "sdk": "org.gnome.Sdk/x86_64/51",
   "sessionBus": {
    "org.gtk.vfs.*": "talk"
   },
@@ -144781,7 +144823,7 @@
   ],
   "command": "flightgear.sh",
   "commits": {
-   "x86_64": "7e3af25a4d46e134a3809f867ae4ae8c35028eb7cf35d439a4337871442eafaa"
+   "x86_64": "5b23d70f1b0b31c90be4453186686411e81255f6fb47db07ccb8eb624fbe0077"
   },
   "context": {
    "devices": [
@@ -147180,8 +147222,8 @@
   ],
   "command": "org.gemrb.gemrb.sh",
   "commits": {
-   "aarch64": "ebb67de21876842f4020f3dfb898c2de1dcf418757e7fa379f25c99e75ea10c8",
-   "x86_64": "40c9524b9bb1d29d7436688977f1225a4fbba8f86c5574e2496d6dee12ecd1c1"
+   "aarch64": "431b53ec88338abadb838f17c7342d4e787b6b27ed41323fbe16fb70c11e99d1",
+   "x86_64": "07a0f1b31e9b67e2c3cdb5135dc2d8d84066732e25fa7014044ce1b17560726d"
   },
   "context": {
    "devices": [
@@ -147206,8 +147248,8 @@
   },
   "floss": true,
   "name": "org.gemrb.gemrb",
-  "runtime": "org.freedesktop.Platform/x86_64/25.08",
-  "sdk": "org.freedesktop.Sdk/x86_64/25.08",
+  "runtime": "org.freedesktop.Platform/x86_64/26.08",
+  "sdk": "org.freedesktop.Sdk/x86_64/26.08",
   "sessionBus": {},
   "systemBus": {},
   "verified": true
@@ -149161,8 +149203,8 @@
   ],
   "command": "epiphany",
   "commits": {
-   "aarch64": "3a2195ffce1cd289f581ecb86500b6bf982e0d4b0371af4ac37f8a8f7d21aa36",
-   "x86_64": "298a5a4987ded1ea4c5206c949c3771b900b053cc55e6c268080590edfb070a1"
+   "aarch64": "37324257f5f691708e79f8cb60f34ffbcc3c96bf114d6a1cffdbe05db60970b7",
+   "x86_64": "82f0ff135fd22cb90fef5e9b14c26cec6d4c044c068f42a0b4b746a1d87e8f41"
   },
   "context": {
    "devices": [
@@ -156746,18 +156788,17 @@
   ],
   "command": "gtimelog",
   "commits": {
-   "aarch64": "b56cd399a02d8a9a3d0c49c9e6539aaa86f731fb769954f3ddb5c4e289180cf6",
-   "x86_64": "c152c4e927bea78579e953fb67434ae1173bd7d35237cbba0fdbb2d51c4016c5"
+   "aarch64": "35f83e5e51cee7907b04fa10fd8c79e1a7c08d2e0a713a54f566ed8af6a86e7f",
+   "x86_64": "3af1b68ff72761e3334e09984f8acc2278a71e1742a2efa71266986ebfc4af75"
   },
   "context": {
    "shared": [
-    "network",
-    "ipc"
+    "ipc",
+    "network"
    ],
    "sockets": [
-    "x11",
-    "wayland",
-    "fallback-x11"
+    "fallback-x11",
+    "wayland"
    ]
   },
   "environment": {},
@@ -156775,8 +156816,8 @@
   },
   "floss": true,
   "name": "org.gtimelog.GTimeLog",
-  "runtime": "org.gnome.Platform/x86_64/49",
-  "sdk": "org.gnome.Sdk/x86_64/49",
+  "runtime": "org.gnome.Platform/x86_64/51",
+  "sdk": "org.gnome.Sdk/x86_64/51",
   "sessionBus": {
    "org.freedesktop.secrets": "talk",
    "org.gtimelog": "own"
@@ -158813,8 +158854,8 @@
   ],
   "command": "alligator",
   "commits": {
-   "aarch64": "8dd2bc5562715efca8994da909e2118335b8c98e80f012805d1226205bb42e91",
-   "x86_64": "a6ab523467c7830661a898a5d44c7e07656b9f072c19db3123d6de793ee3664c"
+   "aarch64": "ef940f5c756a821d744ac22f2161296af86bfadabf61ba001605b2f100b4957b",
+   "x86_64": "bb9616fc7472f92dd169baa85e6dda119eb2505fd1de9b0a8955a22ce76d372f"
   },
   "context": {
    "devices": [
@@ -158987,8 +159028,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "arianna",
   "commits": {
-   "aarch64": "3aa04caf40d88d599fb797eab18b7eca730721cf90e02d72b0fc92c92a230ab0",
-   "x86_64": "f3ff4401eed8dfb86abf48d343c159938bc20c3b0690273f39bc1b0fe1a34f76"
+   "aarch64": "04f73b2e53b8df5c47f823aea0c66f1cee6522c74844e6ea8ee9d461163e90da",
+   "x86_64": "5ce1812aaa9291967dfd450ba4346cf697a8348ef6e24750dbc7946298698e77"
   },
   "context": {
    "devices": [
@@ -159044,8 +159085,8 @@
   ],
   "command": "ark",
   "commits": {
-   "aarch64": "909829835f6a4e5e668cdd6e8459a7bdaaa1118a0ba7d5702bdddd74bdb11752",
-   "x86_64": "52bc66a9bd18db322422213bd82b0917d4e93c6458c423a6c16ae0322c1639e4"
+   "aarch64": "a27cf08f63e3beb4c35fde0fd7e78365abcd80f5cc3b05ea69fa438be7d4187e",
+   "x86_64": "eceab719ea77b3389eb917c89fe783b06760b744fd8215f7c55b8f4a16d3f49c"
   },
   "context": {
    "devices": [
@@ -159095,8 +159136,8 @@
   ],
   "command": "artikulate",
   "commits": {
-   "aarch64": "8a6b8eb7236fda337e93d37aa0b80278939c495f8d43731f2c47d9dcdad5aca7",
-   "x86_64": "4360dca8ef604ef4f4e697d7476ab2a2af1b5aef6f75f4ba123b9cfeda3bfd9c"
+   "aarch64": "cbc4c9db1185600dd4b795402a99537be172efa35992c5ac60f4311f91ee120b",
+   "x86_64": "1e617c21cbd379c08ddaca01f68627f55bcdcc1654518c82f9619136da3a5517"
   },
   "context": {
    "devices": [
@@ -159456,8 +159497,8 @@
   ],
   "command": "calindori",
   "commits": {
-   "aarch64": "0cde4f0c24d5d046e9fb5d7329e41f4156f15beabebbfbf5ea2c116e5b024bbd",
-   "x86_64": "4d862a7aa5c37c551de56db5f498f4a009be3e20efcdb6ead571fe5087a95592"
+   "aarch64": "37031a6e7afb01f7ae3b3f946c7b184356290890eca13219c7aeb66582ecc7bd",
+   "x86_64": "51c588f4dfd9b323790353662b9626d39a56ac1b5a7b26a4fda5a16cc464e26b"
   },
   "context": {
    "devices": [
@@ -159507,8 +159548,8 @@
   ],
   "command": "calligralauncher",
   "commits": {
-   "aarch64": "b16f5d29ba385d3d3cf11e386a0e55d483d4c82eea8455d3b6610ecce9cd6313",
-   "x86_64": "8c954dd5aafe31ab02ab1e1aa27bbf89f7c947f7000077d276ce76f07942f4f6"
+   "aarch64": "d185ec004e3c67459e491d46f311c6d6a05f11b428979e4ad1ffe1e0a51ef0d7",
+   "x86_64": "2638f31d8df360964a8e326df1a19f2213c5c8bfb7cf03afeff8313c078c9705"
   },
   "context": {
    "devices": [
@@ -159559,8 +159600,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "cantor",
   "commits": {
-   "aarch64": "a6982172d873ad76fd44f4a3e4dff2a7b8aaddbad379bad852924c8cd3d8440f",
-   "x86_64": "8020883b236099d7d675c14c4dd026bf65508f91afc792cbdeb82425cd18ed7b"
+   "aarch64": "5d760209911da020e6bfa96e785eefd4f310249fe4888c21c83e14ad213a8a3c",
+   "x86_64": "a03c05aa6181045863b506f5bb25eff025d3715836da361de42e995daf13513b"
   },
   "context": {
    "devices": [
@@ -159779,8 +159820,8 @@
   ],
   "command": "dolphin",
   "commits": {
-   "aarch64": "9b4a627f5aa2c9b04673ae67c15d134b9a4980755ed26dfcf92c6c4f4b18c5af",
-   "x86_64": "d888a798cc42ce1555f23e3a6916cff7711261150085ea6eeec65fc701600939"
+   "aarch64": "9c5e3c4639ba7daddde7ab4c8f03a6ea1c4e1552d0e7379dd18a8fe3de37cbb6",
+   "x86_64": "e211254ab997e5e827efa358f2a1c831ca3b442f6bb09f9c2c82f55f5461523c"
   },
   "context": {
    "devices": [
@@ -159846,8 +159887,8 @@
   ],
   "command": "dragon",
   "commits": {
-   "aarch64": "c2641eb68b0d167a0e5cb34175ba53f5798873283f5a34106aa60e48f8356e8c",
-   "x86_64": "0b630dd48c88051ed2f1b746bafc5cc761e28df40c2e7dc26e8825c03f04e2bf"
+   "aarch64": "6ba40dde4d32cddd05cc5b89e062c8fd9a161b48026f40ee496421e86eec1df4",
+   "x86_64": "064e14bb9ab79abe45c0d6cfc0c9e331366e9029901595c4de66a5ec8bc8e686"
   },
   "context": {
    "devices": [
@@ -160007,8 +160048,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "falkon",
   "commits": {
-   "aarch64": "2ea691f90b4e008c7afc08ef506bcee2a419ca12031218f90493f19671358089",
-   "x86_64": "e2b6283d8996c9eb8b023194e05874c3cfefc6cd27771e713b570f9175dda850"
+   "aarch64": "0a4af1d3aa1756884fe21dbec274f90e5bc682110142378f896b818501f4dc21",
+   "x86_64": "af47e083d45c9ed5620def664b00c3e2a2da932b9409c5e94c5f1a48962fcb03"
   },
   "context": {
    "devices": [
@@ -160066,8 +160107,8 @@
   ],
   "command": "filelight",
   "commits": {
-   "aarch64": "96a9b27ec00cd8a9ecebd8bfd039d0db27b3d494a5aad445f70a4d874272e72a",
-   "x86_64": "b0344bab1ac77dbbce1ca21f0c1060adadb3dc0045c3e1f4bb3d4133920b735e"
+   "aarch64": "e8dd79d605555c95a1b0d1d364be1b96424762ce6d94a11c4c1d757e4a756b0b",
+   "x86_64": "f284606f511026da784f117e5b505642a5003a9a76b32b2df9bf73298c119dd9"
   },
   "context": {
    "devices": [
@@ -160116,8 +160157,8 @@
   ],
   "command": "francis",
   "commits": {
-   "aarch64": "ccf85ca93630104e322908ff771466c198c3538a1d68cc13e41183287004a0d8",
-   "x86_64": "f8a74655749c4eb8b0c696120e96d17551d07969b63586110b522a40b7d9748a"
+   "aarch64": "035271dda0112a28e03097a3e8a363e5f3bb8ffccc8ee066af8d52b1800c57e4",
+   "x86_64": "c8b02186e30350b736f62175a3f2128a5eda2abf3a91bbfdec2becab99ed5c28"
   },
   "context": {
    "devices": [
@@ -160256,8 +160297,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "ghostwriter",
   "commits": {
-   "aarch64": "c1955406d29a5d21995a5892977bbaf8fdfe581834f85036d3813fd85990c0a5",
-   "x86_64": "9dd2c05e67f5100e2285ab9c2569843ecde6aedd933b053235edb092c4a19e9d"
+   "aarch64": "e10a07564e512a28baa1356099441f77e045c8afecc949b88bede4ba549ca833",
+   "x86_64": "35eff75c7a10604f2fcb32bcc5a18b465247e850a1d62a6b1bb0f42c287aed2e"
   },
   "context": {
    "devices": [
@@ -160414,8 +160455,8 @@
   ],
   "command": "gwenview",
   "commits": {
-   "aarch64": "fca5d7c7b8c9efc03364095c8dbd58658e44e976450dc592b16a2ab5bef58093",
-   "x86_64": "abee3d20934d32634bf293199a0529a784c53ce424505de6c6a76441ff3b022a"
+   "aarch64": "bb01cb1d30bd8ad1d5710025210353667beb2abb12a1ae1211639ade5a74da9c",
+   "x86_64": "18f89a6733c25b581e2d9a4b9d8c579ace33eda86d2b93c99ccb31b0b817e0ee"
   },
   "context": {
    "devices": [
@@ -160685,8 +160726,8 @@
   ],
   "command": "isoimagewriter",
   "commits": {
-   "aarch64": "2788e1389d27cb8e988f7b2527b44dab663b48df0bee484c8e8f34ff69dfa5e1",
-   "x86_64": "ba8739d147651f7c2a031e37987686a09d0e1a3559b9d7f27992913499a2a636"
+   "aarch64": "51d792aa34d04da888e04d2a305dec473d263d99e3928afdb18f6a9cf4ec9ea3",
+   "x86_64": "0b8882fab6ccc13a46f9b1a8f5b8bfc1652ad9d0cae3425ae8efba5c0b862958"
   },
   "context": {
    "devices": [
@@ -160792,8 +160833,8 @@
   ],
   "command": "juk",
   "commits": {
-   "aarch64": "25185ca00ae3f37bca35ebd4bebc1884df287c6fb48b819a5f3c0812ec4a6743",
-   "x86_64": "cd9dda06c0ee75ce16182245f24604d6be80a1b08f7c2b373b4ecd392d46d7ff"
+   "aarch64": "235d4c99c022ffb858866cde8cdad545f8409613708effe6eedeecbcb717e9d7",
+   "x86_64": "08f3f8bc30a2bc95ae30a2decc05ff4d0df964d8e1ba28f3817e37f2bef3eb4b"
   },
   "context": {
    "devices": [
@@ -160908,8 +160949,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "kalgebra",
   "commits": {
-   "aarch64": "0cbd8ce1644e607cc125ae31ea97a485d3a169ad46063a90123ce386f6935318",
-   "x86_64": "70ae701ff80ecf8cc2ba989099eae35f23294ca5aba1bde6c458cc3f763c9b9e"
+   "aarch64": "f446baeeb52717fe3b0555a09d8535925576b01eb5648f199fab279d346b288f",
+   "x86_64": "188efd8029774537638dd47bffd59555adb0c78aa5ef524ea8fd8429b35a7a67"
   },
   "context": {
    "devices": [
@@ -160953,8 +160994,8 @@
   ],
   "command": "kalk",
   "commits": {
-   "aarch64": "df5c2933ae3976b7bbe1c6406dcfcf0411e89eaa3d37c3de98a14c766b339930",
-   "x86_64": "87d53afd56ad7414aaffdad62358feb0add839a1be75eb7bea51e129269948ab"
+   "aarch64": "66e53e6bc573278ac871d0d0425e518420aeb4bbbab07bd6d3778fd3eda67d21",
+   "x86_64": "d292ce52789906d2044ca379d07af78e2f395c42ed4e37cffb2cfefa34a3e82c"
   },
   "context": {
    "devices": [
@@ -161053,8 +161094,8 @@
   ],
   "command": "kalzium",
   "commits": {
-   "aarch64": "9a88c4ebdce19b297c654aa329a36933a3d1eb7380caab0c453aafcaf04d1335",
-   "x86_64": "ad47264952b5fe830ecb5b6679f46971a6827d90470ad25e78d9ba5696130d29"
+   "aarch64": "ed7653e21678b27a9881042e1eeca2a6f532bebca00ad8fec80ccd00f8ed7618",
+   "x86_64": "169986aece2af0f5aa413333ef24e0e98283553446396c2059b0110a2131b457"
   },
   "context": {
    "devices": [
@@ -161104,8 +161145,8 @@
   ],
   "command": "kamoso",
   "commits": {
-   "aarch64": "e6496d614826482bc249ad414cbfb96fece8532df80e4d534bbb97f82cbb7bd3",
-   "x86_64": "bb23866813e1443857b093b6101668875172c1d472ed3257c71f77f9622d2c9c"
+   "aarch64": "5298f3a61e706e990b4b1d88495bf560154ea78f1b611e60918f193bb7f09b5b",
+   "x86_64": "1f63a64c5eb51bbfa159c788f8c4efb86f7403036a0926f05d8842a071547209"
   },
   "context": {
    "devices": [
@@ -161159,8 +161200,8 @@
   ],
   "command": "kanagram",
   "commits": {
-   "aarch64": "c35540f115b9b2fac446ece2ccf1f4bb39550aa50368aa2f3c2c749e298297c1",
-   "x86_64": "2ce85f84df1515159d46b5db98cd7b88c81a523ff40e230b291231bc6d0fe77f"
+   "aarch64": "e5d26bd79d103c4ccfee57631a59d21fc4b0c04600d33123d26a957eb9d31591",
+   "x86_64": "4ec05a11bfb22b5bb9632bc20015efa59c101755c52c9ac510ec5e522ed9b0be"
   },
   "context": {
    "devices": [
@@ -161319,8 +161360,8 @@
   ],
   "command": "kate",
   "commits": {
-   "aarch64": "df6f3252ad22280f285a7027718b6d05067c4cbc41d09ee1c792ef1fb785ad48",
-   "x86_64": "c697866017b8f501dfdd29cb09971f1309dcb2b86955e495677f3a8e9008bf82"
+   "aarch64": "71cd48126edf91ea76c96c267946c9f1f5a736661a6d5c0a0c531eb8aab2770a",
+   "x86_64": "a618eb06158226f1c723272447a87e7002267094e5e843524d29f8949655636f"
   },
   "context": {
    "devices": [
@@ -161430,8 +161471,8 @@
   ],
   "command": "kbackup",
   "commits": {
-   "aarch64": "9fe8d9538a5249f27c4069d72184e68baf624077ded9f2c885af95ab7f3a0a2a",
-   "x86_64": "390144909347dd1391ed567d291f6f7ac4890671e54efb16905d07486eacd7b1"
+   "aarch64": "5cdaeba0e69317379daedc74b9311ac1bd3eb728e082ae7a809374c70869c59a",
+   "x86_64": "94cfa5251557065e181e4979f76cc84251e5bf51a654656ea75447dfb6a68c37"
   },
   "context": {
    "devices": [
@@ -161481,8 +161522,8 @@
   ],
   "command": "kbibtex",
   "commits": {
-   "aarch64": "963d0dea4a9634bd03189781d6cfd7072e557e53d29fbaa4f4d0d83393079bc2",
-   "x86_64": "6fc5ad744ac17818d4dac5c2a2662e0e22f32905fe94ec02d19f72cab6192c22"
+   "aarch64": "b5322a70d71ffd6b80eb097611b0080c8191d88fa10f92352481cfa8019d247c",
+   "x86_64": "038f15f668b073a9cba7c20a2ae0b7e1c52570fa4c3e71d0fb312851b2295a60"
   },
   "context": {
    "devices": [
@@ -161736,8 +161777,8 @@
   ],
   "command": "kbruch",
   "commits": {
-   "aarch64": "4db7cd450dee215839c25a711c5e8885d6f746c432899e5a56e10fb054446249",
-   "x86_64": "07de37aa3b76c1d92bf92c764a082e26fdedbe05db9908defc276586ef476fcc"
+   "aarch64": "6ec8858edf445f9f7530e66d001cfdd759ef4c081ec6d7cd133a232ce272d906",
+   "x86_64": "7c129bbcc7d44f4c917295aed7a019280bffae4ea19f48a19b44f665bdb7029c"
   },
   "context": {
    "devices": [
@@ -161786,8 +161827,8 @@
   ],
   "command": "kcachegrind",
   "commits": {
-   "aarch64": "5254fbb53ad55148d6769a177d35357c5335ca43f6c868c4f48f2bba7e7aa7e1",
-   "x86_64": "9e9e835083830f9294627c179abef8301671c1133b6f1d15b7a4cd61267fe249"
+   "aarch64": "8b2b0d716bbd9110927cb0c9d8386752eb6474f74bc1b0c74aa9004fa84c2754",
+   "x86_64": "2f4abcd99ff5a1372e48e9bbf6caf288cf50b9fc37ca65d00b9aa3e470939939"
   },
   "context": {
    "devices": [
@@ -161837,8 +161878,8 @@
   ],
   "command": "kcalc",
   "commits": {
-   "aarch64": "98d5ed320be6be412cf491c580a4e7cc07a066c7b95217aa3ebcb21ad155cba3",
-   "x86_64": "799eba21b2aedcad924b6bc265b96a8c635c54bf2e454454005d655765865834"
+   "aarch64": "f2de24be3fe81f12d48a8f916ee31f3a4866bed8a92ca29acbd4e1813ebcc2bb",
+   "x86_64": "fb836aef17d1ff757d3dbcea4c9b4f6d6c0481731b2bb833525796f6f82846b8"
   },
   "context": {
    "devices": [
@@ -161887,8 +161928,8 @@
   ],
   "command": "kcharselect",
   "commits": {
-   "aarch64": "964c5d354b1631e1e7235ef61f4176e24b0910058461ef56f4be2a7273da19d8",
-   "x86_64": "5fa30f68991238326461c1815051fbef31977188edf277dd6634e31d5d5addc6"
+   "aarch64": "7e7fd68d771a35ce42062832d388d48f975d63c0c1567ad9a188b3620401fc55",
+   "x86_64": "4d3ca703aa0d06c186703bc58e25276ec6afacd52827406ab215565add3eb3e2"
   },
   "context": {
    "devices": [
@@ -161992,8 +162033,8 @@
   ],
   "command": "kcolorchooser",
   "commits": {
-   "aarch64": "1a5ca55a45098fcb09df9efba6753fed43aad275a9f2a4dd81d638d0d8177932",
-   "x86_64": "4239942d7b3b59f611a11be9fb87b0d808719f7a682a05e53c6a287d688a73fb"
+   "aarch64": "10c9f0ce359c32c308f9aa1748d9bcf517baaf24460ae493a4cc0c6090cf4eb4",
+   "x86_64": "87502f4d926b57a47e8e5635ba9a8e4125fae2828c5a2abc3226d7be07ce37d3"
   },
   "context": {
    "devices": [
@@ -162137,8 +162178,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "kdevelop",
   "commits": {
-   "aarch64": "f04f1c24dd85b2052ffc4c115de625eea69975c4cb4b6583b8030074d6eaec2c",
-   "x86_64": "071fb43983d4c7f53acee9cd314753a8971da2963bc49df7ea0751fbcbea1658"
+   "aarch64": "e56eb5a90332873b7f3b09b28d18147cf2506015e221d1be5c8c5b5c48ffd996",
+   "x86_64": "d46c0a6c6bae4dfc383b0352324b2718021663ce8a852e53d24ddd49c0fe11a4"
   },
   "context": {
    "devices": [
@@ -162197,8 +162238,8 @@
   ],
   "command": "kdf",
   "commits": {
-   "aarch64": "100b2b6745d608922d7528718628f62b6d70446d5ff7d446bec452652e0d06d6",
-   "x86_64": "a348f091ba83db5fabff0e0235dffdacf8f3389914dfb77e42f92ea3d777734c"
+   "aarch64": "49e04496c8bdbf959fc5f88a5cfdb642c343097181892984942e698e4b264cfe",
+   "x86_64": "35e04abed53396a992b4556c5b94e20899a47b9a141ac5bcafda665535bd44f7"
   },
   "context": {
    "devices": [
@@ -162300,8 +162341,8 @@
   ],
   "command": "kdiff3",
   "commits": {
-   "aarch64": "f235259cba99d265f617899d77a4ba14947fd00b67fdeb57b19f2b548c66f732",
-   "x86_64": "69b1c6f3b9a1c1e6455897127de5a5d754bcff5e6a027f8ea39c8accd9a37326"
+   "aarch64": "ac9152c295731c89e8c6ba8b4a0057d54eeafb3a2cd480122812604f4bcc9905",
+   "x86_64": "247ac47189969b9c9e551fbd40e5ab415d833c1ccb0972e928b40e862d000c05"
   },
   "context": {
    "devices": [
@@ -162400,8 +162441,8 @@
   ],
   "command": "keepsecret",
   "commits": {
-   "aarch64": "8202ce61e4d924cfe6dd2c682703d7049580dc4f05f067b189b04e5e0fa7ac11",
-   "x86_64": "3c843fb39a6c03067ebcf6347051d503057f1b8f3c0c304c92ea2297756da061"
+   "aarch64": "70deb2c881473658d9b7bb1955d05a0bd96da226c8aff000fe9aca989664a51c",
+   "x86_64": "01eed008ba00af832ad0693f1826af02a1cf78c96dd1ab57a06c63c3cc9125eb"
   },
   "context": {
    "devices": [
@@ -162451,8 +162492,8 @@
   ],
   "command": "keysmith",
   "commits": {
-   "aarch64": "d9ced2fb1e76fdaeebcc8014c74e93e8f83f812375a0aca25cd2bea32db1e691",
-   "x86_64": "21b4a6200ffeafc704d6081554e03a4c6a6447c611318726a0895f4dfbeaab5c"
+   "aarch64": "2819784f1f3b398ecf5e698c80babdbcf7315c659fe79f3ea3909556fd666a0e",
+   "x86_64": "ea41c9657f6eb242dafc2f3d2083ae0c0f3102d40003a526c2db97535a4c42d6"
   },
   "context": {
    "devices": [
@@ -162501,8 +162542,8 @@
   ],
   "command": "kfind",
   "commits": {
-   "aarch64": "76852943ee0b57c68dcf0b8e39a49332efd6e312480b4f04095b466976034e4f",
-   "x86_64": "8d920a23ca144d8268cdbc06b5ed2fbba63fb7d653db6c4976de4b751a4516ac"
+   "aarch64": "1aca1c80e87bba885569d2eab4a9de5a67990ed979863344206b982c97f72b86",
+   "x86_64": "310438defeea65f66f0ee8b2865050cd6bac8c47fcd85d2fed037b1f59f6bef5"
   },
   "context": {
    "devices": [
@@ -162602,8 +162643,8 @@
   ],
   "command": "kgeography",
   "commits": {
-   "aarch64": "5724e4e0712f50e1c0aeaed12f2525f83f89a54709d6f0aee42fd6e2e0b300bd",
-   "x86_64": "e983a0dbae91bda36735b7231ac4090309ef5c86ac05eff1b60d6a1a35d54cc7"
+   "aarch64": "403fd4af98ebd0d8ae88baa72f9cde39ed629145c3d876cd67c0205b58eb1456",
+   "x86_64": "67edc66404196ed558cc0f4d39d49844b32b59da4a61b6afc2eaa002fe8e225d"
   },
   "context": {
    "devices": [
@@ -162653,8 +162694,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "kgeotag",
   "commits": {
-   "aarch64": "e7f94bf090a219ac6628a5e04ddc7bcf0dac4c8756a86061d6a4235b8586de0e",
-   "x86_64": "dde619c1dfa13cac526d146e9d821341cd5abfc9915a9f9d154f4493e43d13cb"
+   "aarch64": "669fdbae20518037c4760d658ba6a9e060ad4d2afddd13efd9f21bfecbc50038",
+   "x86_64": "6cbeabfa56e309b7b371ea6311e67fd1ab2d1d1f113c9849ca84b2c0825a226f"
   },
   "context": {
    "devices": [
@@ -162704,8 +162745,8 @@
   ],
   "command": "kget",
   "commits": {
-   "aarch64": "7798c33a3c2f6200b70bf505a3379e30844945645e58195adeae2ca093047d59",
-   "x86_64": "78dad552e15bbbe97e59b053d3c4b72934b285e83e7469668ded300a5573bcfe"
+   "aarch64": "92db7db3cbcceaa32f4115befed628268a285583814776b6f641ebe6730d8a77",
+   "x86_64": "8c2847518f2b87cfa08fcec153fb9e1c8b8462d19d03179c4f0fcc8281881f62"
   },
   "context": {
    "devices": [
@@ -162963,8 +163004,8 @@
   ],
   "command": "kig",
   "commits": {
-   "aarch64": "f63c1df18e8f6c2b77c72ddaca628ed4677ad6743623f2b0b0f4aa5fd3a6867b",
-   "x86_64": "6e72dce355043b916188d1e617dc28014f4936129762abbf321cfdc35a7610b2"
+   "aarch64": "47ce3069c845facc78688165a02c25228e6e488a94cf75d5de9a1a90d125ce59",
+   "x86_64": "4aad72921f4ec5b85bfacc23e0bdf5525192a773c86e0521a16b10693c646785"
   },
   "context": {
    "devices": [
@@ -163064,8 +163105,8 @@
   ],
   "command": "kile.sh",
   "commits": {
-   "aarch64": "0199a91d16ac481a7d4fa02d4f07c3431cc704f0afa53ece7f4868ee3a2f16be",
-   "x86_64": "ff2169842eb2d52b7132f9ecb322f9a3cc0989aa54359f3c31d7614cb6d3a87c"
+   "aarch64": "acb5d06527fa8e29807a8e73bc5cbd3807801e2475c522327eb9de66d604a0a3",
+   "x86_64": "c7fa5420d73faedb78c90c49b06759198148a1ee81672002ef2a0aac347d5811"
   },
   "context": {
    "devices": [
@@ -163168,8 +163209,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "kimagemapeditor",
   "commits": {
-   "aarch64": "f8361d50ea37ff6a8fd44a963c246f05460a3e1585ae357e6b55047d5f1a5912",
-   "x86_64": "b8efa451a8fca7cbf5de6ac89d6571430b762ba26e214186336ef1c761b3bcdd"
+   "aarch64": "c4bbe4ba5960882d36acb15e3e2cdb11153ec4a251937a1086b426d4534b7743",
+   "x86_64": "af664e61f49379c87e14ff4107d56e56cfc3a33f0caf8d233bc9c9d105b658c7"
   },
   "context": {
    "devices": [
@@ -163270,8 +163311,8 @@
   ],
   "command": "kiten",
   "commits": {
-   "aarch64": "f91359f3ba9968a429c52cef932528c31b64496b96ad37fd433b4e8cfc0a4c45",
-   "x86_64": "efbf4ddc2af149213df96c5cdf1ea81a372445614297fe54a556be8734dac829"
+   "aarch64": "9588326c2734e106c0db4181316a6ac09776f253f8f1f375c4b55e855f240707",
+   "x86_64": "9bbc0c49ba1f18a8e9890056a2fa10761b807262c0dfea63afdba55805377316"
   },
   "context": {
    "devices": [
@@ -163320,8 +163361,8 @@
   ],
   "command": "kjournaldbrowser",
   "commits": {
-   "aarch64": "03527e57ceecf0efde167941b114f167a3801619adb4e63532bb95c78e62a404",
-   "x86_64": "16afdb724e024b707aa6468f34a0108571732f342d8605f4e974db45fa7ae57a"
+   "aarch64": "01c9d11f84bbcc944f43efa3510189401f1296c4c683a743a0d06b4f14b48fd1",
+   "x86_64": "05f0960ac8e06e1d57449e20efa6a3d499a585cc85e968b199ebef2f0568f3d4"
   },
   "context": {
    "devices": [
@@ -163421,8 +163462,8 @@
   ],
   "command": "kleopatra",
   "commits": {
-   "aarch64": "ea90580c33986ded42f84c770677cd6118d79a90843bc3ce86ef7c8b7c5e570c",
-   "x86_64": "d088183289f1cad2b3e29095c279ccd3d68020e0a10590f00275e67b2a64e646"
+   "aarch64": "4e85f66327030ab8acb508bd323fc88f848ebebd5e36916612f8804590c111a3",
+   "x86_64": "47c49f918ec98ee31dffcb4f6e9a85666c6bc0c9435302a9d5eb074010859020"
   },
   "context": {
    "devices": [
@@ -163476,8 +163517,8 @@
   ],
   "command": "klettres",
   "commits": {
-   "aarch64": "3c2b4c4c183ce5701d78cc22c711ec1e96b1fef048a1fa9cf2ede1fd69917727",
-   "x86_64": "77cc211a072a369f08fe772838b40ac88abba77f337a6c688c66f9c40171073a"
+   "aarch64": "78b00c1d13c748cb6d704bf81a37afaa63df51918c11fbd0d3d0905517542b49",
+   "x86_64": "3a2b15b034e928017097a1a29229ab26989efa534a1671a9e88b55a14611d113"
   },
   "context": {
    "devices": [
@@ -163839,8 +163880,8 @@
   ],
   "command": "kmplot",
   "commits": {
-   "aarch64": "4d17b10c831b600443728208b7553f689f388f351ed14542083d922e416b915b",
-   "x86_64": "2d268dbe864b2049753184d6034d0e01422b33ea397068fabf678217895dc8a9"
+   "aarch64": "ccb01922013431dce4ae251bbda74e27e48c5acee7cd23a814f3aeae7a03a874",
+   "x86_64": "f265dad60a54b88006678daaf89843b35ce7b3996ae724ae68456e728c3d40be"
   },
   "context": {
    "devices": [
@@ -164150,8 +164191,8 @@
   ],
   "command": "koko",
   "commits": {
-   "aarch64": "60dc6f13b4d822e3c000543863bc9655c44de03b99d6b6e1fabaa894690553e2",
-   "x86_64": "32413ffa152a509811b6837642568c069642145a65ce022abd440f34b6741916"
+   "aarch64": "5bf6ce034ad8722084c9302d8612da123b49a9926e3d100971d483d4d7ea92a5",
+   "x86_64": "69903049555f76caa97ae40a10ad14c83c9974412ef00a4d471cb4f1c769f79f"
   },
   "context": {
    "devices": [
@@ -164306,8 +164347,8 @@
   ],
   "command": "kolourpaint",
   "commits": {
-   "aarch64": "4ad63b6c4f8639d316b8aad1009f5383ae1322fabcb749642809f58a9073c34e",
-   "x86_64": "a60598331754babdac0197542c4be6154aa1eae97ce74e43f0cd833645e4fd5f"
+   "aarch64": "fdfc5bb51b7a54c4d471fc430f7b0893a28e4c3a990790d5fc6fe218976b8606",
+   "x86_64": "9a6104bb4fd31b64aa004818d80a411592c9c8d63090e0a9f7e7277c64182440"
   },
   "context": {
    "devices": [
@@ -164465,8 +164506,8 @@
   ],
   "command": "kompare",
   "commits": {
-   "aarch64": "bb58523c05f94a146870e9b7c8f278be499e24abaca5f5181ca19ed25714f23d",
-   "x86_64": "84f50702ecc320738a285ecf122bd7a73b6be8008698ab4f8285b0377bbf79e5"
+   "aarch64": "aa30d7a7b0924b1e5bf5425c2e651e7bbbdabab85d08d3ee3916662647677f8f",
+   "x86_64": "d89dddc32dfaa3badb5316fcd0f8a57affcf9380e62b0499f42b9832b12c3190"
   },
   "context": {
    "devices": [
@@ -164625,8 +164666,8 @@
   ],
   "command": "konsole",
   "commits": {
-   "aarch64": "1a3eadf2bf0d74bec3be43cf93e7ad36739b0bbb74686edff6c43828e05ac696",
-   "x86_64": "4a5e847cb89194226200ed842c397466c4594d42ecc2f73704fba1b019656b7f"
+   "aarch64": "0c7dffafa37340b37bd63f1634fb362136db2a9521669167400597555ab99986",
+   "x86_64": "1f0b8fb24e24966dbb9a69b3b8b96f687d6f54cebe16ffe71ff30492ca0f5ae4"
   },
   "context": {
    "devices": [
@@ -164766,8 +164807,8 @@
   ],
   "command": "kontrast",
   "commits": {
-   "aarch64": "e864d8246e0eb1427c760a2c7317abede87f1f2a34eae66db02b953bc39a0812",
-   "x86_64": "fd33f3ec30b2e810385a5a6ffe830ea5702657f060d8289d967cb5c42e3be96e"
+   "aarch64": "15f09cef97be6fd8b8826a713b06a2b42857c7892860032e93108a3d5ec763af",
+   "x86_64": "26294df5193838534127d8294323d712d4a21d1a340d95445bfc7538b2547048"
   },
   "context": {
    "devices": [
@@ -164816,8 +164857,8 @@
   ],
   "command": "konversation",
   "commits": {
-   "aarch64": "346c110be6ff0d3a824f112d00e90c714db6c5ce28d0e66c1d6a95ba8f71de57",
-   "x86_64": "6e71278378f14314f756a2dee5484e4357fd3ed6820e6b2f4d8e0c8dd4adca39"
+   "aarch64": "10dc2e675c557c178beab269d6902da6912adda9c0c4c136d29f77b33b7c116a",
+   "x86_64": "7c4fa3838f8eb6229017cd12ab929aa6893f75efadfbf8c0de1906ec048e337a"
   },
   "context": {
    "devices": [
@@ -165034,8 +165075,8 @@
   ],
   "command": "krecorder",
   "commits": {
-   "aarch64": "e1d959098cf99b4b030b80997ca71dbf5a99675021d85a87408f02faa6623d3d",
-   "x86_64": "73820608c4fa67e217d5ecfc78a8489bcc8627cbf3514d61101d55d1efedffaa"
+   "aarch64": "a5567e369d25bc99d570d68a0aa044785933f2644df3e1c7b3ce4d733cd3ea9c",
+   "x86_64": "672ff17709185f5f016ab5b9ba7fd062550d00004cb4c006c3843b9515a7064b"
   },
   "context": {
    "devices": [
@@ -165087,8 +165128,8 @@
   ],
   "command": "krename",
   "commits": {
-   "aarch64": "43b4b07d6ed56a4360c23bfd69e5c054dd2d7dcc41c5f8c86b0647c846e6cbaa",
-   "x86_64": "e2c2dc78f97a7f2f7355d7bbea1111f5612e4e44eb3c17ff7617cddc869a5eb9"
+   "aarch64": "c87915f8d5a278a69ebc8721a9aaa60bd4058c1c45a5bd32a5ce401e34e408da",
+   "x86_64": "a959d43ac63b85831393c05c9b9a91e647b92d5129f9828bf966cd08803bde71"
   },
   "context": {
    "devices": [
@@ -165328,8 +165369,8 @@
   ],
   "command": "kruler",
   "commits": {
-   "aarch64": "265a8e8414dccdcfc9174c4d09a0c4776021014f66cdf836805328b0662e8b93",
-   "x86_64": "34019d610b587d618a8258b8ec8ed42e91c4a182e37889a9dba58fa704211841"
+   "aarch64": "b6bde7f3c920865e40cfea66f8802d4a9f3a3d7d63592edcc8b96549cc65be18",
+   "x86_64": "d534edc5260d73d2fa726bfecb5e38ea7257c45545a670d7f523d20392f9f0a0"
   },
   "context": {
    "devices": [
@@ -165738,8 +165779,8 @@
   ],
   "command": "kteatime",
   "commits": {
-   "aarch64": "cc71e0df49f92cc616c35e76ee6058d619a2919d7cc1f735df258f1b2e052b0f",
-   "x86_64": "54ace4e0a42960de0738a6d8728ad1d546ba604e5c160b2bf857064d5393de58"
+   "aarch64": "01a4ff4750955de2a19ddb135e3eb4abc0d44403d024a42daa43edb7526bc846",
+   "x86_64": "fbb473ea815ff41d02548b8010a924fc0c47a1b1b595bce9701826c1046e3739"
   },
   "context": {
    "devices": [
@@ -165944,8 +165985,8 @@
   ],
   "command": "ktrip",
   "commits": {
-   "aarch64": "189bff0b6e1a02319eaf735cfe1b6fd2ec601de7e1c039b2393fcb7ec8bd832d",
-   "x86_64": "4f4f4fdec91c14f4f4153d33a58f46fde6d432fc04869edb0029695a681c903c"
+   "aarch64": "764fb93b2f6c22f40df17c7e9f6ba73616eae0b8c688d6661d71c30b3c20a992",
+   "x86_64": "34bf5fb524ffed6bef03ac7ad755dc2625393fb3c6d9b4a9395434ab80564c6d"
   },
   "context": {
    "devices": [
@@ -166047,8 +166088,8 @@
   ],
   "command": "kturtle",
   "commits": {
-   "aarch64": "f168785bdbffe6f1f00946fd20f919698a7419e95a5f0053bf60ceabf7931698",
-   "x86_64": "8d66a539c4daacec207cfe21116519713b270b78e6b285b0033fd2ef16a92f55"
+   "aarch64": "f436735e5d32d4eab6dc519ac8d67da81ad88cad838f5696dafcb10644caed7f",
+   "x86_64": "7c1c69bf2861d560e5163fa817638e1f2c4451bee19b4f6c120d2a642ec94832"
   },
   "context": {
    "devices": [
@@ -166148,8 +166189,8 @@
   ],
   "command": "kuiviewer",
   "commits": {
-   "aarch64": "5bbe66de811c86a7b8c5d20f78b5c14eb80f5e64f259224f568a60694f8219e6",
-   "x86_64": "54edc922577a129895c82ba2bc503283698fc90dc1b95dbd32f4a58116c9d004"
+   "aarch64": "1e5d144ec345e7479cf80620db5f2b7884ac82977c6e9ebb4043f93241d4462f",
+   "x86_64": "8c90e3531e4e6b015de9aebde706569e1f4ffe687e387e651b117a8443bfe552"
   },
   "context": {
    "devices": [
@@ -166306,8 +166347,8 @@
   ],
   "command": "kwave",
   "commits": {
-   "aarch64": "00cbdfbacc168d01d3a9a06c5ff50821c096b698f14ad35df773cc47ddb85ff3",
-   "x86_64": "c40230af2826969f912731c65e7d9582b24c6a154baf62d080449468427cdb4c"
+   "aarch64": "d46a4325efa6cb0a9a0da7e6c4e656cfe2907782cd8e11c05cd9fe25a1a91ea8",
+   "x86_64": "2ab7f4f3d92996e633434c2aba8e35e7db3055ad1c1453eacc9194d4e8c8d778"
   },
   "context": {
    "devices": [
@@ -166359,8 +166400,8 @@
   ],
   "command": "kweather",
   "commits": {
-   "aarch64": "6da354557804db9b572307d847ca8322bff83068deb563c3631181a237e9f83d",
-   "x86_64": "91b25c22ce80c1778b7b6fdd352c986ea3bec12e2963474ddaef328f38862a78"
+   "aarch64": "8c90b48cf177702ec6a028cd5175a40313dd181f37accf1e0a3ac46219eb0b76",
+   "x86_64": "7da59e8e5d7bd0e7e836c3974739b68e42490c9afabdfb76ae445a63ed0280ef"
   },
   "context": {
    "devices": [
@@ -166466,8 +166507,8 @@
   ],
   "command": "kwordquiz",
   "commits": {
-   "aarch64": "5fb3230a8184b5ad2cd9480d7c5e7271a98831c49f9918a7592a2c24de222247",
-   "x86_64": "5bcda7939c0d64e902754912ab727f6aeaf413a338216e716025a83644e7127a"
+   "aarch64": "12f1b9d00bede96d2dc3824efc417b342153541c9d03b7466e7f6b6f4de78da3",
+   "x86_64": "86460a66b5b3dc6436eb442ad09ba1d2eb27055ebfa0ea54a2cd4a9f6fcd7d4a"
   },
   "context": {
    "devices": [
@@ -166518,8 +166559,8 @@
   ],
   "command": "kwrite",
   "commits": {
-   "aarch64": "4aa0a0fd22fb699e53f5f4c396371987e0462af9e89daf5d66cb3fc6d39cf9f6",
-   "x86_64": "e2375278b613f06dced10107a51a804ce112a99c8bc40cc1defeddbe3320e5e6"
+   "aarch64": "96241b9d90545026f01a00ef73b2b6b98fcd424558214c8b4ee78fc612ab1048",
+   "x86_64": "b71cc08c86bc3b91c19ba475191dac20e541ba3b90ce35e76ed1e91ef2e62596"
   },
   "context": {
    "devices": [
@@ -166622,11 +166663,11 @@
    "x86_64",
    "aarch64"
   ],
-  "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
+  "base": "app/io.qt.PySide.BaseApp/x86_64/6.11",
   "command": "labplot",
   "commits": {
-   "aarch64": "0e82e78928c6677b754d4d9fb6dec179878b3453e9a515cda182f94619a536c8",
-   "x86_64": "d080af41f8428339099a3f5a36ceb608c47bd98fa4645b16f0e74b0724cb26ad"
+   "aarch64": "a8c82b654093fa090628271b04a8bd094d5d5dae8946c6e4c9ed0bc9cbbf8137",
+   "x86_64": "3a3b3b8033cbd50ba473b102cfa9cdda4077f974494934677487f5dd0ba2dde9"
   },
   "context": {
    "devices": [
@@ -166735,8 +166776,8 @@
   ],
   "command": "lokalize",
   "commits": {
-   "aarch64": "d0660fee3a061a92ca8e925c6f9f7ac1bef689be31caa0a01b4daddc6950d3f5",
-   "x86_64": "2bf96a08ee7a31a4d1b0483473e606cabec9ed39a24e43c2750ef4ee72f9f14c"
+   "aarch64": "7bd2e6f59911e49eeee1ec17e5a4e06a38398623bd0f219e6d160657e61f4d71",
+   "x86_64": "6f20a28e6b087ef3237f0e65392344fdc5f520edf2b9a3509f99c9abd5d85467"
   },
   "context": {
    "devices": [
@@ -166832,8 +166873,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "marble",
   "commits": {
-   "aarch64": "32f2c7f261fb4ffb2b13b14d245791a6ab4100018009704c6441ea0e640dc133",
-   "x86_64": "5e89934409d35f3a91b6bbe9de37beb42dc6dfad5cf8d0cefd69d204e1a4d88b"
+   "aarch64": "c75fabe805007a633cd1e5be04d611270082814bf280386154ba7546489177e5",
+   "x86_64": "3454fa51fcb7c808621bab399793f6673580c3aa2ae95eaedba9e703a4dc33c7"
   },
   "context": {
    "devices": [
@@ -166883,8 +166924,8 @@
   ],
   "command": "marknote",
   "commits": {
-   "aarch64": "b8ed3b503bbdb78d3d1eb3044308aff54cac3307ff07155bd31b7ee2c14286db",
-   "x86_64": "e883586c5d122f6942a15b8ae8dd7abe9e43af249defc623dba30ef44d5e34c0"
+   "aarch64": "4111c9fed4a032ac140a3ac3bd55b82f1a9fe781d821bee7f2b503b467cdf7f8",
+   "x86_64": "6da665ee16ecd4f47e90221aa46f60716ecf60b85606f7026d4127703d18e9ff"
   },
   "context": {
    "devices": [
@@ -166934,8 +166975,8 @@
   ],
   "command": "massif-visualizer",
   "commits": {
-   "aarch64": "f64f66966d5db69d62521909d0586300dd116d23f2b7c48cb2ee28450f2a9f59",
-   "x86_64": "ba8fcdbadfd30f9ddf6788d51368c7160f49b3ac6486ec0cf6bf557c4d385a72"
+   "aarch64": "561b861709b59e04183408dd508f1eedf73805a7e265f3c0c333b72676a7486d",
+   "x86_64": "b4629db38a80f073254362a0c0458ab44b571e4b232168e45158618c56e0ed1e"
   },
   "context": {
    "devices": [
@@ -167109,8 +167150,8 @@
   ],
   "command": "neochat",
   "commits": {
-   "aarch64": "6cc79bbd61fb0a2e4460dffd58da32a15314e7326e64d46382fd7b74d8c170e5",
-   "x86_64": "7464cb6fcc06d0cbf11617f895245ae11d336ee99d4240c1620706a47f87fdb9"
+   "aarch64": "a682e6c0720a4ce92a29f971dc93c0f98c85b4a0f572640760821956c1ae7b84",
+   "x86_64": "e22252bc33a39c8dbafd4c62629cd01079fa37842c8f5b7c6d74ba62dd3e3849"
   },
   "context": {
    "devices": [
@@ -167219,8 +167260,8 @@
   ],
   "command": "okular",
   "commits": {
-   "aarch64": "317e2069406983e09bd8b9556412edc8eb66dfcf97eefc17efe776a777f58e68",
-   "x86_64": "c23a23a404f04c785c1237c0a1fce224e7ca9b302ab014f45e27c78f6816319a"
+   "aarch64": "5c23b2e02458f8d16da3f8c9864cac9446149c198a71c723373738f6c70aa574",
+   "x86_64": "2db3b9701c167572f57ab40014f1bd2f529c33035c48a6ca66bf8a155d77139d"
   },
   "context": {
    "devices": [
@@ -167434,8 +167475,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/6.11",
   "command": "parley",
   "commits": {
-   "aarch64": "a7b895a66f5c7f72d54e5e0435f7e2eea923aad387d83dd2867064fa98680776",
-   "x86_64": "42032e22e9cfa5d6c29cbdab2c1bee0185c10e975729be278a919ed957fe1cc0"
+   "aarch64": "731c2c2489cf6c07cf88eef90c5301a927048b86f5ac4954a4e9f93cf2d62848",
+   "x86_64": "135bae93b92d7be0617f7789e2f07e2ffacf88bd9c87813936fd2128ba4f9a78"
   },
   "context": {
    "devices": [
@@ -167485,8 +167526,8 @@
   ],
   "command": "peruse",
   "commits": {
-   "aarch64": "c9accf4379c0192130fde09363dd134aa9dceaf6b19d28792a64dad754a1c3ab",
-   "x86_64": "d26c344ecf0793e3ab9fb5b6f9720419861f718266ae26555ec3fd0a755c2b37"
+   "aarch64": "1dfe3a1123108f48d493e5ed68150d287c4d3193949cfd788f99b5d1166b06c0",
+   "x86_64": "ab6b5472f244fce6f5b289f90023e98af7ccb74ffc34bd4952dbb0f9f8047c08"
   },
   "context": {
    "devices": [
@@ -167789,8 +167830,8 @@
   ],
   "command": "rocs",
   "commits": {
-   "aarch64": "a2f4d00bd611abc7e3f563b67d33cbc5dfb4539de775b1617df9e39ca53f881c",
-   "x86_64": "45fbabad169a58a1f1340459b81425df9a74cf338727531ae019b9619eb7a066"
+   "aarch64": "2591a569fb22b04ad19b6f9e8790bb10fb965334652a6b6681ddd938dfb927ce",
+   "x86_64": "8d77172e0f39b9e90a0e46b302abea7837dba4bfb0c302255098cdc289e61de5"
   },
   "context": {
    "devices": [
@@ -167889,8 +167930,8 @@
   ],
   "command": "skanlite",
   "commits": {
-   "aarch64": "9b09786b4b37c2486eead42d193661686419f442fe64b9ac612f6d625b47ff46",
-   "x86_64": "91e88dfca448183a3450561a2b97e5002cf48e689e795ffaae108a6d349bb3cf"
+   "aarch64": "fb86f10f380caddec7e35e5e029b06aa004a74ba51163a60a07691f26bc924e8",
+   "x86_64": "4a040861e74f094870c521a9440cb079e619ce5892f3d204f0f86eb106a7dce3"
   },
   "context": {
    "devices": [
@@ -168265,8 +168306,8 @@
   ],
   "command": "umbrello6",
   "commits": {
-   "aarch64": "ecfdd597cccd23bf4610273559b829e5fabc384cb5f1023b90ce179d0bb6de07",
-   "x86_64": "c1acc79ed18c0887c53417da5439a6b3688088c8e219c3f6e44955c126e5c3ac"
+   "aarch64": "f24abef0b9d1ff5b1a4f5dd51e7f6650dce1dc93d9f19d849d23d0061412d429",
+   "x86_64": "9d9590db7cfa756f6a1793c9546ad35271ba85ae123fd28b350913a11669857a"
   },
   "context": {
    "devices": [
@@ -168371,8 +168412,8 @@
   ],
   "command": "yakuake",
   "commits": {
-   "aarch64": "63ddea64e6f9d23378b395f0904de7a886f10ea102d2976d4d29630d0bd5de26",
-   "x86_64": "095b57ce34d1b16a451de176ccf45ea79665df4dafb8321cf4a9987ca3390afe"
+   "aarch64": "846b2f45fa47f8c28a9b0be99d0b9fed4bf01e7068536885d22e7f2c6215fd7f",
+   "x86_64": "dfdbcba8a79c11a6aacbb2725136b1eb6aa9aa7938b2a69f5967704a0b5c2d47"
   },
   "context": {
    "devices": [
@@ -169926,8 +169967,8 @@
   ],
   "command": "localsend",
   "commits": {
-   "aarch64": "76a79d008c141f2df6994cce22d690962cc15d6e745f9a27f759104fdfc4ae20",
-   "x86_64": "b4774e2e2c9cc286a15862f29e80783949e57d3f4bb87ccfe4235bfa369e61f1"
+   "aarch64": "87f131e277ceb88083b6aeeb3c733e450ed8a0c8dfd863dfa73357a14f62ce68",
+   "x86_64": "bf40f69afd728dbbdf6adaefbfbf81a660dc9b25b07707db8f6cacdf83c4acf9"
   },
   "context": {
    "devices": [
@@ -176746,8 +176787,8 @@
   "base": "app/io.qt.qtwebengine.BaseApp/x86_64/5.15-25.08",
   "command": "recoll",
   "commits": {
-   "aarch64": "b81c1d9c9dd1086463300786580cda1e3e274696fef93113448af6f6338e9888",
-   "x86_64": "9ba2190914218ff1cb9d255660397747a9b5a5419ab42d8764a3cea43db94a22"
+   "aarch64": "2c62e3652f6a1d25b48ca215b339bfc621a3c4dec49456e27bd87982e75b0ffc",
+   "x86_64": "98bbb884fd42bfd08d0d0aee34d19889f074b49b67b6c9a8f6ee9804718cb143"
   },
   "context": {
    "devices": [
@@ -193386,7 +193427,7 @@
   ],
   "command": "eufonia-client",
   "commits": {
-   "x86_64": "77cb0b3048feb42ecf0107cef7577629d9c518bdbd8cfa2ebdcc082d1bd7f42e"
+   "x86_64": "01febc5486a0867bb423321212e6e5085d0deb14b1411057c1fc9085ad4cbe0e"
   },
   "context": {
    "devices": [
@@ -196186,16 +196227,15 @@
   ],
   "command": "cubetimer",
   "commits": {
-   "aarch64": "4b91974211c26f6721dca60983df6a89526364632dc8647b5d2115701db81251",
-   "x86_64": "28ea395b60077bffa48af20136bbb450830a23a437185511e2763f2ce8f8e23b"
+   "aarch64": "46378fc535eef05122fa8bfd754855df07c69dc69bd49e41cc9f21e108a65762",
+   "x86_64": "469018dc2a8db8656c5f6a8504537c9f4379e9ea4c189aa6114dcc27fab6730c"
   },
   "context": {
    "devices": [
     "dri"
    ],
    "shared": [
-    "ipc",
-    "network"
+    "ipc"
    ],
    "sockets": [
     "fallback-x11",
