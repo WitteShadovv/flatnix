@@ -12,8 +12,9 @@
 
 let
   # The unit tests read ../docs/examples/*.profile.json (the normative
-  # example profiles), so the source is the repository root restricted to
-  # what the crate needs.
+  # example profiles) and ../tests/fixtures/flatpak-vectors.json (the
+  # parser vectors shared with the Python builder), so the source is the
+  # repository root restricted to what the crate needs.
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -22,6 +23,7 @@ let
       ./src
       ./tests
       ../docs/examples
+      ../tests/fixtures/flatpak-vectors.json
     ];
   };
 in
