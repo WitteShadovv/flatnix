@@ -26,6 +26,8 @@ The generated BPF is byte-identical to what `flatpak run` 1.18.6 gives
 | `tests/run.sh` | behavioural tests under `bwrap` for all 48 filters |
 | `tests/probe.py` | syscall probes used by `run.sh` |
 | `tests/compare-with-flatpak.sh` | byte-for-byte comparison with real `flatpak run` (all 16 combinations) |
+| `tests/golden.nix`, `tests/golden-x86_64.json` | `checks.x86_64-linux.seccomp-golden`: the sha256 of the 16 Flatpak filters per libseccomp version, so a byte that changes fails CI |
+| `tests/probe32.c`, `tests/probe32.nix` | a static i386 probe (`int $0x80`) that `run.sh` runs under every `*multiarch*.bpf` in `seccomp-behaviour` |
 | `tests/cli-and-nix.sh` | generator CLI edge cases, `pathFor` validation, an optional cross-generation check |
 
 ## Generator CLI
