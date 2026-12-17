@@ -12,7 +12,7 @@
 # modules/home-environment.nix declares it without one). It is hooked
 # whatever `home-manager.useUserPackages` says, because with useUserPackages
 # the NixOS side only sees the aggregate `home-manager-path`, which the NixOS
-# hook deliberately leaves alone.
+# hook does not wrap.
 {
   config,
   options,
@@ -194,11 +194,11 @@ let
 
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
-  # it is added to home.packages by the `apply` below. `null`: it yields to
-  # a host flatpak found at run time (owner decision: opt-in next to
-  # Flatpak), and activation warns when there is one; when it serves
-  # flatnix apps, activation warns if the systemd user manager's PATH does
-  # not find it first.
+  # it is added to home.packages by the `apply` below. With `null` it yields
+  # to a host flatpak found at run time (next to Flatpak the shim is
+  # opt-in), and activation warns when there is one. When it serves flatnix
+  # apps, activation warns if the systemd user manager's PATH does not find
+  # it first.
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
@@ -210,7 +210,7 @@ let
       hostFlatpak = if shimAsked == true then "dispatch" else "yield";
     };
 
-  # flatnix-migrate (README.md, "Moving existing app data") and the
+  # flatnix-migrate (docs/configuration.md, "Moving existing app data") and the
   # `flatnix` command. Inside NixOS the NixOS module installs them, and its
   # /etc/flatnix/apps.json indexes home.packages. Standalone they are added
   # by the `apply` below; the command shows this configuration's report
