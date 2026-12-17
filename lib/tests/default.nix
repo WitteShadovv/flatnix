@@ -3682,6 +3682,24 @@ let
             ];
           };
         } [ fakeGecko ];
+        # paths under /run or the runtime directory that hold no sound or
+        # compositor socket are not named
+        rUsernsNoise = fl.report {
+          overrides.fake-gecko = {
+            allowUserNamespaces = true;
+            permissions = [
+              "--socket=wayland"
+              "--filesystem=/run/udev:ro"
+              "--filesystem=xdg-run/speech-dispatcher:ro"
+            ];
+          };
+        } [ fakeGecko ];
+        # waylandSecurityContext = "require": the plain compositor socket is
+        # never passed, so the wayland socket is not an identity channel
+        rUsernsRequire = fl.report {
+          options.waylandSecurityContext = "require";
+          overrides.fake-gecko.allowUserNamespaces = true;
+        } [ fakeGecko ];
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
@@ -3701,10 +3719,18 @@ let
         grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (README: Firefox-based browsers)" ${rUserns}/report.txt
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (only without the security context) (README: Firefox-based browsers)" ${rUserns}/report.txt
         cat ${rUsernsIdent}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
         grep -q "reached through: pulseaudio xdg-run/pipewire-0 (README" ${rUsernsIdent}/report.txt
+        cat ${rUsernsNoise}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUsernsNoise}/report.json
+        grep -q "reached through: wayland (only without the security context) (README" ${rUsernsNoise}/report.txt
+        (! grep -o "reached through: [^(]*" ${rUsernsNoise}/report.txt | grep -q "udev\|speech-dispatcher")
+        cat ${rUsernsRequire}/report.txt
+        jq -e '.packages[0].groups[0].userNamespaces == true and (.packages[0].groups[0].userNamespacesIdentity // []) == []' ${rUsernsRequire}/report.json
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces)" ${rUsernsRequire}/report.txt
+        (! grep -q "with chroot" ${rUsernsRequire}/report.txt)
         jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json

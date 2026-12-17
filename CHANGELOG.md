@@ -247,7 +247,11 @@ The first release (v1). Everything below is new.
   apps with a `CHECK`, which also names the grants (`wayland`,
   `pulseaudio`, `xdg-run/pipewire-0`, ...) through which a chrooted
   process could hide or forge its `/.flatpak-info` towards services that
-  identify clients by it. Spawn requests that join their pid namespace
+  identify clients by it. Only grants that reach PipeWire, its PulseAudio
+  server or a plain Wayland socket at their default names are named
+  (other paths under `/run` or the runtime directory, such as `/run/udev`,
+  are not), and the `wayland` socket is left out with
+  `wayland.securityContext = "require"`. Spawn requests that join their pid namespace
   (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused, and setting it together with
   `chromiumSandbox = "zypak"` is a build error.
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
