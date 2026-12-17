@@ -80,11 +80,10 @@ fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::
                 code: 1,
                 msg: if e.msg.starts_with("no flatnix app") {
                     format!(
-                        "no flatnix app {} is installed for you (not in {}, nor as flatnix/{}.profile.json in {})",
+                        "no flatnix app {} is installed for you (not in {}, nor in $XDG_DATA_DIRS); \
+                         `flatnix list` shows the installed ones",
                         app_id,
-                        cfg.indexes.join(", "),
-                        app_id,
-                        dirs.join(":")
+                        cfg.indexes.join(", ")
                     )
                 } else {
                     e.msg
@@ -160,7 +159,7 @@ fn main() {
             let json = match rest.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {
                 [] => false,
                 [Some("--json")] => true,
-                _ => die(EXIT_USAGE, &format!("report takes only --json\n{}", USAGE)),
+                _ => usage_error("flatnix report: the only option is --json"),
             };
             let found = inspect::reports(&cfg.report_dirs, &cfg.store_dir, json, &mut warn);
             if found.is_empty() {
@@ -189,6 +188,6 @@ fn main() {
             }
             emit(&out);
         }
-        s => die(EXIT_USAGE, &format!("unknown command {}\n{}", s, USAGE)),
+        s => usage_error(&format!("flatnix: unknown command {}", s)),
     }
 }

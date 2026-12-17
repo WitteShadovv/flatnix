@@ -1079,7 +1079,9 @@ Options are under `security.flatnix`.
   as it does for `flatpak run`.
 - **Risk.** With a broader Flathub copy installed, the portal may return a
   host path that the flatnix sandbox cannot open. It never happens the
-  other way round.
+  other way round. When the shim answers, a wrong answer has the same
+  effect at worst: the answer grants nothing, and it comes from the
+  export code a launch uses (`run/info.rs`).
 - **Default.** No switch.
 - **Who is affected.** Only users with the same app installed as a Flatpak
   (4.5).
