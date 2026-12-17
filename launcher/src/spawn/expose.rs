@@ -737,17 +737,37 @@ mod tests {
     }
 
     /// check_store's rule 3 against a fake root mirroring a store path
-    /// with another object.
+    /// with another object. The fake root is put on the store's filesystem
+    /// when a writable directory there is known (the test binary's), so
+    /// that st_dev agrees and only st_ino tells the objects apart.
     #[test]
     fn same_object_rule_for_store_paths() {
         let Some(p) = any_store_path() else {
             eprintln!("no store path available; skipped");
             return;
         };
-        let base = tmpdir("storesame");
-        let mirror = format!("{}{}", base, p);
         let fd = opath(&p);
         let st = sys::fstat(fd.as_raw_fd()).unwrap();
+        let near_exe = std::env::current_exe()
+            .ok()
+            .and_then(|e| {
+                e.parent()
+                    .map(|d| d.join(format!("flatnix-expose-storesame-{}", std::process::id())))
+            })
+            .filter(|d| std::fs::create_dir_all(d).is_ok())
+            .and_then(|d| d.canonicalize().ok())
+            .map(|d| d.to_str().unwrap().to_string());
+        let base = match near_exe {
+            Some(d) if util::lstat(&d).is_some_and(|s| s.st_dev == st.st_dev) => d,
+            other => {
+                if let Some(d) = other {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+                eprintln!("no writable directory on the store's filesystem; st_dev differs here");
+                tmpdir("storesame")
+            }
+        };
+        let mirror = format!("{}{}", base, p);
         std::fs::create_dir_all(std::path::Path::new(&mirror).parent().unwrap()).unwrap();
         if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
             std::fs::create_dir(&mirror).unwrap();
