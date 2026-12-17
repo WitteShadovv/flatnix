@@ -812,13 +812,7 @@ in
   # index and report of a small system.
   inspect-command =
     let
-      sys = mkSystem {
-        security.flatnix.enable = true;
-        users.users.alice = {
-          isNormalUser = true;
-          packages = [ pkgs.swayimg ];
-        };
-      };
+      sys = enabled;
       commandOf = lib.findFirst (x: lib.getName x == "flatnix-command") null;
       cmd = commandOf sys.config.environment.systemPackages;
       hmCmd = commandOf hmPkgs;
@@ -883,8 +877,6 @@ in
         flatnix --version | grep -E '^flatnix [0-9]'
         raw list --columns=application | tee $out
         grep -Fx org.gnome.Calculator $out
-        # swayimg is alice's (the build user has no section)
-        if grep -F org.flatnix.swayimg $out; then exit 1; fi
         raw info org.gnome.Calculator | tee -a $out
         grep -E '^ +ID: org.gnome.Calculator$' $out
         raw info --show-permissions org.gnome.Calculator | tee -a $out

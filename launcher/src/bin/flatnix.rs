@@ -74,8 +74,23 @@ fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::
         Lookup::NotFlatnix => {}
     }
     let dirs = run::info::profile_dirs(std::env::var("XDG_DATA_DIRS").ok().as_deref());
-    let path = run::info::find_profile(app_id, &dirs, &|p: &str| shim::in_store_dir(&cfg.store_dir, p))
-        .map_err(|e| Error { code: 1, msg: e.msg })?;
+    let path =
+        run::info::find_profile(app_id, &dirs, &|p: &str| shim::in_store_dir(&cfg.store_dir, p)).map_err(|e| {
+            Error {
+                code: 1,
+                msg: if e.msg.starts_with("no flatnix app") {
+                    format!(
+                        "no flatnix app {} is installed for you (not in {}, nor as flatnix/{}.profile.json in {})",
+                        app_id,
+                        cfg.indexes.join(", "),
+                        app_id,
+                        dirs.join(":")
+                    )
+                } else {
+                    e.msg
+                },
+            }
+        })?;
     let p = flatnix::profile::Profile::load(&path).map_err(Error::usage)?;
     if p.app_id != app_id {
         return Err(Error::usage(format!(
