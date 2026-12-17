@@ -2396,6 +2396,9 @@ class Plan:
             "effective": policy,
             "action": action,
             "userGranted": user_x11 and action in ("fallback", "denied"),
+            # the app shares the host network: with landlock = off nothing
+            # keeps it off the host's abstract unix sockets
+            "network": network,
             # X11 reachable on a Wayland session together with the host
             # network: the launcher then scopes signals only (wayland-only.md 3.3)
             "withNetwork": x11_kept and network,

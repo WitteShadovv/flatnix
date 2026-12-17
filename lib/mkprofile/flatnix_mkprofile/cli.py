@@ -305,6 +305,14 @@ def x11_flags(g):
             "CHECK: X11 withheld, but landlock = off with the network: the X"
             " server's abstract socket stays reachable"
         )
+    if g.get("landlock") == "off" and x.get("network") and not x.get("withheldWithNetwork"):
+        # every app with the network and no Landlock; the X11-withheld
+        # case has its own, more specific line above
+        out.append(
+            "CHECK: landlock = off with the network: no IPC scopes; the host's"
+            " abstract unix sockets (X server, other sandboxes, legacy D-Bus"
+            " or IBus) stay reachable, as under Flatpak"
+        )
     if x.get("tcpWithHome"):
         out.append(
             "CHECK: X11 withheld, but network + home access: an X server that"

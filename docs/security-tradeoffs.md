@@ -187,14 +187,26 @@ process running as your user are trusted.
   policy withheld X11, the app has the network, `DISPLAY` is local and no
   scope applies. Under `x11 = "deny"` an app with the network refuses to
   start without Landlock (`auto` acts as `require`, exit 126). The report
-  marks `landlock = "off"` with a `CHECK`.
+  marks every app that shares the network and has `landlock = "off"` with
+  a `CHECK` (for an app whose X11 the policy withheld, the `CHECK` names
+  the X server's abstract socket). An app without the network gets no
+  `CHECK`: it has its own network namespace, so the host's abstract
+  sockets are out of its reach with or without Landlock.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled: 2593 Flathub apps share the network. Apps that rely on
   abstract sockets of the host or of their own other instances need
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto` or set
   `require` to refuse launches without it. On an older kernel, `auto`
-  gives Flatpak's behaviour.
+  gives Flatpak's behaviour. `require` refuses to start any app (exit 126)
+  on a kernel without Landlock ABI 6, such as an older or rescue kernel or
+  a boot with Landlock left out of `lsm=`, and with a setuid bwrap. To see what a launch got, run it
+  with `FLATNIX_DEBUG=1`: the launcher logs `landlock: ABI <n>, scoped ...`
+  or `landlock: not used (<reason>)`. `cat /sys/kernel/security/lsm` shows
+  whether the running kernel has Landlock enabled. Set
+  `apps.<name>.landlock = "off"` only for an app that needs the abstract
+  sockets of the host or of its own other instances; the report then lists
+  it with a `CHECK` if it shares the network.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS
   the default `security.lsm` includes it), `landlock = "auto"`;
   `"require"` on hosts where you want a guarantee.
@@ -203,7 +215,9 @@ process running as your user are trusted.
   [architecture.md §6.9](architecture.md#69-x11);
   [wayland-only.md §3](wayland-only.md); `vm-landlock` (abstract sockets
   refused, signals refused, X11 + network signal scope only, second
-  instance), `vm-landlock-unavailable`.
+  instance), `vm-landlock-unavailable`; the report lines in
+  `lib/tests/test_mkprofile.py` (`test_report_lines`,
+  `test_landlock_off_network_report`).
 
 ### 1.3 Seccomp: the multiarch filter and i386
 

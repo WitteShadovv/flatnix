@@ -475,6 +475,9 @@ The first release (v1). Everything below is new.
   `~/.gnupg`, `~/.gitconfig` and further start-up locations); whole
   `xdg-config`/`xdg-data` grants are reported as broad.
 - `WAYLAND_SOCKET`'s fd is closed on exec unless it is passed on on purpose.
+- The report marks every app with the network and `landlock = "off"`
+  (`CHECK: landlock = off with the network`), not only apps whose X11 the
+  policy withheld; the manifest's `x11` object gains `network`.
 - Warnings: Home Manager inside NixOS without the NixOS module (Chromium
   fallback), cli entries with `allowNixDaemon` when `nix.settings.sandbox`
   is not `true`; documented limits of cli wrappers in per-user profiles

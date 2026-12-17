@@ -1461,7 +1461,10 @@ in
           gets the signal scope (libxcb cannot fall back from a refused
           abstract X11 socket). Without Landlock a network app can reach the
           X server's abstract socket even when the X11 policy withholds X11;
-          the launcher warns then. Per app: `apps.<name>.landlock`.
+          the launcher warns then. The report marks every app that shares
+          the network and has `off` with a CHECK. `require` also refuses to
+          start on an older or rescue kernel; `FLATNIX_DEBUG=1` logs what a
+          launch got. Per app: `apps.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

@@ -262,6 +262,7 @@ of the wrapper's primary output):
                                        //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication"}
         },
         "userGranted": false,          // the rewritten/denied X11 came from apps.<name>.permissions
+        "network": false,              // shared=network unconditionally; with landlock = off the report marks it (CHECK)
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable

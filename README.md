@@ -754,7 +754,9 @@ Wayland client code`) or an app the policy withholds X11 from although
 `landlock = "off"` leaves the X server's abstract socket reachable
 (`CHECK: X11 withheld, but landlock = off`) or although it has the network
 and the home directory, so that an X server on TCP stays usable to it
-(`CHECK: X11 withheld, but network + home access`, see Known gaps). The sections `Unsandboxed: desktop components` and
+(`CHECK: X11 withheld, but network + home access`, see Known gaps), and
+any other app with the network and `landlock = "off"`, which keeps the
+host's abstract sockets (`CHECK: landlock = off with the network`). The sections `Unsandboxed: desktop components` and
 `Unsandboxed: launcher entries` at the end list what stays unsandboxed
 because of what a package declares, with the evidence. Lines marked `NOTE` (and the
 `broadGrants` list at the end) are apps that keep a

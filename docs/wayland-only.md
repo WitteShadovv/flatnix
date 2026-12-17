@@ -210,6 +210,10 @@ carries (`options.x11`); `detection` holds the result of §2.6 where it ran.
 * `CHECK: X11 withheld, but landlock = off with the network: …` when the
   policy withholds X11 from an app with `shared=network` and its
   `landlock` is `off`;
+* `CHECK: landlock = off with the network: …` (manifest `x11.network`)
+  for every other app with `shared=network` and `landlock = "off"`,
+  whatever its X11 policy and also without X11: no IPC scopes, so the
+  host's abstract unix sockets stay reachable, as under Flatpak;
 * `CHECK: X11 withheld, but network + home access: …` (manifest
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
