@@ -1940,6 +1940,19 @@ D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
 `vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
+The flake check `proxy-parity` (`tests/proxy_parity.py`) holds the rules to
+Flatpak's. For every app and architecture of the Flathub database it
+computes Flatpak's proxy argv from Flatpak's source and compares it with
+the argv the launcher prints for the app's Flathub base layer. The only
+differences it accepts are the escape grants and sockets that flatnix does
+not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
+and the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in)).
+It then runs the real proxy with both argvs for a sample of apps, and
+every probe name must get the same reply to `RequestName`, `NameHasOwner`
+and a method call. Like Flatpak, the launcher grants no bus name beyond
+these rules: an app that asks for a name outside them gets the error it
+gets under Flatpak ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+
 [+] **DynamicLauncher is opt-in per app.** flatnix blocks it by default as
 defence in depth: with it, an app can add menu entries that run
 `flatpak run` of itself. An app opts in with `options.dynamicLauncher`

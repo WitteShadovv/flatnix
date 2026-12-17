@@ -621,6 +621,13 @@ The first release (v1). Everything below is new.
   would grant it.
 - A static sandbox probe and a differential comparison against real
   Flatpak (`tests/probe/`).
+- A check that the D-Bus proxy rules of every Flathub app are Flatpak's,
+  apart from the documented differences, by argv and against the real
+  xdg-dbus-proxy (`proxy-parity`, `tests/proxy_parity.py`), and a VM test
+  of bus names an app asks for from its sandbox (`vm-dbus-names`).
+  [Troubleshooting](docs/troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)
+  explains the error an app gets for a name outside its grants, as under
+  Flatpak, and how to grant a tray item's name narrowly.
 - VM tests for the sandbox invariants, D-Bus activation with dbus-broker
   and dbus-daemon, the strict profile, Wayland security contexts, process
   and signal handling, GPU devices and the host's driver closure, sound
