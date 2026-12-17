@@ -38,13 +38,17 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # (CI does not run pre-commit): trailing whitespace and final newline (not in
 # verbatim data), JSON and TOML syntax, shebang <-> executable bit. And
 # `reuse lint`: every file has a copyright and licence (its header or
-# REUSE.toml), and every licence has its text in LICENSES/.
+# REUSE.toml), and every licence has its text in LICENSES/. And every
+# citation of the documentation in the code (`architecture.md 6.4`, or a
+# title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
     verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock)$'
     rc=0
     reuse lint --lines || rc=1
+    python3 -I scripts/check-doc-citations.py --self-test || rc=1
+    {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty

@@ -296,9 +296,11 @@ that users would notice, add a line to the `[Unreleased]` section of
 - Keep the section numbers of the design documents (`docs/architecture.md`,
   `docs/spawn.md`, `docs/cli-sandbox.md`, `docs/wayland-only.md`,
   `docs/interfaces.md`, `docs/profile-schema.md`,
-  `docs/security-tradeoffs.md`). Code comments, option descriptions and
-  error messages cite them by number. When you change a heading's text,
-  update every link to its anchor.
+  `docs/security-tradeoffs.md`). Code comments cite them by number
+  (`architecture.md 6.4`); option descriptions and error messages name
+  them by title (`"D-Bus proxy" in docs/architecture.md`). `just hygiene`
+  checks that both resolve (`scripts/check-doc-citations.py`). When you
+  change a heading's text, update every link to its anchor.
 - Copy report lines and error messages exactly as the code prints them,
   and update the docs in the same commit when the code changes them.
 - Every security trade-off has one entry in
