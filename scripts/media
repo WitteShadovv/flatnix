@@ -73,30 +73,36 @@ python3 -I - "$report/report.txt" > "$out/report-excerpt.txt" << 'PY'
 import re
 import sys
 
-ROWS = 3  # package rows of each decision
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-# a package row: "<package> <decision> <reason>", its detail lines indented
-row = re.compile(r"^(\S+)\s+(wrapped|passthrough|strict|matched|skipped)\b")
-seen: dict[str, int] = {}
-keep: list[str] = []
-take = True
+# A package block is a row "<package> <decision> <reason>" and its indented
+# detail lines; keep the first blocks of each kind (decision, and for
+# sandboxed apps the profile source: flathub or strict), and of each
+# section after the package table its heading and first lines.
+KEEP = {"flathub": 4, "strict": 2}
+KEEP_OTHER = 2
+SECTION_LINES = 3
+row = re.compile(r"^\S+\s+(wrapped|passthrough|not-wrapped)\b")
+lines = [x.rstrip() for x in open(sys.argv[1], encoding="utf-8").read().splitlines()]
+blocks: list[list[str]] = []
 for line in lines:
-    m = row.match(line)
+    if row.match(line) or not line.startswith(" ") or not blocks:
+        blocks.append([line])
+    else:
+        blocks[-1].append(line)
+seen: dict[str, int] = {}
+out: list[str] = []
+for b in blocks:
+    m = row.match(b[0])
     if m:
-        seen[m.group(2)] = seen.get(m.group(2), 0) + 1
-        take = seen[m.group(2)] <= ROWS
-        if take:
-            keep.append(line)
-        elif keep[-1:] != ["..."]:
-            keep.append("...")
-        continue
-    if line.startswith((" ", "\t")):
-        if take or "CHECK" in line or "NOTE" in line:
-            keep.append(line)
-        continue
-    take = True  # headers and the sections after the package table
-    keep.append(line)
-print("\n".join(keep).rstrip())
+        src = re.search(r"source=(\S+)", " ".join(b[1:]))
+        kind = src.group(1) if m.group(1) == "wrapped" and src else m.group(1)
+        seen[kind] = seen.get(kind, 0) + 1
+        if seen[kind] <= KEEP.get(kind, KEEP_OTHER):
+            out += b
+        elif out[-1:] != ["..."]:
+            out.append("...")
+    else:
+        out += b[: 1 + SECTION_LINES] + (["    ..."] if len(b) > 1 + SECTION_LINES else [])
+print("\n".join(out).rstrip())
 PY
 
 # --- --show-permissions ------------------------------------------------
@@ -113,6 +119,6 @@ app_id=$(jq -r .appId "$profile")
     echo "\$ flatnix-run --show-permissions $app_id"
     env -i HOME="$home" XDG_RUNTIME_DIR="$home/run" PATH=/var/empty \
         "$run" --show-permissions --profile "$profile"
-} > "$out/show-permissions.txt"
+} | sed -E 's/[[:blank:]]+$//' > "$out/show-permissions.txt"
 
 ls -l "$out" >&2

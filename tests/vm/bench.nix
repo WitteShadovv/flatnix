@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-bench: launch overhead of three wrapped nixpkgs apps from different
-# toolkits (GTK 4/libadwaita, GTK 3, Qt 6) in the headless sway session,
+# toolkits (GTK 4/libadwaita, GTK 3, Qt 6: gnome-text-editor, evince,
+# qalculate-qt) in the headless sway session,
 # against the same programs unwrapped (docs/performance.md; scripts/bench
 # runs it with a fresh derivation name and reads its bench.json):
 #   * time to exec inside the sandbox: `flatnix-run --profile <app's
@@ -38,9 +39,9 @@ let
       bin = "gnome-text-editor";
     }
     {
-      name = "mousepad";
+      name = "evince";
       toolkit = "GTK 3";
-      bin = "mousepad";
+      bin = "evince";
     }
     {
       name = "qalculate-qt";
@@ -62,7 +63,7 @@ in
       security.flatnix.enable = true;
       environment.systemPackages = [
         pkgs.gnome-text-editor
-        pkgs.mousepad
+        pkgs.evince
         pkgs.qalculate-qt
         pkgs.grim
         pkgs.wtype
@@ -135,8 +136,12 @@ in
               st2, roll = machine.execute(f"cat /proc/{p}/smaps_rollup")
               if st != 0 or st2 != 0:
                   continue
-              rss += int(re.search(r"^VmRSS:\s+(\d+) kB", status, re.M).group(1))
-              pss += int(re.search(r"^Pss:\s+(\d+) kB", roll, re.M).group(1))
+              r = re.search(r"^VmRSS:\s+(\d+) kB", status, re.M)
+              q = re.search(r"^Pss:\s+(\d+) kB", roll, re.M)
+              if r is None or q is None:
+                  continue  # a kernel thread or a process that is exiting
+              rss += int(r.group(1))
+              pss += int(q.group(1))
           return {"rss_kib": rss, "pss_kib": pss, "n": len(pids)}
 
 
@@ -157,6 +162,8 @@ in
           extra = sample(res["pid"]) if sample else None
           sh(f"touch {hold}")
           machine.wait_until_succeeds(f"test -e {out}.done", timeout=60)
+          app_log = machine.execute(f"head -c 1500 {out}.log")[1].strip()
+          machine.log(f"{label}: first window after {res['window_ms']} ms; output: {app_log or '(none)'}")
           return res["window_ms"], extra
 
 
@@ -225,10 +232,15 @@ in
               with subtest(f"{name}: time to the first window, and the launcher's memory"):
                   win, win_plain, mems = [], [], []
                   for i in range(WINDOWS):
+                      # alternate the order, so that neither side always
+                      # starts right after the other one stopped
+                      if i % 2:
+                          win_plain.append(window_run(orig, f"{name}-u{i}")[0])
                       t, m = window_run(f"{SW}/{app['bin']}", f"{name}-w{i}", overhead)
                       win.append(t)
                       mems.append(m)
-                      win_plain.append(window_run(orig, f"{name}-u{i}")[0])
+                      if not i % 2:
+                          win_plain.append(window_run(orig, f"{name}-u{i}")[0])
                   r["window_ms"] = {"wrapped": summary(win), "unwrapped": summary(win_plain)}
                   last = mems[-1]
                   r["memory_kib"] = {

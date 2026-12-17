@@ -12,11 +12,13 @@ the rest from `nix eval`, `nix build` and `nix path-info`.
          scripts/bench-desktop.nix with security.flatnix.enable false and
          true: wall time and NIX_SHOW_STATS (CPU time, thunks, function
          calls, allocations), the median of --runs runs after one warm-up.
-  build  both systems built: the derivations flatnix adds (and how many
-         are wrapper profiles), the cold build time of the ones every
-         machine builds itself (preferLocalBuild: profiles, wrappers,
-         report; `nix build --check` rebuilds them), the closure sizes and
-         their difference, and the closures of flatnix-run and zypak.
+  build  both systems built: the closure sizes, their difference and the
+         added store paths; the derivations of those, and the cold build
+         time of the ones every machine builds itself (preferLocalBuild or
+         allowSubstitutes = false: wrappers, profiles, the report, and the
+         system files that change with them; `nix build --rebuild`
+         rebuilds them); the report's decisions (sandboxed, relinked, left
+         alone); the closures of flatnix-run and zypak.
   vm     vm-bench under a fresh derivation name (so it runs again): time to
          exec inside the sandbox (warm, cold) against an unwrapped exec,
          time to the first window, and the memory of the launcher,
@@ -25,17 +27,19 @@ the rest from `nix eval`, `nix build` and `nix path-info`.
 Writes DIR/bench.json and DIR/bench.md (the tables of
 docs/performance.md); the vm step also leaves DIR/vm (the test output).
 Before each eval or build it waits until /proc/meminfo's MemAvailable is
-at least --min-free-gib; --vm-lock FILE ($FLATNIX_VM_LOCK) runs the VM test under
-`flock FILE`, so that VM tests do not run in parallel on a shared host.
+at least --min-free-gib; --vm-lock FILE ($FLATNIX_VM_LOCK) holds flock(2) on
+FILE while the VM runs, so that VM tests do not run in parallel on a shared
+host (the same lock as `flock FILE nix build ...`).
 """
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import platform
 import re
-import shutil
 import statistics
 import subprocess
 import sys
@@ -211,16 +215,6 @@ class Bench:
             out = {e["path"]: e for e in out}
         return out
 
-    @staticmethod
-    def drv_name(drv: str) -> str:
-        return re.sub(r"\.drv$", "", drv.split("/")[-1].split("-", 1)[1])
-
-    @staticmethod
-    def name_key(name: str) -> str:
-        """The name without a version: how a derivation of one closure
-        finds its counterpart in the other."""
-        return re.sub(r"-[0-9][^-]*", "", name)
-
     def build(self) -> dict:
         d = self.drvs()
         log("build: both systems")
@@ -232,13 +226,11 @@ class Bench:
         added_size = sum(closures["on"][p]["narSize"] for p in added)
         biggest = sorted(added, key=lambda p: -closures["on"][p]["narSize"])[:8]
 
-        # derivations: those only the flatnix system has (by name), and of
-        # them the ones built locally on every machine (preferLocalBuild)
-        req = {k: set(run(["nix-store", "-qR", v]).stdout.split()) for k, v in d.items()}
-        off_names = {self.name_key(self.drv_name(x)) for x in req["off"]}
-        new = sorted(
-            x for x in req["on"] - req["off"] if self.name_key(self.drv_name(x)) not in off_names
-        )
+        # the derivations of the added store paths, and of them the ones
+        # that every machine builds itself (preferLocalBuild or
+        # allowSubstitutes = false): wrappers, inert outputs, profiles,
+        # the report, and the system's own files that any change rebuilds
+        new = sorted({e["deriver"] for p in added if (e := closures["on"][p]).get("deriver")})
         shown = json.loads(run(["nix", "derivation", "show", *new]).stdout)
         shown = shown.get("derivations", shown)
 
@@ -247,21 +239,29 @@ class Bench:
             env = e.get("env", {})
             if "__json" in env:
                 env = json.loads(env["__json"])
-            return env.get("preferLocalBuild") in (True, "1")
+            return env.get("preferLocalBuild") in (True, "1") or env.get("allowSubstitutes") in (
+                False,
+                "",
+            )
 
         local_drvs = [x for x in new if local(x)]
-        profiles = [x for x in new if self.drv_name(x).startswith("flatnix-profile-")]
         log(f"build: {len(new)} new derivations, {len(local_drvs)} built locally; rebuilding those")
-        # build-time-only ones may not be realised yet (--check needs them)
-        self.nix_build([f"{x}^*" for x in local_drvs])
         wait_for_memory(self.a.min_free_gib)
         t0 = time.monotonic()
         chk = self.nix_build(
-            [f"{x}^*" for x in local_drvs], ["--check", "--keep-going"], check=False
+            [f"{x}^*" for x in local_drvs], ["--rebuild", "--keep-going"], check=False
         )
         cold = time.monotonic() - t0
         if chk.returncode != 0:
-            log("build: `nix build --check` reported differences or failures (timed anyway)")
+            log("build: `nix build --rebuild` reported differences or failures (timed anyway)")
+
+        # what the report says about each package of the system
+        rep = self.nix_build(
+            ["--impure", "--expr", self.expr(True, "config.system.build.flatnixReport")]
+        ).stdout.split()[0]
+        decisions: dict[str, int] = {}
+        for p in json.loads((Path(rep) / "report.json").read_text())["packages"]:
+            decisions[p["decision"]] = decisions.get(p["decision"], 0) + 1
 
         tools = {}
         for pkg in ("flatnix-run", "zypak"):
@@ -282,7 +282,7 @@ class Bench:
             ],
             "new_derivations": len(new),
             "local_derivations": len(local_drvs),
-            "profiles": len(profiles),
+            "decisions": decisions,
             "cold_build_s": cold,
             "check_rc": chk.returncode,
             "tools": tools,
@@ -299,11 +299,18 @@ class Bench:
             "nix", "build", "-L", "--impure", "--max-jobs", str(self.a.max_jobs),
             "--out-link", str(out / "vm"), "--expr", expr,
         ]  # fmt: skip
-        if self.a.vm_lock:
-            cmd = ["flock", self.a.vm_lock, *cmd]
-        wait_for_memory(self.a.min_free_gib)
-        log("vm: vm-bench (a NixOS VM test; headless)")
-        run(cmd, stdout=None)
+        # the build first (no VM), then the test under the lock: the lock is
+        # held only while the VM runs, and the memory is checked once it is
+        # held (another VM test may have just stopped)
+        self.nix_build(["--impure", "--expr", f"({expr}).driver"])
+        with contextlib.ExitStack() as stack:
+            if self.a.vm_lock:
+                lock = stack.enter_context(open(self.a.vm_lock, "a"))
+                log(f"vm: waiting for {self.a.vm_lock}")
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            wait_for_memory(self.a.min_free_gib)
+            log("vm: vm-bench (a NixOS VM test; headless)")
+            run(cmd, stdout=None)
         return json.loads((out / "vm" / "bench.json").read_text())
 
 
@@ -344,6 +351,8 @@ def markdown(r: dict) -> str:
     if "build" in r:
         b = r["build"]
         c, n, t = b["closure_mib"], b["closure_paths"], b["tools"]
+        dec = b["decisions"]
+        decided = " / ".join(str(dec.get(k, 0)) for k in ("wrapped", "passthrough", "not-wrapped"))
         diff = (
             f"{c['on'] - c['off']:+,.1f} MiB ({pct(c['off'], c['on'])}; "
             f"{b['added_paths']} paths added, {b['added_mib']:.1f} MiB)"
@@ -351,11 +360,9 @@ def markdown(r: dict) -> str:
         lines += [
             row("Builds and closure", ""),
             "|---|---:|",
-            row("derivations flatnix adds", b["new_derivations"]),
-            row(
-                "of them built on each machine (profiles, wrappers, report)", b["local_derivations"]
-            ),
-            row("of them wrapper profiles (`flatnix-profile-*`)", b["profiles"]),
+            row("packages: sandboxed / relinked / left alone", decided),
+            row("derivations of the added store paths", b["new_derivations"]),
+            row("of them built on each machine", b["local_derivations"]),
             row(f"cold build of those {b['local_derivations']}", f"{b['cold_build_s']:.0f} s"),
             row("system closure, flatnix off", f"{c['off']:,.0f} MiB ({n['off']} paths)"),
             row("system closure, flatnix on", f"{c['on']:,.0f} MiB ({n['on']} paths)"),
@@ -434,20 +441,15 @@ def main() -> None:
     bad = [s for s in steps if s not in STEPS]
     if bad:
         ap.error(f"unknown steps {bad}; choose from {list(STEPS)}")
-    if a.vm_lock and not shutil.which("flock"):
-        ap.error("--vm-lock needs flock (util-linux)")
     out = a.out or Path(tempfile.mkdtemp(prefix="flatnix-bench."))
     out.mkdir(parents=True, exist_ok=True)
 
     b = Bench(a)
     r: dict = {"host": b.host()}
-    if "eval" in steps:
-        r["eval"] = b.eval()
-    if "build" in steps:
-        r["build"] = b.build()
-    if "vm" in steps:
-        r["vm"] = b.vm(out)
-    (out / "bench.json").write_text(json.dumps(r, indent=2) + "\n")
+    for step in steps:
+        r[step] = b.vm(out) if step == "vm" else getattr(b, step)()
+        # after each step, so that a failing later step keeps the results
+        (out / "bench.json").write_text(json.dumps(r, indent=2) + "\n")
     md = markdown(r)
     (out / "bench.md").write_text(md)
     print(md)
