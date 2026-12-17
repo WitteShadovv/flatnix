@@ -63,6 +63,7 @@ let
   # stopped with SIGKILL)
   failProxy = pkgs.writeShellScript "vmtest-proxy-fail" "exit 1";
   hangProxy = pkgs.writeShellScript "vmtest-proxy-hang" ''
+    echo started > /tmp/vmtest-proxy-hang.started
     exec -a vmtest-proxy-hang ${pkgs.coreutils}/bin/sleep infinity
   '';
 in
@@ -176,7 +177,7 @@ in
               marker = f"{HOME}/.var/app/{APP}/data/vmtest-written"
 
               def proxy_variant(name: str, tool: str) -> str:
-                  out = f"/tmp/vmtest-proxy-{name}.profile.json"
+                  out = f"/tmp/vmtest-pv-{name}.profile.json"
                   sh(
                       f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
                       f"p[\"tools\"][\"xdgDbusProxy\"]=sys.argv[3]; json.dump(p,open(sys.argv[2],\"w\"))' "
@@ -207,11 +208,16 @@ in
               # (as `flatpak run` does), the app does not start meanwhile,
               # and the launch fails once the proxy is gone
               hang_prof = proxy_variant("hang", CFG["hangProxy"])
-              sh("rm -f /tmp/vmtest-phang.rc")
+              sh("rm -f /tmp/vmtest-phang.rc /tmp/vmtest-proxy-hang.started")
               hcmd = as_alice(checker_cmd(f"{run} --profile {hang_prof} -- {orig}") + " 2>/tmp/vmtest-phang.err")
               sh(f"({hcmd} >/tmp/vmtest-phang.out; echo $? >/tmp/vmtest-phang.rc) </dev/null >/dev/null 2>&1 &")
-              machine.wait_until_succeeds(f"pgrep -u {UID} -f '^vmtest-proxy-hang'", timeout=60)
-              check(machine.execute("test -e /tmp/vmtest-phang.rc")[0] != 0, "the launch returned while its proxy was starting")
+              machine.wait_until_succeeds("test -e /tmp/vmtest-proxy-hang.started || test -e /tmp/vmtest-phang.rc", timeout=60)
+              check(
+                  machine.execute("test -e /tmp/vmtest-phang.rc")[0] != 0,
+                  "the launch returned while its proxy was starting: "
+                  + machine.execute("cat /tmp/vmtest-phang.rc /tmp/vmtest-phang.err")[1][-2000:],
+              )
+              machine.wait_until_succeeds(f"pgrep -u {UID} -f '^vmtest-proxy-hang'", timeout=30)
               sh(f"test ! -e {marker}")
               check(app_procs() == [], f"the app started before its proxy was ready: {app_procs()}")
               sh(f"pkill -KILL -u {UID} -f '^vmtest-proxy-hang'")
