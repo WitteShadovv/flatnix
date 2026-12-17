@@ -284,6 +284,67 @@ nix shell --impure --expr 'with (builtins.getFlake "nixpkgs").legacyPackages.${b
   --command python3 -I -B db/tests/check_glib.py --db-dir db
 ```
 
+## Checking the alias table
+
+`lib/data/aliases.json` maps nixpkgs names (a pname, a desktop file, a
+program in `bin/`) to Flathub app IDs. The builder takes such an ID without
+corroboration, so a wrong entry gives a package another app's permissions
+and its `~/.var/app` directory. `check_aliases.py` checks every entry:
+
+- **flathub**: the target is on Flathub, is not end of life and was not
+  renamed (`eolRebase`). The source is the OSTree summary, as for the
+  scrape, or the checked-in database with `--flathub db`.
+- **nixpkgs**: the key still names something at the `flake.lock`
+  revision: a pname, or a desktop file or program that the packages of the
+  same target ship. The sources are that release's `packages.json.br`
+  (10.6 MB, SHA-256 checked), `store-paths.xz` (6 MB), the binary cache's
+  `.ls` file lists of a few dozen store paths and `aliases.nix`, which
+  explains removed and renamed attributes. `--nixpkgs nixos-26.11` adds
+  the stable release, and a key found in only one of them is a warning.
+- **identity**: the packages with that pname, and the packages whose
+  `mainProgram` is a `byBinary` key, are the Flathub app. The evidence is a
+  homepage that shares a project name with the app's homepage or ID.
+  Program names do not count: `zoom`, a Z-machine interpreter, and
+  `zoom-us` both install `bin/zoom`. Neither do `kde`, `gnome`, `mozilla`
+  and `freedesktop` alone, which every app of that project shares. A
+  package whose homepage only repeats its name as a repository name
+  (`github.com/posit-dev/ark`) does not count when another project with
+  the same pname (`kdePackages.ark`) has evidence. A package whose homepage
+  is that of another live app is an error: the entry points at the wrong
+  app.
+
+Unfree packages that Hydra does not build have no file lists. Their checks
+are `skip` and do not change the exit status: 0 nothing to report, 1 an
+error, 2 warnings only, 3 the check could not run. A failed download, a
+Flathub summary with fewer than 1,000 apps, or a package list or
+store-path list with fewer than 20,000 entries exits 3, so a format change
+cannot pass as a clean report. So does a summary in which no app is end
+of life.
+
+```sh
+just check-aliases                                   # nix run .#check-aliases
+just check-aliases --nixpkgs locked --nixpkgs nixos-26.11
+just check-aliases --offline                         # no network, the last downloads
+just check-aliases --format json                     # or markdown
+just check-aliases --fix-renames                     # rewrite unambiguous renames
+```
+
+Downloads are cached in `$XDG_CACHE_HOME/flatnix/alias-check` (about 55 MB
+per nixpkgs release, the last three kept). The first run after a
+`flake.lock` change downloads about 20 MB and takes 25 to 45 seconds, most
+of it parsing the 420 MB package list as a stream (under 250 MB of memory).
+After that a run makes one conditional request for `summary.idx` and takes
+about a second.
+
+The check never edits a key. When a key's attribute now has another pname,
+it suggests that pname and names the other packages that share it, since a
+key matches all of them (`transmission_4-gtk`'s pname, `transmission`, is
+also the daemon's). `--fix-renames` only rewrites a target whose
+replacement is live and is the only live app with that homepage. It leaves
+the rest, such as a rename to Thunderbird ESR while Thunderbird itself
+shares the homepage, to a person. The weekly database update runs the
+check with `--flathub db` and puts its report in the pull request.
+
 ## How the flake uses the database
 
 `flake.nix` builds the package and the refresh app from this directory:

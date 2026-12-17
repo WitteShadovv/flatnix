@@ -192,7 +192,10 @@ let
   ];
   isRuntimeSecret = c: builtins.elem c runtimeSecret || lib.hasPrefix "wayland-" c;
 
-  # Absolute source paths that are refused (prefix match on components).
+  # Absolute source paths that are refused, together with everything below
+  # them and every directory above them (`/tmp` holds `/tmp/.X11-unix`).
+  # The runtime directory's ancestors (`/`, `/run`, `/run/user`,
+  # `/run/user/<n>`) and `~/`, `~/.var` are refused by rules of their own.
   #   /run/dbus        raw system bus
   #   /run/systemd     systemd's private/notify sockets
   #   /run/flatpak     Flatpak's own runtime state
@@ -225,6 +228,8 @@ let
   ];
 
   under = prefix: comps: lib.take (builtins.length prefix) comps == prefix;
+  # `comps` names a strict ancestor of `p` (binding it would expose `p` too).
+  above = p: comps: comps != p && under comps p;
 
   # List of error strings for one extraBinds entry (dest already defaulted).
   bindErrors =
@@ -259,6 +264,11 @@ let
           lib.optional (
             sys src && under p src.comps
           ) "src at or under `/${lib.concatStringsSep "/" p}` is not allowed"
+          # An ancestor (`/tmp`, `/nix`) exposes the refused path below it.
+          # `/` itself has its own message above.
+          ++
+            lib.optional (sys src && src.comps != [ ] && above p src.comps)
+              "src `/${lib.concatStringsSep "/" src.comps}` contains `/${lib.concatStringsSep "/" p}`, which is not allowed"
         ) sysSecret
         ++ lib.optional (
           src.base == "~" && (src.comps == [ ".var" ] || under [ ".var" "app" ] src.comps)
@@ -973,8 +983,14 @@ let
     "all"
   ];
 
+  # The default of a package option: built from the configuration's own
+  # `pkgs` (not taken from flatnix's flake outputs), from `rel` in the
+  # flatnix source.
+  builtFromPkgs = rel: literalExpression ''pkgs.callPackage "''${flatnix}/${rel}" { }'';
+
+  # A package option built from `path` (`rel` in the flatnix source).
   pkgOpt =
-    attr: path: text: desc:
+    attr: path: rel: desc:
     mkOption (
       {
         type = types.package;
@@ -989,7 +1005,7 @@ let
         else
           {
             default = pkgs.callPackage path { };
-            defaultText = literalExpression text;
+            defaultText = builtFromPkgs rel;
           }
       )
     );
@@ -1054,7 +1070,8 @@ in
     };
 
   # Machine-readable form of the extraBinds refusal rules, for the launcher's
-  # realpath() re-check (see the comment above parseBindPath).
+  # realpath() re-check (see the comment above parseBindPath). A sysSecret
+  # entry refuses the path itself, everything below it and every ancestor.
   bindRules = {
     inherit runtimeSecret sysSecret;
     runtimeSecretPrefixes = [ "wayland-" ];
@@ -1086,12 +1103,10 @@ in
     );
 
     package =
-      pkgOpt "package" ../launcher/package.nix "flatnix.packages.\${system}.flatnix-run"
+      pkgOpt "package" ../launcher/package.nix "launcher/package.nix"
         "flatnix launcher package (provides `bin/flatnix-run`).";
 
-    database =
-      pkgOpt "database" ../db "flatnix.packages.\${system}.flathub-db"
-        "Flathub permission database (see `db/README.md`).";
+    database = pkgOpt "database" ../db "db" "Flathub permission database (see `db/README.md`).";
 
     seccompFilters = mkOption (
       {
@@ -1107,7 +1122,7 @@ in
         else
           {
             default = pkgs.callPackage ../seccomp/filters.nix { };
-            defaultText = literalExpression "flatnix.packages.\${system}.seccomp-filters";
+            defaultText = builtFromPkgs "seccomp/filters.nix";
           }
       )
     );
@@ -1329,7 +1344,8 @@ in
       example = literalExpression ''[ "kitty" pkgs.thunderbird ]'';
       description = ''
         Never wrap these. Strings are package names; packages are compared by
-        `lib.getName`.
+        `lib.getName`. A string that matches no installed package has no
+        effect, and evaluation warns about it.
         ${lib.optionalString (!isNixOS) "Inside NixOS the NixOS list is appended."}
       '';
     };
@@ -1421,8 +1437,11 @@ in
         description = ''
           Wayland security-context-v1 (engine `org.flatpak`): `auto` uses it
           when the compositor supports it, else binds the raw socket (as
-          Flatpak does); `require` refuses to start without it; `off` always
-          binds the raw socket.
+          Flatpak does) and prints a warning naming the privileged globals
+          (screen capture, clipboard, input injection, ...) that socket
+          gives the app, if it offers any (docs/security-tradeoffs.md 2.3);
+          `require` refuses to start without it; `off` always binds the raw
+          socket, without a warning.
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null
@@ -1452,7 +1471,10 @@ in
           window on a Wayland session. The report marks every rewritten app
           `CHECK`, and `apps.<name>.x11 = "flatpak"` keeps its X11. Apps
           without Wayland keep X11 (the report flags them). The policy never
-          adds Wayland (grant it with `apps.<name>.permissions`).
+          adds Wayland (grant it with `apps.<name>.permissions`). For an app
+          that shares the network, withholding X11 needs Landlock (see
+          `landlock`): without it the X server's abstract socket stays
+          reachable and the launcher only warns.
 
           `deny`: no app gets the X11 socket or `DISPLAY`. X11-only apps do
           not start, and apps that share the network refuse to start without
@@ -1723,7 +1745,8 @@ in
       };
       realFlatpak = mkOption (
         {
-          type = types.nullOr types.str;
+          # absolute: flatnix-spawn execs it as given, never through PATH
+          type = types.nullOr (types.strMatching "/.*");
           description = ''
             The real `flatpak` for Spawn calls from non-flatnix callers, used
             only with `spawn.interceptFlatpakPortal` (`null`: such calls are
@@ -1777,7 +1800,7 @@ in
       };
 
     zypakPackage =
-      pkgOpt "zypakPackage" ../zypak/package.nix "flatnix.packages.\${system}.zypak"
+      pkgOpt "zypakPackage" ../zypak/package.nix "zypak/package.nix"
         "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md 6.1).";
 
     hostTheming = mkOption (

@@ -344,7 +344,10 @@ Two defaults are stricter than Flatpak:
 flatnix also does not trust what a package says about itself. It never takes
 host-escape grants (such as `flatpak-spawn --host` or write access to
 autostart and shell start-up files) from the Flathub database, and it adopts
-a Flathub entry only when the package's program names agree with it.
+a Flathub entry only when the package's program names agree with it. Some
+desktop shells serve several well-known names on one session-bus connection;
+a grant of one of those names reaches only that service's own objects
+([architecture §6.7](docs/architecture.md#67-d-bus-proxy)).
 
 [`docs/flatpak-comparison.md`](docs/flatpak-comparison.md) describes the
 threat model and every difference from Flatpak.

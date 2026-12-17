@@ -9,13 +9,24 @@
 use flatnix::context::parse_finish_args;
 use flatnix::profile::Profile;
 
+const USAGE: &str = "usage:
+  flatnix-profile-tool parse-finish-args [--] <arg>...
+  flatnix-profile-tool check-profile <profile.json>...
+  flatnix-profile-tool --version | --help
+
+  parse-finish-args  print the profile permissions the finish-args parse to (JSON)
+  check-profile      validate profiles, their store closure, seccomp filters and tools
+
+Profiles are built by flatnix-mkprofile (lib/mkprofile), not by this tool.
+";
+
 fn check_profile(files: &[String]) -> i32 {
     let mut bad = 0;
     for f in files {
         let p = match Profile::load(f) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{}", e);
+                flatnix::error(&e);
                 bad += 1;
                 continue;
             }
@@ -86,10 +97,10 @@ fn check_profile(files: &[String]) -> i32 {
             }
         }
         if errs.is_empty() {
-            println!("{}: ok", f);
+            flatnix::out::println(&format!("{}: ok", f));
         } else {
             for e in errs {
-                eprintln!("{}: {}", f, e);
+                flatnix::error(&format!("{}: {}", f, e));
             }
             bad += 1;
         }
@@ -102,35 +113,44 @@ fn check_profile(files: &[String]) -> i32 {
 }
 
 fn main() {
+    flatnix::set_program("flatnix-profile-tool");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(|s| s.as_str()) {
         Some("parse-finish-args") => {
             let rest: Vec<String> = args[1..].iter().filter(|a| a.as_str() != "--").cloned().collect();
             match parse_finish_args(&rest) {
                 Ok(c) => {
-                    println!("{}", serde_json::to_string_pretty(&c.to_profile()).unwrap_or_default());
+                    flatnix::out::println(&serde_json::to_string_pretty(&c.to_profile()).unwrap_or_default());
                     0
                 }
                 Err(e) => {
-                    eprintln!("flatnix-profile-tool: invalid finish-arg {}", e);
+                    flatnix::error(&format!("invalid finish-arg {}", e));
                     2
                 }
             }
         }
+        Some("check-profile") if args.len() < 2 => {
+            flatnix::error(&format!("check-profile needs at least one profile.json\n{}", USAGE));
+            2
+        }
         Some("check-profile") => check_profile(&args[1..]),
         Some("--version") => {
-            println!("flatnix-profile-tool {}", flatnix::VERSION);
+            flatnix::out::println(&format!("flatnix-profile-tool {}", flatnix::VERSION));
+            0
+        }
+        Some("--help" | "-h") => {
+            flatnix::out::print(USAGE);
             0
         }
         Some(cmd) => {
-            eprintln!(
-                "flatnix-profile-tool: unknown subcommand {:?}; wrappers and profiles are built by flatnix-mkprofile (lib/mkprofile)",
-                cmd
-            );
+            flatnix::error(&format!(
+                "unknown subcommand {:?}; wrappers and profiles are built by flatnix-mkprofile (lib/mkprofile)\n{}",
+                cmd, USAGE
+            ));
             2
         }
         None => {
-            eprintln!("usage: flatnix-profile-tool parse-finish-args [--] <arg>... | check-profile <profile.json>... | --version");
+            flatnix::error(USAGE.trim_end());
             2
         }
     };

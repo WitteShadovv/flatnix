@@ -141,6 +141,75 @@ A single-instance app, such as Firefox, that is already running receives a
 new launch's arguments over D-Bus. The new launch then exits 0 at once
 while the first instance keeps running, as with Flatpak.
 
+### An app fails when it asks for a bus name
+
+On the session bus, an app may own the names under its app ID
+(`<appId>.*`), its MPRIS name (`org.mpris.MediaPlayer2.<appId>.*`) and the
+names its permissions grant with `--own-name`. The D-Bus proxy refuses a
+request for any other name, exactly as under Flatpak:
+
+- `org.freedesktop.DBus.Error.ServiceUnknown` if the app may not see the
+  name. The proxy hides the name and answers as if the bus had no such
+  service.
+- `org.freedesktop.DBus.Error.AccessDenied` if the app may see or talk to
+  the name.
+
+An app that does not handle the error can exit at startup. Tray icons are
+the usual case. KDE's StatusNotifierItem specification names a tray item
+`org.kde.StatusNotifierItem-<pid>-<n>`, and some apps put their own name in
+place of the PID. Such an app often fails only when a tray is running,
+because it first checks for a StatusNotifierWatcher on the bus. Flathub
+builds of these apps either grant the name or are patched to use a name
+under the app ID.
+
+To find the name, run the app with the proxy's log and look for the refused
+request:
+
+```sh
+FLATNIX_LOG_DBUS=session <program> 2>&1 | grep -A1 'Filtering message due to arg0'
+```
+
+```text
+Filtering message due to arg0 org.kde.StatusNotifierItem-org.example.App-2, policy: 0 (required 3)
+*HIDDEN* (ping)
+```
+
+`required 3` means the app asked to own the name; `policy: 0` means it
+may not even see it.
+
+Grant the narrowest name that covers it:
+
+- The exact name: `--own-name=org.kde.StatusNotifierItem-2-1`. Inside its
+  sandbox the app always runs as PID 2 (bwrap's init is PID 1), under
+  Flatpak too, so a name built from the PID is the same at every start.
+- A name and every name below it: `--own-name=<prefix>.*`. The prefix ends
+  at a dot, so `--own-name=org.kde.StatusNotifierItem-org.example.*`
+  covers `org.kde.StatusNotifierItem-org.example.App-2`. A wildcard only
+  stands for whole name elements: `org.kde.StatusNotifierItem-*` is not a
+  valid grant, and the build rejects it.
+
+```nix
+security.flatnix.apps.<name>.permissions = [
+  "--own-name=org.kde.StatusNotifierItem-org.example.*"
+];
+```
+
+Do not grant `--own-name=org.kde.*` or `--socket=session-bus` for a tray
+icon. Owning a name also lets the app talk to it, and `org.kde.*` covers
+KWin's and Plasma's scripting interfaces, which run code on the host.
+`--socket=session-bus` removes the proxy altogether
+([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+
+Because sandboxed apps run as PID 2, two apps that ask for the same
+PID-based name, such as `org.kde.StatusNotifierItem-2-1`, compete for it,
+under Flatpak as well. Depending on the D-Bus library, the second request
+fails or waits in the queue; either way only the first app's tray icon
+shows. A name that contains the app's ID avoids this.
+
+The lasting fix belongs in the app: handle the error, and use a name under
+its app ID, or register the tray item by its unique connection name, which
+needs no grant.
+
 ## Debugging commands
 
 Each wrapped program is a two-line script that names its profile:
@@ -151,8 +220,19 @@ $ cat $(command -v gnome-text-editor)
 exec /nix/store/...-flatnix-run-.../bin/flatnix-run --profile /nix/store/.../share/flatnix/org.gnome.TextEditor.profile.json -- /nix/store/...-gnome-text-editor-.../bin/gnome-text-editor "$@"
 ```
 
+The modules install the `flatnix` command for inspecting installed apps:
+
+```sh
+flatnix list                                         # the flatnix apps installed for you
+flatnix info org.gnome.TextEditor                    # ref, package, profile path
+flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-permissions prints them
+flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
+flatnix report                                       # the report of the installed configuration
+```
+
 The launcher, `flatnix-run`, is the program named on the `exec` line. It is
-not installed on `PATH`; to call it, take it from the script:
+not installed on `PATH`; for the commands below that call it, take it from
+the script:
 
 ```sh
 alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
@@ -173,12 +253,6 @@ FLATNIX_LOG_DBUS=session,system,a11y gnome-text-editor
 
 # validate a profile
 flatnix-run --check-profile "$P"
-
-# the effective permissions, as flatpak info --show-permissions prints them
-flatnix-run --show-permissions org.gnome.TextEditor
-
-# can the app reach a host path? (hidden, read-only or read-write)
-flatnix-run --file-access ~/Documents org.gnome.TextEditor
 
 # why the build chose those permissions (Flathub match, layers, dropped grants)
 jq '.match, .permissions' "$P"
@@ -236,6 +310,12 @@ Both commands look the app ID up as `flatnix/<appId>.profile.json` in
 `share/flatnix` into the system and per-user profiles for this.
 `--profile "$P"` names a profile directly, which you need when two
 installed packages carry the same app ID. Both commands only read files.
+
+`flatnix info <appId> --show-permissions` and `--file-access <path>`, and
+the `flatpak` shim's `flatpak info --show-permissions` and
+`--file-access=<path>` for a flatnix app, print the same answers. They find
+the app in the app index (`/etc/flatnix/apps.json`), as the shim's
+`flatpak run` does; `flatnix info` then also looks in `$XDG_DATA_DIRS`.
 
 ## Comparing with Flatpak
 
