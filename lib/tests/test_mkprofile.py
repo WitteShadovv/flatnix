@@ -694,6 +694,95 @@ class Resolution(unittest.TestCase):
         self.assertEqual(p["dbCommit"], "a" * 64)
 
 
+class UpdateTrust(unittest.TestCase):
+    """docs/updates.md: the report's Flathub database lines and EOL notes."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def test_eol_notice(self):
+        from types import SimpleNamespace as NS
+
+        plan = NS(db=self.db)
+        g = NS(
+            passthrough=None, app_id="org.example.New", res={"eolRebasedFrom": "org.example.Old"}
+        )
+        self.assertEqual(
+            W.Plan.eol_notice(plan, g),
+            {"message": None, "rebasedFrom": "org.example.Old", "rebasedMessage": "renamed"},
+        )
+        # an end-of-life entry without a rebase
+        g = NS(passthrough=None, app_id="org.example.Old", res={"eolRebasedFrom": None})
+        self.assertEqual(W.Plan.eol_notice(plan, g), {"message": "renamed"})
+        g = NS(passthrough=None, app_id="org.example.Good", res={"eolRebasedFrom": None})
+        self.assertIsNone(W.Plan.eol_notice(plan, g))
+        g = NS(passthrough="excluded", app_id="org.example.Old", res={})
+        self.assertIsNone(W.Plan.eol_notice(plan, g))
+
+    def test_eol_report_flags(self):
+        from flatnix_mkprofile.cli import _row_lines, eol_flags
+
+        g = {
+            "appId": "org.example.New",
+            "method": "desktop-id",
+            "source": "flathub",
+            "eol": {"message": None, "rebasedFrom": "org.example.Old", "rebasedMessage": "renamed"},
+        }
+        (note,) = eol_flags(g)
+        self.assertIn("Flathub renamed org.example.Old to org.example.New", note)
+        self.assertIn("(end-of-life rebase: renamed)", note)
+        self.assertIn("~/.var/app/org.example.Old moves to ~/.var/app/org.example.New", note)
+        (note,) = eol_flags({"appId": "a.b.C", "eol": {"message": "gone"}})
+        self.assertTrue(note.startswith("NOTE: end-of-life on Flathub: gone"), note)
+        self.assertEqual(eol_flags({"appId": "a.b.C", "eol": None}), [])
+        self.assertEqual(
+            eol_flags({"appId": "a.b.C", "eol": {"message": "x"}, "passthrough": "x"}), []
+        )
+        row = {"package": "new-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn("Flathub renamed", "\n".join(_row_lines(row)))
+
+    def test_database_lines(self):
+        from flatnix_mkprofile.cli import database_json, database_lines
+
+        meta = os.path.join(FIXDB, "flathub-permissions.meta.json")
+        self.assertEqual(database_lines(None), [])
+        self.assertEqual(
+            database_lines({"meta": meta, "age": None}),
+            ["Flathub database: generated 2026-01-01T00:00:00Z"],
+        )
+        age = {
+            "days": 120,
+            "reference": "2026-05-01",
+            "referenceSource": "nixpkgs",
+            "maxDays": 90,
+            "stale": True,
+        }
+        lines = database_lines({"meta": meta, "age": age})
+        self.assertEqual(
+            lines[0],
+            "Flathub database: generated 2026-01-01T00:00:00Z; 120 days older than"
+            " 2026-05-01 (nixpkgs)",
+        )
+        self.assertIn("CHECK: older than security.flatnix.databaseMaxAgeDays = 90", lines[1])
+        lines = database_lines({"meta": meta, "age": age | {"days": 10, "stale": False}})
+        self.assertEqual(len(lines), 1)
+        lines = database_lines({"meta": meta, "age": age | {"days": -5, "stale": False}})
+        self.assertIn("; 5 days newer than 2026-05-01", lines[0])
+        lines = database_lines({"meta": meta, "age": {"days": None, "referenceSource": "none"}})
+        self.assertIn("age unknown", lines[0])
+        # an unreadable meta file does not break the report
+        self.assertIn("generated unknown", database_lines({"meta": "/nonexistent", "age": None})[0])
+        self.assertEqual(
+            database_json({"meta": meta, "age": None}),
+            {"generated": "2026-01-01T00:00:00Z", "age": None},
+        )
+
+
 class EnvAndPaths(unittest.TestCase):
     def test_env_prog_index(self):
         from flatnix_mkprofile.wrap import env_prog_index

@@ -9,6 +9,7 @@
 // Copyright © 2014-2019 Red Hat, Inc) as adapted by
 // docs/architecture.md 6.3 (sections A-P below).
 
+pub mod appdata;
 pub mod bwrap;
 pub mod cli;
 pub mod env;
@@ -1003,6 +1004,39 @@ fn prepare_full(
         }
     }
 
+    // eol-rebase data migration (run/appdata.rs, Flatpak's previous_ids):
+    // before the data dir is created, so an app that Flathub renamed finds
+    // the data it kept under its old ID.
+    let previous_app_id_dirs = match (&cli_st, &profile.match_.eol_rebased_from) {
+        (None, Some(old)) => {
+            let installs = flatpak_installations(&h.data_home);
+            let o = appdata::migrate(
+                &format!("{}/.var/app", h.home),
+                &app_id,
+                std::slice::from_ref(old),
+                !dry,
+                &|id| installed_flatpak(id, &installs).is_some(),
+            );
+            for w in &o.warnings {
+                crate::warn(w);
+            }
+            if let Some((from, to)) = &o.moved {
+                crate::warn(&format!(
+                    "{} was renamed {} on Flathub (end-of-life rebase): moved its data {} to {} and left a symlink",
+                    old, app_id, from, to
+                ));
+            }
+            for id in &o.skipped_foreign {
+                crate::debug(&format!(
+                    "eol-rebase: {} is installed as a Flatpak; its ~/.var/app/{} is neither moved nor shared",
+                    id, id
+                ));
+            }
+            o.expose
+        }
+        _ => Vec::new(),
+    };
+
     // Data dir (flatpak_ensure_data_dir).
     let app_dir_fd = if dry {
         None
@@ -1548,7 +1582,16 @@ fn prepare_full(
     // exports (flatpak_context_get_exports_full)
     let mut ex = Exports::new(export_guard(&h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    let (xdg_dirs_conf, home_access) = export_context(&ctx, &mut ex, &h, &special, &app_id_dir, is_cli, !dry);
+    let (xdg_dirs_conf, home_access) = export_context(
+        &ctx,
+        &mut ex,
+        &h,
+        &special,
+        &app_id_dir,
+        &previous_app_id_dirs,
+        is_cli,
+        !dry,
+    );
     if let Some(c) = &cli_st {
         // [+] The project root, read-write at its real path (C1 checked),
         // bound from the fd the checks ran on.
@@ -3446,12 +3489,15 @@ fn realpath_existing_prefix(path: &str) -> String {
 
 /// `flatpak_context_export` + the default dirs of
 /// `flatpak_context_get_exports_full`. Returns (xdg_dirs_conf, home_access).
+// flatpak_context_export's arguments, plus the cli and dry-run switches
+#[allow(clippy::too_many_arguments)]
 fn export_context(
     ctx: &Context,
     ex: &mut Exports,
     h: &Host,
     special: &BTreeMap<String, String>,
     app_id_dir: &str,
+    previous_app_id_dirs: &[String],
     is_cli: bool,
     do_create: bool,
 ) -> (String, bool) {
@@ -3637,6 +3683,13 @@ fn export_context(
         ex.add_path_assumed(FsMode::ReadWrite, app_id_dir);
     } else if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, app_id_dir) {
         log(FsMode::ReadWrite, app_id_dir, &e);
+    }
+    // the directories of the IDs the app was rebased from (run/appdata.rs;
+    // flatpak_context_export's extra_app_id_dirs)
+    for d in previous_app_id_dirs {
+        if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, d) {
+            log(FsMode::ReadWrite, d, &e);
+        }
     }
     // include_default_dirs
     let user_flatpak = std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home));

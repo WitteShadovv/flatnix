@@ -47,11 +47,11 @@ Sections are ordered by the highest priority they contain.
 
 ## Updates, identity and Flathub DB trust
 
-- [ ] **Permission-change visibility** — diff the reports of the old and new generation (or DB), list apps whose permissions changed, and offer an optional evaluation warning or assertion. This is the counterpart of Flatpak's "New permissions" prompt (P1, M) [FP `app/flatpak-cli-transaction.c:1264,1522`]
-- [ ] **DB staleness warning** — show `dbGenerated` in `report.txt` and warn when it is older than N days (P1, S) [`lib/mkprofile/flatnix_mkprofile/appid.py:226-228`]
-- [ ] **eol-rebase data migration** — when `eolRebasedFrom` is set and only `~/.var/app/<old>` exists, move it and leave a symlink, as Flatpak does. Otherwise a DB refresh can make an app's data look lost (P1, M) [FP `common/flatpak-run.c:3436-3512`]
-- [ ] **Verify Flathub DB provenance** — GPG-verify `summary.idx.sig`, checksum-verify the AppStream OSTree objects, and correct `db/README.md:29`, which overstates the checking (P2, M) [`db/scrape.py:258-328`]
-- [ ] **EOL notices** — show the `eol` message and `eolRebasedFrom` in the report (P2, S) [`wrap.py:1452-1453`]
+- [x] **Permission-change visibility** — per-generation permission manifests, a diff on activation and `flatnix-permissions-diff`, and an optional evaluation-time baseline check of the Flathub layer (`permissionChanges.*`). This is the counterpart of Flatpak's "New permissions" prompt, without the prompt (P1, M) [DONE: `feat/update-trust`; `docs/updates.md` §2; FP `app/flatpak-cli-transaction.c:1264,1522`]
+- [x] **DB staleness warning** — the report shows the generation date, and evaluation warns when the DB is older than `databaseMaxAgeDays` (90) against the nixpkgs date (P1, S) [DONE: `feat/update-trust`; `docs/updates.md` §1]
+- [x] **eol-rebase data migration** — when `eolRebasedFrom` is set and only `~/.var/app/<old>` exists, move it and leave a symlink, as Flatpak does; an installed Flatpak of the old ID is left alone (P1, M) [DONE: `feat/update-trust`; `launcher/src/run/appdata.rs`; FP `common/flatpak-run.c:3436-3512`]
+- [ ] **Verify Flathub DB provenance** — GPG-verify `summary.idx.sig` and checksum-verify the AppStream OSTree objects. `db/README.md` now states what is and is not verified (done in `feat/update-trust`) (P2, M) [`db/scrape.py:258-328`]
+- [x] **EOL notices** — the report shows the `eol` message and renames (`eolRebasedFrom`) (P2, S) [DONE: `feat/update-trust`; `docs/updates.md` §3]
 - [ ] **Use the `verified` and FLOSS flags** — show them in the report and offer an optional policy for unverified entries (P2, S) [`db/scrape.py:583`]
 - [x] **Document imperative-install coverage** — `nix profile`, `nix-env`, `nix run`, `nix shell` and raw store paths bypass flatnix (README Known gaps; `docs/security-tradeoffs.md` §5.5)
 - [ ] **`wrap` helper for imperative use** — optionally add a `nix run flatnix#wrap -- <installable>` helper (P3, S)

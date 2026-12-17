@@ -3947,6 +3947,23 @@ class Plan:
         out += [a for a in (prof.get("command") or {}).get("extraArgs", []) if a == "--no-sandbox"]
         return out
 
+    def eol_notice(self, g):
+        """The group's end-of-life data in the Flathub DB (docs/updates.md 3):
+        the `eol` message of its entry and, when Flathub renamed the app
+        (eol-rebase), the old ID and that entry's message. None when there
+        is neither."""
+        if g.passthrough or not g.app_id or not g.res:
+            return None
+        reb = g.res.get("eolRebasedFrom")
+        ent = self.db.entry(g.app_id) or {}
+        if not ent.get("eol") and not reb:
+            return None
+        out = {"message": ent.get("eol")}
+        if reb:
+            out["rebasedFrom"] = reb
+            out["rebasedMessage"] = (self.db.entry(reb) or {}).get("eol")
+        return out
+
     def manifest(self):
         groups = []
         for g in self.groups:
@@ -3970,6 +3987,7 @@ class Plan:
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
                 "broadGrants": list(g.broad_grants),
+                "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),

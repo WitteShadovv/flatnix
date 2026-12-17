@@ -323,6 +323,7 @@ GROUP_KEYS = (
     "passthrough",
     "escapeGrantsDropped",
     "broadGrants",
+    "eol",
     "userHomeGrants",
     "runtimeDirGrants",
     "innerSandboxDisabled",
@@ -400,6 +401,83 @@ def spawn_off_check(g, spawn):
     return "CHECK: Spawn access {} but Spawn is {}; its Spawn calls fail".format(
         g["spawn"], spawn.get("status") or "off"
     )
+
+
+def eol_flags(g):
+    """The report notes of a group whose Flathub entry is end-of-life or
+    was renamed (eol-rebase; docs/updates.md 3)."""
+    e = g.get("eol")
+    if not e or g.get("passthrough"):
+        return []
+    out = []
+    if e.get("rebasedFrom"):
+        out.append(
+            "NOTE: Flathub renamed {} to {} (end-of-life rebase{}); data in"
+            " ~/.var/app/{} moves to ~/.var/app/{} at the first launch".format(
+                e["rebasedFrom"],
+                g["appId"],
+                ": " + e["rebasedMessage"] if e.get("rebasedMessage") else "",
+                e["rebasedFrom"],
+                g["appId"],
+            )
+        )
+    if e.get("message"):
+        out.append(
+            "NOTE: end-of-life on Flathub: {}; its Flathub permissions are no"
+            " longer updated".format(e["message"])
+        )
+    return out
+
+
+def database_lines(db):
+    """The report's Flathub database lines (docs/updates.md 1): when the
+    DB was generated and, with the modules' reference date, how old it is.
+    `db`: {meta: path of flathub-permissions.meta.json, age: the modules'
+    databaseAge or None}, or None."""
+    if not db:
+        return []
+    meta = {}
+    try:
+        with open(db["meta"], encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    gen = meta.get("generated") or "unknown"
+    apps = (meta.get("counts") or {}).get("apps")
+    line = "Flathub database: generated {}{}".format(gen, f" ({apps} apps)" if apps else "")
+    age = db.get("age")
+    out = [line]
+    if age and age.get("days") is not None:
+        out[0] += "; {} days {} than {} ({})".format(
+            abs(age["days"]),
+            "older" if age["days"] >= 0 else "newer",
+            age["reference"],
+            age["referenceSource"],
+        )
+        if age.get("stale"):
+            out.append(
+                "    (CHECK: older than security.flatnix.databaseMaxAgeDays = {}: update"
+                " the flatnix input, e.g. `nix flake update flatnix`, or refresh the"
+                " database, see db/README.md)".format(age["maxDays"])
+            )
+    elif age is not None:
+        out[0] += "; age unknown (no reference date: {})".format(
+            age.get("referenceSource") or "none"
+        )
+    return out
+
+
+def database_json(db):
+    """report.json's `database`: the generation time and the age data."""
+    if not db:
+        return None
+    gen = None
+    try:
+        with open(db["meta"], encoding="utf-8") as f:
+            gen = json.load(f).get("generated")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {"generated": gen, "age": db.get("age")}
 
 
 def user_home_check(grants):
@@ -618,6 +696,7 @@ def _row_lines(r, spawn=None):
                     else ""
                 )
             )
+        flags += eol_flags(g)
         if g.get("dynamicLauncher") and not g.get("passthrough"):
             # architecture.md 6.7: opt-in per app
             flags.append(
@@ -669,6 +748,8 @@ def cmd_report(argv):
     sections = attrs["flatnix"].get("sections") or []
     # the module's Spawn availability (docs/spawn.md 2.4), or None
     spawn = attrs["flatnix"].get("spawn")
+    # the Flathub DB's generation and age (docs/updates.md 1), or None
+    database = attrs["flatnix"].get("database")
     out = attrs["outputs"]["out"]
     rows = [_report_row(e) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
@@ -774,6 +855,7 @@ def cmd_report(argv):
             {
                 "schemaVersion": 1,
                 "spawn": spawn,
+                "database": database_json(database),
                 "packages": rows,
                 "broadGrants": broad,
                 "userHomeGrants": user_home,
@@ -789,10 +871,11 @@ def cmd_report(argv):
     with open(os.path.join(out, "report.txt"), "w") as f:
         if spawn is not None:
             f.write(
-                "Spawn: {}\n\n".format(
-                    spawn.get("status") or ("on" if spawn["available"] else "off")
-                )
+                "Spawn: {}\n".format(spawn.get("status") or ("on" if spawn["available"] else "off"))
             )
+        f.write("".join(x + "\n" for x in database_lines(database)))
+        if spawn is not None or database:
+            f.write("\n")
         for r in rows:
             f.write("".join(x + "\n" for x in _row_lines(r, spawn)))
         # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):

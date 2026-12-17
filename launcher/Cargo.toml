@@ -23,6 +23,12 @@ path = "src/bin/flatnix-run.rs"
 name = "flatnix-profile-tool"
 path = "src/bin/flatnix-profile-tool.rs"
 
+# Permission changes between two generations (docs/updates.md 2); also
+# writes the generations' permission manifests at build time.
+[[bin]]
+name = "flatnix-permissions-diff"
+path = "src/bin/flatnix-permissions-diff.rs"
+
 # flatpak-portal's FLATPAK program: Spawn sub-sandboxes (docs/spawn.md).
 [[bin]]
 name = "flatnix-spawn"

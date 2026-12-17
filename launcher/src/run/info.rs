@@ -100,7 +100,9 @@ pub fn render_permissions(ctx: &Context) -> String {
 /// path `target` (relative paths are taken from the working directory, as
 /// Flatpak does): `hidden`, `read-only` or `read-write`. Like Flatpak's, the
 /// answer covers the filesystem permissions and the app's own data
-/// directory (`~/.var/app/<id>`), plus flatnix's `extraBinds`; not the
+/// directory (`~/.var/app/<id>`), plus flatnix's `extraBinds` and the
+/// previous data directories of a renamed app (which Flatpak's leaves
+/// out, though its launches expose them too); not the
 /// read-only Nix store paths the app runs from, nor portal (document)
 /// access.
 fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Result<&'static str> {
@@ -119,7 +121,24 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     let mut ex = Exports::new(export_guard(h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
     let app_id_dir = format!("{}/.var/app/{}", h.home, profile.app_id);
-    export_context(ctx, &mut ex, h, &special, &app_id_dir, false, false);
+    // [+] The directories of the ID Flathub renamed the app from, which a
+    // launch exposes read-write (run/appdata.rs; docs/updates.md 3.2).
+    // `flatpak info --file-access` leaves them out; a launch does not.
+    let previous = match &profile.match_.eol_rebased_from {
+        Some(old) => {
+            let installs = flatpak_installations(&h.data_home);
+            appdata::migrate(
+                &format!("{}/.var/app", h.home),
+                &profile.app_id,
+                std::slice::from_ref(old),
+                false,
+                &|id| installed_flatpak(id, &installs).is_some(),
+            )
+            .expose
+        }
+        None => Vec::new(),
+    };
+    export_context(ctx, &mut ex, h, &special, &app_id_dir, &previous, false, false);
     let mut mode = ex.path_get_mode(&target);
     // extraBinds are mounted after the exports (prepare_full): a bind of a
     // path to itself decides for what is below it; a bind elsewhere adds a

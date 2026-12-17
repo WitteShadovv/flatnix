@@ -821,6 +821,12 @@ let
         report = map entry packages;
         # { available; status; } of the module (docs/spawn.md 2.4), or null
         spawn = cfg.spawn or null;
+        # docs/updates.md 1: when the DB was generated; with the modules,
+        # its age against the nixpkgs date (modules/wrap.nix databaseAge)
+        database = {
+          meta = "${database}/share/flatnix/flathub-permissions.meta.json";
+          age = cfg.databaseAge or null;
+        };
         sections = map (s: {
           inherit (s) label;
           path = "${s.report}";

@@ -12,7 +12,8 @@
 #   eval-home-manager-standalone  homeManagerConfiguration with the module:
 #                                 wrapped packages, no warnings or failed
 #                                 assertions, nix-store tool set.
-#   home-manager-standalone       the standalone activationPackage builds.
+#   home-manager-standalone       the standalone activationPackage builds, with
+#                                 its permission manifest (docs/updates.md 2).
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
@@ -271,7 +272,17 @@ in
     ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
 
-  home-manager-standalone = standalone.activationPackage;
+  # The activation package builds, with the generation's permission
+  # manifest and its comparison on activation (docs/updates.md 2).
+  home-manager-standalone =
+    let
+      g = standalone.activationPackage;
+    in
+    pkgs.runCommand "flatnix-home-manager-standalone" { } ''
+      grep -q '"org.gnome.Calculator"' ${g}/flatnix-permissions.json
+      grep -qF 'flatnix-permissions-diff --activation "$oldGenPath" "$newGenPath"' ${g}/activate
+      ln -s ${g} $out
+    '';
 
   # The NixOS report with the Home Manager user's section: the launcher
   # entry is sandboxed as gnome-calculator (org.gnome.Calculator).

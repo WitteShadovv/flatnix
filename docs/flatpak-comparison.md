@@ -126,8 +126,8 @@ context, X11 cookie filtering, the instance layout and the portal identity
 - Background and DynamicLauncher portals next to a system Flatpak unless
   the `flatpak` shim is enabled there (`flatpakShim.enable = true`);
 - `flatpak run` per-launch options and `--devel`;
-- permission-change prompts on update;
-- eol-rebase data migration;
+- permission-change prompts on update (flatnix shows the changes on
+  activation and with `flatnix-permissions-diff` instead; `docs/updates.md`);
 - dconf binds and theme extensions;
 - parental controls.
 
@@ -241,12 +241,12 @@ probe/VM tests cited, not by long field exposure.
 | `uninstall --delete-data` | removes `~/.var/app/<id>` | MISSING | | |
 | `--unused`, `pin`, `mask` | yes | BY DESIGN via Nix | GC, GC roots, pinning a nixpkgs version. | |
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |
-| permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream: the weekly DB PR lists changed apps for review. Users get the change silently on a flake bump. | `.github/workflows/db-update.yml`; `FP:app/flatpak-cli-transaction.c:1264,1522` |
+| permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream: the weekly DB PR lists changed apps for review. Users: activation lists the sandboxes a new generation widens or narrows, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline (`permissionChanges.baseline`) warns or fails on Flathub permission changes. There is no interactive prompt. | `launcher/src/permdiff.rs`; `docs/updates.md` §2; `FP:app/flatpak-cli-transaction.c:1264,1522` |
 | rollback | `update --commit` per ref | BETTER (atomic) | NixOS/HM generations roll back apps, wrappers and the DB together. | |
 | payload signatures | GPG on commits and summary | BY DESIGN via Nix | narinfo signatures, `trusted-public-keys`. | README Binary cache |
-| integrity of the Flathub DB | n/a | PARTIAL | Subsummaries are sha256-checked. `summary.idx.sig` is not GPG-verified. AppStream objects are not checksum-verified (contrary to `db/README.md:29`). A human reviews each refresh PR. | `db/scrape.py:258-328` |
-| freshness | live | PARTIAL | A weekly reviewed snapshot. `dbGenerated` is recorded but not reported, and there is no staleness warning. | `mkp/appid.py:226-228` |
-| EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | PARTIAL | IDs are mapped, but no warning is shown and no data is migrated, so data can seem lost after a DB refresh. | `mkp/appid.py:304-332`; `FP:common/flatpak-run.c:3436-3512` |
+| integrity of the Flathub DB | n/a | PARTIAL | Subsummaries are sha256-checked. `summary.idx.sig` is not GPG-verified. AppStream objects are not checksum-verified (`db/README.md`, "What is verified"). A human reviews each refresh PR. | `db/scrape.py:258-328` |
+| freshness | live | PARTIAL | A weekly reviewed snapshot. The report shows its generation date, and evaluation warns when it is more than `databaseMaxAgeDays` (90) days older than nixpkgs. | `modules/wrap.nix` `databaseAgeWith`; `docs/updates.md` §1 |
+| EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | EXACT (migration), DIFFERENT (notices) | IDs are mapped. The report shows EOL and rename notices, and `~/.var/app/<old>` is moved and symlinked at launch. An installed Flatpak of the old ID is left alone. | `launcher/src/run/appdata.rs`; `FP:common/flatpak-run.c:3436-3512` |
 | verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:583` |
 | extensions (GL, codecs, locale, Debug, themes) | runtime extensions | PARTIAL | Nix closures cover most. There are no theme or Debug extensions. | arch §7 |
 | software centres, libflatpak | GNOME Software, Discover | MISSING | Flatseal and software centres cannot see flatnix apps. | rm2:400-405 |
@@ -344,7 +344,8 @@ probe/VM tests cited, not by long field exposure.
 - Coverage: every Flatpak-installed app is sandboxed. flatnix misses
   imperative Nix installs, `programs.*.package`, raw store paths, excludes
   and desktop components.
-- Permission-change prompt on update; EOL warnings and data migration.
+- Permission-change prompt on update (flatnix shows the changes on
+  activation and with `flatnix-permissions-diff`, without a prompt).
 - Compatibility for 32-bit apps on 64-bit hosts (`PER_LINUX32`, multiarch by
   app arch). This is not a seccomp weakness.
 - Parental controls (malcontent).
