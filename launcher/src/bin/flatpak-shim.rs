@@ -13,8 +13,10 @@
 // entry, a `run --command=…` line must be one the portals wrote for the
 // requested app. An app id that is also an installed Flatpak goes to the
 // real flatpak.
-// Without a real flatpak, `ps` and `kill` of flatnix instances are answered
-// here and the rest exits 127.
+// `flatpak info <flatnix app id>` is answered here (inspect.rs), as `run`
+// would be run here. Without a real flatpak, `list` (the flatnix apps), and
+// `ps` and `kill` of flatnix instances are answered here too, and the rest
+// exits 127.
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -22,6 +24,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flatnix::inspect;
 use flatnix::shim::{self, Config, Invocation, Lookup, EXIT_NOT_FOUND, EXIT_REFUSED};
 
 const ME: &str = "flatpak (flatnix shim)";
@@ -51,6 +54,26 @@ extern "C" fn record_sigpipe() {
 #[used]
 #[link_section = ".init_array"]
 static RECORD_SIGPIPE: extern "C" fn() = record_sigpipe;
+
+/// Write what the shim answers itself to stdout. A closed pipe ends the
+/// shim as it would end flatpak: by SIGPIPE, unless the caller ignored it
+/// (then quietly).
+fn emit(s: &str) {
+    match flatnix::out::write_stdout(s) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+            if !SIGPIPE_IGNORED.load(Ordering::Relaxed) {
+                // SAFETY: signal(2) and raise(3) with a valid signal.
+                unsafe {
+                    libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                    libc::raise(libc::SIGPIPE);
+                }
+            }
+            std::process::exit(0);
+        }
+        Err(e) => flatnix::out::exit_on_error(&e),
+    }
+}
 
 /// Exec `prog` with `args` (and `arg0` as argv[0] instead of `prog`).
 fn exec(prog: &str, arg0: Option<&str>, args: &[OsString]) -> ! {
@@ -167,9 +190,52 @@ fn main() {
                 Lookup::NotFlatnix => pass(&format!("{} is not an installed flatnix app", req.app_id)),
             }
         }
+        Invocation::Info(args) => {
+            let Some(app_id) = inspect::info_app_id(&args) else {
+                pass("`info` without a flatnix app id is not handled");
+            };
+            let user = shim::user_name();
+            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+            match shim::lookup(&cfg, &app_id, user.as_deref(), &mut warn) {
+                Lookup::Found(path, profile) => {
+                    // as for `run`: an installed Flatpak of the same id is
+                    // the real flatpak's
+                    if real.is_some() && shim::installed_flatpak(&app_id, dirs.data_home.as_deref()).is_some() {
+                        pass("unreachable");
+                    }
+                    let req = match inspect::parse_info("flatpak", &args) {
+                        Ok(r) => r,
+                        Err(e) => die(1, &e),
+                    };
+                    match inspect::info(&req, &path, &profile) {
+                        Ok(out) => emit(&out),
+                        Err(e) => die(e.code, &e.msg),
+                    }
+                }
+                Lookup::Refused(e) => die(EXIT_REFUSED, &e),
+                Lookup::NotFlatnix => pass(&format!("{} is not an installed flatnix app", app_id)),
+            }
+        }
+        Invocation::List(args) if real.is_none() => {
+            let cols = match inspect::parse_list("flatpak", &args) {
+                Ok(c) => c,
+                Err(e) => die(1, &e),
+            };
+            let user = shim::user_name();
+            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+            let out = inspect::list(
+                &cfg.indexes,
+                &cfg.store_dir,
+                user.as_deref(),
+                &cols,
+                std::io::stdout().is_terminal(),
+                &mut warn,
+            );
+            emit(&out);
+        }
         Invocation::Ps(args) if real.is_none() => {
             match shim::ps(&args, &runtime_dir(), std::io::stdout().is_terminal()) {
-                Ok(out) => print!("{}", out),
+                Ok(out) => emit(&out),
                 Err(e) => die(1, &e),
             }
         }
@@ -179,6 +245,6 @@ fn main() {
                 die(1, &e);
             }
         }
-        _ => pass("only `run` of flatnix apps, `ps` and `kill` are handled without one"),
+        _ => pass("only `run` and `info` of flatnix apps, `list`, `ps` and `kill` are handled without one"),
     }
 }

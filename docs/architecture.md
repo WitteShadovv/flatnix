@@ -1940,6 +1940,19 @@ D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
 `vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
+The flake check `proxy-parity` (`tests/proxy_parity.py`) holds the rules to
+Flatpak's. For every app and architecture of the Flathub database it
+computes Flatpak's proxy argv from Flatpak's source and compares it with
+the argv the launcher prints for the app's Flathub base layer. The only
+differences it accepts are the escape grants and sockets that flatnix does
+not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
+and the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in)).
+It then runs the real proxy with both argvs for a sample of apps, and
+every probe name must get the same reply to `RequestName`, `NameHasOwner`
+and a method call. Like Flatpak, the launcher grants no bus name beyond
+these rules: an app that asks for a name outside them gets the error it
+gets under Flatpak ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+
 [+] **DynamicLauncher is opt-in per app.** flatnix blocks it by default as
 defence in depth: with it, an app can add menu entries that run
 `flatpak run` of itself. An app opts in with `options.dynamicLauncher`
@@ -2077,6 +2090,7 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   The document portal's own permission check for `AS_NEEDED_BY_APP` exports
   (FileChooser) asks the *installed Flatpak* of that app ID
   (`flatpak info --file-access`, metadata fallback), not the flatnix profile.
+  Without such a Flatpak, the `flatpak` shim answers from the profile.
   If a Flathub copy with broader filesystem access is installed, the portal
   may return a raw host path that the flatnix sandbox cannot open; it can
   never grant more than the flatnix profile mounts. A file `--file-forwarding` argument between `@@`
@@ -2105,7 +2119,18 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   shares, sockets, devices and features, lowered or hidden filesystems,
   lowered bus policies, hidden USB devices. A grant in an override file
   never widens a flatnix sandbox, because an app with home access could
-  write the file. Each applied restriction is reported on stderr.
+  write the file. Conditional permissions are compared by what they can
+  evaluate to, not by their spelling: the result keeps only conditions
+  that both the profile and the override have, and an unconditional grant
+  can become conditional. So `devices=!all;if:all:true;` over
+  `if:all:!has-input-device` leaves `all` off, where Flatpak, which
+  applies grants, would turn it on. The `x11` that `fallback-x11` allows is
+  narrowed as well, so removing `fallback-x11` from `x11;fallback-x11;`
+  does not leave `x11` on under Wayland. The X11 policy is applied before
+  the override files as well as after them, so the files narrow the
+  context a launch would get without them: `!wayland` does not undo the
+  `fallback-x11` the policy made of a runtime override's `x11`. Each
+  applied restriction is reported on stderr.
 
   **A broken override file aborts the launch** (exit 125, naming the file
   and the line), so that a restriction in it (`shared=!network;`) is never

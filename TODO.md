@@ -167,8 +167,8 @@ are ordered by the highest priority they contain.
   and the shim, where they do not weaken the declarative policy (`parse`
   in `launcher/src/bin/flatnix-run.rs`). (P2, M)
 - [ ] **Document portal file access**: the FileChooser check asks the
-  installed Flatpak of the same app ID, not flatnix. Provide a flatnix
-  answer
+  installed Flatpak of the same app ID, not flatnix (without one, the
+  `flatpak` shim answers). Provide a flatnix answer in that case too
   ([security-tradeoffs.md 6.4](docs/security-tradeoffs.md#64-the-document-portal-asks-the-installed-flatpak)).
   (P2, M)
 - [ ] **Global permissions option**: `security.flatnix.overrides`,
