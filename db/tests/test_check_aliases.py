@@ -857,6 +857,29 @@ class RunTest(Tmp):
         self.assertLessEqual(len(short), 3000)
         self.assertIn("more rows", short)
 
+    def test_markdown_details_are_inert(self):
+        # Details quote Flathub's EOL text, nixpkgs homepages and aliases.nix:
+        # in the database update's pull request they must not mention
+        # anyone, load images or render HTML.
+        hostile = "see @someone ![x](https://e.invalid/p.png) <img src=x> `a` | b\nc"
+        entries = [
+            {
+                "table": "byPname",
+                "key": "k",
+                "target": "org.example.App",
+                "status": "error",
+                "checks": {"flathub": {"status": "error", "detail": hostile}},
+            }
+        ]
+        sources = {"flathub": {"kind": "db", "generated": "x"}, "nixpkgs": []}
+        md = ca.format_markdown(entries, sources, False)
+        row = [ln for ln in md.splitlines() if ln.startswith("| error |")][0]
+        cell = row.split(" | flathub | ", 1)[1].rstrip(" |")
+        self.assertTrue(cell.startswith("`") and cell.endswith("`"), cell)
+        self.assertNotIn("`", cell[1:-1])
+        self.assertNotIn("\n", cell)
+        self.assertIn("\\|", cell)
+
     def test_main_exit_codes(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):

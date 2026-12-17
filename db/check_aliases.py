@@ -1620,6 +1620,15 @@ def md_escape(s):
     return s.replace("|", "\\|").replace("\n", " ")
 
 
+def md_code(s):
+    """A code span: details quote Flathub, nixpkgs and aliases.nix text,
+    which must not mention anyone, load images or render HTML in the
+    database update's pull request."""
+    if not s:
+        return ""
+    return "`" + md_escape(s.replace("`", "'")) + "`"
+
+
 def format_markdown(entries, sources, verbose, limit=MARKDOWN_LIMIT):
     head = [
         "### Alias check",
@@ -1637,7 +1646,7 @@ def format_markdown(entries, sources, verbose, limit=MARKDOWN_LIMIT):
     lines = ["| status | table | key | target | check | detail |", "|---|---|---|---|---|---|"]
     for st, table, key, target, check, detail in rows:
         lines.append(
-            f"| {st} | {table} | `{md_escape(key)}` | `{target}` | {check} | {md_escape(detail)} |"
+            f"| {st} | {table} | `{md_escape(key)}` | `{target}` | {check} | {md_code(detail)} |"
         )
     text = "\n".join(head)
     shown = 0
