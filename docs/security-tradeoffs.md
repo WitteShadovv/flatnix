@@ -260,11 +260,22 @@ Options are under `security.flatnix`.
   It can log their keystrokes, read their windows and inject input.
 - **Risk.** Security: keeping X11 for an X11-only client is not a
   boundary. A package that declares X11 and ships an X11-only program keeps
-  the X11 it declared, as under Flatpak. Breakage: an app that declares
-  Wayland but needs X11 has no window on a Wayland session. Examples are
-  Java apps, Python apps with Tk, the Steam client, apps that select X11 in
-  their own environment, and toolkits or native libraries downloaded at run
-  time.
+  the X11 it declared, as under Flatpak. For an app that shares the
+  network, withholding X11 holds only while Landlock's abstract-socket
+  scope applies (1.2): Linux 6.12 or later, Landlock in `lsm=`, and a
+  `bwrap` that is not setuid. Without it the X server's abstract socket
+  `@/tmp/.X11-unix/X<n>` stays reachable, and the launcher only warns. An
+  X server that accepts local clients without a cookie (wlroots' Xwayland)
+  then gives the app full X11 access. Only `x11 = "deny"` and
+  `landlock = "require"` refuse to start in that case. An app that keeps
+  X11 and shares the network gets only the signal scope, so none of its
+  abstract sockets are scoped, as under Flatpak. That covers 584 of the
+  908 X11-only Flathub apps, plus those of the 233 apps with `wayland` and
+  `x11` that the build shows to be X11-only clients. Breakage: an app that
+  declares Wayland but needs X11 has no window on a Wayland session.
+  Examples are Java apps, Python apps with Tk, the Steam client, apps that
+  select X11 in their own environment, and toolkits or native libraries
+  downloaded at run time.
 - **Default.** `wayland-preferred`. In the database snapshot, 1141 Flathub
   apps get X11 on a Wayland session under Flatpak. Under this policy the
   908 X11-only apps still do, plus those of the 233 apps with `wayland` and
@@ -280,11 +291,34 @@ Options are under `security.flatnix`.
   `"wayland-preferred"`, which overrides the detection. Set `x11 = "deny"`
   globally if you run no X11 app at all.
 - **Recommended.** The default, plus `apps.<name>.x11 = "flatpak"` only for
-  apps that need it (Steam, see 7.2).
+  apps that need it (Steam, see 7.2). For apps with the network the policy
+  also needs Landlock:
+
+  ```nix
+  security.flatnix = {
+    x11 = "wayland-preferred";
+    # needs Linux 6.12 or later with landlock in security.lsm (the NixOS default)
+    landlock = "require";
+    apps.steam.x11 = "flatpak"; # with the rest of 7.2
+  };
+  ```
+
+  The default `landlock = "auto"` gives the same protection where the
+  kernel supports Landlock. Where it does not, `auto` starts apps with a
+  warning and `"require"` refuses to start any app (exit 126).
 - **Evidence.** [X11 policy](flatpak-comparison.md#x11-policy) in the
   Flatpak comparison; [Apps that need X11](apps.md#apps-that-need-x11);
-  [wayland-only.md §2.6](wayland-only.md#26-x11-client-detection). Checks:
-  `vm-x11-policy`, `lib/tests/test_mkprofile.py`.
+  [wayland-only.md §2.6](wayland-only.md#26-x11-client-detection);
+  [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping).
+  Checks: `vm-x11-policy`, `lib/tests/test_mkprofile.py`; `vm-landlock`
+  (a network app without X11 gets `EPERM` on the X server's abstract
+  socket, and the same app with `landlock = "off"` reaches it; an app
+  granted X11 with the network gets only the signal scope, and X11 works;
+  `x11 = "deny"` with `landlock = "off"` warns); `vm-landlock-unavailable`
+  (without Landlock a network app under `wayland-preferred` with a local
+  `DISPLAY` starts with the warning, and an `x11 = "deny"` app with the
+  network exits 126); the unit test `withheld_x11_reachable` in
+  `launcher/src/run/landlock.rs`.
 
 ### 2.2 X11 over TCP
 

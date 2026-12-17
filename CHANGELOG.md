@@ -719,6 +719,13 @@ Hardening against hostile packages:
   covers one of these names is refused at launch. `org.Cinnamon` and
   `org.cinnamon.Muffin.RemoteDesktop` join the bus names that are not
   taken from Flathub.
+- The X11 policy documentation
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
+  the configuration guide, the `x11` option description) says that
+  withholding X11 from an app with the network depends on Landlock, that
+  without it the launcher only warns, and that apps which keep X11 and
+  have the network get only the signal scope. The recommended
+  configuration adds `landlock = "require"` with its kernel requirement.
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
