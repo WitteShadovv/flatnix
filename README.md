@@ -287,8 +287,9 @@ entries`, with all their `Exec` lines.
   directories, `~/.var/app/<appid>`, the document portal and
   `--file-forwarding`.
 - Wayland security-context-v1 (engine `org.flatpak`). When the compositor
-  lacks it, flatnix falls back to the raw socket, as Flatpak does; the
-  `require` option refuses to start instead.
+  lacks it, flatnix falls back to the raw socket, as Flatpak does, and
+  warns when that socket offers privileged globals such as screen capture
+  or input injection; the `require` option refuses to start instead.
 
 ### Deliberately different
 
@@ -1430,7 +1431,9 @@ neither sound nor the microphone, add `"--nosocket=pulseaudio"`.
 **Wayland.** Leave `security.flatnix.wayland.securityContext` at `"auto"`,
 or set it to `"require"` so that apps refuse to start without the security
 context. With it, the compositor gets the app ID from the launcher, not
-from `/.flatpak-info`.
+from `/.flatpak-info`. On a compositor without the protocol, `"auto"`
+prints a warning at launch that names the privileged globals (screen
+capture, clipboard, input injection, ...) the app gets on the raw socket.
 
 ### Reading the report
 

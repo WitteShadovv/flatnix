@@ -1927,10 +1927,15 @@ then calls `create_listener(listen_fd, close_fd=<sync write end>)`,
 done **in-process** (Rust `wayland-client`); there is no helper binary.
 `profile.tools.waylandSecurityContext` is `"builtin"`. Fallback when the
 global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
+Unlike Flatpak, `auto` then warns once per launch when the compositor's
+registry, already read for the bind attempt, offers privileged globals
+(`PRIVILEGED_GLOBALS`, protocol names only), and names them
+(security-tradeoffs.md 2.3).
 `options.waylandSecurityContext = "require"` turns the fallback into an
 error. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
-and with weston (no protocol: the fallback). The sandbox engine name is `org.flatpak`,
+and with weston and cage (no protocol: the fallback; cage offers
+privileged globals, so `auto` warns there, `vm-wayland`). The sandbox engine name is `org.flatpak`,
 not `org.flatnix`, so that compositors apply their Flatpak policy.
 
 ### 6.9 X11

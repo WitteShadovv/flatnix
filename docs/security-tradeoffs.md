@@ -302,14 +302,51 @@ process running as your user are trusted.
   Compositors that identify such clients by
   `/proc/<pid>/root/.flatpak-info` can be misled by an app with
   `allowUserNamespaces` (1.1).
-- **Default.** `auto`.
+- **Default.** `auto`. Under `auto`, when the launcher falls back to the
+  raw socket and that socket offers privileged globals, it prints one
+  warning per launch (stderr, and so the journal for launches from the
+  desktop) that names them:
+  `compositor has no wp_security_context_v1: <app ID> gets the raw Wayland
+  socket, with zwlr_screencopy_manager_v1, ... (see
+  docs/security-tradeoffs.md 2.3)`. The globals it looks for are a fixed
+  list of protocol names in the launcher (`launcher/src/run/wayland.rs`,
+  `PRIVILEGED_GLOBALS`): screen and window capture, clipboard access
+  without focus, virtual keyboard and pointer, input method, layer shell,
+  session lock, listing and controlling other windows, and output
+  configuration, power and gamma, with their KDE and Hyprland
+  equivalents. Globals that sway also hides but that give no such
+  capability (`zxdg_output_manager_v1`, keyboard-shortcuts inhibit,
+  transient seats, workspaces, DRM leases) are not named. `require` does
+  not warn, because it refuses to start instead. `off` does not warn
+  either: the launcher does not ask the compositor, because you chose the
+  raw socket yourself.
 - **Who is affected.** Users of compositors without
-  `wp_security_context_v1`.
+  `wp_security_context_v1`. On wlroots compositors without it (cage, and
+  others built on wlroots that do not create the manager) the warning
+  appears on every launch of an app with Wayland access. GNOME's mutter
+  and Weston offer none of the listed globals on the raw socket, so their
+  users see no warning: there the raw socket gives the app nothing that a
+  security context would have hidden. The warning also covers Spawn
+  sub-sandboxes, which set up Wayland the same way.
 - **How to decide / Recommended.** Use a compositor that supports it;
-  `"require"` makes apps refuse to start without it.
+  `"require"` makes apps refuse to start without it. If the warning
+  appears, the app can capture the screen, read the clipboard or inject
+  input through the globals it names. Either switch to a compositor with
+  `wp_security_context_v1`, set `"require"` (the app then refuses to start
+  on that compositor), or accept the exposure for that compositor; the
+  warning goes away by itself when the compositor gains the protocol.
 - **Evidence.** README Identical to Flatpak; `vm-wayland` ("sandboxed
   client: security context, privileged globals hidden", "control: the raw
-  socket (waylandSecurityContext = off) shows everything").
+  socket (waylandSecurityContext = off) shows everything", "auto under
+  sway: security context, no raw-socket warning", "compositor without
+  wp_security_context_v1 (cage): auto warns, naming the exposed globals":
+  under headless cage `auto` binds the raw socket and the warning names
+  exactly the privileged globals the sandboxed `wayland-info` sees,
+  `require` refuses without a warning and `off` stays silent). Unit tests
+  in `launcher/src/run/wayland.rs`: a sway-like global list warns and names
+  its privileged globals, mutter-like and Weston lists do not, ordinary
+  globals are never flagged, and the table covers every global
+  `vm-wayland` requires sway to hide.
 
 ---------------------------------------------------------------------------
 ## 3. Portals and process creation

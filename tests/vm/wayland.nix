@@ -14,6 +14,13 @@
 #   * control: the same profile with waylandSecurityContext = "off" (raw
 #     compositor socket) sees exactly the host's globals, so the difference
 #     comes from the security context and nothing else;
+#   * the raw-socket warning (security-tradeoffs.md 2.3): with "require" and
+#     with "auto" under sway (which has the protocol) flatnix-run prints
+#     none; under a second compositor without the protocol (headless cage,
+#     which offers screencopy, virtual input, foreign-toplevel and output
+#     management), "auto" runs the app on the raw socket and warns, naming
+#     exactly the privileged globals the app then sees; "require" refuses to
+#     start without the warning; "off" stays silent;
 #   * a sandboxed window carries the context's metadata in sway's IPC tree:
 #     sandbox_engine "org.flatpak", sandbox_app_id = the app ID and
 #     sandbox_instance_id = the live flatnix instance;
@@ -94,6 +101,8 @@ in
       WIN_BIN = f"{SW}/flatnix-vmtest-wl-window"
       DATE_BIN = f"{SW}/flatnix-vmtest-wl-date"
       SWAYMSG = "${pkgs.sway}/bin/swaymsg"
+      CAGE = "${pkgs.cage}/bin/cage"
+      RAW_WARNING = "gets the raw Wayland socket"
 
       # sway 1.12 sway/server.c is_privileged(): hidden from every client that
       # connected through a security-context listener.
@@ -115,6 +124,12 @@ in
           "zwlr_virtual_pointer_manager_v1", "zwlr_layer_shell_v1", "zwlr_foreign_toplevel_manager_v1",
       }
       ORDINARY = {"wl_compositor", "wl_shm", "wl_seat", "xdg_wm_base", "wl_data_device_manager"}
+      # in PRIVILEGED (sway hides them) but give no capability over the
+      # session, so the raw-socket warning leaves them out (wayland.rs)
+      NOT_WARNED = {
+          "wp_security_context_manager_v1", "zxdg_output_manager_v1", "zwp_keyboard_shortcuts_inhibit_manager_v1",
+          "ext_transient_seat_manager_v1", "ext_workspace_manager_v1", "wp_drm_lease_device_v1",
+      }
 
 
       def wl_globals(out: str) -> set[str]:
@@ -139,11 +154,28 @@ in
               check(not missing, f"sway does not offer {sorted(missing)} to the host; the test would prove nothing")
               machine.log(f"host globals: {len(host)}, privileged: {sorted(host & PRIVILEGED)}")
 
+          def with_mode(mode: str) -> str:
+              out = f"/tmp/wl-{mode}.profile.json"
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  f"p[\"options\"][\"waylandSecurityContext\"]=sys.argv[3]; json.dump(p,open(sys.argv[2],\"w\"))' "
+                  f"{prof_path} {out} {mode} && chmod 0644 {out}"
+              )
+              return out
+
+          def warned_globals(err: str) -> set[str] | None:
+              m = re.search(r"warning: compositor has no wp_security_context_v1: (\S+) " + RAW_WARNING + r", with (.*) \(see docs/security-tradeoffs\.md 2\.3\)", err)
+              if m is None:
+                  return None
+              check(m.group(1) == APP, f"warning names {m.group(1)}, not {APP}")
+              return set(m.group(2).split(", "))
+
           with subtest("sandboxed client: security context, privileged globals hidden"):
               before = flatpak_wl_sockets()
               out = alice_run(f"FLATNIX_DEBUG=1 {INFO_BIN}", "/tmp/wl-info.err")
               err = sh("cat /tmp/wl-info.err")
               check("Created Wayland socket with security context" in err, f"no security context in debug log:\n{err[-3000:]}")
+              check(RAW_WARNING not in err, f"require: raw-socket warning with a security context:\n{err[-3000:]}")
               new = flatpak_wl_sockets() - before
               check(len(new) == 1, f"expected one new .flatpak/wl socket, got {sorted(new)}")
               inside = wl_globals(out)
@@ -166,6 +198,77 @@ in
               check(flatpak_wl_sockets() == before, "control created a security-context socket")
               raw = wl_globals(out)
               check(raw == host, f"raw-socket sandbox differs from the host: +{sorted(raw - host)} -{sorted(host - raw)}")
+              # an explicit "off" is not second-guessed: no extra connection, no warning
+              check(RAW_WARNING not in err, f"off: raw-socket warning:\n{err[-3000:]}")
+
+          with subtest("auto under sway: security context, no raw-socket warning"):
+              auto = with_mode("auto")
+              before = flatpak_wl_sockets()
+              out = alice_run(f"FLATNIX_DEBUG=1 {run} --profile {auto} -- {orig}", "/tmp/wl-auto.err")
+              err = sh("cat /tmp/wl-auto.err")
+              check("Created Wayland socket with security context" in err, f"auto: no security context:\n{err[-3000:]}")
+              check(len(flatpak_wl_sockets() - before) == 1, "auto: no new security-context socket")
+              check(RAW_WARNING not in err, f"auto: raw-socket warning under sway:\n{err[-3000:]}")
+              check(not (wl_globals(out) & PRIVILEGED), "auto: privileged globals visible under sway")
+
+          with subtest("compositor without wp_security_context_v1 (cage): auto warns, naming the exposed globals"):
+              # A second, headless compositor next to sway: wlroots-based,
+              # but cage does not create the security-context manager.
+              alice(
+                  f"WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 "
+                  f"setsid {CAGE} -- sh -c 'echo \"$WAYLAND_DISPLAY\" > /tmp/cage-display; exec sleep 3600' "
+                  f">/tmp/cage.log 2>&1 </dev/null &"
+              )
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice('d=$(cat /tmp/cage-display) && test -n "$d" && test -S "$XDG_RUNTIME_DIR/$d"'), timeout=60
+              )
+              CAGE_WL = sh("cat /tmp/cage-display").strip()
+              check(CAGE_WL != alice("echo $WAYLAND_DISPLAY").strip(), f"cage took sway's socket {CAGE_WL}")
+              cage_host = wl_globals(alice(f"WAYLAND_DISPLAY={CAGE_WL} {CFG['waylandInfo']}"))
+              check(
+                  "wp_security_context_manager_v1" not in cage_host,
+                  "cage offers wp_security_context_manager_v1; this subtest needs a compositor without it",
+              )
+              exposed = (cage_host & PRIVILEGED) - NOT_WARNED
+              check("zwlr_screencopy_manager_v1" in exposed, f"cage offers no screencopy: {sorted(cage_host)}")
+              machine.log(f"cage ({CAGE_WL}) privileged globals: {sorted(exposed)}")
+
+              # auto: raw socket, and a warning that names exactly what the app sees
+              before = flatpak_wl_sockets()
+              out = alice_run(
+                  f"WAYLAND_DISPLAY={CAGE_WL} FLATNIX_DEBUG=1 {run} --profile {auto} -- {orig}", "/tmp/wl-cage-auto.err"
+              )
+              err = sh("cat /tmp/wl-cage-auto.err")
+              check("does not support security_context_manager_v1" in err, f"cage auto: not the Unavailable path:\n{err[-3000:]}")
+              check(flatpak_wl_sockets() == before, "cage auto: created a security-context socket")
+              inside = wl_globals(out)
+              check(inside == cage_host, f"cage auto: sandbox differs from the host: +{sorted(inside - cage_host)} -{sorted(cage_host - inside)}")
+              named = warned_globals(err)
+              check(named is not None, f"cage auto: no raw-socket warning:\n{err[-3000:]}")
+              assert named is not None
+              check(named == exposed, f"cage auto: warning names {sorted(named)}, the app sees {sorted(exposed)}")
+              check(err.count(RAW_WARNING) == 1, f"cage auto: warned more than once:\n{err[-3000:]}")
+
+              # the warning is also in a dry run (--print-bwrap-args), for inspection
+              status, _ = machine.execute(  # noqa: F821
+                  as_alice(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile {auto} --print-bwrap-args >/dev/null 2>/tmp/wl-cage-dry.err")
+              )
+              check(status == 0, f"cage dry run exited {status}")
+              check(warned_globals(sh("cat /tmp/wl-cage-dry.err")) == exposed, "cage dry run: no or a different warning")
+
+              # require: refuses to start, and does not warn about a socket it never binds
+              status, _ = machine.execute(  # noqa: F821
+                  as_alice(f"WAYLAND_DISPLAY={CAGE_WL} {INFO_BIN} >/dev/null 2>/tmp/wl-cage-req.err")
+              )
+              err = sh("cat /tmp/wl-cage-req.err")
+              check(status != 0, "cage require: the app started without a security context")
+              check("does not support wp_security_context_manager_v1" in err, f"cage require: wrong error:\n{err[-3000:]}")
+              check(RAW_WARNING not in err, f"cage require: raw-socket warning:\n{err[-3000:]}")
+
+              # off: the user's explicit choice, no warning
+              alice_run(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile /tmp/wl-off.profile.json -- {orig}", "/tmp/wl-cage-off.err")
+              check(RAW_WARNING not in sh("cat /tmp/wl-cage-off.err"), "cage off: raw-socket warning")
+              sh("pkill -f 'cage -- sh -c' || true")
 
           with subtest("compositor tags the sandboxed window (sway IPC)"):
               machine.succeed(as_alice(f"{WIN_BIN} >/tmp/wl-window.log 2>&1 &"))  # noqa: F821

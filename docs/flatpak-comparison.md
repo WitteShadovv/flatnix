@@ -165,7 +165,7 @@ probe/VM tests cited, not by long field exposure.
 | `per-app-dev-shm` | per-app `/dev/shm` | HAVE (untested) | | `run/instance.rs:285` |
 | conditional permissions (`-if`) | true, false, has-input-device, has-usb-device, has-wayland, has-usb-portal | HAVE | Same constants and the same always-true set. | `ctx/mod.rs:45-94`; `FP:common/flatpak-context.c:101-115` |
 | D-Bus proxy (session, system, a11y) | xdg-dbus-proxy in a bwrap with `/.flatpak-info` | HAVE | Fail-closed. The implicit own rule, the portal call/broadcast rules and the a11y rules are ported. | arch §1 I1-I2, §6.7; `run/proxy.rs`; vm-sandbox, vm-sockets |
-| Wayland security context | `wp_security_context_v1` | HAVE | In-process, engine `org.flatpak`. Can be made mandatory. | `run/wayland.rs`; `opts:749-763`; vm-wayland |
+| Wayland security context | `wp_security_context_v1` | HAVE | In-process, engine `org.flatpak`. Can be made mandatory. Without it, warns when the raw socket offers privileged globals (Flatpak is silent). | `run/wayland.rs`; `opts:749-763`; vm-wayland |
 | X11 | filtered Xauthority | HAVE (Xwayland only) | The abstract socket is reachable with `shared=network`, the same weakness as Flatpak. | `run/x11.rs`; PARITY:99-100 |
 | PulseAudio / PipeWire | pulse socket, `xdg-run/pipewire-0` | HAVE | Tested with pipewire-pulse and native PipeWire. Real PulseAudio is untested. | `run/sockets.rs:121`; `tests/vm/sockets.nix:205-293` |
 | ssh-auth, pcsc, cups, gpg-agent | sockets | HAVE (untested) | | `run/sockets.rs:187-260` |

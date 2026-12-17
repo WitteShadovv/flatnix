@@ -277,6 +277,15 @@ The first release (v1). Everything below is new.
   and `--file-forwarding`, Wayland `wp_security_context_v1` (engine
   `org.flatpak`), and Flatpak's seccomp filter in all 16 variants,
   byte-identical to Flatpak 1.18.6 on x86_64.
+- Wayland without `wp_security_context_v1`: with
+  `wayland.securityContext = "auto"` the launcher still falls back to the
+  raw compositor socket, as Flatpak does, but now warns once per launch
+  when that socket offers privileged globals (screen capture, clipboard
+  without focus, virtual input, layer shell, window and output control)
+  and names them. Compositors that offer none of them (GNOME, Weston) and
+  `"off"` stay silent; `"require"` still refuses to start. The list is of
+  protocol names only (docs/security-tradeoffs.md 2.3). Tests: unit tests
+  in `run/wayland.rs`, `vm-wayland` (headless cage next to sway).
 - Export sanitisation with Flatpak's export rules (architecture.md
   §5.4.1): desktop entries, autostart entries and D-Bus service files of a
   sandboxed app keep only Flatpak's allowed keys (`X-KDE-SubstituteUID`,

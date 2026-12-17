@@ -1407,8 +1407,11 @@ in
         description = ''
           Wayland security-context-v1 (engine `org.flatpak`): `auto` uses it
           when the compositor supports it, else binds the raw socket (as
-          Flatpak does); `require` refuses to start without it; `off` always
-          binds the raw socket.
+          Flatpak does) and prints a warning naming the privileged globals
+          (screen capture, clipboard, input injection, ...) that socket
+          gives the app, if it offers any (docs/security-tradeoffs.md 2.3);
+          `require` refuses to start without it; `off` always binds the raw
+          socket, without a warning.
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null
