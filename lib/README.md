@@ -168,6 +168,12 @@ small DB in the same shape, used for edge cases.
   `CHECK`). A launcher whose `/init` cannot be found (none or several in
   its bubblewrap command) fails the build (`BuildError`). `fhs.enable = false` gives passthrough reason
   `fhs-disabled`.
+* The multiarch seccomp filter (docs/security-tradeoffs.md 1.3): whichever
+  layer grants `multiarch` (the matched Flathub entry, nix-overrides,
+  `nix-fhs:multiarch`, `apps.<name>.permissions`), the manifest's group
+  `multiarch.from` lists the layers that granted it while it is in effect
+  (`wrap.multiarch_granted_by`; a `--disallow=multiarch` drops the layers
+  before it), and the report says `CHECK` once per group, naming them.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized

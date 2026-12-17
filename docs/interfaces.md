@@ -233,6 +233,9 @@ of the wrapper's primary output):
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
       "broadGrants": ["host"],         // filesystems=home/host/host-os/host-root of the Flathub entry kept
                                        // after the overrides (informational, architecture.md 5.3)
+      "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
+                                       // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
+                                       // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
       "launcher": false,               // entries of a launcher-only package (architecture.md 5.1.2)

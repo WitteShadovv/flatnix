@@ -1367,7 +1367,15 @@ never runs the package's script.
   returns `EAFNOSUPPORT`. While the grant is in effect after the user's
   overrides the manifest has `fhs.multiarchFilter = true` and the report
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
+  removes it (32-bit programs then die of SIGSYS). The `CHECK` is not
+  limited to FHS mode: whenever the filter is on after every layer, the
+  group's `multiarch.from` lists the layers that granted it
+  (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
+  `apps.<name>.permissions`; a `--disallow=multiarch` drops the layers
+  before it) and the report names them in one `CHECK` per group
+  (security-tradeoffs.md 1.3). A Flathub entry's grant was written for
+  Flathub's build; the nixpkgs build that receives it may be 64-bit
+  only. The profile's `fhs`
   object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
   with the host's multiarch triplet, e.g. `aarch64-linux-gnu`, where
   `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and

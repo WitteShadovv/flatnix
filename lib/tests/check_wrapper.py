@@ -310,6 +310,13 @@ else:
                 f"{app_id}: manifest fhs {g.get('fhs')},"
                 f" expected multiarchFilter={ex['fhsMultiarchFilter']}"
             )
+        # the layers that turned the multiarch seccomp filter on (null: off;
+        # docs/security-tradeoffs.md 1.3)
+        if "multiarchFrom" in ex and (g.get("multiarch") or {}).get("from") != ex["multiarchFrom"]:
+            err(
+                f"{app_id}: manifest multiarch {g.get('multiarch')},"
+                f" expected from={ex['multiarchFrom']}"
+            )
         if "closureInfo" in ex:
             with open(ex["closureInfo"]) as f:
                 want = set(f.read().split())

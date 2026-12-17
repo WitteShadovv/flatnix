@@ -450,6 +450,11 @@ The same gaps, with defaults and recommendations, are summarised in
   reach the kernel; `seccomp/README.md`), and here the package's metadata
   turns it on, so the report says `CHECK`;
   `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes it. The
+  same `CHECK` appears, naming the layer that granted it, for any app
+  whose profile has the filter, such as a nixpkgs package matched to a
+  Flathub entry that declares `multiarch` (Steam, Lutris, RetroArch,
+  PeaZip, ...), whose nixpkgs build may be 64-bit only
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)). The
   package's own bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`)
   are **not applied**: a package does not pick its own sandbox grants;
   the report lists every one (`CHECK`) and `apps.<name>.extraBinds` or

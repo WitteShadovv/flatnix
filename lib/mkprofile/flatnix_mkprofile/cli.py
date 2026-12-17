@@ -19,6 +19,7 @@ from . import fhs as fhs_mod
 from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
+    FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
     BuildError,
@@ -314,6 +315,31 @@ def x11_flags(g):
     return out
 
 
+def multiarch_check(g):
+    """The CHECK for a group whose profile turns the multiarch seccomp
+    filter on, naming the layers that granted it (the group's `multiarch`;
+    architecture.md 5.10, seccomp/README.md): Flatpak's multiarch filter
+    allows the 32-bit syscall ABI, through whose socketcall the socket
+    families are no longer filtered. A Flathub entry's grant was written
+    for Flathub's build, not for the nixpkgs one; an FHS root's comes from
+    the root's metadata. None when the filter is off."""
+    ma = g.get("multiarch") or {}
+    src = ma.get("from") or []
+    if not src or g.get("passthrough"):
+        return None
+    head = (
+        "FHS multi-arch root; the multiarch seccomp filter is on"
+        if FHS_MULTIARCH_LAYER in src
+        else "the multiarch seccomp filter is on"
+    )
+    return (
+        f"CHECK: {head} (granted by: {', '.join(src)}; 32-bit syscalls allowed,"
+        " socket families NOT filtered: AF_ALG, AF_VSOCK, AF_PACKET, ... reach the"
+        ' kernel); remove it with apps.<name>.permissions = [ "--disallow=multiarch" ]'
+        " if no 32-bit program runs"
+    )
+
+
 GROUP_KEYS = (
     "appId",
     "method",
@@ -323,6 +349,7 @@ GROUP_KEYS = (
     "passthrough",
     "escapeGrantsDropped",
     "broadGrants",
+    "multiarch",
     "eol",
     "userHomeGrants",
     "runtimeDirGrants",
@@ -715,17 +742,9 @@ def _row_lines(r, spawn=None):
                     "; ".join(fhs.get("dropped", []))
                 )
             )
-        if fhs.get("multiarchFilter"):
-            # architecture.md 5.10, seccomp/README.md: granted from the
-            # root's metadata; Flatpak's multiarch filter cannot filter
-            # socket families (i386 socketcall)
-            flags.append(
-                "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
-                " (32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
-                " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
-                ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
-                " 32-bit program runs"
-            )
+        check = multiarch_check(g)
+        if check:
+            flags.append(check)
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"

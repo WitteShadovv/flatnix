@@ -370,6 +370,14 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see Steam above); the
   other game launchers stay excluded for now; `steam-run` is sandboxed on
   request (`extraPackagesToWrap`).
+- The report says `CHECK` for every app whose profile turns on the
+  `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
+  filtered), not only for multi-arch FHS roots, and names the layers that
+  granted it: the matched Flathub entry, `nix-overrides`, the FHS root or
+  `apps.<name>.permissions` (manifest: `multiarch.from`). A Flathub grant
+  was written for Flathub's build; the nixpkgs build may be 64-bit only.
+  `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes the filter
+  and the `CHECK` (docs/security-tradeoffs.md 1.3).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
