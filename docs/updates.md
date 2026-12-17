@@ -26,7 +26,7 @@ Flathub database: generated 2026-12-14T07:41:51Z (4198 apps); 5 days newer than 
 ```
 
 Evaluation warns when the database was generated more than
-`security.flatnix.databaseMaxAgeDays` days (default **90**) before the
+`security.flatnix.databaseMaxAgeDays` days (default 90) before the
 reference date.
 
 **Reference date.** Pure evaluation (flakes) has no clock. The reference is
@@ -86,7 +86,7 @@ Every generation records the sandboxes it contains:
 `flatnix-permissions-diff --write-manifest` writes it at build time from the
 profiles of the generation's wrappers. It reads the wrappers of
 `environment.systemPackages`, `users.users.*.packages` and `home.packages`,
-GUI apps and cli sandboxes alike. Per app it records the merged
+GUI apps and CLI sandboxes alike. Per app it records the merged
 permissions and options that the launcher applies, the base layer
 (`flathub`, `strict`, `empty`) and the package name. For apps based on a
 Flathub entry it also records that entry's own permissions (`flathub`),
@@ -127,13 +127,13 @@ The rules:
   (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
   (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
   `hostTheming`, `a11yBus`, `documentPortal` and `userNamespaces`
-  (`apps.<name>.allowUserNamespaces`). For cli sandboxes, a bind added to
+  (`apps.<name>.allowUserNamespaces`). For CLI sandboxes, a bind added to
   `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
   `nixDaemon`, `userNamespaces` or `inheritPath` turned on widen; a path
   added to `project.readOnly` or `project.readOnlyIfPresent` narrows.
 - **Narrowed** is the opposite.
 - **Changed** means only environment variables, other options (such as
-  `systemdScope`), other cli sandbox settings (the shell, the project
+  `systemdScope`), other CLI sandbox settings (the shell, the project
   mode) or the base layer changed.
 
 Apps that were added or removed are listed as such. An app that Flathub
@@ -208,7 +208,7 @@ entry, a removed one, an unchanged one, a strict app that is not checked,
 and `error` mode. `permission-changes` builds two systems and diffs their
 manifests: one app widened, one narrowed, `--exit-code` and `--json`.
 `launcher/src/permdiff.rs` and `launcher/tests/permissions_diff_cli.rs`
-hold the unit tests (classification, store-path normalization,
+hold the unit tests (classification, store-path normalisation,
 `archOverrides`, renamed apps, activation mode).
 
 ## 3. End-of-life apps and renamed apps
@@ -232,8 +232,8 @@ org.example.Gone method=metainfo   source=flathub  (NOTE: end-of-life on Flathub
 ### 3.2 Data migration
 
 Without migration, a database refresh that renames an app would make its
-data look lost: the app would start with an empty `~/.var/app/<new>`. At
-launch, `flatnix-run` therefore does what Flatpak does
+data look lost: the app would start with an empty `~/.var/app/<new>`. So
+at launch, `flatnix-run` does what Flatpak does
 (`common/flatpak-run.c`, its `previous_ids` handling;
 `launcher/src/run/appdata.rs`):
 
