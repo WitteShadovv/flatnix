@@ -194,9 +194,14 @@ is not the host's (the host control run lists and reaches all four); its
 The `filesystems=host` app sees only its own `~/.var/app` entry and an
 empty `~/.var/cli` (C3; writes there stay in the sandbox). The probe of the
 matched app is compared with the Flatpak capture of the same app
-(`tests/probe/compare.py --fail-on-more-permissive --allow
-parity-allow.json`): only the differences `tests/probe/PARITY.md` explains
-may be more permissive.
+(`tests/probe/compare.py --allow parity-allow.json`) and the report is
+logged and kept as the test's output. It does not fail the test: the
+reference was captured on a masked desktop host (home under `/tmp/<env>`,
+no portals, no document mount), so host differences show up as more
+permissive. The flake check `probe-compare` holds the checked-in flatnix
+captures, taken on that same host, to their Flatpak captures and fails on
+any more permissive difference that `tests/probe/PARITY.md` does not
+explain.
 
 ### `vm-sandbox-dbus-daemon`
 
