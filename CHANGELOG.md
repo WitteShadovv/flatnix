@@ -250,6 +250,15 @@ The first release (v1). Everything below is new.
   identify clients by it. Spawn requests that join their pid namespace
   (`EXPOSE_PIDS`, `SHARE_PIDS`) are refused, and setting it together with
   `chromiumSandbox = "zypak"` is a build error.
+- With `apps.<name>.allowUserNamespaces`, the direct PipeWire sockets
+  (`xdg-run/pipewire-0` in any mode, `xdg-run/pipewire-0-manager`) that the
+  Flathub profile or nix-overrides grant are withheld: the profile layer
+  `nix-userns:pipewire`, the manifest's `userNamespacesWithheld` and a
+  report `NOTE`. A chrooted app could otherwise hide or forge its identity
+  towards PipeWire. `apps.<name>.permissions` merge later and can grant
+  the socket back (README "Firefox-based browsers",
+  docs/security-tradeoffs.md 1.1; `vm-userns`, lib tests
+  `userns-pipewire-*`).
 - `security.flatnix.enable` for NixOS and Home Manager: every graphical app
   in `environment.systemPackages`, `users.users.<name>.packages` and
   `home.packages` starts in a bubblewrap sandbox built the way `flatpak run`

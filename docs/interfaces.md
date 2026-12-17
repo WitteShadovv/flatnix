@@ -269,6 +269,7 @@ of the wrapper's primary output):
       "landlock": "auto",              // effective options.landlock
       "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
       // "userNamespaces": true        // apps.<name>.allowUserNamespaces (absent: off)
+      // "userNamespacesWithheld": ["xdg-run/pipewire-0"]  // PipeWire sockets the nix-userns:pipewire layer withheld (report NOTE)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -723,14 +724,17 @@ implementation.
 * per group: `innerSandbox`: `"zypak"` \| `"disabled"` \| absent;
   `chromiumKind`: `"chromium"` \| `"electron"` \| absent; `gecko`: `true` \|
   absent (report `NOTE`); `userNamespaces`: `true` \| absent
-  (`apps.<name>.allowUserNamespaces`, report `CHECK`); `engine`: the evidence of the engine detection
+  (`apps.<name>.allowUserNamespaces`, report `CHECK`);
+  `userNamespacesWithheld`: the PipeWire sockets that the
+  `nix-userns:pipewire` layer withheld and no later layer granted again,
+  or absent (report `NOTE`); `engine`: the evidence of the engine detection
   (spawn.md §6.5) or absent;
   `fhs`: `{ "rootfs": …, "dropped": [ … ] }` or absent;
 * new passthrough reason `chromium-own-sandbox` (policy
   `unsandboxed-app`);
 * layer names in `match.layers`: `nix-zypak:<base|program>` (and
   `nix-electron:`/`nix-chromium:` with the same reasons),
-  `nix-fhs:multiarch`.
+  `nix-fhs:multiarch`, `nix-userns:pipewire`.
 
 ### 6.5 Module options (NixOS and Home Manager, `security.flatnix.…`)
 

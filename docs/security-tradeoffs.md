@@ -127,33 +127,56 @@ process running as your user are trusted.
      dialog), a forged one is believed. PipeWire's PulseAudio server uses the
      same check (not measured), and so do some Wayland compositors for
      clients without the security context. Portals, Spawn and compositors with the
-     security context are not affected.
+     security context are not affected. flatnix withholds the direct
+     PipeWire socket automatically (see Default), so this part of the risk
+     applies to PipeWire only when you grant the socket back, or when a
+     broad grant (`host`, `host-root`) carries the runtime directory along.
   3. Spawn requests that would join the app's namespaces (`EXPOSE_PIDS`
      for zypak, `SHARE_PIDS` for relaunches such as Steam's) are refused,
      so the option and `chromiumSandbox = "zypak"` together are a build
      error.
 - **Default.** Off for every app, as on Flathub. flatnix never turns it
-  on by itself: no package signal decides it.
+  on by itself: no package signal decides it. When you turn it on, flatnix
+  takes away the direct PipeWire sockets (`xdg-run/pipewire-0` and
+  `xdg-run/pipewire-0-manager`, in any mode, read-only included, since a
+  read-only bind does not stop `connect()`) when the Flathub profile or
+  flatnix's nix-overrides grant them. This is the generated layer
+  `nix-userns:pipewire`. It comes before your `apps.<name>.permissions`,
+  so an explicit `--filesystem=xdg-run/pipewire-0` there grants the socket
+  again. The report then shows a `NOTE` while the socket is withheld, and
+  the identity `CHECK` names the socket again once you grant it back.
+  Flathub's Waterfox (`net.waterfox.waterfox`) and Ghostery browser
+  (`com.ghostery.browser`) are two Gecko apps whose profiles grant
+  `pipewire-0`. Gecko does not need it: it plays sound through the
+  PulseAudio socket, and screen sharing and the camera go through the
+  portals (or `/dev/video*`). Flathub's Firefox, LibreWolf and
+  Thunderbird do not grant it.
+  The cli sandbox's `allowUserNamespaces` is not affected: a cli profile
+  starts empty, so any PipeWire grant there is your own.
 - **Who is affected.** Gecko-based browsers and mail clients run without
   their namespace and `chroot` layers by default (their seccomp filter and
   file broker still work, as on Flathub). Apps you opt in carry the costs
-  above.
+  above. An opted-in app that talks to PipeWire directly, instead of
+  through the portals or the PulseAudio socket, loses that connection
+  until you grant the socket back.
 - **How to decide.** Turn it on for a Gecko browser on a single-user
   desktop that allows unprivileged user namespaces anyway, with a
   compositor that supports the security context. Leave it off for the
-  smallest kernel surface (hardened kernel, shared machine), for apps with
-  a direct PipeWire grant, for Chromium/Electron apps, for apps that
-  relaunch through Spawn, and for any app that does not build its own
-  namespace sandbox.
+  smallest kernel surface (hardened kernel, shared machine), for apps that
+  need the direct PipeWire socket (granting it back next to the option
+  gives a compromised app unrestricted PipeWire access), for
+  Chromium/Electron apps, for apps that relaunch through Spawn, and for
+  any app that does not build its own namespace sandbox.
 - **Recommended.**
 
   ```nix
-  security.flatnix.apps.firefox = {
-    allowUserNamespaces = true;
-    permissions = [ "--nofilesystem=xdg-run/pipewire-0" ];
-  };
+  security.flatnix.apps.firefox.allowUserNamespaces = true;
   # and keep wayland.securityContext at "auto" (or "require")
   ```
+
+  Remove `host` or `host-root` grants from such an app as well: they carry
+  the runtime directory along and are not withheld (the report's `CHECK`
+  lists them).
 
 - **Evidence.** README
   [Firefox-based browsers](../README.md#firefox-based-browsers) (all of
@@ -163,8 +186,17 @@ process running as your user are trusted.
   process, the filter variant, the argv difference), `seccomp-behaviour`
   (probes against every filter), `eval-allow-userns`,
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
-  `test_userns_identity_grants`), the build error in
-  `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+  `test_userns_identity_grants`, `UsernsPipewireLayer`), the build error
+  and `USERNS_PIPEWIRE_LAYER` in
+  `lib/mkprofile/flatnix_mkprofile/wrap.py`. The PipeWire layer:
+  `vm-userns` (with PipeWire running, an opted-in app whose Flathub
+  profile grants `pipewire-0:ro` has no socket and reaches no PipeWire;
+  the same kind of app without the option, and an opted-in one whose
+  `apps.<name>.permissions` grant the socket back read-only, reach it),
+  the lib tests `userns-pipewire-withheld`, `userns-pipewire-control`,
+  `userns-pipewire-regrant` and `userns-pipewire-report`. PipeWire's own
+  `pipewire.conf` documents `pipewire-0-manager` as `unrestricted`
+  (`access.socket`), which is why that socket is withheld too.
 
 ### 1.2 Landlock IPC scoping is best effort
 

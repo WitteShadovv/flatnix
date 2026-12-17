@@ -315,6 +315,14 @@ FHS_INTERP_SCAN_MAX = 20000
 FHS_GLIBC_ETC_MAX = 8
 FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
 FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
+# apps.<name>.allowUserNamespaces (README "Firefox-based browsers"): a
+# chrooted process can hide or forge its /.flatpak-info, by which PipeWire
+# identifies a client that connects to its socket directly. The layer
+# withholds the sockets that the Flathub and nix-overrides layers grant;
+# apps.<name>.permissions merge after it and can grant them again.
+# pipewire-0-manager: unrestricted access in PipeWire's stock configuration
+USERNS_PIPEWIRE_SOCKETS = ("xdg-run/pipewire-0", "xdg-run/pipewire-0-manager")
+USERNS_PIPEWIRE_LAYER = "nix-userns:pipewire"
 
 
 class BuildError(Exception):
@@ -556,6 +564,9 @@ class Group:
         # apps.<name>.allowUserNamespaces (opt-in only; README "Firefox-based
         # browsers"): profile options.userNamespaces
         self.userns = False
+        # USERNS_PIPEWIRE_SOCKETS that the nix-userns:pipewire layer
+        # withheld and no later layer granted again
+        self.userns_withheld = []
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
         self.launcher = False  # entries of a launcher-only package (5.1.2)
@@ -2210,6 +2221,19 @@ class Plan:
             # the multiarch seccomp filter (seccomp/README.md)
             ctx.merge(parse_finish_args(FHS_MULTIARCH_ARGS))
             layers.append(FHS_MULTIARCH_LAYER)
+        withheld = []
+        if g.userns:
+            # README "Firefox-based browsers": with chroot the app could
+            # hide or forge its identity towards PipeWire; any mode counts,
+            # since a read-only bind does not stop connect()
+            withheld = [
+                fs
+                for fs in USERNS_PIPEWIRE_SOCKETS
+                if ctx.filesystems.get(fs, MODE_NONE) != MODE_NONE
+            ]
+            if withheld:
+                ctx.merge(parse_finish_args(["--nofilesystem=" + fs for fs in withheld]))
+                layers.append(USERNS_PIPEWIRE_LAYER)
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2286,6 +2310,11 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        # ... the sockets the nix-userns:pipewire layer withheld that no
+        # apps.<name>.permissions granted again (the report's NOTE)
+        g.userns_withheld = [
+            fs for fs in withheld if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
+        ]
         # ... and the writable home grants the user added that are still
         # writable after every layer (README.md, "Sharing data with
         # unsandboxed programs")
@@ -4027,6 +4056,8 @@ class Plan:
                     g.profile
                     or ({"permissions": {"context": ctx.profile_context()}} if ctx else None)
                 )
+                if g.userns_withheld:
+                    d["userNamespacesWithheld"] = list(g.userns_withheld)
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
                 # builds no fhs profile section

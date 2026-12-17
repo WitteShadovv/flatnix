@@ -168,6 +168,12 @@ small DB in the same shape, used for edge cases.
   `CHECK`). A launcher whose `/init` cannot be found (none or several in
   its bubblewrap command) fails the build (`BuildError`). `fhs.enable = false` gives passthrough reason
   `fhs-disabled`.
+* `apps.<name>.allowUserNamespaces` (README "Firefox-based browsers"): a
+  layer `nix-userns:pipewire` after nix-overrides (and `nix-fhs:multiarch`)
+  withholds `xdg-run/pipewire-0` and `xdg-run/pipewire-0-manager` when the
+  layers below grant them, in any mode. User `permissions` merge after it
+  and can grant them again; the manifest's `userNamespacesWithheld` and a
+  report `NOTE` list what stays withheld.
 * `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
   skipped when looking for the program; `env -S` is never resolved.
 * `extraBinds` destinations and `--filesystem` paths are canonicalized
