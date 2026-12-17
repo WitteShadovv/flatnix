@@ -591,6 +591,16 @@ The first release (v1). Everything below is new.
 - `db/README.md` states what is verified about the downloaded Flathub
   data: `summary.idx` is not signature-checked and the AppStream objects
   are not checksummed.
+- `just check-aliases` (`db/check_aliases.py`) checks the alias table
+  `lib/data/aliases.json` against Flathub (targets that are gone, end of
+  life or renamed) and the locked nixpkgs (pnames, desktop files and
+  programs that no longer exist, and unrelated packages behind a key). The
+  weekly database update pull request includes its report. Its first run
+  fixed 32 entries. Thunderbird now gets `org.mozilla.thunderbird`, the
+  release app, instead of following the old ID's rename to
+  `org.mozilla.thunderbird_esr`. Nheko gets `im.nheko.Nheko`, and `zoom`,
+  a Z-machine interpreter, no longer gets the Zoom client's ID through
+  `bin/zoom`.
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling
