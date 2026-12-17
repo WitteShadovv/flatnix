@@ -608,3 +608,243 @@ fn control_characters_in_permission_names() {
     assert!(!c.sockets.allows_unconditionally("x11"));
     assert_eq!(c.sockets.0["x11"].conditionals, vec!["\x01"]);
 }
+
+/// The profile with an override layered over it, as apply_flatpak_overrides
+/// builds it (same loader).
+fn profile_with_override(profile: &str, over: &str) -> (Context, Context) {
+    let mut d = Vec::new();
+    let mut ctx = Context::new();
+    ctx.load_metadata(&crate::keyfile::KeyFile::parse(profile), &mut d)
+        .unwrap();
+    let mut f = ctx.clone();
+    f.merge(&crate::overrides::load_layer("override", over, &mut d).unwrap());
+    (ctx, f)
+}
+
+/// Every permission bit `after` allows, `before` allows too, for every
+/// outcome of the conditions the host evaluates (has-wayland,
+/// has-usb-portal).
+fn assert_no_new_bits(before: &Context, after: &Context, what: &str) {
+    for wayland in [false, true] {
+        for usb_portal in [false, true] {
+            let mut ev = |c: u32| {
+                if c & CONDITION_HAS_WAYLAND != 0 {
+                    wayland
+                } else {
+                    usb_portal
+                }
+            };
+            let b = before.compute_allowed(&mut ev);
+            let a = after.compute_allowed(&mut ev);
+            for (kind, b, a) in [
+                ("shares", b.shares, a.shares),
+                ("sockets", b.sockets, a.sockets),
+                ("devices", b.devices, a.devices),
+                ("features", b.features, a.features),
+            ] {
+                assert_eq!(
+                    a & !b,
+                    0,
+                    "{}: restrict_to granted {} {:#b} -> {:#b} (has-wayland={}, has-usb-portal={})",
+                    what,
+                    kind,
+                    b,
+                    a,
+                    wayland,
+                    usb_portal
+                );
+            }
+        }
+    }
+}
+
+/// security-tradeoffs.md 4.6: an override that swaps a conditional that is
+/// false here for one that is true (`if:all:true`, or a condition the host
+/// meets) is not a restriction, and must not grant (red-team finding: the
+/// lexical conditional comparison of adds_permissions let it through).
+#[test]
+fn restrict_to_never_grants_through_conditionals() {
+    for (profile, over) in [
+        (
+            "[Context]\ndevices=dri;input;all;if:all:!has-input-device;\n",
+            "[Context]\ndevices=!all;if:all:true;\n",
+        ),
+        (
+            "[Context]\ndevices=dri;usb;if:usb:!has-usb-device;\n",
+            "[Context]\ndevices=!usb;if:usb:has-usb-device;\n",
+        ),
+        (
+            "[Context]\nsockets=wayland;x11;if:x11:!has-wayland;\n",
+            "[Context]\nsockets=!x11;if:x11:true;\n",
+        ),
+        (
+            "[Context]\nsockets=wayland;x11;if:x11:!has-wayland;\n",
+            "[Context]\nsockets=!x11;if:x11:has-wayland;\n",
+        ),
+        (
+            "[Context]\nshared=ipc;network;if:network:false;\n",
+            "[Context]\nshared=!network;if:network:!false;\n",
+        ),
+        // fallback-x11 narrows x11 (compute_allowed): dropping it, or
+        // swapping x11 for a true conditional, must not widen x11.
+        (
+            "[Context]\nsockets=wayland;x11;fallback-x11;\n",
+            "[Context]\nsockets=!fallback-x11;\n",
+        ),
+        (
+            "[Context]\nsockets=wayland;x11;fallback-x11;\n",
+            "[Context]\nsockets=!x11;if:x11:true;\n",
+        ),
+        (
+            "[Context]\nsockets=wayland;fallback-x11;\n",
+            "[Context]\nsockets=!fallback-x11;x11;\n",
+        ),
+    ] {
+        let (mut ctx, f) = profile_with_override(profile, over);
+        let before = ctx.clone();
+        let notes = ctx.restrict_to(&f);
+        assert_no_new_bits(&before, &ctx, &format!("{:?} over {:?} ({:?})", over, profile, notes));
+    }
+    // a real restriction still applies: the device goes away entirely
+    let (mut ctx, f) = profile_with_override(
+        "[Context]\ndevices=dri;input;all;if:all:!has-input-device;\n",
+        "[Context]\ndevices=!all;\n",
+    );
+    ctx.restrict_to(&f);
+    assert_eq!(
+        ctx.devices.0.get("all").map(|p| p.compute_allowed(&mut |_| true)),
+        Some(false)
+    );
+    // and so does narrowing an unconditional grant to a conditional one
+    let (mut ctx, f) = profile_with_override(
+        "[Context]\nsockets=wayland;x11;\n",
+        "[Context]\nsockets=!x11;if:x11:!has-wayland;\n",
+    );
+    assert_eq!(ctx.restrict_to(&f), vec!["socket x11".to_string()]);
+    assert_eq!(ctx.compute_allowed(&mut |_| true).sockets & SOCKET_X11, 0);
+    assert_ne!(ctx.compute_allowed(&mut never).sockets & SOCKET_X11, 0);
+}
+
+/// restrict_to never grants, for random profiles and override files drawn
+/// from every permission kind and the whole condition vocabulary (negated
+/// and unknown conditions included). Deterministic (fixed seed).
+#[test]
+fn restrict_to_never_grants_random() {
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut conds: Vec<String> = CONDITIONS.iter().map(|c| c.to_string()).collect();
+    conds.extend(CONDITIONS.iter().map(|c| format!("!{}", c)));
+    conds.extend(["unknown-condition".to_string(), "!unknown-condition".to_string()]);
+    let kinds: [(&str, &[&str]); 4] = [
+        ("shared", SHARES),
+        ("sockets", SOCKETS),
+        ("devices", DEVICES),
+        ("features", FEATURES),
+    ];
+    let random_layer = |rnd: &mut dyn FnMut(usize) -> usize| {
+        let mut s = String::from("[Context]\n");
+        for (key, names) in kinds {
+            let mut v = Vec::new();
+            for _ in 0..rnd(5) {
+                let name = names[rnd(names.len())];
+                match rnd(3) {
+                    0 => v.push(name.to_string()),
+                    1 => v.push(format!("!{}", name)),
+                    _ => v.push(format!("if:{}:{}", name, conds[rnd(conds.len())])),
+                }
+            }
+            if !v.is_empty() {
+                s.push_str(&format!("{}={};\n", key, v.join(";")));
+            }
+        }
+        s
+    };
+    for i in 0..20000 {
+        let profile = random_layer(&mut rnd);
+        let over = random_layer(&mut rnd);
+        let (mut ctx, f) = profile_with_override(&profile, &over);
+        let before = ctx.clone();
+        let notes = ctx.restrict_to(&f);
+        assert_no_new_bits(
+            &before,
+            &ctx,
+            &format!("case {}: {:?} over {:?} ({:?})", i, over, profile, notes),
+        );
+        // restricting again by the same layer changes nothing more
+        let again = ctx.clone();
+        let mut ctx2 = ctx.clone();
+        ctx2.restrict_to(&f);
+        assert_no_new_bits(&again, &ctx2, &format!("case {} (twice)", i));
+    }
+}
+
+/// The X11 part of run::apply_overrides: runtime overrides (which can
+/// grant), the X11 policy, the Flatpak overrides (restrict_to), the policy
+/// again. The Flatpak overrides gain no socket over the same launch
+/// without them, for every policy, profile the policy accepts, runtime
+/// override and Flatpak override (red-team finding: with the policy only
+/// after restrict_to, `!wayland` turned the `fallback-x11` the policy made
+/// of a runtime override's `x11` back into an unconditional `x11`).
+#[test]
+fn restrict_to_cannot_undo_the_x11_policy() {
+    let mut seed: u64 = 0x1234_5678_9abc_def1;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let conds = [
+        "true",
+        "false",
+        "has-wayland",
+        "!has-wayland",
+        "has-usb-portal",
+        "!has-input-device",
+    ];
+    let names = ["x11", "wayland", "fallback-x11"];
+    let layer = |rnd: &mut dyn FnMut(usize) -> usize| {
+        let mut v = Vec::new();
+        for _ in 0..rnd(5) {
+            let name = names[rnd(names.len())];
+            match rnd(3) {
+                0 => v.push(name.to_string()),
+                1 => v.push(format!("!{}", name)),
+                _ => v.push(format!("if:{}:{}", name, conds[rnd(conds.len())])),
+            }
+        }
+        v
+    };
+    let keyfile = |v: &[String]| format!("[Context]\nsockets={};\n", v.join(";"));
+    let mut checked = 0;
+    for i in 0..30000 {
+        let (profile, runtime, over) = (layer(&mut rnd), layer(&mut rnd), layer(&mut rnd));
+        for mode in X11_POLICIES {
+            // the launcher refuses a profile that contradicts its policy
+            if x11_policy_conflict(&profile, mode).is_some() {
+                continue;
+            }
+            let (mut ctx, _) = profile_with_override(&keyfile(&profile), "");
+            let mut d = Vec::new();
+            ctx.merge(&crate::overrides::load_layer("runtime", &keyfile(&runtime), &mut d).unwrap());
+            ctx.apply_x11_policy(mode);
+            let mut f = ctx.clone();
+            f.merge(&crate::overrides::load_layer("override", &keyfile(&over), &mut d).unwrap());
+            let before = ctx.clone();
+            ctx.restrict_to(&f);
+            ctx.apply_x11_policy(mode);
+            assert_no_new_bits(
+                &before,
+                &ctx,
+                &format!("case {} ({}): {:?} over {:?} + {:?}", i, mode, over, profile, runtime),
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 30000, "{}", checked);
+}
