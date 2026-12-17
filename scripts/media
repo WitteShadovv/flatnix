@@ -16,7 +16,9 @@
 #                         nothing
 #
 # Nothing runs on the host's graphical session. FLATNIX_VM_LOCK=<file> runs
-# the VM test under flock; MAX_JOBS (default 2) is nix's --max-jobs;
+# the VM test under flock; MEDIA_VM_OUT=<dir> takes the screenshot from a
+# vm-bench output instead (`scripts/bench` leaves one in <out>/vm);
+# MAX_JOBS (default 2) is nix's --max-jobs;
 # FLATNIX_MIN_FREE_GIB (default 4) is the memory to wait for before each
 # build.
 set -euo pipefail
@@ -54,11 +56,14 @@ system_attr() {
 }
 
 # --- the screenshot ---------------------------------------------------
-lock=()
-[ -z "${FLATNIX_VM_LOCK:-}" ] || lock=(flock "$FLATNIX_VM_LOCK")
-wait_mem
-echo "media: vm-bench (a NixOS VM test, headless)" >&2
-vm=$("${lock[@]}" nix build --no-link --print-out-paths --max-jobs "$jobs" "$flake#checks.$system.vm-bench")
+vm=${MEDIA_VM_OUT:-}
+if [ -z "$vm" ]; then
+    lock=()
+    [ -z "${FLATNIX_VM_LOCK:-}" ] || lock=(flock "$FLATNIX_VM_LOCK")
+    wait_mem
+    echo "media: vm-bench (a NixOS VM test, headless)" >&2
+    vm=$("${lock[@]}" nix build --no-link --print-out-paths --max-jobs "$jobs" "$flake#checks.$system.vm-bench")
+fi
 # a palette PNG: small enough for the README (about 200 KB at most)
 # shellcheck disable=SC2016 # expanded by the inner sh
 nix shell --inputs-from "$flake" nixpkgs#pngquant nixpkgs#oxipng --command sh -euc '

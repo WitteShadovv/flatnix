@@ -276,7 +276,13 @@ in
                           break
                   else:
                       return None
-                  machine.sleep(3)
+                  machine.sleep(2)
+                  # smaller than the output, so that the app shows behind it
+                  alice(
+                      f"{SWAYMSG} '[app_id=\"xdg-desktop-portal-gtk\"] "
+                      "floating enable, resize set 880 540, move position center'"
+                  )
+                  machine.sleep(2)
                   ids = sorted(v.get("app_id") or "" for v in views())
                   png = "/tmp/bench-filechooser.png"
                   alice(f"{GRIM} {png}")
@@ -284,6 +290,26 @@ in
                   alice(f"{WTYPE} -s 1000 -k Escape -s 300")
                   views_reach(lambda n: n <= 1, 20)
                   return ids
+
+              # a few recent text files for the chooser's default view
+              recent = f"{HOME}/Documents"
+              names = ("meeting-notes.txt", "todo.txt", "packing-list.txt")
+              alice(f"mkdir -p {recent} && cd {recent} && touch {' '.join(names)}")
+              marks = "".join(
+                  f'<bookmark href="file://{recent}/{n}" added="2026-12-0{i + 1}T10:00:00Z" '
+                  f'modified="2026-12-0{i + 1}T10:00:00Z" visited="2026-12-0{i + 1}T10:00:00Z">'
+                  '<info><metadata owner="http://freedesktop.org"><mime:mime-type type="text/plain"/>'
+                  '<bookmark:applications><bookmark:application name="gnome-text-editor" '
+                  f"exec=\"&apos;gnome-text-editor %u&apos;\" modified=\"2026-12-0{i + 1}T10:00:00Z\" "
+                  'count="1"/></bookmark:applications></metadata></info></bookmark>'
+                  for i, n in enumerate(names)
+              )
+              xbel = (
+                  '<?xml version="1.0" encoding="UTF-8"?><xbel version="1.0" '
+                  'xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" '
+                  f'xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">{marks}</xbel>'
+              )
+              alice(f"mkdir -p {HOME}/.local/share && cat > {HOME}/.local/share/recently-used.xbel <<'EOF'\n{xbel}\nEOF")
 
               # Ctrl+O opens the file chooser in both (the second app only
               # if the first one's never shows up)

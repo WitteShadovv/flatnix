@@ -17,8 +17,8 @@ the rest from `nix eval`, `nix build` and `nix path-info`.
          time of the ones every machine builds itself (preferLocalBuild or
          allowSubstitutes = false: wrappers, profiles, the report, and the
          system files that change with them; `nix build --rebuild`
-         rebuilds them); the report's decisions (sandboxed, relinked, left
-         alone); the closures of flatnix-run and zypak.
+         rebuilds them); the report's decisions (sandboxed, passed through,
+         excluded); the closures of flatnix-run and zypak.
   vm     vm-bench under a fresh derivation name (so it runs again): time to
          exec inside the sandbox (warm, cold) against an unwrapped exec,
          time to the first window, and the memory of the launcher,
@@ -360,7 +360,7 @@ def markdown(r: dict) -> str:
         lines += [
             row("Builds and closure", ""),
             "|---|---:|",
-            row("packages: sandboxed / relinked / left alone", decided),
+            row("packages: sandboxed / passed through / excluded", decided),
             row("derivations of the added store paths", b["new_derivations"]),
             row("of them built on each machine", b["local_derivations"]),
             row(f"cold build of those {b['local_derivations']}", f"{b['cold_build_s']:.0f} s"),
