@@ -415,7 +415,7 @@ in
                   f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
                   "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
               ).split())
-              # security review F3: paths in a plugin's configuration that lead
+              # paths in a plugin's configuration that lead
               # to the system, its profile or /etc tree bring none of them in
               alice(
                   f"printf '[Paths]\\nsystem=/run/current-system/nixos-version\\nsw=/run/current-system/sw/share\\n"
@@ -446,7 +446,7 @@ in
               check(system_root not in {store_root(b) for b in binds}, "the system toplevel is bound")
 
           with subtest("the app's own environment selects no plugin and no directory"):
-              # security review F2: keys only the app's [Environment] names
+              # keys only the app's [Environment] names
               # (its metadata) select nothing; only the host's selection counts
               alice(f"mkdir -p {CFGDIR}/flatnixsecret && echo token > {CFGDIR}/flatnixsecret/hosts.yml")
               envp = "/tmp/theming-appenv.profile.json"
