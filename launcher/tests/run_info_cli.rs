@@ -5,13 +5,57 @@
 // permissions"; docs/architecture.md 6.11, 6.16). Everything runs against a
 // throwaway HOME, XDG_RUNTIME_DIR and Flatpak directories.
 
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
 const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
 const APP: &str = "org.gnome.TextEditor";
+
+/// Tests run in parallel threads. A child forked by another thread while a
+/// pipe's read end is still open would hold it until it execs, so the
+/// launcher could write to a pipe that is not closed yet. Making a closed
+/// pipe takes this lock exclusively; starting a launcher takes it shared.
+static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn forking<T>(f: impl FnOnce() -> T) -> T {
+    let _g = FORK.read().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+/// The write end of a pipe whose read end is already closed: writing to it
+/// fails with EPIPE (the launcher ignores SIGPIPE, as Rust programs do).
+fn closed_pipe() -> OwnedFd {
+    let _g = FORK.write().unwrap_or_else(|e| e.into_inner());
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills fds.
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: both fds are fresh and owned here.
+    unsafe {
+        libc::close(fds[0]);
+        OwnedFd::from_raw_fd(fds[1])
+    }
+}
+
+/// `/dev/full` for writing, where it exists (every write fails with ENOSPC).
+fn dev_full() -> Option<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open("/dev/full").ok()
+}
+
+/// The launcher exited normally (no signal, no core dump) and did not panic.
+fn assert_no_abort(what: &str, o: &Output) {
+    assert_eq!(
+        o.status.signal(),
+        None,
+        "{}: killed by a signal; stderr:\n{}",
+        what,
+        stderr(o)
+    );
+    assert!(!stderr(o).contains("panicked"), "{}: {}", what, stderr(o));
+}
 
 struct Env {
     root: PathBuf,
@@ -65,8 +109,14 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(BIN)
-            .args(args)
+        let mut c = self.cmd(args);
+        forking(|| c.output().unwrap())
+    }
+
+    /// The launcher with `args` in this environment, not yet started.
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
             .env_clear()
             .env("PATH", "/run/current-system/sw/bin:/usr/bin:/bin")
             .env("HOME", self.home())
@@ -76,9 +126,8 @@ impl Env {
             .env("XDG_CACHE_HOME", self.p("home/.cache"))
             .env("XDG_DATA_DIRS", self.p("share"))
             .env("FLATPAK_USER_DIR", self.p("fp-user"))
-            .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
-            .output()
-            .unwrap()
+            .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"));
+        c
     }
 
     fn show(&self) -> Output {
@@ -308,4 +357,145 @@ fn app_id_lookup_and_usage_errors() {
         assert_eq!(o.status.code(), Some(125), "{:?}: {}", args, stdout(&o));
     }
     assert!(Path::new(BIN).exists());
+}
+
+#[test]
+fn not_found_names_no_directories_unless_debugging() {
+    let e = Env::new("notfound");
+    let share = e.p("share");
+    let share = share.to_str().unwrap();
+    let o = e.run(&["--show-permissions", "org.example.Missing"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert_eq!(
+        stderr(&o),
+        "flatnix-run: no flatnix app org.example.Missing is installed; list installed apps with \
+         flatnix-migrate --list (or the flatnixReport), or pass --profile <profile.json>\n"
+    );
+    // any value but empty or 0 turns debug output on; it lists the search path
+    for (v, on) in [("1", true), ("true", true), ("yes", true), ("0", false), ("", false)] {
+        let mut c = e.cmd(&["--show-permissions", "org.example.Missing"]);
+        c.env("FLATNIX_DEBUG", v);
+        let o = forking(|| c.output().unwrap());
+        assert_eq!(o.status.code(), Some(125), "{:?}", v);
+        let err = stderr(&o);
+        assert_eq!(
+            err.contains("flatnix-run: debug:"),
+            on,
+            "FLATNIX_DEBUG={:?}: {}",
+            v,
+            err
+        );
+        assert_eq!(
+            err.contains(&format!("no flatnix/org.example.Missing.profile.json in {}:", share)),
+            on,
+            "FLATNIX_DEBUG={:?}: {}",
+            v,
+            err
+        );
+    }
+}
+
+#[test]
+fn help_version_and_usage() {
+    let e = Env::new("help");
+    let o = e.run(&["--help"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let help = stdout(&o);
+    for opt in [
+        "--profile <profile.json>",
+        "--file-forwarding ",
+        "--project <dir> ",
+        "--print-bwrap-args[=lines|json] ",
+        "--with-proxy ",
+        "--show-permissions ",
+        "--file-access <path> ",
+        "--check-profile <profile.json> ",
+        "docs/interfaces.md",
+        "FLATNIX_DEBUG=1",
+        "any value but empty or 0",
+    ] {
+        assert!(help.contains(opt), "--help lacks {:?}:\n{}", opt, help);
+    }
+    assert_eq!(stdout(&e.run(&["-h"])), help);
+    let o = e.run(&["--version"]);
+    assert!(o.status.success());
+    assert_eq!(stdout(&o), format!("flatnix-run {}\n", env!("CARGO_PKG_VERSION")));
+    // --check-profile without a file is a usage error, not a silent 125
+    let o = e.run(&["--check-profile"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert!(
+        stderr(&o).starts_with("flatnix-run: --check-profile needs at least one profile.json\nusage:"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(stdout(&o).is_empty());
+}
+
+#[test]
+fn messages_after_the_profile_name_the_app() {
+    let e = Env::new("tag");
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "[Context]\nshared=!network;ipc:x;\n",
+    );
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125));
+    assert!(
+        stderr(&o).starts_with(&format!("flatnix-run[{}]: ", APP)),
+        "{}",
+        stderr(&o)
+    );
+    // before a profile is loaded there is no app to name
+    let o = e.run(&["--bogus"]);
+    assert!(
+        stderr(&o).starts_with("flatnix-run: unknown option --bogus"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn closed_or_full_stdout_never_aborts() {
+    let e = Env::new("stdout");
+    let prof = e.p("profile.json");
+    let prof = prof.to_str().unwrap();
+    // (arguments, whether stdout is written here: the dry run needs a real
+    // profile, so here it fails before printing and only must not abort)
+    let cases: [(&[&str], bool); 5] = [
+        (&["--help"], true),
+        (&["--version"], true),
+        (&["--show-permissions", "--profile", prof], true),
+        (&["--check-profile", prof], true),
+        (&["--print-bwrap-args=lines", "--profile", prof], false),
+    ];
+    for (args, prints) in cases {
+        let mut c = e.cmd(args);
+        c.stdout(Stdio::from(closed_pipe())).stderr(Stdio::piped());
+        let o = forking(|| c.output().unwrap());
+        assert_no_abort(&format!("{:?} | (closed)", args), &o);
+        if prints {
+            // 128 + SIGPIPE, quietly
+            assert_eq!(o.status.code(), Some(141), "{:?}: {}", args, stderr(&o));
+            assert_eq!(stderr(&o), "", "{:?}", args);
+        }
+        let Some(full) = dev_full() else {
+            continue;
+        };
+        let mut c = e.cmd(args);
+        c.stdout(Stdio::from(full)).stderr(Stdio::piped());
+        let o = forking(|| c.output().unwrap());
+        assert_no_abort(&format!("{:?} > /dev/full", args), &o);
+        if prints {
+            assert_eq!(o.status.code(), Some(1), "{:?}: {}", args, stderr(&o));
+            assert!(stderr(&o).contains(": stdout: "), "{:?}: {}", args, stderr(&o));
+        }
+    }
+    // nor a full stderr
+    if let Some(full) = dev_full() {
+        let mut c = e.cmd(&["--bogus"]);
+        c.stderr(Stdio::from(full));
+        let o = forking(|| c.output().unwrap());
+        assert_eq!(o.status.signal(), None);
+        assert_eq!(o.status.code(), Some(125));
+    }
 }

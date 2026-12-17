@@ -473,10 +473,33 @@ fn handle_relaunch(
     )
 }
 
+/// `flatnix-spawn --help`.
+pub const USAGE: &str = "usage:
+  flatnix-spawn --flatnix-config=<config.json> [--print-bwrap-args] -- run [<options>...] <ref> [<args>...]
+  flatnix-spawn --version | --help
+
+flatpak-portal's FLATPAK program (docs/spawn.md): it starts the sub-sandboxes
+that sandboxed apps request with org.freedesktop.portal.Flatpak.Spawn. Not for
+direct use.
+";
+
 /// The whole program; returns an exit code (or does not return).
 pub fn main(args: Vec<OsString>) -> i32 {
+    crate::set_program("flatnix-spawn");
+    // only as the first argument: everything after `--` is the request's
+    match args.first().and_then(|a| a.to_str()) {
+        Some("--help" | "-h") => {
+            crate::out::print(USAGE);
+            return 0;
+        }
+        Some("--version") => {
+            crate::out::println(&format!("flatnix-spawn {}", crate::VERSION));
+            return 0;
+        }
+        _ => {}
+    }
     let fail = |e: Error| {
-        eprintln!("flatnix-spawn: {}", e);
+        crate::error(&e.to_string());
         e.code
     };
     let cli = match parse_cli(&args) {
@@ -504,14 +527,15 @@ pub fn main(args: Vec<OsString>) -> i32 {
         }
         Route::Flatnix => {}
     }
-    if std::env::var("FLATNIX_DEBUG").map(|v| v == "1").unwrap_or(false) {
-        crate::set_debug(true);
-    }
+    crate::set_debug_from_env();
     match handle(&cfg, &cli.rest, cli.print) {
         Ok(Outcome::Printed(d)) => {
+            let mut out = String::new();
             for a in &d.bwrap {
-                println!("{}", a);
+                out.push_str(a);
+                out.push('\n');
             }
+            crate::out::print(&out);
             0
         }
         Ok(Outcome::Exec(l)) => fail(crate::run::supervise::run(l)),

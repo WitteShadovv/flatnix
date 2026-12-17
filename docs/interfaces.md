@@ -93,7 +93,21 @@ flatnix-run --version | --help
   (architecture.md §6.12). Launcher errors before exec: `125`
   for profile, CLI or validation errors (also refused commands), `126` for
   setup failures (proxy, instance dir, bwrap missing), `127` when the command
-  is not found. Messages go to stderr, prefixed `flatnix-run: `.
+  is not found. Messages go to stderr, prefixed `flatnix-run: `, or
+  `flatnix-run[<appId>]: ` once the profile is loaded. The modes that print
+  to stdout (`--help`, `--version`, `--check-profile`, `--show-permissions`,
+  `--file-access`, `--print-bwrap-args`) exit `141` (128 + SIGPIPE, without
+  a message) when stdout is a closed pipe, and `1` with
+  `flatnix-run: stdout: <error>` when another write error occurs (a full
+  disk, for example). They never abort.
+* File arguments from a terminal: before the launch, every argument after
+  the command that names an existing host file or directory (absolute, or
+  relative to the cwd) which the sandbox will not see gets one line on
+  stderr: `flatnix-run[<appId>]: <path> is not visible in the sandbox; open
+  it via the desktop entry or file chooser, or grant
+  apps.<name>.permissions = [ "--filesystem=<dir>:ro" ]`. The launch goes
+  on. There is no such line with `--file-forwarding`, for cli profiles, or
+  for paths no permission can expose (`/usr`, `/etc`, the Nix store, ...).
 
 ### 2.1 Environment read by the launcher
 
@@ -116,7 +130,7 @@ manager), so `auto` does not silently drop Wayland.
 
 | variable | effect |
 |---|---|
-| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up |
+| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up. Any value other than empty or `0` turns it on |
 | `FLATNIX_LOG_DBUS=session,system,a11y` | add `--log` for those buses on the proxy (same as `flatpak run --log-*-bus`) |
 | `FLATNIX_PROBE`, `FLATNIX_PROBE_DIR` | probe hook, only in `withProbeHook` builds (§2.4) |
 
