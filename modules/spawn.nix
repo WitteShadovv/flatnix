@@ -66,9 +66,9 @@ in
   # Default mode next to a system Flatpak (docs/spawn.md 2.2, 2.4): both
   # would own org.freedesktop.portal.Flatpak, the name every Spawn client
   # (zypak, pressure-vessel, flatpak-spawn) hard-codes and xdg-dbus-proxy
-  # cannot rename. Unless the user chose, flatnix gives way (owner decision
-  # D2a, option B): its own service is not installed, Flatpak is left
-  # untouched, and this warning says what that costs and how to change it.
+  # cannot rename. Unless the user chose, flatnix gives way (D2a): its own
+  # service is not installed, Flatpak is left untouched, and this warning
+  # says what that costs and how to change it.
   # `why`: what was found (ends the first sentence); `enable`: the lines
   # (settings indented by two) that turn interception on, and what it does;
   # `affects`: what this costs where the warning is given, one string per
