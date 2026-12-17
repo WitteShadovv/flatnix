@@ -127,12 +127,17 @@ impl Config {
 
     /// Whether `path` (already resolved) is inside the store.
     pub fn in_store(&self, real: &str) -> bool {
-        let store = self.store_dir.trim_end_matches('/');
-        real.len() > store.len() + 1
-            && real.starts_with(store)
-            && real.as_bytes()[store.len()] == b'/'
-            && !real.contains("/../")
+        in_store_dir(&self.store_dir, real)
     }
+}
+
+/// Whether `real` (already resolved) is inside the store `store_dir`.
+pub fn in_store_dir(store_dir: &str, real: &str) -> bool {
+    let store = store_dir.trim_end_matches('/');
+    real.len() > store.len() + 1
+        && real.starts_with(store)
+        && real.as_bytes()[store.len()] == b'/'
+        && !real.contains("/../")
 }
 
 // ---------------------------------------------------------------------------
@@ -147,6 +152,10 @@ pub enum Invocation {
     Ps(Vec<OsString>),
     /// `kill [options] <instance|app>`
     Kill(Vec<OsString>),
+    /// `list [options]` (inspect.rs)
+    List(Vec<OsString>),
+    /// `info [options] <app> [<branch>]` (inspect.rs)
+    Info(Vec<OsString>),
     /// Anything else (other subcommands, `run` without a valid app ref,
     /// global options the shim does not know): the real flatpak's business.
     Other,
@@ -186,6 +195,8 @@ pub fn classify(argv: &[OsString]) -> Invocation {
     match cmd.as_bytes() {
         b"ps" => return Invocation::Ps(rest.to_vec()),
         b"kill" => return Invocation::Kill(rest.to_vec()),
+        b"list" => return Invocation::List(rest.to_vec()),
+        b"info" => return Invocation::Info(rest.to_vec()),
         b"run" => {}
         _ => return Invocation::Other,
     }
@@ -350,16 +361,16 @@ pub enum Lookup {
 }
 
 /// Read an index if it is store-backed (`None`: absent or ignored).
-fn load_index(cfg: &Config, path: &str, warn: &mut dyn FnMut(String)) -> Option<Index> {
+fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Option<Index> {
     util::lstat(path)?;
     let Some(real) = util::realpath(path) else {
         warn(format!("app index {} does not resolve; ignored", path));
         return None;
     };
-    if !cfg.in_store(&real) {
+    if !in_store_dir(store_dir, &real) {
         warn(format!(
             "app index {} is not in {} ({}); ignored",
-            path, cfg.store_dir, real
+            path, store_dir, real
         ));
         return None;
     }
@@ -398,11 +409,22 @@ fn load_index(cfg: &Config, path: &str, warn: &mut dyn FnMut(String)) -> Option<
 /// section first, then `apps`. The profile must resolve into the store, be
 /// a regular file, parse, carry the same app id, and not be a cli sandbox.
 pub fn lookup(cfg: &Config, app_id: &str, user: Option<&str>, warn: &mut dyn FnMut(String)) -> Lookup {
+    lookup_in(&cfg.indexes, &cfg.store_dir, app_id, user, warn)
+}
+
+/// `lookup` in the indexes `indexes` of the store `store_dir`.
+pub fn lookup_in(
+    indexes: &[String],
+    store_dir: &str,
+    app_id: &str,
+    user: Option<&str>,
+    warn: &mut dyn FnMut(String),
+) -> Lookup {
     if !context::is_valid_app_id(app_id) {
         return Lookup::NotFlatnix;
     }
-    for path in &cfg.indexes {
-        let Some(idx) = load_index(cfg, path, warn) else {
+    for path in indexes {
+        let Some(idx) = load_index(store_dir, path, warn) else {
             continue;
         };
         let entry = user
@@ -418,19 +440,47 @@ pub fn lookup(cfg: &Config, app_id: &str, user: Option<&str>, warn: &mut dyn FnM
                 app_id, path
             ));
         };
-        return check_profile(cfg, app_id, p);
+        return check_profile(store_dir, app_id, p);
     }
     Lookup::NotFlatnix
 }
 
-fn check_profile(cfg: &Config, app_id: &str, p: &str) -> Lookup {
+/// Every app id `user` has in `indexes`, with the profile `lookup_in`
+/// would check for it (`None`: more than one package provides it), in app
+/// id order: in each index the user's own section, then `apps`; the first
+/// index that has an app id decides, as for `lookup_in`.
+pub fn indexed_apps(
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    warn: &mut dyn FnMut(String),
+) -> BTreeMap<String, Option<String>> {
+    let mut found: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for path in indexes {
+        let Some(idx) = load_index(store_dir, path, warn) else {
+            continue;
+        };
+        let own = user.and_then(|u| idx.users.get(u));
+        for (id, p) in own.into_iter().flatten().chain(&idx.apps) {
+            if context::is_valid_app_id(id) && !found.contains_key(id) {
+                found.insert(id.clone(), p.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Check the indexed profile `p` of `app_id`: it must resolve into the
+/// store, be a regular file, parse, carry the same app id and not be a cli
+/// sandbox.
+pub fn check_profile(store_dir: &str, app_id: &str, p: &str) -> Lookup {
     let Some(real) = util::realpath(p) else {
         return Lookup::Refused(format!("the profile of {} ({}) does not exist", app_id, p));
     };
-    if !cfg.in_store(&real) || !util::is_regular(&real) {
+    if !in_store_dir(store_dir, &real) || !util::is_regular(&real) {
         return Lookup::Refused(format!(
             "the profile of {} ({} -> {}) is not a file in {}",
-            app_id, p, real, cfg.store_dir
+            app_id, p, real, store_dir
         ));
     }
     let prof = match Profile::load(&real) {
@@ -1336,6 +1386,14 @@ mod tests {
             classify(&os(&["install", "flathub", "org.example.App"])),
             Invocation::Other
         );
+        assert_eq!(
+            classify(&os(&["list", "--app", "--columns=application"])),
+            Invocation::List(os(&["--app", "--columns=application"]))
+        );
+        assert_eq!(
+            classify(&os(&["--verbose", "info", "-M", "org.example.App"])),
+            Invocation::Info(os(&["-M", "org.example.App"]))
+        );
         assert_eq!(classify(&os(&["--user", "run", "org.example.App"])), Invocation::Other);
         assert_eq!(classify(&os(&[])), Invocation::Other);
         assert_eq!(run(&["--verbose", "run", "org.example.App"]).app_id, "org.example.App");
@@ -2146,6 +2204,15 @@ mod tests {
         ));
         // invalid ids never reach the index
         assert!(matches!(lookup(&c, "../x", None, &mut w), Lookup::NotFlatnix));
+        // the listing has what lookup finds for that user, in id order
+        let listed = |u| indexed_apps(&c.indexes, &store, u, &mut |_| {});
+        let ids = |m: BTreeMap<String, Option<String>>| m.into_keys().collect::<Vec<_>>();
+        assert_eq!(ids(listed(None)), ["org.example.App", "org.example.Dup"]);
+        assert_eq!(
+            ids(listed(Some("bob"))),
+            ["org.example.App", "org.example.Bob", "org.example.Dup"]
+        );
+        assert_eq!(listed(None)["org.example.Dup"], None);
 
         // an index outside the store is ignored (with a warning)
         let writable = t.0.join("home-apps.json");

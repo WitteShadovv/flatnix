@@ -29,13 +29,12 @@ from .context import (
     broad_filesystem_grants,
     canonical_host_path,
     entry_for_arch,
+    flathub_base_context,
     is_valid_app_id,
-    load_db_entry,
     parse_finish_args,
     refused_filesystem_reason,
     runtime_dir_grants,
     strict_context,
-    strip_escape_grants,
     unparse_filesystem_flags,
     writable_home_grants,
     x11_fallback_applies,
@@ -2188,7 +2187,7 @@ class Plan:
             source, layers = "empty", ["empty"]
         elif g.res["matched"]:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
-            ctx = strip_escape_grants(load_db_entry(entry, dropped), dropped)
+            ctx = flathub_base_context(entry, dropped)
             source, layers = "flathub", ["flathub:" + g.app_id]
             flathub_broad = {k for k, m in ctx.filesystems.items() if m != MODE_NONE} & set(
                 BROAD_FILESYSTEMS

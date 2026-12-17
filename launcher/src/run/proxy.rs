@@ -985,20 +985,29 @@ mod tests {
         }
     }
 
-    /// Whether xdg-dbus-proxy (0.1.9, flatpak-proxy.c) passes a method call
-    /// to a destination that owns `owners` (one well-known name, or every
-    /// name a unique name owns, whose rules it merges) under the whole
-    /// session-bus argv `args`: `--see/--talk/--own` (all message types),
-    /// `--call` (calls, TALK); policy < TALK is denied, OWN passes
-    /// everything, TALK needs a matching TALK-or-better filter
-    /// (flatpak_proxy_client_get_max_policy_and_matched, filter_matches).
-    fn proxy_allows(args: &[String], owners: &[&str], path: &str, iface: Option<&str>, member: &str) -> bool {
-        // (name, subtree, policy, call rule: None for --see/--talk/--own)
-        let mut filters: Vec<(String, bool, Policy, Option<Rule>)> = vec![];
+    /// One filter of xdg-dbus-proxy (0.1.9): (name, name is a subtree,
+    /// policy, call rule). `--see/--talk/--own` carry no rule; `--call` and
+    /// `--broadcast` rules are TALK filters (filter_new_from_rule), and only
+    /// `--call` ones match method calls (`Some(Some(rule))`; a broadcast is
+    /// `Some(None)`).
+    type Filter = (String, bool, Policy, Option<Option<Rule>>);
+
+    /// The filters of a proxy argv (dbus-proxy.c parse_generic_args).
+    fn proxy_filters(args: &[String]) -> Vec<Filter> {
+        let mut filters: Vec<Filter> = vec![];
         for a in args {
             if a.starts_with("--call=") {
                 let r = parse_call(a);
-                filters.push((r.0.clone(), r.1, Policy::Talk, Some(r)));
+                filters.push((r.0.clone(), r.1, Policy::Talk, Some(Some(r))));
+                continue;
+            }
+            if let Some(rest) = a.strip_prefix("--broadcast=") {
+                let name = rest.split_once('=').map_or(rest, |(n, _)| n);
+                let (n, sub) = match name.strip_suffix(".*") {
+                    Some(m) => (m.to_string(), true),
+                    None => (name.to_string(), false),
+                };
+                filters.push((n, sub, Policy::Talk, Some(None)));
                 continue;
             }
             for (flag, pol) in [
@@ -1015,22 +1024,46 @@ mod tests {
                 }
             }
         }
+        filters
+    }
+
+    /// The highest policy any filter gives a well-known name, and the
+    /// filters that match it (flatpak_proxy_client_get_max_policy_and_matched:
+    /// the exact name, then each parent with subtree filters only).
+    fn name_policy<'a>(filters: &'a [Filter], dest: &str) -> (Policy, Vec<&'a Filter>) {
+        let mut max = Policy::None;
+        let mut matched = vec![];
+        let mut name = dest.to_string();
+        let mut exact = true;
+        loop {
+            for f in filters.iter().filter(|f| f.0 == name && (exact || f.1)) {
+                max = max.max(f.2);
+                matched.push(f);
+            }
+            exact = false;
+            match name.rfind('.') {
+                Some(i) => name.truncate(i),
+                None => break,
+            }
+        }
+        (max, matched)
+    }
+
+    /// Whether xdg-dbus-proxy (0.1.9, flatpak-proxy.c) passes a method call
+    /// to a destination that owns `owners` (one well-known name, or every
+    /// name a unique name owns, whose rules it merges) under the whole
+    /// session-bus argv `args`: `--see/--talk/--own` (all message types),
+    /// `--call` (calls, TALK); policy < TALK is denied, OWN passes
+    /// everything, TALK needs a matching TALK-or-better filter
+    /// (flatpak_proxy_client_get_max_policy_and_matched, filter_matches).
+    fn proxy_allows(args: &[String], owners: &[&str], path: &str, iface: Option<&str>, member: &str) -> bool {
+        let filters = proxy_filters(args);
         let mut max = Policy::None;
         let mut matched = vec![];
         for dest in owners {
-            let mut name = dest.to_string();
-            let mut exact = true;
-            loop {
-                for f in filters.iter().filter(|f| f.0 == name && (exact || f.1)) {
-                    max = max.max(f.2);
-                    matched.push(f);
-                }
-                exact = false;
-                match name.rfind('.') {
-                    Some(i) => name.truncate(i),
-                    None => break,
-                }
-            }
+            let (p, m) = name_policy(&filters, dest);
+            max = max.max(p);
+            matched.extend(m);
         }
         if max < Policy::Talk {
             return false;
@@ -1042,9 +1075,28 @@ mod tests {
             f.2 >= Policy::Talk
                 && match &f.3 {
                     None => true,
-                    Some(r) => rule_matches(r, path, iface, member),
+                    Some(Some(r)) => rule_matches(r, path, iface, member),
+                    Some(None) => false,
                 }
         })
+    }
+
+    const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+    const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
+
+    /// The reply xdg-dbus-proxy (0.1.9) gives `RequestName(name)` (also
+    /// `ReleaseName`, `ListQueuedOwners`) under the proxy argv `args`. The
+    /// call needs OWN on its arg0 (flatpak-proxy.c:2222-2225,
+    /// validate_arg0_name). Otherwise the call is hidden when the name's
+    /// policy is below SEE, which a call to `org.freedesktop.DBus` answers
+    /// with `ServiceUnknown`, or denied (`AccessDenied`) when the app may
+    /// see the name (flatpak-proxy.c:2751-2815).
+    fn proxy_request_name(args: &[String], name: &str) -> std::result::Result<(), &'static str> {
+        match name_policy(&proxy_filters(args), name).0 {
+            Policy::Own => Ok(()),
+            p if p < Policy::See => Err(SERVICE_UNKNOWN),
+            _ => Err(ACCESS_DENIED),
+        }
     }
 
     /// `filter_matches` for one parsed `--call` rule (name already matched).
@@ -1062,6 +1114,217 @@ mod tests {
         let mut px = ProxyArgs::new(true, "/run/user/1000");
         px.add_session_filters(ctx, app_id, dl).unwrap();
         px.args
+    }
+
+    /// Flatpak's session-bus proxy argv (flatpak 1.19.5, without
+    /// `--sandbox`): flatpak_context_add_bus_filters (flatpak-context.c:3645-3699,
+    /// the implicit `<appId>.*` and `org.mpris.MediaPlayer2.<appId>.*`
+    /// owns, then every policy above none) and the portal rules of
+    /// flatpak_run_add_session_dbus_args (flatpak-run-dbus.c:293-299).
+    /// Written from Flatpak's source, not from flatnix's code, so that a
+    /// change on either side shows up as a difference.
+    fn flatpak_session_args(ctx: &Context, app_id: &str) -> Vec<String> {
+        let mut v = vec![
+            "--filter".to_string(),
+            format!("--own={}.*", app_id),
+            format!("--own=org.mpris.MediaPlayer2.{}.*", app_id),
+        ];
+        for (name, pol) in &ctx.session_bus {
+            if *pol > Policy::None {
+                v.push(format!("--{}={}", pol.as_str(), name));
+            }
+        }
+        v.push("--call=org.freedesktop.portal.*=*".into());
+        v.push("--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*".into());
+        v
+    }
+
+    /// Names an app may try to own: its own and the MPRIS namespace, each
+    /// grant, a name below it and the name above a wildcard, a tray item
+    /// (`org.kde.StatusNotifierItem-<x>-<pid>`, the name KDE's
+    /// StatusNotifierItem specification suggests), a host service, and the
+    /// portals.
+    fn probe_names(ctx: &Context, app_id: &str) -> Vec<String> {
+        let mut v = vec![
+            app_id.to_string(),
+            format!("{}.X", app_id),
+            format!("{}.StatusNotifierItem-2", app_id),
+            format!("org.mpris.MediaPlayer2.{}", app_id),
+            format!("org.mpris.MediaPlayer2.{}.X", app_id),
+            format!("org.kde.StatusNotifierItem-{}-2", app_id),
+            "org.kde.StatusNotifierItem-2-1".into(),
+            "org.kde.StatusNotifierWatcher".into(),
+            "org.kde.KWin".into(),
+            "org.freedesktop.Flatpak".into(),
+            DESKTOP.into(),
+            MONITOR.into(),
+        ];
+        for name in ctx.session_bus.keys() {
+            match name.strip_suffix(".*") {
+                Some(p) => {
+                    v.push(p.to_string());
+                    v.push(format!("{}.X", p));
+                    if let Some((parent, _)) = p.rsplit_once('.') {
+                        v.push(parent.to_string());
+                    }
+                }
+                None => {
+                    v.push(name.clone());
+                    v.push(format!("{}.X", name));
+                }
+            }
+        }
+        v
+    }
+
+    fn ctx_of(grants: &[(&str, Policy)]) -> Context {
+        let mut ctx = Context::new();
+        for (n, p) in grants {
+            ctx.session_bus.insert(n.to_string(), *p);
+        }
+        ctx
+    }
+
+    #[test]
+    fn request_name_model_is_the_proxys() {
+        let a: Vec<String> = [
+            "--filter",
+            "--own=org.example.App.*",
+            "--own=org.example.Exact",
+            "--talk=org.example.Talk",
+            "--see=org.example.See",
+            "--call=org.example.Call=*",
+            "--broadcast=org.example.Bc.*=@/x/*",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for (name, want) in [
+            ("org.example.App", Ok(())),
+            ("org.example.App.X.Y", Ok(())),
+            ("org.example.Exact", Ok(())),
+            ("org.example.Exact.X", Err(SERVICE_UNKNOWN)),
+            ("org.example.Talk", Err(ACCESS_DENIED)),
+            ("org.example.See", Err(ACCESS_DENIED)),
+            ("org.example.Call", Err(ACCESS_DENIED)),
+            ("org.example.Bc.X", Err(ACCESS_DENIED)),
+            ("org.example.Other", Err(SERVICE_UNKNOWN)),
+            ("org.example", Err(SERVICE_UNKNOWN)),
+            ("org.example.AppX", Err(SERVICE_UNKNOWN)),
+        ] {
+            assert_eq!(proxy_request_name(&a, name), want, "{}", name);
+        }
+    }
+
+    /// The Flathub permissions of an app that requests a tray item name
+    /// outside its grants (com.protonvpn.www: its tray item is
+    /// `org.kde.StatusNotifierItem-<id>-<pid>`, the PID 2 inside the
+    /// sandbox). xdg-dbus-proxy hides the name, so `RequestName` fails with
+    /// `ServiceUnknown`, in Flatpak exactly as in flatnix; the app's own
+    /// names and a narrow `--own-name` grant work.
+    #[test]
+    fn tray_item_name_outside_the_grants_is_refused_as_in_flatpak() {
+        let id = "com.protonvpn.www";
+        let mut ctx = ctx_of(&[
+            ("org.freedesktop.secrets", Policy::Talk),
+            ("org.kde.StatusNotifierWatcher", Policy::Talk),
+            ("proton.vpn.app.gtk", Policy::Own),
+        ]);
+        let sni = "org.kde.StatusNotifierItem-proton.vpn.app.gtk-2";
+        let cases = [
+            (sni, Err(SERVICE_UNKNOWN)),
+            ("org.kde.StatusNotifierItem-com.protonvpn.www-2", Err(SERVICE_UNKNOWN)),
+            ("org.kde.KWin", Err(SERVICE_UNKNOWN)),
+            ("org.kde.StatusNotifierWatcher", Err(ACCESS_DENIED)),
+            (DESKTOP, Err(ACCESS_DENIED)),
+            ("com.protonvpn.www.StatusNotifierItem-2", Ok(())),
+            ("org.mpris.MediaPlayer2.com.protonvpn.www.x", Ok(())),
+            ("proton.vpn.app.gtk", Ok(())),
+            ("proton.vpn.app.gtk.x", Err(SERVICE_UNKNOWN)),
+        ];
+        let fx = session_args(&ctx, id, false);
+        let fp = flatpak_session_args(&ctx, id);
+        for (name, want) in cases {
+            assert_eq!(proxy_request_name(&fp, name), want, "Flatpak: {}", name);
+            assert_eq!(proxy_request_name(&fx, name), want, "flatnix: {}", name);
+        }
+        // the fix an owner can configure (docs/troubleshooting.md): own the
+        // app's tray item names, nothing else under org.kde
+        let grant = ["--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*"];
+        ctx.merge(&crate::context::parse_finish_args(&grant).unwrap());
+        let fx = session_args(&ctx, id, false);
+        assert_eq!(proxy_request_name(&fx, sni), Ok(()));
+        for name in [
+            "org.kde.StatusNotifierItem-other-2",
+            "org.kde.KWin",
+            "org.kde.StatusNotifierItem-2-1",
+        ] {
+            assert_eq!(proxy_request_name(&fx, name), Err(SERVICE_UNKNOWN), "{}", name);
+        }
+        // no glob inside a name element: the proxy only knows `NAME.*`
+        assert!(crate::context::parse_finish_args(&["--own-name=org.kde.StatusNotifierItem-*"]).is_err());
+    }
+
+    /// The bug class: the session proxy answers a bus-name request
+    /// differently from Flatpak's. For contexts without portal names
+    /// (whose grants flatnix lowers on purpose, `portal_grant_policy`),
+    /// flatnix's argv is Flatpak's but for the portal call rules, and every
+    /// probe name gets Flatpak's reply. tests/proxy-parity runs the same
+    /// comparison over the whole Flathub database and against the real
+    /// proxy.
+    #[test]
+    fn session_bus_names_are_flatpaks() {
+        for (id, grants) in [
+            (
+                "com.protonvpn.www",
+                &[
+                    ("org.kde.StatusNotifierWatcher", Policy::Talk),
+                    ("proton.vpn.app.gtk", Policy::Own),
+                ][..],
+            ),
+            ("org.example.App", &[][..]),
+            (
+                "org.example.Tray",
+                &[
+                    ("org.kde.StatusNotifierItem-2-1", Policy::Own),
+                    ("org.kde.*", Policy::See),
+                ][..],
+            ),
+            (
+                "io.example.Player",
+                &[
+                    ("org.mpris.MediaPlayer2.player.*", Policy::Own),
+                    ("org.freedesktop.Notifications", Policy::Talk),
+                ][..],
+            ),
+            (
+                "io.example.Off",
+                &[("org.example.Gone", Policy::None), ("com.example.*", Policy::Talk)][..],
+            ),
+        ] {
+            let ctx = ctx_of(grants);
+            let fx = session_args(&ctx, id, false);
+            let fp = flatpak_session_args(&ctx, id);
+            let strip = |v: &[String]| -> Vec<String> {
+                let mut v: Vec<String> = v
+                    .iter()
+                    .filter(|a| !a.starts_with("--call=org.freedesktop.portal"))
+                    .cloned()
+                    .collect();
+                v.sort();
+                v
+            };
+            assert_eq!(strip(&fx), strip(&fp), "{}", id);
+            for name in probe_names(&ctx, id) {
+                assert_eq!(
+                    proxy_request_name(&fx, &name),
+                    proxy_request_name(&fp, &name),
+                    "{}: RequestName({})",
+                    id,
+                    name
+                );
+            }
+        }
     }
 
     const MONITOR: &str = "org.freedesktop.background.Monitor";
