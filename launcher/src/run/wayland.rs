@@ -94,11 +94,10 @@ pub fn has_wayland(real_runtime_dir: &str) -> bool {
 /// controlling other windows and outputs, locking the session. Protocol
 /// interface names only, never programs. The base is sway's
 /// `is_privileged()` (tests/vm/wayland.nix PRIVILEGED; a unit test keeps
-/// that file's MUST_HIDE set inside this table),
-/// plus the KDE and Hyprland equivalents. Left out because they grant no
-/// such capability: `zxdg_output_manager_v1` (output geometry, offered
-/// everywhere), keyboard-shortcuts-inhibit, transient seats, workspaces and
-/// DRM leases.
+/// that file's MUST_HIDE set inside this table), plus the KDE and Hyprland
+/// equivalents. Left out because they grant no such capability:
+/// `zxdg_output_manager_v1` (output geometry, offered everywhere),
+/// keyboard-shortcuts inhibit, transient seats, workspaces and DRM leases.
 const PRIVILEGED_GLOBALS: &[&str] = &[
     // screen and window capture
     "zwlr_screencopy_manager_v1",
@@ -320,7 +319,7 @@ pub fn add_wayland_args(
     // sandbox only where it is passed on below on purpose: on every other
     // way out (no Wayland grant, a failed security context, a sub-sandbox)
     // it is closed on exec. bwrap passes every inherited fd to the app, and
-    // that connection has no security context (security audit 2026-12-16).
+    // that connection has no security context.
     if let Some(fd) = socket_fd_env() {
         let _ = util::set_cloexec(fd, true);
     }
@@ -408,8 +407,8 @@ pub fn add_wayland_args(
 mod tests {
     use super::*;
 
-    /// Security audit 2026-12-16: without a Wayland grant the fd named by
-    /// WAYLAND_SOCKET is closed on exec, so it never reaches the sandbox.
+    /// Without a Wayland grant the fd named by WAYLAND_SOCKET is closed on
+    /// exec, so it never reaches the sandbox.
     #[test]
     fn wayland_socket_fd_closed_without_grant() {
         let mut fds = [0; 2];

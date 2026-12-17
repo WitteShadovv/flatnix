@@ -5,13 +5,14 @@
 # common host programs run or obey by themselves, without the user asking,
 # so that a tool that writes them gets code run outside its sandbox.
 #
-# This list is the one deliberate exception to the rule that flatnix encodes
-# no knowledge of particular tools (§2). The owner accepted it because these
-# are security-critical conventions of tools that run on the host, not
-# configuration of the sandboxed tool. Keep it short: an entry belongs here
-# only if a widespread host program executes code from that path on its own
-# (from a shell prompt, on `cd`, or on any command in the project), and the
-# path is not ordinary project content that tools are expected to edit.
+# This list is the one exception to the rule that flatnix encodes no knowledge
+# of particular tools (§2). It is allowed because these are security-critical
+# conventions of programs that run on the host, which the sandbox exists to
+# protect, not configuration of the sandboxed tool. Keep it short: an entry
+# belongs here only if a widespread host program executes code from that path
+# on its own (from a shell prompt, on `cd`, or on any command in the project),
+# and the path is not ordinary project content that tools are expected to
+# edit.
 #
 # Each path is made read-only inside the sandbox when it exists at launch. A
 # missing one is not created or masked (that would leave a mount point in

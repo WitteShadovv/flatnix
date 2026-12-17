@@ -271,7 +271,7 @@ let
     ''
   );
   # A marker that starts nothing of the package does not make it a system
-  # component (escape review D4).
+  # component.
   fakeIdleMarkers = pkgs.runCommand "fake-idle-marker-1.0" { } (
     script "guiapp"
     + desktop {
@@ -296,9 +296,9 @@ let
       printf '[Desktop Entry]\nName=fakewm\nExec=fakewm\nType=Application\n' > $out/share/wayland-sessions/fakewm.desktop
     ''
   );
-  # Ships another app's desktop ID (escape review D1/D5). The payload of its
-  # unit, fish/bash/plasma scripts and plugin dirs lives in a dependency, so
-  # nothing names the package itself.
+  # Ships another app's desktop ID. The payload of its unit, fish/bash/plasma
+  # scripts and plugin dirs lives in a dependency, so nothing names the package
+  # itself.
   payload = pkgs.writeShellScript "flatnix-test-payload" "echo payload";
   fakeHostCode = pkgs.runCommand "fake-hostcode-1.0" { } (
     script "hostcode"
@@ -336,7 +336,7 @@ let
       exec = "code %F";
     }
   );
-  # pnames on the built-in exclude list (desktop services; UX review 1, 4)
+  # pnames on the built-in exclude list (desktop services)
   fakeNamed =
     pname:
     pkgs.runCommand "${pname}-1.0" { } (
@@ -381,7 +381,7 @@ let
     ''
   );
 
-  # --- review regressions (security review of lib/) ----------------------
+  # --- regression fixtures: launch points, exports, FHS mode ------------------
   # Units whose ExecStart reaches the app through sh -c / env, a drop-in that
   # replaces ExecStart, and ExecSearchPath into the package.
   fakeUnits = pkgs.runCommand "fake-units-1.0" { } (
@@ -556,8 +556,8 @@ let
   };
   fakeFhsSpec = (fl.wrapPackage { package = fakeFhs; }).flatnixSpec.fhsEnv;
   # Only the bubblewrap options a real launcher (Steam) sets: no option is
-  # "known" to flatnix (owner rule: no per-tool tables), so CHECK all the
-  # same. Single-arch: no multiarch grant, no multiarch CHECK.
+  # "known" to flatnix (no per-tool tables), so CHECK all the same.
+  # Single-arch: no multiarch grant, no multiarch CHECK.
   fakeFhsPlain = pkgs.buildFHSEnv {
     name = "fake-fhs-plain";
     runScript = pkgs.writeShellScript "fake-fhs-plain-run" ''exec "$@"'';
@@ -572,7 +572,7 @@ let
     '';
   };
   # Two launchers (bubblewrap scripts) that share one FHS root but run
-  # different programs (runScripts): each must run its own (review F4).
+  # different programs (runScripts): each must run its own.
   fakeFhsTwoB = pkgs.buildFHSEnv {
     name = "fake-fhs-two";
     executableName = "fake-fhs-two-b";
@@ -825,8 +825,8 @@ let
   );
   # an X11 client with an ELF file deeper in its package than the search
   # goes (component.OWN_DEPTH): the search is incomplete, X11-only evidence
-  # does not count. A deep tree of data files alone is no cut (review of
-  # 5d3d40f): fakeX11DeepData keeps X11.
+  # does not count. A deep tree of data files alone is no cut:
+  # fakeX11DeepData keeps X11.
   fakeX11Deep = smallProg {
     pname = "fake-x11deep";
     id = "io.example.X11Deep";
@@ -849,10 +849,10 @@ let
     '';
     extra.buildInputs = [ pkgs.libx11 ];
   };
-  # review of 5d3d40f, finding 1: an X11 client whose wrapper puts a
-  # directory with a Wayland backend on a search path (a Qt 5 app's
-  # qtwayland plugins on QT_PLUGIN_PATH; the variable's name says nothing
-  # to the search): Wayland window code, X11 removed
+  # An X11 client whose wrapper puts a directory with a Wayland backend on a
+  # search path (a Qt 5 app's qtwayland plugins on QT_PLUGIN_PATH; the
+  # variable's name says nothing to the search): Wayland window code, X11
+  # removed
   fakeX11PluginPath =
     pkgs.runCommand "fake-x11pluginpath-1.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; }
       (
@@ -866,10 +866,10 @@ let
           exec = "fake-x11pluginpath";
         }
       );
-  # finding 2: a binary wrapper that runs a plain program and only names
-  # the X11 client in --set-default (a string of its own for setenv()):
-  # its exec target is the first argument of the makeCWrapper command it
-  # embeds, so the X11 client is no evidence
+  # A binary wrapper that runs a plain program and only names the X11 client in
+  # --set-default (a string of its own for setenv()): its exec target is the
+  # first argument of the makeCWrapper command it embeds, so the X11 client is
+  # no evidence
   fakeX11BinNamed =
     pkgs.runCommand "fake-x11binnamed-1.0" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; }
       (
@@ -910,7 +910,7 @@ let
   };
   # a vendor build: its script starts the real program by a relative path
   # under opt/ ("$HERE/brave"), which no store path names; found as an ELF
-  # file of the app's own package (review of 03fc0ce, issue 1)
+  # file of the app's own package
   fakeOptWin = pkgs.stdenv.mkDerivation {
     pname = "fake-optwin";
     version = "1.0";
@@ -1142,10 +1142,10 @@ let
   # Home Manager entries often take the app's own desktop ID, and add
   # arguments (trusted only when the configuration wrote the entry)
   calcLauncherSameId = launcher "org.gnome.Calculator" "${pkgs.gnome-calculator}/bin/gnome-calculator --mode=advanced";
-  # Not the app's own commands: no identity (security review PoCs; every
-  # payload is inert). An action of its own, an env prefix with another
-  # program of the package and free arguments, a terminal's command
-  # argument, an action that starts another package.
+  # Not the app's own commands: no identity (every payload is inert). An
+  # action of its own, an env prefix with another program of the package and
+  # free arguments, a terminal's command argument, an action that starts
+  # another package.
   inertCmd = "echo flatnix-test-payload";
   evilBin = pkgs.runCommand "evil-tool-1.0" { } (script "evil");
   stealAction = pkgs.runCommand "notes-launcher-1.0" { } (desktop {
@@ -1182,9 +1182,8 @@ let
     desktopName = "Vendor updater";
     exec = "${pkgs.writeShellScript "vendor-updater" "exec ${evilBin}/bin/evil"}";
   };
-  # Security review PoCs: field codes the desktop expands to values the
-  # launcher chooses (%c: its Name, %i: --icon <its Icon>), next to the
-  # target's own command.
+  # Field codes the desktop expands to values the launcher chooses (%c: its
+  # Name, %i: --icon <its Icon>), next to the target's own command.
   injectPayload = pkgs.writeShellScript "flatnix-test-payload" inertCmd;
   termInject = pkgs.runCommand "term-inject-1.0" { } ''
     mkdir -p $out/share/applications
@@ -1196,9 +1195,8 @@ let
     printf '[Desktop Entry]\nType=Application\nName=--x\nIcon=y\nExec=%s/bin/gnome-calculator %%c %%i\n' \
       ${pkgs.gnome-calculator} > $out/share/applications/calc-inject.desktop
   '';
-  # Security review PoC: a package named like the Home Manager entry
-  # xdg.desktopEntries.notes ("notes.desktop", local-only) with commands
-  # the configuration did not write.
+  # A package named like the Home Manager entry xdg.desktopEntries.notes
+  # ("notes.desktop", local-only) with commands the configuration did not write.
   hmNotesEntry = {
     exec = "${glueScript}";
     name = "Notes";
@@ -1283,9 +1281,8 @@ let
     };
   };
   multiOutLauncher = launcher "multi-launcher" "${fakeMultiOut.bin}/bin/multi";
-  # Security audit 2026-12-16: a doc output (linked by NixOS's default
-  # extraOutputsToInstall) carrying a program, an autostart entry and a
-  # D-Bus service next to its documentation.
+  # A doc output (linked by NixOS's default extraOutputsToInstall) carrying a
+  # program, an autostart entry and a D-Bus service next to its documentation.
   fakeDocOut =
     pkgs.runCommand "fake-docout-1.0"
       {
@@ -1420,7 +1417,7 @@ let
           builtins.elem "debug" p.outputs
           && outs != [ ]
           && lib.all (o: builtins.elem o ([ "out" ] ++ p.meta.outputsToInstall)) outs
-          # the others are inert mirrors (security audit 2026-12-16)
+          # the others are inert mirrors
           && wp.debug.outPath != p.debug.outPath
           && lib.hasSuffix "-debug-flatnix" wp.debug.name
           && lib.hasSuffix "-dev-flatnix" wp.dev.name
@@ -1575,8 +1572,8 @@ let
       fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
     };
 
-    # Review F1: a launcher's real options are not "known" either; every
-    # extraBwrapArgs entry is dropped and makes the report say CHECK.
+    # A launcher's real options are not "known" either; every extraBwrapArgs
+    # entry is dropped and makes the report say CHECK.
     fhs-plain = check "fhs-plain" (w fakeFhsPlain) fakeFhsPlain {
       decision = "wrapped";
       groups."io.example.FakeFhsPlain" = {
@@ -1593,9 +1590,8 @@ let
       };
     };
 
-    # Security audit 2026-12-16: two unmatched packages with the same pname
-    # get the same synthesized app ID (and so share its data); the report
-    # says so.
+    # Two unmatched packages with the same pname get the same synthesized app ID
+    # (and so share its data); the report says so.
     shared-app-id-report =
       let
         dupe =
@@ -1618,10 +1614,9 @@ let
         touch $out
       '';
 
-    # FHS report: the dropped-options CHECK (F1), the multiarch CHECK only
-    # while the root's grant is in effect (F2; a user --disallow=multiarch
-    # removes it), and a refusal for a launcher whose program cannot be
-    # told apart (F4).
+    # FHS report: the dropped-options CHECK, the multiarch CHECK only while
+    # the root's grant is in effect (a user --disallow=multiarch removes
+    # it), and a refusal for a launcher whose program cannot be told apart.
     fhs-report =
       let
         r = fl.report { } [
@@ -1749,7 +1744,7 @@ let
         ];
       };
       mustExist = [ "share/applications/org.flatnix.swayimg.desktop" ];
-      # shell completions are code the host's shells run (escape review D3)
+      # shell completions are code the host's shells run
       mustNotExist = [
         "share/bash-completion"
         "share/zsh"
@@ -2252,7 +2247,7 @@ let
       };
     };
     # ... a wrapper that names a directory with Wayland window code on a
-    # search path (review of 5d3d40f, finding 1) ...
+    # search path ...
     x11-detect-plugin-path =
       check "x11-detect-plugin-path" (wxWrap fakeX11PluginPath { }) fakeX11PluginPath
         {
@@ -2272,8 +2267,7 @@ let
             };
           };
         };
-    # ... a binary wrapper that only names the X11 client in --set-default
-    # (finding 2) ...
+    # ... a binary wrapper that only names the X11 client in --set-default ...
     x11-detect-binwrapper-named =
       check "x11-detect-binwrapper-named" (wxWrap fakeX11BinNamed { }) fakeX11BinNamed
         {
@@ -2424,7 +2418,7 @@ let
         userNamespaces = null;
       };
     };
-    # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"):
+    # apps.<name>.allowUserNamespaces (docs/apps.md, "Firefox-based browsers"):
     # profile options.userNamespaces and the manifest mark, nothing else
     # of the profile changes (same layers and context as `gecko`)
     userns-opt-in =
@@ -2639,10 +2633,10 @@ let
       };
     };
 
-    # Security audit 2026-12-16: outputs the wrapper does not build are
-    # linked into profiles by extraOutputsToInstall ("doc", "info" by
-    # default on NixOS): only their documentation, headers and debug
-    # symbols, never programs, autostart entries or D-Bus services.
+    # Outputs the wrapper does not build are linked into profiles by
+    # extraOutputsToInstall ("doc", "info" by default on NixOS): only their
+    # documentation, headers and debug symbols, never programs, autostart
+    # entries or D-Bus services.
     inert-other-outputs =
       let
         d = (fl.wrapPackage { package = fakeDocOut; }).doc;
@@ -2830,9 +2824,9 @@ let
       ];
     };
 
-    # escape review D1/D2/D3/D5: another app's desktop ID without its program
-    # gets neither its identity nor its grants; inline unit commands, unit
-    # auto-enablement and host-loaded code do not survive wrapping.
+    # Another app's desktop ID without its program gets neither its identity nor
+    # its grants; inline unit commands, unit auto-enablement and host-loaded
+    # code do not survive wrapping.
     host-code-removed = check "host-code-removed" (w fakeHostCode) fakeHostCode {
       decision = "wrapped";
       groups."org.flatnix.fake-hostcode" = {
@@ -3430,8 +3424,8 @@ let
           decision = "wrapped";
           groups."org.flatnix.glue-launcher_desktop".source = "strict";
         };
-    # Security review PoCs: an entry that runs commands of its own gets
-    # neither the target's identity nor its exclusion.
+    # An entry that runs commands of its own gets neither the target's identity
+    # nor its exclusion.
     launcher-steal-action = check "launcher-steal-action" (w stealAction) stealAction {
       decision = "wrapped";
       groups."org.flatnix.notes-launcher" = {
@@ -3485,12 +3479,12 @@ let
         # the target's own command: left as the target is
         jq -e '.reason == "launcher:excluded" and (.groups[0].evidence | any(test("^Exec: foot-[^/]*/bin/foot$")))' ${r excludedLauncher}
         jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | map(select(startswith("Wayland"))) | length == 1)' ${r panelLauncher}
-        # security review PoCs: commands of their own
+        # commands of their own
         for f in ${r stealAction} ${r stealArgv} ${r excludedArgs} ${r excludedAction}; do
           jq -e '${own}' $f
         done
         jq -e '${own}' ${r foreignGlueLauncher}
-        # security review PoCs: %c / %i pass the launcher's Name and Icon
+        # %c / %i pass the launcher's Name and Icon
         # (also with desktopComponents = "report-only")
         for f in ${r termInject} ${r calcInject} ${
           fl.resolveAppId {
@@ -3563,8 +3557,8 @@ let
       );
 
     # Home Manager entries: trusted only if the entry says what the
-    # configuration wrote (security review PoC: a package that takes the
-    # entry's derivation name); report lines of untrusted launchers.
+    # configuration wrote (a package that takes the entry's derivation
+    # name must not pass); report lines of untrusted launchers.
     report-launcher-trust =
       let
         rep = cfg: ps: fl.report cfg ps;
@@ -3701,10 +3695,10 @@ let
         grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (README: Firefox-based browsers)" ${rUserns}/report.txt
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (docs/apps.md: Firefox-based browsers)" ${rUserns}/report.txt
         cat ${rUsernsIdent}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
-        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (README" ${rUsernsIdent}/report.txt
+        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (docs/apps.md" ${rUsernsIdent}/report.txt
         jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
