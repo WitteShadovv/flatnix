@@ -39,7 +39,7 @@
 #     variables reach only the payload; bad usr-fds (non-O_PATH, a file,
 #     reserved /usr) exit 125, and so do a usr-fd and an app-fd of a tree
 #     with a path below it that Steam's sandbox hides (bwrap would mount
-#     the host's tree there; security review);
+#     the host's tree there);
 #   * a nested display server in Steam's sandbox (as gamescope in a launch
 #     option: a fake Xwayland on :43, abstract socket, and a fake Wayland
 #     socket in $XDG_RUNTIME_DIR): a relaunch whose caller passes that
@@ -135,11 +135,11 @@ in
         enable = true;
         apps.steam = {
           # relaunches (pressure-vessel, steam-runtime-check-requirements):
-          # not derived from the app, set by the user (README, Steam)
+          # not derived from the app, set by the user (docs/apps.md, "Steam")
           spawn = "all";
           # Flathub grants Steam wayland and x11; the default X11 policy
           # (wayland-preferred) would withhold X11, which the Steam client
-          # needs (README, Steam)
+          # needs (docs/apps.md, "Steam")
           x11 = "flatpak";
           envPassthrough = common.probeEnv;
           # a path Steam's sandbox hides, below a tree it can see

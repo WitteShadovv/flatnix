@@ -225,7 +225,7 @@ in
           ];
         };
         s = hmOnly.config.home-manager.users.alice.security.flatnix.spawn;
-        # security audit 2026-12-16: the silent unsandboxed-app fallback warns
+        # the silent unsandboxed-app fallback warns
         w = hmOnly.config.home-manager.users.alice.warnings;
       in
       !s.available

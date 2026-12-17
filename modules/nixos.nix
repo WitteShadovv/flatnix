@@ -52,8 +52,8 @@ let
   # option default, mkDefault included).
   spawnExplicit =
     options.security.flatnix.spawn.enable.highestPrio < (lib.mkOptionDefault null).priority;
-  # Owner decision D2a, option B (docs/spawn.md 2.4): with a system Flatpak
-  # and no choice made, Spawn for flatnix apps is off with a warning.
+  # With a system Flatpak and no choice made, Spawn for flatnix apps is off
+  # with a warning: flatnix gives way (docs/spawn.md 2.4, D2a).
   spawnYields = cfg.spawn.enable && flatpakEnabled && !intercept && !spawnExplicit;
   spawnWired = cfg.enable && cfg.spawn.enable && !spawnYields;
   spawnPortalPackage =
@@ -74,9 +74,9 @@ let
     variant = "nixos";
   };
 
-  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
-  # default without a system Flatpak; next to one, opt-in
-  # (`flatpakShim.enable = true`) and a warning while no choice is made.
+  # The `flatpak` shim (docs/architecture.md 6.15): on by default without a
+  # system Flatpak. Next to one it is opt-in (`flatpakShim.enable = true`),
+  # with a warning while no choice is made.
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && (if shimAsked == null then !flatpakEnabled else shimAsked);
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
@@ -328,8 +328,8 @@ in
       environment.pathsToLink = [ "/share/flatnix" ];
     })
 
-    # flatnix-migrate (README.md, "Moving existing app data") and the app
-    # index it reads, for the system's and every user's apps.
+    # flatnix-migrate (docs/configuration.md, "Moving existing app data") and
+    # the app index it reads, for the system's and every user's apps.
     (mkIf (cfg.enable || hmEnabled) {
       environment.etc."flatnix/apps.json".source = appIndexFile;
       environment.systemPackages = [ (appIndex.migrate [ "/etc/flatnix/apps.json" ]) ];

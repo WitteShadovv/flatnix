@@ -73,11 +73,10 @@ let
     }) a.extraBinds;
   };
 
-  # docs/spawn.md 6.4: the automatic chromiumSandbox values (owner
-  # decision). `zypakByDefault` was flipped to true once vm-zypak passed:
-  # with Spawn, browsers and Electron apps keep Chromium's sandbox through
-  # zypak; without Spawn, browsers are not wrapped and Electron apps run
-  # with their sandbox off.
+  # The automatic chromiumSandbox values (docs/spawn.md 6.4). With Spawn,
+  # browsers and Electron apps keep Chromium's sandbox through zypak
+  # (`vm-zypak` tests it); without Spawn, browsers are not wrapped and
+  # Electron apps run with their sandbox off.
   zypakByDefault = true;
   autoChromiumSandbox = {
     browsers = if zypakByDefault && cfg.spawn.available then "zypak" else "unsandboxed-app";
