@@ -734,15 +734,18 @@ process running as your user are trusted.
 - **What.** A session-bus `talk` or `own` grant of a name that a desktop
   shell or compositor owns on the same D-Bus connection as the
   host-escape services of 4.3 (gnome-shell with mutter, kwin_wayland,
-  plasmashell; e.g. `org.gnome.Mutter.IdleMonitor`,
+  plasmashell, cinnamon with muffin; e.g. `org.gnome.Mutter.IdleMonitor`,
   `org.freedesktop.ScreenSaver` on Plasma, `org.freedesktop.Notifications`
-  on Plasma, `org.kde.kglobalaccel`) is lowered to `see` plus call and
+  on Plasma and Cinnamon, `com.canonical.Unity` on Plasma,
+  `org.cinnamon.ScreenSaver`, `org.kde.kglobalaccel`) is lowered to `see` plus call and
   signal rules for that service's own object paths. xdg-dbus-proxy
   applies `talk` to a whole connection, so without this the grant also
   reached the shell's remote-input, extension or scripting interfaces;
   4.3's filter only removes grants of the shell's own names, and only
   from Flathub. This is stricter than Flatpak, which passes the grant to
-  the whole connection.
+  the whole connection. The app's implicit `--own=<appId>.*` cannot be
+  narrowed, so an app ID that covers one of these names, or lies below
+  one of the shells' escape names, is refused at launch.
 - **Risk.** Security: the table lists known processes (versions read in
   architecture.md §6.7) and cannot be complete; another shell, or a
   plugin that registers a name inside one of these processes, is not
@@ -750,15 +753,19 @@ process running as your user are trusted.
   other objects of the process; a grant of a wildcard above one of
   these names (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole
   and loses `talk` to every other name it covers (with a warning at
-  launch); `own` of one of these names becomes `see`.
+  launch); `own` of one of these names becomes `see`; an app whose ID
+  covers one of these names (e.g. `org.kde.klipper`) does not start
+  (exit status 126) until it gets another `apps.<name>.appId`.
 - **Default.** On, for every app and whoever wrote the grant (Flathub,
   `apps.<name>.permissions`, override files); applied whichever process
   owns the name at run time.
-- **Who is affected.** In the vendored database 490 apps have a grant
+- **Who is affected.** In the vendored database 494 apps have a grant
   that is narrowed, mostly `org.freedesktop.Notifications` (392) and
   `org.freedesktop.ScreenSaver` (115), then
-  `org.gnome.Mutter.IdleMonitor` (30); none has a wildcard above one of
-  these names. Notifications, idle inhibition, idle time, global
+  `org.gnome.Mutter.IdleMonitor` (30), `com.canonical.Unity` (17) and
+  `org.cinnamon.ScreenSaver` (8); none has a wildcard above one of
+  these names, and no Flathub app ID is refused. One app's
+  `org.Cinnamon` grant is now removed by 4.3. Notifications, idle inhibition, idle time, global
   shortcuts and the other services keep working, because their clients
   call the service's own objects. An app that used another interface of
   the shell through such a name stops working there (`AccessDenied`).
@@ -775,7 +782,8 @@ process running as your user are trusted.
   (`shared_connection_grants_reach_only_their_service`,
   `shared_connection_grants_keep_their_signals`,
   `shared_connection_explicit_and_unrelated_grants_unchanged`,
-  `shared_connection_wildcards_lowered`, `shared_connection_table`);
+  `shared_connection_wildcards_lowered`, `shared_connection_table`,
+  `app_id_covering_a_shared_connection_is_refused`);
   `vm-sockets` ("session bus: names on a desktop shell's connection reach
   only their objects": the launcher's proxy against a host process that
   owns such names on one connection, by the granted and by the unique

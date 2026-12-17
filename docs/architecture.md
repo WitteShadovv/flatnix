@@ -822,12 +822,14 @@ reason.
     gnome-shell runs unsandboxed), `org.gnome.Mutter.RemoteDesktop`
     (keyboard and pointer input into any window), `org.kde.KWin` and
     `org.kde.kwin` (KWin scripts call D-Bus as KWin), `org.kde.plasmashell`
-    (`evaluateScript`), `org.kde.klauncher5`/`6` and `org.kde.krunner`
-    (start programs). A wildcard such as `org.kde.*=own` (15 KDE apps, used
-    for tray icons) or `org.gnome.Shell.Screenshot` is removed too. The other names these processes own on the same connection are not
-    removed here: the launcher narrows a grant of one of them to that
-    service's own objects (§6.7, "Grants of names that share a desktop
-    shell's connection are narrowed");
+    (`evaluateScript`), `org.Cinnamon` (`Eval`),
+    `org.cinnamon.Muffin.RemoteDesktop`, `org.kde.klauncher5`/`6` and
+    `org.kde.krunner` (start programs). A wildcard such as `org.kde.*=own`
+    (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
+    removed too. The other names these processes own on the same
+    connection are not removed here: the launcher narrows a grant of one
+    of them to that service's own objects (§6.7, "Grants of names that
+    share a desktop shell's connection are narrowed");
   * the `session-bus` and `system-bus` sockets;
   * filesystems naming docker, podman, libvirt, containerd, incus or lxd
     sockets or the user manager's `xdg-run/systemd`;
@@ -1916,7 +1918,8 @@ answers `AccessDenied`. The table, from the processes' sources:
 |---|---|---|
 | gnome-shell 51.1, mutter 51.1 in-process | `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop` | `org.gnome.Mutter.IdleMonitor`: `/org/gnome/Mutter/IdleMonitor/*`; `org.gnome.Mutter.DisplayConfig`: `/org/gnome/Mutter/DisplayConfig`; `org.gnome.Mutter.ScreenCast`: `/org/gnome/Mutter/ScreenCast/*`; `org.gtk.Notifications`: `/org/gtk/Notifications`; `org.gnome.keyring.SystemPrompter`: `/org/gnome/keyring/Prompter/*`; `org.gtk.MountOperationHandler`: `/org/gtk/MountOperationHandler`; no paths (`see` only): `org.gnome.Mutter.InputCapture`, `.InputMapping`, `.ServiceChannel`, `.DebugControl`, `.Devkit`, `.X11`, `org.freedesktop.a11y.Manager` |
 | kwin_wayland 6.8.4, KScreenLocker and kglobalacceld 6.8.4 in-process | `org.kde.KWin`, `org.kde.kwin` | `org.freedesktop.ScreenSaver`: `/ScreenSaver`, `/org/freedesktop/ScreenSaver`; `org.kde.screensaver`: `/ScreenSaver`; `org.kde.kglobalaccel`: `/kglobalaccel`, `/component/*`; `org.kde.keyboard`: `/Layouts`; no paths: `org.kde.kappmenuview`, `org.kde.touchpad`, `org.freedesktop.a11y.Manager` |
-| plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
+| plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
+| cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon` (`Eval`), `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
 
 * Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
   override file), and on every desktop: the launcher does not ask which
@@ -1938,15 +1941,26 @@ answers `AccessDenied`. The table, from the processes' sources:
   logged with `FLATNIX_DEBUG=1` only.
 * `own` of one of these names becomes `see` as well: the app cannot own
   it (only its objects on the current owner are reachable).
+* The implicit `--own=<appId>.*` is not narrowed, so an app ID whose
+  `<appId>.*` covers one of these services or escape names, or that lies
+  below an escape name (`org.gnome.Mutter.IdleMonitor`,
+  `org.kde.klipper`, `org.gnome.Shell.Screenshot`,
+  `org.cinnamon.Muffin`), is refused at launch with exit status 126,
+  whoever chose it (no Flathub app ID is affected). Without this, a
+  package whose metainfo names such an ID would own, and so talk to, the
+  whole connection, for example when the shell registers the name only
+  after the app has started (the launch-time check of §5.2 sees only
+  names already owned).
 * The list is a denylist of known processes and cannot be complete: a
   process not in it (another shell, a plugin that registers a name in
   plasmashell or kwin) is not covered.
 
 Who is affected, in the vendored database (2026-12-14, after §5.3's
-filter): 490 apps have at least one such grant. Grants of
+filter): 494 apps have at least one such grant. Grants of
 `org.freedesktop.Notifications`: 392, `org.freedesktop.ScreenSaver`:
 115, `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`): 30,
-`org.gnome.keyring.SystemPrompter`: 10, `org.kde.kglobalaccel`: 9,
+`com.canonical.Unity`: 17, `org.gnome.keyring.SystemPrompter`: 10,
+`org.kde.kglobalaccel`: 9, `org.cinnamon.ScreenSaver`: 8,
 `org.gtk.Notifications`: 5, `org.kde.JobViewServer`: 4,
 `org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`,
 `org.kde.kuiserver`: 3 each, `org.kde.klipper`,
@@ -1959,7 +1973,8 @@ Tests: `proxy.rs` unit tests `shared_connection_grants_reach_only_their_service`
 remote-desktop, extension, `Eval`, KWin scripting and `evaluateScript`
 calls), `shared_connection_grants_keep_their_signals`,
 `shared_connection_explicit_and_unrelated_grants_unchanged`,
-`shared_connection_wildcards_lowered` and `shared_connection_table`
+`shared_connection_wildcards_lowered`, `shared_connection_table` and
+`app_id_covering_a_shared_connection_is_refused`
 (well-formed paths, none reaching those calls, escape names in
 lib/mkprofile's `ESCAPE_BUS_NAMES`); `vm-sockets` ("session bus: names on
 a desktop shell's connection reach only their objects") runs the

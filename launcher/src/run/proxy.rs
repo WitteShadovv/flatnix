@@ -107,6 +107,16 @@ impl ProxyArgs {
                 )));
             }
         }
+        // the implicit grants are not narrowed: an app ID whose
+        // --own=<appId>.* covers a name of a shared connection would own,
+        // and so talk to, the whole connection
+        if let Some(n) = covered_shared_connection_name(&format!("{}.*", app_id)) {
+            return Err(Error::setup(format!(
+                "the app ID {} covers the bus name {} (its implicit --own={}.*), which a desktop shell \
+                 owns on the connection of its host-escape services; choose another apps.<name>.appId",
+                app_id, n, app_id
+            )));
+        }
         let narrowed = std::cell::RefCell::new(Vec::new());
         self.add_bus_filters_with(ctx, Some(app_id), Bus::Session, &|name, pol| {
             // shared connections first: a wildcard that covers both a
@@ -358,8 +368,36 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
                 &["/JobViewServer", "/org/kde/notificationmanager/jobs/*"],
             ),
             ("org.kde.klipper", &["/klipper"]),
+            // the task manager applet (plasma-desktop 6.8.4), on the
+            // default panel: Unity launcher badges and progress
+            ("com.canonical.Unity", &["/Unity"]),
             ("org.kde.kappmenuview", &[]),
             ("org.freedesktop.impl.portal.desktop.plasmanotify", &[]),
+        ],
+    },
+    SharedConnection {
+        process:
+            "cinnamon 6.8.4 (with muffin 6.8.6 in-process; internal screensaver and notification daemon on by default)",
+        escape: &["org.Cinnamon", "org.cinnamon.Muffin.RemoteDesktop"],
+        services: &[
+            ("org.cinnamon.ScreenSaver", &["/org/cinnamon/ScreenSaver"]),
+            ("org.cinnamon.Screenshot", &["/org/cinnamon/Screenshot"]),
+            (
+                "org.cinnamon.Muffin.IdleMonitor",
+                &["/org/cinnamon/Muffin/IdleMonitor/*"],
+            ),
+            (
+                "org.cinnamon.Muffin.DisplayConfig",
+                &["/org/cinnamon/Muffin/DisplayConfig"],
+            ),
+            ("org.cinnamon.Muffin.ScreenCast", &["/org/cinnamon/Muffin/ScreenCast/*"]),
+            ("org.cinnamon.Muffin.Debug", &[]),
+            ("org.freedesktop.Notifications", &["/org/freedesktop/Notifications"]),
+            ("org.gtk.MountOperationHandler", &["/org/gtk/MountOperationHandler"]),
+            ("org.gnome.keyring.SystemPrompter", &["/org/gnome/keyring/Prompter/*"]),
+            ("org.gnome.Magnifier", &["/org/gnome/Magnifier/*"]),
+            ("org.gnome.Caribou.Keyboard", &[]),
+            ("org.gnome.Panel", &[]),
         ],
     },
 ];
@@ -369,6 +407,21 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
 fn covers_escape(granted: &str, escape: &str) -> bool {
     let base = granted.strip_suffix(".*").unwrap_or(granted);
     name_covers(granted, escape) || base == escape || base.strip_prefix(escape).is_some_and(|r| r.starts_with('.'))
+}
+
+/// The first name of `SHARED_CONNECTIONS` that policy key `granted`
+/// covers: a service, or an escape name that it covers or lies below (the
+/// process may own other names below its escape names, such as
+/// `org.gnome.Shell.Screenshot`).
+pub fn covered_shared_connection_name(granted: &str) -> Option<&'static str> {
+    let all = SHARED_CONNECTIONS.iter();
+    all.clone()
+        .flat_map(|c| c.escape.iter().copied())
+        .find(|e| covers_escape(granted, e))
+        .or_else(|| {
+            all.flat_map(|c| c.services.iter().map(|s| s.0))
+                .find(|n| name_covers(granted, n))
+        })
 }
 
 /// The `SHARED_CONNECTIONS` services that a session-bus grant of `name`
@@ -1228,9 +1281,48 @@ mod tests {
         }
     }
 
+    /// An app ID whose implicit `--own=<appId>.*` covers a name of a
+    /// shared connection is refused, with or without dynamicLauncher (the
+    /// implicit grants are not narrowed): the app would own, and so talk
+    /// to, the whole connection.
+    #[test]
+    fn app_id_covering_a_shared_connection_is_refused() {
+        let ctx = Context::new();
+        for id in [
+            "org.gnome.Mutter.IdleMonitor",
+            "org.gnome.Shell.Screenshot",
+            "org.gnome.Mutter.RemoteDesktop",
+            "org.kde.klipper",
+            "org.kde.kglobalaccel",
+            "org.kde.plasmashell",
+            "org.cinnamon.ScreenSaver",
+            "org.cinnamon.Muffin",
+            "com.canonical.Unity",
+        ] {
+            for dl in [false, true] {
+                let mut px = ProxyArgs::new(true, "/run/user/1000");
+                let e = px.add_session_filters(&ctx, id, dl).unwrap_err();
+                assert!(e.msg.contains("appId"), "{}", e.msg);
+            }
+        }
+        // a sibling or a name below one is not covered
+        for id in [
+            "org.gnome.Mutter.IdleMonitor2",
+            "org.kde.klipper.Plugin",
+            "org.gnome.Extensions",
+            "com.canonical.UnityApp",
+        ] {
+            let a = session_args(&ctx, id, false);
+            for (conn, path, iface, member) in ESCAPE_CALLS {
+                assert!(!proxy_allows(&a, conn, path, Some(iface), member), "{} {}", id, path);
+            }
+        }
+    }
+
     /// The well-known names one desktop process owns on its single session
     /// connection (gnome-shell 51.1 with mutter in-process; kwin_wayland
-    /// 6.8.4 with KScreenLocker and kglobalacceld; plasmashell 6.8.4), as
+    /// 6.8.4 with KScreenLocker and kglobalacceld; plasmashell 6.8.4 with
+    /// the task manager applet; cinnamon 6.8.4 with muffin), as
     /// xdg-dbus-proxy sees a destination: a call to any of them, or to the
     /// unique name, is checked against the rules of all of them.
     const GNOME_SHELL: &[&str] = &[
@@ -1258,6 +1350,21 @@ mod tests {
         "org.kde.JobViewServer",
         "org.kde.kuiserver",
         "org.kde.klipper",
+        "com.canonical.Unity",
+    ];
+    const CINNAMON: &[&str] = &[
+        "org.Cinnamon",
+        "org.Cinnamon.LookingGlass",
+        "org.cinnamon.ScreenSaver",
+        "org.cinnamon.Screenshot",
+        "org.cinnamon.Muffin.IdleMonitor",
+        "org.cinnamon.Muffin.DisplayConfig",
+        "org.cinnamon.Muffin.RemoteDesktop",
+        "org.freedesktop.Notifications",
+        "org.gtk.MountOperationHandler",
+        "org.gnome.keyring.SystemPrompter",
+        "org.gnome.Magnifier",
+        "org.gnome.Panel",
     ];
 
     /// (owners, path, interface, member) of calls that run code or inject
@@ -1285,6 +1392,13 @@ mod tests {
         (GNOME_SHELL, "/org/gnome/Shell", "org.gnome.Shell", "Eval"),
         (KWIN, "/Scripting", "org.kde.kwin.Scripting", "loadScript"),
         (PLASMASHELL, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript"),
+        (CINNAMON, "/org/Cinnamon", "org.Cinnamon", "Eval"),
+        (
+            CINNAMON,
+            "/org/cinnamon/Muffin/RemoteDesktop",
+            "org.cinnamon.Muffin.RemoteDesktop",
+            "CreateSession",
+        ),
     ];
 
     /// A grant of a name that shares its connection with a desktop-shell or
@@ -1464,6 +1578,53 @@ mod tests {
                 PLASMASHELL,
                 &[("/klipper", "org.kde.klipper.klipper", "getClipboardContents")],
             ),
+            // the task manager applet registers it in plasmashell
+            (
+                "com.canonical.Unity",
+                Policy::Talk,
+                PLASMASHELL,
+                &[("/Unity", "org.freedesktop.DBus.Introspectable", "Introspect")],
+            ),
+            // Cinnamon's internal screensaver (on by default)
+            (
+                "org.cinnamon.ScreenSaver",
+                Policy::Talk,
+                CINNAMON,
+                &[
+                    ("/org/cinnamon/ScreenSaver", "org.cinnamon.ScreenSaver", "GetActive"),
+                    (
+                        "/org/cinnamon/ScreenSaver",
+                        "org.cinnamon.ScreenSaver",
+                        "SimulateUserActivity",
+                    ),
+                ],
+            ),
+            (
+                "org.cinnamon.Muffin.IdleMonitor",
+                Policy::Talk,
+                CINNAMON,
+                &[(
+                    "/org/cinnamon/Muffin/IdleMonitor/Core",
+                    "org.cinnamon.Muffin.IdleMonitor",
+                    "GetIdletime",
+                )],
+            ),
+            (
+                "org.freedesktop.Notifications",
+                Policy::Talk,
+                CINNAMON,
+                &[(
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "Notify",
+                )],
+            ),
+            (
+                "org.gnome.Magnifier",
+                Policy::Talk,
+                CINNAMON,
+                &[("/org/gnome/Magnifier", "org.gnome.Magnifier", "isActive")],
+            ),
         ];
         for (grant, pol, conn, wanted) in cases {
             let mut ctx = Context::new();
@@ -1614,6 +1775,9 @@ mod tests {
             ("org.kde.KWin.NightLight", Policy::Talk),
             ("org.kde.kwin.Scripting", Policy::Talk),
             ("org.kde.plasmashell", Policy::Talk),
+            ("org.Cinnamon", Policy::Talk),
+            ("org.Cinnamon.LookingGlass", Policy::Talk),
+            ("org.cinnamon.Muffin.RemoteDesktop", Policy::Talk),
             ("org.gnome.ScreenSaver", Policy::Talk),
             ("org.freedesktop.secrets", Policy::Talk),
             ("org.kde.StatusNotifierWatcher", Policy::Talk),

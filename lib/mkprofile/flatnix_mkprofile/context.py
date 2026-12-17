@@ -1068,6 +1068,10 @@ ESCAPE_BUS_NAMES = (
     "org.kde.kwin",
     # Plasma shell: evaluateScript
     "org.kde.plasmashell",
+    # Cinnamon: org.Cinnamon.Eval runs JavaScript in the shell
+    "org.Cinnamon",
+    # Muffin remote desktop: keyboard and pointer input into any window
+    "org.cinnamon.Muffin.RemoteDesktop",
     # KLauncher: starts programs; KRunner: runs commands
     "org.kde.klauncher5",
     "org.kde.klauncher6",
