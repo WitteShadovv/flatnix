@@ -789,8 +789,11 @@ updated for the abstract-socket rows.
 * **Runtime overrides can grant.** §2.4 assumed runtime override files only
   narrow; `runtimeOverrides` files can grant (only Flatpak/Flatseal override
   files are restricted to narrowing). The launcher therefore applies the X11
-  policy again after all overrides (`Context::apply_x11_policy`), and writes
-  `/.flatpak-info` from that context. The profile itself is still refused
+  policy again after the runtime overrides, before the Flatpak override
+  files (which narrow that context, so that removing `wayland` there cannot
+  turn the resulting `fallback-x11` back into `x11`), and once more after
+  them (`Context::apply_x11_policy`), and writes `/.flatpak-info` from that
+  context. The profile itself is still refused
   when it contradicts its policy.
 * **The `policy:x11=<mode>` layer** is only recorded when the policy changed
   the context (so the layers of the 2992 `wayland` + `fallback-x11` apps are

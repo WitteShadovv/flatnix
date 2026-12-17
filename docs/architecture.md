@@ -2021,7 +2021,11 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `all` off (Flatpak, which applies grants, would turn it on), and the
   `x11` that `fallback-x11` allows is narrowed as well, so that removing
   `fallback-x11` from `x11;fallback-x11;` does not leave `x11` on with
-  Wayland. Each applied restriction is reported on stderr.
+  Wayland. The X11 policy is applied before the override files too (and
+  again after them), so that they narrow the context a launch would get
+  without them: `!wayland` does not undo the `fallback-x11` the policy
+  made of a runtime override's `x11`. Each applied restriction is reported
+  on stderr.
   **A broken override file aborts the launch** (exit 125, naming the file
   and the line), so that a restriction in it (`shared=!network;`) is never
   silently lost. Broken means: GLib's keyfile parser would reject it (a

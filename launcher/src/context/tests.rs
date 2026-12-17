@@ -782,3 +782,69 @@ fn restrict_to_never_grants_random() {
         assert_no_new_bits(&again, &ctx2, &format!("case {} (twice)", i));
     }
 }
+
+/// The X11 part of run::apply_overrides: runtime overrides (which can
+/// grant), the X11 policy, the Flatpak overrides (restrict_to), the policy
+/// again. The Flatpak overrides gain no socket over the same launch
+/// without them, for every policy, profile the policy accepts, runtime
+/// override and Flatpak override (red-team finding: with the policy only
+/// after restrict_to, `!wayland` turned the `fallback-x11` the policy made
+/// of a runtime override's `x11` back into an unconditional `x11`).
+#[test]
+fn restrict_to_cannot_undo_the_x11_policy() {
+    let mut seed: u64 = 0x1234_5678_9abc_def1;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let conds = [
+        "true",
+        "false",
+        "has-wayland",
+        "!has-wayland",
+        "has-usb-portal",
+        "!has-input-device",
+    ];
+    let names = ["x11", "wayland", "fallback-x11"];
+    let layer = |rnd: &mut dyn FnMut(usize) -> usize| {
+        let mut v = Vec::new();
+        for _ in 0..rnd(5) {
+            let name = names[rnd(names.len())];
+            match rnd(3) {
+                0 => v.push(name.to_string()),
+                1 => v.push(format!("!{}", name)),
+                _ => v.push(format!("if:{}:{}", name, conds[rnd(conds.len())])),
+            }
+        }
+        v
+    };
+    let keyfile = |v: &[String]| format!("[Context]\nsockets={};\n", v.join(";"));
+    let mut checked = 0;
+    for i in 0..30000 {
+        let (profile, runtime, over) = (layer(&mut rnd), layer(&mut rnd), layer(&mut rnd));
+        for mode in X11_POLICIES {
+            // the launcher refuses a profile that contradicts its policy
+            if x11_policy_conflict(&profile, mode).is_some() {
+                continue;
+            }
+            let (mut ctx, _) = profile_with_override(&keyfile(&profile), "");
+            let mut d = Vec::new();
+            ctx.merge(&crate::overrides::load_layer("runtime", &keyfile(&runtime), &mut d).unwrap());
+            ctx.apply_x11_policy(mode);
+            let mut f = ctx.clone();
+            f.merge(&crate::overrides::load_layer("override", &keyfile(&over), &mut d).unwrap());
+            let before = ctx.clone();
+            ctx.restrict_to(&f);
+            ctx.apply_x11_policy(mode);
+            assert_no_new_bits(
+                &before,
+                &ctx,
+                &format!("case {} ({}): {:?} over {:?} + {:?}", i, mode, over, profile, runtime),
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 30000, "{}", checked);
+}

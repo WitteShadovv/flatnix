@@ -177,6 +177,27 @@ fn flatpak_override_cannot_grant_through_a_conditional() {
     }
 }
 
+/// The X11 policy is applied before the Flatpak overrides too, so that a
+/// restriction narrows the context the policy made, not the X11 grant a
+/// runtime override asked for: `!wayland` must not turn the `x11` that
+/// `wayland-preferred` made a fallback back into an unconditional `x11`
+/// (security-tradeoffs.md 4.6).
+#[test]
+fn flatpak_override_restriction_cannot_undo_the_x11_policy() {
+    let e = Env::new("fpx11policy");
+    e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
+    e.put(&format!("data/flatnix/overrides/{}", APP), "[Context]\nsockets=x11;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("sockets=fallback-x11;wayland;\n"), "{}", stdout(&o));
+    e.put(&format!("fp-user/overrides/{}", APP), "[Context]\nsockets=!wayland;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("sockets=fallback-x11;\n"), "{}", out);
+    assert!(stderr(&o).contains("socket wayland"), "{}", stderr(&o));
+}
+
 #[test]
 fn malformed_flatpak_override_fails_closed() {
     let prof_arg = |e: &Env| e.p("profile.json").to_str().unwrap().to_string();

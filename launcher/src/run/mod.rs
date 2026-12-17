@@ -3187,6 +3187,19 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
             crate::debug(&format!("applied override {}", f));
         }
     }
+    // [+] X11 policy before the Flatpak overrides as well: they may only
+    // narrow what a launch would get without them, which is the context
+    // after the policy. Applied only after them, a restriction could undo
+    // the policy: `!wayland` would leave the unconditional `x11` of a
+    // runtime override, which the policy makes `fallback-x11` while
+    // `wayland` is there (security-tradeoffs.md 4.6). A no-op without
+    // runtime overrides (the profile was checked against the policy).
+    if ctx.apply_x11_policy(&profile.options.x11) {
+        crate::debug(&format!(
+            "x11 policy {}: rewrote the X11 grant of the runtime overrides",
+            profile.options.x11
+        ));
+    }
     // [+] Restrictions the user made with `flatpak override` (or Flatseal)
     // apply to the same app ID here too; their grants never do. A broken
     // override file aborts the launch, as in Flatpak.
@@ -3205,7 +3218,9 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
     }
     // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
     // against it when it was loaded; runtime overrides (which can grant)
-    // must not bring X11 back either.
+    // must not bring X11 back either. Applied again after the Flatpak
+    // overrides, whose restrictions can leave a conditional `x11`; on a
+    // context the policy already made, that never widens X11.
     if ctx.apply_x11_policy(&profile.options.x11) {
         crate::debug(&format!(
             "x11 policy {}: rewrote the X11 grant of the permission overrides",
