@@ -148,10 +148,17 @@ Options are under `security.flatnix`.
   run without their namespace and `chroot` layers. Their seccomp filter and
   file broker still work, as on Flathub. Apps you opt in carry the risks
   above.
-- **How to decide.** Turn it on for a Gecko browser on a single-user
-  desktop that allows unprivileged user namespaces anyway, with a
-  compositor that supports the security context. Leave it off if you want
-  the smallest kernel surface (a hardened kernel, a shared machine). Also
+- **How to decide.** flatnix requires unprivileged user namespaces on the
+  host (bubblewrap needs them, and the NixOS module refuses to build
+  without them), so any unsandboxed process of your user, including an
+  unsandboxed browser, can already reach this kernel surface. The option
+  gives it back to one sandboxed app, so that the app's own sandbox can
+  isolate its content processes again. The choice is between that inner
+  isolation and more kernel surface for the whole app. Turn it on for a
+  Gecko browser or mail client when you want the inner isolation, with a
+  compositor that supports the security context. Leave it off if you treat
+  the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a
+  shared machine). Also
   leave it off for apps with a direct PipeWire grant, Chromium and Electron
   apps, apps that relaunch through Spawn, and any app that does not build
   its own namespace sandbox.
@@ -182,7 +189,10 @@ Options are under `security.flatnix`.
   against every filter), `eval-allow-userns`. Unit tests in
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
   `test_userns_identity_grants`). The build error is in
-  `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+  `lib/mkprofile/flatnix_mkprofile/wrap.py`. That every flatnix host
+  allows unprivileged user namespaces: the `modules/nixos.nix` assertions
+  on `security.allowUserNamespaces`, `user.max_user_namespaces` and
+  `kernel.unprivileged_userns_clone`, checked by `eval-host-userns`.
 
 ### 1.2 Landlock IPC scoping is best effort
 

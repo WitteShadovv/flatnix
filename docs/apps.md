@@ -40,10 +40,21 @@ flatnix never turns the option on by itself. Whether an app builds its own
 sandbox is your call, not something flatnix guesses from what a package
 contains.
 
+Every flatnix host allows unprivileged user namespaces: bubblewrap needs
+them, and the NixOS module refuses to build with
+`security.allowUserNamespaces = false` or with `user.max_user_namespaces`
+or `kernel.unprivileged_userns_clone` set to 0. Standalone Home Manager
+cannot check this, but without them no sandbox starts there either. Any
+unsandboxed process of your user, including an unsandboxed browser, can
+already reach this kernel surface. The option does not open it on the
+host. It gives it back to one sandboxed app, so that the app's own sandbox
+can isolate its content processes again. The choice is between that inner
+isolation and more kernel surface for the whole app.
+
 | Your situation | Recommendation |
 |---|---|
-| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird on a single-user desktop that allows unprivileged user namespaces anyway, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
-| You want the smallest kernel attack surface (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
+| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird whose content processes you want isolated again, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
+| You treat the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
 | Your compositor does not support the security context, and you rely on its per-app restrictions | Leave it off, or accept that a compromised browser can claim another identity there. |
 | The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `host`, `host-root`) that you need | Leave it off, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
 | A Chromium-family browser or an Electron app | No. zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
@@ -192,9 +203,10 @@ frequent source of local privilege escalation bugs. The mount system calls
 stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
 is not part of this surface.
 
-This is the same surface the browser has on a desktop without any sandbox
-(if your distribution allows unprivileged user namespaces), minus the
-mount calls and the other calls Flatpak's filter blocks. flatnix's
+This is the same surface the browser has on a desktop without any sandbox,
+minus the mount calls and the other calls Flatpak's filter blocks. flatnix
+itself needs unprivileged user namespaces on the host, so every
+unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,
 including the browser process, not only to the content processes. A
 compromised content process first has to get past Gecko's own filter.
