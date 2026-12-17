@@ -587,7 +587,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
         )));
     }
     if let Some(n) = &project.notice {
-        eprintln!("flatnix-run: {}", n);
+        crate::error(n);
     }
     let home_rel = cli::private_home_rel(&c.name, c.home.per_project, &project.root);
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
@@ -601,7 +601,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     )
     .map_err(Error::usage)?;
     if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
-        eprintln!("flatnix-run: {}", n);
+        crate::error(&n);
     }
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
@@ -691,6 +691,7 @@ fn prepare_full(
     let dry = opts.print.is_some();
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
+    crate::set_app_id(&profile.app_id);
     if let Some(r) = &rl {
         sub::check_pid_mode(&profile, r.pid_mode)?;
     }
@@ -2212,6 +2213,26 @@ fn prepare_full(
     // ---- P ----
     let env_snapshot = bw.env.clone();
     bw.envp_to_args();
+
+    // [+] A host file named on the command line that the sandbox will not
+    // see (a terminal launch: the bin wrappers pass no --file-forwarding):
+    // say so and how to grant it. Never blocks the launch; not for cli
+    // profiles (the project directory decides) or relaunches.
+    if rl.is_none() && !opts.file_forwarding && !is_cli {
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "/".into());
+        let hidden = info::file_argument_hints(
+            opts.command.get(1..).unwrap_or_default(),
+            &cwd,
+            &h.home,
+            &|p| info::exposed_mode(&ex, &profile, &h, p),
+            &|p| ex.path_is_reserved(p) || util::store_root(p).is_some(),
+        );
+        for x in &hidden {
+            crate::error(&info::file_argument_hint_text(x));
+        }
+    }
 
     // command + file forwarding (add_rest_args). Arguments are kept as raw
     // bytes: filenames from `@@ %F @@` need not be UTF-8.

@@ -381,6 +381,17 @@ impl Exports {
         }
     }
 
+    /// Whether no filesystem permission can expose canonical path `path`:
+    /// it is in (or above) a reserved directory or the export guard, as
+    /// `expose` refuses.
+    pub fn path_is_reserved(&self, path: &str) -> bool {
+        DONT_EXPORT_IN
+            .iter()
+            .any(|d| util::has_path_prefix(path, d) || util::has_path_prefix(d, path))
+            || ABS_USRMERGED_DIRS.iter().any(|d| util::has_path_prefix(path, d))
+            || self.guarded(path).is_some()
+    }
+
     fn guarded(&self, path: &str) -> Option<&str> {
         self.guard
             .iter()

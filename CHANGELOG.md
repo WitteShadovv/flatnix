@@ -613,6 +613,12 @@ The first release (v1). Everything below is new.
   `flatpak info --show-permissions` and `--file-access`. On NixOS,
   `share/flatnix` is linked into the system and per-user profiles so that
   the app ID is found.
+- The launcher's tools exit with a status instead of aborting with a core
+  dump when stdout is a closed pipe (141) or full (1), all have
+  `--help` and `--version`, and `flatnix-run` names the app in its
+  messages (`flatnix-run[<appId>]: `) and says when a file named on the
+  command line is not visible in the sandbox, with the permission that
+  would grant it.
 - A static sandbox probe and a differential comparison against real
   Flatpak (`tests/probe/`).
 - VM tests for the sandbox invariants, D-Bus activation with dbus-broker

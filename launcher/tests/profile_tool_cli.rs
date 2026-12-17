@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// flatnix-profile-tool and flatnix-permissions-diff as programs: usage,
+// --help and --version, and output to a closed pipe or a full disk, which
+// must end in an exit status, never in a panic (SIGABRT and a core dump
+// under the release profile's panic = "abort").
+
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, Output, Stdio};
+
+const TOOL: &str = env!("CARGO_BIN_EXE_flatnix-profile-tool");
+const DIFF: &str = env!("CARGO_BIN_EXE_flatnix-permissions-diff");
+const SPAWN: &str = env!("CARGO_BIN_EXE_flatnix-spawn");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// See run_info_cli.rs: making a closed pipe excludes concurrent forks.
+static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn run(mut c: Command) -> Output {
+    let _g = FORK.read().unwrap_or_else(|e| e.into_inner());
+    c.env_clear().output().unwrap()
+}
+
+fn closed_pipe() -> OwnedFd {
+    let _g = FORK.write().unwrap_or_else(|e| e.into_inner());
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills fds.
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: both fds are fresh and owned here.
+    unsafe {
+        libc::close(fds[0]);
+        OwnedFd::from_raw_fd(fds[1])
+    }
+}
+
+fn cmd(bin: &str, args: &[&str]) -> Command {
+    let mut c = Command::new(bin);
+    c.args(args);
+    c
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn help_and_version_go_to_stdout() {
+    for (bin, name) in [
+        (TOOL, "flatnix-profile-tool"),
+        (DIFF, "flatnix-permissions-diff"),
+        (SPAWN, "flatnix-spawn"),
+    ] {
+        for h in ["--help", "-h"] {
+            let o = run(cmd(bin, &[h]));
+            assert_eq!(o.status.code(), Some(0), "{} {}: {}", name, h, err(&o));
+            assert!(out(&o).starts_with("usage:\n"), "{} {}: {}", name, h, out(&o));
+            assert!(err(&o).is_empty(), "{} {}: {}", name, h, err(&o));
+        }
+        let o = run(cmd(bin, &["--version"]));
+        assert_eq!(o.status.code(), Some(0), "{}", name);
+        assert_eq!(out(&o), format!("{} {}\n", name, VERSION));
+    }
+}
+
+#[test]
+fn usage_errors() {
+    let o = run(cmd(TOOL, &[]));
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).starts_with("flatnix-profile-tool: usage:"), "{}", err(&o));
+    let o = run(cmd(TOOL, &["check-profile"]));
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        err(&o).starts_with("flatnix-profile-tool: check-profile needs at least one profile.json"),
+        "{}",
+        err(&o)
+    );
+    let o = run(cmd(TOOL, &["bogus"]));
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("unknown subcommand \"bogus\""), "{}", err(&o));
+    // flatnix-spawn: --help only as the first argument; after `--` it is
+    // the request's
+    let o = run(cmd(SPAWN, &["--flatnix-config=/nonexistent.json", "--", "--help"]));
+    assert_eq!(o.status.code(), Some(125));
+    assert!(out(&o).is_empty());
+    assert!(err(&o).starts_with("flatnix-spawn: "), "{}", err(&o));
+}
+
+#[test]
+fn closed_or_full_stdout_never_aborts() {
+    let cases: [(&str, &[&str]); 6] = [
+        (TOOL, &["--help"]),
+        (
+            TOOL,
+            &["parse-finish-args", "--", "--share=network", "--socket=wayland"],
+        ),
+        (DIFF, &["--help"]),
+        (DIFF, &["--version"]),
+        (SPAWN, &["--help"]),
+        (SPAWN, &["--version"]),
+    ];
+    for (bin, args) in cases {
+        let what = format!("{} {:?}", bin.rsplit('/').next().unwrap(), args);
+        let mut c = cmd(bin, args);
+        c.stdout(Stdio::from(closed_pipe())).stderr(Stdio::piped());
+        let o = run(c);
+        assert_eq!(o.status.signal(), None, "{}: {}", what, err(&o));
+        assert!(!err(&o).contains("panicked"), "{}: {}", what, err(&o));
+        // 128 + SIGPIPE, quietly
+        assert_eq!(o.status.code(), Some(141), "{}: {}", what, err(&o));
+        assert!(err(&o).is_empty(), "{}: {}", what, err(&o));
+        let Ok(full) = std::fs::OpenOptions::new().write(true).open("/dev/full") else {
+            continue;
+        };
+        let mut c = cmd(bin, args);
+        c.stdout(Stdio::from(full)).stderr(Stdio::piped());
+        let o = run(c);
+        assert_eq!(o.status.signal(), None, "{}: {}", what, err(&o));
+        assert!(!err(&o).contains("panicked"), "{}: {}", what, err(&o));
+        assert_eq!(o.status.code(), Some(1), "{}: {}", what, err(&o));
+        assert!(err(&o).contains(": stdout: "), "{}: {}", what, err(&o));
+    }
+}
