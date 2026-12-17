@@ -315,6 +315,24 @@ The strict profile sees none of `$XDG_RUNTIME_DIR/pulse`,
 `PULSE_SERVER`, and `pactl info` fails, also with `PULSE_SERVER` naming the
 host socket.
 
+PulseAudio and app identity (docs/apps.md "Firefox-based browsers", Cost
+2): two apps with `allowUserNamespaces` and `--socket=pulseaudio`, one with
+`--device=all` and one with `--device=dri`, run `pulseprobe.py` in three
+roots each: the sandbox's own (`genuine`), a chroot under
+`$XDG_RUNTIME_DIR` without `.flatpak-info` (`hidden`) and one with a forged
+file claiming `org.flatnix.Forged` and `devices=all` (`forged`), built with
+`unshare` and `chroot` only. The app without the option runs `genuine` and
+`claim` (the client sets `media.category=Manager` itself). For each, the
+host reads the PipeWire client with `pw-dump` while the probe holds the
+connection: `genuine` is `pipewire.access = "flatpak"` with the real app
+ID, with `media.category = "Manager"` only for `devices=all` and `claim`;
+`hidden` is `unrestricted` with no app ID; `forged` is `flatpak` with the
+forged ID and `Manager`. Muting the null sink (`SET_SINK_MUTE`) works for
+every `Manager` and `unrestricted` client and is refused (`PA_ERR_ACCESS`,
+sink still unmuted) for a genuine client without `devices=all`. A record
+stream from the sink's monitor delivers audio in every case. The app
+without the option cannot create the user namespace (`EPERM`).
+
 X11: a standalone Xwayland on `:5` under sway, started with `-auth` (the
 host's own `xdpyinfo` fails without the cookie and with only foreign
 cookies). The host Xauthority holds cookies for `:5`, `:6`,
@@ -1119,6 +1137,7 @@ manager's `PATH`, which finds the shim).
 | `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
+| `pulseprobe.py` | `vm-sockets`: connects to the PulseAudio socket from the sandbox's root, a chroot without `.flatpak-info` or one with a forged file, speaks the minimal native protocol (AUTH, SET_CLIENT_NAME, SET_SINK_MUTE, a record stream) and prints a JSON report, then holds the connection for host-side inspection |
 | `hostcheck.py` | host-side helpers: fcntl lock test, store roots of icon-farm symlink targets, store roots of `realpath`, store roots of every symlink hop |
 | `helpers.py` | the test-script prelude: session start-up plus host control run, wrapper and profile parsing, and the shared assertions |
 | `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, to evaluate the tests and run their session preconditions without the real module. With it, nothing is sandboxed |
