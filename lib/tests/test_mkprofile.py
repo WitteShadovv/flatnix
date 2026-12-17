@@ -141,6 +141,20 @@ class PermissionsFlatpakVectors(unittest.TestCase):
 
 
 class FinishArgs(unittest.TestCase):
+    def test_own_name_wildcards_are_whole_elements(self):
+        # docs/troubleshooting.md, "An app fails when it asks for a bus
+        # name": a tray item's name is granted exactly or as <prefix>.*;
+        # xdg-dbus-proxy has no glob inside a name element
+        for name in (
+            "org.kde.StatusNotifierItem-2-1",
+            "org.kde.StatusNotifierItem-org.example.*",
+        ):
+            ctx = C.parse_finish_args([f"--own-name={name}"])
+            self.assertEqual(ctx.session_bus, {name: "own"})
+        for name in ("org.kde.StatusNotifierItem-*", "org.kde.*Item", "org.*.Item"):
+            with self.assertRaises(C.ContextError, msg=name):
+                C.parse_finish_args([f"--own-name={name}"])
+
     def test_all_accepted_options(self):
         ctx = C.parse_finish_args(
             [
