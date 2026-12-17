@@ -123,10 +123,15 @@ py-lint:
     {{ files }} '*.py' | xargs -r ruff format --check
     {{ files }} '*.py' | xargs -r ruff check
 
+# The fuzz targets get clippy without their `glib` feature (it needs
+# libglib-2.0, which only the fuzz shell has). rustdoc: the private items
+# too, and its warnings (broken links, stray HTML) are errors.
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
     cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
     cargo clippy --manifest-path launcher/Cargo.toml --all-targets --all-features -- -D warnings
+    cargo clippy --manifest-path launcher/fuzz/Cargo.toml --all-targets -- -D warnings
+    RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path launcher/Cargo.toml --no-deps --document-private-items --all-features
 
 # seccomp/src/flatpak-syscalls-private.h is a verbatim copy of Flatpak's.
 c-lint:
