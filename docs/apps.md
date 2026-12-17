@@ -313,9 +313,9 @@ Some other Gecko browsers on Flathub do grant `xdg-run/pipewire-0`
 (Waterfox, the Ghostery browser); with the option flatnix withholds it
 ([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)). So
 the PipeWire case does not apply unless you grant the socket back yourself,
-or add `host` or `host-root`. They do have
-`pulseaudio` (see above) and `wayland`. The Wayland part does not apply when
-your compositor supports the security context.
+or add `host` or `host-root`. They do have `pulseaudio` (see above) and
+`wayland`. The Wayland part does not apply when your compositor supports
+the security context.
 
 ### Cost 3: Spawn requests that would join the app's namespaces are refused
 
