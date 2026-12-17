@@ -1702,21 +1702,33 @@ mod tests {
     /// and escape names that lib/mkprofile never takes from Flathub.
     #[test]
     fn shared_connection_table() {
-        let py = include_str!("../../../lib/mkprofile/flatnix_mkprofile/context.py");
-        let start = py.find("ESCAPE_BUS_NAMES = (").expect("ESCAPE_BUS_NAMES in context.py");
-        let block = &py[start..start + py[start..].find("\n)\n").unwrap()];
-        let escape_py: Vec<&str> = block
-            .lines()
-            .map(str::trim)
-            .filter(|l| l.starts_with('"'))
-            .map(|l| l.trim_end_matches(',').trim_matches('"'))
-            .collect();
-        assert!(escape_py.contains(&"org.gnome.Shell"), "{:?}", escape_py);
+        // lib/mkprofile's list, when the source tree is there (`just
+        // unit-launcher`; the package build has only launcher/)
+        let py = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../lib/mkprofile/flatnix_mkprofile/context.py"
+        ))
+        .ok();
+        let escape_py: Option<Vec<String>> = py.map(|py| {
+            let start = py.find("ESCAPE_BUS_NAMES = (").expect("ESCAPE_BUS_NAMES in context.py");
+            let block = &py[start..start + py[start..].find("\n)\n").unwrap()];
+            let v: Vec<String> = block
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with('"'))
+                .map(|l| l.trim_end_matches(',').trim_matches('"').to_string())
+                .collect();
+            assert!(v.iter().any(|n| n == "org.gnome.Shell"), "{:?}", v);
+            v
+        });
+        if escape_py.is_none() {
+            eprintln!("lib/mkprofile not found: ESCAPE_BUS_NAMES not compared");
+        }
         let mut seen: Vec<(&str, &[&str])> = vec![];
         for c in SHARED_CONNECTIONS {
             for e in c.escape {
                 assert!(
-                    escape_py.contains(e),
+                    escape_py.as_ref().is_none_or(|v| v.iter().any(|n| n == e)),
                     "{} ({}) is not in ESCAPE_BUS_NAMES",
                     e,
                     c.process
