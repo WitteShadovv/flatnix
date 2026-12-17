@@ -302,12 +302,19 @@ Using flatnix:
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes
   between generations, end-of-life and renamed apps.
+- [Compatibility](docs/compatibility.md): apps known to work, with known
+  issues and the evidence.
+- [FAQ](docs/faq.md): GPUs, Home Manager, browsers, start-up time.
+- [Migrating](docs/migrating.md): moving from unsandboxed apps, nixpak,
+  nix-bwrapper, firejail or Flatpak.
 
 Security:
 
 - [flatnix and Flatpak](docs/flatpak-comparison.md): threat model and
   feature-by-feature comparison.
 - [Security trade-offs](docs/security-tradeoffs.md).
+- [Comparison](docs/comparison.md): flatnix next to nixpak, nix-bwrapper,
+  jail.nix, firejail and Flatpak.
 
 Design and internals: [`docs/README.md`](docs/README.md) lists every
 document. Open work is in [`TODO.md`](TODO.md).

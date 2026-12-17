@@ -18,14 +18,22 @@ Start with the [README](../README.md) for installation and a quick start.
   commands, exit codes, effective permissions.
 - [`updates.md`](updates.md): the Flathub database's age, permission
   changes between generations, end-of-life and renamed apps.
+- [`compatibility.md`](compatibility.md): apps known to work, with known
+  issues and the evidence.
+- [`faq.md`](faq.md): common questions about GPUs, Home Manager, browsers
+  and start-up time.
+- [`migrating.md`](migrating.md): moving from unsandboxed apps, nixpak,
+  nix-bwrapper, firejail or Flatpak.
 
-## Security
+## Security and comparisons
 
 - [`flatpak-comparison.md`](flatpak-comparison.md): the threat model, and
   flatnix compared with Flatpak feature by feature.
 - [`security-tradeoffs.md`](security-tradeoffs.md): every security
   trade-off, with its default, who it affects and a recommended
   configuration.
+- [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
+  jail.nix, firejail and Flatpak.
 
 ## Design and internals
 
