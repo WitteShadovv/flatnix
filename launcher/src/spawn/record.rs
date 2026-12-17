@@ -503,4 +503,175 @@ mod tests {
         assert!(util::exists(&format!("{}/2.json", dir(&rt))));
         let _ = std::fs::remove_dir_all(&rt);
     }
+
+    fn err<T: std::fmt::Debug>(r: Result<T>) -> String {
+        r.unwrap_err().msg
+    }
+
+    fn chmod(p: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Write `r` as `<id>.json` without `write` (any content and mode).
+    fn put(rt: &str, id: &str, r: &Record, mode: u32) -> String {
+        let p = format!("{}/{}.json", dir(rt), id);
+        let _ = std::fs::remove_file(&p);
+        std::fs::write(&p, serde_json::to_vec(r).unwrap()).unwrap();
+        chmod(&p, mode);
+        p
+    }
+
+    #[test]
+    fn instance_ids() {
+        for ok in ["1", "42", "1234567890"] {
+            assert!(is_instance_id(ok), "{}", ok);
+        }
+        for bad in ["", "12345678901", "1a", "../x", "-1", "+1", " 1", "1/2", "١"] {
+            assert!(!is_instance_id(bad), "{:?}", bad);
+        }
+        let rt = rt("ids");
+        write(&rt, &sample("1")).unwrap();
+        for bad in ["", "12345678901", "1a", "../x"] {
+            assert_eq!(err(read(&rt, bad)), format!("invalid instance id {:?}", bad));
+        }
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    /// The directory and file rules, each against a positive control.
+    #[test]
+    fn modes_and_links() {
+        let rt = rt("modes2");
+        write(&rt, &sample("1")).unwrap();
+        assert!(read(&rt, "1").is_ok());
+        // the instances directory open to others
+        chmod(&dir(&rt), 0o755);
+        assert_eq!(
+            err(open_dir(&rt, false)),
+            format!("{}/instances must be owned by the user with mode 0700", rt)
+        );
+        assert!(err(read(&rt, "1")).starts_with("no instance records: "));
+        chmod(&dir(&rt), 0o700);
+        chmod(&format!("{}/.flatnix", rt), 0o750);
+        assert_eq!(
+            err(open_dir(&rt, true)),
+            format!("{}/.flatnix must be owned by the user with mode 0700", rt)
+        );
+        chmod(&format!("{}/.flatnix", rt), 0o700);
+        assert!(open_dir(&rt, false).is_ok());
+        // a record readable by others, or executable
+        for mode in [0o644, 0o640, 0o700, 0o400] {
+            put(&rt, "2", &sample("2"), mode);
+            assert_eq!(
+                err(read(&rt, "2")),
+                "instance record 2 is not a 0600 regular file of the user",
+                "{:o}",
+                mode
+            );
+        }
+        put(&rt, "2", &sample("2"), 0o600);
+        assert!(read(&rt, "2").is_ok());
+        // a link to a valid record (also a relative one)
+        std::os::unix::fs::symlink(format!("{}/2.json", dir(&rt)), format!("{}/3.json", dir(&rt))).unwrap();
+        std::os::unix::fs::symlink("2.json", format!("{}/4.json", dir(&rt))).unwrap();
+        for id in ["3", "4"] {
+            let m = err(read(&rt, id));
+            assert!(
+                m.starts_with(&format!("instance {} has no record: ", id)) && m.contains("os error 40"),
+                "{}",
+                m
+            );
+        }
+        // a FIFO (used to block the open)
+        let c = util::cstr(&format!("{}/6.json", dir(&rt))).unwrap();
+        // SAFETY: valid path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            err(read(&rt, "6")),
+            "instance record 6 is not a 0600 regular file of the user"
+        );
+        // a directory named like a record
+        std::fs::create_dir(format!("{}/5.json", dir(&rt))).unwrap();
+        chmod(&format!("{}/5.json", dir(&rt)), 0o600);
+        assert_eq!(
+            err(read(&rt, "5")),
+            "instance record 5 is not a 0600 regular file of the user"
+        );
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    #[test]
+    fn consistency() {
+        let rt = rt("consist");
+        write(&rt, &sample("1")).unwrap();
+        for (id, f) in [
+            ("6", (|r: &mut Record| r.root = "../1".into()) as fn(&mut Record)),
+            ("7", |r: &mut Record| r.root = String::new()),
+            ("8", |r: &mut Record| r.schema_version = 2),
+        ] {
+            let mut r = sample(id);
+            f(&mut r);
+            put(&rt, id, &r, 0o600);
+            assert_eq!(err(read(&rt, id)), format!("instance record {} is inconsistent", id));
+        }
+        let mut r = sample("9");
+        r.allowed.devices = vec!["bogus".into()];
+        put(&rt, "9", &r, 0o600);
+        assert_eq!(err(read(&rt, "9")), "instance record: unknown permission \"bogus\"");
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    /// `remove` only ever removes `<id>.json` of a valid id in the records
+    /// directory.
+    #[test]
+    fn remove_is_confined() {
+        let rt = rt("remove");
+        write(&rt, &sample("1")).unwrap();
+        let outside = format!("{}/.flatnix/x.json", rt);
+        std::fs::write(&outside, b"{}").unwrap();
+        remove(&rt, "../x");
+        assert!(util::exists(&outside));
+        remove(&rt, "1");
+        assert!(!util::exists(&format!("{}/1.json", dir(&rt))));
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    #[test]
+    fn access_names() {
+        assert_eq!(Access::parse("none"), Some(Access::None));
+        assert_eq!(Access::parse("sandbox"), Some(Access::Sandbox));
+        assert_eq!(Access::parse("all"), Some(Access::All));
+        for bad in ["", "All", "ALL", "sandbox ", "true", "1"] {
+            assert_eq!(Access::parse(bad), None, "{:?}", bad);
+        }
+        assert!(Access::None < Access::Sandbox && Access::Sandbox < Access::All);
+    }
+
+    /// The lock file is created 0600 and must be a regular file.
+    #[test]
+    fn lock_file_rules() {
+        let rt = rt("lockrules");
+        drop(lock(&rt).unwrap());
+        let p = format!("{}/.lock", dir(&rt));
+        assert_eq!(util::lstat(&p).unwrap().st_mode & 0o777, 0o600);
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        let m = err(lock(&rt));
+        assert!(m.starts_with("instance record lock: "), "{}", m);
+        std::fs::remove_dir(&p).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &p).unwrap();
+        let m = err(lock(&rt));
+        assert!(
+            m.starts_with("instance record lock: ") && m.contains("os error 40"),
+            "{}",
+            m
+        );
+        std::fs::remove_file(&p).unwrap();
+        // a FIFO is refused by its type
+        let c = util::cstr(&p).unwrap();
+        // SAFETY: valid path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(err(lock(&rt)), "instance record lock is not a regular file");
+        let _ = std::fs::remove_dir_all(&rt);
+    }
 }

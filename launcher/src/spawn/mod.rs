@@ -166,9 +166,75 @@ fn utf8(what: &str, v: Vec<u8>) -> Result<String> {
     String::from_utf8(v).map_err(|_| Error::usage(format!("{} is not valid UTF-8", what)))
 }
 
+/// The pid namespace a request's sub-instance gets.
+fn pid_mode(req: &request::Request) -> PidMode {
+    if req.parent_share_pids {
+        PidMode::Share
+    } else if req.parent_expose_pids {
+        PidMode::Expose
+    } else {
+        PidMode::New
+    }
+}
+
+/// The rules on a request that depend only on the caller's record: its
+/// `spawn` access, no relaunch from a sub-sandbox, and
+/// `--parent-share-pids` for relaunches only.
+pub fn admit(req: &request::Request, rec: &record::Record) -> Result<()> {
+    if !policy::access_allows(rec.spawn, req) {
+        let hint = if req.is_relaunch() {
+            "; relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
+        } else {
+            " (security.flatnix.apps.<name>.spawn)"
+        };
+        return Err(Error::usage(format!(
+            "{}: spawn access {:?} does not allow this request{}",
+            rec.app_id, rec.spawn, hint
+        )));
+    }
+    if req.is_relaunch() && rec.kind == record::Kind::SubSandbox {
+        return Err(Error::usage("a sub-sandbox cannot relaunch its app"));
+    }
+    if req.parent_share_pids && !req.is_relaunch() {
+        return Err(Error::usage("--parent-share-pids is not accepted for sub-sandboxes"));
+    }
+    Ok(())
+}
+
+/// The rules on a request that depend on the caller's profile (the one
+/// its record names): a sub-instance cannot join the pid namespace of an
+/// app that allows user namespaces (I4; `run::sub::check_pid_mode`, which
+/// the builders check again). Returns the pid namespace mode.
+pub fn admit_profile(req: &request::Request, profile: &Profile) -> Result<PidMode> {
+    let mode = pid_mode(req);
+    sub::check_pid_mode(profile, mode)?;
+    Ok(mode)
+}
+
 /// Run a flatnix caller's request. Returns the outcome to execute (or the
 /// dry-run output); the new instance's record is written before.
 pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
+    let env_id = std::env::var("FLATNIX_INSTANCE_ID").ok();
+    let env_rt = std::env::var("XDG_RUNTIME_DIR").ok();
+    handle_in(
+        &identity::Host::system(),
+        cfg,
+        rest,
+        dry,
+        env_id.as_deref(),
+        env_rt.as_deref(),
+    )
+}
+
+/// `handle` with the host's directories and the environment given.
+fn handle_in(
+    host: &identity::Host,
+    cfg: &Config,
+    rest: &[Vec<u8>],
+    dry: bool,
+    env_id: Option<&str>,
+    env_rt: Option<&str>,
+) -> Result<Outcome> {
     if rest.first().map(|a| a.as_slice()) != Some(b"run") {
         return Err(Error::usage("expected `run`"));
     }
@@ -188,27 +254,12 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
             return Err(Error::usage(format!("option fd {} is not open", fd)));
         }
     }
-    let env_id = std::env::var("FLATNIX_INSTANCE_ID").ok();
-    let env_rt = std::env::var("XDG_RUNTIME_DIR").ok();
-    let caller = identity::identify(&req, env_id.as_deref(), env_rt.as_deref())?;
+    let caller = identity::identify_in(host, &req, env_id, env_rt)?;
     let rec = &caller.record;
-    if !policy::access_allows(rec.spawn, &req) {
-        let hint = if req.is_relaunch() {
-            "; relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
-        } else {
-            " (security.flatnix.apps.<name>.spawn)"
-        };
-        return Err(Error::usage(format!(
-            "{}: spawn access {:?} does not allow this request{}",
-            rec.app_id, rec.spawn, hint
-        )));
-    }
-    if req.is_relaunch() && rec.kind == record::Kind::SubSandbox {
-        return Err(Error::usage("a sub-sandbox cannot relaunch its app"));
-    }
-    if req.parent_share_pids && !req.is_relaunch() {
-        return Err(Error::usage("--parent-share-pids is not accepted for sub-sandboxes"));
-    }
+    admit(&req, rec)?;
+    // the profile the caller was started from
+    let profile = caller_profile(rec)?;
+    let pid_mode = admit_profile(&req, &profile)?;
     // Counting the live sub-instances and writing the new one's record is
     // one step under an exclusive lock, held until `commit` (or an error)
     // returns: concurrent requests cannot all see the old count.
@@ -231,7 +282,7 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
     }
 
     if req.is_relaunch() {
-        return commit(handle_relaunch(&req, &caller, dry), &caller.real_rt);
+        return commit(handle_relaunch(&req, &caller, &profile, pid_mode, dry), &caller.real_rt);
     }
 
     // permissions
@@ -256,9 +307,6 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
             env.push((utf8("--env-fd name", k)?, utf8("--env-fd value", v)?));
         }
     }
-
-    // the profile the caller was started from
-    let profile = caller_profile(rec)?;
 
     // exposes
     // SAFETY: getuid has no preconditions.
@@ -299,11 +347,6 @@ pub fn handle(cfg: &Config, rest: &[Vec<u8>], dry: bool) -> Result<Outcome> {
     }
     crate::debug(&format!("payload inherits fds {:?}", inherited));
 
-    let pid_mode = if req.parent_expose_pids {
-        PidMode::Expose
-    } else {
-        PidMode::New
-    };
     if !dry && !sys::pidfd_alive(&caller.pidfd) {
         return Err(Error::usage("the caller sandbox exited"));
     }
@@ -381,10 +424,11 @@ fn command_and_args(req: &request::Request, profile: &Profile) -> Result<(Vec<u8
 fn handle_relaunch(
     req: &request::Request,
     caller: &identity::Caller,
+    profile: &Profile,
+    pid_mode: PidMode,
     dry: bool,
 ) -> Result<(Outcome, Option<record::Record>)> {
     let rec = &caller.record;
-    let profile = caller_profile(rec)?;
     let mut env = Vec::new();
     if let Some(fd) = req.env_fd {
         for (k, v) in envfd::read(fd)? {
@@ -422,7 +466,7 @@ fn handle_relaunch(
         (None, true) => crate::run::relaunch::App::Empty,
         (None, false) => crate::run::relaunch::App::None,
     };
-    let (command, args) = command_and_args(req, &profile)?;
+    let (command, args) = command_and_args(req, profile)?;
     let cwd = match &req.cwd {
         Some(c) => Some(utf8("--cwd", c.clone())?),
         None => None,
@@ -438,13 +482,6 @@ fn handle_relaunch(
     if inherited.len() > MAX_INHERITED_FDS {
         return Err(Error::usage(format!("more than {} inherited fds", MAX_INHERITED_FDS)));
     }
-    let pid_mode = if req.parent_share_pids {
-        PidMode::Share
-    } else if req.parent_expose_pids {
-        PidMode::Expose
-    } else {
-        PidMode::New
-    };
     if !dry && !sys::pidfd_alive(&caller.pidfd) {
         return Err(Error::usage("the caller sandbox exited"));
     }
@@ -597,5 +634,146 @@ mod tests {
         .is_err());
         assert!(Config::load("relative.json").is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn req(a: &[&str]) -> request::Request {
+        let mut v = b(a);
+        v.push(b"org.example.App/x86_64/stable".to_vec());
+        request::parse(&v).unwrap()
+    }
+
+    fn rec(kind: record::Kind, spawn: record::Access) -> record::Record {
+        let mut r = record::tests_support::sample("42");
+        r.kind = kind;
+        r.spawn = spawn;
+        r
+    }
+
+    fn err<T>(r: Result<T>) -> String {
+        let Err(e) = r else { panic!("accepted") };
+        assert_eq!(e.code, util::EXIT_USAGE, "{}", e.msg);
+        e.msg
+    }
+
+    const RELAUNCH: &[&str] = &["--unshare=network", "--app-path="];
+    const SHARE: &[&str] = &["--unshare=network", "--parent-pid=9", "--parent-share-pids"];
+    const SANDBOX_SHARE: &[&str] = &[
+        "--sandbox",
+        "--unshare=network",
+        "--parent-pid=9",
+        "--parent-share-pids",
+    ];
+
+    /// A sub-sandbox may not relaunch its app (that would leave its
+    /// narrowed permissions for the app's), and `--parent-share-pids` is
+    /// for relaunches only; the same requests from a top-level instance
+    /// are admitted.
+    #[test]
+    fn admit_by_kind() {
+        use record::{Access, Kind};
+        let sub = rec(Kind::SubSandbox, Access::All);
+        let app = rec(Kind::App, Access::All);
+        for r in [RELAUNCH, SHARE] {
+            assert_eq!(err(admit(&req(r), &sub)), "a sub-sandbox cannot relaunch its app");
+            assert!(admit(&req(r), &app).is_ok());
+            assert!(admit(&req(r), &rec(Kind::Relaunch, Access::All)).is_ok());
+        }
+        for r in [&sub, &app] {
+            assert_eq!(
+                err(admit(&req(SANDBOX_SHARE), r)),
+                "--parent-share-pids is not accepted for sub-sandboxes"
+            );
+        }
+        assert!(admit(&req(&["--sandbox", "--unshare=network"]), &sub).is_ok());
+        assert!(admit(
+            &req(&[
+                "--sandbox",
+                "--unshare=network",
+                "--parent-pid=9",
+                "--parent-expose-pids"
+            ]),
+            &sub
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn admit_by_access() {
+        use record::{Access, Kind};
+        let sb = req(&["--sandbox", "--unshare=network"]);
+        assert_eq!(
+            err(admit(&sb, &rec(Kind::App, Access::None))),
+            "org.example.App: spawn access None does not allow this request (security.flatnix.apps.<name>.spawn)"
+        );
+        let m = err(admit(&req(RELAUNCH), &rec(Kind::App, Access::Sandbox)));
+        assert!(
+            m.starts_with("org.example.App: spawn access Sandbox does not allow this request; relaunches"),
+            "{}",
+            m
+        );
+        assert!(admit(&sb, &rec(Kind::App, Access::Sandbox)).is_ok());
+    }
+
+    /// I4: a request that joins the caller's pid namespace is refused for
+    /// an app whose profile allows user namespaces.
+    #[test]
+    fn admit_profile_userns() {
+        const EX1: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        let plain = Profile::from_json(&v.to_string()).unwrap();
+        v["options"]["userNamespaces"] = serde_json::json!(true);
+        let userns = Profile::from_json(&v.to_string()).unwrap();
+        let expose = req(&[
+            "--sandbox",
+            "--unshare=network",
+            "--parent-pid=9",
+            "--parent-expose-pids",
+        ]);
+        let share = req(SHARE);
+        let new = req(&["--sandbox", "--unshare=network"]);
+        for r in [&expose, &share] {
+            let m = err(admit_profile(r, &userns));
+            assert!(m.contains("allowUserNamespaces") && m.contains("refused"), "{}", m);
+        }
+        assert_eq!(admit_profile(&expose, &plain).unwrap(), PidMode::Expose);
+        assert_eq!(admit_profile(&share, &plain).unwrap(), PidMode::Share);
+        assert_eq!(admit_profile(&new, &userns).unwrap(), PidMode::New);
+        assert_eq!(admit_profile(&req(RELAUNCH), &userns).unwrap(), PidMode::New);
+    }
+
+    /// `handle` applies `admit` to the record identify found: a relaunch
+    /// request from a sub-sandbox's instance is refused there, the same
+    /// request from a top-level instance gets past it (to the profile,
+    /// which the fake record names but the store does not have).
+    #[test]
+    fn handle_refuses_a_relaunch_from_a_sub_sandbox() {
+        use record::{Access, Kind};
+        // SAFETY: getpid has no preconditions.
+        let f = identity::tests_support::Fake::new("handle", unsafe { libc::getpid() });
+        let cfg = Config {
+            schema_version: 1,
+            real_flatpak: None,
+            max_instances: 4,
+        };
+        let run = |opts: &[&str]| {
+            let mut a = vec!["run", "--runtime=org.flatnix.Platform"];
+            a.extend_from_slice(opts);
+            a.push("org.example.App/x86_64/stable");
+            handle_in(&f.host(), &cfg, &b(&a), true, Some("42"), Some(&f.rt))
+        };
+        f.record(|r| {
+            r.kind = Kind::SubSandbox;
+            r.spawn = Access::All;
+        });
+        assert_eq!(err(run(RELAUNCH)), "a sub-sandbox cannot relaunch its app");
+        f.record(|r| r.spawn = Access::All);
+        let m = err(run(RELAUNCH));
+        assert!(
+            m.starts_with("cannot read profile /nix/store/00000000000000000000000000000000-x/p.json"),
+            "{}",
+            m
+        );
+        f.record(|r| r.spawn = Access::Sandbox);
+        assert!(err(run(RELAUNCH)).contains("does not allow this request"));
     }
 }
