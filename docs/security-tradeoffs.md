@@ -678,7 +678,13 @@ process running as your user are trusted.
 
 - **What.** `flatpak override` and Flatseal files for the app ID (or
   global) are read at launch; their restrictions apply, their grants do
-  not (an app with home access could write the user's file). A broken
+  not (an app with home access could write the user's file). A
+  conditional permission is narrowed by what it can evaluate to, not by
+  how it is spelled: the override can drop conditions of the profile or
+  make an unconditional grant conditional, but a condition the profile
+  does not have is never adopted (`devices=!all;if:all:true;` over
+  `if:all:!has-input-device` leaves `all` off, where Flatpak would grant
+  it), and removing `fallback-x11` does not widen `x11`. A broken
   file stops the launch (exit 125), as in Flatpak; an unreadable one also
   stops it, where Flatpak would ignore it.
 - **Risk.** A launch refused because of a file you cannot fix without
@@ -691,8 +697,12 @@ process running as your user are trusted.
   in `apps.<name>.permissions`.
 - **Evidence.** [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-);
   `launcher/tests/run_info_cli.rs`
-  (`malformed_flatpak_override_fails_closed`), `vm-strict` ("Flatpak
-  override files: restrictions apply, grants do not").
+  (`malformed_flatpak_override_fails_closed`,
+  `flatpak_override_cannot_grant_through_a_conditional`),
+  `launcher/src/context/tests.rs` (`restrict_to_never_grants_*`: no
+  permission bit is gained for any profile, override and outcome of the
+  host conditions), `vm-strict` ("Flatpak override files: restrictions
+  apply, grants do not").
 
 ### 4.7 `runtimeOverrides` (experimental)
 
