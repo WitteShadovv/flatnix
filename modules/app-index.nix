@@ -2,7 +2,7 @@
 #
 # The flatnix app index (app id -> profile), shared by the NixOS and Home
 # Manager modules, and flatnix-migrate built with the indexes it reads
-# (README.md, "Moving existing app data"). Built from the installed
+# (docs/configuration.md, "Moving existing app data"). Built from the installed
 # packages' share/flatnix/<appId>.profile.json; readers use an index and the
 # profiles it names only if they resolve into the store, so a file planted
 # in the home directory is never one.
