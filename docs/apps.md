@@ -103,7 +103,9 @@ nor the microphone, add `"--nosocket=pulseaudio"`.
 Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
 `"require"` so that apps refuse to start without the security context.
 With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`.
+`/.flatpak-info`. On a compositor without the protocol, `"auto"` prints a
+warning at launch that names the privileged globals (screen capture,
+clipboard, input injection and similar) the app gets on the raw socket.
 
 ### Gecko's content sandbox
 

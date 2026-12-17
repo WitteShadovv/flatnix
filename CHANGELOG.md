@@ -748,3 +748,14 @@ Hardening against hostile packages:
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
   per-user profiles and of daemon builds on the host's loopback are
   documented.
+- Wayland without `wp_security_context_v1`: with
+  `wayland.securityContext = "auto"` the launcher still falls back to the
+  raw compositor socket, as Flatpak does, but now warns once per launch
+  when that socket offers privileged globals (screen capture, clipboard
+  access without focus, virtual input, layer shell, window and output
+  control) and names them. Compositors that offer none of them (GNOME,
+  Weston) and `"off"` print nothing; `"require"` still refuses to start.
+  The list holds protocol names only
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+  Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
+  headless cage next to sway.
