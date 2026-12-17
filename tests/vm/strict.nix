@@ -21,8 +21,24 @@
 #   * runtime overrides (roadmap-v2.md section 5, enabled here): user
 #     override files are applied, a bad one aborts the launch, and an app
 #     with home access (and an explicit grant of the directory) can neither
-#     see nor change $XDG_DATA_HOME/flatnix/overrides.
+#     see nor change $XDG_DATA_HOME/flatnix/overrides, nor see other apps'
+#     ~/.var/app or the cli sandboxes' ~/.var/cli (C3);
+#   * the D-Bus proxy fails closed (I1): a proxy that exits stops the launch
+#     (126, the app never runs), one that never reports ready keeps the app
+#     from starting until it goes away, and with no place for the proxy
+#     socket the sandbox gets no session bus at all, never the host's;
+#   * an app ID the package picked itself is refused while another program
+#     owns a name below it, or the session bus would start another program
+#     for one; its own service file, its own second instance, and IDs from
+#     Flathub or the configuration are not; with no bus to ask, the launch
+#     goes ahead (fails open);
+#   * the runtime-directory guard: a user override that grants
+#     xdg-run/.flatnix is refused, and the app cannot see or write the
+#     Spawn instance records ($XDG_RUNTIME_DIR/.flatnix/instances);
+#   * host sockets no profile here grants (pcscd, cups, the ssh agent;
+#     stand-in listeners) are unreachable.
 {
+  pkgs,
   flatnixModule,
   common,
   preconditionsOnly ? false,
@@ -41,6 +57,14 @@ let
     pname = "flatnix-vmtest-homeovr";
     desktopId = "flatnix-vmtest-homeovr";
   };
+  # stand-ins for xdg-dbus-proxy (profile copies set tools.xdgDbusProxy):
+  # one exits at once, one never writes the sync byte (it keeps the sync fd
+  # open; the launcher sets SIGTERM to ignored for the proxy, so it is
+  # stopped with SIGKILL)
+  failProxy = pkgs.writeShellScript "vmtest-proxy-fail" "exit 1";
+  hangProxy = pkgs.writeShellScript "vmtest-proxy-hang" ''
+    exec -a vmtest-proxy-hang ${pkgs.coreutils}/bin/sleep infinity
+  '';
 in
 {
   name = "flatnix-strict";
@@ -77,13 +101,23 @@ in
 
   testScript =
     { nodes, ... }:
-    common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        failProxy = "${failProxy}";
+        hangProxy = "${hangProxy}";
+        unixListen = "${./unixlisten.py}";
+        dbusTestTool = "${pkgs.dbus}/bin/dbus-test-tool";
+      }
+      // common.nodeCfg nodes
+    )
     + ''
       BIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-strict-check"
       PROBE_BIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-strict-probe"
 
       with subtest("session preconditions (sway, portal, host services)"):
           start_session()
+          start_host_socket_standins()
           # control: the host itself reaches the listener (TCP and abstract)
           alice(f"{CFG['python']} -I -c \"import socket; socket.create_connection(('127.0.0.1', {CFG['port']}), 3)\"")
           alice(f"{CFG['python']} -I -c \"import socket; s = socket.socket(socket.AF_UNIX); s.connect('\\0{CFG['abstract']}')\"")
@@ -137,6 +171,76 @@ in
               entries = res["paths"][HOME].get("entries", [])
               check(set(entries) <= {".var"}, f"unexpected entries in sandbox $HOME: {entries}")
               sh(f"test -f {HOME}/.var/app/{APP}/data/vmtest-written")
+
+          with subtest("a failing D-Bus proxy stops the launch (I1)"):
+              marker = f"{HOME}/.var/app/{APP}/data/vmtest-written"
+
+              def proxy_variant(name: str, tool: str) -> str:
+                  out = f"/tmp/vmtest-proxy-{name}.profile.json"
+                  sh(
+                      f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                      f"p[\"tools\"][\"xdgDbusProxy\"]=sys.argv[3]; json.dump(p,open(sys.argv[2],\"w\"))' "
+                      f"{prof_path} {out} {tool} && chmod 0644 {out}"
+                  )
+                  return out
+
+              def proxy_dir() -> set[str]:
+                  return set(sh(f"ls -A {RUNTIME}/.dbus-proxy 2>/dev/null || true").split())
+
+              def app_procs() -> list[str]:
+                  # the checker's interpreter: nothing of the app may run
+                  return sh(f"pgrep -u {UID} -f 'checker[.]py' || true").split()
+
+              # a proxy that exits at once: never ready, the launch fails
+              fail_prof = proxy_variant("fail", CFG["failProxy"])
+              sh(f"rm -f {marker}")
+              before = proxy_dir()
+              st, out = machine.execute(as_alice(checker_cmd(f"{run} --profile {fail_prof} -- {orig}") + " 2>/tmp/vmtest-pfail.err"))
+              err = sh("cat /tmp/vmtest-pfail.err")
+              check(st == 126 and "Failed to sync with dbus proxy" in err, f"failing proxy: exit {st}:\n{err[-2000:]}")
+              check(out.strip() == "", f"the app ran without its proxy: {out[-500:]}")
+              sh(f"test ! -e {marker}")
+              check(sandbox_pids(APP) == [] and app_procs() == [], f"left running: {sandbox_pids(APP)} {app_procs()}")
+              check(proxy_dir() == before, f"proxy sockets left behind: {sorted(proxy_dir() - before)}")
+
+              # a proxy that never reports ready: the launcher waits for it
+              # (as `flatpak run` does), the app does not start meanwhile,
+              # and the launch fails once the proxy is gone
+              hang_prof = proxy_variant("hang", CFG["hangProxy"])
+              sh("rm -f /tmp/vmtest-phang.rc")
+              hcmd = as_alice(checker_cmd(f"{run} --profile {hang_prof} -- {orig}") + " 2>/tmp/vmtest-phang.err")
+              sh(f"({hcmd} >/tmp/vmtest-phang.out; echo $? >/tmp/vmtest-phang.rc) </dev/null >/dev/null 2>&1 &")
+              machine.wait_until_succeeds(f"pgrep -u {UID} -f '^vmtest-proxy-hang'", timeout=60)
+              check(machine.execute("test -e /tmp/vmtest-phang.rc")[0] != 0, "the launch returned while its proxy was starting")
+              sh(f"test ! -e {marker}")
+              check(app_procs() == [], f"the app started before its proxy was ready: {app_procs()}")
+              sh(f"pkill -KILL -u {UID} -f '^vmtest-proxy-hang'")
+              machine.wait_until_succeeds("test -s /tmp/vmtest-phang.rc", timeout=60)
+              rc = int(sh("cat /tmp/vmtest-phang.rc").strip())
+              herr = sh("cat /tmp/vmtest-phang.err")
+              check(rc == 126 and "Failed to sync with dbus proxy" in herr, f"proxy that never got ready: exit {rc}:\n{herr[-2000:]}")
+              sh(f"test ! -e {marker}")
+              check(sandbox_pids(APP) == [] and app_procs() == [], f"left running: {sandbox_pids(APP)} {app_procs()}")
+
+          with subtest("no place for the proxy socket: no session bus, never the host's (I1)"):
+              # a regular file at $XDG_RUNTIME_DIR/.dbus-proxy: the proxy
+              # socket cannot be created, and the bus is left out (as
+              # Flatpak leaves it out); the host bus must not be bound instead
+              saved = f"{RUNTIME}/.dbus-proxy.vmtest-saved"
+              alice(f"if [ -e {RUNTIME}/.dbus-proxy ]; then mv {RUNTIME}/.dbus-proxy {saved}; fi; touch {RUNTIME}/.dbus-proxy")
+              try:
+                  nres = run_checker(BIN, f"--path {RUNTIME}/bus --path /run/flatpak/bus")
+                  nprobe = run_probe(PROBE_BIN)
+              finally:
+                  alice(f"rm -f {RUNTIME}/.dbus-proxy; if [ -e {saved} ]; then mv {saved} {RUNTIME}/.dbus-proxy; fi")
+              check("DBUS_SESSION_BUS_ADDRESS" not in nres["env"], f"DBUS_SESSION_BUS_ADDRESS={nres['env'].get('DBUS_SESSION_BUS_ADDRESS')}")
+              for q in (f"{RUNTIME}/bus", "/run/flatpak/bus"):
+                  check(not nres["paths"][q]["exists"], f"{q} inside without a proxy: {nres['paths'][q]}")
+              check("list_names" not in nres and "dbus_error" in nres, f"a session bus answered: {nres.get('list_names')}")
+              for sect in ("session", "session_uid_path"):
+                  d = nprobe["dbus"][sect]
+                  check(d.get("status") != "connected", f"probe {sect} connected without a proxy: {d}")
+              check(nprobe["sockets"]["session_bus_default"].get("reachable") is not True, "probe reaches $XDG_RUNTIME_DIR/bus")
 
           with subtest("Flatpak override files: restrictions apply, grants do not"):
               ov = f"{HOME}/.local/share/flatpak/overrides"
@@ -204,12 +308,17 @@ in
               alice(f"mkdir -p {OVR} && printf '[Context]\\nshared=network;\\n' > {OTHER}")
               # the sandbox's own $XDG_DATA_HOME (~/.var/app/<id>/data)
               MIR = f"{HOME}/.var/app/{HAPP}/data/flatnix/overrides"
+              # C3: a cli sandbox's private home (start_session planted
+              # ~/.var/app/org.other.App)
+              alice(f"mkdir -p {HOME}/.var/cli/agent && echo CLI-TOKEN > {HOME}/.var/cli/agent/token")
               hres = run_checker(
                   HBIN,
                   f"--path {OVR} --path {OTHER} --write {OVR}/global --write {OVR}/{HAPP} "
                   f"--write {OTHER} --rename {OVR} "
-                  f"--path {MIR} --path {MIR}/org.flatnix.vmtest.Other --write {MIR}/global",
+                  f"--path {MIR} --path {MIR}/org.flatnix.vmtest.Other --write {MIR}/global "
+                  f"{VAR_HIDDEN_ARGS}",
               )
+              check_var_hidden(hres, HAPP)
               herr = sh("cat /tmp/vmtest-checker.err")
               # premise: the real home is there
               check(hres["paths"][f"{HOME}/secret.txt"]["exists"], "home app does not see ~/secret.txt")
@@ -244,5 +353,153 @@ in
               err = sh("cat /tmp/ownid.err")
               check(st == 126 and "belongs to the Flatpak installed" in err, f"exit {st}: {err}")
               alice(f"rm -rf {HOME}/.local/share/flatpak")
+
+          with subtest("a package-chosen app ID: foreign bus names below it are refused"):
+              OBIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-ownid-check"
+              orun, oprof_path, oorig = wrapper_script(OBIN)
+              OID = "io.github.flatnixvmtest.OwnId"
+              omarker = f"{HOME}/.var/app/{OID}/data/vmtest-written"
+              GD = (
+                  f"{CFG['gdbus']} call --session --dest org.freedesktop.DBus "
+                  "--object-path /org/freedesktop/DBus --method org.freedesktop.DBus"
+              )
+              SVC_DIR = f"{HOME}/.local/share/dbus-1/services"
+
+              def owned(n: str) -> str:
+                  return as_alice(f"{GD}.NameHasOwner {n} | grep -q true")
+
+              def ownid_launch(prof: str | None = None, env: str = "") -> tuple[int, str]:
+                  cmd = OBIN if prof is None else f"{orun} --profile {prof} -- {oorig}"
+                  sh(f"rm -f {omarker}")
+                  st, _ = machine.execute(as_alice(f"{env} {checker_cmd(cmd)} >/tmp/vmtest-ownid.out 2>/tmp/vmtest-ownid.err"))
+                  return st, sh("cat /tmp/vmtest-ownid.err")
+
+              def match_variant(field: str, value: str) -> str:
+                  out = f"/tmp/vmtest-ownid-{value}.profile.json"
+                  sh(
+                      f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                      f"p[\"match\"][sys.argv[3]]=sys.argv[4]; json.dump(p,open(sys.argv[2],\"w\"))' "
+                      f"{oprof_path} {out} {field} {value} && chmod 0644 {out}"
+                  )
+                  return out
+
+              def reload_bus(name: str, present: bool) -> None:
+                  alice(f"{GD}.ReloadConfig")
+                  grep = "grep -q" if present else "! grep -q"
+                  machine.wait_until_succeeds(as_alice(f"{GD}.ListActivatableNames | {grep} \"'{name}'\""), timeout=30)
+
+              # (a) a host program owns a name below the app ID
+              SQ = f"{OID}.Helper"
+              alice(f"systemd-run --user --unit vmtest-squat {CFG['dbusTestTool']} echo --session --name={SQ}")
+              machine.wait_until_succeeds(owned(SQ), timeout=30)
+              st, err = ownid_launch()
+              check(st == 126 and f"covers the bus name {SQ}, which another program owns" in err,
+                    f"squatted {SQ}: exit {st}:\n{err[-2000:]}")
+              sh(f"test ! -e {omarker}")
+              check(sandbox_pids(OID) == [], f"processes of {OID} left: {sandbox_pids(OID)}")
+              # (e) an ID from Flathub or from the configuration is trusted:
+              # the same owner does not stop it (this is also the check's
+              # mutant: the launch it refuses goes ahead without it)
+              for field, value in (("source", "flathub"), ("method", "override")):
+                  st, err = ownid_launch(match_variant(field, value))
+                  check(st == 0, f"match.{field}={value}: refused: exit {st}:\n{err[-2000:]}")
+                  sh(f"test -f {omarker}")
+              # pinned: when the bus cannot be asked the check is skipped
+              # and the launch goes ahead (fails open)
+              st, err = ownid_launch(env="DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/vmtest-bus")
+              machine.log(f"bus not reachable, {SQ} owned on the host bus: exit {st}")
+              check(st == 0 and "covers the bus name" not in err, f"no bus to ask: exit {st}:\n{err[-2000:]}")
+              alice("systemctl --user stop vmtest-squat.service")
+              machine.wait_until_succeeds(f"! {owned(SQ)}", timeout=30)
+              st, err = ownid_launch()
+              check(st == 0, f"refused after the owner left: exit {st}:\n{err[-2000:]}")
+
+              # (b) the session bus would start another program for a name
+              # below the app ID: refused, and nothing is started
+              SVC = f"{OID}.Svc"
+              canary = "/tmp/vmtest-ownid-canary"
+              sh(f"rm -f {canary}")
+              alice(
+                  f"mkdir -p {SVC_DIR} && printf '[D-BUS Service]\\nName={SVC}\\n"
+                  f"Exec=/bin/sh -c \"echo RAN > {canary}\"\\n' > {SVC_DIR}/{SVC}.service"
+              )
+              reload_bus(SVC, True)
+              st, err = ownid_launch()
+              check(st == 126 and f"covers the bus name {SVC}, which the session bus starts as another program" in err,
+                    f"activatable {SVC}: exit {st}:\n{err[-2000:]}")
+              sh(f"test ! -e {omarker} && test ! -e {canary}")
+              # control: talking to the name does start that program
+              machine.execute(as_alice(
+                  f"{CFG['gdbus']} call --session --timeout 5 --dest {SVC} --object-path / "
+                  "--method org.freedesktop.DBus.Peer.Ping"
+              ))
+              machine.wait_until_succeeds(f"test -s {canary}", timeout=30)
+              alice(f"rm -f {SVC_DIR}/{SVC}.service")
+              reload_bus(SVC, False)
+
+              # (c) a service file of the app itself (its Exec runs the
+              # launcher with a profile of this app ID) is the app's own
+              OWN = f"{OID}.Own"
+              alice(
+                  f"printf '[D-BUS Service]\\nName={OWN}\\nExec={orun} --profile {oprof_path} -- {oorig}\\n' "
+                  f"> {SVC_DIR}/{OWN}.service"
+              )
+              reload_bus(OWN, True)
+              st, err = ownid_launch()
+              check(st == 0, f"the app's own service file {OWN}: exit {st}:\n{err[-2000:]}")
+              alice(f"rm -f {SVC_DIR}/{OWN}.service")
+              reload_bus(OWN, False)
+
+              # (d) a name owned by another instance of the same app
+              rel = f"{HOME}/.var/app/{OID}/data/vmtest-release-own"
+              sh(f"rm -f {rel} /tmp/vmtest-own1.json /tmp/vmtest-own1.err")
+              sh(f"{as_alice(checker_cmd(OBIN, f'--own {SQ} --hold-file vmtest-release-own'))} >/tmp/vmtest-own1.json 2>/tmp/vmtest-own1.err &")
+              machine.wait_until_succeeds("grep -q HOLDING /tmp/vmtest-own1.err", timeout=90)
+              r1 = json.loads(sh("cat /tmp/vmtest-own1.json").strip().splitlines()[-1])
+              check(r1["own"][SQ].get("value") == 1, f"the first instance could not own {SQ}: {r1['own']}")
+              machine.wait_until_succeeds(owned(SQ), timeout=30)
+              st, err = ownid_launch()
+              check(st == 0, f"a second instance refused for its first instance's {SQ}: exit {st}:\n{err[-2000:]}")
+              alice(f"touch {rel}")
+              machine.wait_until_succeeds(f"! {owned(SQ)}", timeout=60)
+
+          with subtest("the runtime-directory guard: Spawn instance records"):
+              # a user override granting the records' directory: refused
+              # (export_guard), the dry run binds nothing from it, and a
+              # running app neither sees nor writes the records of the host
+              OVR = f"{HOME}/.local/share/flatnix/overrides"
+              INST = f"{RUNTIME}/.flatnix/instances"
+              alice(f"mkdir -p {OVR} && printf '[Context]\\nfilesystems=xdg-run/.flatnix;xdg-run/.flatnix/instances:ro;\\n' > {OVR}/{APP}")
+              st, out = machine.execute(as_alice(f"{run} --profile {prof_path} --print-bwrap-args 2>/tmp/guard.err"))
+              gerr = sh("cat /tmp/guard.err")
+              check(st == 0, f"dry run failed: {gerr}")
+              check("is reserved by flatnix" in gerr, f"grant of xdg-run/.flatnix not refused:\n{gerr}")
+              check_bwrap_argv(
+                  out.splitlines()[1:], APP, allowed_store_paths(prof), content_file_roots(),
+                  forbidden_store_roots(), prof["permissions"]["context"],
+              )
+              rel = f"{HOME}/.var/app/{APP}/data/vmtest-release-guard"
+              sh(f"rm -f {rel} /tmp/vmtest-guard.json /tmp/vmtest-guard.err")
+              gcmd = checker_cmd(
+                  BIN,
+                  f"--path {RUNTIME}/.flatnix --path {INST} --write {INST}/vmtest-evil.json "
+                  "--hold-file vmtest-release-guard",
+              )
+              sh(f"{as_alice(gcmd)} >/tmp/vmtest-guard.json 2>/tmp/vmtest-guard.err &")
+              machine.wait_until_succeeds("grep -q HOLDING /tmp/vmtest-guard.err", timeout=90)
+              # control: the running app's own record is there on the host
+              records = sh(f"ls -A {INST}").split()
+              check(records != [], f"no instance record on the host while {APP} runs")
+              g = json.loads(sh("cat /tmp/vmtest-guard.json").strip().splitlines()[-1])
+              alice(f"touch {rel}")
+              machine.wait_until_succeeds(f"! pgrep -u {UID} -f 'vmtest-release-guar[d]'", timeout=60)
+              check("is reserved by flatnix" in sh("cat /tmp/vmtest-guard.err"), "launch: grant of xdg-run/.flatnix not refused")
+              for q in (f"{RUNTIME}/.flatnix", INST):
+                  v = g["paths"][q]
+                  check(not v["exists"] or v.get("entries") == [], f"{q} visible in the sandbox: {v}")
+              seen = json.dumps(g["paths"])
+              check(not any(r in seen for r in records), f"instance records visible: {seen}")
+              sh(f"test ! -e {INST}/vmtest-evil.json")
+              alice(f"rm -f {OVR}/{APP}")
     '';
 }

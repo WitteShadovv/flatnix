@@ -18,6 +18,15 @@ FILE          positional arguments (desktop-entry launches: the files the
 --doc-add     Documents.Add an O_PATH fd of a file in $XDG_DATA_HOME and
               report the doc ID (the host checks which app the portal
               granted it to)
+--try-own     a session bus name to RequestName (and release again), on
+              top of the fixed list (REQUEST_NAMES)
+--own         a session bus name to RequestName and keep (with --hold-file:
+              while the sandbox is held)
+--system-bus  report what the system bus allows, through
+              $DBUS_SYSTEM_BUS_ADDRESS and through /run/dbus/system_bus_socket
+              (ListNames, Ping, BecomeMonitor, the socket's inode)
+--system-unique  a host-side unique name on the system bus to Ping
+--connect     a unix socket path to connect() to (reported under "connect")
 
 --quick       print {"quick": true} and exit (startup-cost measurement)
 --quick-info  only report /.flatpak-info (with --hold-file: concurrent launches)
@@ -181,7 +190,200 @@ def file_args(files):
     return out
 
 
-def dbus_checks(res, unique=None, doc_add=False):
+# Session bus names every sandbox tries to own (--try-own adds more). The
+# host decides from the sandbox's policy which must be granted: its own ID
+# and names below it, what an own= policy grants; the rest must be refused
+# by the proxy (desktop services, another app's ID, a host-only name, a
+# sibling that merely starts with the app ID).
+def request_names(app_id):
+    return [
+        "org.freedesktop.Notifications",
+        "org.freedesktop.secrets",
+        "org.gnome.TextEditor",
+        "org.flatnix.HostSecret2",
+        app_id + "Evil",
+        app_id,
+        app_id + ".Sub",
+    ]
+
+
+def bus_call(Gio, GLib, bus, dest, path, iface, method, params, reply, flags):
+    try:
+        v = bus.call_sync(
+            dest,
+            path,
+            iface,
+            method,
+            params,
+            GLib.VariantType(reply) if reply else None,
+            flags,
+            10000,
+            None,
+        )
+        return {"ok": True, "value": v.unpack() if v is not None else None}
+    except GLib.Error as e:
+        return {"ok": False, "error": Gio.DBusError.get_remote_error(e), "message": e.message}
+
+
+def request_name(Gio, GLib, bus, name, release=True):
+    # flags 4: DBUS_NAME_FLAG_DO_NOT_QUEUE
+    r = bus_call(
+        Gio,
+        GLib,
+        bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "RequestName",
+        GLib.Variant("(su)", (name, 4)),
+        "(u)",
+        Gio.DBusCallFlags.NONE,
+    )
+    if r["ok"]:
+        r["value"] = r["value"][0]
+        if release and r["value"] == 1:
+            bus_call(
+                Gio,
+                GLib,
+                bus,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ReleaseName",
+                GLib.Variant("(s)", (name,)),
+                "(u)",
+                Gio.DBusCallFlags.NONE,
+            )
+    return r
+
+
+SYSTEM_PINGS = [
+    ("org.freedesktop.DBus", "/org/freedesktop/DBus"),
+    ("org.flatnix.SystemOk", "/"),
+    ("org.flatnix.SystemSecret", "/"),
+    ("org.freedesktop.systemd1", "/org/freedesktop/systemd1"),
+    ("org.freedesktop.login1", "/org/freedesktop/login1"),
+]
+
+
+def stat_id(p):
+    try:
+        st = os.stat(p)
+        return {"dev": st.st_dev, "ino": st.st_ino}
+    except OSError as e:
+        return {"error": errname(e)}
+
+
+def system_bus_checks(uniques):
+    """The system bus as the sandbox sees it, through the address in its
+    environment and through the well-known socket path directly."""
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"import: {e!r}"}
+    flags = (
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    )
+    out = {
+        "address": os.environ.get("DBUS_SYSTEM_BUS_ADDRESS"),
+        "socket": stat_id("/run/dbus/system_bus_socket"),
+    }
+    for key, addr in (
+        ("env", os.environ.get("DBUS_SYSTEM_BUS_ADDRESS") or ""),
+        ("path", "unix:path=/run/dbus/system_bus_socket"),
+    ):
+        r = {}
+        out[key] = r
+        if not addr:
+            r["status"] = "no-address"
+            continue
+        try:
+            bus = Gio.DBusConnection.new_for_address_sync(addr, flags, None, None)
+        except GLib.Error as e:
+            r["status"] = "connect: " + e.message
+            continue
+        r["status"] = "connected"
+        ln = bus_call(
+            Gio,
+            GLib,
+            bus,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "ListNames",
+            None,
+            "(as)",
+            Gio.DBusCallFlags.NONE,
+        )
+        r["list_names"] = sorted(ln["value"][0]) if ln["ok"] else ln
+        r["ping"] = {
+            name: bus_call(
+                Gio,
+                GLib,
+                bus,
+                name,
+                path,
+                "org.freedesktop.DBus.Peer",
+                "Ping",
+                None,
+                None,
+                Gio.DBusCallFlags.NO_AUTO_START,
+            )
+            for name, path in SYSTEM_PINGS
+        }
+        r["ping_unique"] = {
+            u: bus_call(
+                Gio,
+                GLib,
+                bus,
+                u,
+                "/",
+                "org.freedesktop.DBus.Peer",
+                "Ping",
+                None,
+                None,
+                Gio.DBusCallFlags.NO_AUTO_START,
+            )
+            for u in uniques
+        }
+        bus.close_sync(None)
+        try:
+            mon = Gio.DBusConnection.new_for_address_sync(addr, flags, None, None)
+            r["become_monitor"] = bus_call(
+                Gio,
+                GLib,
+                mon,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus.Monitoring",
+                "BecomeMonitor",
+                GLib.Variant("(asu)", ([], 0)),
+                None,
+                Gio.DBusCallFlags.NONE,
+            )
+            mon.close_sync(None)
+        except GLib.Error as e:
+            r["become_monitor"] = {"ok": False, "error": "connect", "message": e.message}
+    return out
+
+
+def unix_connect(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(path)
+        return "OK"
+    except OSError as e:
+        return errname(e) if e.errno else type(e).__name__
+    finally:
+        s.close()
+
+
+def dbus_checks(res, unique=None, doc_add=False, try_own=(), own=()):
     try:
         import gi
 
@@ -192,21 +394,7 @@ def dbus_checks(res, unique=None, doc_add=False):
         return
 
     def call(bus, dest, path, iface, method, params, reply, flags):
-        try:
-            v = bus.call_sync(
-                dest,
-                path,
-                iface,
-                method,
-                params,
-                GLib.VariantType(reply) if reply else None,
-                flags,
-                10000,
-                None,
-            )
-            return {"ok": True, "value": v.unpack() if v is not None else None}
-        except GLib.Error as e:
-            return {"ok": False, "error": Gio.DBusError.get_remote_error(e), "message": e.message}
+        return bus_call(Gio, GLib, bus, dest, path, iface, method, params, reply, flags)
 
     try:
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -294,6 +482,13 @@ def dbus_checks(res, unique=None, doc_add=False):
     )
     if doc_add:
         res["doc_add"] = documents_add(bus, Gio, GLib)
+    # RequestName: which names the proxy lets the sandbox own (the host
+    # decides which it must), released again; --own names are kept
+    app_id = os.environ.get("FLATPAK_ID") or "org.flatnix.vmtest.Host"
+    res["request_name"] = {
+        n: request_name(Gio, GLib, bus, n) for n in request_names(app_id) + list(try_own)
+    }
+    res["own"] = {n: request_name(Gio, GLib, bus, n, release=False) for n in own}
     # BecomeMonitor on a separate connection (it turns the connection into
     # a monitor), last
     try:
@@ -372,6 +567,11 @@ def main():
     ap.add_argument("--quick-info", action="store_true")
     ap.add_argument("--unique")
     ap.add_argument("--doc-add", action="store_true")
+    ap.add_argument("--try-own", action="append", default=[])
+    ap.add_argument("--own", action="append", default=[])
+    ap.add_argument("--system-bus", action="store_true")
+    ap.add_argument("--system-unique", action="append", default=[])
+    ap.add_argument("--connect", action="append", default=[])
     ap.add_argument("files", nargs="*")
     a = ap.parse_args()
 
@@ -463,7 +663,11 @@ def main():
     if a.host_tcp:
         res["host_tcp"] = tcp_connect(a.host_tcp)
 
-    dbus_checks(res, a.unique, a.doc_add)
+    res["connect"] = {p: unix_connect(p) for p in a.connect}
+    if a.system_bus:
+        res["system_bus"] = system_bus_checks(a.system_unique)
+
+    dbus_checks(res, a.unique, a.doc_add, a.try_own, a.own)
 
     sys.stdout.write(json.dumps(res, sort_keys=True) + "\n")
     sys.stdout.flush()

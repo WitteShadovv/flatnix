@@ -18,6 +18,18 @@ let
   p = packages;
   root = ../.;
 
+  # compare.py, its tests and the captures (no Markdown: see `hygiene`)
+  probeCompareSrc = lib.fileset.toSource {
+    root = root + "/tests/probe";
+    fileset = lib.fileset.unions [
+      (root + "/tests/probe/compare.py")
+      (root + "/tests/probe/scrub.py")
+      (root + "/tests/probe/test_scrub.py")
+      (root + "/tests/probe/parity-allow.json")
+      (lib.fileset.fileFilter (f: f.hasExt "json") (root + "/tests/probe/reference"))
+    ];
+  };
+
   # Evaluation-only check: forces `value` (a string, typically a drvPath)
   # while evaluating the check and records it without depending on it.
   evalCheck =
@@ -223,6 +235,20 @@ in
     flatnix-seccomp-gen = p.seccomp-gen;
     flatnix-seccomp-filters = p.seccomp-filters;
   };
+
+  # --------------------------------------------------------------- probe
+  # compare.py's own tests, and every checked-in flatnix capture held to
+  # its Flatpak capture: nothing more permissive than what PARITY.md
+  # explains (parity-allow.json). vm-sandbox holds a fresh capture to the
+  # same rules.
+  probe-compare = pkgs.runCommand "flatnix-probe-compare" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    d=${probeCompareSrc}
+    python3 -I -B $d/test_scrub.py 2>&1 | tee $out
+    for app in org.gnome.Calculator org.gnome.TextEditor de.haeckerfelix.Fragments org.videolan.VLC; do
+      python3 -I -B $d/compare.py --host $d/reference/host.json --allow $d/parity-allow.json \
+        --fail-on-more-permissive $d/reference/flatpak-$app.json $d/reference/flatnix-$app.json | tee -a $out
+    done
+  '';
 
   # ------------------------------------------------------------------ db
   inherit (p) flathub-db;
@@ -580,6 +606,42 @@ in
       };
       hmNames = map lib.getName hmCli.config.home.packages;
       cliLabel = "cli sandboxes (security.flatnix.cli)";
+      # security.flatnix.cliShell.default must name an enabled entry
+      shellFailed =
+        cli: dflt:
+        map (a: a.message) (
+          lib.filter (a: !a.assertion)
+            (mkSystem {
+              security.flatnix = {
+                enable = true;
+                inherit cli;
+                cliShell.default = dflt;
+              };
+            }).config.assertions
+        );
+      shellMsg = n: "security.flatnix.cliShell.default = \"${n}\" names no enabled cli entry.";
+      # allowNixDaemon with Nix's build sandbox off or relaxed: a warning
+      sandboxWarnings =
+        v:
+        lib.filter (lib.hasInfix "nix.settings.sandbox is")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d.allowNixDaemon = true;
+            };
+            nix.settings.sandbox = v;
+          }).config.warnings;
+      # nixStore = "all" alone (no daemon) is flagged in the report
+      storeAllReport =
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            cli.s = {
+              package = tool;
+              nixStore = "all";
+            };
+          };
+        }).config.system.build.flatnixCliReport.text;
     in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
@@ -599,6 +661,34 @@ in
     assert lib.assertMsg (lib.any (lib.hasInfix "alice") cliWarnings)
       "eval-cli: trusted user not named";
     assert lib.assertMsg (bad { "bad name" = { }; } != [ ]) "eval-cli: an invalid name is accepted";
+    assert lib.assertMsg (builtins.elem (shellMsg "nope") (
+      shellFailed { t.package = tool; } "nope"
+    )) "eval-cli: cliShell.default naming no entry is accepted";
+    assert lib.assertMsg (builtins.elem (shellMsg "off") (
+      shellFailed {
+        t.package = tool;
+        off = {
+          package = tool;
+          enable = false;
+        };
+      } "off"
+    )) "eval-cli: cliShell.default naming a disabled entry is accepted";
+    assert lib.assertMsg (
+      shellFailed { t.package = tool; } "t" == [ ]
+    ) "eval-cli: cliShell.default naming an enabled entry fails";
+    assert lib.assertMsg (
+      builtins.length (sandboxWarnings false) == 1
+      && lib.hasInfix "nix.settings.sandbox is false" (builtins.head (sandboxWarnings false))
+    ) "eval-cli: allowNixDaemon with nix.settings.sandbox = false does not warn";
+    assert lib.assertMsg (
+      builtins.length (sandboxWarnings "relaxed") == 1
+      && lib.hasInfix ''nix.settings.sandbox is "relaxed"'' (builtins.head (sandboxWarnings "relaxed"))
+    ) "eval-cli: allowNixDaemon with nix.settings.sandbox = \"relaxed\" does not warn";
+    assert lib.assertMsg (
+      sandboxWarnings true == [ ]
+    ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
+    assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
+      "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (
       bad { x.programs = [ "a" ]; } != [ ]
     ) "eval-cli: programs without a package is accepted";

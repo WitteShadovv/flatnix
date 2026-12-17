@@ -1,0 +1,33 @@
+{
+  "comment": "MORE PERMISSIVE differences of flatnix compared with Flatpak that tests/probe/PARITY.md explains (compare.py --allow). Keep each rule as narrow as the explanation: name the members of a listing.",
+  "rules": [
+    {
+      "category": "filesystem",
+      "item": "/etc entries",
+      "members": ["zoneinfo"],
+      "why": "PARITY.md 1: the host's time zone database, read-only"
+    },
+    {
+      "category": "filesystem",
+      "item": "(/var)?/run entries",
+      "members": ["flatnix", "opengl-driver"],
+      "why": "PARITY.md 2, 3: the launcher's fonts.conf directory and the host GPU userspace"
+    },
+    {
+      "category": "filesystem",
+      "item": "/run/opengl-driver exists",
+      "why": "PARITY.md 3: the host GPU userspace, read-only (Flatpak's GL extension)"
+    },
+    {
+      "category": "filesystem",
+      "item": "/run/host entries",
+      "members": ["profile-share"],
+      "why": "PARITY.md 4: icon themes of the user's Nix profiles, one theme directory each"
+    },
+    {
+      "category": "filesystem",
+      "item": "/nix/store entries_count",
+      "why": "PARITY.md 4: the app's store closure and host closures in place of /app and /usr"
+    }
+  ]
+}
