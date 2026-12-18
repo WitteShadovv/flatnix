@@ -48,11 +48,7 @@
     "com.valvesoftware.Steam": {
       "attr": "steam",
       "mapping": "alias",
-      "unfree": true,
-      "hints": {
-        "windowTimeout": 120
-      },
-      "why": "the bootstrap unpacks its runtime before the first window"
+      "unfree": true
     },
     "com.obsproject.Studio": {
       "attr": "obs-studio",
