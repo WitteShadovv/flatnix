@@ -509,8 +509,9 @@ pub fn xdg_user_dir_prefix(filesystem: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// `parse_filesystem_flags`.
-fn parse_filesystem_flags(filesystem: &str, negated: bool) -> Result<(String, FsMode), FsParseError> {
+/// `parse_filesystem_flags`. `strict`: an unknown mode suffix is an error
+/// (see `parse_filesystem_strict`).
+fn parse_filesystem_flags(filesystem: &str, negated: bool, strict: bool) -> Result<(String, FsMode), FsParseError> {
     let fail = |m: String| FsParseError {
         invalid_data: false,
         msg: m,
@@ -555,6 +556,13 @@ fn parse_filesystem_flags(filesystem: &str, negated: bool) -> Result<(String, Fs
             "create" => mode = FsMode::Create,
             "reset" => reset = true,
             "" => {}
+            other if strict => {
+                return Err(fail(format!(
+                    "Unexpected filesystem suffix \":{}\" in {:?} (valid: :ro, :rw, :create; :reset with \
+                     --nofilesystem=host)",
+                    other, filesystem
+                )));
+            }
             other => {
                 crate::debug(&format!("Unexpected filesystem suffix {}, ignoring", other));
             }
@@ -583,11 +591,28 @@ fn parse_filesystem_flags(filesystem: &str, negated: bool) -> Result<(String, Fs
 
 /// `flatpak_context_parse_filesystem`.
 pub fn parse_filesystem(filesystem_and_mode: &str, negated: bool) -> Result<(String, FsMode), FsParseError> {
+    parse_filesystem_with(filesystem_and_mode, negated, false)
+}
+
+/// [+] `parse_filesystem` that refuses an unknown mode suffix (`:rwx`,
+/// `:RO`), which Flatpak only warns about and then grants read-write
+/// (mkprofile's `strict`). A profile's filesystems are read with it
+/// (`Context::from_profile`): mkprofile writes only the suffixes it knows,
+/// so another one is a profile that would silently grant more than it says.
+pub fn parse_filesystem_strict(filesystem_and_mode: &str, negated: bool) -> Result<(String, FsMode), FsParseError> {
+    parse_filesystem_with(filesystem_and_mode, negated, true)
+}
+
+fn parse_filesystem_with(
+    filesystem_and_mode: &str,
+    negated: bool,
+    strict: bool,
+) -> Result<(String, FsMode), FsParseError> {
     util::validate_path_characters(filesystem_and_mode).map_err(|m| FsParseError {
         invalid_data: true,
         msg: m,
     })?;
-    let (mut fs, mode) = parse_filesystem_flags(filesystem_and_mode, negated)?;
+    let (mut fs, mode) = parse_filesystem_flags(filesystem_and_mode, negated, strict)?;
 
     if fs.ends_with("/..") || fs.contains("/../") {
         return Err(FsParseError {
@@ -766,12 +791,14 @@ pub fn is_valid_app_id(s: &str) -> bool {
 }
 
 /// Validation of one USB query (`flatpak_usb_parse_usb`): rules joined by
-/// `+`, each `all`, `cls:CC:SS` (SS may be `*`), `vnd:VVVV` or `dev:PPPP`.
+/// `+`, each `all`, `cls:CC:SS` (SS may be `*`), `vnd:VVVV` or `dev:PPPP`;
+/// at most one rule of each type, `all` alone, and `dev` only with `vnd`.
 pub fn validate_usb_query(q: &str) -> Result<(), String> {
     let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit());
     if q.is_empty() {
         return Err("Empty USB query".into());
     }
+    let mut types: Vec<&str> = Vec::new();
     for rule in q.split('+') {
         let ok = if rule == "all" {
             true
@@ -790,6 +817,20 @@ pub fn validate_usb_query(q: &str) -> Result<(), String> {
         if !ok {
             return Err(format!("Invalid USB rule {:?} in {:?}", rule, q));
         }
+        let t = rule.split(':').next().unwrap_or("");
+        if types.contains(&t) {
+            return Err(format!(
+                "Multiple USB query rules of the same type is not supported: {:?}",
+                q
+            ));
+        }
+        types.push(t);
+    }
+    if types.contains(&"all") && types.len() > 1 {
+        return Err(format!("'all' must not contain extra query rules: {:?}", q));
+    }
+    if types.contains(&"dev") && !types.contains(&"vnd") {
+        return Err(format!("USB queries with 'dev' must also specify vendors: {:?}", q));
     }
     Ok(())
 }
@@ -1476,7 +1517,8 @@ impl Context {
         }
         for f in &p.context.filesystems {
             let (fs, remove) = parse_negated(f);
-            let (name, mode) = parse_filesystem(fs, remove).map_err(|e| format!("filesystem {:?}: {}", f, e.msg))?;
+            let (name, mode) =
+                parse_filesystem_strict(fs, remove).map_err(|e| format!("filesystem {:?}: {}", f, e.msg))?;
             c.take_filesystem(name, mode);
         }
         for pe in &p.context.persistent {
@@ -1629,3 +1671,6 @@ pub fn seccomp_filter_name(features: u32) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_limits;

@@ -17,6 +17,10 @@ use super::bwrap::{Bwrap, FdSource};
 use crate::context::{Context, Policy, SOCKET_SESSION_BUS, SOCKET_SYSTEM_BUS};
 use crate::util::{self, Error, Result};
 
+#[cfg(test)]
+#[path = "proxy_bus_tests.rs"]
+mod bus_tests;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Bus {
     Session,
@@ -509,14 +513,11 @@ pub fn add_session_dbus_args(
     let dbus_address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
     let session_socket = match &dbus_address {
         Some(a) => extract_unix_path(a),
-        None => {
-            let p = format!("{}/bus", px.real_runtime_dir);
-            match util::stat(&p) {
-                // SAFETY: getuid has no preconditions.
-                Some(st) if util::is_type(&st, libc::S_IFSOCK) && st.st_uid == unsafe { libc::getuid() } => Some(p),
-                _ => return Ok(false),
-            }
-        }
+        // SAFETY: getuid has no preconditions.
+        None => match user_bus_socket(&px.real_runtime_dir, unsafe { libc::getuid() }) {
+            Some(p) => Some(p),
+            None => return Ok(false),
+        },
     };
     if unrestricted {
         crate::debug("Allowing session-dbus access");
@@ -547,6 +548,14 @@ pub fn add_session_dbus_args(
     Ok(false)
 }
 
+/// The session bus socket without `DBUS_SESSION_BUS_ADDRESS`:
+/// `<runtime dir>/bus`, if it is a socket that `uid` owns.
+fn user_bus_socket(real_runtime_dir: &str, uid: u32) -> Option<String> {
+    let p = format!("{}/bus", real_runtime_dir);
+    let st = util::stat(&p)?;
+    (util::is_type(&st, libc::S_IFSOCK) && st.st_uid == uid).then_some(p)
+}
+
 /// `flatpak_run_add_system_dbus_args`.
 pub fn add_system_dbus_args(
     bw: &mut Bwrap,
@@ -555,11 +564,33 @@ pub fn add_system_dbus_args(
     ctx: &Context,
     log: bool,
 ) -> Result<bool> {
-    let unrestricted = sockets & SOCKET_SYSTEM_BUS != 0;
     let dbus_address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").ok();
+    system_dbus_args_with(
+        bw,
+        px,
+        sockets,
+        ctx,
+        log,
+        dbus_address,
+        "/var/run/dbus/system_bus_socket",
+    )
+}
+
+/// `add_system_dbus_args` with `DBUS_SYSTEM_BUS_ADDRESS` and the default
+/// socket path as arguments.
+fn system_dbus_args_with(
+    bw: &mut Bwrap,
+    px: &mut ProxyArgs,
+    sockets: u32,
+    ctx: &Context,
+    log: bool,
+    dbus_address: Option<String>,
+    default_socket: &str,
+) -> Result<bool> {
+    let unrestricted = sockets & SOCKET_SYSTEM_BUS != 0;
     let system_socket = match &dbus_address {
         Some(a) => extract_unix_path(a),
-        None if util::exists("/var/run/dbus/system_bus_socket") => Some("/var/run/dbus/system_bus_socket".to_string()),
+        None if util::exists(default_socket) => Some(default_socket.to_string()),
         None => None,
     };
     if let (Some(sock), true) = (&system_socket, unrestricted) {
