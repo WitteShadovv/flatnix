@@ -322,7 +322,8 @@ def x11_flags(g):
         out.append(
             "CHECK: X11 withheld, but network + home access: an X server that"
             " listens on TCP (-listen tcp, ssh -X) stays reachable and the app"
-            " can read the X authority cookie"
+            " can read the X authority cookie; the launcher warns at start"
+            " when it finds a listener on TCP ports 6000-6063"
         )
     return out
 

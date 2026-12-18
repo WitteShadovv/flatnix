@@ -727,6 +727,19 @@ points below the home directory), or with an X server that accepts clients
 without a cookie (`xhost +`, `-ac`). The report marks such apps
 `CHECK: X11 withheld, but network + home access`.
 
+The build cannot see whether an X server listens on TCP, but the launcher
+can. At start it warns when the app has the network, is not granted X11,
+and something listens on TCP ports 6000 to 6063:
+
+```
+flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens on TCP 0.0.0.0:6006, [::]:6006 (display :6); this app shares the host network and can reach it, and with home access it can read the X authority cookie (docs/security-tradeoffs.md 2.2)
+```
+
+If display n has no local socket and `$DISPLAY` does not name it, the
+listener may be something else (TensorBoard uses 6006), and the warning
+says "a service listens on TCP …; if it is an X server, …". The check runs
+once at start and cannot see X servers on other hosts.
+
 On a host that must not expose X11, do not let the X server listen on TCP
 (the default of current Xorg and Xwayland) and do not forward X11 over ssh.
 Otherwise narrow the app's home access or its network.
