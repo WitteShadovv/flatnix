@@ -202,10 +202,13 @@ let
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
-  # this module's own apps that opt into DynamicLauncher (the NixOS module
-  # warns about its own): their launchers need the shim
-  # (docs/security-tradeoffs.md 3.1, 3.5)
-  dlApps = shimWiring.dynamicLauncherApps cfg.apps;
+  # the apps this module wraps that opt into DynamicLauncher: their
+  # launchers need the shim (docs/security-tradeoffs.md 3.1, 3.5). The
+  # NixOS module warns about its own apps when it has flatnix on; with it
+  # off, the apps inherited from it are named here.
+  dlApps = shimWiring.dynamicLauncherApps (
+    if insideNixOS && (osCfg.enable or false) then cfg.apps else apps
+  );
   shimFor =
     wrapped:
     shimWiring.package {
