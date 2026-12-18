@@ -672,6 +672,31 @@ in
         ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
       );
 
+  # FHS packages (lib/wrapPackage.nix isFhsPackage) of the hooked list
+  # `packages` that run unsandboxed only because `fhs.enable` is false: their
+  # wrapper's spec says `fhsEnv.disabled`, and the builder passes them through
+  # (reason `fhs-disabled`). Packages in `exclude`, the built-in excludes,
+  # `apps.<name>.enable = false` and flatnixSkip are never wrapped, so they
+  # are not listed. Evaluation only reads attributes (no IFD).
+  fhsDisabledApps =
+    packages:
+    lib.optionals (!(cfg.fhs.enable or true)) (
+      lib.unique (
+        map (p: lib.getName p.unwrapped) (
+          lib.filter (p: isGuiWrapper p && (p.flatnixSpec.fhsEnv.disabled or false)) packages
+        )
+      )
+    );
+  # The warning of both modules; `where` names the package list.
+  fhsDisabledWarning = where: names: ''
+    security.flatnix: `fhs.enable = false`, so these FHS environments
+    (`buildFHSEnv` packages) in ${where} run UNSANDBOXED:
+      ${lib.concatStringsSep ", " names}
+    Keep FHS mode on (the default) and add only a package that does not
+    work in it to `security.flatnix.exclude`; that also acknowledges it and
+    removes it from this warning.
+  '';
+
   # Wrapped packages (of the hooked list `packages`) that keep a broad
   # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
   broadGrants =

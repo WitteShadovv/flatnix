@@ -133,6 +133,7 @@ let
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
+  fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path: user units and autostart entries.
@@ -428,6 +429,7 @@ in
               need the system bus or devices and do not work sandboxed); add them to
               `security.flatnix.exclude` to acknowledge and silence this warning.
             ''
+            ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`
               keep a home/host filesystem grant of their Flathub entry:
