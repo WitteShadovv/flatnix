@@ -1040,15 +1040,20 @@ tool an untrusted client whoever runs it:
 * `"inherit"`: the host daemon's socket itself, with your own trust.
 
 The proxy runs in a bubblewrap sandbox of its own: every namespace
-unshared, the store and the host daemon's socket directory read-only, its
-socket directory, a private `/tmp` and a clean environment. Its Nix
+unshared (and no further user namespace inside), the store and the host
+daemon's socket directory read-only, its socket directory, a private
+`/tmp` and a clean environment. Its Nix
 configuration is the host's only: the files of `/etc/nix` that the tool's
 sandbox gets (below), never yours (`NIX_USER_CONF_FILES` is empty, and
 `NIX_CONFIG` is not set). The proxy forwards its own settings to the
 daemon as a trusted client, so a user setting such as `sandbox = false`
 must not reach it. The host's settings are the daemon's own, and they
 decide which of the tool's substituters the proxy accepts, as the daemon
-would for an untrusted client. It is in a
+would for an untrusted client. This assumes that the daemon runs with
+`/etc/nix` as its configuration, as on NixOS. A daemon started with
+another configuration (`NIX_CONF_DIR` or `NIX_CONFIG` in its service
+environment), or one not restarted after `/etc/nix` changed, gets the
+values of `/etc/nix` from the proxy for the tool's connections. It is in a
 process group of its own, so a signal to your terminal's group does not
 end it under the tool. The launcher kills it when the sandbox exits, and
 it dies with the launcher (`--die-with-parent` and the parent-death
@@ -1056,13 +1061,20 @@ signal), together with the per-connection workers in its pid namespace.
 
 The wrapper build checks the entry's Nix: it runs the handshake against
 `nix daemon --stdio --force-untrusted` on a dummy store and expects the
-answer "not trusted". A Nix that fails the check (an older version, an
-implementation without the feature) gets the host's socket directly, and
-the build log says so. At launch, the launcher waits for the proxy's
+answer "not trusted". A Nix that refuses the command or answers otherwise
+(an older version, an implementation without the feature) gets the
+host's socket directly, and the build log says so. A check that gets no
+answer within 120 seconds or whose Nix dies of a signal says nothing
+about the feature (a busy builder, a crash), so the build fails instead;
+build again. At launch, the launcher waits for the proxy's
 socket and does the same handshake there. If the proxy does not start
 within 20 seconds, or answers anything other than "not trusted", the
 launch stops with an error that names `nixDaemonTrust = "inherit"`. It
-never falls back to the host's socket.
+never falls back to the host's socket. On a host where bubblewrap cannot
+set up the proxy's user and network namespaces (bubblewrap reports
+`setting up uid map` or `loopback: Failed RTM_NEWADDR`), every launch
+stops this way; such a host usually cannot run the tool's sandbox
+either. `FLATNIX_DEBUG=1` shows the proxy's command line and its errors.
 
 When the sandbox gets the host's socket directly (`"inherit"`, a Nix
 without the feature, or `lib.wrapCli` without `nixPackage`), the launcher
@@ -1165,7 +1177,8 @@ The NixOS module reads the trusted users from
 `trusted-users` and `extra-trusted-users` lines of `nix.extraOptions`
 (written after `nix.settings`, so a `trusted-users` line there replaces
 the list). The sandbox setting is the last `sandbox` line of
-`nix.extraOptions`, else `nix.settings.sandbox`. Home Manager cannot see
+`nix.extraOptions` (or of its other names, `build-use-sandbox` and
+`build-use-chroot`), else `nix.settings.sandbox`. Home Manager cannot see
 the daemon's settings and prints no trusted-user warning: the launcher's
 handshake reports the real state at each launch.
 
@@ -1351,9 +1364,12 @@ The report has a section `cli sandboxes (security.flatnix.cli)` in
 Manager, the configuration's own entries), in `report.txt` and
 `report.json`. It lists every entry with its grants:
 
-* `CHECK: nix-daemon (untrusted client)` for `allowNixDaemon`, and
-  `CHECK: nix-daemon with your own Nix trust` with
-  `nixDaemonTrust = "inherit"`;
+* `CHECK: nix-daemon (untrusted client if Nix supports it)` for
+  `allowNixDaemon`, and `CHECK: nix-daemon with your own Nix trust` with
+  `nixDaemonTrust = "inherit"`. The report is made from the
+  configuration, before the wrapper's build checks the entry's Nix: if
+  that Nix cannot run the proxy, the build log says so and the entry gets
+  the host's socket (§5.9);
 * `CHECK: user namespaces` for `allowUserNamespaces`;
 * `CHECK: whole /nix/store` for `nixStore = "all"` or `allowNixDaemon`;
 * `CHECK: host-executed paths writable: …` for default

@@ -2145,22 +2145,31 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
   launch. It parses the tool's requests outside the tool's sandbox, but
   runs the same daemon code that already parses them as root, inside a
   sandbox that has only the store, the host's readable Nix configuration,
-  the host daemon's socket and its own socket. The proxy needs Nix's experimental feature
+  the host daemon's socket and its own socket, and that cannot create
+  further user namespaces. It has no seccomp filter of its own. The
+  proxy needs Nix's experimental feature
   `daemon-trust-override`, which may change between Nix versions and which
   other implementations may lack. The wrapper build checks it: it runs the
   handshake against `nix daemon --stdio --force-untrusted` and expects the
-  answer "not trusted". If that check fails, the sandbox gets the host's
-  socket directly. A proxy that does not start, or that answers anything
-  other than "not trusted", stops the launch instead.
+  answer "not trusted". If that Nix refuses the command or answers
+  otherwise, the sandbox gets the host's socket directly and the build log
+  says so; a check that hangs or crashes fails the build instead. The
+  report, made from the configuration, still reads "untrusted client if
+  Nix supports it" for such an entry. A proxy that does not start, or that
+  answers anything other than "not trusted", stops the launch instead.
+  The proxy passes the settings of `/etc/nix` to the daemon as a trusted
+  client: this assumes that the daemon runs with that configuration, as
+  on NixOS.
 - **Default.** Off. When on, `nixDaemonTrust = "untrusted"`. The module
   warns for every entry. It also warns for an entry without `network`,
   for a Nix sandbox setting other than `true`, and for a non-root trusted
   user when an entry uses `"inherit"`. The NixOS module reads
-  `trusted-users`, `extra-trusted-users` and `sandbox` from
-  `nix.settings` and `nix.extraOptions`, and names the `include` lines it
-  cannot read. When the sandbox uses the host's socket directly, the
-  launcher asks the daemon at each launch whether you are trusted and, if
-  so, prints `allowNixDaemon: you are a trusted Nix user; this tool has
+  `trusted-users`, `extra-trusted-users` and `sandbox` (with its other
+  names `build-use-sandbox` and `build-use-chroot`) from `nix.settings`
+  and `nix.extraOptions`, and names the `include` lines it cannot read.
+  When the sandbox uses the host's socket directly, the launcher asks
+  the daemon at each launch whether you are trusted and, if so, prints
+  `allowNixDaemon: you are a trusted Nix user; this tool has
   root-equivalent access through the daemon`. This covers Home Manager
   and hosts other than NixOS, whose daemon settings the module cannot see.
   The report marks the entry `CHECK`.
@@ -2186,8 +2195,11 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
     # nixDaemonTrust = "untrusted";  # the default
   };
   ```
-- **Evidence.** `launcher/src/run/nixdaemon.rs` (proxy, handshake, unit
-  tests), the build check in `lib/mkprofile/flatnix_mkprofile/wrapcli.py`
+- **Evidence.** `launcher/src/run/nixdaemon.rs` (proxy, handshake, the
+  choice between proxy and host socket, unit tests),
+  `launcher/tests/run_refusals_cli.rs` (the dry run binds the proxy's
+  socket directory, not the host's), the build check in
+  `lib/mkprofile/flatnix_mkprofile/wrapcli.py`
   (`NixDaemonTrust` unit tests, and `lib-tests` with the pinned Nix),
   warnings in `modules/cli.nix` and `modules/nixos.nix` (`eval-cli`);
   [cli-sandbox.md §5.9](cli-sandbox.md). Check: `vm-cli-grants`
