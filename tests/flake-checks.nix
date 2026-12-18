@@ -894,9 +894,12 @@ in
             };
             nix.settings.sandbox = v;
           }).config.warnings;
+      # the report's entries as the module hands them to its builder
+      reportEntries = s: s.config.system.build.flatnixCliReport.flatnix.entries;
+      grantsIn = s: n: (lib.findFirst (x: x.name == n) { grants = [ ]; } (reportEntries s)).grants;
       # nixStore = "all" alone (no daemon) is flagged in the report
-      storeAllReport =
-        (mkSystem {
+      storeAllReport = lib.concatStringsSep ", " (
+        grantsIn (mkSystem {
           security.flatnix = {
             enable = true;
             cli.s = {
@@ -904,7 +907,59 @@ in
               nixStore = "all";
             };
           };
-        }).config.system.build.flatnixCliReport.text;
+        }) "s"
+      );
+      # cli.<name>.landlock (null: the global value) reaches the wrapper's
+      # profile options; the report marks ssh-agent and landlock = "off"
+      # with the network, and hands permissions and binds to the builder's
+      # classifiers (lib/mkprofile wrapcli.py report_checks)
+      llSys =
+        global:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            landlock = global;
+            cli = {
+              req = {
+                package = tool;
+                network = true;
+                landlock = "require";
+                allowSshAgent = true;
+              };
+              dflt = {
+                package = tool;
+                network = true;
+              };
+              offnet = {
+                package = tool;
+                network = true;
+                landlock = "off";
+                permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+                binds = [
+                  {
+                    src = "~/x";
+                    mode = "rw";
+                  }
+                ];
+              };
+              offlocal = {
+                package = tool;
+                landlock = "off";
+              };
+            };
+          };
+        };
+      llOf =
+        s: n:
+        (lib.findFirst (x: (x.flatnixCli.name or null) == n) null s.config.environment.systemPackages)
+        .flatnix.profileDefaults.options.landlock;
+      llAuto = llSys "auto";
+      llOff = llSys "off";
+      specOf = s: n: (lib.findFirst (x: x.name == n) null (reportEntries s)).spec;
+      offCheck = "CHECK: landlock = off with the network";
+      hasCheck =
+        s: n: pre:
+        lib.any (lib.hasPrefix pre) (grantsIn s n);
     in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
@@ -952,6 +1007,41 @@ in
     ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
+    assert lib.assertMsg (
+      map (llOf llAuto) [
+        "req"
+        "dflt"
+        "offnet"
+      ] == [
+        "require"
+        "auto"
+        "off"
+      ]
+      && llOf llOff "dflt" == "off"
+      && llOf llOff "req" == "require"
+    ) "eval-cli: cli.<name>.landlock does not reach the profile (or null is not the global value)";
+    assert lib.assertMsg (
+      hasCheck llAuto "offnet" offCheck
+      && !(hasCheck llAuto "offlocal" offCheck)
+      && !(hasCheck llAuto "dflt" offCheck)
+      && hasCheck llOff "dflt" offCheck
+    ) "eval-cli: landlock = off with the network is not marked (or marked without the network)";
+    assert lib.assertMsg (
+      hasCheck llAuto "req" "CHECK: ssh-agent" && !(hasCheck llAuto "dflt" "CHECK: ssh-agent")
+    ) "eval-cli: allowSshAgent is not marked in the report";
+    assert lib.assertMsg (
+      specOf llAuto "offnet" == {
+        name = "offnet";
+        permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+        allowUserNamespaces = false;
+        cli.binds = [
+          {
+            src = "~/x";
+            mode = "rw";
+          }
+        ];
+      }
+    ) "eval-cli: the report builder does not get the entry's permissions and binds";
     assert lib.assertMsg (
       bad { x.programs = [ "a" ]; } != [ ]
     ) "eval-cli: programs without a package is accepted";

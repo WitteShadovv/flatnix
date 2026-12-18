@@ -127,7 +127,7 @@ let
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
   cliGlue = import ./cli.nix {
-    inherit lib pkgs glue;
+    inherit lib glue;
     inherit (cfg) cli;
     defaultShell = cfg.cliShell.default;
     nixPackage = config.nix.package;

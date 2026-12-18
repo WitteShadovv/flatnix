@@ -735,6 +735,25 @@ let
             `apps.<name>.permissions`).
           '';
         };
+        landlock = mkOption {
+          type = types.nullOr landlockType;
+          default = null;
+          example = "require";
+          description = ''
+            Landlock IPC scoping for this entry (see
+            `security.flatnix.landlock`); `null` uses the global value.
+            With `network`, the sandbox shares the host's abstract sockets,
+            the X server's `@/tmp/.X11-unix/X0` among them; only Landlock's
+            abstract-socket scope keeps the tool off them. Without it the
+            launcher warns at each launch while `$DISPLAY` names a local
+            display (not with `"off"`). `"require"` refuses to start
+            without Landlock: recommended for networked tools on a kernel
+            that has it (docs/cli-sandbox.md §5.12). `"off"` lets a tool
+            that needs a host abstract socket reach it without turning
+            Landlock off for every app; the report marks it with a CHECK
+            when the entry has `network`.
+          '';
+        };
       };
     }
   );
@@ -1533,8 +1552,9 @@ in
           uses it. An app that is granted X11 and shares the network only
           gets the signal scope (libxcb cannot fall back from a refused
           abstract X11 socket). Without Landlock a network app can reach the
-          X server's abstract socket even when the X11 policy withholds X11;
-          the launcher warns then. On Linux 6.12 or later, where upstream
+          X server's abstract socket even when the X11 policy withholds X11,
+          and so can a CLI sandbox with `network`; the launcher warns then
+          (for a CLI sandbox not with `"off"`). On Linux 6.12 or later, where upstream
           Landlock has ABI 6, `auto` also warns at each launch without it and names the
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
           older kernels it logs at debug level only. `off` is silent at
@@ -1546,7 +1566,8 @@ in
           `boot.kernelParams` leaves out `landlock`; a configured kernel
           older than 6.12 gets a CHECK in the report instead. To check:
           `cat /sys/kernel/security/lsm`, and `FLATNIX_DEBUG=1 <app>` prints
-          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`.
+          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`;
+          per CLI sandbox: `cli.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

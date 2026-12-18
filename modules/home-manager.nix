@@ -160,7 +160,6 @@ let
   cliGlue = import ./cli.nix {
     inherit
       lib
-      pkgs
       glue
       nixPackage
       ;

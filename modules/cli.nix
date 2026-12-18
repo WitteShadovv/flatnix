@@ -5,7 +5,6 @@
 # from the entry's options; nothing here knows any tool.
 {
   lib,
-  pkgs,
   cli, # security.flatnix.cli
   defaultShell ? null, # security.flatnix.cliShell.default
   glue, # ./wrap.nix
@@ -57,10 +56,14 @@ let
       }) e.binds;
       inherit (glue.wrapCfg) hostClosures tools;
       options = {
-        inherit (glue.wrapCfg.options) systemdScope landlock;
+        inherit (glue.wrapCfg.options) systemdScope;
+        landlock = landlockOf e;
       };
     }
   ) (lib.filterAttrs (n: _: validName n) entries);
+
+  # cli.<name>.landlock, else security.flatnix.landlock
+  landlockOf = e: if e.landlock == null then glue.wrapCfg.options.landlock else e.landlock;
 
   shell = glue.flatnixLib.mkCliShell {
     entries = wrapped;
@@ -81,7 +84,10 @@ let
     n: e:
     lib.optional e.network "network"
     ++ lib.optional e.portals "portals"
-    ++ lib.optional e.allowSshAgent "ssh-agent"
+    ++ lib.optional e.allowSshAgent "CHECK: ssh-agent (every key in it can authenticate and sign, e.g. git commits and tags)"
+    ++
+      lib.optional (e.network && landlockOf e == "off")
+        "CHECK: landlock = off with the network (host abstract sockets, the X server's among them, are reachable)"
     ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
@@ -105,25 +111,27 @@ let
 
   packageOf = e: if e.package == null then "(shell only)" else e.package.name or "?";
 
-  reportTxt = pkgs.writeText "flatnix-cli-report.txt" (
-    lib.concatMapStrings (
+  # The grants known here, then the CHECKs that the generic classifiers of
+  # the GUI report (lib/mkprofile context.py) give for the entry's
+  # permissions and binds, at build time.
+  reportDrv = glue.flatnixLib.cliReport (
+    map (
       n:
       let
         e = entries.${n};
       in
-      "org.flatnix.cli.${n}  ${packageOf e}  ${lib.concatStringsSep ", " (grantsOf n e)}\n"
-    ) (builtins.attrNames entries)
-  );
-  reportJson = pkgs.writeText "flatnix-cli-report.json" (
-    builtins.toJSON {
-      schemaVersion = 1;
-      cli = lib.mapAttrsToList (n: e: {
+      {
         name = n;
         appId = "org.flatnix.cli.${n}";
         package = packageOf e;
         grants = grantsOf n e;
-      }) entries;
-    }
+        spec = {
+          name = n;
+          inherit (e) permissions allowUserNamespaces;
+          cli.binds = map (b: { inherit (b) src mode; }) e.binds;
+        };
+      }
+    ) (builtins.attrNames entries)
   );
 in
 {
@@ -132,21 +140,12 @@ in
   inherit wrapped shell;
 
   # The entries and their grants, one line each (CHECK lines need a look).
-  report = reportTxt;
+  report = reportDrv.txt;
   # The same as a section of the main report (report.txt, report.json;
   # docs/cli-sandbox.md 6.1): [ ] without entries.
   reportSections = lib.optional (entries != { }) {
     label = "cli sandboxes (security.flatnix.cli)";
-    report = pkgs.linkFarm "flatnix-cli-report" [
-      {
-        name = "report.txt";
-        path = reportTxt;
-      }
-      {
-        name = "report.json";
-        path = reportJson;
-      }
-    ];
+    report = reportDrv;
   };
 
   assertions =
