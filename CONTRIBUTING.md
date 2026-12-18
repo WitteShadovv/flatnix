@@ -188,9 +188,9 @@ exact.
 
 | Evaluation | Before | After |
 |---|---|---|
-| `nix flake check --no-build` | 347 s, 12.7 GiB, 446 M thunks | 179 s, 11.1 GiB, 323 M thunks |
-| `just flake-eval` (pre-push, no VM tests) | (the flake check above) | 76 s, 2.4 GiB per process, two at a time |
-| `just flake-eval-all` (CI) | (the flake check above) | 137 s, 2.8 GiB per process, two at a time |
+| `nix flake check --no-build` | 400 s, 12.7 GiB, 482 M thunks | 224 s, 11.2 GiB, 344 M thunks |
+| `just flake-eval-all` (pre-push, `just check`, CI) | (the flake check above) | 148 s, at most 2.7 GiB per process, two at a time |
+| `just flake-eval` (no VM tests) | (the flake check above) | 101 s, at most 2.7 GiB per process, two at a time |
 | the `eval-*` and other non-VM checks, each alone, summed | 376 M thunks | 269 M thunks |
 | `eval-warnings` alone | 48 M thunks | 27 M thunks |
 | `eval-spawn-modes` alone | 30 M thunks | 17 M thunks |
