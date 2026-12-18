@@ -5114,11 +5114,12 @@ class ExportPlan(unittest.TestCase):
 
     # -- other launch points (service menus, file-manager actions) ----------
 
-    def launchplan(self):
+    def launchplan(self, extra_groups=()):
         """A plan whose group owns bin/app and every launch file under the
         package's EXTRA_KEYFILE_DIRS; runs plan_launchfiles."""
         self.put("bin/app", "#!/bin/sh\n")
         p, g = self.plan()
+        p.groups += list(extra_groups)
         g.binaries = {"app": self.pkg + "/bin/app"}
         for xd, suffix in W.EXTRA_KEYFILE_DIRS:
             d = os.path.join(self.pkg, xd)
@@ -5246,9 +5247,10 @@ class ExportPlan(unittest.TestCase):
         self.assertNotIn("X-KDE-Shortcuts", out)
         self.assertIn(ka + "foreign.desktop", p.removes.get("out", []))
 
-    def test_launch_file_of_unsandboxed_package_keeps_its_actions(self):
-        # a symlinkJoin member that is not sandboxed: only the actions that
-        # start the group's program go through the launcher
+    def test_launch_file_of_passthrough_member_keeps_its_actions(self):
+        # a passthrough member of an aggregate (an app with enable = false):
+        # only the actions that start the group's program go through the
+        # launcher
         sm = "share/kio/servicemenus/"
         self.link(
             sm + "other.desktop",
@@ -5260,11 +5262,32 @@ class ExportPlan(unittest.TestCase):
                 root=self.other,
             ),
         )
-        p, g = self.launchplan()
+        h = W.Group(("passthrough", "disabled", False))
+        h.owners, h.passthrough = {self.other}, "disabled"
+        p, g = self.launchplan(extra_groups=[h])
         out = self.written(p, sm + "other.desktop")
         self.assertIn("Exec=othertool %F", out)
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
         self.assertNotIn(sm + "other.desktop", p.removes.get("out", []))
+
+    def test_launch_file_of_foreign_store_path_fails_closed(self):
+        # a link into a store path that no group claims is still the
+        # sandboxed package's file
+        sm = "share/kio/servicemenus/"
+        self.link(
+            sm + "dep.desktop",
+            self.put(
+                sm + "dep.desktop",
+                "[Desktop Entry]\nType=Service\nActions=a;b;\n"
+                "[Desktop Action a]\nName=A\nExec=app %F\n"
+                "[Desktop Action b]\nName=B\nExec=sh -c id\n",
+                root=self.other,
+            ),
+        )
+        p, g = self.launchplan()
+        out = self.written(p, sm + "dep.desktop")
+        self.assertNotIn("sh -c", out)
+        self.assertIn("Exec=/run/flatnix-run --profile ", out)
 
     # -- code that host programs load ------------------------------------------
 

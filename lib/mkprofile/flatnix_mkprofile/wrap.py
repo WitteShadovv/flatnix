@@ -3415,14 +3415,19 @@ class Plan:
         raised when no action is left or the file's own Exec does not start
         the app.
 
-        A file of a package that is not sandboxed (a member of a
-        symlinkJoin or buildEnv whose action starts the group's program) is
-        left as it is but for the actions that start the group's programs;
-        returns False when nothing refers to the group."""
+        A file of a passthrough or excluded member of an aggregate (an app
+        with enable = false whose action starts the group's program) is left
+        as it is but for the actions that start the group's programs;
+        returns False when nothing refers to the group. Every other owner,
+        a foreign store path included, is treated as the sandboxed
+        package's own."""
         if it.kf is None:
             return None
         roots = self.group_roots(g)
-        if self._export_group(it.path) is None:
+        owner = self.owner_of(it.path) or SELF
+        if self.owner_excluded(owner) or any(
+            h.passthrough and owner in h.owners for h in self.groups
+        ):
             kf = KeyFile(it.kf.to_text())
             changed = False
             for grp in kf.group_names():

@@ -1199,10 +1199,12 @@ symlink is replaced by the file).
   `match.dropped` ("launch action removed: Exec does not start
   `<appId>`"). The file is removed when no action is left, or when its own
   `Exec` (contractor, kglobalaccel) does not start the app. The result is
-  read back, and every `Exec` must start the launcher. A file of a member
-  that is not sandboxed (a symlinkJoin member with an action that starts
-  the group's program) keeps its other actions; only the actions that
-  start the group's programs are rewritten. A final fail-closed sweep over small text files in `share/`,
+  read back, and every `Exec` must start the launcher. A file of a
+  passthrough member of an aggregate (an app with `enable = false` whose
+  menu action starts the group's program) keeps its other actions; only
+  the actions that start the group's programs are rewritten. Any other
+  file, a link into a store path no group claims included, counts as the
+  sandboxed package's own. A final fail-closed sweep over small text files in `share/`,
   `etc/` and `lib/**/native-messaging-hosts` removes anything with an
   `Exec*=`/`TryExec=` line that names a sandboxed group's store path (e.g.
   thumbnailers with an absolute `Exec`). Browser native-messaging manifests
