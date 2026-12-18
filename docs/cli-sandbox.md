@@ -592,7 +592,7 @@ grant in `permissions` (§6.1).
 |---|---|
 | `allowNixDaemon` | Build and realise arbitrary derivations through the host's daemon. Nix sandboxes builds only when the host's `nix.settings.sandbox` is `true`; with `"relaxed"` any client may opt out with `__noChroot`, and the NixOS module warns. Fixed-output derivations and substituters fetch from the network even with `network = false`, so the daemon is an exfiltration channel. Fixed-output builds also run in the host's network namespace, so the tool can talk to services on the host's loopback (`127.0.0.1`) and abstract sockets and read their answers through the build log, even with `network = false` and outside Landlock's scope (§5.9). It can fill the disk and read the whole `/nix/store`. If your user is in `nix.settings.trusted-users`, this grant is equivalent to root (a trusted client can disable the build sandbox and add substituters), and the module warns (§5.9). |
 | `allowSshAgent` | Use (not read) every key in your agent, for any host, for as long as it runs: to log in, and to sign, for example git commits and tags (`gpg.format = ssh`). Prefer an agent with only a deploy key, or confirm-on-use keys (`ssh-add -c`). The report marks it `CHECK`. |
-| `allowUserNamespaces` | Create user, mount, pid and network namespaces: the kernel's user-namespace attack surface (historically a frequent source of local privilege escalations), and a flatnix-only seccomp variant instead of Flatpak's filter. It cannot undo the outer sandbox's mounts: they are locked in a nested namespace. |
+| `allowUserNamespaces` | Create user, mount, pid and network namespaces: the kernel's user-namespace attack surface (historically a frequent source of local privilege escalations), and a flatnix-only seccomp variant instead of Flatpak's filter. That variant refuses netfilter configuration and io_uring, so a tool that sets up a firewall in its own network namespace fails at that step, and one that requires io_uring fails. It cannot undo the outer sandbox's mounts: they are locked in a nested namespace. |
 | `portals` | Call xdg-desktop-portal interfaces as app `org.flatnix.cli.<name>` (open URLs, notifications, the file chooser). Each portal applies its own consent. |
 | `permissions` | Anything a Flatpak finish-arg grants (§6.1), with the same meaning as for GUI apps. The report marks host-escape grants (the names, sockets and paths that the GUI builder never takes from Flathub, security-tradeoffs.md §4.3) and runtime-directory grants with a `CHECK`, as the GUI report does for `apps.<name>.permissions`. |
 
@@ -1107,8 +1107,14 @@ Off by default. When on:
   `unshare`, `mount`, `umount`, `umount2`, `pivot_root`, `chroot` and
   `clone(CLONE_NEWUSER)`. Every other rule stays: `setns`, `clone3`
   (`ENOSYS`; glibc falls back to `clone`), the new mount API, `TIOCSTI`,
-  `TIOCLINUX` and the socket families. A nested bubblewrap starts with
-  these rules (§3.3). The 16 Flatpak variants stay byte-identical; the 16
+  `TIOCLINUX` and the socket families. The variant also refuses
+  netfilter configuration in the tool's own network namespace: netlink
+  protocol `NETLINK_NETFILTER` and the x_tables replace and add-counters
+  socket options (not with `multiarch`;
+  [security trade-offs](security-tradeoffs.md) 8.3), and io_uring
+  (`ENOSYS`, also with `multiarch`), whose requests seccomp does not see.
+  A nested bubblewrap starts with these rules (§3.3), also with
+  `--unshare-net`. The 16 Flatpak variants stay byte-identical; the 16
   `userns` variants are documented as flatnix-only;
 * the report marks the entry `CHECK: user namespaces`.
 

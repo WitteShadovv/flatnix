@@ -92,16 +92,35 @@ let
   # configured one until the reboot, and older generations boot too).
 
   # Whether some sandbox uses Landlock: the global value (GUI apps and cli
-  # sandboxes) or an `apps.*` entry that is not "off".
+  # sandboxes) or an `apps.*` entry that is not "off", here or in a Home
+  # Manager user that loads the flatnix HM module (its `apps` on top of
+  # the NixOS ones, as modules/home-manager.nix merges them). An `apps`
+  # entry counts without a matching installed package: app-ID keys are
+  # only resolved at build time (a stray warning at worst).
+  appsUseLandlock =
+    apps: lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues apps);
+  hmLandlockUsed =
+    u:
+    let
+      c = u.security.flatnix;
+      hmCli = lib.any (e: e.enable or true) (lib.attrValues (c.cli or { }));
+    in
+    ((c.enable || hmCli) && c.landlock != "off") || (c.enable && appsUseLandlock (cfg.apps // c.apps));
   landlockUsed =
     ((cfg.enable || cliEnabled) && cfg.landlock != "off")
-    || (
-      cfg.enable
-      && lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues cfg.apps)
+    || (cfg.enable && appsUseLandlock cfg.apps)
+    || lib.any hmLandlockUsed (
+      lib.attrValues (lib.filterAttrs (_: u: u ? security && u.security ? flatnix) hmUsers)
     );
   kernelVersion = config.boot.kernelPackages.kernel.version or null;
-  # A container runs the host's kernel, which this configuration does not set.
-  landlockKernelChecked = landlockUsed && !config.boot.isContainer && kernelVersion != null;
+  # A container runs the host's kernel, which this configuration does not
+  # set; neither does one with `boot.kernel.enable = false` (a container
+  # that brings no kernel of its own).
+  landlockKernelChecked =
+    landlockUsed
+    && !config.boot.isContainer
+    && (config.boot.kernel.enable or true)
+    && kernelVersion != null;
   landlockOldKernel = landlockKernelChecked && lib.versionOlder kernelVersion "6.12";
   # The kernel keeps the LAST lsm= on its command line, and NixOS renders
   # `security.lsm` as one more lsm= in `boot.kernelParams`. With no lsm=
@@ -113,7 +132,10 @@ let
     landlockKernelChecked
     && !landlockOldKernel
     && lastLsm != null
-    && !(lib.elem "landlock" (lib.splitString "," (lib.removePrefix "lsm=" lastLsm)));
+    # the kernel takes `lsm="a,b"` as `a,b`
+    && !(lib.elem "landlock" (
+      lib.splitString "," (lib.replaceStrings [ "\"" ] [ "" ] (lib.removePrefix "lsm=" lastLsm))
+    ));
 
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;

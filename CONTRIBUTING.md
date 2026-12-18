@@ -30,8 +30,8 @@ inside it, or with direnv active.
 | `just fmt` | format Nix, Python, Rust and C in place |
 | `just lint` | run every linter without rewriting files (CI runs this) |
 | `just unit` | launcher, wrapper builder, database, seccomp, `flatnix-migrate` and app matrix unit tests (no VM) |
-| `just check` | `lint`, `unit`, then `just flake-eval`: every output of the flake but the VM tests evaluates ([Evaluation cost](#evaluation-cost)) |
-| `just flake-eval-all` | every output evaluates, the VM tests too (CI runs this) |
+| `just check` | `lint`, `unit`, then `just flake-eval-all`: every output of the flake evaluates, the VM tests too ([Evaluation cost](#evaluation-cost)) |
+| `just flake-eval` | every output but the VM tests evaluates: a quicker look |
 | `just check-changed` | the parts of `just check` that your changes need (the pre-push hook) |
 | `just build` | build the launcher, the seccomp filters, the Flathub database and the probe |
 | `just test <name>` | one VM test, for example `just test vm-strict` (needs KVM) |
@@ -88,10 +88,10 @@ If that branch does not exist it uses `origin/main`, and
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
-| `*.nix` | `nix-lint`, `flake-eval` (without the VM tests) |
+| `*.nix` | `nix-lint`, `flake-eval-all` |
 | `.github/` | `actions-lint` (actionlint, zizmor) |
-| `zypak/` | `flake-eval` (its patches are read at evaluation) |
-| `scripts/flake-eval` | `sh-lint`, `flake-eval` |
+| `zypak/` | `flake-eval-all` (its patches are read at evaluation) |
+| `scripts/flake-eval` | `sh-lint`, `flake-eval-all` |
 | Markdown, licences, the probe's reference captures, dotfiles | nothing more |
 | `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check`, because they change the tools or the checks |
 | any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
@@ -127,7 +127,7 @@ Before pushing a change that cuts across components, run
 | `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
 | `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, an older one sets the report's kernel line instead |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
@@ -149,7 +149,7 @@ downloads it.
 `nix flake check --no-build` evaluates every package and every check in
 one process, and Nix keeps what it has evaluated in memory until the
 process ends: about 11 GiB for this flake. Most of it is not the VM tests
-but the `eval-*` checks, which build many small NixOS systems. Three
+but the `eval-*` checks, which build many small NixOS systems. Two
 things keep evaluation cheap:
 
 - **One package set for every test system.** The NixOS systems of the
@@ -158,21 +158,22 @@ things keep evaluation cheap:
   tests do for their nodes. With `nixpkgs.hostPlatform` instead, each
   system instantiates nixpkgs again and evaluates every package it uses
   again. The derivations are the same either way: every check kept its
-  `drvPath`. `just hygiene` fails if a test sets `nixpkgs.hostPlatform`.
-- **Several smaller processes.** `just flake-eval`
+  `drvPath`. `just hygiene` fails if a test sets `nixpkgs.hostPlatform`
+  (or another platform option of its own).
+- **Several smaller processes.** `just flake-eval-all`
   ([`scripts/flake-eval`](scripts/flake-eval)) evaluates what `nix flake
   check --no-build` evaluates for this system, in shares of a few
-  processes. `FLATNIX_EVAL_CHUNKS` sets the number of shares and
+  processes. The pre-push hook, `just check` and the `lint` job of CI run
+  it. `FLATNIX_EVAL_CHUNKS` sets the number of shares and
   `FLATNIX_EVAL_JOBS` (default 2) how many run at once. Memory grows with
   jobs divided by shares. More shares repeat more of the shared work,
   such as nixpkgs itself. A failed share is evaluated again check by check,
-  so that the output names the failing checks.
-- **VM tests evaluated by CI.** `just flake-eval`, which the pre-push hook
-  and `just check` run, leaves out the VM tests (`vm-*` and their aliases).
-  `just flake-eval-all` includes them, and the `lint` job of CI runs it.
-  Each `vm-tests` job evaluates its own tests again when it builds them.
-  A `.nix` change that breaks only a VM test's evaluation is therefore
-  caught on the pull request, not before the push.
+  so that the output names the failing checks. Each process is a pure
+  evaluation of one output of `.#` (`nix eval .#checks.<system> --apply
+  ...`), as in `nix flake check` and `nix build`, so an impure expression
+  such as `builtins.currentSystem` fails here as it would there.
+  `just flake-eval` leaves out the VM tests (`vm-*` and their aliases)
+  for a quicker look.
 
 A single check, or one CI group, only evaluates what it needs: the flake's
 `checks` is a lazy attribute set, so `nix build .#checks.x86_64-linux.vm-basic`
@@ -187,9 +188,9 @@ exact.
 
 | Evaluation | Before | After |
 |---|---|---|
-| `nix flake check --no-build` | 347 s, 12.7 GiB, 446 M thunks | 179 s, 11.1 GiB, 323 M thunks |
-| `just flake-eval` (pre-push, no VM tests) | (the flake check above) | 76 s, 2.4 GiB per process, two at a time |
-| `just flake-eval-all` (CI) | (the flake check above) | 137 s, 2.8 GiB per process, two at a time |
+| `nix flake check --no-build` | 400 s, 12.7 GiB, 482 M thunks | 224 s, 11.2 GiB, 344 M thunks |
+| `just flake-eval-all` (pre-push, `just check`, CI) | (the flake check above) | 148 s, at most 2.7 GiB per process, two at a time |
+| `just flake-eval` (no VM tests) | (the flake check above) | 101 s, at most 2.7 GiB per process, two at a time |
 | the `eval-*` and other non-VM checks, each alone, summed | 376 M thunks | 269 M thunks |
 | `eval-warnings` alone | 48 M thunks | 27 M thunks |
 | `eval-spawn-modes` alone | 30 M thunks | 17 M thunks |
@@ -241,8 +242,17 @@ other job succeeded.
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
-The `build-*`, `checks-*` and `vm-tests` jobs each run against
-nixos-unstable (the lock file) and nixos-26.11. `changes` resolves the
+The `build-*` and `checks-*` jobs each run against nixos-unstable (the
+lock file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull
+request into `development`, where they run against nixos-unstable only:
+GitHub runs at most 20 jobs at a time per account, and the second branch
+doubles the VM jobs. A pull request into `main`, and so every release,
+runs the VM tests on both, as do a pull request into any other branch,
+pushes to `main`, the daily run, the database update's run
+(`workflow_call`) and a manual run (`workflow_dispatch`). A change that
+breaks only on nixos-26.11 is therefore caught by the release pull request
+at the latest; to test it earlier, run CI by hand on the branch, or one
+group with `NIXPKGS_BRANCH=26.11 just ci-vm <group>`. `changes` resolves the
 commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
 of the run builds those. A branch that moves during a run therefore neither
 mixes revisions nor makes the VM jobs rebuild what `build-x86_64` built.

@@ -437,14 +437,18 @@ def elf_interp(path):
     return None
 
 
-def compat_program(path, machine):
+def compat_program(path, machine, store="/nix/store/"):
     """True when the file at `path` is a dynamically linked 32-bit program
     for `machine` (COMPAT_MACHINE): ELFCLASS32, that e_machine, e_type
-    ET_EXEC or ET_DYN, and a PT_INTERP (it runs under a 32-bit dynamic
-    loader). Statically linked images (boot ROMs, boot loader and kernel
-    images that a package only carries) and relocatable objects (boot
-    loader modules) are no programs the app runs; x32 and other 32-bit
-    machines are not what the multiarch filter adds."""
+    ET_EXEC or ET_DYN, and a PT_INTERP under `store` (it runs under a
+    32-bit dynamic loader of the store). Statically linked images (boot
+    ROMs, boot loader and kernel images that a package only carries) and
+    relocatable objects (boot loader modules) are no programs the app runs;
+    x32 and other 32-bit machines are not what the multiarch filter adds.
+    A loader outside the store (/lib/ld-linux.so.2 of a program built for
+    another distribution, /system/bin/linker) is not in a sandbox outside
+    FHS mode, which has no /lib: execve() fails before the program makes a
+    system call, with or without the multiarch filter."""
     try:
         with open(path, "rb") as fh:
             hdr = fh.read(20)
@@ -455,7 +459,8 @@ def compat_program(path, machine):
     e_type, e_machine = struct.unpack_from("<HH" if hdr[5] == 1 else ">HH", hdr, 16)
     if e_machine != machine or e_type not in (ET_EXEC, ET_DYN):
         return False
-    return elf_interp(path) is not None
+    interp = elf_interp(path)
+    return interp is not None and interp.startswith(store)
 
 
 def merge_ranges(spans, size):
@@ -935,7 +940,9 @@ class ExecScanner:
         file and shared object of the packages of those programs (the app's
         own packages, _package_files). The packages of the libraries it
         links are not searched. `cut` is True when there may be more: more
-        than `limit` found, or a bound left a file out. Positive evidence
+        than `limit` found, or a bound left a file out (MAX_WINDOW_FILES, a
+        chain over MAX_CHAIN hops, a wrapper with FOLLOW_MAX store paths,
+        the package walk's bounds). Positive evidence
         only: launchers download most 32-bit code at run time, so finding
         none says nothing."""
         seen, roots, found = set(), [], []
@@ -946,7 +953,7 @@ class ExecScanner:
             key = (real, machine)
             hit = self._compat.get(key)
             if hit is None:
-                hit = self._compat[key] = compat_program(real, machine)
+                hit = self._compat[key] = compat_program(real, machine, self.store)
             if hit:
                 if len(found) >= limit:
                     cut = True
@@ -966,7 +973,8 @@ class ExecScanner:
             root = self._store_root(real)
             if root not in roots:
                 roots.append(root)
-            refs = self._wrapper_targets(real)
+            refs, many = self._wrapper_targets(real)
+            cut = cut or many
             if refs and depth >= MAX_CHAIN:
                 cut = True
             elif refs:
@@ -984,12 +992,14 @@ class ExecScanner:
         return found, cut
 
     def _wrapper_targets(self, real):
-        """The store programs a wrapper script or a binary wrapper (a small
-        ELF file) execs; () for anything else."""
+        """(the store programs a wrapper script or a binary wrapper (a small
+        ELF file) execs, FOLLOW_MAX cut that list); ((), False) for anything
+        else."""
+        none = ((), False)
         try:
             st = os.stat(real)
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
-                return ()
+                return none
             with open(real, "rb") as f:
                 head = f.read(4)
                 if head[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
@@ -997,12 +1007,12 @@ class ExecScanner:
                 elif head == b"\x7fELF" and st.st_size <= SMALL_ELF:
                     script = False
                 else:
-                    return ()
+                    return none
                 f.seek(0)
                 data = f.read()
         except OSError:
-            return ()
-        return self._run_targets(data, real, script)[0]
+            return none
+        return self._run_targets(data, real, script)
 
     def _x11_file(self, real, follow=True):
         """(X11_CONNECT_SYMBOLS the file imports, the libraries of its
