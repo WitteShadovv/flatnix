@@ -179,6 +179,142 @@ let
       ''environment.etc."sway/config" -> vlc''
     ]
     [
+      "raw store path of a GUI app that is not installed, in ExecStart"
+      { systemd.user.services.x.serviceConfig.ExecStart = "${notInstalled}/bin/vlc"; }
+      # in ExecStart every reference counts; the wrapper is another package
+      (
+        { config, ... }:
+        {
+          systemd.user.services.x.serviceConfig.ExecStart =
+            "${config.security.flatnix.wrapPackage notInstalled}/bin/vlc";
+        }
+      )
+      "systemd.user.services.x.ExecStart -> vlc"
+    ]
+    [
+      "raw store path of a GUI app installed unwrapped"
+      { environment.etc."sway/config".text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc"; }
+      {
+        environment.systemPackages = [ (notInstalled // { flatnixSkip = true; }) ];
+        environment.etc."sway/config".text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc";
+      }
+      ''environment.etc."sway/config" -> vlc''
+    ]
+    [
+      "raw store path of an excluded GUI app"
+      { environment.etc."sway/config".text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc"; }
+      {
+        security.flatnix.exclude = [ "vlc" ];
+        environment.etc."sway/config".text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc";
+      }
+      ''environment.etc."sway/config" -> vlc''
+    ]
+    [
+      "raw store path followed by a shell expansion"
+      {
+        environment.systemPackages = [ calc ];
+        environment.etc."sway/config".text = "exec env PATH=${calc}/bin\${PATH} flameshot";
+      }
+      {
+        environment.systemPackages = [ calc ];
+        environment.etc."sway/config".text = "exec env PATH=${calc}/binaries\${PATH} flameshot";
+      }
+      ''environment.etc."sway/config" -> flameshot''
+    ]
+    [
+      "raw store path in preStart"
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.preStart = "${calcExec} --version";
+      }
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.preStart = "flameshot --version";
+      }
+      "systemd.user.services.calc.preStart -> flameshot"
+    ]
+    [
+      "raw store path in postStart"
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.postStart = "${calcExec} --version";
+      }
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.postStart = "flameshot --version";
+      }
+      "systemd.user.services.calc.postStart -> flameshot"
+    ]
+    [
+      "raw store path in a unit's Environment"
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.serviceConfig.Environment = "BROWSER=${calcExec}";
+      }
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.serviceConfig.Environment = "BROWSER=flameshot";
+      }
+      "systemd.user.services.calc.Environment -> flameshot"
+    ]
+    [
+      "raw store path in a disabled user unit"
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc.serviceConfig.ExecStart = calcExec;
+      }
+      {
+        environment.systemPackages = [ calc ];
+        systemd.user.services.calc = {
+          enable = false;
+          serviceConfig.ExecStart = calcExec;
+        };
+      }
+      "systemd.user.services.calc.ExecStart -> flameshot"
+    ]
+    [
+      "raw store path in environment.variables"
+      {
+        environment.systemPackages = [ calc ];
+        environment.variables.BROWSER = calcExec;
+      }
+      {
+        environment.systemPackages = [ calc ];
+        environment.variables.BROWSER = "flameshot";
+      }
+      "environment.variables.BROWSER -> flameshot"
+    ]
+    [
+      "raw store path in an autostart entry by target"
+      {
+        environment.systemPackages = [ calc ];
+        environment.etc.calc-autostart = {
+          target = "xdg/autostart/calc.desktop";
+          source = "${calc}/share/applications/org.flameshot.Flameshot.desktop";
+        };
+      }
+      {
+        environment.systemPackages = [ calc ];
+        environment.etc.calc-autostart = {
+          target = "calc.desktop";
+          source = "${calc}/share/applications/org.flameshot.Flameshot.desktop";
+        };
+      }
+      ''environment.etc."calc-autostart" -> flameshot''
+    ]
+    [
+      "raw store path in the X session commands"
+      {
+        environment.systemPackages = [ calc ];
+        services.xserver.displayManager.sessionCommands = "${calcExec} &";
+      }
+      {
+        environment.systemPackages = [ calc ];
+        services.xserver.displayManager.sessionCommands = "flameshot &";
+      }
+      "services.xserver.displayManager.sessionCommands -> flameshot"
+    ]
+    [
       "apps key with a typo"
       { security.flatnix.apps.gnome-calculatr.permissions = [ "--share=network" ]; }
       { security.flatnix.apps.gnome-calculator.permissions = [ "--share=network" ]; }
@@ -234,6 +370,24 @@ let
     }
   ) cases;
   wrong = lib.filter (r: r.with' != 1 || r.without != 0) results;
+  # /etc/set-environment and /etc/pam/environment hold the variables, which
+  # are reported under their own names: one line each
+  variableLines =
+    let
+      ws =
+        (on {
+          environment = {
+            systemPackages = [ calc ];
+            sessionVariables.BROWSER = calcExec;
+            variables.EDITOR = calcExec;
+          };
+        }).config.warnings;
+    in
+    count "-> flameshot" ws == 1
+    && count "environment.sessionVariables.BROWSER -> flameshot" ws == 1
+    && count "environment.variables.EDITOR -> flameshot" ws == 1
+    && count "set-environment" ws == 0
+    && count "pam/environment" ws == 0;
 
   # useBuiltinExcludes = false also wraps the excluded app; the default
   # leaves it unwrapped
@@ -259,6 +413,14 @@ let
         systemd.user.services.calc.Service.ExecStartPre = "${calcExec} --version";
       }
       "systemd.user.services.calc.Service.ExecStartPre -> flameshot"
+    ]
+    [
+      "raw store path in a unit's Environment"
+      {
+        home.packages = [ calc ];
+        systemd.user.services.calc.Service.Environment = "BROWSER=${calcExec}";
+      }
+      "systemd.user.services.calc.Service.Environment -> flameshot"
     ]
     [
       "raw store path in a configuration file"
@@ -361,6 +523,8 @@ in
       enabled.config.warnings == [ ]
     ) "eval-warnings: the base system warns: ${toString enabled.config.warnings}";
     assert lib.assertMsg (wrong == [ ]) "eval-warnings: NixOS: ${json wrong}";
+    assert lib.assertMsg variableLines
+      "eval-warnings: NixOS: a variable reported under the files made from it";
     assert lib.assertMsg (hmWrong == [ ]) "eval-warnings: Home Manager stub: ${json hmWrong}";
     assert lib.assertMsg (hmQuiet == [ ]) "eval-warnings: Home Manager stub: ${toString hmQuiet}";
     assert lib.assertMsg (

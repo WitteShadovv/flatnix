@@ -432,10 +432,12 @@ let
   sshForwardsX11 = lib.any (lib.hasPrefix "services.openssh") hostX11Tcp;
 
   # Places where NixOS modules start programs by store path (warnings only,
-  # docs/security-tradeoffs.md 5.5): user units (ExecStart, script and
-  # XDG autostart entries count with any reference to a package; the other
-  # sources only with a reference to its programs), every environment.etc
-  # file and the session variables.
+  # docs/security-tradeoffs.md 5.5): enabled user units (ExecStart, script
+  # and XDG autostart entries count with any reference to a package; the
+  # other sources only with a reference to its programs), every
+  # environment.etc file, the session variables and the X session commands.
+  # /etc/set-environment and /etc/pam/environment are made from the
+  # variables, which are scanned under their own names.
   rawSources =
     let
       exec = value: { inherit value; };
@@ -455,9 +457,10 @@ let
           "${l}.preStart" = exec (u.preStart or null);
           "${l}.postStart" = exec (u.postStart or null);
         }
-        # ExecStartPre, ExecStartPost, ExecStop, ExecReload, ExecCondition, ...
+        # ExecStartPre, ExecStartPost, ExecStop, ExecReload, ExecCondition,
+        # ..., and Environment
         // lib.mapAttrs' (k: v: lib.nameValuePair "${l}.${k}" (exec v)) (
-          lib.filterAttrs (k: _: lib.hasPrefix "Exec" k && k != "ExecStart") sc
+          lib.filterAttrs (k: _: (lib.hasPrefix "Exec" k && k != "ExecStart") || k == "Environment") sc
         )
         # `path` reaches the unit as environment.PATH
         // lib.mapAttrs' (k: v: lib.nameValuePair "${l}.environment.${k}" (exec v)) (u.environment or { });
@@ -465,17 +468,29 @@ let
         n: e:
         lib.nameValuePair "environment.etc.\"${n}\"" {
           value = glue.fileValues e;
-          any = lib.hasPrefix "xdg/autostart/" n;
+          any = lib.hasPrefix "xdg/autostart/" (e.target or n);
         };
       session = config.environment.sessionVariables or { };
     in
-    lib.concatMapAttrs unit config.systemd.user.services
-    // lib.mapAttrs' etcFile (lib.filterAttrs (_: e: e.enable) etc)
+    lib.concatMapAttrs unit (lib.filterAttrs (_: u: u.enable or true) config.systemd.user.services)
+    // lib.mapAttrs' etcFile (
+      lib.filterAttrs (_: e: e.enable) (
+        removeAttrs etc [
+          "set-environment"
+          "pam/environment"
+        ]
+      )
+    )
     // lib.mapAttrs' (k: v: lib.nameValuePair "environment.sessionVariables.${k}" (exec v)) session
     # environment.variables holds the session variables as well
     // lib.mapAttrs' (k: v: lib.nameValuePair "environment.variables.${k}" (exec v)) (
       removeAttrs (config.environment.variables or { }) (builtins.attrNames session)
-    );
+    )
+    // {
+      "services.xserver.displayManager.sessionCommands" = exec (
+        config.services.xserver.displayManager.sessionCommands or null
+      );
+    };
   rawRefs = glue.rawReferences (
     hookedPackages ++ lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
   ) rawSources;

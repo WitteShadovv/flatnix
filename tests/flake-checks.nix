@@ -1316,6 +1316,40 @@ in
       && shadowWarnings { users.users.alice.packages = [ pkgs.hello ]; } == [ ]
       && shadowWarnings { } == [ ]
     ) "eval-cli: a cli shadowing warning without a copy before the wrapper on PATH";
+    # a copy matched by meta.mainProgram or by the entry's `programs`
+    assert lib.assertMsg (
+      let
+        bundle = pkgs.symlinkJoin {
+          name = "evaltool-bundle";
+          paths = [ tool ];
+          meta.mainProgram = "flatnix-evaltool";
+        };
+        byMain = shadowWarnings { users.users.alice.packages = [ bundle ]; };
+        byPrograms = shadowWarnings {
+          security.flatnix.cli.tool.programs = [
+            "flatnix-evaltool"
+            "evaltool-alias"
+          ];
+          users.users.alice.packages = [ (pkgs.writeShellScriptBin "evaltool-alias" "echo alias") ];
+        };
+      in
+      builtins.length byMain == 1
+      && lib.hasInfix "cli.tool: evaltool-bundle in users.users.alice.packages" (builtins.head byMain)
+      && builtins.length byPrograms == 1
+      && lib.hasInfix "cli.tool: evaltool-alias in users.users.alice.packages" (builtins.head byPrograms)
+    ) "eval-cli: a copy of cli.tool matched by mainProgram or programs is not reported";
+    # the cli wrapper in the same list as the copy wins inside that profile
+    assert lib.assertMsg (
+      shadowWarnings (
+        { config, ... }:
+        {
+          users.users.alice.packages = [
+            tool
+          ]
+          ++ lib.filter (p: p ? flatnixCli) config.environment.systemPackages;
+        }
+      ) == [ ]
+    ) "eval-cli: a copy next to its cli wrapper in the same list warns";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (

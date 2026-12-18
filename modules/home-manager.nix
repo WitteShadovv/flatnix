@@ -170,9 +170,15 @@ let
     // lib.mapAttrs' (k: v: lib.nameValuePair "home.sessionVariables.${k}" (exec v)) (
       config.home.sessionVariables or { }
     );
-  # Inside NixOS the system packages count as installed too.
+  # Inside NixOS the system packages and this user's users.users.<n>.packages
+  # count as installed too.
+  osPackages =
+    (osConfig.environment.systemPackages or [ ])
+    ++ lib.concatMap (u: lib.optionals ((u.name or null) == config.home.username) (u.packages or [ ])) (
+      lib.attrValues (osConfig.users.users or { })
+    );
   rawRefs = glue.rawReferences (
-    config.home.packages ++ lib.optionals insideNixOS (osConfig.environment.systemPackages or [ ])
+    config.home.packages ++ lib.optionals insideNixOS osPackages
   ) rawSources;
 
   # security.flatnix.cli.* (docs/cli-sandbox.md): this configuration's own

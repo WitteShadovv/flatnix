@@ -470,6 +470,37 @@ in
               "bindsym Mod4+v exec ${pkgs.vlc}/bin/vlc";
           })).warnings == 1
     ) "eval-home-manager-guards: a GUI app referenced by store path and installed nowhere";
+    # installed for the user by users.users.<n>.packages: sandboxed, not
+    # "not installed"
+    assert lib.assertMsg (
+      let
+        ws =
+          (alice (nixosWith {
+            security.flatnix.enable = true;
+            users.users.alice.packages = [ pkgs.vlc ];
+            home-manager.users.alice.xdg.configFile."sway/config".text =
+              "bindsym Mod4+v exec ${pkgs.vlc}/bin/vlc";
+          })).warnings;
+      in
+      count "not\ninstalled in this configuration" ws == 0 && count ''sway/config" -> vlc'' ws == 1
+    ) "eval-home-manager-guards: an app in users.users.alice.packages counted as not installed";
+    # NixOS counts a Home Manager user's home.packages as installed
+    assert lib.assertMsg (
+      let
+        etcVlc =
+          extra:
+          (nixosWith {
+            imports = [ extra ];
+            security.flatnix.enable = true;
+            environment.etc."sway/config".text = "bindsym Mod4+v exec ${pkgs.vlc}/bin/vlc";
+          }).config.warnings;
+      in
+      count "not\ninstalled in this configuration" (etcVlc { }) == 1
+      &&
+        count "not\ninstalled in this configuration" (etcVlc {
+          home-manager.users.alice.home.packages = [ pkgs.vlc ];
+        }) == 0
+    ) "eval-home-manager-guards: a Home Manager user's home.packages not counted as installed by NixOS";
     assert lib.assertMsg (
       let
         w = cliShadows {

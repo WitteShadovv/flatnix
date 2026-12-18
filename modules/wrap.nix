@@ -502,36 +502,29 @@ let
       };
 
   # Whether `text` runs a program of one of the store paths `outs`:
-  # "<out>/bin", "/sbin" or "/libexec", followed by a path, a PATH or word
-  # separator, a quote or the end. Icons, data and configuration files of
-  # a package are not launches.
+  # "<out>/bin", "/sbin" or "/libexec", followed by the end or by anything
+  # that cannot continue a file name (a path, PATH or word separator, a
+  # quote, a shell expansion). Icons, data and configuration files of a
+  # package are not launches.
   runsFrom =
     text: outs:
+    let
+      nameChar = c: builtins.match "[A-Za-z0-9._+-]" c != null;
+      ends = s: s == "" || !(nameChar (builtins.substring 0 1 s));
+      at =
+        p:
+        lib.hasInfix p text
+        && lib.any ends (
+          builtins.tail (lib.filter builtins.isString (builtins.split (lib.escapeRegex p) text))
+        );
+    in
     lib.any (
       o:
-      lib.any
-        (
-          d:
-          let
-            p = "${o}/${d}";
-          in
-          lib.hasSuffix p text
-          || lib.any (e: lib.hasInfix (p + e) text) [
-            "/"
-            ":"
-            " "
-            "\n"
-            "\t"
-            ";"
-            "\""
-            "'"
-          ]
-        )
-        [
-          "bin"
-          "sbin"
-          "libexec"
-        ]
+      lib.any (d: at "${o}/${d}") [
+        "bin"
+        "sbin"
+        "libexec"
+      ]
     ) outs;
   outPathsOf =
     p:
@@ -819,7 +812,6 @@ in
           lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages
         )
       );
-      # every installed package (wrapped or not), as its original
       # every installed package (wrapped or not), as its original; a cli
       # wrapper has none
       installed = lib.genAttrs (map (p: drvKey (p.unwrapped or p)) (
