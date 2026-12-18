@@ -669,12 +669,16 @@ in
                   "open": ["CHECK: host-executed paths writable: .git/config"],
                   "dev": ["(shell only)"],
                   "pt": ["portals"],
-                  "ssh": ["ssh-agent"],
+                  "ssh": ["CHECK: ssh-agent"],
                   "nixd": ["CHECK: nix-daemon", "CHECK: whole /nix/store"],
                   "userns": ["CHECK: user namespaces"],
                   "pp": ["home per project"],
                   "inherit-path": ["inherit PATH"],
-                  "ro": ["bind ~/.config/vmtool rw (read-only inside: hooks settings.json plugins)"],
+                  "ro": [
+                      "bind ~/.config/vmtool rw (read-only inside: hooks settings.json plugins)",
+                      # the generic classifiers at build time (wrapcli.py report_checks)
+                      "CHECK: writable home path: bind ~/.config/vmtool rw",
+                  ],
               }
               for n, parts in want.items():
                   ln = lines.get(f"org.flatnix.cli.{n}", "")

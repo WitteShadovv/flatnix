@@ -43,6 +43,13 @@
 # stays reachable. apps.<n>.landlock = "require" refuses to start (exit
 # 126) and so does denynet (x11 = "deny" with the network fails closed),
 # both naming lsm= as the cause.
+# cli entries (docs/cli-sandbox.md 5.12) carry no X11 policy: a networked
+# entry without Landlock (vm-landlock-unavailable) warns at each launch
+# while DISPLAY names a local display and reaches the X server's abstract
+# socket; not without DISPLAY, not without the network, not with
+# cli.<n>.landlock = "off" (marked in the report instead). With Landlock
+# (vm-landlock) it gets EPERM there and no warning. cli.<n>.landlock reaches
+# the profile; "require" refuses to start without Landlock.
 {
   pkgs,
   flatnixModule,
@@ -98,6 +105,19 @@ let
     "denyhome"
   ];
   apps = lib.genAttrs names (n: mkLlApp "flatnix-vmtest-ll-${n}");
+  # A cli tool that runs its arguments, or llcheck.
+  mkCliTool =
+    n:
+    pkgs.writeShellScriptBin "flatnix-vmtest-llcli-${n}" ''
+      if [ "$1" = llcheck ]; then shift; exec ${pkgs.python3}/bin/python3 -I ${./llcheck.py} "$@"; fi
+      exec "$@"
+    '';
+  cliTools = lib.genAttrs [
+    "net"
+    "off"
+    "req"
+    "local"
+  ] mkCliTool;
   netPerms = [
     "--share=ipc"
     "--share=network"
@@ -170,6 +190,23 @@ in
             permissions = [ "--share=network" ];
             landlock = "require";
           };
+        };
+        cli = {
+          llnet = {
+            package = cliTools.net;
+            network = true;
+          };
+          lloff = {
+            package = cliTools.off;
+            network = true;
+            landlock = "off";
+          };
+          llreq = {
+            package = cliTools.req;
+            network = true;
+            landlock = "require";
+          };
+          lllocal.package = cliTools.local;
         };
       };
       environment.systemPackages = lib.attrValues apps ++ [
@@ -464,5 +501,53 @@ in
                   check(st == 0 and WITHHELD in err, f"denyoff: {st}\n{err[-2000:]}")
                   st, out, err = inside("net", "true", X11ENV)
                   check(st == 0 and WITHHELD in err and "Landlock unavailable" in err, f"net: {st}\n{err[-2000:]}")
+
+          CLIWARN = "host abstract sockets, including the X server's, are reachable"
+
+          def cli_run(n: str, cmd: str, env: str = "") -> tuple[int, str, str]:
+              """(status, stdout, launcher stderr) of `cmd` in cli entry ll<n>."""
+              err = f"/tmp/llcli-{n}.err"
+              status, out = machine.execute(as_alice(  # noqa: F821
+                  f"mkdir -p $HOME/llproj && cd $HOME/llproj && {env} {SW}/flatnix-vmtest-llcli-{n} {cmd} 2>{err}"
+              ))
+              return status, out, machine.execute(f"cat {err}")[1]  # noqa: F821
+
+          def cli_connect(n: str, name: str, env: str) -> str:
+              st, out, err = cli_run(n, f"llcheck connect {shlex.quote(name)}", env)
+              check(st == 0 and bool(out.strip()), f"cli {n}: llcheck exited {st}:\n{out}\n{err[-2000:]}")
+              return json.loads(out.strip().splitlines()[-1])["result"]
+
+          with subtest("cli entries: cli.<n>.landlock and the report"):
+              for n, want in (("net", "auto"), ("off", "off"), ("req", "require"), ("local", "auto")):
+                  prof = read_json(wrapper_script(f"{SW}/flatnix-vmtest-llcli-{n}")[1])
+                  check(prof["options"]["landlock"] == want, f"cli {n}: options.landlock {prof['options']}")
+                  check(prof.get("cli") is not None, f"cli {n}: not a cli profile")
+              rep = sh(f"cat {CFG['report']}/report.txt")
+              line = {n: next((ln for ln in rep.splitlines() if ln.startswith(f"org.flatnix.cli.ll{n} ")), "") for n in ("net", "off", "local")}
+              machine.log(f"cli report lines: {line}")  # noqa: F821
+              check("CHECK: landlock = off with the network" in line["off"], f"cli off: {line['off']}")
+              for n in ("net", "local"):
+                  check(line[n] != "" and "landlock = off" not in line[n], f"cli {n}: {line[n]}")
+
+          with subtest("cli entries: a networked entry and the host's abstract sockets"):
+              if WITH_LANDLOCK:
+                  st, out, err = cli_run("net", "true", X11ENV)
+                  check(st == 0 and CLIWARN not in err, f"cli net: {st}, spurious warning:\n{err[-2000:]}")
+                  check(cli_connect("net", "/tmp/.X11-unix/X5", X11ENV) == "EPERM", "cli net: X server's abstract socket reachable")
+                  check(cli_connect("off", "/tmp/.X11-unix/X5", X11ENV) == "OK", "cli off (control): unreachable")
+              else:
+                  st, out, err = cli_run("net", "true", X11ENV)
+                  check(
+                      st == 0 and CLIWARN in err and "Landlock unavailable" in err,
+                      f"cli net: no warning: {st}\n{err[-2000:]}",
+                  )
+                  check(err.count(CLIWARN) == 1, f"cli net: repeated warning:\n{err}")
+                  check(cli_connect("net", "/tmp/.X11-unix/X5", X11ENV) == "OK", "cli net: X server's abstract socket unreachable")
+                  # no local display, no network, or landlock = "off": no warning
+                  for n, env in (("net", "unset DISPLAY;"), ("local", X11ENV), ("off", X11ENV)):
+                      st, out, err = cli_run(n, "true", env)
+                      check(st == 0 and CLIWARN not in err, f"cli {n} ({env}): {st}\n{err[-2000:]}")
+                  st, out, err = cli_run("req", "true", X11ENV)
+                  check(st == 126 and "landlock = require" in err and "lsm=" in err, f"cli req: {st}\n{err[-2000:]}")
     '';
 }
