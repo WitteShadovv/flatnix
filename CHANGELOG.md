@@ -773,6 +773,15 @@ The first release (v1). Everything below is new.
   `bin/zoom`. The `ark` pname alias is gone: it gave `ark`, posit-dev's
   Jupyter kernel, KDE Ark's ID, and `kdePackages.ark` gets `org.kde.ark`
   from its own AppStream file.
+- App IDs found by the app matrix: a package that ships its Flathub ID
+  gets it when its `meta.homepage` is the app's homepage, or when a
+  program name differs from the app's only in word separators
+  (ProtonUp-Qt, OrcaSlicer). Before, these got `org.flatnix.<pname>` and
+  the strict profile. Alias keys can name a release line of the version:
+  `thunderbird-esr` (pname `thunderbird`) gets
+  `org.mozilla.thunderbird_esr`, not `org.mozilla.thunderbird`. The
+  Epic Games Launcher has an alias. See
+  [trade-off 4.11](docs/security-tradeoffs.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling
