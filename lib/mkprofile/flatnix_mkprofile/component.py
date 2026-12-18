@@ -189,24 +189,31 @@ X11_BACKEND_VARS = {
     "SDL_VIDEO_DRIVER": (",", frozenset(("x11",))),  # SDL 3
     "GDK_BACKEND": (",", frozenset(("x11",))),  # GTK 3 and 4
     "QT_QPA_PLATFORM": (";", frozenset(("xcb",))),  # Qt 5 and 6
+    "ELECTRON_OZONE_PLATFORM_HINT": (",", frozenset(("x11",))),  # Electron
 }
 _BACKEND_NAMES = "|".join(X11_BACKEND_VARS).encode()
-# In a script: an assignment `NAME=value` (with or without `export`, or as a
-# command's prefix) whose value is a literal: bare, single- or double-quoted
-# without expansions. A value with `$` or a backquote (makeShellWrapper's
-# --set-default, `${NAME:-x11}`) is no literal and resets what is known.
-# `unset NAME` (also `unset -v A NAME`) resets it as well.
+# What a wrapper's default (`${NAME:-x11}`, --set-default) leaves: the
+# value the variable already has, if any; else the session's environment
+# decides, which the build cannot know.
+DEFAULT = object()
+# In a script, `NAME=...` (with or without `export`, or as a command's
+# prefix): a literal value (bare, single- or double-quoted without
+# expansions) sets it; a default of the variable itself
+# (`${NAME-'x11'}`, makeShellWrapper's --set-default; `${NAME:-x11}`)
+# is DEFAULT; any other value with `$` or a backquote is not known.
+# `unset NAME` (also `unset -v A NAME`) unsets it.
 SCRIPT_ASSIGN_RE = re.compile(
-    rb"(?m)(?:^|(?<=[\s;&|(]))(" + _BACKEND_NAMES + rb")="
-    rb"(?:'([^'\n]*)'|\"([^\"$`\\\n]*)\"|([^\s;&|()'\"$`\\]*))(?=[\s;&|)]|$)"
-    rb"|(?:^|(?<=[\s;&|(]))(" + _BACKEND_NAMES + rb")=(?=\S)"
+    rb"(?m)(?:^|(?<=[\s;&|(]))(?:"
+    rb"(?P<n>" + _BACKEND_NAMES + rb")="
+    rb"(?:'(?P<q>[^'\n]*)'|\"(?P<dq>[^\"$`\\\n]*)\"|(?P<b>[^\s;&|()'\"$`\\]*))(?=[\s;&|)]|$)"
+    rb"|(?P<dn>" + _BACKEND_NAMES + rb")=[\"']?\$\{(?P=dn):?[-=]"
+    rb"|(?P<rn>" + _BACKEND_NAMES + rb")=(?=\S))"
 )
 SCRIPT_UNSET_RE = re.compile(
     rb"(?m)(?:^|(?<=[;&|(]))[ \t]*unset[ \t]+(?:-v[ \t]+)?((?:[A-Za-z_][A-Za-z0-9_]*[ \t]*)+)"
 )
-# In a binary wrapper: the makeCWrapper command it embeds. Its --set is
-# unconditional; --set-default (an environment value wins) and --unset
-# reset what is known.
+# In a binary wrapper: the makeCWrapper command it embeds. --set sets,
+# --set-default is DEFAULT, --unset unsets.
 CWRAPPER_SET_RE = re.compile(
     rb"--(set|set-default)[ \t]+'(" + _BACKEND_NAMES + rb")'[ \t]+'([^']*)'"
     rb"|--unset[ \t]+'(" + _BACKEND_NAMES + rb")'"
@@ -963,20 +970,25 @@ class ExecScanner:
                 return list(chain) + [real], syms[0]
         return None
 
-    def x11_forced(self, entries):
+    def x11_forced(self, entries, env=None):
         """(chain, setter, name, value) for the X11 policy, or None: a
-        wrapper among what one of `entries` (the app's programs) runs sets
-        a backend variable of X11_BACKEND_VARS to X11 backends only
-        (x11_only_value), and that value reaches the program at the end of
-        its chain. `chain` is [real, ...] from the entry to that program,
-        `setter` the wrapper that set it. The chain is that of x11_client:
+        backend variable of X11_BACKEND_VARS names X11 backends only
+        (x11_only_value) when one of `entries` (the app's programs) reaches
+        the program at the end of its wrapper chain. `env` is the app's
+        own environment (the profile's: name -> value, None for unset),
+        which the launcher sets before the first program starts; each
+        wrapper's settings then apply in order, an inner wrapper's after an
+        outer one's (wrapper_backend_env). `chain` is [real, ...] from the
+        entry to that program, `setter` the wrapper that set the value, or
+        None for the app's environment. The chain is that of x11_client:
         wrapper scripts and binary wrappers and the store programs they
-        exec (exec targets only, at most MAX_CHAIN hops). Each wrapper's
-        settings apply in order, an inner wrapper's after an outer one's
-        (wrapper_backend_env). Positive evidence only: a chain the bound
-        cuts gives nothing."""
+        exec (exec targets only, at most MAX_CHAIN hops). Positive evidence
+        only: a chain the bound cuts gives nothing."""
         seen = set()
-        queue = [(p, 0, (), {}) for p in entries]
+        start = {
+            k: (v, None) for k, v in (env or {}).items() if k in X11_BACKEND_VARS and v is not None
+        }
+        queue = [(p, 0, (), start) for p in entries]
         while queue:
             path, depth, via, env = queue.pop(0)
             real = os.path.realpath(path)
@@ -991,6 +1003,8 @@ class ExecScanner:
             if data is not None:
                 env = dict(env)
                 for name, value in wrapper_backend_env(data, script):
+                    if value is DEFAULT:
+                        continue  # the value it has stays; unset: not known
                     env[name] = None if value is None else (value, real)
                 refs = self._run_targets(data, real, script)[0]
             if refs:
@@ -1219,22 +1233,24 @@ class ExecScanner:
 
 
 def wrapper_backend_env(data, script):
-    """[(name, value or None)] in order: what a wrapper sets the backend
-    variables of X11_BACKEND_VARS to (docs/wayland-only.md 2.6). A literal
-    value is set; None marks a value the wrapper does not fix (a default
-    the environment overrides, an expansion) or an unset. A script's
-    assignments and unsets (SCRIPT_ASSIGN_RE, SCRIPT_UNSET_RE) count in the
-    order of the text, also in a branch of a conditional; a binary
-    wrapper's come from the makeCWrapper command it embeds
-    (CWRAPPER_SET_RE)."""
+    """[(name, value)] in order: what a wrapper sets the backend variables
+    of X11_BACKEND_VARS to (docs/wayland-only.md 2.6). `value` is the
+    literal value set, DEFAULT for a default (the value the variable
+    already has stays), or None: unset, or set to a value the build cannot
+    know (an expansion). A script's assignments and unsets
+    (SCRIPT_ASSIGN_RE, SCRIPT_UNSET_RE) count in the order of the text,
+    also in a branch of a conditional; a binary wrapper's come from the
+    makeCWrapper command it embeds (CWRAPPER_SET_RE)."""
     out = []
     if script:
         for m in SCRIPT_ASSIGN_RE.finditer(data):
-            if m.group(1):
-                value = next((v for v in m.group(2, 3, 4) if v is not None), b"")
-                out.append((m.start(), m.group(1).decode(), value.decode("utf-8", "replace")))
+            if m.group("n"):
+                value = next((v for v in m.group("q", "dq", "b") if v is not None), b"")
+                out.append((m.start(), m.group("n").decode(), value.decode("utf-8", "replace")))
+            elif m.group("dn"):
+                out.append((m.start(), m.group("dn").decode(), DEFAULT))
             else:
-                out.append((m.start(), m.group(5).decode(), None))
+                out.append((m.start(), m.group("rn").decode(), None))
         for m in SCRIPT_UNSET_RE.finditer(data):
             for n in m.group(1).split():
                 if n.decode("ascii", "replace") in X11_BACKEND_VARS:
@@ -1250,7 +1266,7 @@ def wrapper_backend_env(data, script):
         elif m.group(1) == b"set":
             out.append((m.group(2).decode(), m.group(3).decode("utf-8", "replace")))
         else:
-            out.append((m.group(2).decode(), None))
+            out.append((m.group(2).decode(), DEFAULT))
     return out
 
 

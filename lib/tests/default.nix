@@ -2839,7 +2839,6 @@ let
             x11 = {
               evidence = "bin/fake-x11forced -> fake-xdgwin-1.0/libexec/fake-xdgwin";
               program = "bin/fake-x11forced";
-              symbol = null;
               setting = "SDL_VIDEODRIVER=x11";
             };
           };
@@ -2859,6 +2858,7 @@ let
             x11 = {
               action = "kept-x11-client";
               detection.x11 = {
+                evidence = "bin/fake-x11forcedbin -> fake-xdgwin-1.0/libexec/fake-xdgwin";
                 program = "bin/fake-x11forcedbin";
                 setting = "QT_QPA_PLATFORM=xcb";
               };
@@ -2899,6 +2899,65 @@ let
               detection = {
                 found = true;
                 x11 = null;
+              };
+            };
+          };
+        };
+    # The app's own environment (Flathub's `--env`, apps.<name>.permissions)
+    # forces it as well; a wrapper's default leaves that value in place
+    x11-detect-forced-env =
+      check "x11-detect-forced-env"
+        (wxWrap fakeXdgWin {
+          permissions = [
+            "--socket=wayland"
+            "--socket=x11"
+            "--env=GDK_BACKEND=x11"
+          ];
+        })
+        fakeXdgWin
+        {
+          decision = "wrapped";
+          groups."org.flatnix.fake-xdgwin" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection = {
+                found = true;
+                x11 = {
+                  evidence = "bin/fake-xdgwin -> libexec/fake-xdgwin";
+                  program = null;
+                  setting = "GDK_BACKEND=x11";
+                };
+              };
+            };
+          };
+        };
+    x11-detect-forced-env-default =
+      check "x11-detect-forced-env-default"
+        (wxWrap fakeX11DefaultOnly {
+          permissions = [
+            "--socket=wayland"
+            "--socket=x11"
+            "--env=GDK_BACKEND=x11"
+          ];
+        })
+        fakeX11DefaultOnly
+        {
+          decision = "wrapped";
+          groups."io.example.X11Default" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11default -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = null;
+                setting = "GDK_BACKEND=x11";
               };
             };
           };

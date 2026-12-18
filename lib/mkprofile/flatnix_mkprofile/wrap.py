@@ -2826,12 +2826,13 @@ class Plan:
             raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
         return val
 
-    def wayland_client(self, g):
+    def wayland_client(self, g, env=None):
         """docs/wayland-only.md 2.6: whether a program of the group can open
         a Wayland window (component.ExecScanner.wayland_window over its bins
         and the Exec targets of its entries), and the X11-only evidence:
-        a wrapper that forces an X11 backend (ExecScanner.x11_forced),
-        whatever that search found; else, only when it found none and was
+        an X11 backend that the app's environment `env` (the context's) or
+        a wrapper forces (ExecScanner.x11_forced), whatever that search
+        found; else, only when it found none and was
         complete, whether one of them is an X11 client
         (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
@@ -2839,13 +2840,13 @@ class Plan:
         name = self.program_name
 
         x11 = None
-        forced = self.scanner.x11_forced(progs)
+        forced = self.scanner.x11_forced(progs, env)
         if forced is not None:
             path, setter, var, value = forced
             x11 = {
                 "evidence": " -> ".join(name(p) for p in path),
-                "program": name(setter),
-                "symbol": None,
+                # None: the app's own environment
+                "program": name(setter) if setter else None,
                 "setting": f"{var}={value}",
             }
         elif chain is None and complete:
@@ -2855,7 +2856,6 @@ class Plan:
                     "evidence": " -> ".join(name(p) for p in hit[0]),
                     "program": name(hit[0][-1]),
                     "symbol": hit[1],
-                    "setting": None,
                 }
         return {
             "found": chain is not None,
@@ -2943,7 +2943,7 @@ class Plan:
             and not any(ent.get("x11") is not None for _k, ent in entries)
             and x11_fallback_applies(ctx)
         ):
-            client = self.wayland_client(g)
+            client = self.wayland_client(g, ctx.env)
             if client["x11"] is not None:
                 policy = "flatpak"  # X11 as declared, also at launch
         action = apply_x11_policy(ctx, policy)

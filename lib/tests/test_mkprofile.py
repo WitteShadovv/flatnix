@@ -3010,7 +3010,7 @@ class DisplayPolicyLayer(unittest.TestCase):
         # bound cut the search), and the groups it ran for
         p.detected = []
 
-        def wayland_client(grp):
+        def wayland_client(grp, env=None):
             p.detected.append(grp)
             x11 = None
             if client == "x11":
@@ -3368,6 +3368,19 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
         # the effective policy, not only the mode
         self.assertIn('its profile gets x11 = "flatpak" instead of wayland-preferred', line)
+        # ... forced by a wrapper or the app's environment
+        for prog, who in (("bin/ppsspp", "bin/ppsspp"), (None, "the app's environment")):
+            x = {"program": prog, "setting": "SDL_VIDEODRIVER=x11"}
+            w = {"found": True, "programs": ["bin/ppsspp"], "complete": True, "x11": x}
+            line = flags("kept-x11-client", detection=w)[0]
+            self.assertTrue(
+                line.startswith(
+                    f"CHECK: X11 kept: {who} sets SDL_VIDEODRIVER=x11, which selects X11"
+                    " whatever Wayland code the app has"
+                ),
+                line,
+            )
+            self.assertIn("instead of wayland-preferred", line)
         # ... and removed without it (fail-closed)
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
         line = flags("fallback", detection=w)[0]
@@ -5581,18 +5594,22 @@ class WaylandClientDetection(unittest.TestCase):
             f"#!/bin/sh\nexec {prog}\n",
         ):
             self.assertIsNone(forced(text)[1], text)
-        # a binary wrapper: the makeCWrapper command it embeds (--set, not
-        # --set-default or a --set that --unset or --set-default undoes)
-        cmd = f"\0{prog}\0\nmakeCWrapper '{prog}' \\\n    --set 'QT_QPA_PLATFORM' 'xcb'"
-        w = self.put("b-wrap/bin/app", _elf64(other=(cmd + "\n").encode()))
-        got = D.ExecScanner(store=self.store).x11_forced([w])
-        self.assertEqual(got, ([w], w, "QT_QPA_PLATFORM", "xcb"))
-        for tail in (
-            " \\\n    --unset 'QT_QPA_PLATFORM'",
-            " \\\n    --set-default 'QT_QPA_PLATFORM' 'xcb'",
+        # a binary wrapper: the makeCWrapper command it embeds. --set
+        # counts, a later --set-default leaves it, --unset undoes it, and
+        # --set-default alone is not forced
+        set_ = " \\\n    --set 'QT_QPA_PLATFORM' 'xcb'"
+        for i, (args, want) in enumerate(
+            (
+                (set_, True),
+                (set_ + " \\\n    --set-default 'QT_QPA_PLATFORM' 'wayland'", True),
+                (set_ + " \\\n    --unset 'QT_QPA_PLATFORM'", False),
+                (" \\\n    --set-default 'QT_QPA_PLATFORM' 'xcb'", False),
+            )
         ):
-            w = self.put("c-wrap/bin/app", _elf64(other=(cmd + tail + "\n").encode()))
-            self.assertIsNone(D.ExecScanner(store=self.store).x11_forced([w]), tail)
+            img = f"\0{prog}\0\nmakeCWrapper '{prog}'{args}\n".encode()
+            w = self.put(f"b{i}-wrap/bin/app", _elf64(other=img))
+            got = D.ExecScanner(store=self.store).x11_forced([w])
+            self.assertEqual(got, ([w], w, "QT_QPA_PLATFORM", "xcb") if want else None, args)
         # a chain of wrappers: an outer setting reaches the program unless
         # an inner wrapper sets the variable again; the report names the
         # wrapper that set it
@@ -5615,6 +5632,56 @@ class WaylandClientDetection(unittest.TestCase):
         s = D.ExecScanner(store=self.store)
         self.assertIsNone(s.x11_forced([prog]))
         self.assertIsNone(s.x11_forced([]))
+
+    def test_x11_forced_by_environment(self):
+        """The app's own environment (the profile's, set before the first
+        program starts) forces X11 too; a wrapper's default leaves it, a
+        wrapper's own value replaces it (wayland-only.md 2.6)."""
+        prog = self.put("a-app/libexec/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        env = {"GDK_BACKEND": "x11", "OTHER": "x"}
+
+        def forced(text, env, name="w"):
+            w = self.put(f"{name}-wrap/bin/app", text.encode())
+            return w, D.ExecScanner(store=self.store).x11_forced([w], env)
+
+        plain = f"#!/bin/sh\nexec {prog}\n"
+        w, got = forced(plain, env)
+        self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"))
+        self.assertEqual(
+            D.ExecScanner(store=self.store).x11_forced([prog], env),
+            ([prog], None, "GDK_BACKEND", "x11"),
+        )
+        # a default keeps the app's value, and alone it is not forced
+        for text in (
+            f"#!/bin/sh\nexport GDK_BACKEND=${{GDK_BACKEND-'wayland'}}\nexec {prog}\n",
+            f'#!/bin/sh\nexport GDK_BACKEND="${{GDK_BACKEND:-wayland}}"\nexec {prog}\n',
+            f"#!/bin/sh\nexport GDK_BACKEND=${{GDK_BACKEND:=wayland}}\nexec {prog}\n",
+        ):
+            w, got = forced(text, env)
+            self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"), text)
+            self.assertIsNone(forced(text.replace("wayland", "x11"), {})[1], text)
+        # replaced, unset, or not forcing
+        for text, e in (
+            (f"#!/bin/sh\nexport GDK_BACKEND=wayland\nexec {prog}\n", env),
+            (f"#!/bin/sh\nexport GDK_BACKEND=$OTHER\nexec {prog}\n", env),
+            (f"#!/bin/sh\nunset GDK_BACKEND\nexec {prog}\n", env),
+            (plain, {"GDK_BACKEND": None}),
+            (plain, {"GDK_BACKEND": "x11,wayland"}),
+            (plain, {"QT_QPA_PLATFORM": "xcb;wayland"}),
+            (plain, {"SDL_VIDEODRIVER": ""}),
+            (plain, {"ELECTRON_OZONE_PLATFORM_HINT": "auto"}),
+            (plain, None),
+        ):
+            self.assertIsNone(forced(text, e)[1], (text, e))
+        w, got = forced(plain, {"ELECTRON_OZONE_PLATFORM_HINT": "x11"})
+        self.assertEqual(got, ([w], None, "ELECTRON_OZONE_PLATFORM_HINT", "x11"))
+        # a binary wrapper's --set-default keeps it as well
+        img = (
+            f"\0{prog}\0\nmakeCWrapper '{prog}' \\\n    --set-default 'GDK_BACKEND' 'wayland'\n"
+        ).encode()
+        w = self.put("b-wrap/bin/app", _elf64(other=img))
+        got = D.ExecScanner(store=self.store).x11_forced([w], env)
+        self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"))
 
     def test_fallback_applies(self):
         f = C.x11_fallback_applies

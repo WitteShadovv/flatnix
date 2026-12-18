@@ -300,7 +300,7 @@ def x11_flags(g):
                 ' X11 (its profile gets x11 = "flatpak" instead of {}), which can'
                 " read input of other X11 apps; if it works on Wayland without that"
                 ' setting, set apps.<name>.x11 = "wayland-preferred"'.format(
-                    x11.get("program") or "a wrapper", x11["setting"], mode
+                    x11.get("program") or "the app's environment", x11["setting"], mode
                 )
             )
         else:
