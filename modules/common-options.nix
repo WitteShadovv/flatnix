@@ -1454,7 +1454,9 @@ in
 
           With `false`, every such package is passed through UNSANDBOXED
           (reason `fhs-disabled`), Steam included, and an evaluation warning
-          names each one. To take a single package that does not work in
+          names each one in `environment.systemPackages`,
+          `users.users.*.packages` and `home.packages` (not one propagated
+          by another package or wrapped with `wrapPackage`). To take a single package that does not work in
           FHS mode out of the sandbox, add it to `exclude` instead. The
           built-in excludes (Lutris, steam-run and others) apply either way.
         '';

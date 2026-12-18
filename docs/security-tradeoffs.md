@@ -2206,7 +2206,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   With `fhs.enable = false`, flatnix passes every FHS package through
   unsandboxed (report reason `fhs-disabled`): the package runs its own
   bubblewrap script on the host, Steam included. The NixOS and Home
-  Manager modules then warn at evaluation and name each such package.
+  Manager modules then warn at evaluation and name each such package in
+  `environment.systemPackages`, `users.users.*.packages` and
+  `home.packages`. An FHS package that reaches the system another way,
+  propagated by another package (`propagatedUserEnvPkgs`) or wrapped with
+  `security.flatnix.wrapPackage` for a service, also runs unsandboxed but
+  is not named.
 - **Why.** The package's bubblewrap script needs a user namespace, which
   flatnix does not give apps: with one, the app could rearrange its own
   mounts and replace `/.flatpak-info`. A package also does not pick its own
@@ -2223,10 +2228,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** `fhs.enable = true`. The report lists every dropped option
   with a `CHECK`, and a multi-arch root with the `multiarch` `CHECK`
   (`granted by: nix-fhs:multiarch`). With `fhs.enable = false`, an
-  evaluation warning lists the FHS packages that run unsandboxed.
+  evaluation warning lists the FHS packages in those package lists that
+  run unsandboxed.
 - **Who is affected.** Every `buildFHSEnv` package you install. The
-  multi-arch ones in nixpkgs are `steam`, `lutris`, `bottles`, `immersed`
-  and `am2rlauncher`, plus `steam-run`, which shares Steam's root. `lutris`,
+  multi-arch ones in nixpkgs include `steam`, `lutris`, `bottles`,
+  `immersed`, `am2rlauncher` and `quartus-prime-lite` (multi-arch in its
+  default build), plus `steam-run`, which shares Steam's root. `lutris`,
   `bottles` and `steam-run` are built-in excludes (5.4) and are sandboxed
   only when you add them with `extraPackagesToWrap`. With
   `fhs.enable = false`, every FHS package is affected, your own
@@ -2246,8 +2253,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   sandboxed. Do not set `fhs.enable = false`.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
   [architecture.md §5.10, §6.14](architecture.md#510-fhs-mode-buildfhsenv-packages);
-  `fhsInfo` in `lib/wrapPackage.nix`, which reads only the settings
-  above. Checks: `vm-fhs-env` (a 32-bit program runs; with
+  `fhsInfo` in `lib/wrapPackage.nix`, which takes from the package only
+  its root, `multiArch` and the two bubblewrap options; none of the
+  `unshare*`, `privateTmp`, `dieWithParent` or `chdirToPwd` settings
+  reaches the builder. Checks: `vm-fhs-env` (a 32-bit program runs; with
   `--disallow=multiarch` it exits with status 159 and the 64-bit
   `ldconfig` still builds the cache), `vm-fhs-libs`; the lib check
   `fhs-disabled` (the report reason); `eval-fhs-disabled` (with
@@ -2299,36 +2308,59 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     with host processes.
   - Steam's data in `~/.var/app/com.valvesoftware.Steam` is shared with a
     Flathub Steam of the same ID (4.5).
-  - A grant of the whole `~/.local/share/Steam` hands the sandbox the
-    host's Steam client. An unsandboxed Steam (`exclude = [ "steam" ]`,
-    `steam-run`, or a Steam outside Nix) then runs whatever the sandboxed
-    one wrote there.
+  - A Steam library holds programs: the games and the Proton builds and
+    Steam Linux Runtime in `steamapps/common`, and the Wine prefixes in
+    `steamapps/compatdata`. The sandboxed Steam installs and updates them
+    in every library it can write. A library that an unsandboxed Steam also
+    uses (`exclude = [ "steam" ]` or a Steam outside Nix), or that you run
+    programs from with `steam-run`, lets the sandbox change programs that
+    later run outside it. This holds for a library under your home that you
+    grant, and for one on `/mnt`, `/media` or `/run/media`, which Flathub's
+    entry grants read-write. A grant of `~/.local/share/Steam/steamapps`
+    takes the place of the sandboxed Steam's own default library at that
+    path, so Proton, the runtime and new games are installed straight into
+    it. A grant of the whole `~/.local/share/Steam` also hands the sandbox
+    the host's Steam client.
 - **Default.** Sandboxed, without the two settings. Steam's start-up check
   then fails. With the default Spawn access `none`, its Spawn calls get
   `org.freedesktop.DBus.Error.AccessDenied` from the D-Bus proxy (3.3).
+  Steam's own library is in `~/.var/app/com.valvesoftware.Steam`; `/mnt`,
+  `/media` and `/run/media` are writable, as in Flatpak.
 - **Who is affected.** Steam users. `programs.steam` also installs
   `steam-run`, which is a built-in exclude and stays unsandboxed without a
   warning: whatever you start with `steam-run` runs outside any sandbox.
   An app with `allowUserNamespaces` (1.1) cannot serve Steam's
   pressure-vessel relaunches, which join the app's pid namespace
   (`SHARE_PIDS`); the report has a `CHECK` for that combination (3.3).
+  Users who also run an unsandboxed Steam with a library on `/mnt`,
+  `/media` or `/run/media` share it by default.
 - **How to decide.** If you use Steam, set both. Without Spawn (next to
   Flatpak without `interceptFlatpakPortal`), Steam stays sandboxed but
-  cannot start games on the Steam Linux Runtime. For game libraries
-  outside `~/.var/app/com.valvesoftware.Steam`, grant a library folder,
-  not the client: a library on `/mnt` or `/media` is already granted, and
-  a library under your home needs its own `--filesystem=` grant. Whether
-  Steam runs without `devel` (`--disallow=devel`) is untested.
+  cannot start games on the Steam Linux Runtime. For a game library
+  outside `~/.var/app/com.valvesoftware.Steam`, first ask whether an
+  unsandboxed Steam uses it too, or whether you start programs from it
+  with `steam-run`. If not, the sandboxed Steam can have it: a library on
+  `/mnt`, `/media` or `/run/media` is already granted, and a library under your home
+  needs a grant of its library folder. If so, any grant of it lets the
+  sandbox change what runs outside the sandbox; a grant of the library
+  folder only has less risk than a grant of the whole Steam directory, but
+  it is not safe. Whether Steam runs without `devel` (`--disallow=devel`)
+  is untested.
 - **Recommended.**
 
   ```nix
   security.flatnix.apps.steam = { spawn = "all"; x11 = "flatpak"; };
   ```
 
-  Keep game libraries on `/mnt` or `/media`, or grant one library folder,
-  for example
-  `apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];`.
-  Do not grant `~/.local/share/Steam` as a whole. Do not set
+  Give the sandboxed Steam libraries that only it uses: the default one in
+  `~/.var/app/com.valvesoftware.Steam`, or a folder or drive of its own.
+  Do not share a library with an unsandboxed Steam. If one keeps its
+  library under `/mnt`, `/media` or `/run/media`, remove that grant, for
+  example `apps.steam.permissions = [ "--nofilesystem=/mnt" ];`. To hand
+  over a library under your home that no unsandboxed Steam uses any more,
+  grant only its library folder, for example
+  `apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];`,
+  never `~/.local/share/Steam` as a whole. Do not set
   `allowUserNamespaces` for Steam. Do not grant compositor IPC sockets for
   gamescope (6.3). `exclude = [ "steam" ]` restores the unsandboxed
   Steam.

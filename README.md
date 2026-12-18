@@ -387,7 +387,8 @@ configuration.
   editors and IDEs, FHS game launchers other than Steam, and admin tools
   (`lib/data/excludes.json`).
 - With `fhs.enable = false`: every `buildFHSEnv` package, Steam included.
-  The modules warn and name each one. To take a single FHS package out of
+  The modules warn and name each one in the system's, the users' and Home
+  Manager's package lists. To take a single FHS package out of
   the sandbox, add it to `exclude` instead
   ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)).
 - Desktop and system components: bars, shells, notification daemons,

@@ -1614,10 +1614,12 @@ sandboxed Steam, check these on a real machine with
 8. A game with the launch option `gamescope -- %command%` opens inside
    gamescope's window (docs/spawn.md §5.12 B). This needs Steam's
    `shared=network`, which Flathub grants.
-9. A library under your home works through a grant of its folder only,
-   for example `apps.steam.permissions =
+9. A library under your home that no unsandboxed Steam uses works
+   through a grant of its folder only, for example `apps.steam.permissions =
    [ "--filesystem=~/.local/share/Steam/steamapps" ]`, without granting
-   the host's whole `~/.local/share/Steam`
+   the host's whole `~/.local/share/Steam`. The sandboxed Steam installs
+   Proton and the Steam Linux Runtime into that library, so do not test
+   this with a library an unsandboxed Steam still uses
    (docs/security-tradeoffs.md 7.2).
 10. Steam and a game still work with
     `apps.steam.permissions = [ "--disallow=devel" ]`. Untested: until this

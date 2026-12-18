@@ -1046,20 +1046,27 @@ Hardening against hostile packages:
   does not. The documentation already listed `/` as refused
   ([configuration.md, Extra binds](docs/configuration.md#extra-binds)).
 - `fhs.enable = false` gives an evaluation warning on NixOS and in Home
-  Manager that names every FHS (`buildFHSEnv`) package it leaves
-  unsandboxed, Steam included. Packages in `exclude` or with `flatnixSkip`
+  Manager that names every FHS (`buildFHSEnv`) package in
+  `environment.systemPackages`, `users.users.*.packages` or
+  `home.packages` that it leaves unsandboxed, Steam included. Packages in `exclude` or with `flatnixSkip`
   are not named. The documentation recommends a per-package `exclude`
   instead ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied);
   check: `eval-fhs-disabled`).
 - The FHS and Steam trade-offs are complete. 7.1 says which package
   settings FHS mode does not read (`unshare*`, `privateTmp`,
-  `dieWithParent`, `chdirToPwd`), which nixpkgs packages are multi-arch,
+  `dieWithParent`, `chdirToPwd`), which nixpkgs packages are multi-arch
+  (examples),
   why no socket-family filter holds while the 32-bit ABI is allowed, and
   that a wrongly removed `multiarch` shows as `SIGSYS`. 7.2 lists Steam's
   full Flathub grant set (`devel`, `multiarch`, `bluetooth`,
   `per-app-dev-shm`, `shared=ipc`, the filesystem and bus grants), the
   loss of Landlock's abstract-socket scope with `x11 = "flatpak"` and the
-  network, and that `steam-run` stays unsandboxed. The library advice now
-  grants a library folder such as `~/.local/share/Steam/steamapps` instead
-  of the whole `~/.local/share/Steam`, which holds the host's Steam client
+  network, and that `steam-run` stays unsandboxed. The library advice
+  changed: a library the sandboxed Steam can write must not be used by an
+  unsandboxed Steam, because the sandboxed Steam installs games, Proton
+  and the Steam Linux Runtime into it, and that includes libraries on
+  `/mnt` and `/media`. A library under your home that only the sandboxed
+  Steam uses is granted by its folder, such as
+  `~/.local/share/Steam/steamapps`, never the whole `~/.local/share/Steam`,
+  which also holds the host's Steam client
   ([security-tradeoffs.md 7.2](docs/security-tradeoffs.md#72-steam)).
