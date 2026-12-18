@@ -708,7 +708,7 @@ in
                   "dev": ["(shell only)"],
                   "pt": ["portals"],
                   "ssh": ["ssh-agent"],
-                  "nixd": ["CHECK: nix-daemon", "CHECK: whole /nix/store"],
+                  "nixd": ["CHECK: nix-daemon (untrusted client if Nix supports it)", "CHECK: whole /nix/store"],
                   "nixd-inherit": ["CHECK: nix-daemon with your own Nix trust"],
                   "userns": ["CHECK: user namespaces"],
                   "pp": ["home per project"],

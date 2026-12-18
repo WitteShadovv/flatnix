@@ -1211,6 +1211,13 @@ in
     assert lib.assertMsg (
       trustWarnings { } == [ ] && trustWarnings { extraOptions = "trusted-users = root"; } == [ ]
     ) "eval-cli: a trusted-user warning without a trusted user";
+    # a trusted-users line in nix.extraOptions replaces the list, as in Nix
+    assert lib.assertMsg (
+      trustWarnings {
+        settings.trusted-users = [ "alice" ];
+        extraOptions = "trusted-users = root";
+      } == [ ]
+    ) "eval-cli: a trusted-users line in nix.extraOptions does not replace nix.settings.trusted-users";
     assert lib.assertMsg (
       untrustedWarnings {
         settings.trusted-users = [
@@ -1223,6 +1230,16 @@ in
     assert lib.assertMsg (lib.any (lib.hasInfix "nix.settings.sandbox is false") (
       extraOptionWarnings "sandbox = false"
     )) "eval-cli: sandbox = false in nix.extraOptions does not warn";
+    # Nix's other names of `sandbox`
+    assert lib.assertMsg (
+      lib.any (lib.hasInfix "nix.settings.sandbox is false") (
+        extraOptionWarnings "build-use-sandbox = false"
+      )
+      && lib.any (lib.hasInfix ''nix.settings.sandbox is "relaxed"'') (
+        extraOptionWarnings "build-use-chroot = relaxed"
+      )
+      && extraOptionWarnings "build-use-sandbox = false\nsandbox = true" == extraOptionWarnings ""
+    ) "eval-cli: build-use-sandbox or build-use-chroot in nix.extraOptions is not read as sandbox";
     assert lib.assertMsg (lib.any (lib.hasInfix "not inspected") (
       extraOptionWarnings "!include /etc/nix/extra.conf"
     )) "eval-cli: an include in nix.extraOptions is not reported as not inspected";
@@ -1272,6 +1289,13 @@ in
     assert lib.assertMsg (
       sandboxWarnings true == [ ]
     ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
+    # the report does not promise the proxy: the build falls back to the
+    # direct socket when the entry's Nix cannot run it
+    assert lib.assertMsg (
+      lib.hasInfix "org.flatnix.cli.dev " c.system.build.flatnixCliReport.text
+      && lib.hasInfix "CHECK: nix-daemon (untrusted client if Nix supports it)" c.system.build.flatnixCliReport.text
+      && lib.hasInfix "CHECK: nix-daemon with your own Nix trust" c.system.build.flatnixCliReport.text
+    ) "eval-cli: the report's nix-daemon labels: ${c.system.build.flatnixCliReport.text}";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (

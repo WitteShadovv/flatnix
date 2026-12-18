@@ -151,7 +151,8 @@ let
   # cli sandboxes with allowNixDaemon (docs/cli-sandbox.md 5.9): nix.conf is
   # nix.settings, then nix.extraOptions, whose lines win. A `trusted-users`
   # line there replaces the list, `extra-trusted-users` adds to it, the last
-  # `sandbox` line decides. Files that extraOptions includes are not read.
+  # `sandbox` line decides (`build-use-sandbox` and `build-use-chroot` are
+  # Nix's other names for it). Files that extraOptions includes are not read.
   nixSettings = config.nix.settings;
   nixExtraLines = lib.splitString "\n" (config.nix.extraOptions or "");
   nixLine =
@@ -177,7 +178,13 @@ let
     let
       v = toString (builtins.elemAt m 1);
     in
-    if builtins.elemAt m 0 != "sandbox" then
+    if
+      !builtins.elem (builtins.elemAt m 0) [
+        "sandbox"
+        "build-use-sandbox"
+        "build-use-chroot"
+      ]
+    then
       acc
     else if v == "true" then
       true

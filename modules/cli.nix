@@ -96,7 +96,9 @@ let
       if e.nixDaemonTrust == "inherit" then
         "CHECK: nix-daemon with your own Nix trust"
       else
-        "CHECK: nix-daemon (untrusted client)"
+        # the build keeps the direct socket when the entry's Nix cannot
+        # run the untrusted proxy (docs/cli-sandbox.md 5.9)
+        "CHECK: nix-daemon (untrusted client if Nix supports it)"
     )
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
