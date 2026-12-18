@@ -131,7 +131,9 @@ pub fn needs_scan(f: &Facts) -> bool {
 /// The report for live Wayland sockets `live` the launch did not use.
 /// `wayland-preferred` promises no X11 while the session has a Wayland
 /// display, so breaking it is a warning, except on an X11 session (a nested
-/// compositor). `flatpak` makes no such promise: debug only.
+/// compositor). `XDG_SESSION_TYPE=tty` is not taken for X11: logind reports
+/// it for startx and for a Wayland compositor started from a VT alike.
+/// `flatpak` makes no such promise: debug only.
 pub fn assess(f: &Facts, live: &[String]) -> Hint {
     if !needs_scan(f) || live.is_empty() {
         return Hint::None;
@@ -232,6 +234,8 @@ mod tests {
             "wayland-1.lock",
             "wayland-x",
             "wayland-1a",
+            // `"+1".parse::<u32>()` succeeds: only the digit check rejects it
+            "wayland-+1",
             ".wayland-1",
             "wayland",
             "xwayland-1",
@@ -329,6 +333,18 @@ mod tests {
             },
             &live,
         ));
+        // `tty` stays a warning: logind reports it for a compositor started
+        // from a VT by hand as well as for startx
+        warn(
+            &assess(
+                &Facts {
+                    session_type: Some("tty"),
+                    ..facts()
+                },
+                &live,
+            ),
+            "is not set",
+        );
         let h = assess(
             &Facts {
                 policy: "flatpak",

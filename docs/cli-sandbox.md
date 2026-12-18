@@ -503,7 +503,10 @@ The tool needs these to work, so the sandbox does not protect them:
   abstract Unix sockets of the host (for example an X11 server's abstract
   socket). Landlock scoping (§5.12) closes the abstract sockets where the
   kernel offers it. A separate network mode (§10) would close the
-  loopback.
+  loopback. An X server that listens on TCP (`ssh -X` forwarding on
+  `localhost:6010`) stays reachable; the launcher warns about it once per
+  login session
+  ([security-tradeoffs.md 2.2](security-tradeoffs.md#22-x11-over-tcp)).
 * **The terminal.** The tool writes to your terminal, so it can send escape
   sequences (title, hyperlinks, OSC 52 clipboard writes on terminals that
   allow it). The seccomp filter blocks injecting input into the terminal

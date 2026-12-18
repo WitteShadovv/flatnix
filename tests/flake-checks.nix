@@ -575,6 +575,148 @@ in
     # default false: no such warning (eval-nixos checks warnings == [ ])
     evalCheck "eval-broad-grants" (builtins.head on);
 
+  # Host options that make X11 reachable over TCP warn
+  # (docs/security-tradeoffs.md 2.2); the ones that open no listener on this
+  # host do not. The default configuration has no warnings (eval-nixos).
+  eval-host-x11-tcp =
+    let
+      x11Warnings =
+        extra:
+        lib.filter (lib.hasInfix "X11 is reachable over TCP")
+          (mkSystem {
+            imports = [ extra ];
+            security.flatnix.enable = true;
+          }).config.warnings;
+      sshd = {
+        services.openssh = {
+          enable = true;
+          settings.X11Forwarding = true;
+        };
+      };
+      xorg = args: {
+        services.xserver = {
+          enable = true;
+          displayManager.xserverArgs = args;
+        };
+      };
+      # Xorg applies -listen and -nolisten in order, the last one wins. The
+      # user's xserverArgs come before NixOS's own "-nolisten tcp", which
+      # enableTCP = true drops.
+      xorgTcp = args: {
+        imports = [ (xorg args) ];
+        services.xserver.enableTCP = true;
+      };
+      ssh = x11Warnings sshd;
+      listen = x11Warnings (xorgTcp [ "-listen tcp" ]);
+      # after NixOS's "-nolisten tcp"
+      listenAfter = x11Warnings {
+        imports = [ (xorg [ ]) ];
+        services.xserver.displayManager.xserverArgs = lib.mkAfter [ "-listen tcp" ];
+      };
+      # two list elements, and the inet transport
+      listenSplit = x11Warnings (xorgTcp [
+        "-listen"
+        "inet6"
+      ]);
+      both = x11Warnings {
+        imports = [
+          sshd
+          (xorgTcp [ "-listen tcp" ])
+        ];
+      };
+      # "tcp" is inet and inet6: inet stays on
+      listenInet = x11Warnings (xorgTcp [
+        "-nolisten tcp"
+        "-listen inet"
+      ]);
+      # cli sandboxes alone (enable = false) share the network too
+      cliOnly =
+        lib.filter (lib.hasInfix "X11 is reachable over TCP")
+          (mkSystem {
+            imports = [ sshd ];
+            security.flatnix.cli.tool = {
+              package = pkgs.writeShellScriptBin "flatnix-evaltool" "echo tool";
+              network = true;
+            };
+          }).config.warnings;
+      quiet = {
+        # Xorg without -listen ("-nolisten tcp" is the NixOS default)
+        xorgDefault = x11Warnings (xorg [ ]);
+        # enableTCP only drops "-nolisten tcp": no listener on current Xorg
+        enableTCP = x11Warnings {
+          imports = [ (xorg [ ]) ];
+          services.xserver.enableTCP = true;
+        };
+        # -listen for another transport
+        listenUnix = x11Warnings (xorg [ "-listen unix" ]);
+        # NixOS's later "-nolisten tcp" wins: Xorg does not listen
+        listenOnly = x11Warnings (xorg [ "-listen tcp" ]);
+        # a later -nolisten wins
+        listenThenNolisten = x11Warnings (xorgTcp [
+          "-listen tcp"
+          "-nolisten tcp"
+        ]);
+        # xserverArgs without services.xserver.enable start no X server
+        xorgOff = x11Warnings {
+          services.xserver.displayManager.xserverArgs = [ "-listen tcp" ];
+        };
+        # X11Forwarding without sshd
+        sshdOff = x11Warnings {
+          services.openssh.settings.X11Forwarding = true;
+        };
+        # an ssh -X client opens no listener on this host
+        sshClient = x11Warnings { programs.ssh.forwardX11 = true; };
+        silenced = x11Warnings {
+          imports = [ sshd ];
+          security.flatnix.warnHostX11Exposure = false;
+        };
+        # the warning is about flatnix's sandboxes: none without them
+        disabled =
+          lib.filter (lib.hasInfix "X11 is reachable over TCP")
+            (mkSystem {
+              imports = [ sshd ];
+              security.flatnix.enable = false;
+            }).config.warnings;
+      };
+      noisy = lib.filterAttrs (_: w: w != [ ]) quiet;
+    in
+    assert lib.assertMsg (
+      builtins.length ssh == 1
+      && lib.hasInfix "services.openssh.settings.X11Forwarding = true" (builtins.head ssh)
+      && lib.hasInfix "127.0.0.1:6010" (builtins.head ssh)
+      && lib.hasInfix "warnHostX11Exposure = false" (builtins.head ssh)
+      # the build cannot see the running host: point at the launch-time check
+      && lib.hasInfix "The launcher warns at start" (builtins.head ssh)
+      && !(lib.hasInfix "xserverArgs" (builtins.head ssh))
+    ) "eval-host-x11-tcp: X11Forwarding: ${toString ssh}";
+    assert lib.assertMsg (
+      builtins.length listen == 1
+      && lib.hasInfix "services.xserver.displayManager.xserverArgs" (builtins.head listen)
+      && !(lib.hasInfix "X11Forwarding" (builtins.head listen))
+    ) "eval-host-x11-tcp: -listen tcp: ${toString listen}";
+    assert lib.assertMsg (
+      builtins.length listenSplit == 1
+    ) "eval-host-x11-tcp: [ \"-listen\" \"inet6\" ]: ${toString listenSplit}";
+    assert lib.assertMsg (
+      builtins.length listenAfter == 1
+    ) "eval-host-x11-tcp: mkAfter [ \"-listen tcp\" ]: ${toString listenAfter}";
+    assert lib.assertMsg (
+      builtins.length listenInet == 1
+    ) "eval-host-x11-tcp: [ \"-nolisten tcp\" \"-listen inet\" ]: ${toString listenInet}";
+    assert lib.assertMsg (
+      builtins.length cliOnly == 1
+    ) "eval-host-x11-tcp: cli sandboxes only: ${toString cliOnly}";
+    assert lib.assertMsg (
+      builtins.length both == 1
+      && lib.hasInfix "X11Forwarding = true" (builtins.head both)
+      && lib.hasInfix "xserverArgs" (builtins.head both)
+    ) "eval-host-x11-tcp: both options: ${toString both}";
+    assert lib.assertMsg (noisy == { })
+      "eval-host-x11-tcp: unexpected warnings: ${
+        lib.concatStringsSep "; " (lib.mapAttrsToList (n: w: "${n}: ${toString w}") noisy)
+      }";
+    evalCheck "eval-host-x11-tcp" (builtins.head ssh);
+
   # Spawn needs a flatpak-portal with the CVE-2026-133845 fix (each fd
   # handle used once; docs/spawn.md 9.4): flatnix-spawn hands every fd the
   # portal gives it to the payload. Older portals fail the assertion; the

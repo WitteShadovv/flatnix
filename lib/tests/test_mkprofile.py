@@ -2959,6 +2959,8 @@ class DisplayPolicyLayer(unittest.TestCase):
         for ll in ("auto", "require", "off"):
             g = {"x11": {"mode": "deny", "action": "denied", "tcpWithHome": True}, "landlock": ll}
             self.assertTrue(any(ln.startswith("CHECK:") and "TCP" in ln for ln in x11_flags(g)), ll)
+            # the build cannot see the host: the line points at the launch-time check
+            self.assertTrue(any("the launcher warns at start" in ln for ln in x11_flags(g)), ll)
         self.assertFalse(any("TCP" in ln for ln in flags("denied", "deny")))
         # landlock = off with the network: a CHECK whatever the X11 policy,
         # with X11 kept or without X11 at all (security-tradeoffs.md 1.2)

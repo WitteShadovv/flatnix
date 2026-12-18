@@ -25,7 +25,9 @@
 #     portal grants a document to org.flatnix.cli.<name>, and the
 #     filtered bus hides and refuses everything else (host names, also by
 #     unique name, systemd, flatpak-session-helper, BecomeMonitor,
-#     UpdateActivationEnvironment, names outside the entry's ID).
+#     UpdateActivationEnvironment, names outside the entry's ID); a
+#     listener on an X11 TCP port: a networked entry warns at its first
+#     start in the login session only, an entry without the network never.
 #   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon (with the
 #     host's Nix configuration: nix.conf through /etc/static, a netrc only
 #     root can read left out), allowUserNamespaces (with a nested
@@ -607,6 +609,27 @@ in
               for k in ("AT_SPI_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "PULSE_SERVER"):
                   soft(k not in cenv_in, f"C2: {k}={cenv_in.get(k)!r} inside")
               alice("systemctl --user stop vmcli-standins.service")
+
+          with subtest("TCP X display: a cli entry warns once per login session"):
+              # docs/security-tradeoffs.md 2.2: something listens on an X11
+              # port; a networked entry warns at its first start only (cli
+              # tools run often), an entry without the network never
+              alice(
+                  f"{CFG['python']} -I -c 'import socket, time; s = socket.socket(); "
+                  f"s.bind((\"127.0.0.1\", 6040)); s.listen(); time.sleep(600)' >/dev/null 2>&1 &"
+              )
+              machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
+              errs = []
+              for i in range(2):
+                  ops("agent", P, [["id"]], err=f"/tmp/vmcli-x11tcp{i}.err")
+                  errs.append(sh(f"cat /tmp/vmcli-x11tcp{i}.err"))
+              soft("listens on TCP 127.0.0.1:6040 (display :40)" in errs[0], f"cli: no TCP X display warning:\n{errs[0]}")
+              soft("listens on TCP" not in errs[1], f"cli: TCP X display warning repeated:\n{errs[1]}")
+              ops("agent-offline", P, [["id"]], err="/tmp/vmcli-x11tcp-off.err")
+              off = sh("cat /tmp/vmcli-x11tcp-off.err")
+              soft("listens on TCP" not in off, f"cli without network: TCP X display warning:\n{off}")
+              sh("pkill -f '[s]ocket.*6040' || true")
+              machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
 
           with subtest("portals = true: the portals as org.flatnix.cli.pt, nothing else"):
               CID = "org.flatnix.cli.pt"
