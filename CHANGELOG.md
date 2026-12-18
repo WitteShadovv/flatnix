@@ -192,6 +192,16 @@ The first release (v1). Everything below is new.
   be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes the filter and the `CHECK`
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+- The report flags non-FHS packages that ship dynamically linked 32-bit
+  programs while their profile has no multiarch grant (`CHECK: <path> is a
+  32-bit program; without multiarch seccomp kills it (Bad system call)`).
+  It counts 32-bit ELF programs with a program interpreter, for the 32-bit
+  machine the multiarch filter adds (i386 on x86_64, 32-bit Arm on
+  aarch64); static images and relocatable objects do not count. The
+  manifest lists them in `compatPrograms`. Nothing is granted or removed
+  automatically, and a missing `CHECK` proves nothing
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+  1.3 now also says that the multiarch filter allows `modify_ldt`.
 - `security.flatnix.hardening.ioUring` (`"allow"` by default, as Flatpak),
   with `apps.<name>.ioUring` and `cli.<name>.ioUring`. With `"deny"` a
   second, flatnix-only seccomp filter (`stacked/no-io-uring.bpf`) is
@@ -819,6 +829,28 @@ Hardening against hostile packages:
   `report.json` has `spawn.defaultAccess`. `spawn.defaultAccess = "all"`
   gives an evaluation warning on NixOS and in Home Manager
   ([security-tradeoffs.md §3.3](docs/security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+- Under `x11 = "wayland-preferred"`, the launcher warns when an app gets X11
+  through `fallback-x11` although a Wayland compositor is running, because
+  the launch environment does not set `WAYLAND_DISPLAY` (or names a socket
+  that does not exist). Only `wayland-N` sockets in the runtime directory
+  that accept a connection count, so a stale socket file does not. The
+  message names the live sockets and how to import the variable into the
+  systemd or D-Bus activation environment. Under `x11 = "flatpak"` or with
+  `XDG_SESSION_TYPE=x11` it goes to the `FLATNIX_DEBUG=1` log only, and
+  the `x11:` debug line gains `live-wayland=`. Grants are unchanged
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence);
+  `run::fallback_x11` unit tests, `vm-x11-policy`).
+- An app with `allowUserNamespaces` that falls back to the raw Wayland
+  socket under `wayland.securityContext = "auto"`, because the compositor
+  has no `wp_security_context_v1`, now starts with a warning: with
+  `chroot` it can hide or forge its app ID towards compositors that
+  identify clients by `/.flatpak-info`. The app still starts. `"require"`
+  (refuse to start) and `"off"` (an explicit choice) print nothing, and a
+  Spawn sub-sandbox logs the line at debug level only. The documentation
+  now says that `"auto"` protects only where the compositor supports the
+  protocol and that `"require"`, which guarantees it, applies to every app
+  ([security-tradeoffs.md 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces),
+  2.3; a launcher unit test and `vm-wayland` on headless cage).
 - The file descriptor in `WAYLAND_SOCKET` is closed on exec on every path
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
@@ -853,6 +885,21 @@ Hardening against hostile packages:
   passes a raw compositor connection even where the context exists. Unit
   tests pin that inherited connection (kept open across exec only with
   the grant) and `"require"` without a Wayland socket.
+- The report marks every app that shares the network and has
+  `landlock = "off"` (`CHECK: landlock = off with the network`), not only
+  apps whose X11 the policy withheld. The manifest's `x11` object gains
+  `network`.
+- NixOS: evaluation warns when the configured kernel is 6.12 or later and
+  the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
+  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
+  system is not a container. Without any `lsm=` the kernel's built-in list
+  decides and nothing is said. A configured kernel older than 6.12 gets no
+  warning but a first report line,
+  `CHECK: configured kernel <version> is older than 6.12`, and `host` in
+  `report.json`; wrappers do not depend on it. Nothing switches to
+  `landlock = "require"` on its own. Home Manager cannot see the kernel;
+  the launcher's warning at each launch covers it
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in

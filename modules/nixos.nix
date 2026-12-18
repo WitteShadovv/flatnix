@@ -85,12 +85,44 @@ let
     indexes = [ "/etc/flatnix/apps.json" ];
   };
 
+  # ---------------------------------------------------------------------
+  # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
+  # IPC scoping needs Landlock ABI 6 (Linux 6.12). Report and warnings
+  # only: `auto` stays `auto` (the running kernel differs from the
+  # configured one until the reboot, and older generations boot too).
+
+  # Whether some sandbox uses Landlock: the global value (GUI apps and cli
+  # sandboxes) or an `apps.*` entry that is not "off".
+  landlockUsed =
+    ((cfg.enable || cliEnabled) && cfg.landlock != "off")
+    || (
+      cfg.enable
+      && lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues cfg.apps)
+    );
+  kernelVersion = config.boot.kernelPackages.kernel.version or null;
+  # A container runs the host's kernel, which this configuration does not set.
+  landlockKernelChecked = landlockUsed && !config.boot.isContainer && kernelVersion != null;
+  landlockOldKernel = landlockKernelChecked && lib.versionOlder kernelVersion "6.12";
+  # The kernel keeps the LAST lsm= on its command line, and NixOS renders
+  # `security.lsm` as one more lsm= in `boot.kernelParams`. With no lsm=
+  # at all, the kernel's built-in CONFIG_LSM list decides, which evaluation
+  # cannot see: no warning then.
+  lsmParams = lib.filter (lib.hasPrefix "lsm=") config.boot.kernelParams;
+  lastLsm = if lsmParams == [ ] then null else lib.last lsmParams;
+  landlockNotInLsm =
+    landlockKernelChecked
+    && !landlockOldKernel
+    && lastLsm != null
+    && !(lib.elem "landlock" (lib.splitString "," (lib.removePrefix "lsm=" lastLsm)));
+
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
     hostClosures = {
       index = [ "/etc/flatnix/host.json" ];
       fallback = cfg.hostClosureFallback;
     };
+    # report only (modules/wrap.nix reportCfg): no wrapper depends on it
+    reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
   };
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
@@ -553,6 +585,27 @@ in
             "on (${spawnWiring.unitName}.service)";
       };
     }
+    # docs/security-tradeoffs.md 1.2: only a provable misconfiguration
+    # warns. A configured kernel older than 6.12 gets a report CHECK
+    # instead (reportHost above): a warning there could only be silenced
+    # with landlock = "off", which would outlive a later kernel upgrade.
+    (mkIf landlockNotInLsm {
+      warnings = [
+        ''
+          security.flatnix: the configured kernel ${kernelVersion} has Landlock IPC
+          scoping (Linux 6.12+), but the last `lsm=` in `boot.kernelParams`
+          (${lastLsm}) leaves out `landlock`, and the kernel uses only the last
+          one. It boots without Landlock: sandboxes with landlock = "auto" lose
+          the abstract-socket and signal scopes, so apps with the network reach
+          the host's abstract unix sockets (X server, other sandboxes, legacy
+          D-Bus or IBus); sandboxes with landlock = "require", and apps with
+          x11 = "deny" and the network, refuse to start. Add "landlock" to
+          `security.lsm`, or to your own lsm= when it comes last
+          (docs/security-tradeoffs.md 1.2).
+        ''
+      ];
+    })
+
     (mkIf (cfg.enable && spawnYields) {
       warnings = [
         (spawnWiring.offWarning {

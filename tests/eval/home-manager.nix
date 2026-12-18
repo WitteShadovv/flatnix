@@ -27,7 +27,6 @@
 }:
 let
   inherit (pkgs) lib;
-  inherit (pkgs.stdenv.hostPlatform) system;
 
   calc = pkgs.gnome-calculator;
   hmUser = {
@@ -46,10 +45,10 @@ let
     extra:
     nixpkgs.lib.nixosSystem {
       modules = [
+        (import ../shared-pkgs.nix pkgs)
         self.nixosModules.default
         home-manager.nixosModules.home-manager
         {
-          nixpkgs.hostPlatform = system;
           boot.isContainer = true;
           networking.hostName = "flatnix-hm-eval";
           system.stateVersion = "26.05";

@@ -149,6 +149,10 @@ Options are under `security.flatnix`.
      play and record, with or without the option. Some Wayland compositors
      read the same file for clients without the security context. Portals,
      Spawn and compositors that use the security context are not affected.
+     Under `wayland.securityContext = "auto"` the app gets the raw socket
+     whenever the compositor lacks `wp_security_context_v1`, so on such a
+     compositor this risk applies even though the setting looks safe; the
+     launcher prints a warning at each start of the app (2.3).
      flatnix withholds the direct PipeWire socket by itself (see Default),
      so this part of the risk applies to PipeWire only when you grant the
      socket back, or when a broad grant (`host`, `host-root`) carries the
@@ -176,12 +180,26 @@ Options are under `security.flatnix`.
   Thunderbird do not grant it; some other Gecko browsers on Flathub do.
   CLI sandboxes have their own `allowUserNamespaces`; their profiles start
   empty, so a PipeWire grant there is your own and is not withheld.
+  For an app you opt in, a start on a compositor without
+  `wp_security_context_v1` under `wayland.securityContext = "auto"`
+  prints, to stderr or the journal: `flatnix-run[<app ID>]: warning:
+  allowUserNamespaces: the compositor has no Wayland security context; a
+  compromised app can hide or forge its app ID towards compositors that
+  identify clients by /.flatpak-info; set wayland.securityContext =
+  "require" to refuse`. The app still starts. Under `"off"` there is no
+  warning, because that setting already says that no app gets the
+  security context. A Spawn sub-sandbox of the app logs the same line at
+  debug level only, because the app's own start already warned.
 - **Who is affected.** By default, Gecko-based browsers and mail clients
   run without their namespace and `chroot` layers. Their seccomp filter and
   file broker still work, as on Flathub. Apps you opt in carry the risks
   above. An opted-in app that talks to PipeWire directly, instead of
   through the portals or the PulseAudio socket, loses that connection until
-  you grant the socket back.
+  you grant the socket back. Users of GNOME (mutter), Weston and other
+  compositors without `wp_security_context_v1` see the Wayland warning
+  above at every start of an opted-in app. Many of these compositors do
+  not read `/.flatpak-info` at all, so the warning names a possibility, not
+  a measured weakness of your compositor.
 - **How to decide.** flatnix requires unprivileged user namespaces on the
   host (bubblewrap needs them, and the NixOS module refuses to build
   without them), so any unsandboxed process of your user, including an
@@ -212,8 +230,19 @@ Options are under `security.flatnix`.
   security.flatnix.apps.firefox.allowUserNamespaces = true;
   # only for an app that needs neither sound nor the microphone:
   # security.flatnix.apps.firefox.permissions = [ "--nosocket=pulseaudio" ];
-  # keep wayland.securityContext at "auto" or "require"
+  # Only "require" guarantees the security context: apps refuse to start
+  # without it, so the compositor always gets the app ID from the launcher.
+  security.flatnix.wayland.securityContext = "require";
   ```
+
+  `"auto"` (the default) protects only where the compositor offers
+  `wp_security_context_v1`; elsewhere it binds the raw socket and the
+  launcher warns. `wayland.securityContext` is one setting for every app,
+  not per app: on a compositor without the protocol, `"require"` stops
+  every Wayland app from starting, not only this one. On such a compositor
+  keep `"auto"` and accept that the opted-in app can hide or forge its
+  identity towards it if the compositor reads `/.flatpak-info`, or leave
+  the option off.
 
   Also remove `host` or `host-root` grants from such an app. They carry
   the runtime directory along and are not withheld; the report's `CHECK`
@@ -242,7 +271,15 @@ Options are under `security.flatnix`.
   `userns-pipewire-regrant` and `userns-pipewire-report` check the profile,
   manifest and report. PipeWire's own `pipewire.conf` sets
   `access.socket` for `pipewire-0-manager` to `unrestricted`, which is why
-  that socket is withheld too. That every flatnix host allows unprivileged
+  that socket is withheld too. The raw-socket warning:
+  `userns_raw_socket_warning_only_for_userns_auto` in
+  `launcher/src/run/wayland.rs`, and `vm-wayland` ("allowUserNamespaces on
+  a compositor without wp_security_context_v1 (cage): auto warns"), which
+  runs the app on headless cage, a compositor without the protocol, and
+  checks that the warning appears once with the option and `"auto"`, also
+  without `FLATNIX_DEBUG`, and not without the option, with `"off"`, or
+  under sway, which has the protocol; with `"require"` the app refuses to
+  start. That every flatnix host allows unprivileged
   user namespaces: the `modules/nixos.nix` assertions on
   `security.allowUserNamespaces`, `user.max_user_namespaces` and
   `kernel.unprivileged_userns_clone`, checked by `eval-host-userns`.
@@ -284,8 +321,39 @@ Options are under `security.flatnix`.
   launch when the X11 policy withheld X11, the app has the network,
   `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
   with the network refuses to start without Landlock: `auto` acts as
-  `require` (exit 126). The report
-  marks `landlock = "off"` with a `CHECK`.
+  `require` (exit 126).
+
+  The report marks every app that shares the network and has
+  `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
+  withheld, that `CHECK` names the X server's abstract socket. An app
+  without the network gets no `CHECK`: it has its own network namespace,
+  so the host's abstract sockets are out of its reach with or without
+  Landlock.
+
+  The NixOS module also looks at the configured kernel
+  (`boot.kernelPackages`) and its kernel command line, as long as some
+  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere)
+  and the system is not a container (`boot.isContainer`, which runs the
+  host's kernel):
+  - Evaluation warns when the configured kernel is 6.12 or later and the
+    effective `lsm=` leaves out `landlock`. The effective `lsm=` is the
+    last one in `boot.kernelParams`, because the kernel keeps the last
+    value. NixOS renders `security.lsm` into one `lsm=` that comes after
+    the ones you add at the default priority, so such an `lsm=` of your
+    own is overridden while `security.lsm` is set; one added with
+    `lib.mkAfter` comes last and wins. The warning names the `lsm=` it
+    read. The fix is `landlock` in `security.lsm`, or in your own `lsm=`
+    when it comes last. With no `lsm=` at all (`security.lsm = [ ]`),
+    the kernel's built-in list decides, which the module cannot see, so
+    there is no warning.
+  - A configured kernel older than 6.12 gets no warning, because pinning
+    an LTS kernel is a normal choice and the only way to silence a
+    warning would be the weaker `landlock = "off"`. The report starts
+    with a `CHECK` line instead
+    (`CHECK: configured kernel <version> is older than 6.12: ...`).
+
+  Home Manager cannot see the kernel. There the launcher's warning at each
+  launch is the signal.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
@@ -294,14 +362,26 @@ Options are under `security.flatnix`.
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
-  Flatpak's behaviour. If you left Landlock out of `lsm=` on purpose, set
-  `landlock = "off"` to silence the warning; that accepts the risk above.
-- **How to verify.** `FLATNIX_DEBUG=1 <app>` prints
+  Flatpak's behaviour. `require` refuses to start any app (exit 126) on a
+  kernel without Landlock ABI 6, such as an older or rescue kernel or a
+  boot with Landlock left out of `lsm=`, and with a setuid `bwrap`. A
+  NixOS host keeps running its old kernel after `nixos-rebuild switch`
+  until the reboot, and you may boot an older generation, so this applies
+  to a new 6.12 kernel too until it runs. If you left Landlock out of
+  `lsm=` on purpose, set `landlock = "off"` to silence the warnings; that
+  accepts the risk above. Otherwise set `apps.<name>.landlock = "off"`
+  only for an app that needs the abstract sockets of the host or of its
+  own other instances. If it shares the network, the report then lists it
+  with a `CHECK`.
+- **How to verify.** `cat /sys/kernel/security/lsm` shows whether the
+  running kernel has Landlock enabled (`landlock` in the list), and
+  `uname -r` its version. `FLATNIX_DEBUG=1 <app>` prints
   `landlock: ABI N, scoped abstract-unix-socket,signal (...)` on stderr
-  when Landlock is in use. The dry run
+  when Landlock is in use, and `landlock: not used (<reason>)` when it is
+  not. The dry run
   (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
   shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
-  without it.
+  without it. `system.build.flatnixReport` lists the `CHECK` lines above.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
   `"require"` on hosts where you want a guarantee.
@@ -313,16 +393,24 @@ Options are under `security.flatnix`.
   scope, a second instance; no app warns), `vm-landlock-unavailable` (a
   6.12 or later kernel booted with `lsm=` without `landlock`: each launch
   warns and names `lsm=`, `landlock = "off"` does not, and the errors of
-  `require` and `x11 = "deny"` name it); the unit tests
-  `missing_cause_by_release_and_errno` and
-  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`.
+  `require` and `x11 = "deny"` name it); `eval-landlock-kernel` (the
+  evaluation warning for a 6.12 or later kernel whose last `lsm=` lacks
+  `landlock`, none for a user `lsm=` that the module's own `lsm=`
+  follows, none without any `lsm=`, none with `landlock = "off"`, and the
+  report flag instead of a warning for `linuxPackages_6_6`); the unit
+  tests `missing_cause_by_release_and_errno` and
+  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`;
+  the report lines in `lib/tests/test_mkprofile.py` (`test_report_lines`,
+  `test_landlock_off_network_report`, `test_landlock_kernel_report`).
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
 - **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
   x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
-  kernel. Four layers of an app's profile can turn this filter on:
+  kernel. The filter also allows `modify_ldt`, which every other filter
+  answers with `EPERM` (`seccomp/tests/run.sh` checks both cases). Four
+  layers of an app's profile can turn the filter on:
   - the matched Flathub entry (50 entries declare `multiarch`, mostly game
     launchers, Wine front-ends and emulators);
   - `lib/data/nix-overrides.json`;
@@ -334,18 +422,38 @@ Options are under `security.flatnix`.
   The nixpkgs package that receives it is a different binary and may be
   64-bit only. Filters for i386 hosts are not pre-generated.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
-  Flathub.
+  Flathub. Without it, seccomp kills a process at its first 32-bit system
+  call.
 - **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
   process in the sandbox can use it, a 64-bit-only one included, and so
   reach socket families that the default filter blocks, as a Flathub app
-  with `multiarch` does. For a package that runs no 32-bit code, the grant
-  only adds kernel attack surface.
+  with `multiarch` does. It can also call `modify_ldt` and edit its own
+  local descriptor table, a kernel interface that every other Flatpak
+  filter blocks. For a package that runs no 32-bit code, the grant only adds
+  kernel attack surface. The other way round, a 32-bit program that runs
+  without the filter crashes.
 - **Default.** The filter is on when a layer above grants it and no later
   layer removes it. Whenever it is on, the report says `CHECK` once for the
   app and names the layers that granted it, for example `granted by:
   flathub:org.libretro.RetroArch` or `granted by:
   flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
   records the same list as the group's `multiarch.from`.
+
+  When the filter is off for a package that is not in FHS mode, the build
+  looks for dynamically linked 32-bit programs in what the app runs: its
+  programs, the programs their wrappers start, and every ELF file of those
+  programs' own packages, within the same file and depth bounds as the
+  other program scans. It counts 32-bit ELF programs (`ET_EXEC` or
+  `ET_DYN`) for the 32-bit half of the host architecture (i386 on x86_64,
+  32-bit Arm on aarch64) that have a program interpreter. Statically
+  linked 32-bit images, such as boot ROMs and boot loader images, and
+  relocatable objects, such as boot loader modules, do not count: the app
+  does not run them as programs. For each one found, up to eight, the
+  report says `CHECK: <path> is a 32-bit program; without multiarch
+  seccomp kills it (Bad system call)`, and the manifest lists them in
+  `compatPrograms`. The search never grants the filter and never removes
+  it. FHS packages are not searched: a multi-arch root always carries
+  32-bit glibc.
 - **Who is affected.**
   - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
     for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
@@ -355,6 +463,8 @@ Options are under `security.flatnix`.
   - FHS packages with 32-bit libraries. In nixpkgs these are `steam`,
     `steam-run` when you sandbox it with `extraPackagesToWrap`, `lutris`,
     `bottles`, `immersed` and `am2rlauncher`.
+  - Packages that ship 32-bit programs and get no multiarch grant. The
+    report names them.
   - i386-only systems are not supported.
 - **How to decide.** Ask whether the package runs 32-bit programs. Steam's
   client, Wine prefixes with 32-bit Windows programs and emulators with
@@ -362,19 +472,38 @@ Options are under `security.flatnix`.
   reader or an IDE does not, even if its Flathub entry declares
   `multiarch`. Launchers such as itch, Lutris and the Wine front-ends
   download 32-bit code at run time, so the package's files alone do not
-  answer the question for them. If nothing 32-bit runs, remove the filter.
+  answer the question for them, and the build gives no hint when it finds
+  no 32-bit program. If nothing 32-bit runs, remove the multiarch grant
+  with `--disallow=multiarch`. Trying this is safe, because a wrong guess
+  fails loudly: the 32-bit program dies with `Bad system call` (`SIGSYS`,
+  exit status 159), and you add the grant back. In FHS mode the root's
+  32-bit `ldconfig` then fails harmlessly and the 64-bit one builds the
+  library cache (`mkFhsInit` in `lib/wrapPackage.nix`), so 64-bit programs
+  keep working. For a package that the report flags with `CHECK: <path>
+  is a 32-bit program`, add `--allow=multiarch` only if that program must
+  run, because the grant also turns off socket-family filtering and
+  allows `modify_ldt`.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   for every package that runs no 32-bit code, FHS or not. The `CHECK`
-  then disappears. A 32-bit program in that sandbox dies of `SIGSYS`.
+  then disappears. `apps.<name>.permissions = [ "--allow=multiarch" ]`
+  only for a flagged package whose 32-bit programs you use.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
+  [32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode);
   [Status](../README.md#status) in the README;
   [`seccomp/README.md`](../seccomp/README.md);
   [architecture.md §5.10](architecture.md#510-fhs-mode-buildfhsenv-packages).
-  Checks: `seccomp-filters`, `seccomp-behaviour`, `vm-fhs-env` (runs a
-  32-bit program); the lib checks `multiarch-report` (a package matched to
-  a Flathub entry with `multiarch` gets the `CHECK` with `flathub:<id>`,
-  `--disallow=multiarch` removes it, single-arch packages get none) and
-  `fhs-report`; the `MultiarchGrants` unit tests in
+  Checks: `seccomp-filters`; `seccomp-behaviour` (`modify_ldt` returns
+  `EPERM` without `multiarch` and follows the baseline with it);
+  `vm-fhs-env`, which runs a 32-bit program and, with
+  `--disallow=multiarch`, sees it exit with status 159 while the 64-bit
+  `ldconfig` still builds the cache; the lib checks `multiarch-report` (a
+  package matched to a Flathub entry with `multiarch` gets the `CHECK`
+  with `flathub:<id>`, `--disallow=multiarch` removes it, single-arch
+  packages get none), `compat32-report` (the `CHECK` names a dynamically
+  linked 32-bit program and does not appear with `--allow=multiarch`, for
+  a Flathub app that declares multiarch, for a static 32-bit image or in
+  FHS mode, and the profile is unchanged) and `fhs-report`; the
+  `MultiarchGrants` and `CompatPrograms` unit tests in
   `lib/tests/test_mkprofile.py`.
 
 ### 1.4 Host requirement: unprivileged user namespaces
@@ -541,16 +670,33 @@ Options are under `security.flatnix`.
   declares Wayland but needs X11 has no window on a Wayland session.
   Examples are Java apps, Python apps with Tk, the Steam client, apps that
   select X11 in their own environment, and toolkits or native libraries
-  downloaded at run time.
+  downloaded at run time. Launch environment: "the session has a Wayland
+  display" is Flatpak's test of `$WAYLAND_DISPLAY` (`wayland-0` when
+  unset). An app started from an environment without the session's
+  `WAYLAND_DISPLAY`, such as a D-Bus or systemd activation environment
+  that imported only `DISPLAY`, on a compositor whose socket is
+  `wayland-1`, gets X11 on a Wayland session (see "When the launch
+  environment does not name the session's socket" below).
 - **Default.** `wayland-preferred`. In the database snapshot, 1141 Flathub
   apps get X11 on a Wayland session under Flatpak. Under this policy the
   908 X11-only apps still do, plus those of the 233 apps with `wayland` and
   `x11` (without `fallback-x11`) that the build shows to be X11-only
   clients. With `x11 = "deny"` none do; apps with the network then need
-  Landlock (1.2).
+  Landlock (1.2). When X11 came only from `fallback-x11` while a
+  `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a connection, the app
+  keeps X11 and the launcher warns, naming the socket and how to import
+  `WAYLAND_DISPLAY`; under `x11 = "flatpak"` or `XDG_SESSION_TYPE=x11` it
+  only logs this with `FLATNIX_DEBUG=1`.
 - **Who is affected.** The report marks every app whose X11 grant was
   rewritten with `CHECK: x11 -> fallback-x11` or `CHECK: X11 removed`. Apps
   that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`.
+  Apps started from an activation environment without `WAYLAND_DISPLAY`
+  on sway, Hyprland or another compositor that listens on `wayland-1`
+  print `warning: a Wayland compositor is running (wayland-1) but
+  WAYLAND_DISPLAY is not set in this launch environment, so the app gets
+  X11 instead of Wayland ...` at each start. GNOME, KDE and other
+  compositors on `wayland-0` are not affected, because Flatpak's test
+  finds `wayland-0` without the variable.
 - **How to decide.** Read the report. Give X11 back to an app that shows no
   window with `apps.<name>.x11 = "flatpak"`. Take it from an X11-only
   client you do not trust with `apps.<name>.x11 = "deny"`, or with
@@ -584,7 +730,37 @@ Options are under `security.flatnix`.
   (without Landlock a network app under `wayland-preferred` with a local
   `DISPLAY` starts with the warning, and an `x11 = "deny"` app with the
   network exits 126); the unit test `withheld_x11_reachable` in
-  `launcher/src/run/landlock.rs`.
+  `launcher/src/run/landlock.rs`. The launch-environment warning: the
+  `run::fallback_x11` unit tests (a listening socket in a temporary
+  runtime directory counts, a stale socket file does not) and
+  `vm-x11-policy` ("X11 through fallback-x11 while sway runs: kept and
+  reported").
+
+**When the launch environment does not name the session's socket.** Whether
+the session has a Wayland display is decided as Flatpak decides it:
+`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` must be a socket, with `wayland-0` when
+`WAYLAND_DISPLAY` is unset, or `WAYLAND_SOCKET` must be set. A launch from
+an environment without `WAYLAND_DISPLAY` therefore gets X11 under
+`wayland-preferred` when the compositor's socket is not `wayland-0`. That
+happens, for example, when a D-Bus or systemd activation environment
+imported `DISPLAY` but not `WAYLAND_DISPLAY`, on sway or Hyprland, whose
+socket is usually `wayland-1`. The app then has the X11 access described
+above although the session runs Wayland. flatnix keeps the grant, because
+blocking it would leave the app with no display at all, and guessing a
+socket could pick the wrong compositor (a nested one, for example). It
+reports the case instead: when X11 was granted only through
+`fallback-x11` and a `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a
+connection, the launcher prints a warning that names the live sockets. A
+stale socket file left by a compositor that exited does not count. Under
+`x11 = "flatpak"`, and when `XDG_SESSION_TYPE=x11` (a nested compositor on
+an X11 session), the message goes to the `FLATNIX_DEBUG=1` log only. To
+fix the environment, start the app from the session, or import the
+variable into the activation environment from the compositor's start-up:
+`systemctl --user import-environment WAYLAND_DISPLAY` and
+`dbus-update-activation-environment --systemd WAYLAND_DISPLAY`. The
+check connects only to sockets in your own runtime directory, sends
+nothing and closes the connection at once; launches that have a Wayland
+display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 2.2 X11 over TCP
 
@@ -636,7 +812,8 @@ Options are under `security.flatnix`.
   shell; the security context hides all of them. Compositors that identify
   such clients by `/proc/<pid>/root/.flatpak-info` can be misled by an app
   with `allowUserNamespaces` (1.1). That identity issue does not depend on
-  the Wayland socket.
+  the privileged globals the socket offers, so it applies on GNOME and
+  Weston too.
 
   `--socket=inherit-wayland-socket` passes the compositor connection named
   by `WAYLAND_SOCKET` into the sandbox, as Flatpak does. That connection
@@ -651,7 +828,7 @@ Options are under `security.flatnix`.
   journal for apps started from the desktop:
 
   ```
-  flatnix-run: warning: compositor has no wp_security_context_v1: <app ID>
+  flatnix-run[<app ID>]: warning: compositor has no wp_security_context_v1: <app ID>
   gets the raw Wayland socket, with zwlr_screencopy_manager_v1, ...
   (see docs/security-tradeoffs.md 2.3)
   ```
@@ -667,6 +844,19 @@ Options are under `security.flatnix`.
   the warning does not name them. `"require"` does not warn, because it
   refuses to start instead. `"off"` does not warn either: the launcher
   does not query the compositor, because you chose the raw socket.
+
+  For an app with `allowUserNamespaces` (1.1), `auto` on the raw socket
+  prints a second warning, whatever globals the compositor offers:
+
+  ```
+  flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has
+  no Wayland security context; a compromised app can hide or forge its app
+  ID towards compositors that identify clients by /.flatpak-info; set
+  wayland.securityContext = "require" to refuse
+  ```
+
+  It appears once per launch; a Spawn sub-sandbox of the app logs it only
+  with `FLATNIX_DEBUG=1`. Neither warning changes what the app gets.
 - **Who is affected.** Users of compositors without
   `wp_security_context_v1`. The
   [wayland.app support table](https://wayland.app/protocols/security-context-v1)
@@ -692,7 +882,11 @@ Options are under `security.flatnix`.
   names. Switch to a compositor with `wp_security_context_v1`, set
   `"require"` (the app then does not start on that compositor), or accept
   the exposure on that compositor. The warning stops by itself once the
-  compositor supports the protocol.
+  compositor supports the protocol. The `allowUserNamespaces` warning asks
+  the same question for the app's identity: `"auto"` gives an opted-in
+  app the protection only where the compositor offers the protocol, and
+  `"require"` is a global switch that stops every Wayland app on a
+  compositor without it.
 - **Recommended.** A compositor that supports the protocol. If every
   session you use supports it:
 
@@ -700,7 +894,10 @@ Options are under `security.flatnix`.
   security.flatnix.wayland.securityContext = "require";
   ```
 
-  Everywhere else, the default `auto`.
+  Everywhere else, the default `auto`. With apps that have
+  `allowUserNamespaces` (1.1), prefer `"require"` if every compositor you
+  use supports the protocol, because only `"require"` guarantees those
+  apps the security context.
 - **Evidence.** [Same as Flatpak](flatpak-comparison.md#same-as-flatpak),
   except for the warning, which Flatpak does not print. Compositor
   support from the wayland.app pages for
@@ -720,7 +917,9 @@ Options are under `security.flatnix`.
   naming the exposed globals"). Under headless cage, `auto` binds the raw
   socket and the warning names exactly the privileged globals that the
   sandboxed `wayland-info` sees; `"require"` refuses to start without the
-  warning, and `"off"` prints nothing. Unit tests in
+  warning, and `"off"` prints nothing. "allowUserNamespaces on a
+  compositor without wp_security_context_v1 (cage): auto warns" checks the
+  second warning (1.1). Unit tests in
   `launcher/src/run/wayland.rs`: a sway-like global list produces the
   warning with its privileged globals, mutter-like and Weston lists do
   not, ordinary globals are never flagged, and the list covers every
@@ -728,7 +927,9 @@ Options are under `security.flatnix`.
   `inherit_wayland_socket_passes_the_fd_only_with_the_grant`,
   `wayland_socket_fd_closed_without_grant` and
   `require_refuses_without_a_wayland_socket` cover the inherited fd and
-  `"require"` without a Wayland socket. Not tested: the globals Wayfire
+  `"require"` without a Wayland socket;
+  `userns_raw_socket_warning_only_for_userns_auto` covers when the
+  `allowUserNamespaces` warning is printed. Not tested: the globals Wayfire
   offers, which come from the wayland.app tables.
 
 ## 3. Portals and process creation
