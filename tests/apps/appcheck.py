@@ -18,7 +18,7 @@ import json
 import os
 from typing import Any
 
-STATUS_KEYS = ("Seccomp", "Seccomp_filters", "NoNewPrivs", "CapEff", "CapPrm", "CapBnd")
+STATUS_KEYS = ("State", "Seccomp", "Seccomp_filters", "NoNewPrivs", "CapEff", "CapPrm", "CapBnd")
 NAMESPACES = ("user", "mnt", "pid", "net", "ipc", "uts", "cgroup")
 
 
@@ -117,19 +117,43 @@ def inspect(pid: int, args: argparse.Namespace, wl_ids: set[str]) -> dict[str, A
     }
     if info_text is None:
         return p
+    rt = env.get("XDG_RUNTIME_DIR", f"/run/user/{os.stat(args.home).st_uid}")
     # the session bus the process would connect to
-    bp = bus_path(env.get("DBUS_SESSION_BUS_ADDRESS"))
-    p["bus"] = {
-        "address": env.get("DBUS_SESSION_BUS_ADDRESS"),
-        "inside": ident(f"{root}{bp}") if bp else None,
-    }
+    address = env.get("DBUS_SESSION_BUS_ADDRESS")
+    bp = bus_path(address)
+    p["bus"] = {"address": address, "inside": ident(f"{root}{bp}") if bp else None}
     # the Wayland socket
     wl = env.get("WAYLAND_DISPLAY")
     if wl:
-        rt = env.get("XDG_RUNTIME_DIR", f"/run/user/{os.stat(args.home).st_uid}")
         wl_path = wl if wl.startswith("/") else f"{rt}/{wl}"
         wid = ident(f"{root}{wl_path}")
         p["wayland"] = {"display": wl, "inside": wid, "securityContext": wid in wl_ids}
+    # An environment without them (Chromium writes its process title over
+    # it): the sockets at their standard paths in the process's root,
+    # marked `guessed`.
+    for path in () if address else ("/run/flatpak/bus", f"{rt}/bus"):
+        if ident(f"{root}{path}"):
+            p["bus"] = {
+                "address": f"unix:path={path}",
+                "inside": ident(f"{root}{path}"),
+                "guessed": True,
+            }
+            break
+    if not wl:
+        try:
+            names = sorted(os.listdir(f"{root}{rt}"))
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith("wayland-") and not name.endswith(".lock"):
+                wid = ident(f"{root}{rt}/{name}")
+                p["wayland"] = {
+                    "display": name,
+                    "inside": wid,
+                    "securityContext": wid in wl_ids,
+                    "guessed": True,
+                }
+                break
     p["x11"] = "DISPLAY" in env
     p["canaries"] = {
         rel: os.path.lexists(f"{root}{args.home}/{rel}")

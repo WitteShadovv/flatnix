@@ -19,7 +19,7 @@ the host, and the guest sees the wrapper at once through the shared
   verdicts PASS, WARN, FAIL with a category, SKIP or ERROR (section 5.4).
 - Every FAIL whose cause can change between runs, and every ERROR, runs
   once more in a freshly booted VM. An app that passes on retry is WARN
-  `flaky`.
+  `flaky`. A sandbox violation (FAIL `security`) is never retried.
 - A FAIL in launch, window, alive or screenshot gets a control run of the
   same app without flatnix. The control run tells a failure flatnix caused
   apart from one the test environment caused.
@@ -224,6 +224,7 @@ entry's command name, which corroborates the ID.
 | `exit`: exits 1 before mapping | Calculator | FAIL `launch`, cause `environment` |
 | `nowindow`: runs, never maps a window | Calculator | FAIL `window`, cause `environment` |
 | `blank`: maps a single-colour window | Calculator | FAIL `blank`, cause `environment` |
+| `dialog`: maps only an error message box with the app_id `zenity` | Calculator | FAIL `window`, cause `environment`: a message box is not the app's window |
 | `x11only`: insists on X11, which a Wayland app's profile does not grant | Calculator | FAIL `launch`, cause `flatnix` |
 
 The pure parts (signatures, the proxy log parser, the Flathub comparison,
@@ -393,7 +394,7 @@ with the reason.
   attempts disagree).
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
   `wider-than-flathub`, `broad-grant`, `outside-sandbox`, `flaky`,
-  `unclean-teardown`, `old-app-id`, `foreign-window`.
+  `unclean-teardown`, `old-app-id`, `foreign-window`, `message-box`.
 - Logs are capped at 256 KiB each (head and tail kept). The merged
   `results.json` is `{schemaVersion, run: {the plan's header, the
   popular.json source and fetchedAt, start and end, counts per status},
@@ -464,7 +465,14 @@ running app, but the diagnostics are still collected. The status is
   as a keyring prompt the app asked for, is WARN `foreign-window` and is
   never taken for the app's window. Xwayland views are not checked: their
   PID is what the X client claims, from inside the sandbox's PID
-  namespace. The timeout is 60 s, 90 s when the wrapper uses
+  namespace. A view drawn by a generic message-box program (zenity, yad,
+  kdialog, xmessage and the others in `signatures.json`
+  `dialogPrograms`, by Wayland `app_id`, its last dotted part, or X11
+  `class`) is not the app's window either: an error dialog such as "the
+  installation directory could not be found" is no proof that the app
+  runs. The step goes on waiting for the app's own window. When none
+  comes, the FAIL reason quotes the message box and the screenshot shows
+  it; when one comes, the message box is WARN `message-box`. The timeout is 60 s, 90 s when the wrapper uses
   zypak, or `hints.windowTimeout`. Recorded: `shell` (`xdg_shell` or
   `xwayland`), the `app_id` or X11 `class`, the title and
   `launchToWindowMs`. No view: FAIL `window`.
@@ -493,10 +501,22 @@ running app, but the diagnostics are still collected. The status is
     `xdg-dbus-proxy` runs in the app's cgroup;
   - X6 the Wayland socket inside the sandbox is a security-context socket
     of flatnix, not sway's own socket;
+  - X5 and X6 read `DBUS_SESSION_BUS_ADDRESS` and `WAYLAND_DISPLAY` from
+    `/proc/<pid>/environ`. Chromium and Electron write their process
+    title over that area, so for them the sockets at the standard paths
+    in the process's root (`/run/flatpak/bus`, `$XDG_RUNTIME_DIR/bus`,
+    `$XDG_RUNTIME_DIR/wayland-*`) are checked instead (`guessed` in
+    `sandbox.dbus` and `sandbox.wayland`), and failing that another
+    process of the app. When no process gives either, `sandbox.unverified`
+    lists `dbus` or `wayland`;
+  - the process that drew the app's Wayland view (sway has its PID from
+    the socket) running outside the sandbox is a FAIL, whatever its
+    program;
   - a process of the app's own package running outside the sandbox is a
     FAIL; any other unsandboxed process in the cgroup but flatnix's own
     (flatnix-run, bwrap, and flatnix-spawn, the host side of the Spawn
-    portal) is WARN `outside-sandbox`.
+    portal) is WARN `outside-sandbox`. Zombies (exited processes their
+    parent has not reaped yet) are not counted.
 - **S screenshot**: `grim -g <view rect>` gives the pixel statistics of
   the view's content: blank when one colour covers more than 99 % or there
   are fewer than 8 colours. Up to 3 tries 2 s apart. Still blank: FAIL
@@ -509,8 +529,9 @@ running app, but the diagnostics are still collected. The status is
     faults and core dumps, C++ `terminate called`, Rust panics, Java
     exceptions, Chromium `FATAL:` and `GPU process isn't usable`, missing
     shared libraries, no display, Wayland protocol errors, and lines
-    starting `bwrap:` or `flatnix-run:`. The context signatures (no
-    display, `bwrap:`, `flatnix-run:`) are also quoted in the FAIL reason
+    starting `bwrap:` or `flatnix-run:`, and SDL failing to initialise.
+    The context signatures (no display, `bwrap:`, `flatnix-run:`, SDL)
+    are also quoted in the FAIL reason
     when no window appeared;
   - D2 `coredumpctl --json=short` since the launch;
   - D3 the proxy log: the app's messages the proxy's filter dropped,
@@ -530,9 +551,12 @@ running app, but the diagnostics are still collected. The status is
   after flatnix-run's `--`, in the same session. Sets `cause`.
 
 **Retries.** At the end of a shard, every FAIL except `mapping`, `profile`
-and `build` (deterministic for a given build), and every ERROR except an
-exhausted shard time budget, runs once more in a freshly booted VM. Passing
-on retry is WARN `flaky`, and the first attempt is kept in `firstAttempt`.
+and `build` (deterministic for a given build) and `security`, and every
+ERROR except an exhausted shard time budget, runs once more in a freshly
+booted VM. A sandbox violation is not retried because one is enough: a
+retry that happens to pass must not turn it into WARN `flaky` and hide it
+from the report's gate. Passing on retry is WARN `flaky`, and the first
+attempt is kept in `firstAttempt`.
 When both attempts fail and only one of the two control runs passes, the
 app also fails now and then without flatnix: `cause` is `unknown`.
 `hints.memoryMiB` applies to the retry boot (QEMU takes the last `-m`, so
@@ -705,7 +729,10 @@ Per app ID:
   `not-in-binary-cache` to `fail` (an app that came back broken); an app
   the baseline tested that is now SKIP `not-sandboxed` (flatnix stopped
   sandboxing it). An ERROR or a pass on retry (WARN `flaky`) is not a
-  regression;
+  regression. Neither is a FAIL whose control run without flatnix failed
+  too (`cause` `environment`): it is listed apart, under "New failures
+  that happen without flatnix too", and does not fail the run, so one app that breaks on its
+  own does not turn the weekly run red and freeze its baseline;
 - new warning kinds: a new signature or a new denied destination, counts
   ignored;
 - slower: `launchToWindowMs` more than twice and more than 5 s over the

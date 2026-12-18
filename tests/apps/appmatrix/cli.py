@@ -623,8 +623,9 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
             hits, _ = flathub.fetch_popular(pop["count"], fetch or flathub.http_json)
             known = {x["appId"] for x in pop["apps"]}
             run["liveTopNew"] = [h["app_id"] for h in hits if h["app_id"] not in known]
-        except OSError as e:
-            log(f"could not fetch Flathub's live list: {e}")
+        except (OSError, ValueError, KeyError) as e:
+            # a cosmetic list: never worth losing the run's results over
+            log(f"could not fetch Flathub's live list: {e!r}")
     doc = report.merge(results, run)
     diff = report.compare(baseline_doc(a.baseline), doc)
     write_json(os.path.join(out, "results.json"), doc)
@@ -653,6 +654,20 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
 # -------------------------------------------------------------------- main
 
 
+MAX_SHARDS = 16
+
+
+def shard_count(text: str) -> int:
+    """--shards: 1 to MAX_SHARDS (a typo must not start a VM job per app)."""
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 1 <= n <= MAX_SHARDS:
+        raise argparse.ArgumentTypeError(f"{n} shards: give 1 to {MAX_SHARDS}")
+    return n
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="app-matrix", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
@@ -672,7 +687,7 @@ def parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("plan", help="evaluate, apply the build gate, pack the shards")
     plan_args(p)
-    p.add_argument("--shards", type=int, default=8)
+    p.add_argument("--shards", type=shard_count, default=8, help="1 to 16 VM jobs")
     p.add_argument("--out", default="plan.json")
     p.add_argument("--github-output", help="append shards=[...] to this file")
     p.add_argument("--check", action="store_true", help="only lint apps.json against popular.json")

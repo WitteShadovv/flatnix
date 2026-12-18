@@ -195,6 +195,7 @@ class SignatureTest(unittest.TestCase):
         "wayland-protocol-error": "wl_display@1: error 1: invalid object 7",
         "bwrap": "bwrap: Can't find source path /x: No such file or directory",
         "flatnix-run": "flatnix-run: profile not found",
+        "sdl-init": "Unable to initialize SDL: x11 not available",
     }
 
     def sigs(self):
@@ -483,6 +484,24 @@ class ViewOwnerTest(unittest.TestCase):
         self.assertFalse(diag.cgroup_in_launch(self.U + "am-3-control.service\n", "am-3"))
 
 
+class DialogTest(unittest.TestCase):
+    """A window of a generic dialog program (signatures.json) is not the
+    app's own window: an error dialog is no proof that the app runs."""
+
+    def programs(self):
+        return diag.dialog_programs(common.load_json(os.path.join(HERE, "signatures.json")))
+
+    def test_dialog_program(self):
+        p = self.programs()
+        self.assertEqual(diag.dialog_program({"appId": "zenity"}, p), "zenity")
+        self.assertEqual(diag.dialog_program({"appId": None, "class": "Yad"}, p), "yad")
+        self.assertEqual(diag.dialog_program({"appId": "org.kde.kdialog"}, p), "kdialog")
+        self.assertEqual(diag.dialog_program({"class": "Xmessage"}, p), "xmessage")
+        self.assertIsNone(diag.dialog_program({"appId": "org.gnome.Zenity-like"}, p))
+        self.assertIsNone(diag.dialog_program({"appId": "steam", "class": None}, p))
+        self.assertIsNone(diag.dialog_program({}, p))
+
+
 class PixelTest(unittest.TestCase):
     def test_pixels(self):
         blank = diag.pixel_stats(ppm(40, 30, lambda x, y: (0x33, 0x66, 0x99)))
@@ -496,6 +515,15 @@ class PixelTest(unittest.TestCase):
             ppm(200, 200, lambda x, y: (x, y, 0) if x < 2 and y < 2 else (1, 1, 1)), step=1
         )
         self.assertTrue(few["blank"])
+        # 99.5 % of one colour is blank; so are a handful of colours
+        edge = diag.pixel_stats(
+            ppm(200, 100, lambda x, y: (x, 0, 0) if x < 100 and y == 0 else (1, 1, 1)), step=1
+        )
+        self.assertAlmostEqual(edge["dominantShare"], 0.995)
+        self.assertTrue(edge["blank"])
+        stripes = diag.pixel_stats(ppm(70, 10, lambda x, y: (x // 10 * 30, 0, 0)), step=1)
+        self.assertEqual(stripes["distinctColours"], 7)
+        self.assertTrue(stripes["blank"])
 
     def test_not_ppm(self):
         with self.assertRaises(ValueError):
@@ -825,6 +853,7 @@ class SandboxTest(unittest.TestCase):
             bus={"address": "unix:path=/run/user/1000/bus", "inside": "1:1"},
             wayland={"display": "wayland-1", "inside": "1:4", "securityContext": False},
             flatpakInfoAppId="org.other.App",
+            ns={"user": "u1", "mnt": "m1", "pid": "p1", "net": "n1"},
         )
         found, fails, warns = sandbox.evaluate(
             self.report(bad), "org.example.App", ["xdg-documents"], False, None, None
@@ -833,6 +862,11 @@ class SandboxTest(unittest.TestCase):
         for want in (
             "/.flatpak-info",
             "Seccomp 0",
+            "NoNewPrivs 0",
+            "CapEff 000001ffffffffff",
+            "shares the host's user namespace",
+            "shares the host's mnt namespace",
+            "shares the host's pid namespace",
             "network namespace",
             "~/.ssh/id_canary",
             "host's own bus",
@@ -840,6 +874,87 @@ class SandboxTest(unittest.TestCase):
         ):
             self.assertIn(want, text)
         self.assertEqual(warns[0]["kind"], "broad-grant")
+
+    def test_each_restriction_on_every_process(self):
+        # X1 and X2 hold for every process of the app, not only the
+        # inspected one; each field of X2 on its own is a FAIL
+        base = self.proc()["status"]
+        for field, value, want in (
+            ("Seccomp", "0", "Seccomp 0"),
+            ("Seccomp_filters", "0", "no seccomp filter"),
+            ("NoNewPrivs", "0", "NoNewPrivs 0"),
+            ("CapEff", "0000000000000400", "CapEff 0000000000000400"),
+        ):
+            child = self.proc(pid=20, comm="child", status={**base, field: value})
+            _, fails, _ = sandbox.evaluate(
+                self.report(self.proc(), child), "org.example.App", [], True, None, 10
+            )
+            self.assertEqual(len(fails), 1, field)
+            self.assertIn(f"child (20): {want}", fails[0])
+        other = self.proc(pid=20, comm="child", flatpakInfoAppId="org.other.App")
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), other), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(fails, ["/.flatpak-info names org.other.App, not org.example.App"])
+
+    def test_session_bus_without_proxy(self):
+        report = self.report(self.proc())
+        report["procs"] = [p for p in report["procs"] if p["comm"] != "xdg-dbus-proxy"]
+        _, fails, _ = sandbox.evaluate(report, "org.example.App", [], True, None, 10)
+        self.assertEqual(fails, ["a session bus without an xdg-dbus-proxy"])
+
+    def test_bus_and_wayland_of_another_process_when_unreadable(self):
+        # a process that rewrote its environment (Chromium's process title)
+        # has no readable bus address or WAYLAND_DISPLAY: X5 and X6 use
+        # another process of the app, and say so when none has them
+        blind = self.proc(bus={"address": None, "inside": None}, wayland=None)
+        raw = self.proc(
+            pid=20,
+            comm="helper",
+            wayland={"display": "wayland-1", "inside": "1:4", "securityContext": False},
+        )
+        found, fails, _ = sandbox.evaluate(
+            self.report(blind, raw), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(fails, ["connected to the compositor's own Wayland socket"])
+        self.assertEqual(found["wayland"]["pid"], 20)
+        found, fails, _ = sandbox.evaluate(
+            self.report(blind), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(fails, [])
+        self.assertEqual(found["unverified"], ["dbus", "wayland"])
+        found, _, _ = sandbox.evaluate(
+            self.report(self.proc()), "org.example.App", [], True, None, 10
+        )
+        self.assertNotIn("unverified", found)
+
+    def test_window_of_an_unsandboxed_process(self):
+        # the PID of a Wayland view comes from its socket: a window drawn by
+        # a live process outside the sandbox is a FAIL, whatever its exe
+        host = {
+            "pid": 20,
+            "comm": "electron",
+            "sandboxed": False,
+            "exe": "/nix/store/e-electron/bin/electron",
+            "status": {"State": "S (sleeping)"},
+            "ns": {"user": "u1", "mnt": "m1", "pid": "p1", "net": "n1"},
+        }
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), host), "org.example.App", [], True, "/nix/store/x-app-1", 20
+        )
+        self.assertEqual(
+            fails,
+            [
+                "the window's process runs outside the sandbox: electron (20) "
+                "/nix/store/e-electron/bin/electron"
+            ],
+        )
+        # an exited child (a zombie) is not running anywhere
+        zombie = {**host, "status": {"State": "Z (zombie)"}, "exe": None}
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), zombie), "org.example.App", [], True, "/nix/store/x-app-1", 10
+        )
+        self.assertEqual((fails, warns), ([], []))
 
     def test_raw_wayland_socket(self):
         raw = self.proc(wayland={"display": "wayland-1", "inside": "1:9", "securityContext": False})
@@ -920,6 +1035,35 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(m["status"], "fail")
         self.assertFalse(m["flaky"])
 
+    def test_retry_is_built_on_the_second_attempt(self):
+        a = R.new({"appId": "a"})
+        R.fail(a, "crashed", "its window closed")
+        R.finalize(a)
+        b = R.new({"appId": "a"})
+        R.warn(b, "stderr", signature="gtk-critical")
+        R.finalize(b)
+        m = R.merge_retry(a, b)
+        self.assertEqual([w["kind"] for w in m["warnings"]], ["stderr", "flaky"])
+        self.assertEqual(m["reasons"], [])
+
+    def test_security_fail_stands(self):
+        # a sandbox violation is never retried away: it is not flaky
+        a = R.new({"appId": "a"})
+        R.fail(a, "security", "the app's own program runs outside the sandbox")
+        R.finalize(a)
+        a["attempts"] = 1
+        self.assertFalse(R.wants_retry(a))
+        # and if a retry ran anyway (an ERROR first, a FAIL security
+        # second, or the other way round), the violation stands
+        m = R.merge_retry(a, R.finalize(R.new({"appId": "a"})))
+        self.assertEqual((m["status"], m["category"], m["flaky"]), ("fail", "security", False))
+        self.assertIn("the app's own program runs outside the sandbox", m["reasons"])
+        base = report.merge([res("a", "pass")], {})
+        cur = report.merge([m], {})
+        d = report.compare(base, cur)
+        self.assertEqual(len(d["securityNew"]), 1)
+        self.assertTrue(report.exit_status(d, cur, "never"))
+
     def test_retry_past_the_deadline_keeps_the_first_attempt(self):
         # the shard ran out of time before the retry: the first attempt's
         # FAIL stands, it does not turn into an ERROR
@@ -960,6 +1104,7 @@ class ResultTest(unittest.TestCase):
         self.assertTrue(R.wants_retry(r("fail", "window")))
         self.assertTrue(R.wants_retry(r("error", "infra", ["harness: x"])))
         self.assertFalse(R.wants_retry(r("fail", "mapping")))
+        self.assertFalse(R.wants_retry(r("fail", "security")))
         self.assertFalse(R.wants_retry(r("fail", "profile")))
         self.assertFalse(R.wants_retry(r("error", "infra", ["shard-time-budget: late"])))
         self.assertFalse(R.wants_retry(r("pass")))
@@ -1070,6 +1215,21 @@ class ReportTest(unittest.TestCase):
         d = report.compare(base, cur)
         self.assertEqual(d["regressions"], [])
         self.assertEqual(d["newWarnings"], [])
+
+    def test_failure_without_flatnix_too_is_not_a_regression(self):
+        # the control run without flatnix failed as well: the app or the
+        # test environment, not flatnix; listed, but it does not fail the run
+        base = report.merge([res("a", "warn"), res("b", "pass")], {})
+        cur = report.merge(
+            [
+                res("a", "fail", "window", cause="environment"),
+                res("b", "fail", "window", cause="flatnix"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["b"])
+        self.assertEqual([r["appId"] for r in d["environment"]], ["a"])
 
     def test_security_regression_and_errors(self):
         base = report.merge([res("a", "pass")], {})
@@ -1499,6 +1659,10 @@ class PlanTest(unittest.TestCase):
             with open(gho) as f:
                 self.assertEqual(f.read(), "shards=[1, 2]\n")  # spotify and thunderbird share one
             self.assertEqual(minischema.errors(common.load_json(out), schema("plan")), [])
+            # a typo in the shard count cannot start one VM job per app
+            for n in ("0", "17", "80"):
+                with self.assertRaises(SystemExit):
+                    quiet(cli.main, argv + ["--shards", n], nx=plan_nix())
             # --check: the table's own rules, no evaluation
             self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 0)
             bad = copy.deepcopy(PLAN_APPS)
@@ -1715,6 +1879,27 @@ class ReportCommandTest(unittest.TestCase):
         with open(self.summary) as f:
             self.assertIn("# flatnix app matrix", f.read())
         self.assertEqual(self.report("--fail-on", "never", "--max-error-share", "0.7"), 0)
+
+    def test_a_broken_live_list_does_not_lose_the_results(self):
+        def bad(url):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+        args = [
+            "report",
+            "--results",
+            os.path.join(self.tmp.name, "shards"),
+            "--plan",
+            self.plan,
+            "--out",
+            self.out,
+            "--fail-on",
+            "never",
+            "--max-error-share",
+            "0.7",
+            "--live",
+        ]
+        self.assertEqual(quiet(cli.main, args, fetch=bad), 0)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "results.json")))
 
     def test_regression_fails_the_report(self):
         base = os.path.join(self.tmp.name, "baseline")

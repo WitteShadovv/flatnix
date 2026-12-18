@@ -83,8 +83,9 @@ BUDGET_ERROR = "shard-time-budget"
 
 def wants_retry(res: dict[str, Any]) -> bool:
     """Whether a result gets a second attempt in a freshly booted VM: every
-    FAIL but the deterministic ones (mapping, profile, build) and every
-    ERROR but a shard's exhausted time budget."""
+    FAIL but the deterministic ones (mapping, profile, build) and a sandbox
+    violation (security), and every ERROR but a shard's exhausted time
+    budget."""
     if res["status"] == "fail":
         return res["category"] not in NO_RETRY
     if res["status"] == "error":
@@ -96,7 +97,15 @@ def merge_retry(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]
     """The verdict after a retry in a fresh boot: the second attempt's
     result, WARN `flaky` if it passed where the first did not, cause
     `unknown` if the two control runs disagree. A retry the shard had no
-    time left for keeps the first attempt."""
+    time left for keeps the first attempt, and so does a sandbox violation
+    in the first attempt: it stands whatever the retry shows."""
+    if first["status"] == "fail" and first.get("category") == "security":
+        out = dict(first)
+        out["attempts"] = first.get("attempts", 1) + 1
+        out["reasons"] = list(first.get("reasons") or []) + [
+            f"the retry in a fresh boot ended {second['status']}; the violation stands"
+        ]
+        return out
     if second["status"] == "error" and any(
         r.startswith(BUDGET_ERROR) for r in second.get("reasons") or []
     ):

@@ -45,6 +45,7 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
         k: []
         for k in (
             "regressions",
+            "environment",
             "securityNew",
             "improvements",
             "newWarnings",
@@ -92,7 +93,12 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
                 or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
             )
         ):
-            out["regressions"].append(row)
+            # the control run without flatnix failed too: the app or the
+            # test environment broke, not flatnix (listed, never a failed run)
+            if r.get("cause") == "environment" and not sec_now and not unsandboxed:
+                out["environment"].append(row)
+            else:
+                out["regressions"].append(row)
         elif b["status"] in ("fail", "error") and r["status"] in GOOD:
             out["improvements"].append(row)
         if r["status"] in GOOD and b["status"] in GOOD:
@@ -192,6 +198,7 @@ def _header(doc: dict[str, Any]) -> list[str]:
 CHANGES = (
     ("regressions", "Regressions"),
     ("securityNew", "New security failures"),
+    ("environment", "New failures that happen without flatnix too"),
     ("improvements", "Improvements"),
 )
 

@@ -29,8 +29,10 @@ FAIL_CATEGORIES = (
     "blank",
     "security",
 )
-# Deterministic for a given build: not retried in a fresh boot.
-NO_RETRY = ("mapping", "profile", "build")
+# Not retried in a fresh boot: deterministic for a given build, or a
+# sandbox violation (one is enough; a retry that happens to pass does not
+# make it flaky).
+NO_RETRY = ("mapping", "profile", "build", "security")
 # Worth a control run without flatnix (sets `cause`).
 CONTROL_CATEGORIES = ("launch", "window", "crashed", "blank")
 
@@ -72,6 +74,7 @@ WARNING_KINDS = (
     "unclean-teardown",
     "old-app-id",
     "foreign-window",
+    "message-box",
 )
 
 # Defaults of the per-app steps (docs/app-matrix.md 6).

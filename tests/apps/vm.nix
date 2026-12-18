@@ -123,6 +123,15 @@ let
       category = "blank";
       cause = "environment";
     };
+    # its only window is a message box (app_id zenity): no window of its own
+    dialog = {
+      hints.windowTimeout = 10;
+      expect = {
+        status = "fail";
+        category = "window";
+        cause = "environment";
+      };
+    };
     x11only.expect = {
       status = "fail";
       category = "launch";

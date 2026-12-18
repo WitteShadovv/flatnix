@@ -23,7 +23,9 @@ reference: the checks, the verdicts, the data formats, CI and fidelity.
 The weekly workflow is `.github/workflows/app-matrix.yml`. On a pull
 request, adding the label `app-matrix` runs the whole matrix on the pull
 request's merge commit; remove the label and add it again for another
-run. The label has to exist in the repository's labels. The results of
+run. The label has to exist in the repository's labels. Its 8 VM jobs
+share the account's concurrent jobs with `ci.yml`, so add it once the pull
+request's CI is green. The results of
 the first full run are in
 [`docs/app-matrix-results.md`](../../docs/app-matrix-results.md).
 

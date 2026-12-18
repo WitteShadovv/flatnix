@@ -6,7 +6,8 @@
 #
 # matrix_main(): the apps of one job (APP_MATRIX_JOB, a JSON file written by
 #   scripts/app-matrix run): each app in turn in one booted VM, then every
-#   FAIL (but mapping, profile, build) and ERROR once more in a fresh boot.
+#   FAIL (but mapping, profile, build, security) and ERROR once more in a
+#   fresh boot.
 # selftest(): the fixture apps of vm.nix with their expected verdicts (the
 #   check vm-app-matrix).
 #
@@ -27,6 +28,7 @@ AM = "/tmp/am"
 SWAYMSG = CFG["swaymsg"]
 GRIM = CFG["grim"]
 SIGS = diag.load_signatures(C.load_json(CFG["signatures"]))
+DIALOGS = diag.dialog_programs(C.load_json(CFG["signatures"]))
 # planted before every launch; visible only through a filesystem grant
 CANARIES = (".ssh/id_canary", "Documents/canary.txt", "canary-top")
 SEP = "@@APP-MATRIX@@"
@@ -120,6 +122,10 @@ def tail(path: str, n: int = 40) -> str:
         return ""
 
 
+def dialog_text(v: dict[str, Any]) -> str:
+    return f"{v.get('appId') or v.get('class')} '{(v.get('title') or '')[:120]}'"
+
+
 def exit_text(st: dict[str, str]) -> str:
     return f"{st.get('Result')}, {st.get('ExecMainCode')} status {st.get('ExecMainStatus')}"
 
@@ -148,6 +154,9 @@ class Run:
         # new views another program drew (a keyring prompt, a portal
         # dialog): never taken for the app's window
         self.foreign: dict[int, dict[str, Any]] = {}
+        # views of the launch drawn by a message-box program (zenity, yad,
+        # ...; signatures.json): an error dialog is not the app's window
+        self.dialogs: dict[int, dict[str, Any]] = {}
         self.own: set[int] = set()
 
     def new_views(self, vs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -167,6 +176,9 @@ class Run:
                 if st == 0 and not diag.cgroup_in_launch(cg, self.unit):
                     self.foreign[v["id"]] = v
                     continue
+            if v["id"] in self.dialogs or diag.dialog_program(v, DIALOGS):
+                self.dialogs[v["id"]] = v
+                continue
             self.own.add(v["id"])
             out.append(v)
         return out
@@ -323,13 +335,16 @@ def inspect(run: Run, app: dict[str, Any]) -> tuple[dict[str, Any], list[str], l
         + " ".join(f"--canary {c}" for c in CANARIES)
     )
     report = json.loads(sh(cmd))
+    # sway has a Wayland view's PID from its socket; an Xwayland view's is
+    # what the X client claims, from inside the sandbox's PID namespace
+    w = run.window or {}
     return sandbox.evaluate(
         report,
         app.get("sandboxAppId") or app["appId"],
         app["filesystems"],
         app["network"],
         app.get("appRoot"),
-        (run.window or {}).get("pid"),
+        w.get("pid") if w.get("shell") == "xdg_shell" else None,
     )
 
 
@@ -407,10 +422,15 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     try:
         run.wait_window(app["windowTimeout"])
         if run.window is None:
+            boxes = "; ".join(dialog_text(v) for v in list(run.dialogs.values())[:3])
+            only = f"; only a message box: {boxes}" if boxes else ""
             if run.exit:
-                R.fail(res, "launch", f"exited before a window: {run.exit}")
+                R.fail(res, "launch", f"exited before a window: {run.exit}{only}")
             else:
-                R.fail(res, "window", f"no window within {app['windowTimeout']} s")
+                R.fail(res, "window", f"no window within {app['windowTimeout']} s{only}")
+            if run.dialogs and ax(f"{GRIM} -t png {run.logdir}/shot.png", 60)[0] == 0:
+                if fetch(f"{run.logdir}/shot.png", rel):
+                    res["screenshot"] = f"{pre}shot.png"
         else:
             w = run.window
             res["window"] = {k: w[k] for k in ("shell", "appId", "class", "title")}
@@ -441,6 +461,13 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
                         f"{stats['distinctColours']} colours",
                     )
     finally:
+        if run.dialogs and run.window is not None:
+            R.warn(
+                res,
+                "message-box",
+                count=len(run.dialogs),
+                sample=", ".join(dialog_text(v) for v in list(run.dialogs.values())[:3]),
+            )
         if run.foreign:
             R.warn(
                 res,
