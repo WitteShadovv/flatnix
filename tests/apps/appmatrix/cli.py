@@ -18,6 +18,7 @@ import glob
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -379,6 +380,27 @@ def driver_paths(paths: list[str]) -> tuple[str, str, str]:
     return driver, script, os.path.join(db, "share", "flatnix", "flathub-permissions.json")
 
 
+def driver_argv(driver: str, script: str, out: str, timeout_s: int) -> list[str]:
+    """The driver's command line for the matrix's script. nixpkgs' driver
+    reads its global timeout (the test's 30 minutes) only from the JSON
+    configuration its wrapper passes with --config; a copy with the
+    shard's timeout is passed after it, and the last --config wins."""
+    exe = os.path.join(driver, "bin", "nixos-test-driver")
+    argv = [exe, "--test-script", script, "-o", out]
+    try:
+        with open(exe, encoding="utf-8") as f:
+            m = re.search(r"--config (/\S+\.json)", f.read())
+        conf = load_json(m.group(1)) if m else None
+    except (OSError, ValueError):
+        conf = None
+    if isinstance(conf, dict):
+        conf["global_timeout"] = int(timeout_s)
+        path = os.path.join(out, "driver-config.json")
+        write_json(path, conf)
+        argv += ["--config", path]
+    return argv
+
+
 def finish(path: str, res: dict[str, Any], env: dict[str, Any]) -> dict[str, Any]:
     t = res["times"]
     t["totalS"] = round(sum(t.get(k) or 0 for k in ("realiseS", "wrapS", "guestS")), 1)
@@ -484,9 +506,8 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX)
         wait_for_memory(VM_MEMORY_GIB + a.min_free_gib, deadline)
         log(f"starting the VM for {len(jobs)} app(s); the driver's log is {out}/driver.log")
-        argv = [f"{driver}/bin/nixos-test-driver", "--test-script", script, "-o", out]
-        # past the deadline no app starts; the retry boot may still run
-        argv += ["--global-timeout", str(int(max(600, deadline - time.time() + 1200)))]
+        # past the deadline no app starts; a retry boot already running ends
+        argv = driver_argv(driver, script, out, int(max(600, deadline - time.time() + 1200)))
         denv = {**os.environ, "APP_MATRIX_JOB": job_path}
         if a.keep:
             # the driver's shell: test_script() runs the job, the VM stays up

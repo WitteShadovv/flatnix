@@ -1476,6 +1476,36 @@ class RealiseTest(unittest.TestCase):
         self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "mapping"))
 
 
+class DriverArgvTest(unittest.TestCase):
+    def test_global_timeout_through_a_copy_of_the_config(self):
+        # nixpkgs' driver takes its global timeout only from the JSON
+        # configuration its wrapper passes (there is no --global-timeout)
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = os.path.join(tmp, "driverConfiguration.json")
+            common.write_json(conf, {"global_timeout": 1800, "test_script": "/x", "vms": {}})
+            driver = os.path.join(tmp, "driver")
+            os.makedirs(os.path.join(driver, "bin"))
+            with open(os.path.join(driver, "bin", "nixos-test-driver"), "w") as f:
+                f.write(
+                    '#! /bin/bash -e\nexec -a "$0" "/x/.nixos-test-driver-wrapped"  '
+                    f'--config {conf} --log-level info "$@"\n'
+                )
+            out = os.path.join(tmp, "out")
+            os.makedirs(out)
+            argv = cli.driver_argv(driver, "/s.py", out, 5000)
+            self.assertEqual(argv[0], os.path.join(driver, "bin", "nixos-test-driver"))
+            self.assertNotIn("--global-timeout", argv)
+            self.assertEqual(argv[argv.index("--test-script") + 1], "/s.py")
+            self.assertEqual(argv[argv.index("-o") + 1], out)
+            copy_ = common.load_json(argv[argv.index("--config") + 1])
+            self.assertEqual(copy_["global_timeout"], 5000)
+            self.assertEqual(copy_["test_script"], "/x")
+            # a wrapper without a configuration: the driver's own timeout
+            with open(os.path.join(driver, "bin", "nixos-test-driver"), "w") as f:
+                f.write('#! /bin/bash\nexec /x "$@"\n')
+            self.assertNotIn("--config", cli.driver_argv(driver, "/s.py", out, 5000))
+
+
 class ReportCommandTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
