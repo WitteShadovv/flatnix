@@ -84,6 +84,13 @@ let
     realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
     indexes = [ "/etc/flatnix/apps.json" ];
   };
+  # flatnix-migrate and the `flatnix` command (below)
+  migratePackage = appIndex.migrate [ "/etc/flatnix/apps.json" ];
+  commandPackage = appIndex.command {
+    launcher = cfg.package;
+    indexes = [ "/etc/flatnix/apps.json" ];
+    reportDirs = [ "/etc/flatnix" ];
+  };
 
   # ---------------------------------------------------------------------
   # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
@@ -145,6 +152,15 @@ let
     };
     # report only (modules/wrap.nix reportCfg): no wrapper depends on it
     reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
+    cliWrappers = lib.attrValues cliGlue.wrapped;
+    # useUserPackages puts each user's `home.path` in users.users.<n>.packages
+    homeManagerPaths = lib.mapAttrsToList (
+      _: u: builtins.unsafeDiscardStringContext (toString u.home.path)
+    ) hmUsers;
+    ownPackages = lib.optional shimOn shimPackage ++ [
+      migratePackage
+      commandPackage
+    ];
   };
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
@@ -161,8 +177,11 @@ let
   # services.dbus.packages contains `config.system.path` (dbus.nix), whose
   # members are already wrapped by the systemPackages hook. Wrapping the
   # aggregate again would re-group every unwrapped member (e.g. excluded
-  # apps) at build time, so the system profile is left alone here.
-  isSystemPath = p: lib.isDerivation p && (p.name or "") == "system-path";
+  # apps) at build time, so the system profile is left alone here. It is
+  # recognised by store path: any package can take its name.
+  isSystemPath =
+    p:
+    lib.isDerivation p && (p.name or "") == "system-path" && toString p == toString config.system.path;
   applyIf =
     enabled: ps:
     if enabled then map (p: if isSystemPath p then p else builtins.head (glue.apply [ p ])) ps else ps;
@@ -291,13 +310,18 @@ let
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
   permissionsManifest = glue.permissionsManifest hookedPackages;
   candidates = glue.unwrapped hookedPackages;
-  # NixOS `apps` entries also apply to every Home Manager user.
-  hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
+  # NixOS `apps` entries also apply to every Home Manager user. Names only
+  # (a wrapper has the name of its package): the Home Manager module's
+  # wrappers are not this module's to unwrap.
+  hmCandidates = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) (
+    lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
+  );
 
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
   # NixOS `exclude` entries also apply to every Home Manager user.
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
+  selfOptOuts = glue.selfOptOuts candidates;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
@@ -454,12 +478,8 @@ in
         "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
       };
       environment.systemPackages = [
-        (appIndex.migrate [ "/etc/flatnix/apps.json" ])
-        (appIndex.command {
-          launcher = cfg.package;
-          indexes = [ "/etc/flatnix/apps.json" ];
-          reportDirs = [ "/etc/flatnix" ];
-        })
+        migratePackage
+        commandPackage
       ];
     })
 
@@ -639,6 +659,14 @@ in
           `security.flatnix.extraPackagesToWrap` (administration tools usually
           need the system bus or devices and do not work sandboxed); add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
+        ''
+        ++ lib.optional (selfOptOuts != [ ]) ''
+          security.flatnix: these installed packages opt themselves out of
+          sandboxing (`passthru.flatnixSkip`) and run UNSANDBOXED:
+            ${lib.concatStringsSep ", " selfOptOuts}
+          The package decides this, not your configuration. Add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning, or
+          to `security.flatnix.extraPackagesToWrap` to sandbox them.
         ''
         ++ lib.optional (broadGrantApps != [ ]) ''
           security.flatnix (informational): these sandboxed apps keep a

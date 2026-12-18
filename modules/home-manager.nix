@@ -125,6 +125,16 @@ let
         gpgconf = "${config.programs.gpg.package}/bin/gpgconf";
       }
     );
+    cliWrappers = lib.attrValues cliGlue.wrapped;
+    # home.packages never holds a Home Manager environment
+    homeManagerPaths = [ ];
+    # the packages `applyPackages` appends (the `flatpak` shim,
+    # flatnix-migrate, the `flatnix` command): the last ones of the list
+    ownPackages =
+      let
+        ps = config.home.packages;
+      in
+      lib.drop (builtins.length ps - builtins.length (ownFor [ ])) ps;
   };
 
   # Diagnostics (warnings only, see wrap.nix). Only this module's own `apps`
@@ -133,6 +143,7 @@ let
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
+  selfOptOuts = glue.selfOptOuts candidates;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path: user units and autostart entries.
@@ -227,17 +238,20 @@ let
         "/etc/flatnix"
       ];
     };
+  # flatnix's own packages for a list of wrapped packages
+  ownFor =
+    wrapped:
+    lib.optional shimOn (shimFor wrapped)
+    ++ lib.optionals (cfg.enable && !insideNixOS) [
+      (migrateFor wrapped)
+      (commandFor wrapped)
+    ];
   applyPackages =
     ps:
     let
       wrapped = glue.apply ps;
     in
-    wrapped
-    ++ lib.optional shimOn (shimFor wrapped)
-    ++ lib.optionals (cfg.enable && !insideNixOS) [
-      (migrateFor wrapped)
-      (commandFor wrapped)
-    ];
+    wrapped ++ ownFor wrapped;
 in
 {
   _class = "homeManager";
@@ -428,6 +442,14 @@ in
               `security.flatnix.extraPackagesToWrap` (administration tools usually
               need the system bus or devices and do not work sandboxed); add them to
               `security.flatnix.exclude` to acknowledge and silence this warning.
+            ''
+            ++ lib.optional (selfOptOuts != [ ]) ''
+              security.flatnix: these packages in `home.packages` opt themselves out
+              of sandboxing (`passthru.flatnixSkip`) and run UNSANDBOXED:
+                ${lib.concatStringsSep ", " selfOptOuts}
+              The package decides this, not your configuration. Add them to
+              `security.flatnix.exclude` to acknowledge and silence this warning, or
+              to `security.flatnix.extraPackagesToWrap` to sandbox them.
             ''
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`

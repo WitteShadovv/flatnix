@@ -443,6 +443,10 @@ def _report_row(e, graph=None):
     row = {"package": e["name"], "pname": e.get("pname")}
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
+        # passthru.flatnixSkip of a package the configuration does not list
+        # in `exclude` (security-tradeoffs.md 5.6)
+        if e.get("selfOptOut"):
+            row["selfOptOut"] = True
         return row
     try:
         m = classify_spec(e["spec"], graph)
@@ -711,6 +715,11 @@ def _row_lines(r, spawn=None):
     availability and default access ({available, status, defaultAccess})
     or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
+    if r.get("selfOptOut"):
+        out.append(
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
+            " list it in exclude to acknowledge)"
+        )
     if r["reason"] == "home-manager-path":
         out.append(
             "    (Home Manager's packages are wrapped by its own module: see its user's"
@@ -1141,7 +1150,7 @@ def cmd_report(argv):
                 )
         if components:
             f.write(
-                "\nUnsandboxed: desktop components (package-declared signals; set"
+                "\nCHECK: Unsandboxed: desktop components (package-declared signals; set"
                 ' desktopComponents = "report-only" to sandbox them):\n'
             )
             for c in components:

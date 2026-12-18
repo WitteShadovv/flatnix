@@ -171,6 +171,38 @@ let
   # ---------------------------------------------------------------------
   # Eval-time identity rules (architecture.md 5.1). Returns null when the
   # package should be wrapped, else a reason string.
+  #
+  # A package's own attributes never make it a wrapper or Home Manager's
+  # environment (security-tradeoffs.md 5.6): any package can set
+  # `flatnixWrapped`, `unwrapped` or its name. `passthru.flatnixSkip` is
+  # still honoured, and the report and the modules flag it (selfOptOut).
+
+  outPathOf = p: builtins.unsafeDiscardStringContext (toString p);
+
+  # A wrapper this `cfg` itself makes: the result of wrapping its
+  # `unwrapped` is this very derivation. `cfg.knownWrappers` (store paths)
+  # are wrappers made elsewhere that the caller vouches for (the modules'
+  # cli sandboxes). Any other element marked flatnixWrapped is wrapped like
+  # every package; the builder then passes a real wrapper through
+  # (already-wrapped, after checking its files) and classifies a forged
+  # one as the package it is.
+  genuineWrapper =
+    cfg: p:
+    (p.flatnixWrapped or false)
+    && (
+      builtins.elem (outPathOf p) (cfg.knownWrappers or [ ])
+      || (lib.isDerivation (p.unwrapped or null) && p.drvPath == (mkWrapFn cfg p.unwrapped).drvPath)
+    );
+
+  # Home Manager's aggregate environment (its members are wrapped by the
+  # Home Manager module). `cfg.homeManagerPaths`: the store paths of the
+  # environments (the NixOS module passes every user's `home.path`);
+  # without it, the exact name.
+  isHomeManagerPath =
+    cfg: p:
+    (p.name or "") == "home-manager-path"
+    && (if cfg ? homeManagerPaths then builtins.elem (outPathOf p) cfg.homeManagerPaths else true);
+
   evalSkipReason =
     cfg: p:
     let
@@ -181,11 +213,11 @@ let
     in
     if !lib.isDerivation p then
       "not-a-derivation"
-    else if p.flatnixSkip or (p.passthru.flatnixSkip or false) then
+    else if p.flatnixSkip or (p.passthru.flatnixSkip or false) && !forced then
       "flatnixSkip"
-    else if p.flatnixWrapped or false then
+    else if genuineWrapper cfg p then
       "already-wrapped"
-    else if p.name or "" == "home-manager-path" || lib.hasPrefix "home-manager-path" (p.name or "") then
+    else if isHomeManagerPath cfg p then
       "home-manager-path"
     else if builtins.elem n userExcludes then
       "excluded"
@@ -197,6 +229,16 @@ let
       null;
 
   isForced = cfg: p: builtins.elem (lib.getName p) (map nameOf (cfg.extraPackagesToWrap or [ ]));
+
+  # A package that stays unsandboxed only because it says so
+  # (passthru.flatnixSkip), and that the configuration does not list in
+  # `exclude`. `cfg.ownPackages` (store paths): flatnix's own packages
+  # that the modules install (the `flatpak` shim, flatnix-migrate, ...).
+  isSelfOptOut =
+    cfg: p:
+    evalSkipReason cfg p == "flatnixSkip"
+    && !(builtins.elem (lib.getName p) (map nameOf (cfg.exclude or [ ])))
+    && !(builtins.elem (outPathOf p) (cfg.ownPackages or [ ]));
 
   # The overrides a wrapper sees (architecture.md 5.9): the pname entry plus
   # every entry whose key looks like an app ID.
@@ -831,6 +873,8 @@ let
           name = p.name or (toString p);
           pname = if lib.isDerivation p then lib.getName p else null;
           evalReason = skip;
+          # report CHECK (security-tradeoffs.md 5.6)
+          selfOptOut = skip == "flatnixSkip" && isSelfOptOut cfg p;
           spec =
             if skip != null then
               null
@@ -888,6 +932,8 @@ in
     reportWithSections
     builtinExcludes
     evalSkipReason
+    genuineWrapper
+    isSelfOptOut
     mkSpec
     defaultChromiumSandbox
     ;

@@ -928,8 +928,9 @@ class Plan:
         marker AND look like a flatnix wrapper: every executable, desktop
         entry and D-Bus service that is a real file of the package goes
         through a flatnix launcher. The marker alone is never trusted (a
-        package could ship it and so disable sandboxing); the primary check
-        is the eval-time passthru.flatnixWrapped."""
+        package could ship it and so disable sandboxing). Evaluation leaves
+        alone only the wrappers its own settings made (lib/wrapPackage.nix
+        genuineWrapper); every other wrapper reaches this check."""
         key = tuple(sorted(roots))
         if key in self._verified:
             return self._verified[key]

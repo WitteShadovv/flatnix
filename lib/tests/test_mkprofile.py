@@ -1542,6 +1542,74 @@ class EnvAndPaths(unittest.TestCase):
         txt, _rep = run({"landlockOldKernel": "6.6.164"})
         self.assertEqual(txt.splitlines()[1:2], [""], txt)
 
+    def test_package_opt_outs_report(self):
+        """security-tradeoffs.md 5.1, 5.6: what a package's own attributes
+        leave unsandboxed is marked CHECK. A package that opts itself out
+        (passthru.flatnixSkip) gets a CHECK on its row unless the modules
+        mark it as acknowledged (exclude) or as flatnix's own
+        (selfOptOut false); the desktop components section header starts
+        with CHECK."""
+        from unittest import mock
+
+        from flatnix_mkprofile import cli as CLI
+
+        def run(entries, rows=None):
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "out")
+                attrs = os.path.join(d, "attrs.json")
+                flatnix = {"report": entries, "spawn": None, "database": None, "sections": []}
+                with open(attrs, "w", encoding="utf-8") as f:
+                    json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+                old = os.environ.get("NIX_ATTRS_JSON_FILE")
+                os.environ["NIX_ATTRS_JSON_FILE"] = attrs
+                try:
+                    if rows is None:
+                        CLI.cmd_report([])
+                    else:
+                        with mock.patch.object(CLI, "_report_row", side_effect=rows):
+                            CLI.cmd_report([])
+                finally:
+                    if old is None:
+                        del os.environ["NIX_ATTRS_JSON_FILE"]
+                    else:
+                        os.environ["NIX_ATTRS_JSON_FILE"] = old
+                with open(os.path.join(out, "report.txt"), encoding="utf-8") as f:
+                    return f.read()
+
+        def skip(name, opt_out):
+            e = {"name": name, "pname": name.rsplit("-", 1)[0], "evalReason": "flatnixSkip"}
+            e["spec"] = None
+            if opt_out is not None:
+                e["selfOptOut"] = opt_out
+            return e
+
+        check = (
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
+            " list it in exclude to acknowledge)"
+        )
+        txt = run([skip("evil-1.0", True), skip("flatnix-migrate-1", False), skip("old-2", None)])
+        lines = txt.splitlines()
+        i = next(n for n, x in enumerate(lines) if x.startswith("evil-1.0 "))
+        self.assertEqual(lines[i + 1], check, txt)
+        self.assertEqual(txt.count("opts itself out"), 1, txt)
+
+        comp = {
+            "package": "fake-bar-1.0",
+            "pname": "fake-bar",
+            "decision": "passthrough",
+            "reason": "desktop-component",
+            "groups": [],
+            "unwrappedBins": [],
+            "unsandboxedGui": [],
+            "chromiumSandbox": [],
+            "desktopComponents": [{"owner": "fake-bar-1.0", "evidence": ["layer-shell"]}],
+            "desktopComponentsMode": "unsandboxed",
+        }
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[comp])
+        head = [x for x in txt.splitlines() if "Unsandboxed: desktop components" in x]
+        self.assertEqual(len(head), 1, txt)
+        self.assertTrue(head[0].startswith("CHECK: Unsandboxed: desktop components ("), head)
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;

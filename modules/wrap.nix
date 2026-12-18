@@ -24,6 +24,18 @@
   # Host facts for the report only (`{ landlockOldKernel; }`, modules/nixos.nix),
   # or null. Like `spawn` below, they never change a wrapper.
   reportHost ? null,
+  # The module's cli sandbox wrappers (modules/cli.nix): left alone by the
+  # hooks, compared by store path (security-tradeoffs.md 5.6).
+  cliWrappers ? [ ],
+  # The store paths of Home Manager's environments (`home.path` of every
+  # user) that the hooks leave alone, or null: the exact name
+  # `home-manager-path` (lib/wrapPackage.nix isHomeManagerPath).
+  homeManagerPaths ? null,
+  # flatnix's own packages that the module installs (the `flatpak` shim,
+  # flatnix-migrate, the `flatnix` command), which opt out of wrapping
+  # through passthru.flatnixSkip: no warning and no report CHECK for them.
+  # Read by the diagnostics and the report only, never on the apply path.
+  ownPackages ? [ ],
 }:
 let
   common = import ./common-options.nix { inherit lib pkgs; };
@@ -115,6 +127,7 @@ let
     exclude = lib.unique (map (e: if lib.isString e then e else lib.getName e) exclude);
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
+    knownWrappers = map outPathOf cliWrappers;
     fhs = { inherit (cfg.fhs) enable; };
     options = {
       inherit (cfg.hardening) readOnlyRoot;
@@ -131,7 +144,10 @@ let
       spawn = cfg.spawn.defaultAccess;
     };
     tools = checkedTools;
-  };
+  }
+  // lib.optionalAttrs (homeManagerPaths != null) { inherit homeManagerPaths; };
+
+  outPathOf = p: builtins.unsafeDiscardStringContext (toString p);
 
   # Output-specified elements (`pkgs.libressl.nc`) come back as the same
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
@@ -153,15 +169,21 @@ let
     // {
       # docs/updates.md 1 (reproducible: no current time)
       databaseAge = databaseAgeWith false;
+      # no self opt-out CHECK for flatnix's own packages
+      ownPackages = map outPathOf (ownPackages ++ [ permissionsDiffTool ]);
     };
 
-  # The original of a wrapper; anything else (including nixpkgs wrappers that
-  # carry their own `passthru.unwrapped`, e.g. mpv-with-scripts) is itself.
-  original = p: if p.flatnixWrapped or false then p.unwrapped else p;
-  # GUI wrappers; cli sandbox wrappers (`flatnixCli`, modules/cli.nix) are
+  # The original of a wrapper that these settings made; anything else
+  # (nixpkgs wrappers that carry their own `passthru.unwrapped`, e.g.
+  # mpv-with-scripts, and packages that only claim to be a flatnix wrapper)
+  # is itself.
+  isOwnWrapper = flatnixLib.genuineWrapper wrapCfg;
+  original = p: if isOwnWrapper p then p.unwrapped else p;
+  # GUI wrappers; the module's cli sandbox wrappers (modules/cli.nix) are
   # neither candidates nor wrapped GUI apps for the diagnostics.
-  isCliWrapper = p: p ? flatnixCli;
-  isGuiWrapper = p: lib.isDerivation p && (p.flatnixWrapped or false) && !(isCliWrapper p);
+  cliPaths = map outPathOf cliWrappers;
+  isCliWrapper = p: p ? flatnixCli && builtins.elem (outPathOf p) cliPaths;
+  isGuiWrapper = p: lib.isDerivation p && !(isCliWrapper p) && isOwnWrapper p;
 
   # ---------------------------------------------------------------------
   # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
@@ -474,6 +496,19 @@ let
     in
     if r.success then r.value else [ ];
 
+  # The command on PATH (passthru.flatnixSkip: never wrapped itself).
+  permissionsDiffTool =
+    pkgs.runCommand "flatnix-permissions-diff"
+      {
+        passthru.flatnixSkip = true;
+        meta.mainProgram = "flatnix-permissions-diff";
+        preferLocalBuild = true;
+      }
+      ''
+        mkdir -p $out/bin
+        ln -s ${cfg.package}/bin/flatnix-permissions-diff $out/bin/
+      '';
+
   # Editors, FHS launchers and admin tools are excluded by default but are
   # sandboxed on Flathub; these members of those categories are CLI-only or
   # not apps, so they are not worth a warning.
@@ -600,7 +635,7 @@ in
   permissionsManifest =
     packages:
     let
-      wrappers = lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages;
+      wrappers = lib.filter (p: lib.isDerivation p && (isCliWrapper p || isOwnWrapper p)) packages;
       outs =
         p:
         let
@@ -624,18 +659,7 @@ in
           --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${broadArch} \
           ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
       '';
-  # The command on PATH (passthru.flatnixSkip: never wrapped itself).
-  permissionsDiffTool =
-    pkgs.runCommand "flatnix-permissions-diff"
-      {
-        passthru.flatnixSkip = true;
-        meta.mainProgram = "flatnix-permissions-diff";
-        preferLocalBuild = true;
-      }
-      ''
-        mkdir -p $out/bin
-        ln -s ${cfg.package}/bin/flatnix-permissions-diff $out/bin/
-      '';
+  inherit permissionsDiffTool;
 
   # The function used by every `apply` hook. Identity when disabled, and for
   # every element that is not a derivation (strings, paths, mkIf leftovers).
@@ -657,6 +681,17 @@ in
   # The string entries of an `exclude` list that match no `lib.getName` of
   # `candidates` (originals), as unmatchedAppKeys.
   unmatchedExcludes = excl: unmatchedNames (lib.unique (lib.filter lib.isString excl));
+
+  # Names among `candidates` (originals) that stay unwrapped only because
+  # they say so (passthru.flatnixSkip), not listed in `exclude` and not
+  # flatnix's own (security-tradeoffs.md 5.6).
+  selfOptOuts =
+    candidates:
+    lib.unique (
+      map lib.getName (
+        lib.filter (p: lib.isDerivation p && flatnixLib.isSelfOptOut reportCfg p) candidates
+      )
+    );
 
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes.
