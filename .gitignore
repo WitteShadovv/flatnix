@@ -28,3 +28,4 @@ __pycache__/
 /launcher/fuzz/corpus/
 /launcher/fuzz/artifacts/
 /launcher/fuzz/coverage/
+/app-matrix-out/

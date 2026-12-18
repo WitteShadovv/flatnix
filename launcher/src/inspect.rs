@@ -401,6 +401,11 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         .clone()
         .or_else(|| p.match_.package.outputs.get("out").cloned())
         .unwrap_or_default();
+    // [+] What the ID shares with an installed Flatpak (security-tradeoffs.md
+    // 4.5), on stderr; run::info::info says it for the permission parts
+    if !(r.show_permissions || r.file_access.is_some()) {
+        run::info::warn_same_id_flatpak_of(p);
+    }
     let mut out = String::new();
     if !r.shows_parts() {
         let lines = [

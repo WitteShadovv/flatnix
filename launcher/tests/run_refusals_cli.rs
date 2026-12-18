@@ -581,6 +581,43 @@ fn missing_seccomp_filter_fails_closed() {
     assert!(PathBuf::from(&filters).join("devel.bpf").is_file());
 }
 
+/// A Flathub-matched app next to an installed Flatpak of the same ID: the
+/// launch goes ahead with the shared data directory, and says once what is
+/// shared (security-tradeoffs.md 4.5). An ID that only the package claims
+/// is still refused.
+#[test]
+fn same_id_as_an_installed_flatpak_warns_and_starts() {
+    let Some(e) = Env::new("sameid") else { return };
+    let quiet = e.dry(&[]);
+    assert!(quiet.status.success(), "{}", stderr(&quiet));
+    assert!(!stderr(&quiet).contains("Flatpak installed in"), "{}", stderr(&quiet));
+    std::fs::create_dir_all(e.p("fp-sys/app/org.gnome.TextEditor/current")).unwrap();
+    let o = e.dry(&[]);
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains(&format!(
+            "app ID {} is also the ID of the Flatpak installed in {}",
+            APP,
+            e.p("fp-sys")
+        )),
+        "{}",
+        err
+    );
+    assert_eq!(err.matches("Flatpak installed in").count(), 1, "{}", err);
+    // the package's own claim is refused, as before
+    e.profile(|v| {
+        v["match"]["source"] = json!("strict");
+        v["match"]["method"] = json!("own-id");
+    });
+    refused(
+        &e.dry(&[]),
+        126,
+        "belongs to the Flatpak installed in",
+        "own-id next to the Flatpak",
+    );
+}
+
 /// `options.ioUring = "deny"` (docs/security-tradeoffs.md 1.5): bwrap
 /// refuses `--seccomp` together with `--add-seccomp-fd`, so Flatpak's
 /// filter moves to `--add-seccomp-fd` as well, first, and the flatnix-only

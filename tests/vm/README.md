@@ -267,8 +267,10 @@ control then starts it by talking to the name); it is accepted after the
 owner leaves, for a service file of its own (its `Exec` runs the launcher
 with its profile), while its own first instance owns the name, and for
 `match.source = flathub` or `match.method = override` copies of the
-profile. When the bus cannot be asked, the check is skipped (fails open;
-pinned).
+profile. With no session bus to connect to, the check is skipped and the
+launch goes on without a session bus (pinned: the app's environment has no
+`DBUS_SESSION_BUS_ADDRESS` and its `/.flatpak-info` no
+`session-bus-proxy`).
 
 A user override granting `xdg-run/.flatnix` is refused with a warning, the
 dry run passes `check_bwrap_argv` (which refuses any source or destination

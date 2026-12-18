@@ -8,6 +8,8 @@
   "required": ["schemaVersion", "flatnix", "nixpkgs", "allowBuild", "apps", "shards"],
   "properties": {
     "schemaVersion": {"const": 1},
+    "created": {"type": "string"},
+    "system": {"type": "string"},
     "flatnix": {"type": "string"},
     "nixpkgs": {"type": "string"},
     "flathubDb": {"type": ["string", "null"]},
@@ -54,12 +56,14 @@
         "action": {"enum": ["test", "skip"]},
         "skip": {
           "enum": ["not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform",
-                   "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded"]
+                   "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded", "not-sandboxed"]
         },
         "reason": {"type": "string"},
         "pname": {"type": ["string", "null"]},
         "version": {"type": ["string", "null"]},
         "mainProgram": {"type": ["string", "null"]},
+        "drvPath": {"type": "string", "pattern": "^/nix/store/[^/]+\\.drv$"},
+        "outputs": {"type": "array", "items": {"type": "string"}},
         "wrapperDrv": {"type": "string", "pattern": "^/nix/store/[^/]+\\.drv$"},
         "outPath": {"type": "string", "pattern": "^/nix/store/"},
         "downloadBytes": {"type": "integer", "minimum": 0},

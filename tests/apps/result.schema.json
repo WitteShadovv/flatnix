@@ -20,7 +20,7 @@
       "description": "fail: the first step that failed; skip: the skip reason; error: infra; null otherwise",
       "enum": [null, "mapping", "profile", "build", "launch", "window", "crashed", "blank", "security", "infra",
                "not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform",
-               "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded"]
+               "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded", "not-sandboxed"]
     },
     "reasons": {"type": "array", "items": {"type": "string"}},
     "cause": {
@@ -102,7 +102,7 @@
         "additionalProperties": false,
         "required": ["kind"],
         "properties": {
-          "kind": {"enum": ["stderr", "dbus-denials", "coredump", "oom", "wider-than-flathub", "broad-grant", "outside-sandbox", "flaky", "unclean-teardown"]},
+          "kind": {"enum": ["stderr", "dbus-denials", "coredump", "oom", "wider-than-flathub", "broad-grant", "outside-sandbox", "flaky", "unclean-teardown", "old-app-id", "foreign-window", "message-box"]},
           "signature": {"type": "string"},
           "count": {"type": "integer", "minimum": 1},
           "sample": {"type": "string"},

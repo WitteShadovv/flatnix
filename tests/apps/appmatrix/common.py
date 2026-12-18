@@ -9,6 +9,10 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
+# tests/apps (this package's parent directory) and the repository
+APPS_DIR = Path(__file__).resolve().parent.parent
+REPO = APPS_DIR.parent.parent
+
 STATUSES = ("pass", "warn", "fail", "skip", "error")
 # worst first: the order of the report and of `worst()`
 STATUS_ORDER = {"fail": 0, "error": 1, "warn": 2, "pass": 3, "skip": 4}
@@ -25,8 +29,10 @@ FAIL_CATEGORIES = (
     "blank",
     "security",
 )
-# Deterministic for a given build: not retried in a fresh boot.
-NO_RETRY = ("mapping", "profile", "build")
+# Not retried in a fresh boot: deterministic for a given build, or a
+# sandbox violation (one is enough; a retry that happens to pass does not
+# make it flaky).
+NO_RETRY = ("mapping", "profile", "build", "security")
 # Worth a control run without flatnix (sets `cause`).
 CONTROL_CATEGORIES = ("launch", "window", "crashed", "blank")
 
@@ -47,6 +53,9 @@ PLAN_SKIPS = (
     "unfree-policy",
     "not-in-binary-cache",
     "build-budget-exceeded",
+    # flatnix leaves the app unsandboxed: its builtin excludes, or the
+    # wrapper build passed it through (nothing of flatnix to test)
+    "not-sandboxed",
 )
 SKIP_REASONS = CURATED_SKIPS + PLAN_SKIPS
 
@@ -63,6 +72,9 @@ WARNING_KINDS = (
     "outside-sandbox",
     "flaky",
     "unclean-teardown",
+    "old-app-id",
+    "foreign-window",
+    "message-box",
 )
 
 # Defaults of the per-app steps (docs/app-matrix.md 6).

@@ -492,7 +492,10 @@ A Flathub-matched app and the installed Flatpak of the same app share
 `~/.var/app/<appId>` and the per-app runtime directories. This is
 intended: they have the same identity. An app ID that only the package
 claims (no corroborated Flathub match, no `appId` setting) is refused
-while such a Flatpak is installed.
+while such a Flatpak is installed. When a Flathub match or an `appId`
+setting shares an installed Flatpak's ID, each launch, `flatnix-run
+--show-permissions` and `flatnix info` print one warning on stderr that
+names the installation and what the two share.
 [Trade-off 4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)
 has the entry.
 
@@ -500,15 +503,20 @@ has the entry.
 
 An app may own, and so talk to, `<appId>.*` on the session bus. flatnix
 never takes such an ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
-`org.gtk` or `org.flatnix` namespaces, or above a Flathub ID. The launch
-is refused while another program owns a bus name below the ID, or while
-the session bus would start a host program for a name below it
+`org.gtk` or `org.flatnix` namespaces, above a Flathub ID, or at or below
+a desktop shell's or compositor's bus name (`org.gnome.Shell`,
+`org.kde.KWin`, `org.kde.plasmashell` and the rest of
+`lib/data/escape-bus-names.json`). The launch is refused while another
+program owns a bus name below the ID, or while the session bus would
+start a host program for a name below it. The launcher reads the bus's
+own service directories for that (`session.conf` and what it includes),
+and a name it cannot find a readable service file for is refused too. A
+session bus that does not answer these questions stops the launch
 ([architecture.md §5.2](architecture.md#52-app-id-resolution-per-group)).
 
 Not covered:
 
-- a service that starts after the app, or whose D-Bus service file is
-  outside `$XDG_DATA_HOME`, `$XDG_DATA_DIRS` and the system profile;
+- a service outside that list that starts after the app;
 - two unmatched packages with the same `pname`, which get the same
   `org.flatnix.<pname>` ID and share its data and portal permissions.
 
