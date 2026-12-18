@@ -36,6 +36,7 @@ from .context import (
     runtime_dir_grants,
     strict_context,
     unparse_filesystem_flags,
+    verify_dbus_name,
     writable_home_grants,
     x11_fallback_applies,
     x11_grants,
@@ -617,9 +618,12 @@ class Plan:
         self.other_outputs = self.pkg.get("otherOutputs") or {}
         self.self_roots = set(self.orig.values()) | set(self.other_outputs.values())
         self.out = outputs or {}
-        self.graph = {}
-        for node in graph or []:
-            self.graph[node["path"]] = node.get("references", [])
+        if isinstance(graph, dict):
+            self.graph = graph  # already path -> references (cmd_report)
+        else:
+            self.graph = {}
+            for node in graph or []:
+                self.graph[node["path"]] = node.get("references", [])
         data = spec.get("data") or {}
         dbs = spec.get("db") or {}
         arch = (spec.get("profileDefaults") or {}).get("flatpakInfo", {}).get("arch", "x86_64")
@@ -2300,6 +2304,11 @@ class Plan:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
             multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
+        for v in (g.res or {}).get("ownIdVariants") or []:
+            # the package's own ID in another case (appid.own_id_variants):
+            # part of the app's identity, like the implicit --own=<appId>.*
+            ctx.merge(parse_finish_args([f"--own-name={v}.*"]))
+            layers.append("nix-own-id:" + v)
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
@@ -3402,6 +3411,64 @@ class Plan:
                 p = os.path.join(dirpath, fn)
                 yield os.path.relpath(p, base), p, dirpath == d
 
+    def dependency_services(self, g):
+        """Session D-Bus services of the packages that the group's own
+        store paths reference directly (the libraries it links), whose
+        names its profile does not let it reach: [{name, package}].
+
+        nixpkgs links a program against the library of a service and the
+        program talks to the host's instance (evolution and
+        evolution-data-server), where Flathub's build often bundles the
+        service and renames it under the app ID, which the app may own
+        anyway. The report says CHECK with the grant that reaches the
+        host's service; nothing is granted here. Names in the reserved
+        namespaces (appid.RESERVED_ID_NAMESPACES: portals, the bus,
+        accessibility, GLib/GTK) are the platform's, not the app's, and
+        services of indirect dependencies are left out: a library's library
+        rarely means the app uses its service. Needs the reference graph
+        and the group's permissions (empty without them)."""
+        ctx = getattr(g, "ctx", None)
+        if not self.graph or g.passthrough or not g.owners or ctx is None:
+            return []
+        own = set(self.owner_paths(g))
+        deps = set()
+        for o in own:
+            deps.update(self.graph.get(o) or ())
+        session = ctx.session_bus
+        roots = (g.app_id, "org.mpris.MediaPlayer2." + g.app_id)
+
+        def reachable(name):
+            if any(name == r or name.startswith(r + ".") for r in roots):
+                return True
+            for key, pol in session.items():
+                if pol not in ("talk", "own"):
+                    continue
+                pre = key[:-2] if key.endswith(".*") else None
+                if key == name or (pre and (name == pre or name.startswith(pre + "."))):
+                    return True
+            return False
+
+        # an aggregate references the packages of its other groups: those
+        # are apps of their own, not libraries this group links
+        deps -= own | self.other_group_owners(g)
+        out = []
+        for d in sorted(deps):
+            sdir = os.path.join(d, "share/dbus-1/services")
+            for fn in self._listdir(sdir):
+                if not fn.endswith(".service"):
+                    continue
+                try:
+                    name = KeyFile.load(os.path.join(sdir, fn)).get("D-BUS Service", "Name")
+                    verify_dbus_name(name or "")
+                except (OSError, UnicodeDecodeError, ContextError):
+                    continue
+                if name.endswith(".*") or appid_mod.reserved_namespace(name) or reachable(name):
+                    continue
+                ent = {"name": name, "package": store_name(d)}
+                if ent not in out:
+                    out.append(ent)
+        return sorted(out, key=lambda e: (e["package"], e["name"]))
+
     def name_tree_ownable(self, g, base):
         """True if the app may own every name below `base` (base.*)."""
         roots = [g.app_id, "org.mpris.MediaPlayer2." + g.app_id]
@@ -4088,6 +4155,12 @@ class Plan:
                 "systemdUnits": sorted(getattr(g, "rewritten_units", set())),
                 "autostart": [it.desktop_id for it in g.autostart],
                 "heuristicCandidates": (g.res or {}).get("heuristicCandidates", []),
+                # the package's own ID in another case, granted own
+                # (appid.own_id_variants)
+                "ownIdVariants": [] if g.passthrough else (g.res or {}).get("ownIdVariants", []),
+                # session services of directly linked packages the profile
+                # hides (report CHECK; dependency_services)
+                "dependencyServices": self.dependency_services(g),
                 "escapeGrantsDropped": [
                     d["value"]
                     for d in g.dropped

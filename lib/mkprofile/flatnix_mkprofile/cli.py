@@ -95,14 +95,18 @@ def cmd_wrap_cli(argv):
     return 0
 
 
-def classify_spec(spec):
-    plan = Plan(spec, outputs={}, graph=None, mode="classify")
+def classify_spec(spec, graph=None):
+    """The manifest of a classification. `graph`: the exported reference
+    graph (the report's), for the checks that need the references
+    (Plan.dependency_services)."""
+    plan = Plan(spec, outputs={}, graph=graph, mode="classify")
     plan.classify()
     if plan.decision == "wrapped":
         for g in plan.groups:
             if not g.passthrough:
                 g.profile_path = "<profile>"
                 src, layers, perms, _env, ctx = plan.build_permissions(g)
+                g.ctx = ctx
                 g.profile = {"match": {"source": src, "layers": layers}, "permissions": perms}
     return plan.manifest()
 
@@ -354,6 +358,8 @@ GROUP_KEYS = (
     "source",
     "desktopFiles",
     "heuristicCandidates",
+    "ownIdVariants",
+    "dependencyServices",
     "passthrough",
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
@@ -386,13 +392,13 @@ GROUP_KEYS = (
 )
 
 
-def _report_row(e):
+def _report_row(e, graph=None):
     row = {"package": e["name"], "pname": e.get("pname")}
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
         return row
     try:
-        m = classify_spec(e["spec"])
+        m = classify_spec(e["spec"], graph)
     except (BuildError, ContextError) as ex:
         row.update(decision="error", reason=str(ex), groups=[])
         return row
@@ -602,6 +608,28 @@ def runtime_dir_check(grants):
     )
 
 
+def dependency_service_checks(g):
+    """The CHECKs of a group that links packages whose session D-Bus
+    services its profile hides (Plan.dependency_services), one per package,
+    with the grant that reaches the host's service."""
+    if g.get("passthrough"):
+        return []
+    by_pkg = {}
+    for s in g.get("dependencyServices") or []:
+        by_pkg.setdefault(s["package"], []).append(s["name"])
+    key = g.get("pname")
+    if not key or "." in key:
+        key = '"{}"'.format(g["appId"])
+    return [
+        "CHECK: links {}, whose session D-Bus services its profile hides: {}; Flathub"
+        " builds often bundle such a service under the app ID. If the app needs the"
+        " host's service: apps.{}.permissions = [ {} ] (docs/troubleshooting.md)".format(
+            pkg, " ".join(names), key, " ".join(f'"--talk-name={n}"' for n in names)
+        )
+        for pkg, names in sorted(by_pkg.items())
+    ]
+
+
 def zypak_hint(spawn):
     """How the report says that zypak would keep Chromium's own sandbox:
     `chromiumSandbox = "zypak"`, or, while Spawn is not wired (docs/spawn.md
@@ -722,6 +750,13 @@ def _row_lines(r, spawn=None):
                     ",".join(g["heuristicCandidates"][:5])
                 )
             )
+        if g.get("ownIdVariants"):
+            flags.append(
+                "NOTE: may own its own ID {} (Flathub's ID differs only in case)".format(
+                    " ".join(g["ownIdVariants"])
+                )
+            )
+        flags += dependency_service_checks(g)
         if g.get("escapeGrantsDropped"):
             flags.append(
                 "CHECK: host-escape grants not applied: {}; grant them with"
@@ -838,7 +873,9 @@ def cmd_report(argv):
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     out = attrs["outputs"]["out"]
-    rows = [_report_row(e) for e in entries]
+    # the exported reference graph, as Plan keeps it (path -> references)
+    graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
+    rows = [_report_row(e, graph) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
     # entry (informational: Flatpak grants the same).
     broad = [

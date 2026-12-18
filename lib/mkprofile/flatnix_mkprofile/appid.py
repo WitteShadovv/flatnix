@@ -333,7 +333,48 @@ def parse_metainfo(path):
     return cands, launchables
 
 
-def resolve(
+def own_id_variants(db, app_id, own_ids):
+    """The IDs among `own_ids` (the package's metainfo, launchable,
+    provides and desktop IDs) that differ from `app_id` only in case.
+
+    Flathub's build sometimes rewrites an upstream ID to another case
+    (meld's org.gnome.Meld is org.gnome.meld on Flathub). The program still
+    asks the bus for the upstream ID (its GApplication ID), and D-Bus names
+    are case-sensitive, so the implicit --own=<appId>.* does not cover it.
+    The variant is the same identity in another spelling; it is refused
+    when it is (or was) a Flathub app's ID, lies above one, names a
+    reserved namespace or is no valid app ID. Other IDs the package
+    declares are never granted: they may name another program."""
+    out = []
+    low = app_id.lower()
+    for c in own_ids:
+        c = strip_desktop(c)
+        if c == app_id or c.lower() != low or c in out:
+            continue
+        if not is_valid_app_id(c) or db.known_flathub_id(c) or db.covers_flathub_id(c):
+            continue
+        if reserved_namespace(c):
+            continue
+        out.append(c)
+    return out
+
+
+def resolve(db, *, metainfo_cands, desktop_ids, **kw):
+    """`_resolve` plus `ownIdVariants`: the package's own IDs that differ
+    from the resolved app ID only in case (own_id_variants), for a Flathub
+    match or an explicit appId; [] for an ID the package chose itself or a
+    synthesized one."""
+    res = _resolve(db, metainfo_cands=metainfo_cands, desktop_ids=desktop_ids, **kw)
+    own = [c for k, c in metainfo_cands if k != "replaces"] + list(desktop_ids)
+    res["ownIdVariants"] = (
+        own_id_variants(db, res["appId"], own)
+        if res["method"] not in ("own-id", "synthesized")
+        else []
+    )
+    return res
+
+
+def _resolve(
     db,
     *,
     override_id,

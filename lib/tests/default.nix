@@ -1670,6 +1670,50 @@ let
         touch $out
       '';
 
+    # An app that links a package with a session D-Bus service its profile
+    # hides (nixpkgs evolution and evolution-data-server): the report says
+    # CHECK with the grant, the profile grants nothing, and a service of an
+    # indirect dependency or in a reserved namespace is not listed.
+    dependency-services-report =
+      let
+        svc = name: ''
+          mkdir -p $out/share/dbus-1/services
+          printf '[D-BUS Service]\nName=${name}\nExec=/bin/false\n' \
+            > $out/share/dbus-1/services/${name}.service
+        '';
+        indirect = pkgs.runCommand "fake-indirect-1.0" { } (svc "io.example.Indirect");
+        dep = pkgs.runCommand "fake-dataserver-1.0" { } (
+          svc "io.example.data.Sources5"
+          + svc "org.freedesktop.portal.Fake"
+          + ''
+            echo ${indirect} > $out/ref
+          ''
+        );
+        app = pkgs.runCommand "fake-linker-1.0" { } (
+          script "linker"
+          + desktop {
+            id = "io.example.Linker";
+            exec = "linker";
+          }
+          + ''
+            echo ${dep} > $out/ref
+          ''
+        );
+        r = fl.report { } [ app ];
+        granted = fl.report {
+          overrides.fake-linker.permissions = [ "--talk-name=io.example.data.*" ];
+        } [ app ];
+        w = fl.wrapPackage { package = app; };
+      in
+      pkgs.runCommand "flatnix-lib-dependency-services-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        grep -F 'CHECK: links fake-dataserver-1.0, whose session D-Bus services its profile hides: io.example.data.Sources5;' ${r}/report.txt
+        grep -F 'apps.fake-linker.permissions = [ "--talk-name=io.example.data.Sources5" ]' ${r}/report.txt
+        ! grep -e io.example.Indirect -e org.freedesktop.portal.Fake ${r}/report.txt
+        ! grep -F 'D-Bus services its profile hides' ${granted}/report.txt
+        jq -e '.sessionBus | has("io.example.data.Sources5") | not' ${w}/share/flatnix/io.example.Linker.profile.json
+        touch $out
+      '';
+
     # FHS report: the dropped-options CHECK, the multiarch CHECK only while
     # the root's grant is in effect (a user --disallow=multiarch removes
     # it), and a refusal for a launcher whose program cannot be told apart.
@@ -3471,7 +3515,6 @@ let
           };
       in
       pkgs.runCommand "flatnix-lib-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        set -x
         jq -e '.decision == "passthrough" and .reason == "desktop-component"' ${r fakePanel}
         # the chain from the package's own program; its own library counts in full
         jq -e '.desktopComponents.detected[0].evidence == ["Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in bin/fake-panel -> libexec/fake-panel -> lib/libfake-panel.so)"]' ${r fakePanel}
@@ -3624,7 +3667,6 @@ let
         own = ''.decision == "wrapped" and .launcherOnly and ([.groups[] | select(.launcher)] == []) and .groups[0].method == "synthesized"'';
       in
       pkgs.runCommand "flatnix-lib-launchers" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        set -x
         jq -e '.decision == "wrapped" and .launcherOnly and .groups[0].appId == "org.gnome.Calculator" and .groups[0].method == "metainfo" and .groups[0].launcher' ${r calcLauncher}
         jq -e '.groups[0].evidence[0] | test("^Exec starts gnome-calculator-[^/]*/bin/gnome-calculator \\(org.gnome.Calculator, as gnome-calculator-")' ${r calcLauncher}
         jq -e '.groups[0].evidence[1] | test("^Exec: gnome-calculator-[^/]*/bin/gnome-calculator$")' ${r calcLauncher}
@@ -3737,7 +3779,6 @@ let
       in
       pkgs.runCommand "flatnix-lib-report-launcher-trust" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${ok}/report.txt ${forged}/report.txt ${forgedEnv}/report.txt ${bars}/report.txt
-        set -x
         jq -e '.packages[0].decision == "passthrough" and .packages[0].reason == "user-launcher"' ${ok}/report.json
         jq -e '.packages[0].groups[0].evidence | index("entry of xdg.desktopEntries.notes")' ${ok}/report.json
         for f in ${forged} ${forgedEnv}; do
@@ -3786,7 +3827,6 @@ let
       in
       pkgs.runCommand "flatnix-lib-report-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
-        set -x
         grep -q "^fake-panel-1.0  *passthrough  *desktop-component$" ${r}/report.txt
         grep -q "(UNSANDBOXED desktop component with desktop entries fake-panel.desktop: Wayland layer-shell+window-management" ${r}/report.txt
         # one line per component

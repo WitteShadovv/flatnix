@@ -295,6 +295,11 @@ zypak and FHS mode add.
       "systemdUnits": [], "autostart": [],
       "heuristicCandidates": [],       // recorded only, never adopted (architecture.md 5.2),
                                        // including uncorroborated desktop/metainfo ID hits
+      "ownIdVariants": [],             // the package's own IDs that differ from appId only in case, granted
+                                       // --own-name=<ID>.* (layer nix-own-id:<ID>, architecture.md 5.2)
+      "dependencyServices": [],        // session D-Bus services of directly linked packages that the profile
+                                       // hides: [{ name, package }] (report CHECK, troubleshooting.md); needs
+                                       // the reference graph, so the classification without one lists none
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
       "escapeTrayNamesKept": [],       // tray names kept from a dropped wildcard, as NAME=POLICY (architecture.md 5.3)
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
