@@ -820,8 +820,10 @@ Hardening against hostile packages:
   `<standard_session_servicedirs/>`, in the bus's order; on NixOS also
   `services.dbus.packages`), and fail closed: a name below the ID that the
   bus can start from a service file the launcher cannot find or read, or a
-  bus that does not answer `ListNames` or `ListActivatableNames`, refuses
-  the launch. With no session bus at all the launch goes on.
+  bus that does not complete the connection (authentication, `Hello`) or
+  does not answer `ListNames` or `ListActivatableNames`, refuses the
+  launch. With no session bus to connect to (no address, no socket, nothing
+  listening) the launch goes on without a session bus.
 - A Flathub-matched app, or one with an explicit `appId`, whose ID is also
   an installed Flatpak's prints one warning per launch, and with
   `flatnix-run --show-permissions`, `--file-access` and `flatnix info`,

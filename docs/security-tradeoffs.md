@@ -1515,22 +1515,31 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   what they include, on NixOS also the `services.dbus.packages`
   directories) and the standard ones, in the bus's order. A name below
   the ID that the bus can start but whose service file the launcher cannot
-  find or read is refused too. A service that starts after the app, and
-  that is not in the escape list, is not caught. Two unmatched packages
+  find or read is refused too. The standard directories come from the
+  launcher's environment (`XDG_DATA_DIRS`, `XDG_DATA_HOME`), not from the
+  bus's (the systemd user manager's): if the two differ, the launcher can
+  take a file for the one the bus uses when the bus uses another, and the
+  bus's built-in data directory is taken to be `/usr/share`. A service that
+  starts after the app, and that is not in the escape list, is not
+  caught. Two unmatched packages
   with the same `pname` share one synthesised ID, its data and its portal
   permissions. Heuristic matches are never adopted.
 - **Default.** As described; no switch. The launch-time checks fail
-  closed: a session bus that is there but does not list its names
-  (`ListNames`, `ListActivatableNames`) stops the launch. With no session
-  bus at all the launch goes on, and the app gets no bus either.
+  closed: a session bus that takes the connection but does not complete it
+  (authentication, `Hello`) or does not list its names (`ListNames`,
+  `ListActivatableNames`) stops the launch. With no session bus to connect
+  to (no address, no socket, nothing listening) the launch goes on without
+  a session bus, so a bus that comes up later is out of the app's reach.
 - **Who is affected.** Apps without a corroborated Flathub match; the
   report marks them `CHECK`. A package whose own ID lies at or below a
   desktop shell's name gets a synthesised ID, and so a new
   `~/.var/app/<id>`; such packages are desktop components, which 5.1
   normally leaves unsandboxed. A launch can be refused when the session
   bus is unresponsive, or when the host starts a name below the ID from a
-  service file the launcher cannot read. The message names the bus name or
-  the bus error.
+  service file the launcher cannot read (or one an unreadable file or
+  service directory earlier in the bus's order may shadow). An app
+  launched while no session bus runs gets none for that run. The message
+  names the bus name or the bus error.
 - **How to decide.** Does an unmatched app hold data or portal permissions
   you rely on? Then give it a fixed ID.
 - **Recommended.** An explicit `apps.<name>.appId` for unmatched apps you
@@ -1545,8 +1554,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `launcher/src/profile_validate_tests.rs`
   (`own_ids_stay_clear_of_escape_bus_names`), `launcher/src/run/busconf.rs`
   (the configuration reader) and `launcher/src/run/portal_tests.rs` (a
-  fake session bus: errors and names without a service file refuse; the
-  service-file order).
+  fake session bus: `launch_checks_fail_closed`,
+  `bus_that_never_completes_the_handshake_refuses`,
+  `launch_checks_without_a_bus`; the service-file order,
+  `service_file_precedence`). `vm-strict` also checks that a launch with
+  no session bus to connect to gets no bus.
 
 ### 4.5 Sharing `~/.var/app/<id>` with a real Flatpak of the same ID
 

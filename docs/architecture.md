@@ -780,13 +780,22 @@ lies below the chosen ID. So flatnix checks an own ID in five ways:
   (`$XDG_RUNTIME_DIR`, `$XDG_DATA_HOME`, `$XDG_DATA_DIRS`, `/usr/share`).
   On NixOS this includes the directories of `services.dbus.packages`. As
   in the bus, a name's file in an earlier directory shadows one in a later
-  directory. A name with no readable service file counts as another
-  program's, and the launch is refused.
+  directory. A name with no service file counts as another program's, and
+  the launch is refused. So does a name whose file may be shadowed by one
+  the launcher cannot read: a service file, or a service directory that
+  cannot be listed, earlier in the bus's order (the bus may run with other
+  groups than the launcher). Entries that nothing can open, such as a
+  dangling symlink in a Flatpak export directory, are skipped, as the bus
+  skips them.
 
-Both launch-time checks fail closed: when the session bus is there but
-does not answer `ListNames` or `ListActivatableNames` (an error reply, a
-timeout, a malformed reply), the launch is refused. With no session bus to
-connect to, the launch goes on; the app then gets no session bus either.
+Both launch-time checks fail closed: when a session bus takes the
+connection but does not complete it (authentication or `Hello` fails or
+times out), or does not answer `ListNames` or `ListActivatableNames` (an
+error reply, a timeout, a malformed reply), the launch is refused. With no
+session bus to connect to (no address, no socket at the address, or
+nothing listening on it), the launch goes on without a session bus: the
+sandbox gets no bus proxy, so a bus that comes up at that address later
+stays out of the app's reach.
 
 A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
 warning in the build log). To keep the package's own ID anyway, set
