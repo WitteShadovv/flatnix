@@ -1953,7 +1953,7 @@ in
               "--filesystem=xdg-run/example:ro"
               "--filesystem=/home/alice/.local/bin"
               "--filesystem=/homework"
-              "--filesystem=/home/alice/docs:ro"
+              "--filesystem=/home/alice/notes:ro"
               "--filesystem=host-root:ro"
               "--filesystem=xdg-run/hypr"
             ];
