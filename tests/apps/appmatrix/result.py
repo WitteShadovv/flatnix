@@ -94,7 +94,16 @@ def wants_retry(res: dict[str, Any]) -> bool:
 
 def merge_retry(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
     """The verdict after a retry in a fresh boot: the second attempt's
-    result, WARN `flaky` if it passed where the first did not."""
+    result, WARN `flaky` if it passed where the first did not. A retry the
+    shard had no time left for keeps the first attempt."""
+    if second["status"] == "error" and any(
+        r.startswith(BUDGET_ERROR) for r in second.get("reasons") or []
+    ):
+        out = dict(first)
+        out["reasons"] = list(first.get("reasons") or []) + [
+            "no retry in a fresh boot: the shard ran out of time"
+        ]
+        return out
     out = dict(second)
     out["attempts"] = first.get("attempts", 1) + 1
     out["firstAttempt"] = {

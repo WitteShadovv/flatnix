@@ -154,6 +154,9 @@ json-lint:
     check-jsonschema --check-metaschema launcher/profile.schema.json tests/apps/*.schema.json
     check-jsonschema --schemafile launcher/profile.schema.json docs/examples/*.profile.json
     for s in popular apps plan result; do check-jsonschema --schemafile tests/apps/$s.schema.json tests/apps/testdata/examples/$s.json; done
+    check-jsonschema --schemafile tests/apps/popular.schema.json tests/apps/popular.json
+    check-jsonschema --schemafile tests/apps/apps.schema.json tests/apps/apps.json
+    scripts/app-matrix plan --check
 
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
 check: lint unit flake-eval
@@ -256,3 +259,31 @@ check-aliases *args:
 # just probe-parity flatpak-org.example.App.json flatnix-org.example.App.json
 probe-parity reference candidate:
     python3 -I tests/probe/compare.py --fail-on-more-permissive {{ reference }} {{ candidate }}
+
+# The app matrix (docs/app-matrix.md) for the apps named (Flathub IDs or
+# nixpkgs attributes), each in the VM of vm-app-matrix; then the report in
+# the same folder. Keep it to a few apps: the whole matrix runs in CI.
+# Needs KVM. FLATNIX_VM_LOCK: a lock file shared with other VM runs.
+app-test +apps:
+    out=app-matrix-out/$(date +%Y%m%d-%H%M%S) && \
+    scripts/app-matrix run --apps "{{ apps }}" --out "$out" --vm-lock "${FLATNIX_VM_LOCK:-}" \
+        --min-free-gib 4 --max-jobs 2 && \
+    scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
+        --fail-on never --summary /dev/null
+
+# Every app of the matrix, shard after shard (hours on a laptop; CI runs it
+# weekly, .github/workflows/app-matrix.yml).
+app-matrix shards="8":
+    out=app-matrix-out/$(date +%Y%m%d-%H%M%S) && \
+    scripts/app-matrix plan --shards {{ shards }} --out "$out/plan.json" && \
+    for k in $(seq {{ shards }}); do \
+        scripts/app-matrix run --plan "$out/plan.json" --shard "$k" --out "$out/shard-$k" \
+            --vm-lock "${FLATNIX_VM_LOCK:-}" --min-free-gib 4 --max-jobs 2 --budget-min 600; \
+    done && \
+    scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
+        --fail-on never --summary /dev/null
+
+# Refresh tests/apps/popular.json from Flathub and propose rows for new apps
+# in tests/apps/apps.json (review them before committing).
+app-matrix-update count="100":
+    scripts/app-matrix update --count {{ count }}

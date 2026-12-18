@@ -9,6 +9,10 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
+# tests/apps (this package's parent directory) and the repository
+APPS_DIR = Path(__file__).resolve().parent.parent
+REPO = APPS_DIR.parent.parent
+
 STATUSES = ("pass", "warn", "fail", "skip", "error")
 # worst first: the order of the report and of `worst()`
 STATUS_ORDER = {"fail": 0, "error": 1, "warn": 2, "pass": 3, "skip": 4}
