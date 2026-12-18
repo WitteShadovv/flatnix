@@ -1563,7 +1563,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     nixpkgs build that flatnix sandboxes with them.
   - Flatpak binds an app ID to the remote that signed the app. flatnix
     cannot, so it adopts an ID from metainfo and desktop IDs only when the
-    package's own program names corroborate it (4.4).
+    package's own program names or homepage corroborate it (4.4, 4.11).
   - Only Flathub's stable branch is covered, not flathub-beta.
 - **Default.** The vendored snapshot of the flatnix revision you use
   (`security.flatnix.database`).
@@ -1777,8 +1777,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 ### 4.4 App IDs that only the package chose
 
 - **What.** A package names its own desktop and metainfo IDs. flatnix
-  adopts a Flathub entry only when the package's program names corroborate
-  it, and never takes a Flathub app's ID as a package's own ID. It never
+  adopts a Flathub entry only when the package's program names or homepage
+  corroborate it (4.11), and never takes a Flathub app's ID as a package's own ID. It never
   takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
   `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
   does it take one whose subtree covers a desktop shell's or compositor's

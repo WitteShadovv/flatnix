@@ -61,7 +61,7 @@ Rules that hold for every profile:
 
 The builder never produces the method `heuristic`; the value is reserved.
 Heuristic and prefix matches, and desktop or metainfo ID hits that the
-package's program names do not corroborate, are only listed in
+package's program names and homepage do not corroborate, are only listed in
 `heuristicCandidates` (architecture.md §5.2).
 
 Examples of `dropped` entries: an `[Environment]` value pointing into
