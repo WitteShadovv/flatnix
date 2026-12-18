@@ -109,10 +109,10 @@ are ordered by the highest priority they contain.
   ([architecture.md §1](docs/architecture.md#1-goal-and-threat-model),
   [§5.2](docs/architecture.md#52-app-id-resolution-per-group)). (P3, L)
 - [ ] **Same-ID `~/.var/app` sharing**: documented in
-  [security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id).
-  Still open: an isolation switch, and a test of a flatnix app next to an
-  installed Flatpak of the same Flathub app ID (`vm-strict` covers only the
-  refusal of an app ID the package claims). (P3, S)
+  [security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id),
+  with a warning at launch and a `vm-strict` test of the coexistence.
+  Still open: an isolation switch (a separate data directory while a
+  Flatpak of the same ID is installed, opt-in). (P3, S)
 - [ ] **Beta-branch permissions**: scrape flathub-beta and test it
   ([`db/README.md`](db/README.md)). (P3, S)
 

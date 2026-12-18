@@ -781,6 +781,30 @@ Hardening against hostile packages:
   one (an activatable name whose service file is not the app's own). The
   report lists app IDs shared by several packages (`sharedAppIds`,
   `CHECK`).
+- App IDs that only the package chose also stay clear of the desktop
+  shells' and compositors' bus names: an ID whose subtree covers
+  `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop`, `org.kde.KWin`,
+  `org.kde.plasmashell` or another entry of
+  `lib/data/escape-bus-names.json`, or that lies below one, falls back to
+  the next own ID or `org.flatnix.<pname>`, and `flatnix-run` refuses
+  such a profile. The list is the one the host-escape grant filter uses,
+  read by the builder and the launcher from the same file. This also
+  covers a shell that starts after the app
+  ([security-tradeoffs.md 4.4](docs/security-tradeoffs.md#44-app-ids-that-only-the-package-chose)).
+- The launch-time bus checks of such IDs read the session bus's own
+  service directories (`session.conf`, its includes and
+  `<standard_session_servicedirs/>`, in the bus's order; on NixOS also
+  `services.dbus.packages`), and fail closed: a name below the ID that the
+  bus can start from a service file the launcher cannot find or read, or a
+  bus that does not answer `ListNames` or `ListActivatableNames`, refuses
+  the launch. With no session bus at all the launch goes on.
+- A Flathub-matched app, or one with an explicit `appId`, whose ID is also
+  an installed Flatpak's prints one warning per launch, and with
+  `flatnix-run --show-permissions`, `--file-access` and `flatnix info`,
+  naming what the two share (`~/.var/app/<id>`,
+  `$XDG_RUNTIME_DIR/app/<id>`, portal permissions and Flatpak override
+  restrictions). Sharing stays the default
+  ([security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)).
 - The Flatpak-compatible second bind of `xdg-*/<sub>` grants at the app's
   own XDG directories follows the export rules: the override directory and
   Flatpak's user directory are masked or refused, there is no runtime

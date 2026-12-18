@@ -1304,28 +1304,58 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   adopts a Flathub entry only when the package's program names corroborate
   it, and never takes a Flathub app's ID as a package's own ID. It never
   takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
-  `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID.
-  Unmatched apps get the strict profile under their own ID or a
-  synthesised `org.flatnix.<pname>` ID.
+  `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
+  does it take one whose subtree covers a desktop shell's or compositor's
+  bus name, or that lies below one (`org.gnome.Shell`,
+  `org.gnome.Shell.Foo`, `org.gnome.Mutter`, `org.kde.KWin`,
+  `org.kde.plasmashell`; the list is `lib/data/escape-bus-names.json`,
+  the one 4.3 uses). The package then gets its next own ID, or a
+  synthesised `org.flatnix.<pname>` ID. `flatnix-run` refuses an older or
+  hand-written profile with such an ID. Unmatched apps get the strict
+  profile.
 - **Why.** Flatpak ties an app ID to the remote that signed the app. A Nix
   package has no such binding, so its own claims need corroboration.
 - **Risk.** The app may own (and so talk to) `<appId>.*` on the session
-  bus. The launch is refused while another program owns a name below it,
-  or while the bus would start a host service for one. It is not refused
-  for a service that starts later, or whose service file is outside the
-  searched directories. Two unmatched packages with the same `pname` share
-  one synthesised ID, its data and its portal permissions. Heuristic
-  matches are never adopted.
-- **Default.** As described; no switch.
+  bus. At launch, the ID is refused while another program owns a name
+  below it, or while the bus would start a host service for one. The
+  launcher finds the bus's service files where the bus does: the
+  directories of the session bus configuration
+  (`/usr/share/dbus-1/session.conf` or `/etc/dbus-1/session.conf` and
+  what they include, on NixOS also the `services.dbus.packages`
+  directories) and the standard ones, in the bus's order. A name below
+  the ID that the bus can start but whose service file the launcher cannot
+  find or read is refused too. A service that starts after the app, and
+  that is not in the escape list, is not caught. Two unmatched packages
+  with the same `pname` share one synthesised ID, its data and its portal
+  permissions. Heuristic matches are never adopted.
+- **Default.** As described; no switch. The launch-time checks fail
+  closed: a session bus that is there but does not list its names
+  (`ListNames`, `ListActivatableNames`) stops the launch. With no session
+  bus at all the launch goes on, and the app gets no bus either.
 - **Who is affected.** Apps without a corroborated Flathub match; the
-  report marks them `CHECK`.
+  report marks them `CHECK`. A package whose own ID lies at or below a
+  desktop shell's name gets a synthesised ID, and so a new
+  `~/.var/app/<id>`; such packages are desktop components, which 5.1
+  normally leaves unsandboxed. A launch can be refused when the session
+  bus is unresponsive, or when the host starts a name below the ID from a
+  service file the launcher cannot read. The message names the bus name or
+  the bus error.
 - **How to decide.** Does an unmatched app hold data or portal permissions
   you rely on? Then give it a fixed ID.
 - **Recommended.** An explicit `apps.<name>.appId` for unmatched apps you
-  rely on.
+  rely on. It also skips the launch-time bus checks, since the ID is then
+  your choice.
 - **Evidence.** [App IDs that only the package chose](flatpak-comparison.md#app-ids-that-only-the-package-chose);
   [architecture.md §5.2](architecture.md#52-app-id-resolution-per-group).
-  Check: `vm-strict`. Unit tests in `lib/tests/test_mkprofile.py`.
+  Check: `vm-strict` ("a package-chosen app ID: foreign bus names below it
+  are refused", including a name that only a `services.dbus.packages`
+  directory provides). Unit tests: `lib/tests/test_mkprofile.py`
+  (`test_own_id_not_over_or_under_escape_bus_names`),
+  `launcher/src/profile_validate_tests.rs`
+  (`own_ids_stay_clear_of_escape_bus_names`), `launcher/src/run/busconf.rs`
+  (the configuration reader) and `launcher/src/run/portal_tests.rs` (a
+  fake session bus: errors and names without a service file refuse; the
+  service-file order).
 
 ### 4.5 Sharing `~/.var/app/<id>` with a real Flatpak of the same ID
 
@@ -1340,8 +1370,13 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** Each side can read and change what the other wrote: a
   compromised flatnix build can affect the Flatpak's data, and the other
   way round. Permissions granted through portals to one apply to the
-  other. The document portal answers from the Flatpak's metadata (6.4).
-- **Default.** Shared for Flathub-matched apps.
+  other. The restrictions of Flatpak's override files for the ID apply to
+  both. The document portal answers from the Flatpak's metadata (6.4).
+- **Default.** Shared for Flathub-matched apps and for an explicit `appId`
+  that a Flatpak also uses. Each launch, `flatnix-run --show-permissions`,
+  `--file-access` and `flatnix info` (and `flatpak info` through the shim)
+  then print one warning on stderr that names the installation and what
+  is shared. The output of `--show-permissions` itself is unchanged.
 - **Who is affected.** Users who install the same app both through Nix and
   through Flatpak.
 - **How to decide.** Install an app one way only. If you need both, give
@@ -1351,10 +1386,13 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `apps.<name>.permissions`.
 - **Recommended.** One installation per app.
 - **Evidence.** [Same app ID as an installed Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak); the
-  refusal is in `launcher/src/run/mod.rs`. Check: `vm-strict` ("an app ID
-  of an installed Flatpak is refused"). No test covers a flatnix app next
-  to an installed Flatpak of the same Flathub ID. Open items in
-  [`TODO.md`](../TODO.md): an isolation switch and that coexistence test.
+  refusal and the warning are in `launcher/src/run/mod.rs`. Check:
+  `vm-strict` ("an app ID of an installed Flatpak is refused"; "a
+  Flathub-matched app next to an installed Flatpak of the same ID": it
+  starts, uses the shared `~/.var/app/<id>` and warns once). Unit tests:
+  `launcher/tests/run_refusals_cli.rs`, `run_info_cli.rs` and
+  `shim_cli.rs`. Open item in [`TODO.md`](../TODO.md): an isolation
+  switch.
 
 ### 4.6 Flatpak override files: restrictions only, fail closed
 
