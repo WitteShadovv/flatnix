@@ -114,9 +114,13 @@ nor the microphone, add `"--nosocket=pulseaudio"`.
 Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
 `"require"` so that apps refuse to start without the security context.
 With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`. On a compositor without the protocol, `"auto"` prints a
-warning at launch that names the privileged globals (screen capture,
-clipboard, input injection and similar) the app gets on the raw socket.
+`/.flatpak-info`. Sway, Hyprland, KWin, niri, labwc, river, COSMIC and
+phoc support the context; Mutter (GNOME), Weston, Wayfire, Cage and
+gamescope do not. Set `"require"` only if every session you use supports
+it. On a compositor without the protocol, `"auto"` prints a warning at
+launch that names the privileged globals (screen capture, clipboard, input
+injection and similar) the app gets on the raw socket
+([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Gecko's content sandbox
 

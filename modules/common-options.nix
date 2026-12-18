@@ -1445,7 +1445,10 @@ in
           (screen capture, clipboard, input injection, ...) that socket
           gives the app, if it offers any (docs/security-tradeoffs.md 2.3);
           `require` refuses to start without it; `off` always binds the raw
-          socket, without a warning.
+          socket, without a warning. `require` stops every app with Wayland
+          access on compositors without the protocol (Mutter/GNOME, Weston,
+          Wayfire, Cage, gamescope) and in X11 sessions; set it only when
+          every session you use supports the protocol.
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null

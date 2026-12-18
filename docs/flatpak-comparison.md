@@ -122,10 +122,13 @@ model and its invariants.
   directories, `~/.var/app/<appId>`, the document portal and
   `--file-forwarding`.
 - The Wayland security context (`wp_security_context_v1`, engine
-  `org.flatpak`). When the compositor lacks it, flatnix falls back to the
-  raw socket, as Flatpak does, and warns when that socket offers
-  privileged globals such as screen capture or input injection.
-  `wayland.securityContext = "require"` refuses to start instead
+  `org.flatpak`). When the compositor lacks it (Mutter in GNOME, Weston,
+  Wayfire, Cage, gamescope), flatnix falls back to the raw socket, as
+  Flatpak does, and warns when that socket offers privileged globals such
+  as screen capture or input injection.
+  `wayland.securityContext = "require"` refuses to start instead.
+  `--socket=inherit-wayland-socket` passes a raw compositor connection
+  from `WAYLAND_SOCKET` into the sandbox, as in Flatpak
   ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - Broad grants. `filesystems=host` and `host-root` expose the raw session
   bus and Wayland sockets, as in Flatpak

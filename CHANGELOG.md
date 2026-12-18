@@ -784,6 +784,17 @@ Hardening against hostile packages:
   without it the launcher only warns, and that apps which keep X11 and
   have the network get only the signal scope. The recommended
   configuration adds `landlock = "require"` with its kernel requirement.
+- The Wayland security context documentation
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket),
+  the app and configuration guides, the option description) names the
+  compositors with and without `wp_security_context_v1`, says what the raw
+  socket exposes on each kind, shows how to check a session
+  (`wayland-info`, `FLATNIX_DEBUG=1`), and recommends `"require"` when
+  every session you use supports the protocol. It explains why
+  `"require"` is not the default, and that `--socket=inherit-wayland-socket`
+  passes a raw compositor connection even where the context exists. Unit
+  tests pin that inherited connection (kept open across exec only with
+  the grant) and `"require"` without a Wayland socket.
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
