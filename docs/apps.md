@@ -185,7 +185,8 @@ Two things change in the sandbox, and nothing else:
 2. The seccomp filter is the flatnix-only `nsnomount` variant of the app's
    filter (`devel-nsnomount.bpf` for Flathub's Firefox, which has
    `features=devel`). This is Flatpak's filter without its rules for
-   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`.
+   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`, and with rules that
+   refuse netfilter configuration (below).
 
 `vm-userns` checks that the `bwrap` argument list with the option is the
 same as without it, apart from `--disable-userns` and the filter file.
@@ -200,6 +201,13 @@ What the filters allow:
 | `setns` | `EPERM` | `EPERM` | `EPERM` |
 | `clone3`, the new mount API (`open_tree`, `fsopen`, `mount_setattr` and others) | `ENOSYS` | `ENOSYS` | `ENOSYS` |
 | `TIOCSTI`, `TIOCLINUX`, socket families such as `AF_PACKET`, `AF_ALG`, `AF_VSOCK` | blocked | blocked | blocked |
+| `socket(AF_NETLINK, *, NETLINK_NETFILTER)` | allowed | `EAFNOSUPPORT` | `EAFNOSUPPORT` |
+| `setsockopt` of the x_tables replace and add-counters options (iptables, ip6tables, arptables, ebtables) | allowed | `EPERM` | `EPERM` |
+| other netlink protocols (`NETLINK_ROUTE` and others), other socket options | allowed | allowed | allowed |
+
+With `multiarch` the two netfilter rows are allowed in every filter: like
+Flatpak's socket family rules, libseccomp cannot express them for the i386
+ABI and leaves them out.
 
 That is what Gecko's sandbox calls. Traced in the VM:
 
@@ -232,13 +240,18 @@ What stays as it is:
 With the option the app can create user namespaces and, in them, network,
 IPC, UTS, cgroup, pid and mount namespaces. Inside its own namespaces it
 holds capabilities, so it can reach kernel code that is otherwise closed to
-it: network configuration, netfilter and more. Such code has been a
-frequent source of local privilege escalation bugs. The mount system calls
-stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
-is not part of this surface.
+it: network configuration and more. Such code has been a frequent source
+of local privilege escalation bugs. The mount system calls stay blocked,
+so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`) is not part of
+this surface. Netfilter configuration (nf_tables through
+`NETLINK_NETFILTER`, and the x_tables socket options) is refused by the
+filter as well. Gecko's sandbox does not use it: `vm-userns` checks that
+the content processes still get their own network namespaces. Routes, addresses, links and traffic control through
+`NETLINK_ROUTE` stay reachable.
 
 This is the same surface the browser has on a desktop without any sandbox,
-minus the mount calls and the other calls Flatpak's filter blocks. flatnix
+minus the mount calls, netfilter configuration and the other calls
+Flatpak's filter blocks. flatnix
 itself needs unprivileged user namespaces on the host, so every
 unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,
