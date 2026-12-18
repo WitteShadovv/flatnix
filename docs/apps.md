@@ -767,17 +767,22 @@ have the risks.
 ## 32-bit programs outside FHS mode
 
 Outside FHS mode, an app gets the `multiarch` seccomp filter only from its
-Flathub metadata or from your `permissions`. Without that filter, seccomp
-kills a 32-bit program at its first system call, and the program dies with
-`Bad system call`.
+Flathub metadata, from flatnix's own overrides
+(`lib/data/nix-overrides.json`) or from your `permissions`. Without that
+filter, seccomp kills a 32-bit program at its first system call, and the
+program dies with `Bad system call`.
 
 The build looks for dynamically linked 32-bit programs in what each app
 runs: its programs, the programs their wrappers start, and the ELF files
-of those programs' own packages. If it finds some and the profile has no
-multiarch grant, the report says `CHECK: <path> is a 32-bit program;
-without multiarch seccomp kills it (Bad system call)` for each of them,
-up to eight. flatnix never adds the grant itself. If those programs must
-run, grant it:
+of those programs' own packages. It counts only programs whose loader is
+in the Nix store: a prebuilt program that expects `/lib/ld-linux.so.2`
+cannot start outside FHS mode at all, with or without the filter. If it
+finds some and the profile has no multiarch grant, the report says
+`CHECK: <path> is a 32-bit program; without multiarch seccomp kills it
+(Bad system call)` for each of them, up to eight. If the grant only holds
+under a condition (`--allow-if=multiarch:<condition>`), the `CHECK` says
+`multiarch is granted only if <condition>` instead. flatnix never adds
+the grant itself. If those programs must run, grant it:
 
 ```nix
 security.flatnix.apps.<name>.permissions = [ "--allow=multiarch" ];
