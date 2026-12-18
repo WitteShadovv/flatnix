@@ -998,7 +998,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   permissions (4.5). Those permissions can include grants that flatnix
   withholds (4.3). The build then warns and names the apps that have the
   option, also after an explicit `flatpakShim.enable = false`, and their
-  report `CHECK` line says that the shim is off. The warning flags a
+  report `CHECK` line says that the shim is off. Standalone Home Manager
+  with `flatpakShim.enable = null` cannot see a host `flatpak` when the
+  configuration is evaluated: the shim is built in and yields to a host
+  `flatpak` found at run time. There `flatpakShim.active` and the report
+  still say on, and the activation warning about that `flatpak` names the
+  apps instead. The warning flags a
   configuration whose launchers do not work. It does not close the route:
   a compromised flatnix app reaches a same-ID Flatpak through the shared
   data directory anyway (4.5) and, while the shim is off, through the
@@ -1090,7 +1095,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   the Spawn wiring, restart the portal unit once
   ([After changing the Spawn configuration](configuration.md#after-changing-the-spawn-configuration)).
 - **Evidence.** [The Spawn portal](configuration.md#the-spawn-portal);
-  [spawn.md §0 (D2a), §2.2, §2.4](spawn.md#22-wiring-modules). Checks:
+  [spawn.md §0, §2.2, §2.4](spawn.md#22-wiring-modules). Checks:
   `vm-spawn` ("a host process cannot use Spawn", "pass-through for
   non-flatnix callers is unchanged", identity checks),
   `vm-spawn-intercept`, `eval-spawn-modes`, `spawn-portal-conflict`,
@@ -1283,7 +1288,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     needs only the portal's own consent, not a flatnix option, and its
     permission store is shared with the same-ID Flatpak (4.5).
     DynamicLauncher needs `apps.<name>.dynamicLauncher` (3.1). While the
-    shim is off, the build warns and names the apps that have it. The
+    shim is off, the build warns and names the apps that have it (standalone
+    Home Manager with `null`: the activation warning, 3.1). The
     shim only binds these lines to the app they were written for. What
     removes the route is 4.5's recommendation: one installation per app,
     or another ID with `apps.<name>.appId`.
