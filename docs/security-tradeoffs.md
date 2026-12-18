@@ -122,8 +122,8 @@ Options are under `security.flatnix`.
   `--disable-userns`, and the app's seccomp filter is the flatnix-only
   `nsnomount` variant. It allows `clone(CLONE_NEWUSER)`, `unshare` and
   `chroot`, and keeps `mount`, `umount`, `umount2`, `pivot_root`, `setns`,
-  `clone3` and the new mount API blocked. Nothing else in the sandbox
-  changes.
+  `clone3` and the new mount API blocked. A direct PipeWire socket grant
+  is withheld (see Default); nothing else in the sandbox changes.
 - **Why.** Flatpak blocks nested user namespaces for every app. flatnix
   keeps that default and never turns the option on by itself, because no
   package signal can decide it.
@@ -139,35 +139,65 @@ Options are under `security.flatnix`.
      PipeWire (`pipewire-0`): a hidden identity is treated like a host app,
      which gets every camera, microphone and screen-cast stream without a
      portal dialog, and a forged identity is believed. PipeWire's PulseAudio
-     server uses the same check (not measured), and so do some Wayland
-     compositors for clients without the security context. Portals, Spawn
-     and compositors that use the security context are not affected.
+     server (`pipewire-pulse`, `sockets=pulseaudio`) uses the same check,
+     also measured: a hidden identity is treated as a host client, and a
+     forged one is believed. On that socket this gains nothing measurable:
+     any client of it may declare itself a sound manager
+     (`media.category=Manager`) and get full access, and every client can
+     play and record, with or without the option. Some Wayland compositors
+     read the same file for clients without the security context. Portals,
+     Spawn and compositors that use the security context are not affected.
      Under `wayland.securityContext = "auto"` the app gets the raw socket
      whenever the compositor lacks `wp_security_context_v1`, so on such a
-     compositor this risk is real even though the setting looks safe; the
+     compositor this risk applies even though the setting looks safe; the
      launcher prints a warning at each start of the app (2.3).
+     flatnix withholds the direct PipeWire socket by itself (see Default),
+     so this part of the risk applies to PipeWire only when you grant the
+     socket back, or when a broad grant (`host`, `host-root`) carries the
+     runtime directory along.
   3. Spawn requests that would join the app's namespaces (`EXPOSE_PIDS`
      for zypak, `SHARE_PIDS` for relaunches such as Steam's) are refused.
      The option together with `chromiumSandbox = "zypak"` is a build error.
-- **Default.** Off for every app. For an app you opt in, a start on a
-  compositor without `wp_security_context_v1` under
-  `wayland.securityContext = "auto"` prints, to stderr or the journal:
-  `flatnix-run: warning: allowUserNamespaces: the compositor has no Wayland
-  security context; a compromised app can hide or forge its app ID towards
-  compositors that identify clients by /.flatpak-info; set
-  wayland.securityContext = "require" to refuse`. The app still starts.
-  Under `"off"` there is no warning, because that setting already says
-  that no app gets the security context. A Spawn sub-sandbox of the app
-  logs the same line at debug level only, because the app's own start
-  already warned.
+- **Default.** Off for every app. When you turn it on, flatnix withholds
+  the direct PipeWire socket automatically: every grant of a PipeWire
+  socket in the runtime directory (`xdg-run/pipewire-*` or
+  `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
+  `pipewire-0-manager`) that the Flathub profile, flatnix's nix-overrides
+  or another generated layer makes, in any mode. A read-only grant counts
+  too, because a read-only bind does not stop `connect()`. This is the
+  generated profile layer `nix-userns:pipewire`. The profile's
+  `match.dropped`, the manifest (`userNamespacesWithheld`) and a report
+  `NOTE` name each withheld socket. The layer comes before your
+  `apps.<name>.permissions`, so an explicit
+  `--filesystem=xdg-run/pipewire-0` there grants the socket again; the
+  `NOTE` then goes away and the identity `CHECK` names the socket. The
+  PulseAudio socket is never withheld, and neither are `host` and
+  `host-root`. Gecko does not need the PipeWire socket: it plays sound
+  through the PulseAudio socket, and screen sharing and the camera go
+  through the portals (or `/dev/video*`). Flathub's Firefox, LibreWolf and
+  Thunderbird do not grant it; some other Gecko browsers on Flathub do.
+  CLI sandboxes have their own `allowUserNamespaces`; their profiles start
+  empty, so a PipeWire grant there is your own and is not withheld.
+  For an app you opt in, a start on a compositor without
+  `wp_security_context_v1` under `wayland.securityContext = "auto"`
+  prints, to stderr or the journal: `flatnix-run: warning:
+  allowUserNamespaces: the compositor has no Wayland security context; a
+  compromised app can hide or forge its app ID towards compositors that
+  identify clients by /.flatpak-info; set wayland.securityContext =
+  "require" to refuse`. The app still starts. Under `"off"` there is no
+  warning, because that setting already says that no app gets the
+  security context. A Spawn sub-sandbox of the app logs the same line at
+  debug level only, because the app's own start already warned.
 - **Who is affected.** By default, Gecko-based browsers and mail clients
   run without their namespace and `chroot` layers. Their seccomp filter and
   file broker still work, as on Flathub. Apps you opt in carry the risks
-  above. Users of GNOME (mutter), Weston and other compositors without
-  `wp_security_context_v1` see the warning above at every start of an
-  opted-in app. Many of these compositors do not read `/.flatpak-info` at
-  all, so the warning names a possibility, not a measured weakness of
-  your compositor.
+  above. An opted-in app that talks to PipeWire directly, instead of
+  through the portals or the PulseAudio socket, loses that connection until
+  you grant the socket back. Users of GNOME (mutter), Weston and other
+  compositors without `wp_security_context_v1` see the Wayland warning
+  above at every start of an opted-in app. Many of these compositors do
+  not read `/.flatpak-info` at all, so the warning names a possibility, not
+  a measured weakness of your compositor.
 - **How to decide.** flatnix requires unprivileged user namespaces on the
   host (bubblewrap needs them, and the NixOS module refuses to build
   without them), so any unsandboxed process of your user, including an
@@ -178,10 +208,12 @@ Options are under `security.flatnix`.
   Gecko browser or mail client when you want the inner isolation, with a
   compositor that supports the security context. Leave it off if you treat
   the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a
-  shared machine). Also
-  leave it off for apps with a direct PipeWire grant, Chromium and Electron
-  apps, apps that relaunch through Spawn, and any app that does not build
-  its own namespace sandbox.
+  shared machine). Also leave it off for Chromium and Electron apps, apps
+  that relaunch through Spawn, and any app that does not build its own
+  namespace sandbox. The option withholds a direct PipeWire socket grant
+  by itself. Granting it back in `apps.<name>.permissions` is your
+  explicit choice, and it gives a compromised app unrestricted PipeWire
+  access.
   The report's `CHECK` for the option lists the grants through which the
   app reaches such a service: the `pulseaudio` socket, the `wayland`
   socket unless `wayland.securityContext = "require"`, and filesystem
@@ -193,11 +225,9 @@ Options are under `security.flatnix`.
 - **Recommended.**
 
   ```nix
-  security.flatnix.apps.firefox = {
-    allowUserNamespaces = true;
-    # no direct PipeWire socket: a chrooted app could hide its identity there
-    permissions = [ "--nofilesystem=xdg-run/pipewire-0" ];
-  };
+  security.flatnix.apps.firefox.allowUserNamespaces = true;
+  # only for an app that needs neither sound nor the microphone:
+  # security.flatnix.apps.firefox.permissions = [ "--nosocket=pulseaudio" ];
   # Only "require" guarantees the security context: apps refuse to start
   # without it, so the compositor always gets the app ID from the launcher.
   security.flatnix.wayland.securityContext = "require";
@@ -212,15 +242,34 @@ Options are under `security.flatnix`.
   identity towards it if the compositor reads `/.flatpak-info`, or leave
   the option off.
 
+  Also remove `host` or `host-root` grants from such an app. They carry
+  the runtime directory along and are not withheld; the report's `CHECK`
+  lists them.
+
 - **Evidence.** [Firefox-based browsers](apps.md#firefox-based-browsers)
-  has all of the above, with measurements. Invariant I4 in
+  has all of the above, with measurements; the PulseAudio socket is in its
+  "Cost 2" section. Invariant I4 in
   [architecture.md §1](architecture.md#1-goal-and-threat-model). Checks:
   `vm-userns` (namespace inodes and seccomp state of every Firefox process,
-  the filter variant, the argv difference), `seccomp-behaviour` (probes
+  the filter variant, the argv difference), `vm-sockets` (PipeWire's
+  verdict on a PulseAudio client and whether it may mute a sink and record,
+  for a genuine, self-declared manager, hidden and forged identity, with
+  `devices=all` and `devices=dri`), `seccomp-behaviour` (probes
   against every filter), `eval-allow-userns`. Unit tests in
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
-  `test_userns_identity_grants`). The build error is in
-  `lib/mkprofile/flatnix_mkprofile/wrap.py`. The raw-socket warning:
+  `test_userns_identity_grants`, `UsernsPipewireLayer`). The build error
+  and `USERNS_PIPEWIRE_LAYER` are in
+  `lib/mkprofile/flatnix_mkprofile/wrap.py`. For the PipeWire layer,
+  `vm-userns` runs PipeWire in the test user's session: an opted-in app
+  whose Flathub-style profile grants `pipewire-0:ro` and
+  `pipewire-0-manager` has neither socket and reaches no PipeWire, while
+  the same kind of app without the option, and an opted-in one whose
+  `apps.<name>.permissions` grant the socket back read-only, reach it. The
+  lib tests `userns-pipewire-withheld`, `userns-pipewire-control`,
+  `userns-pipewire-regrant` and `userns-pipewire-report` check the profile,
+  manifest and report. PipeWire's own `pipewire.conf` sets
+  `access.socket` for `pipewire-0-manager` to `unrestricted`, which is why
+  that socket is withheld too. The raw-socket warning:
   `userns_raw_socket_warning_only_for_userns_auto` in
   `launcher/src/run/wayland.rs`, and `vm-wayland` ("allowUserNamespaces on
   a compositor without wp_security_context_v1 (cage): auto warns"), which
@@ -228,9 +277,9 @@ Options are under `security.flatnix`.
   checks that the warning appears once with the option and `"auto"`, also
   without `FLATNIX_DEBUG`, and not without the option, with `"off"`, or
   under sway, which has the protocol; with `"require"` the app refuses to
-  start. That every flatnix host
-  allows unprivileged user namespaces: the `modules/nixos.nix` assertions
-  on `security.allowUserNamespaces`, `user.max_user_namespaces` and
+  start. That every flatnix host allows unprivileged
+  user namespaces: the `modules/nixos.nix` assertions on
+  `security.allowUserNamespaces`, `user.max_user_namespaces` and
   `kernel.unprivileged_userns_clone`, checked by `eval-host-userns`.
 
 ### 1.2 Landlock IPC scoping is best effort

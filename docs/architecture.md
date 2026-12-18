@@ -855,6 +855,17 @@ name).
    adjustments for nixpkgs builds, for example `multiarch` for apps that ship i686
    parts (Steam, Wine): without it the non-multiarch filter kills the first
    i386 syscall (`seccomp/README.md`).
+   Generated layers follow: `nix-fhs:multiarch` (§5.10), the
+   `nix-zypak:`/`nix-electron:`/`nix-chromium:` layers (§5.9) and, for an
+   app with `apps.<name>.allowUserNamespaces`, `nix-userns:pipewire`. That
+   layer withholds every PipeWire socket in the runtime directory
+   (`xdg-run/pipewire-*`, `/run/user/<uid>/pipewire-*`) that the layers
+   above grant, in any mode, so that a chrooted app cannot hide or forge
+   its identity towards PipeWire
+   ([Firefox-based browsers](apps.md#firefox-based-browsers)). It is added
+   only when there is such a grant, and records each socket in
+   `match.dropped`. User overrides come after these layers and can undo
+   them.
 4. **User overrides**: `apps.<name>.permissions` (finish-args strings in
    `flatpak override` syntax, interfaces.md §5.3), then
    `apps.<name>.environment` (as `--env`/`--unset-env`), applied in list
