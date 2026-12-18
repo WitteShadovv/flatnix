@@ -1362,6 +1362,48 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "yes").dynamic_launcher(g)
 
+    def test_io_uring_option(self):
+        # docs/security-tradeoffs.md 1.5: options.ioUring is the last
+        # apps.<key>.ioUring that is set (app ID, then package name), else
+        # the global hardening.ioUring, else "allow"; other values are refused
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default=None):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {"ioUring": default}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertEqual(P([]).io_uring(g), "allow")
+        self.assertEqual(P([], "deny").io_uring(g), "deny")
+        self.assertEqual(P([("org.x.A", {"ioUring": "deny"})]).io_uring(g), "deny")
+        self.assertEqual(P([("org.x.A", {"ioUring": "allow"})], "deny").io_uring(g), "allow")
+        self.assertEqual(P([("org.x.A", {"ioUring": None})], "deny").io_uring(g), "deny")
+        self.assertEqual(
+            P([("org.x.A", {"ioUring": "allow"}), ("a", {"ioUring": "deny"})]).io_uring(g), "deny"
+        )
+        for bad in ("off", True):
+            with self.assertRaises(BuildError):
+                P([("a", {"ioUring": bad})]).io_uring(g)
+        with self.assertRaises(BuildError):
+            P([], "yes").io_uring(g)
+
+    def test_report_io_uring(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("ioUring", GROUP_KEYS)
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub"}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"ioUring": "deny"}]}))
+        self.assertIn("NOTE: io_uring denied (hardening.ioUring = deny)", text)
+        for off in (g, g | {"ioUring": "allow"}, g | {"ioUring": None}):
+            self.assertNotIn("io_uring", "\n".join(_row_lines(row | {"groups": [off]})))
+
     def test_report_dynamic_launcher(self):
         from flatnix_mkprofile.cli import _row_lines
 
@@ -3248,6 +3290,21 @@ class CliWrapper(unittest.TestCase):
         spec["profileDefaults"]["options"] = {"landlock": "off"}
         opts = WC.plan(spec, closures)["profile"]["options"]
         self.assertEqual((opts["landlock"], opts["hostTheming"]), ("off", False))
+
+    def test_io_uring(self):
+        # docs/security-tradeoffs.md 1.5: options.ioUring from the module
+        # (global or the entry's value); absent for "allow"
+        opts = WC.plan(*self.full_spec())["profile"]["options"]
+        self.assertNotIn("ioUring", opts)
+        for val, want in (("allow", None), ("deny", "deny")):
+            spec, closures = self.full_spec()
+            spec["profileDefaults"]["options"] = {"ioUring": val}
+            opts = WC.plan(spec, closures)["profile"]["options"]
+            self.assertEqual(opts.get("ioUring"), want, val)
+        spec, closures = self.full_spec()
+        spec["profileDefaults"]["options"] = {"ioUring": "off"}
+        with self.assertRaises(W.BuildError):
+            WC.plan(spec, closures)
 
     def test_project_options_are_generic(self):
         # no per-tool knowledge (docs/cli-sandbox.md 2): no tool's

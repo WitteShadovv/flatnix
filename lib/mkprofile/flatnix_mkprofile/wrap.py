@@ -276,6 +276,8 @@ X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
 DEFAULT_LANDLOCK = "auto"
+# hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
+IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -2200,6 +2202,14 @@ class Plan:
                 ' apps.<name>.chromiumSandbox = "disabled"'
             )
 
+    def io_uring(self, g):
+        """`options.ioUring` (docs/security-tradeoffs.md 1.5): the last
+        `apps.<key>.ioUring` that is set (appId-keyed, then pname-keyed
+        entry), else the global `hardening.ioUring`, else "allow"."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
+        )
+
     def user_namespaces(self, g):
         """`apps.<name>.allowUserNamespaces`: true when an entry that applies
         to the group (app ID or package name key) sets it. Opt-in only: no
@@ -3034,6 +3044,11 @@ class Plan:
                 opts["userNamespaces"] = True
             else:
                 opts.pop("userNamespaces", None)
+            # [+] the stacked no-io-uring.bpf (launcher; absent = allow)
+            if self.io_uring(g) == "deny":
+                opts["ioUring"] = "deny"
+            else:
+                opts.pop("ioUring", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -4226,6 +4241,8 @@ class Plan:
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),
                 "landlock": getattr(g, "landlock", None),
+                # profile options.ioUring (docs/security-tradeoffs.md 1.5)
+                "ioUring": None if g.passthrough else self.io_uring(g),
                 # profile options.dynamicLauncher (architecture.md 6.7)
                 "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
