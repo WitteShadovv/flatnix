@@ -1337,13 +1337,26 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     error next to `allowUserNamespaces`.
   - Access that `apps.<name>.spawn` sets while Spawn is off gets its own
     `CHECK` (3.2); the two lines above appear only while Spawn is on.
+  - The default can also be too narrow. A sandboxed multi-arch FHS
+    environment (`buildFHSEnv` with 32-bit libraries, the shape of Steam,
+    Lutris and Heroic in nixpkgs) whose access is `none` only
+    because neither `apps.<name>.spawn` nor `spawn.defaultAccess` set
+    another gets an evaluation warning that names it. Such game launchers
+    start their container runtime through Spawn, and Steam stops at its
+    first start without it. The warning grants nothing; setting
+    `apps.<name>.spawn` to any value, `"none"` included, silences it.
 - **Who is affected.** Steam needs `all`: the Steam Linux Runtime,
   pressure-vessel and Steam's start-up check relaunch Steam. With
   `sandbox`, a refused relaunch exits 125 with an error that names
-  `apps.<name>.spawn = "all"`. With `none` there is no such hint: the app
-  reports a D-Bus error, `org.freedesktop.DBus.Error.AccessDenied` on
-  `org.freedesktop.portal.Flatpak.Spawn`. That error means the app needs
-  `apps.<name>.spawn`. With the recommended configuration Steam's report
+  `apps.<name>.spawn = "all"`. With `none` the request stops at the
+  proxy, so the launcher cannot add a hint at run time. The app reports
+  the refusal in its own words: a D-Bus error,
+  `org.freedesktop.DBus.Error.AccessDenied` on
+  `org.freedesktop.portal.Flatpak.Spawn`, or, for Steam, a dialog that it
+  needs "a working D-Bus session bus and flatpak-portal service". Either
+  means the app needs `apps.<name>.spawn`. The evaluation warning about
+  multi-arch FHS environments (above) names Steam before its first start.
+  With the recommended configuration Steam's report
   line has the `all` `CHECK`; that is expected. Apps that call
   `flatpak-spawn --sandbox` need `sandbox`.
 - **How to decide.** Grant per app the lowest level that works.
@@ -1381,7 +1394,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `spawn.defaultAccess = "all"` gives exactly one warning and that
   `"none"` and `"sandbox"` give none. `eval-home-manager-nixos` checks that
   Home Manager inside NixOS does not repeat the NixOS warning for an
-  inherited value.
+  inherited value. `eval-warnings` checks the multi-arch FHS warning:
+  exactly one for a multi-arch FHS environment and for Steam (NixOS and
+  Home Manager), none once `apps.<name>.spawn` is set (under the pname or
+  the app ID), `spawn.defaultAccess` is not `none` or Spawn is off.
 
 ### 3.4 Chromium and Electron: `chromiumSandbox`
 
