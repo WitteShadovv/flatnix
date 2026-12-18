@@ -105,10 +105,21 @@ impl Tty {
 /// Files to remove before the launcher exits (the instance record).
 static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// cli mode: the paths to check when the sandbox has exited
+/// (docs/cli-sandbox.md 5.4).
+static WATCH: std::sync::Mutex<Option<crate::run::cli::SessionWatch>> = std::sync::Mutex::new(None);
+
+/// Runs once the sandbox has exited, on both ways out (an exit code, or
+/// the signal that killed it, die_of).
 fn run_cleanup() {
     if let Ok(mut v) = CLEANUP.lock() {
         for p in v.drain(..) {
             let _ = std::fs::remove_file(&p);
+        }
+    }
+    if let Some(w) = WATCH.lock().ok().and_then(|mut w| w.take()) {
+        for n in w.notices() {
+            crate::error(&n);
         }
     }
 }
@@ -304,6 +315,9 @@ pub fn run(l: Launch) -> Error {
     }
     if let Ok(mut c) = CLEANUP.lock() {
         c.extend(std::mem::take(&mut l.cleanup));
+    }
+    if let Ok(mut w) = WATCH.lock() {
+        *w = l.watch.take();
     }
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.

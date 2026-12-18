@@ -11,7 +11,7 @@
 // following symbolic links: a symlink the tool planted in the project or its
 // home must never steer a bind to somewhere else on the host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 use crate::profile::{Cli, CliBind};
@@ -349,10 +349,11 @@ impl Mount {
 /// entry of `entries` a missing one is masked by an empty read-only
 /// directory, so the tool cannot create it; an entry of `if_present` whose
 /// path is missing is left alone (a mask would leave a mount point in the
-/// project on the host). The directories above it become mount points, so
-/// the tool cannot rename them and put a directory of its own in their
-/// place. A symbolic link on the way is an error: the launch is refused
-/// rather than leaving the path writable.
+/// project on the host) and listed in `ReadOnly::missing`. The directories
+/// above a protected path become mount points, so the tool cannot rename
+/// them and put a directory of its own in their place. A symbolic link on
+/// the way is an error: the launch is refused rather than leaving the path
+/// writable.
 ///
 /// `what` names the option of `entries` in messages (`projectReadOnly`, or
 /// the `readOnly` of a bind).
@@ -361,9 +362,10 @@ pub fn project_read_only(
     entries: &[String],
     if_present: &[String],
     what: &str,
-) -> Result<Vec<Mount>, String> {
+) -> Result<ReadOnly, String> {
     // components -> 0 directory above, 1 read-only, 2 masked
     let mut kinds: BTreeMap<Vec<String>, u8> = BTreeMap::new();
+    let mut missing: BTreeSet<Vec<String>> = BTreeSet::new();
     let tagged = entries
         .iter()
         .map(|e| (e, false))
@@ -425,8 +427,10 @@ pub fn project_read_only(
                 break;
             }
         }
-        // missing, and only to be protected if present: no mounts at all
-        if optional && walk.last().is_some_and(|(_, k)| *k == 2) {
+        // missing, and only to be protected if present: no mounts at all,
+        // but remembered (SessionWatch)
+        if let Some((key, 2)) = walk.last().filter(|_| optional) {
+            missing.insert(key.clone());
             continue;
         }
         for (key, kind) in walk {
@@ -455,61 +459,258 @@ pub fn project_read_only(
             }
         }
     }
-    Ok(out)
+    // a masked path is not missing: the mask's mount point is on the host
+    // (bubblewrap creates it), whatever the tool does
+    let masked: Vec<&Vec<String>> = kinds.iter().filter(|(_, k)| **k == 2).map(|(c, _)| c).collect();
+    let missing = missing
+        .into_iter()
+        .filter(|m| {
+            !masked
+                .iter()
+                .any(|c| m[..m.len().min(c.len())] == c[..m.len().min(c.len())])
+        })
+        .map(|m| m.join("/"))
+        .collect();
+    Ok(ReadOnly { mounts: out, missing })
 }
 
-/// A notice when `protectHostExecuted` protects nothing at the project root
-/// although directories directly below it would have something to protect
-/// (docs/cli-sandbox.md 5.4): the root is then most likely a directory of
-/// checkouts, whose repositories stay writable. Only the first component of
-/// each entry is looked at, one `readdir` of the root, no names known here.
-pub fn unprotected_below(root: &str, if_present: &[String]) -> Option<String> {
-    let mut firsts: Vec<&str> = if_present
+/// What `project_read_only` binds, and what of its `if_present` list it
+/// left alone because it was missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadOnly {
+    pub mounts: Vec<Mount>,
+    /// The first missing component of each missing `if_present` path
+    /// (`.git` when there is no `.git`, `.git/commondir` when `.git` is a
+    /// directory without it), relative to the root, sorted, once each.
+    pub missing: Vec<String>,
+}
+
+/// The most directories directly below the project root that
+/// `protectHostExecuted` covers (docs/cli-sandbox.md 5.4). Each one costs a
+/// few bind mounts, and the launcher holds an open fd for every mount until
+/// it starts bwrap.
+pub const BELOW_ROOT_MAX: usize = 32;
+
+/// The first component of each path (`.git` of `.git/config`), sorted, once
+/// each.
+fn first_components(paths: &[String]) -> Vec<String> {
+    let set: BTreeSet<String> = paths
         .iter()
         .filter_map(|e| e.split('/').find(|c| !c.is_empty()))
+        .map(str::to_string)
         .collect();
-    firsts.dedup();
-    if firsts.is_empty()
-        || firsts
-            .iter()
-            .any(|f| util::lstat(&util::build_filename(root, f)).is_some())
-    {
-        return None;
-    }
-    let mut hits: Vec<String> = std::fs::read_dir(root)
-        .ok()?
+    set.into_iter().collect()
+}
+
+/// The directories directly below `root` (by `readdir`; a symbolic link is
+/// not followed) that have one of `firsts`, with the ones they have. A
+/// directory that cannot be searched counts as having all of them when the
+/// user owns it (a tool may have made it so; `project_read_only` then
+/// refuses the launch, as for the root), and is skipped otherwise (another
+/// user's directory, such as `lost+found`, which the tool cannot write).
+fn dirs_below_with(root: &str, firsts: &[String]) -> Vec<(std::ffi::OsString, Vec<String>)> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    let mut out: Vec<(std::ffi::OsString, Vec<String>)> = rd
         .flatten()
-        // DirEntry::file_type does not follow a symbolic link
-        .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|d| {
-            let name = d.file_name().to_string_lossy().into_owned();
-            let sub = util::build_filename(root, &name);
-            firsts
-                .iter()
-                .any(|f| util::lstat(&util::build_filename(&sub, f)).is_some())
-                .then_some(name)
+            // DirEntry::metadata does not follow a symbolic link
+            let md = d.metadata().ok().filter(|m| m.is_dir())?;
+            let sub = d.path();
+            let mut has = Vec::new();
+            for f in firsts {
+                match std::fs::symlink_metadata(sub.join(f)) {
+                    Ok(_) => has.push(f.clone()),
+                    Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
+                    Err(_) if md.uid() == me => has.push(f.clone()),
+                    Err(_) => {}
+                }
+            }
+            (!has.is_empty()).then(|| (d.file_name(), has))
         })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `protectHostExecuted` for the directories directly below the project
+/// root (docs/cli-sandbox.md 5.4): a directory there that has the first
+/// component of an entry (`a/.git`, `b/.envrc`) gets the entries below it,
+/// as the root does (`a/.git/config`, `b/.envrc`, ...), for
+/// `project_read_only`'s `if_present`: existing paths only, nothing is
+/// created on the host. One `readdir` of the root and a few `lstat` per
+/// directory; no names known here. At most `BELOW_ROOT_MAX` directories:
+/// above that, none, and only the notice of `unprotected_below`, which also
+/// names a directory whose name is not UTF-8 (it is not protected).
+pub fn below_root(root: &str, if_present: &[String]) -> (Vec<String>, Option<String>) {
+    let firsts = first_components(if_present);
+    if firsts.is_empty() {
+        return (Vec::new(), None);
+    }
+    let found = dirs_below_with(root, &firsts);
+    let mut dirs: Vec<String> = found
+        .iter()
+        .filter_map(|(n, _)| n.to_str().map(str::to_string))
+        .collect();
+    if dirs.len() > BELOW_ROOT_MAX {
+        dirs.clear();
+    }
+    let entries = dirs
+        .iter()
+        .flat_map(|d| {
+            if_present
+                .iter()
+                .map(move |e| format!("{}/{}", d, e.trim_start_matches('/')))
+        })
+        .collect();
+    (entries, notice_below(root, &firsts, found, &dirs))
+}
+
+/// A notice for the directories directly below the project root that have
+/// the first component of an entry the root lacks (a root with `.envrc` and
+/// `a/.git` below it: a directory of checkouts) and are not in `protected`:
+/// their paths stay writable (docs/cli-sandbox.md 5.4).
+pub fn unprotected_below(root: &str, if_present: &[String], protected: &[String]) -> Option<String> {
+    let firsts = first_components(if_present);
+    let found = dirs_below_with(root, &firsts);
+    notice_below(root, &firsts, found, protected)
+}
+
+/// `unprotected_below` on the result of `dirs_below_with(root, firsts)`.
+fn notice_below(
+    root: &str,
+    firsts: &[String],
+    found: Vec<(std::ffi::OsString, Vec<String>)>,
+    protected: &[String],
+) -> Option<String> {
+    let lacks: Vec<&String> = firsts
+        .iter()
+        .filter(|f| util::lstat(&util::build_filename(root, f)).is_none())
+        .collect();
+    let mut hits: Vec<String> = found
+        .into_iter()
+        .filter(|(n, has)| {
+            has.iter().any(|f| lacks.contains(&f)) && !protected.iter().any(|p| std::ffi::OsStr::new(p) == n)
+        })
+        .map(|(n, _)| n.to_string_lossy().into_owned())
         .collect();
     if hits.is_empty() {
         return None;
     }
-    hits.sort();
-    let more = hits.len().saturating_sub(3);
+    let n = hits.len();
     hits.truncate(3);
+    let one = n == 1;
     Some(format!(
-        "protectHostExecuted only protects the project root {}; {}{} below it {} not protected \
-         (start the tool inside {} to protect {})",
-        root,
+        "protectHostExecuted: {}{} below the project root {} {} not protected (it covers the \
+         root and up to {} directories directly below it, with names in UTF-8; start the tool \
+         inside {} to protect {})",
         hits.join(", "),
-        if more > 0 {
-            format!(" and {} more", more)
+        if n > 3 {
+            format!(" and {} more", n - 3)
         } else {
             String::new()
         },
-        if hits.len() + more == 1 { "is" } else { "are" },
-        if hits.len() + more == 1 { "it" } else { "one" },
-        if hits.len() + more == 1 { "it" } else { "that one" },
+        root,
+        if one { "is" } else { "are" },
+        BELOW_ROOT_MAX,
+        if one { "it" } else { "one" },
+        if one { "it" } else { "that one" },
     ))
+}
+
+/// At most this many paths are named one per line at exit
+/// (`SessionWatch::notices`); the rest are counted.
+pub const NOTICE_MAX: usize = 8;
+
+/// The check when the sandbox has exited (docs/cli-sandbox.md 5.4): paths
+/// of `protectHostExecuted` that were missing at launch, so not protected,
+/// and appeared while the tool ran. Detection only: a host program can run
+/// one before the session ends, and a launcher killed with SIGKILL checks
+/// nothing.
+#[derive(Debug, Clone, Default)]
+pub struct SessionWatch {
+    root: String,
+    /// `ReadOnly::missing` (relative to the root).
+    missing: Vec<String>,
+    /// The first components of the entries.
+    firsts: Vec<String>,
+    /// `<dir>/<first component>` directly below the root at launch.
+    below: BTreeSet<std::path::PathBuf>,
+}
+
+/// `<dir>/<first component>` directly below `root`, as relative paths.
+fn present_below(root: &str, firsts: &[String]) -> BTreeSet<std::path::PathBuf> {
+    dirs_below_with(root, firsts)
+        .into_iter()
+        .flat_map(|(n, has)| has.into_iter().map(move |f| std::path::Path::new(&n).join(f)))
+        .collect()
+}
+
+impl SessionWatch {
+    /// At launch, with `missing` from `project_read_only`.
+    pub fn new(root: &str, if_present: &[String], missing: Vec<String>) -> SessionWatch {
+        let firsts = first_components(if_present);
+        let below = if firsts.is_empty() {
+            BTreeSet::new()
+        } else {
+            present_below(root, &firsts)
+        };
+        SessionWatch {
+            root: root.to_string(),
+            missing,
+            firsts,
+            below,
+        }
+    }
+
+    /// The paths, relative to the root, that exist now but did not at
+    /// launch (by `lstat`: a symbolic link is not followed), sorted.
+    pub fn appeared(&self) -> Vec<String> {
+        let mut out: BTreeSet<String> = self
+            .missing
+            .iter()
+            .filter(|m| util::lstat(&util::build_filename(&self.root, m)).is_some())
+            .cloned()
+            .collect();
+        if !self.firsts.is_empty() {
+            out.extend(
+                present_below(&self.root, &self.firsts)
+                    .difference(&self.below)
+                    .map(|p| p.to_string_lossy().into_owned()),
+            );
+        }
+        out.into_iter().collect()
+    }
+
+    /// One line per path that appeared, for stderr.
+    pub fn notices(&self) -> Vec<String> {
+        let all = self.appeared();
+        let mut out: Vec<String> = all
+            .iter()
+            .take(NOTICE_MAX)
+            .map(|p| {
+                format!(
+                    "{} appeared in {} while the tool ran: it is a path of protectHostExecuted, \
+                     which only protects paths that exist at launch, and host programs may run \
+                     code from it; inspect it, or run those programs there inside flatnix-shell, \
+                     before you run them on the host",
+                    p, self.root
+                )
+            })
+            .collect();
+        if all.len() > NOTICE_MAX {
+            out.push(format!(
+                "{} more paths of protectHostExecuted appeared in {} while the tool ran",
+                all.len() - NOTICE_MAX,
+                self.root
+            ));
+        }
+        out
+    }
 }
 
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
@@ -594,6 +795,7 @@ pub fn bind_read_only(b: &CliBind, real: &str, dest: &str) -> Result<Vec<Mount>,
     }
     let what = format!("binds ({}) readOnly", b.src);
     Ok(project_read_only(real, &b.read_only, &[], &what)?
+        .mounts
         .into_iter()
         .map(|m| m.rebased(real, dest))
         .collect())
@@ -1073,7 +1275,8 @@ mod tests {
             &[],
             "projectReadOnly",
         )
-        .unwrap();
+        .unwrap()
+        .mounts;
         assert_eq!(
             m,
             vec![
@@ -1097,32 +1300,45 @@ mod tests {
             &[],
             "projectReadOnly",
         )
-        .unwrap();
+        .unwrap()
+        .mounts;
         assert_eq!(m, vec![at("meta", true)]);
         // if present: an existing path as above, a missing one (or one
         // below a missing directory) gets no mount, not even the
         // directories above it; a path in both lists is masked
-        let m = project_read_only(
+        let r = project_read_only(
             &d,
-            &e(&["both"]),
-            &e(&[".envrc", "meta/hooks", "meta/missing", "new/x", "file/below", "both"]),
+            &e(&["both", "masked/deeper"]),
+            &e(&[
+                ".envrc",
+                "meta/hooks",
+                "meta/missing",
+                "new/x",
+                "file/below",
+                "both",
+                "masked/y",
+                "new/z",
+            ]),
             "projectReadOnly",
         )
         .unwrap();
         assert_eq!(
-            m,
+            r.mounts,
             vec![
                 at(".envrc", true),
                 empty("both"),
                 at("file", true),
+                empty("masked"),
                 at("meta", false),
                 at("meta/hooks", true),
             ]
         );
-        assert_eq!(
-            project_read_only(&d, &[], &e(&["meta/missing", "nothing"]), "projectReadOnly").unwrap(),
-            vec![]
-        );
+        // the missing ones, by their first missing component, once each;
+        // not a masked one (the mask leaves a directory on the host)
+        assert_eq!(r.missing, e(&["meta/missing", "new"]));
+        let r = project_read_only(&d, &[], &e(&["meta/missing", "nothing"]), "projectReadOnly").unwrap();
+        assert_eq!(r.mounts, vec![]);
+        assert_eq!(r.missing, e(&["meta/missing", "nothing"]));
         // a symbolic link on the way refuses the launch
         std::os::unix::fs::symlink("/etc", format!("{}/link", d)).unwrap();
         std::os::unix::fs::symlink("meta", format!("{}/inner", d)).unwrap();
@@ -1186,11 +1402,7 @@ mod tests {
 
     #[test]
     fn unprotected_below_notice() {
-        let d = std::env::temp_dir()
-            .join(format!("flatnix-below-{}", std::process::id()))
-            .to_string_lossy()
-            .into_owned();
-        let _ = std::fs::remove_dir_all(&d);
+        let d = tmp("below");
         for sub in ["a/.meta", "b", "c/.meta"] {
             std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
         }
@@ -1198,25 +1410,202 @@ mod tests {
         let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let list = e(&[".meta/config", ".meta/hooks", ".rc"]);
         // the root has none, three directories below it have one
-        let n = unprotected_below(&d, &list).unwrap();
+        let n = unprotected_below(&d, &list, &[]).unwrap();
         assert!(
-            n.contains("a, b, c") && n.contains(&d) && n.contains("are not"),
+            n.contains("a, b, c") && n.contains(d.as_str()) && n.contains("are not"),
             "{}",
             n
         );
         // nothing to protect, or no directory below has anything
-        assert_eq!(unprotected_below(&d, &[]), None);
-        assert_eq!(unprotected_below(&d, &e(&[".other"])), None);
+        assert_eq!(unprotected_below(&d, &[], &[]), None);
+        assert_eq!(unprotected_below(&d, &e(&[".other"]), &[]), None);
         // one hit
-        let n = unprotected_below(&d, &e(&[".rc"])).unwrap();
-        assert!(n.contains("; b below it is not"), "{}", n);
+        let n = unprotected_below(&d, &e(&[".rc"]), &[]).unwrap();
+        assert!(n.contains(" b below the project root") && n.contains("is not"), "{}", n);
+        // the protected ones are not named
+        let n = unprotected_below(&d, &list, &e(&["a", "c"])).unwrap();
+        assert!(
+            n.contains(" b below") && !n.contains("a, ") && !n.contains("c "),
+            "{}",
+            n
+        );
+        assert_eq!(unprotected_below(&d, &list, &e(&["a", "b", "c"])), None);
         // a link below the root is not followed
         std::os::unix::fs::symlink(format!("{}/a", d), format!("{}/link", d)).unwrap();
-        assert!(!unprotected_below(&d, &list).unwrap().contains("link"));
-        // the root has one: it is protected, no notice
+        assert!(!unprotected_below(&d, &list, &[]).unwrap().contains("link"));
+        // per component: the root has .rc, so b (.rc only) is the root's
+        // kind of directory, but a and c have .meta, which the root lacks
+        std::fs::write(format!("{}/.rc", d), "x").unwrap();
+        let n = unprotected_below(&d, &list, &[]).unwrap();
+        assert!(n.contains(": a, c below") && !n.contains(" b "), "{}", n);
+        // the root has both: no notice
         std::fs::create_dir(format!("{}/.meta", d)).unwrap();
-        assert_eq!(unprotected_below(&d, &list), None);
-        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(unprotected_below(&d, &list, &[]), None);
+    }
+
+    /// A directory of checkouts as the project: every directory directly
+    /// below the root that has the first component of an entry gets the
+    /// entries as the root does, existing paths only.
+    #[test]
+    fn below_root_protection() {
+        let d = tmp("belowro");
+        for sub in ["a/.git/hooks", "b", "c/src", "w"] {
+            std::fs::create_dir_all(format!("{}/{}", d, sub)).unwrap();
+        }
+        std::fs::write(format!("{}/a/.git/config", d), "x").unwrap();
+        std::fs::write(format!("{}/b/.envrc", d), "x").unwrap();
+        std::fs::write(format!("{}/.envrc", d), "x").unwrap();
+        // a linked worktree or submodule: `.git` is a file
+        std::fs::write(format!("{}/w/.git", d), "gitdir: x\n").unwrap();
+        // a link below the root is not followed
+        std::os::unix::fs::symlink(format!("{}/a", d), format!("{}/link", d)).unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".git/config", ".git/hooks", ".envrc"]);
+        let (below, notice) = below_root(&d, &list);
+        assert_eq!(notice, None);
+        let mut all = list.clone();
+        all.extend(below);
+        let r = project_read_only(&d, &[], &all, "projectReadOnly").unwrap();
+        let at = |rel: &str, ro: bool| Mount::At {
+            rel: rel.into(),
+            path: format!("{}/{}", d, rel),
+            ro,
+        };
+        // a/ and b/ stay writable, only mount points; nothing is masked,
+        // so nothing is created on the host
+        assert_eq!(
+            r.mounts,
+            vec![
+                at(".envrc", true),
+                at("a", false),
+                at("a/.git", false),
+                at("a/.git/config", true),
+                at("a/.git/hooks", true),
+                at("b", false),
+                at("b/.envrc", true),
+                at("w", false),
+                at("w/.git", true),
+            ]
+        );
+        assert_eq!(r.missing, e(&[".git", "a/.envrc", "b/.git", "w/.envrc"]));
+        // a link at a child's path refuses the launch, as at the root
+        std::os::unix::fs::symlink("/etc", format!("{}/c/.envrc", d)).unwrap();
+        let (below, _) = below_root(&d, &list);
+        let r = project_read_only(&d, &[], &below, "projectReadOnly");
+        assert!(r.is_err_and(|m| m.contains("symbolic link") && m.contains("c/.envrc")));
+        std::fs::remove_file(format!("{}/c/.envrc", d)).unwrap();
+        // a name that is not UTF-8 cannot be protected: the notice names it
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = std::path::Path::new(d.as_str()).join(std::ffi::OsStr::from_bytes(b"x\xff"));
+            std::fs::create_dir_all(odd.join(".git")).unwrap();
+            let (below, notice) = below_root(&d, &list);
+            assert!(below
+                .iter()
+                .all(|b| b.starts_with("a/") || b.starts_with("b/") || b.starts_with("w/")));
+            assert!(notice.is_some_and(|n| n.contains('x') && !n.contains(" a,")));
+            std::fs::remove_dir_all(odd).unwrap();
+        }
+        // a directory the user owns but cannot search below the root may
+        // hide a repository: refused as at the root
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let c = format!("{}/c", d);
+            std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let (below, _) = below_root(&d, &list);
+            let r = project_read_only(&d, &[], &below, "projectReadOnly");
+            std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(r.is_err_and(|m| m.contains("cannot check")));
+        }
+    }
+
+    /// More directories with something to protect than BELOW_ROOT_MAX: none
+    /// is protected (the launcher holds an fd per mount), the notice names
+    /// them.
+    #[test]
+    fn below_root_cap() {
+        let d = tmp("belowcap");
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".git/config", ".envrc"]);
+        for i in 0..BELOW_ROOT_MAX {
+            std::fs::create_dir_all(format!("{}/r{:02}/.git", d, i)).unwrap();
+        }
+        let (below, notice) = below_root(&d, &list);
+        assert_eq!(below.len(), BELOW_ROOT_MAX * list.len());
+        assert!(below.contains(&"r00/.git/config".to_string()));
+        assert_eq!(notice, None);
+        std::fs::create_dir_all(format!("{}/r{:02}/.git", d, BELOW_ROOT_MAX)).unwrap();
+        let (below, notice) = below_root(&d, &list);
+        assert_eq!(below, Vec::<String>::new());
+        let n = notice.unwrap();
+        assert!(
+            n.contains("r00, r01, r02 and 30 more") && n.contains("are not protected") && n.contains("32"),
+            "{}",
+            n
+        );
+    }
+
+    /// Paths of protectHostExecuted that were missing at launch and appear
+    /// while the tool runs are reported when it exits.
+    #[test]
+    fn session_watch() {
+        let d = tmp("watch");
+        std::fs::create_dir_all(format!("{}/.git/hooks", d)).unwrap();
+        std::fs::write(format!("{}/.git/config", d), "x").unwrap();
+        std::fs::create_dir_all(format!("{}/a/.git", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/plain", d)).unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".git/config", ".git/commondir", ".git/hooks", ".envrc"]);
+        let (below, _) = below_root(&d, &list);
+        let mut all = list.clone();
+        all.extend(below);
+        let r = project_read_only(&d, &[], &all, "projectReadOnly").unwrap();
+        assert!(r.missing.contains(&".git/commondir".to_string()), "{:?}", r.missing);
+        let w = SessionWatch::new(&d, &list, r.missing);
+        // nothing appeared, or only existing paths changed: nothing to say
+        std::fs::write(format!("{}/.git/config", d), "changed").unwrap();
+        std::fs::write(format!("{}/.git/hooks/pre-commit", d), "x").unwrap();
+        std::fs::write(format!("{}/plain/file", d), "x").unwrap();
+        assert_eq!(w.appeared(), Vec::<String>::new());
+        assert_eq!(w.notices(), Vec::<String>::new());
+        // a commondir in the root's repository, an .envrc at the root, a new
+        // repository in a directory below it, and an .envrc next to a
+        // repository that was protected
+        std::fs::write(format!("{}/.git/commondir", d), "../elsewhere").unwrap();
+        std::fs::write(format!("{}/.envrc", d), "x").unwrap();
+        std::fs::create_dir_all(format!("{}/plain/.git", d)).unwrap();
+        std::fs::create_dir_all(format!("{}/new/.git", d)).unwrap();
+        std::fs::write(format!("{}/a/.envrc", d), "x").unwrap();
+        // a link below the root is not followed
+        std::os::unix::fs::symlink(format!("{}/new", d), format!("{}/link", d)).unwrap();
+        assert_eq!(
+            w.appeared(),
+            e(&[".envrc", ".git/commondir", "a/.envrc", "new/.git", "plain/.git"])
+        );
+        let n = w.notices();
+        assert_eq!(n.len(), 5);
+        assert!(
+            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("inspect"),
+            "{:?}",
+            n
+        );
+        // no repository at launch: a `.git` file (gitdir: elsewhere) counts
+        let d2 = tmp("watch2");
+        let r = project_read_only(&d2, &[], &list, "projectReadOnly").unwrap();
+        assert_eq!(r.missing, e(&[".envrc", ".git"]));
+        let w = SessionWatch::new(&d2, &list, r.missing);
+        std::fs::write(format!("{}/.git", d2), "gitdir: /elsewhere\n").unwrap();
+        assert_eq!(w.appeared(), e(&[".git"]));
+        // many: the first ones, then a count
+        for i in 0..12 {
+            std::fs::create_dir_all(format!("{}/r{:02}/.git", d2, i)).unwrap();
+        }
+        let n = w.notices();
+        assert_eq!(n.len(), NOTICE_MAX + 1, "{:?}", n);
+        assert!(n[NOTICE_MAX].contains(&format!("{} more", 13 - NOTICE_MAX)), "{:?}", n);
+        // nothing to watch
+        assert_eq!(SessionWatch::new(&d2, &[], vec![]).appeared(), Vec::<String>::new());
     }
 
     #[test]
