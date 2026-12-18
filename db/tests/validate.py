@@ -41,6 +41,7 @@ import configparser
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,24 @@ def verdict(diffs, commit_differs, allow_stale):
     return "FAIL"
 
 
+_FLATPAK_ESCAPE = re.compile(r"\\(\\|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})")
+
+
+def flatpak_unescape(text):
+    r"""The metadata as stored, from `flatpak remote-info --show-metadata`'s
+    output. Flatpak prints it through flatpak_escape_string
+    (FLATPAK_ESCAPE_ALLOW_NEWLINES | FLATPAK_ESCAPE_DO_NOT_QUOTE): a
+    backslash as \\, any other character that is neither graphic nor a
+    space or newline as \xHH, \uHHHH or \UHHHHHHHH (a byte that is not
+    UTF-8 as \xHH too, read back here as U+00HH)."""
+
+    def char(m):
+        t = m.group(1)
+        return "\\" if t == "\\" else chr(int(t[1:], 16))
+
+    return _FLATPAK_ESCAPE.sub(char, text)
+
+
 def unescape(v, in_list=False):
     """GKeyFile value unescaping (\\s \\n \\t \\r \\\\, and \\; inside lists)."""
     out, i = [], 0
@@ -176,10 +195,13 @@ class _KF:
         )
         cp.optionxform = str
         # configparser strips trailing whitespace of values, GKeyFile does not:
-        # protect it with a sentinel.
+        # protect it with a sentinel. GKeyFile ends lines at "\n" only (one
+        # "\r" before it is dropped), not at U+2028 and the other separators
+        # str.splitlines knows.
+        lines = [line.removesuffix("\r") for line in text.split("\n")]
         text = "\n".join(
             line + "\x00" if "=" in line and not line.lstrip().startswith(("#", "[")) else line
-            for line in text.splitlines()
+            for line in lines
         )
         cp.read_string(text)
         self.cp = cp
@@ -414,8 +436,10 @@ def main():
                 if isinstance(entry.get(k), str) and k not in ovr:
                     entry[k] = entry[k].replace(f"/{primary}/", f"/{args.arch}/")
         try:
-            text = remote_read(
-                ["flatpak", "remote-info", "--user", "--show-metadata", "flathub", ref], env
+            text = flatpak_unescape(
+                remote_read(
+                    ["flatpak", "remote-info", "--user", "--show-metadata", "flathub", ref], env
+                )
             )
             info = parse_info(
                 remote_read(["flatpak", "remote-info", "--user", "flathub", ref], env)

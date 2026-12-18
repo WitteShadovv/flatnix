@@ -1330,8 +1330,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - The refresh reads every app that was added, or whose permissions or
     commit changed, a second time with `flatpak remote-info` (plus 15 fixed
     and 20 random apps), in a throwaway Flatpak installation that adds
-    Flathub with the pinned key. This catches parser errors; it is not a
-    second source. An app that Flathub updates between the scrape and the
+    Flathub with the pinned key. Flatpak reads each app's commit object,
+    not the summary's copy of its metadata, so this catches parser errors
+    and a summary that differs from the commits; it relies on the same key.
+    An app that Flathub updates between the scrape and the
     check cannot be compared and is reported, not failed. More than 2000
     changed app refs fail the refresh (`--validate-max`).
   - Flathub's permissions were written for the Flathub build, not for the

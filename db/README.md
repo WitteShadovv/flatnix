@@ -22,14 +22,16 @@ summary:
 | `https://dl.flathub.org/repo/summaries/<sha256>.gz` | about 1.7 MB per arch | gzipped GVariant `(a(s(taya{sv}))a{sv})`. For each ref, the `a{sv}` holds `xa.data = (tts)` (installed size, download size, metadata key file), plus `eol`, `eolr` (eol-rebase) and `eds` (extra-data count and size) where they apply |
 | `objects/.../<appstream2 commit>.commit`, then `.dirtree`, then `appstream.xml` `.filez` | about 12 MB | the AppStream catalogue, for desktop-file and metainfo IDs |
 
-`flatpak remote-info --show-metadata` returns the same data, because
-Flatpak reads it from the same `xa.data` cache.
+`flatpak remote-info --show-metadata` shows the same key file, read from
+the app's commit object (its `xa.metadata`, the copy that gets installed)
+instead of the summary. Flatpak refuses to install a commit whose
+metadata differs from the summary's.
 
 A full refresh takes about 10 HTTP requests and 18 MB, with no per-app
 requests and no flathub.org API. The scrape takes about 8 seconds on a
 fast link; most of that is the 12 MB AppStream download, so it can take
-minutes on a slow one. `--validate` adds `flatpak remote-info` calls: about
-VALIDATE_TIME.
+minutes on a slow one. `--validate` adds `flatpak remote-info` calls for every changed app: about
+three minutes for 600 app refs.
 
 ### What is verified, and what is not
 
@@ -65,8 +67,9 @@ VALIDATE_TIME.
   fixed and 20 random apps), and compares all fields
   ([Validation](#validation)). The throwaway installation adds Flathub
   with the pinned key, so Flatpak checks its reads against the same key.
-  This is a second, independent reader of the same signed data: it finds
-  parser errors, not a different source.
+  Flatpak reads each app's commit object rather than the summary's copy
+  of its metadata, and parses it with its own code: the check finds
+  parser errors and a summary whose copy differs from the commit.
 - Nothing changes the checked-in files without review. The weekly job
   (`.github/workflows/db-update.yml`) opens a pull request into
   `development` that lists the apps whose permissions changed, the added
@@ -382,7 +385,10 @@ commit and cannot be compared, so it is reported as `STALE` instead of
 failing the refresh. More than a tenth of a run's apps (at least 4)
 `STALE` fails it.
 
-It parses Flatpak's output with `GLib.KeyFile` when PyGObject is
+Flatpak prints metadata escaped for the terminal: a backslash as `\\`,
+and a character that is neither graphic nor a space or newline as `\xHH`,
+`\uHHHH` or `\UHHHHHHHH`. The validator undoes that first, so it compares
+the metadata as stored. It parses it with `GLib.KeyFile` when PyGObject is
 importable, and otherwise with configparser plus its own GKeyFile list
 semantics, independent of `scrape.py`. It compares every entry field
 except `extraDataSize`, which Flatpak does not show per ref;

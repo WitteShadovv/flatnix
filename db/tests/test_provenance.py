@@ -649,6 +649,44 @@ class ValidateVerdictTest(unittest.TestCase):
         self.assertEqual(validate.verdict(["context"], True, True), "STALE")
 
 
+class FlatpakOutputTest(unittest.TestCase):
+    r"""`flatpak remote-info --show-metadata` prints the metadata through
+    flatpak_print_escaped_string (FLATPAK_ESCAPE_ALLOW_NEWLINES |
+    FLATPAK_ESCAPE_DO_NOT_QUOTE): a backslash as \\, any other character
+    that is neither graphic nor a space or newline as \xHH, \uHHHH or
+    \UHHHHHHHH. validate.py compares what flatpak stored, not the escaped
+    form."""
+
+    # com.jetbrains.Rider's [Environment], as stored and as flatpak 1.18 prints it
+    STORED = (
+        "[Application]\nname=com.jetbrains.Rider\n\n[Environment]\n"
+        "FLATPAK_SHIMS_PRECONFIGURED=\\sdocker, kubectl\nT=a\tb\u00a0c\u00e9\u2028d\n"
+    )
+    PRINTED = (
+        "[Application]\nname=com.jetbrains.Rider\n\n[Environment]\n"
+        "FLATPAK_SHIMS_PRECONFIGURED=\\\\sdocker, kubectl\nT=a\\x09b\\xA0c\u00e9\\u2028d\n"
+    )
+
+    def test_unescape(self):
+        import validate
+
+        self.assertEqual(validate.flatpak_unescape(self.PRINTED), self.STORED)
+        self.assertEqual(validate.flatpak_unescape("\\U0001F600"), "\U0001f600")
+
+    def test_parsed_as_stored(self):
+        import validate
+
+        for glib in (True, False):
+            with self.subTest(glib=glib):
+                env = validate.parse_metadata(
+                    validate.flatpak_unescape(self.PRINTED), use_glib=glib
+                )["environment"]
+                self.assertEqual(env["FLATPAK_SHIMS_PRECONFIGURED"], " docker, kubectl")
+                self.assertEqual(
+                    validate.parse_metadata(self.STORED, use_glib=glib)["environment"], env
+                )
+
+
 if __name__ == "__main__":
     for tool in ("gpg", "gpgv", "gpgconf"):
         if shutil.which(tool) is None:

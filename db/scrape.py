@@ -12,9 +12,10 @@ which Flathub publishes in bulk inside its OSTree repository summary:
         "xa.data" = (tts) (installed size, download size, METADATA KEYFILE)
         plus "eol" / "eolr" / "eds" (end-of-life, eol-rebase, extra-data)
 
-This is the same data `flatpak remote-info --show-metadata` prints (flatpak
-reads it from the very same xa.data cache), fetched with ~3 HTTP requests
-per architecture instead of one request per app.
+This is the key file `flatpak remote-info --show-metadata` prints (flatpak
+reads it from the app's commit object, xa.metadata, and refuses to install
+a commit whose metadata differs from the summary's), fetched with ~3 HTTP
+requests per architecture instead of one request per app.
 
 summary.idx is the root of that chain: every subsummary is checked against
 the sha256 it lists. It is verified first, as OSTree does, against its
