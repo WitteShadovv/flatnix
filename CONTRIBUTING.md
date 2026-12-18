@@ -30,8 +30,8 @@ inside it, or with direnv active.
 | `just fmt` | format Nix, Python, Rust and C in place |
 | `just lint` | run every linter without rewriting files (CI runs this) |
 | `just unit` | launcher, wrapper builder, database, seccomp, `flatnix-migrate` and app matrix unit tests (no VM) |
-| `just check` | `lint`, `unit`, then `just flake-eval`: every output of the flake but the VM tests evaluates ([Evaluation cost](#evaluation-cost)) |
-| `just flake-eval-all` | every output evaluates, the VM tests too (CI runs this) |
+| `just check` | `lint`, `unit`, then `just flake-eval-all`: every output of the flake evaluates, the VM tests too ([Evaluation cost](#evaluation-cost)) |
+| `just flake-eval` | every output but the VM tests evaluates: a quicker look |
 | `just check-changed` | the parts of `just check` that your changes need (the pre-push hook) |
 | `just build` | build the launcher, the seccomp filters, the Flathub database and the probe |
 | `just test <name>` | one VM test, for example `just test vm-strict` (needs KVM) |
@@ -88,10 +88,10 @@ If that branch does not exist it uses `origin/main`, and
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
-| `*.nix` | `nix-lint`, `flake-eval` (without the VM tests) |
+| `*.nix` | `nix-lint`, `flake-eval-all` |
 | `.github/` | `actions-lint` (actionlint, zizmor) |
-| `zypak/` | `flake-eval` (its patches are read at evaluation) |
-| `scripts/flake-eval` | `sh-lint`, `flake-eval` |
+| `zypak/` | `flake-eval-all` (its patches are read at evaluation) |
+| `scripts/flake-eval` | `sh-lint`, `flake-eval-all` |
 | Markdown, licences, the probe's reference captures, dotfiles | nothing more |
 | `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check`, because they change the tools or the checks |
 | any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
@@ -149,7 +149,7 @@ downloads it.
 `nix flake check --no-build` evaluates every package and every check in
 one process, and Nix keeps what it has evaluated in memory until the
 process ends: about 11 GiB for this flake. Most of it is not the VM tests
-but the `eval-*` checks, which build many small NixOS systems. Three
+but the `eval-*` checks, which build many small NixOS systems. Two
 things keep evaluation cheap:
 
 - **One package set for every test system.** The NixOS systems of the
@@ -158,21 +158,22 @@ things keep evaluation cheap:
   tests do for their nodes. With `nixpkgs.hostPlatform` instead, each
   system instantiates nixpkgs again and evaluates every package it uses
   again. The derivations are the same either way: every check kept its
-  `drvPath`. `just hygiene` fails if a test sets `nixpkgs.hostPlatform`.
-- **Several smaller processes.** `just flake-eval`
+  `drvPath`. `just hygiene` fails if a test sets `nixpkgs.hostPlatform`
+  (or another platform option of its own).
+- **Several smaller processes.** `just flake-eval-all`
   ([`scripts/flake-eval`](scripts/flake-eval)) evaluates what `nix flake
   check --no-build` evaluates for this system, in shares of a few
-  processes. `FLATNIX_EVAL_CHUNKS` sets the number of shares and
+  processes. The pre-push hook, `just check` and the `lint` job of CI run
+  it. `FLATNIX_EVAL_CHUNKS` sets the number of shares and
   `FLATNIX_EVAL_JOBS` (default 2) how many run at once. Memory grows with
   jobs divided by shares. More shares repeat more of the shared work,
   such as nixpkgs itself. A failed share is evaluated again check by check,
-  so that the output names the failing checks.
-- **VM tests evaluated by CI.** `just flake-eval`, which the pre-push hook
-  and `just check` run, leaves out the VM tests (`vm-*` and their aliases).
-  `just flake-eval-all` includes them, and the `lint` job of CI runs it.
-  Each `vm-tests` job evaluates its own tests again when it builds them.
-  A `.nix` change that breaks only a VM test's evaluation is therefore
-  caught on the pull request, not before the push.
+  so that the output names the failing checks. Each process is a pure
+  evaluation of one output of `.#` (`nix eval .#checks.<system> --apply
+  ...`), as in `nix flake check` and `nix build`, so an impure expression
+  such as `builtins.currentSystem` fails here as it would there.
+  `just flake-eval` leaves out the VM tests (`vm-*` and their aliases)
+  for a quicker look.
 
 A single check, or one CI group, only evaluates what it needs: the flake's
 `checks` is a lazy attribute set, so `nix build .#checks.x86_64-linux.vm-basic`
