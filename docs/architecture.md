@@ -503,7 +503,7 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    The package itself is checked the same way before rule 1: it passes
    through (`already-wrapped`) and is always recorded, because evaluation
    already left alone the wrappers that these settings made
-   ([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+   ([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
    The remaining owners form *groups*. A single normal package
    is one group (owner = the package). A buildEnv or symlinkJoin of several
    apps gives several groups, and each group gets its own app ID, profile and
@@ -1512,7 +1512,7 @@ never sandboxing.
   shim, `flatnix-migrate`, the `flatnix` command and
   `flatnix-permissions-diff`, compared by store path, `ownPackages`). The
   report marks the row `CHECK` (`selfOptOut`)
-  ([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+  ([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 * `flatnixWrapped`, the name `home-manager-path` and, in
   `services.dbus.packages`, the name `system-path` decide nothing on their
   own: the hooks compare a wrapper with what they would build, and the
@@ -2190,10 +2190,10 @@ Flatpak's. For every app and architecture of the Flathub database it
 computes Flatpak's proxy argv from Flatpak's source and compares it with
 the argv the launcher prints for the app's Flathub base layer. The only
 differences it accepts are the escape grants and sockets that flatnix does
-not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
-the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in))
+not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub))
+the DynamicLauncher rules below ([3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in))
 and the narrowed grants of names on a desktop shell's connection
-([4.9](security-tradeoffs.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
+([4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
 It then runs the real proxy with both argvs for a sample of apps, and
 every probe name must get the same reply to `RequestName`, `NameHasOwner`
 and a method call. Like Flatpak, the launcher grants no bus name beyond
@@ -2389,7 +2389,7 @@ global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
 Unlike Flatpak, `auto` then warns once per launch when the compositor's
 registry, already read for the bind attempt, offers privileged globals
 (`PRIVILEGED_GLOBALS`, protocol names only), and names them
-([security-tradeoffs.md 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+([security-tradeoffs.md 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
 error. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)

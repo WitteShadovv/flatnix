@@ -173,8 +173,8 @@ says so. The autostart entries and app-installed launchers of flatnix apps
 then reach the real Flatpak and fail, or start a real Flatpak app of the
 same ID. The real Flatpak also runs these lines without the shim's checks.
 
-[Security trade-offs 3.5](security-tradeoffs.md#35-the-flatpak-shim) and
-[3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in) have the risks.
+[Security trade-offs 3.5](security-tradeoffs/03-portals-and-process-creation.md#35-the-flatpak-shim) and
+[3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in) have the risks.
 
 ## Theming
 
@@ -195,7 +195,7 @@ in those directories is followed only into the store or into your theme
 directories, never to another host path. An app that can write any of them
 (a `home` or `xdg-config` grant) can already change what your unsandboxed
 GTK and Qt apps load. `hostTheming = false` gives Flatpak's behaviour.
-[Security trade-offs 6.1](security-tradeoffs.md#61-host-theming) has the
+[Security trade-offs 6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) has the
 trade-off.
 
 ### What the sandbox sees

@@ -133,7 +133,7 @@ together with `--nsnomount`, and so does `pathFor`.
 
 `stacked/no-io-uring.bpf` is not one of the 48 and not a sandbox filter
 on its own. With `security.flatnix.hardening.ioUring = "deny"`
-([security-tradeoffs.md 1.5](../docs/security-tradeoffs.md#15-io_uring-hardeningiouring)),
+([security-tradeoffs.md 1.5](../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)),
 the launcher loads it on top of one of the 48:
 
 | Rule | Action |

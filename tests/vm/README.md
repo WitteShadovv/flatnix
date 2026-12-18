@@ -79,7 +79,7 @@ and `--tmpfs $HOME`. Also checks `/etc/flatnix/host.json` (roots only from
 §6.4 host paths or `extraHostClosureRoots`, which the test sets and which
 must be listed; closure files equal `nix-store -qR`) and
 `system.build.flatnixReport`. `hardening.ioUring = "deny"`
-([security-tradeoffs.md 1.5](../../docs/security-tradeoffs.md#15-io_uring-hardeningiouring))
+([security-tradeoffs.md 1.5](../../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring))
 is set for `gnome-text-editor` (its dry run stacks the second filter,
 `swayimg`'s does not) and for a CLI sandbox that runs
 `seccomp/tests/probe.py`: it starts under both filters, io_uring returns

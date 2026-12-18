@@ -351,7 +351,7 @@ never sets it on its own (see
 
 `ioUring` comes from `security.flatnix.hardening.ioUring`, or the app's
 `apps.<name>.ioUring` or the CLI entry's `cli.<name>.ioUring`
-([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)).
+([security-tradeoffs.md 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)).
 With `deny`:
 
 - The launcher passes the Flatpak filter of [§6](#6-seccomp) and the

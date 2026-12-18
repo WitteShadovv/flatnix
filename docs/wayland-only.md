@@ -684,7 +684,7 @@ that kernel is 6.12 or later and the last `lsm=` in `boot.kernelParams`
 (the one the kernel keeps) leaves out `landlock`. A configured kernel
 older than 6.12 gets the report line `CHECK: configured kernel <version>
 is older than 6.12: ...` instead of a warning, and no wrapper changes
-([security-tradeoffs.md 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+([security-tradeoffs.md 1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
 Standalone Home Manager cannot see the kernel; there the launch warning
 of §3.2 is the signal on 6.12 or later, and on an older kernel only
 `FLATNIX_DEBUG=1` shows it.

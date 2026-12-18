@@ -114,26 +114,26 @@ SHARED_SERVICE_NAMES = (
     "org.gnome.Panel",
 )
 
-SPAWN_ACCESS_DOC = (
-    "docs/security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam"
+SPAWN_ACCESS_DOC = "docs/security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam"  # noqa: E501
+DYNAMIC_LAUNCHER_DOC = (
+    "docs/security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in"
 )
+ESCAPE_DOC = "docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub"  # noqa: E501
+SHARED_CONNECTION_DOC = "docs/security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed"  # noqa: E501
 
 # Differences flatnix makes on purpose. Every difference the check finds
 # must be one of these; the doc anchor says why it is there.
 ALLOWED = {
-    "escape-grant": "docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub",
-    "escape-socket": "docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub",
-    "escape-tray": "docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub",
-    "portal-call-rules": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
-    "portal-grant-lowered": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
-    "portal-app-id-refused": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
+    "escape-grant": ESCAPE_DOC,
+    "escape-socket": ESCAPE_DOC,
+    "escape-tray": ESCAPE_DOC,
+    "portal-call-rules": DYNAMIC_LAUNCHER_DOC,
+    "portal-grant-lowered": DYNAMIC_LAUNCHER_DOC,
+    "portal-app-id-refused": DYNAMIC_LAUNCHER_DOC,
     "spawn-call-rule": SPAWN_ACCESS_DOC,
     "spawn-grant-lowered": SPAWN_ACCESS_DOC,
     "spawn-app-id-refused": SPAWN_ACCESS_DOC,
-    "shared-connection-narrowed": (
-        "docs/security-tradeoffs.md"
-        "#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed"
-    ),
+    "shared-connection-narrowed": SHARED_CONNECTION_DOC,
 }
 
 A11Y_FIXED = [

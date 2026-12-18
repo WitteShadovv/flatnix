@@ -192,7 +192,7 @@ The first release (v1). Everything below is new.
   Flathub grant was written for Flathub's build, and the nixpkgs build may
   be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes the filter and the `CHECK`
-  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
 - The report flags packages (except multi-arch FHS roots) that ship
   dynamically linked 32-bit programs while their profile has no multiarch
   grant (`CHECK: <path> is a 32-bit program; without multiarch seccomp
@@ -205,7 +205,7 @@ The first release (v1). Everything below is new.
   outside FHS mode, do not count. The manifest lists them in
   `compatPrograms`. Nothing is granted or removed
   automatically, and a missing `CHECK` proves nothing
-  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.
 - `security.flatnix.hardening.ioUring` (`"allow"` by default, as Flatpak),
   with `apps.<name>.ioUring` and `cli.<name>.ioUring`. With `"deny"` a
@@ -217,7 +217,7 @@ The first release (v1). Everything below is new.
   do not apply to them. Programs that need
   io_uring and have no fallback fail; the report marks each sandbox with a
   `NOTE`
-  ([security-tradeoffs.md 1.5](docs/security-tradeoffs.md#15-io_uring-hardeningiouring)).
+  ([security-tradeoffs.md 1.5](docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -469,7 +469,7 @@ The first release (v1). Everything below is new.
   unsigned imports and other trusted-only operations then fail inside the
   sandbox; `cli.<name>.nixDaemonTrust = "inherit"` restores the direct
   socket with your own trust
-  ([security-tradeoffs.md 8.2](docs/security-tradeoffs.md#82-allownixdaemon)).
+  ([security-tradeoffs.md 8.2](docs/security-tradeoffs/08-cli-sandboxes.md#82-allownixdaemon)).
 - When a CLI sandbox uses the host's daemon socket directly, the launcher
   asks the daemon at each launch whether you are trusted and warns if you
   are. Home Manager no longer prints an unconditional trusted-user
@@ -903,7 +903,7 @@ Hardening against hostile packages:
   resolved as the kernel resolves them: host programs would read whatever
   is there after the build, for example a service-menu or autostart
   directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
-  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
+  ([security-tradeoffs.md §9](docs/security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs)).
 - Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
   `etc/xdg/vulkan`), OpenXR API layers (`share/openxr/1/api_layers`,
   `etc/xdg/openxr`), KWin scripts and effects (`share/kwin`,
@@ -913,7 +913,7 @@ Hardening against hostile packages:
   desklets and extensions (`share/cinnamon`) of a sandboxed package are
   not exported, also when they are linked from a joined plugin package:
   host programs load them from every profile
-  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
+  ([security-tradeoffs.md §9](docs/security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
   type-wide drop-ins, no in-package links naming another unit's drop-in
@@ -937,7 +937,7 @@ Hardening against hostile packages:
   root. Names in these lines have their control characters escaped. Each
   covered directory is a mount point, so `git mv` between two of them
   fails with `EXDEV`
-  ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
+  ([security-tradeoffs.md 8.1](docs/security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted)).
 - Font, font-cache and icon directories are bound by file descriptor,
   never through a link out of the store.
 - More host-escape grants are not taken from Flathub: desktop-shell and
@@ -966,7 +966,7 @@ Hardening against hostile packages:
   lists it or it is one of flatnix's own, and the report marks its row
   `CHECK`. `extraPackagesToWrap` now overrides it. The report's
   `Unsandboxed: desktop components` header starts with `CHECK`
-  ([security-tradeoffs.md §5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+  ([security-tradeoffs.md §5.6](docs/security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 - Spawn access is visible: the report marks every app with
   `apps.<name>.spawn = "all"` (`CHECK: Spawn access all`: it can relaunch
   itself with a `/usr` and `/app` of its choosing), and every app with
@@ -976,7 +976,7 @@ Hardening against hostile packages:
   `Spawn:` line names a default access other than `none`, and
   `report.json` has `spawn.defaultAccess`. `spawn.defaultAccess = "all"`
   gives an evaluation warning on NixOS and in Home Manager
-  ([security-tradeoffs.md §3.3](docs/security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+  ([security-tradeoffs.md §3.3](docs/security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 - Under `x11 = "wayland-preferred"`, the launcher warns when an app gets X11
   through `fallback-x11` although a Wayland compositor is running, because
   the launch environment does not set `WAYLAND_DISPLAY` (or names a socket
@@ -986,7 +986,7 @@ Hardening against hostile packages:
   systemd or D-Bus activation environment. Under `x11 = "flatpak"` or with
   `XDG_SESSION_TYPE=x11` it goes to the `FLATNIX_DEBUG=1` log only, and
   the `x11:` debug line gains `live-wayland=`. Grants are unchanged
-  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence);
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence);
   `run::fallback_x11` unit tests, `vm-x11-policy`).
 - An app with `allowUserNamespaces` that falls back to the raw Wayland
   socket under `wayland.securityContext = "auto"`, because the compositor
@@ -998,7 +998,7 @@ Hardening against hostile packages:
   documentation now says that `"auto"` protects only where the compositor
   supports the protocol and that `"require"`, which guarantees it, applies
   to every app
-  ([security-tradeoffs.md 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces),
+  ([security-tradeoffs.md 1.1](docs/security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces),
   2.3; a launcher unit test and `vm-wayland` on headless cage).
 - The file descriptor in `WAYLAND_SOCKET` is closed on exec on every path
   where the launcher does not pass it to the app, because `bwrap` hands
@@ -1017,14 +1017,14 @@ Hardening against hostile packages:
   `org.cinnamon.Muffin.RemoteDesktop` join the bus names that are not
   taken from Flathub.
 - The X11 policy documentation
-  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
   the configuration guide, the `x11` option description) says that
   withholding X11 from an app with the network depends on Landlock, that
   without it the launcher only warns, and that apps which keep X11 and
   have the network get only the signal scope. The recommended
   configuration adds `landlock = "require"` with its kernel requirement.
 - The Wayland security context documentation
-  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket),
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket),
   the app and configuration guides, the option description) names the
   compositors with and without `wp_security_context_v1`, says what the raw
   socket exposes on each kind, shows how to check a session
@@ -1045,14 +1045,14 @@ Hardening against hostile packages:
   has no X11 grant. Not when the entry's `landlock` (its own, or the
   global one when that is `null`) is `"off"`; the report marks that with
   `CHECK: landlock = off with the network`
-  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
 - The CLI report marks grants with the GUI report's generic classifiers:
   host-escape and runtime-directory grants in `permissions` or binds,
   read-write binds into a home directory and writable home grants, user
   namespaces together with a socket of a service that identifies its
   clients by `/.flatpak-info`, and the SSH agent socket, each with a
   `CHECK`
-  ([security-tradeoffs.md 8.3](docs/security-tradeoffs.md#83-other-cli-grants)).
+  ([security-tradeoffs.md 8.3](docs/security-tradeoffs/08-cli-sandboxes.md#83-other-cli-grants)).
   The ssh-agent and `landlock = off with the network` `CHECK`s follow the
   grants the profile gets, so `--socket=ssh-auth` and `--share=network`
   in `permissions` are marked like `allowSshAgent` and `network`.
@@ -1082,7 +1082,7 @@ Hardening against hostile packages:
   `report.json`; wrappers do not depend on it. Nothing switches to
   `landlock = "require"` on its own. Standalone Home Manager cannot see the
   kernel; the launcher's warning at each launch covers it on 6.12 or later
-  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
@@ -1096,7 +1096,7 @@ Hardening against hostile packages:
   control) and names them. Compositors that offer none of them (GNOME,
   Weston) and `"off"` print nothing; `"require"` still refuses to start.
   The list holds protocol names only
-  ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+  ([security-tradeoffs.md 2.3](docs/security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
 - Apps with Spawn access `none` (the default) cannot reach Spawn at all:
@@ -1118,7 +1118,7 @@ Hardening against hostile packages:
   `$DISPLAY` names it over TCP, and "a service … if it is an X server"
   otherwise. It never refuses to start. A cli sandbox warns once per login
   session for the same listeners
-  ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+  ([security-tradeoffs.md 2.2](docs/security-tradeoffs/02-display.md#22-x11-over-tcp)).
 - `warnHostX11Exposure` (NixOS, on by default): one evaluation warning when
   sshd forwards X11 (`services.openssh.settings.X11Forwarding = true`) or
   `services.xserver.displayManager.xserverArgs` contain `-listen tcp` that
@@ -1128,7 +1128,7 @@ Hardening against hostile packages:
   unless `services.xserver.enableTCP = true`, so `enableTCP` alone,
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
-  ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+  ([security-tradeoffs.md 2.2](docs/security-tradeoffs/02-display.md#22-x11-over-tcp)).
 - Raw store-path launches: the evaluation warning now covers every enabled
   user unit's `Exec*` keys, `preStart`, `postStart`, `environment` (with
   the `PATH` of `path`) and `serviceConfig.Environment`, every
@@ -1142,13 +1142,13 @@ Hardening against hostile packages:
   table that are started by store path and installed nowhere. Home Manager
   inside NixOS counts the system packages and the user's
   `users.users.<name>.packages` as installed
-  ([security-tradeoffs.md 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  ([security-tradeoffs.md 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
 - Unsandboxed copies of cli tools: the NixOS module warns when
   `users.users.<name>.packages` or a Home Manager user's `home.packages`
   holds a copy of a cli entry's package, which comes first on `PATH`, and,
   with `useUserPackages`, when `users.users.<name>.packages` holds a copy
   of a Home Manager cli entry's package
-  ([security-tradeoffs.md 8.4](docs/security-tradeoffs.md#84-an-unsandboxed-copy-earlier-on-path)).
+  ([security-tradeoffs.md 8.4](docs/security-tradeoffs/08-cli-sandboxes.md#84-an-unsandboxed-copy-earlier-on-path)).
 - `flatnix check`: a read-only command that lists, for the current user,
   the programs earlier on `PATH` and the desktop entries and session D-Bus
   services earlier in `XDG_DATA_HOME` and `XDG_DATA_DIRS` that share a name
@@ -1164,21 +1164,21 @@ Hardening against hostile packages:
   gets `CHECK: compositor IPC socket: runs programs outside any sandbox`.
   An absolute `/var/run/user/<uid>/systemd` grant is now dropped as
   `xdg-run/systemd` is
-  ([security-tradeoffs.md 4.3](docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+  ([security-tradeoffs.md 4.3](docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - `host` and `host-root`, in any mode and from any layer, are marked
   `CHECK: not meaningfully sandboxed` in the report instead of the broad
   grant `NOTE`: they reach the raw session bus and the compositor,
   PipeWire and PulseAudio sockets under `/run/host/root`, read-only too.
   The manifest and `report.json` list them as `hostGrants`. A writable
   `home`, `xdg-config` or `xdg-data` gets `NOTE: write access to your
-  home` ([security-tradeoffs.md 6.2](docs/security-tradeoffs.md#62-filesystemshost-and-host-root)).
+  home` ([security-tradeoffs.md 6.2](docs/security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)).
 - Grants you add: `host` and `host-root` in any mode count as
   runtime-directory grants, and absolute paths under `/home` and `/root`
   (`--filesystem=/home/alice/.local/bin`, an `rw` `extraBinds` source) as
   home grants, so the report marks them `CHECK`. A `host` grant you add
   gets the one `not meaningfully sandboxed` line, not the home and
   runtime-directory lines as well
-  ([security-tradeoffs.md 6.3](docs/security-tradeoffs.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+  ([security-tradeoffs.md 6.3](docs/security-tradeoffs/06-host-exposure.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).
 - `extraBinds` refuses the sources `/`, `/run` and `/run/user` (any
   spelling): they hold the runtime directory's `.flatpak` and
   `.dbus-proxy` directories, which `--filesystem=host` masks and a bind
@@ -1189,7 +1189,7 @@ Hardening against hostile packages:
   `environment.systemPackages`, `users.users.*.packages` or
   `home.packages` that it leaves unsandboxed, Steam included. Packages in `exclude` or with `flatnixSkip`
   are not named. The documentation recommends a per-package `exclude`
-  instead ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied);
+  instead ([security-tradeoffs.md 7.1](docs/security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied);
   check: `eval-fhs-disabled`).
 - The FHS and Steam trade-offs are complete. 7.1 says which package
   settings FHS mode does not read (`unshare*`, `privateTmp`,
@@ -1208,4 +1208,4 @@ Hardening against hostile packages:
   Steam uses is granted by its folder, such as
   `~/.local/share/Steam/steamapps`, never the whole `~/.local/share/Steam`,
   which also holds the host's Steam client
-  ([security-tradeoffs.md 7.2](docs/security-tradeoffs.md#72-steam)).
+  ([security-tradeoffs.md 7.2](docs/security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)).
