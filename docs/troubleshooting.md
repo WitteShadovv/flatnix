@@ -118,6 +118,14 @@ explains the signals.
 | `CHECK: FHS mode; the package's own bubblewrap options are not applied: <options>` | flatnix never applies a package's own sandbox options. | Grant what is needed with `apps.<name>.extraBinds` or `permissions` ([`buildFHSEnv` packages](apps.md#buildfhsenv-packages)). |
 | `CHECK: FHS multi-arch root; the multiarch seccomp filter is on` | 32-bit system calls are allowed and socket families are not filtered. | `apps.<name>.permissions = [ "--disallow=multiarch" ]` if no 32-bit program runs. |
 
+### 32-bit programs
+
+| Report line | Meaning | What to do |
+|---|---|---|
+| `CHECK: the multiarch seccomp filter is on (granted by: <layers>; ...)` | A layer of the profile, such as the matched Flathub entry, turned on the filter for 32-bit code. It also stops socket-family filtering and allows `modify_ldt`. | If no 32-bit program runs, remove the multiarch grant with `apps.<name>.permissions = [ "--disallow=multiarch" ]`. A wrong guess shows up as `Bad system call` in the 32-bit program ([security-tradeoffs.md 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)). |
+| `CHECK: <path> is a 32-bit program; without multiarch seccomp kills it (Bad system call)` | The package ships a dynamically linked 32-bit program, and the profile has no multiarch grant. | Add `apps.<name>.permissions = [ "--allow=multiarch" ]` only if that program must run ([32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode)). |
+| `CHECK: the search for 32-bit programs stopped at a bound` | The package has more files than the search reads, so there may be more 32-bit programs than the ones named. | The same. |
+
 ### Other sections
 
 - `Host theming` lists the apps with host theming on and off.

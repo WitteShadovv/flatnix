@@ -352,6 +352,32 @@ def multiarch_check(g):
     )
 
 
+def compat_checks(g):
+    """docs/security-tradeoffs.md 1.3: one CHECK per dynamically linked
+    32-bit program the build found in a group without the multiarch
+    seccomp filter (the group's `compatPrograms`), plus one when the search
+    may have missed some. Positive evidence only: nothing is said when
+    none was found, because launchers download 32-bit code at run time."""
+    compat = g.get("compatPrograms") or {}
+    progs = compat.get("programs") or []
+    if not progs or g.get("passthrough"):
+        return []
+    lines = [
+        f"CHECK: {p} is a 32-bit program; without multiarch seccomp kills it"
+        " (Bad system call); add --allow=multiarch if it must run"
+        ' (apps.<name>.permissions = [ "--allow=multiarch" ]), which also turns'
+        " off socket-family filtering and allows modify_ldt"
+        " (docs/security-tradeoffs.md 1.3)"
+        for p in progs
+    ]
+    if compat.get("cut"):
+        lines.append(
+            "CHECK: the search for 32-bit programs stopped at a bound; there may be"
+            " more than the ones named"
+        )
+    return lines
+
+
 GROUP_KEYS = (
     "appId",
     "method",
@@ -379,6 +405,7 @@ GROUP_KEYS = (
     "fhs",
     "hostTheming",
     "x11",
+    "compatPrograms",
     "landlock",
     "dynamicLauncher",
     "layers",
@@ -857,6 +884,7 @@ def _row_lines(r, spawn=None):
         check = multiarch_check(g)
         if check:
             flags.append(check)
+        flags += compat_checks(g)
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"

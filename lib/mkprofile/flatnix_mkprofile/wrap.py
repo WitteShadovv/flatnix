@@ -643,6 +643,7 @@ class Plan:
         data = spec.get("data") or {}
         dbs = spec.get("db") or {}
         arch = (spec.get("profileDefaults") or {}).get("flatpakInfo", {}).get("arch", "x86_64")
+        self.arch = arch
         self.db = db or appid_mod.Database(
             dbs.get("permissions"),
             dbs.get("desktopIndex"),
@@ -2414,6 +2415,8 @@ class Plan:
         # X11 policy: last layer, over the user's (the profile, the report
         # and /.flatpak-info all come from this context)
         self.apply_display_policy(g, ctx, entries, layers)
+        # report only: 32-bit programs that seccomp kills without multiarch
+        g.compat_programs = self.compat_programs(g, ctx)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
         for fs in list(ctx.filesystems):
             r = refused_filesystem_reason(fs)
@@ -2472,14 +2475,9 @@ class Plan:
         and the Exec targets of its entries), and, only when that search
         found none and was complete, whether one of them is an X11 client
         (ExecScanner.x11_client), with the evidence."""
-        progs = [it.path for it in g.bins]
-        progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
-        progs = list(dict.fromkeys(progs))
+        progs = self.group_programs(g)
         chain, complete = self.scanner.wayland_window(progs)
-
-        def name(p):
-            root = store_root(p)
-            return p[len(root) + 1 :] if root in self.self_roots else comp_mod.short(p)
+        name = self.program_name
 
         x11 = None
         if chain is None and complete:
@@ -2499,6 +2497,44 @@ class Plan:
             # or nothing found
             "x11": x11,
         }
+
+    @staticmethod
+    def group_programs(g):
+        """The programs a group starts: its bins and the Exec targets of its
+        entries, in that order, without duplicates."""
+        progs = [it.path for it in g.bins]
+        progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
+        return list(dict.fromkeys(progs))
+
+    def program_name(self, p):
+        """A store path for the report: relative to the package when it is
+        one of the package's outputs, else <name>/<path>."""
+        root = store_root(p)
+        return p[len(root) + 1 :] if root in self.self_roots else comp_mod.short(p)
+
+    def compat_programs(self, g, ctx):
+        """docs/security-tradeoffs.md 1.3: the dynamically linked 32-bit
+        programs among what a non-FHS group runs (ExecScanner.compat_programs)
+        when its final features (after the user's overrides) have no
+        multiarch grant, for the report's CHECK: without the multiarch
+        seccomp filter, seccomp kills them. {"programs": [names], "cut":
+        bool}, or None when not searched (FHS groups: their multi-arch roots
+        always carry 32-bit glibc; multiarch granted; no 32-bit machine for
+        the profile's arch). Report only: permissions never change."""
+        machine = comp_mod.COMPAT_MACHINE.get(self.arch)
+        if machine is None or self.is_fhs_group(g):
+            return None
+        feats = ctx.features.profile_list()
+        if any(f == "multiarch" or f.startswith("if:multiarch:") for f in feats):
+            return None
+        found, cut = self.scanner.compat_programs(self.group_programs(g), machine)
+        names = [self.program_name(p) for p in found]
+        if names:
+            log(
+                f"note: {g.app_id}: 32-bit programs without multiarch: {', '.join(names)}"
+                f"{', ...' if cut else ''}; seccomp kills them (Bad system call)"
+            )
+        return {"programs": names, "cut": cut}
 
     def apply_display_policy(self, g, ctx, entries, layers):
         """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
@@ -4225,6 +4261,9 @@ class Plan:
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),
+                # 32-bit programs without multiarch (report CHECK); null:
+                # not searched
+                "compatPrograms": None if g.passthrough else getattr(g, "compat_programs", None),
                 "landlock": getattr(g, "landlock", None),
                 # profile options.dynamicLauncher (architecture.md 6.7)
                 "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),

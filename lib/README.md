@@ -254,6 +254,28 @@ any mode. User `permissions` merge after it and can grant them again.
 added and the profile is unchanged. The PulseAudio socket, `host` and
 `host-root` are not withheld; the identity `CHECK` names them.
 
+### 32-bit programs
+
+For a non-FHS group whose final features have no multiarch grant (after
+the user's overrides; `multiarch` and `if:multiarch:*` both count), the
+build looks for dynamically linked 32-bit programs
+(docs/security-tradeoffs.md 1.3).
+
+- `component.compat_program` matches an ELFCLASS32 file of the 32-bit
+  machine of `flatpakInfo.arch` (`COMPAT_MACHINE`), of type `ET_EXEC` or
+  `ET_DYN`, with a `PT_INTERP`.
+- `ExecScanner.compat_programs` searches the group's programs, the exec
+  targets of its wrappers, and every ELF file of those programs' own
+  packages.
+- The manifest's `compatPrograms` lists up to eight of them, with `cut`
+  when there may be more. It is `null` when no search ran.
+- The report says `CHECK: <path> is a 32-bit program; ...` for each of
+  them (`cli.compat_checks`), and one more `CHECK` when `cut` is set. The
+  profile does not change, and nothing is said when the list is empty.
+- The search uses the bounds of the other program scans: at most
+  `MAX_WINDOW_FILES` files, `MAX_PLUGINS` files and `OWN_DEPTH`
+  directories per package, and `MAX_CHAIN` wrapper hops.
+
 ## Tests
 
 ```sh
