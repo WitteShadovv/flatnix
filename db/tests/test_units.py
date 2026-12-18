@@ -658,6 +658,13 @@ def check_gvariant(fails, inputs, n, glib):
         ("v", b"\0("),
         ("v", b"\0a"),
         ("v", b"\0{s"),
+        # strings GLib treats as non-normal (it reads them as ""): bytes that
+        # are not UTF-8, or a NUL before the end. Not replaced or cut: a
+        # metadata text with U+FFFD for a bad byte still grants what it lists
+        ("s", b"a\xffb\0"),
+        ("s", b"\xed\xa0\x80\0"),
+        ("as", b"[Context]\nfilesystems=host;\n#\xff\0\x1f"),
+        ("s", b"a\0b\0"),
     ):
         try:
             gvariant.decode(sig, data)

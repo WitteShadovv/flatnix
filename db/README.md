@@ -69,7 +69,10 @@ only), so the scraper needs neither the `ostree` CLI, libostree nor
 PyGObject. It follows the GVariant serialisation spec (framing offsets,
 alignment, variants, maybes) and is strict: every framing offset and
 fixed-size child is bounds-checked, and malformed input raises
-`GVariantError` where GLib would substitute default values. `scrape.py`
+`GVariantError` where GLib would substitute default values. That includes a
+string that is not valid UTF-8 or has a NUL before its end: GLib reads it as
+an empty string, so decoding it with replacement characters would let
+metadata Flatpak never sees grant permissions in the database. `scrape.py`
 turns any such error into a non-zero exit without writing anything.
 
 Flatpak and OSTree store some `guint64` values big-endian, such as the

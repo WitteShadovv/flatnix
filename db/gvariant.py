@@ -145,7 +145,13 @@ def _decode(t, buf, start, end, bo):
     if k == "s":
         if n == 0 or buf[end - 1] != 0:
             _bad(t, "string not NUL-terminated")
-        return bytes(buf[start : end - 1]).decode("utf-8", "replace")
+        raw = bytes(buf[start : end - 1])
+        if b"\0" in raw:
+            _bad(t, "NUL inside the string")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            _bad(t, "string is not UTF-8")
     if k == "v":
         # value bytes, NUL, type string
         idx = bytes(buf[start:end]).rfind(b"\0")
