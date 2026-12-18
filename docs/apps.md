@@ -204,7 +204,8 @@ Two things change in the sandbox, and nothing else:
    filter (`devel-nsnomount.bpf` for Flathub's Firefox, which has
    `features=devel`). This is Flatpak's filter without its rules for
    `unshare`, `chroot` and `clone(CLONE_NEWUSER)`, and with rules that
-   refuse netfilter configuration (below).
+   refuse the packet filter configuration interfaces and io_uring
+   (below).
 
 `vm-userns` checks that the `bwrap` argument list with the option is the
 same as without it, apart from `--disable-userns` and the filter file.
@@ -222,10 +223,17 @@ What the filters allow:
 | `socket(AF_NETLINK, *, NETLINK_NETFILTER)` | allowed | `EAFNOSUPPORT` | `EAFNOSUPPORT` |
 | `setsockopt` of the x_tables replace and add-counters options (iptables, ip6tables, arptables, ebtables) | allowed | `EPERM` | `EPERM` |
 | other netlink protocols (`NETLINK_ROUTE` and others), other socket options | allowed | allowed | allowed |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | allowed | `ENOSYS` | `ENOSYS` |
 
-With `multiarch` the two netfilter rows are allowed in every filter: like
-Flatpak's socket family rules, libseccomp cannot express them for the i386
-ABI and leaves them out.
+With `multiarch` the `NETLINK_NETFILTER` and x_tables rows are allowed in
+every filter: like Flatpak's socket family rules, libseccomp cannot
+express them for the `socketcall()` ABI of the 32-bit architecture (i386
+or 32-bit Arm) and leaves them out. The io_uring row holds with
+`multiarch` too. seccomp does not see requests submitted through an
+io_uring ring, which can open a socket and set socket options, so the
+flatnix-only variants refuse io_uring itself; `ENOSYS` is what a kernel
+without io_uring answers, and programs fall back to ordinary system
+calls.
 
 That is what Gecko's sandbox calls. Traced in the VM:
 
@@ -261,15 +269,17 @@ holds capabilities, so it can reach kernel code that is otherwise closed to
 it: network configuration and more. Such code has been a frequent source
 of local privilege escalation bugs. The mount system calls stay blocked,
 so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`) is not part of
-this surface. Netfilter configuration (nf_tables through
-`NETLINK_NETFILTER`, and the x_tables socket options) is refused by the
-filter as well. Gecko's sandbox does not use it: `vm-userns` checks that
-the content processes still get their own network namespaces. Routes, addresses, links and traffic control through
-`NETLINK_ROUTE` stay reachable.
+this surface. Packet filter configuration (nf_tables through
+`NETLINK_NETFILTER`, and the x_tables replace and add-counters socket
+options) is refused by the filter as well, directly and through io_uring.
+Gecko's sandbox uses neither: `vm-userns` checks that the content
+processes still get their own network namespaces. Routes, addresses,
+links and traffic control through `NETLINK_ROUTE` stay reachable, as do
+xfrm and the IPVS socket options.
 
 This is the same surface the browser has on a desktop without any sandbox,
-minus the mount calls, netfilter configuration and the other calls
-Flatpak's filter blocks. flatnix
+minus the mount calls, packet filter configuration, io_uring and the other
+calls Flatpak's filter blocks. flatnix
 itself needs unprivileged user namespaces on the host, so every
 unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,

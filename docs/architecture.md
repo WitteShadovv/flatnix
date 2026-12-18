@@ -196,7 +196,10 @@ with a network namespace of its own can use: `socket(AF_NETLINK, *,
 NETLINK_NETFILTER)` (`EAFNOSUPPORT`) and `setsockopt` of the x_tables
 replace and add-counters options at `SOL_IP` and `SOL_IPV6` (`EPERM`).
 With `multiarch` these rules are left out, like Flatpak's socket family
-rules ([seccomp/README.md](../seccomp/README.md)).
+rules ([seccomp/README.md](../seccomp/README.md)). Because seccomp does
+not see requests submitted through an io_uring ring, both variants also
+refuse `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+(`ENOSYS`, as `clone3`), with `multiarch` too.
 
 The GUI option costs kernel attack surface and an app identity that a
 chrooted process can hide or forge towards services that read

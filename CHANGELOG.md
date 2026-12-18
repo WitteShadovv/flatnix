@@ -264,7 +264,12 @@ The first release (v1). Everything below is new.
     Gecko's content-process namespaces and a nested
     `bwrap --unshare-net` keep working. A tool that sets up a firewall in
     a network namespace of its own fails at that step. With `multiarch`
-    the rules are left out, like Flatpak's socket family rules. The 16
+    the rules are left out, like Flatpak's socket family rules. seccomp
+    does not see requests submitted through an io_uring ring, so these
+    variants also refuse `io_uring_setup`, `io_uring_enter` and
+    `io_uring_register` with `ENOSYS`, also with `multiarch`; programs
+    fall back to ordinary system calls, and one that requires io_uring
+    fails. The 16
     Flatpak filters are unchanged ([security trade-offs](docs/security-tradeoffs.md)
     1.1 and 8.3, [seccomp/README.md](seccomp/README.md);
     `seccomp-behaviour`, `seccomp-golden`, `vm-userns`, `vm-cli-grants`).
