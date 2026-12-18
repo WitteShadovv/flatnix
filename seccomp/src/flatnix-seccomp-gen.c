@@ -51,14 +51,18 @@
  *                     socket(AF_NETLINK, *, NETLINK_NETFILTER) with
  *                     EAFNOSUPPORT, and setsockopt() of the x_tables
  *                     replace and add-counters options (SOL_IP, SOL_IPV6)
- *                     with EPERM. Not with i386 in the filter (multiarch),
- *                     like the socket family rules.
+ *                     with EPERM. Not with a 32-bit arch in the filter
+ *                     (multiarch: i386 or arm), like the socket family
+ *                     rules. Refuses io_uring_setup, io_uring_enter and
+ *                     io_uring_register with ENOSYS (multiarch included),
+ *                     because seccomp does not see the requests submitted
+ *                     through an io_uring ring.
  *   --nsnomount       leaves out only the rules for unshare, chroot and
  *                     clone(CLONE_NEWUSER): the app can create namespaces
  *                     and chroot, as a browser's own sandbox does, but
  *                     mount, umount, umount2 and pivot_root stay blocked
  *                     with everything --userns keeps, and the same
- *                     netfilter rules (GUI apps with
+ *                     netfilter and io_uring rules (GUI apps with
  *                     apps.<name>.allowUserNamespaces). Excludes --userns.
  */
 
@@ -550,10 +554,23 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
    * The arguments are ints: compare the low 32 bits only, as for TIOCSTI,
    * or a raw system call with high bits set would pass. Added like the
    * socket family rules above, with seccomp_rule_add_exact and the result
-   * ignored: with i386 in the filter (multiarch) libseccomp cannot express
-   * them for socketcall() and leaves them out for every arch. */
+   * ignored: with a 32-bit arch in the filter (multiarch: i386 or arm)
+   * libseccomp cannot express them for socketcall() and leaves them out for
+   * every arch.
+   *
+   * seccomp does not see the requests submitted through an io_uring ring:
+   * IORING_OP_SOCKET opens the same netlink socket and IORING_OP_URING_CMD
+   * sets the same socket options. Refuse io_uring itself with ENOSYS, as
+   * clone3() above, so that callers fall back to plain system calls. These
+   * are plain system calls on every arch, so the rules hold with multiarch
+   * too, and a failure to add them is an error. */
   if (userns || nsnomount)
     {
+      static const int io_uring_syscalls[] = {
+        SCMP_SYS (io_uring_setup),
+        SCMP_SYS (io_uring_enter),
+        SCMP_SYS (io_uring_register),
+      };
       static const struct
       {
         int level;
@@ -568,6 +585,14 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
         { SOL_IPV6, 64 }, /* IP6T_SO_SET_REPLACE */
         { SOL_IPV6, 65 }, /* IP6T_SO_SET_ADD_COUNTERS */
       };
+
+      for (i = 0; i < N_ELEMENTS (io_uring_syscalls); i++)
+        {
+          r = seccomp_rule_add (seccomp, SCMP_ACT_ERRNO (ENOSYS), io_uring_syscalls[i], 0);
+          if (r < 0)
+            return fail ("Failed to block syscall %d: %s", io_uring_syscalls[i],
+                         seccomp_strerror (r));
+        }
 
       r = seccomp_rule_add_exact (seccomp, SCMP_ACT_ERRNO (EAFNOSUPPORT), SCMP_SYS (socket), 2,
                                   SCMP_A0 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, AF_NETLINK),
