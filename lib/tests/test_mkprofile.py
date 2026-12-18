@@ -5,7 +5,8 @@
 # by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 #
 # Unit tests for flatnix-mkprofile (stdlib unittest).
-#   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir>
+#   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
+#     [<db/flathub-permissions.json> [<lib/data/aliases.json>]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -36,6 +37,12 @@ FULLDB = (
     sys.argv.pop(1)
     if len(sys.argv) > 1
     else os.path.join(os.path.dirname(__file__), "..", "..", "db", "flathub-permissions.json")
+)
+
+ALIASES = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "data", "aliases.json")
 )
 
 # the launcher's profile schema (launcher/profile.schema.json): what the
@@ -904,6 +911,91 @@ class Resolution(unittest.TestCase):
         res = self.r(program_names=["x"], desktop_ids=["io.example.Unknown.desktop"])
         self.assertEqual(res["method"], "own-id")
 
+    def test_corroboration_homepage_and_spelling(self):
+        good = dict(desktop_ids=["org.example.Good.desktop"])
+        # the package's meta.homepage is the Flathub app's: with the app's
+        # own ID in the package, two signals agree
+        res = self.r(program_names=["other"], homepage="https://Good.example.org", **good)
+        self.assertEqual((res["appId"], res["method"]), ("org.example.Good", "desktop-id"))
+        # another homepage, or none: not corroborated
+        for home in ("https://evil.example.org/", "https://good.example.org/sub", None):
+            res = self.r(program_names=["other"], pname="other", homepage=home, **good)
+            self.assertEqual(res["method"], "synthesized", home)
+        # a homepage alone, without the ID in the package, is a candidate only
+        res = self.r(program_names=["other"], homepage="https://good.example.org/")
+        self.assertEqual(
+            (res["method"], res["heuristicCandidates"]), ("synthesized", ["org.example.Good"])
+        )
+        # program names that differ only in word separators
+        self.db.perms["org.example.OrcaSlicer"] = {"command": "entrypoint"}
+        self.db.perms["org.example.launcher"] = {"command": "ExampleGamesLauncher"}
+        for name in ("orca-slicer", "orca_slicer", ".orca-slicer-wrapped", "Orca.Slicer"):
+            self.assertTrue(self.db.corroborated("org.example.OrcaSlicer", [name]), name)
+        self.assertTrue(self.db.corroborated("org.example.launcher", ["example-games-launcher"]))
+        for name in ("orca", "slicer", "orca-slicer2", "orcas-licer-x"):
+            self.assertFalse(self.db.corroborated("org.example.OrcaSlicer", [name]), name)
+
+    def test_alias_keys(self):
+        # the pname with the version's release line first, then the pname,
+        # the desktop IDs and the programs
+        self.assertEqual(
+            A.alias_keys("tb", "153.9.0esr", ["tb.desktop"], ["tb", "tb"]),
+            [
+                ("byPname", "tb@esr"),
+                ("byPname", "tb"),
+                ("byDesktopId", "tb.desktop"),
+                ("byBinary", "tb"),
+            ],
+        )
+        for version, tag in (
+            ("1.0-beta", "beta"),
+            ("2.0_RC", "rc"),
+            ("2.16.0", None),
+            ("1.0rc1", None),
+            ("unstable-2024-01-01", None),
+            ("", None),
+            (None, None),
+            ("esr", None),
+        ):
+            self.assertEqual(A.release_line(version), tag, version)
+
+    def test_plan_alias_keys_from_the_group_version(self):
+        # the build looks up <pname>@<release line> with the version of the
+        # group's owner: the package itself, or the dependency it came from
+        seen = []
+
+        def resolve(_db, **kw):
+            seen.append(kw["alias_keys"][:2])
+            return {"appId": "org.example.Good"}
+
+        p = W.Plan.__new__(W.Plan)
+        p.pkg = {"name": "tb-153.9.0esr", "pname": "tb", "version": "153.9.0esr"}
+        p.spec = {}
+        p.overrides = {}
+        p.db = self.db
+        dep = "/nix/store/" + "0" * 32 + "-dep-2.0esr"
+        orig = W.appid_mod.resolve
+        W.appid_mod.resolve = resolve
+        try:
+            for owners in ({W.SELF}, {dep}):
+                g = W.Group("tb")
+                g.owners = set(owners)
+                p.resolve_group(g)
+            # no version attribute: the one in the derivation name
+            p.pkg = {"name": "tb-153.9.0esr", "pname": "tb", "version": None}
+            g.owners = {W.SELF}
+            p.resolve_group(g)
+        finally:
+            W.appid_mod.resolve = orig
+        self.assertEqual(
+            seen,
+            [
+                [("byPname", "tb@esr"), ("byPname", "tb")],
+                [("byPname", "dep@esr"), ("byPname", "dep")],
+                [("byPname", "tb@esr"), ("byPname", "tb")],
+            ],
+        )
+
     def test_provenance(self):
         p = self.db.provenance("org.example.Good")
         self.assertEqual(p["dbRef"], "app/org.example.Good/x86_64/stable")
@@ -1255,6 +1347,83 @@ class EolRebaseIdentity(unittest.TestCase):
         self.assertEqual(cands, [("metainfo", "org.example.New"), ("replaces", "org.example.Old")])
 
 
+class RealPackageIdentity(unittest.TestCase):
+    """Packages whose Flathub identity the curated data or the package's
+    own files must give, with the real database and lib/data/aliases.json.
+    The inputs are what the nixpkgs packages ship (desktop and metainfo
+    IDs, programs, meta.homepage, version)."""
+
+    def setUp(self):
+        idx = os.path.join(os.path.dirname(FULLDB), "desktop-id-index.json")
+        if not (os.path.exists(FULLDB) and os.path.exists(idx)):
+            self.skipTest(f"no database at {FULLDB}")
+        self.db = A.Database(FULLDB, idx, None, ALIASES)
+
+    def r(self, pname, version, programs, desktop_ids=(), metainfo=(), homepage=None):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", m) for m in metainfo],
+            desktop_ids=list(desktop_ids),
+            alias_keys=A.alias_keys(pname, version, desktop_ids, programs),
+            heuristic_names=[],
+            homepage=homepage,
+            pname=pname,
+            program_names=list(programs) + [pname],
+        )
+
+    def assertApp(self, res, app_id):
+        self.assertEqual((res["appId"], res["matched"]), (app_id, True), res)
+
+    def test_own_flathub_id_with_the_same_homepage(self):
+        # ships the Flathub IDs; its program is named differently
+        res = self.r(
+            "protonup-qt",
+            "2.16.0",
+            ["protonup-qt", ".protonup-qt-wrapped"],
+            desktop_ids=["net.davidotek.pupgui2.desktop"],
+            metainfo=["net.davidotek.pupgui2"],
+            homepage="https://davidotek.github.io/protonup-qt/",
+        )
+        self.assertApp(res, "net.davidotek.pupgui2")
+
+    def test_own_flathub_id_program_spelled_with_separators(self):
+        # orca-slicer is the last ID component OrcaSlicer, with a hyphen
+        res = self.r(
+            "orca-slicer",
+            "2.5.3",
+            ["orca-slicer", ".orca-slicer-wrapped"],
+            desktop_ids=["com.orcaslicer.OrcaSlicer.desktop"],
+            homepage="https://github.com/OrcaSlicer/OrcaSlicer",
+        )
+        self.assertApp(res, "com.orcaslicer.OrcaSlicer")
+
+    def test_curated_alias(self):
+        res = self.r(
+            "epic-games-launcher",
+            "0.129.0",
+            ["epic-games-launcher"],
+            desktop_ids=["epic-games-launcher.desktop"],
+            homepage="https://launcher.epicgames.com/",
+        )
+        self.assertApp(res, "com.epicgames.launcher")
+
+    def test_release_line_in_the_version(self):
+        # thunderbird-esr has the pname of thunderbird; its version names
+        # the release line, which Flathub ships as another app
+        tb = dict(desktop_ids=["thunderbird.desktop"], homepage="https://www.thunderbird.net/")
+        res = self.r("thunderbird", "153.9.0esr", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird_esr")
+        res = self.r("thunderbird-esr-bin", "153.8.0esr", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird_esr")
+        res = self.r("thunderbird-bin", "153.8.0esr", ["thunderbird"], **tb)  # -unwrapped
+        self.assertApp(res, "org.mozilla.thunderbird_esr")
+        res = self.r("thunderbird", "162.0", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird")
+        res = self.r("thunderbird-bin", "161.0", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird")
+
+
 class UpdateTrust(unittest.TestCase):
     """docs/updates.md: the report's Flathub database lines and EOL notes."""
 
@@ -1399,6 +1568,20 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(env_prog_index(["env", "--unset=X", "--", "prog"]), 3)
         self.assertIsNone(env_prog_index(["env", "-S", "prog -x"]))
         self.assertIsNone(env_prog_index(["env", "A=1"]))
+
+    def test_env_assignments(self):
+        """What an `env` in front of an Exec program sets (wayland-only.md
+        2.6: an X11 backend forced in the Exec line)."""
+        f = W.env_assignments
+        self.assertEqual(f(["prog", "GDK_BACKEND=x11"]), (False, {}))
+        self.assertEqual(f(["env", "GDK_BACKEND=x11", "prog"]), (False, {"GDK_BACKEND": "x11"}))
+        self.assertEqual(
+            f(["env", "-u", "A", "--unset=B", "-C", "/tmp", "C=1", "prog", "D=2"]),
+            (False, {"A": None, "B": None, "C": "1"}),
+        )
+        self.assertEqual(f(["/usr/bin/env", "-i", "A=b", "prog"]), (True, {"A": "b"}))
+        self.assertEqual(f(["env", "-S", "A=1 prog"]), (False, {}))
+        self.assertEqual(f(["env", "A=1"]), (False, {}))
 
     def test_field_codes(self):
         from flatnix_mkprofile.wrap import field_codes
@@ -2179,6 +2362,50 @@ class FhsMode(unittest.TestCase):
         self.assertEqual(self.plan({}).fhs_dropped(), ([], False))
         out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
         self.assertTrue(check)
+
+    def test_launcher_by_absolute_path(self):
+        # A desktop entry, D-Bus service or unit naming a launcher by its
+        # path ($out/bin/<name>, a link to the bubblewrap script) runs the
+        # launcher's init script; the bubblewrap script is not in the
+        # sandbox. Bare names map to command.binaries in every mode.
+        import tempfile
+
+        from flatnix_mkprofile.wrap import SELF
+
+        init = "/nix/store/" + "i" * 32 + "-launchers/bin/app"
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "app-bwrap")
+            with open(real, "w") as f:
+                f.write("bwrap\n")
+            os.makedirs(os.path.join(d, "out/bin"))
+            own = os.path.join(d, "out/bin/app")
+            os.symlink(real, own)
+
+            class G:
+                owners = {SELF}
+                binaries = {"app": init}
+
+            g = G()
+            p = self.plan({"rootfs": "/r"})
+            p.fhs_inits = {real: init}
+            self.assertEqual(p.own_program(g, own), init)
+            self.assertEqual(p.own_program(g, real), init)
+            self.assertEqual(p.own_program(g, "app"), init)
+            self.assertEqual(p.own_program(g, "other"), "other")
+            self.assertEqual(p.own_program(g, "/bin/sh"), "/bin/sh")
+            self.assertEqual(p.own_exec_line(g, f"{own} --x  %U"), f"{init} --x  %U")
+            self.assertEqual(p.own_exec_line(g, f"env A=1 {own} --x"), f"env A=1 {init} --x")
+            self.assertEqual(p.own_exec_line(g, "app --daemon"), f"{init} --daemon")
+            # quoted, relative or unknown program words are left alone
+            for line in (f'"{own}" --x', "./app", "/bin/sh -c app", "env -S app"):
+                self.assertEqual(p.own_exec_line(g, line), line)
+            # outside FHS mode nothing is rewritten in unparsed lines, and an
+            # absolute path stays as written
+            q = self.plan(None)
+            q.fhs_inits = {}
+            self.assertEqual(q.own_exec_line(g, f"{own} --x"), f"{own} --x")
+            self.assertEqual(q.own_program(g, own), own)
+            self.assertEqual(q.own_program(g, "app"), init)
 
     def test_multiarch_filter_flag(self):
         # F2: the root's grant is flagged while it is in effect
@@ -3059,7 +3286,7 @@ class DisplayPolicyLayer(unittest.TestCase):
         # bound cut the search), and the groups it ran for
         p.detected = []
 
-        def wayland_client(grp):
+        def wayland_client(grp, env=None):
             p.detected.append(grp)
             x11 = None
             if client == "x11":
@@ -3417,6 +3644,19 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
         # the effective policy, not only the mode
         self.assertIn('its profile gets x11 = "flatpak" instead of wayland-preferred', line)
+        # ... forced by a wrapper or the app's environment
+        for prog, who in (("bin/ppsspp", "bin/ppsspp"), (None, "the app's environment")):
+            x = {"program": prog, "setting": "SDL_VIDEODRIVER=x11"}
+            w = {"found": True, "programs": ["bin/ppsspp"], "complete": True, "x11": x}
+            line = flags("kept-x11-client", detection=w)[0]
+            self.assertTrue(
+                line.startswith(
+                    f"CHECK: X11 kept: {who} sets SDL_VIDEODRIVER=x11, which selects X11"
+                    " whatever Wayland code the app has"
+                ),
+                line,
+            )
+            self.assertIn("instead of wayland-preferred", line)
         # ... and removed without it (fail-closed)
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
         line = flags("fallback", detection=w)[0]
@@ -5575,6 +5815,156 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(s.x11_client([prog]), ([prog, tk], "XOpenDisplay"))
         self.assertNotIn(glx, s._imports)
 
+    def test_x11_forced_by_wrapper(self):
+        """A wrapper that sets a toolkit's backend variable to X11 only
+        (wayland-only.md 2.6, "X11 forced by a wrapper"): the program it
+        runs uses X11 whatever Wayland code it carries. (The fake store is
+        not under /nix/store, so a wrapper's exec targets are not followed
+        here: the wrapper ends its chain. lib/tests/default.nix covers the
+        chain to the real program.)"""
+        prog = self.put("a-app/libexec/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+
+        def forced(text, name="w"):
+            w = self.put(f"{name}-wrap/bin/app", text.encode())
+            return w, D.ExecScanner(store=self.store).x11_forced([w])
+
+        # makeShellWrapper's --set, a hand-written export, a prefix assignment
+        for text, setting in (
+            (
+                f'#!/bin/sh\nexport SDL_VIDEODRIVER=\'x11\'\nexec -a "$0" "{prog}" "$@"\n',
+                "SDL_VIDEODRIVER=x11",
+            ),
+            (f'#!/bin/sh\nexport GDK_BACKEND=x11\nexec {prog} "$@"\n', "GDK_BACKEND=x11"),
+            (f'#!/bin/sh\nQT_QPA_PLATFORM=xcb exec "{prog}" "$@"\n', "QT_QPA_PLATFORM=xcb"),
+            (
+                f'#!/bin/sh\nexport QT_QPA_PLATFORM="xcb:nomitshm"\nexec {prog}\n',
+                "QT_QPA_PLATFORM=xcb:nomitshm",
+            ),
+            (f"#!/bin/sh\nexport SDL_VIDEO_DRIVER=X11\nexec {prog}\n", "SDL_VIDEO_DRIVER=X11"),
+            (
+                f"#!/bin/sh\nunset GDK_BACKEND\nexport GDK_BACKEND=x11\nexec {prog}\n",
+                "GDK_BACKEND=x11",
+            ),
+        ):
+            w, got = forced(text)
+            self.assertIsNotNone(got, text)
+            chain, setter, var, value = got
+            self.assertEqual((f"{var}={value}", chain, setter), (setting, [w], w), text)
+        # not forced: a default the environment overrides, a list with
+        # another backend, another value, an expansion, an unset or a later
+        # assignment after it, a name inside another word or a string
+        for text in (
+            f"#!/bin/sh\nexport SDL_VIDEODRIVER=${{SDL_VIDEODRIVER-'x11'}}\nexec {prog}\n",
+            f"#!/bin/sh\nexport SDL_VIDEODRIVER=${{SDL_VIDEODRIVER:-x11}}\nexec {prog}\n",
+            f"#!/bin/sh\nexport SDL_VIDEODRIVER='wayland,x11'\nexec {prog}\n",
+            f"#!/bin/sh\nexport QT_QPA_PLATFORM='wayland;xcb'\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=wayland\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=$X\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11$X\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11\nunset GDK_BACKEND\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11\nunset -v A GDK_BACKEND\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11\nexport GDK_BACKEND=wayland\nexec {prog}\n",
+            f"#!/bin/sh\nexport MY_GDK_BACKEND=x11\nexec {prog}\n",
+            f'#!/bin/sh\necho "GDK_BACKEND=x11"\nexec {prog}\n',
+            f"#!/bin/sh\nexec {prog}\n",
+            # a comment: a whole line, after a command, with no space
+            f"#!/bin/sh\n# export GDK_BACKEND=x11\nexec {prog}\n",
+            f"#!/bin/sh\n  #GDK_BACKEND=x11\nexec {prog}\n",
+            f"#!/bin/sh\nexec {prog} # needs SDL_VIDEODRIVER=x11 on old SDL\n",
+            "#!/bin/sh\nexport GDK_BACKEND=x11 # QT_QPA_PLATFORM=xcb\n"
+            f"export GDK_BACKEND=wayland\nexec {prog}\n",
+        ):
+            self.assertIsNone(forced(text)[1], text)
+        # a binary wrapper: the makeCWrapper command it embeds. --set
+        # counts, a later --set-default leaves it, --unset undoes it, and
+        # --set-default alone is not forced
+        set_ = " \\\n    --set 'QT_QPA_PLATFORM' 'xcb'"
+        for i, (args, want) in enumerate(
+            (
+                (set_, True),
+                (set_ + " \\\n    --set-default 'QT_QPA_PLATFORM' 'wayland'", True),
+                (set_ + " \\\n    --unset 'QT_QPA_PLATFORM'", False),
+                (" \\\n    --set-default 'QT_QPA_PLATFORM' 'xcb'", False),
+            )
+        ):
+            img = f"\0{prog}\0\nmakeCWrapper '{prog}'{args}\n".encode()
+            w = self.put(f"b{i}-wrap/bin/app", _elf64(other=img))
+            got = D.ExecScanner(store=self.store).x11_forced([w])
+            self.assertEqual(got, ([w], w, "QT_QPA_PLATFORM", "xcb") if want else None, args)
+        # a chain of wrappers: an outer setting reaches the program unless
+        # an inner wrapper sets the variable again; the report names the
+        # wrapper that set it
+        inner = self.put("d-wrap/bin/inner", f"#!/bin/sh\nexec {prog}\n".encode())
+        inner2 = self.put(
+            "f-wrap/bin/inner", f"#!/bin/sh\nexport SDL_VIDEODRIVER=wayland\nexec {prog}\n".encode()
+        )
+        for target, want in ((inner, True), (inner2, False)):
+            outer = self.put(
+                "e-wrap/bin/app", f"#!/bin/sh\nexport SDL_VIDEODRIVER=x11\nexec {target}\n".encode()
+            )
+            s = D.ExecScanner(store=self.store)
+            nxt = {outer: [target], target: [prog]}
+            s._run_targets = lambda _d, real, _s, nxt=nxt: (nxt.get(real, []), False)
+            got = s.x11_forced([outer])
+            if want:
+                self.assertEqual(got, ([outer, target, prog], outer, "SDL_VIDEODRIVER", "x11"))
+            else:
+                self.assertIsNone(got)
+        s = D.ExecScanner(store=self.store)
+        self.assertIsNone(s.x11_forced([prog]))
+        self.assertIsNone(s.x11_forced([]))
+
+    def test_x11_forced_by_environment(self):
+        """The app's own environment (the profile's, set before the first
+        program starts) forces X11 too; a wrapper's default leaves it, a
+        wrapper's own value replaces it (wayland-only.md 2.6)."""
+        prog = self.put("a-app/libexec/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        env = {"GDK_BACKEND": "x11", "OTHER": "x"}
+
+        def forced(text, env, name="w"):
+            w = self.put(f"{name}-wrap/bin/app", text.encode())
+            return w, D.ExecScanner(store=self.store).x11_forced([w], env)
+
+        plain = f"#!/bin/sh\nexec {prog}\n"
+        w, got = forced(plain, env)
+        self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"))
+        self.assertEqual(
+            D.ExecScanner(store=self.store).x11_forced([prog], env),
+            ([prog], None, "GDK_BACKEND", "x11"),
+        )
+        # a default keeps the app's value, and alone it is not forced
+        for text in (
+            f"#!/bin/sh\nexport GDK_BACKEND=${{GDK_BACKEND-'wayland'}}\nexec {prog}\n",
+            f'#!/bin/sh\nexport GDK_BACKEND="${{GDK_BACKEND:-wayland}}"\nexec {prog}\n',
+            f"#!/bin/sh\nexport GDK_BACKEND=${{GDK_BACKEND:=wayland}}\nexec {prog}\n",
+        ):
+            w, got = forced(text, env)
+            self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"), text)
+            self.assertIsNone(forced(text.replace("wayland", "x11"), {})[1], text)
+        # replaced, unset, or not forcing
+        for text, e in (
+            (f"#!/bin/sh\nexport GDK_BACKEND=wayland\nexec {prog}\n", env),
+            (f"#!/bin/sh\nexport GDK_BACKEND=$OTHER\nexec {prog}\n", env),
+            (f"#!/bin/sh\nunset GDK_BACKEND\nexec {prog}\n", env),
+            (plain, {"GDK_BACKEND": None}),
+            (plain, {"GDK_BACKEND": "x11,wayland"}),
+            (plain, {"QT_QPA_PLATFORM": "xcb;wayland"}),
+            (plain, {"SDL_VIDEODRIVER": ""}),
+            (plain, {"ELECTRON_OZONE_PLATFORM_HINT": "auto"}),
+            (plain, None),
+        ):
+            self.assertIsNone(forced(text, e)[1], (text, e))
+        w, got = forced(plain, {"ELECTRON_OZONE_PLATFORM_HINT": "x11"})
+        self.assertEqual(got, ([w], None, "ELECTRON_OZONE_PLATFORM_HINT", "x11"))
+        # a binary wrapper's --set-default keeps it as well
+        img = (
+            f"\0{prog}\0\nmakeCWrapper '{prog}' \\\n    --set-default 'GDK_BACKEND' 'wayland'\n"
+        ).encode()
+        w = self.put("b-wrap/bin/app", _elf64(other=img))
+        got = D.ExecScanner(store=self.store).x11_forced([w], env)
+        self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"))
+
     def test_fallback_applies(self):
         f = C.x11_fallback_applies
         P = C.parse_finish_args
@@ -5943,6 +6333,7 @@ class EscapeRegressions(unittest.TestCase):
             g.units.append(u)
         plan = W.Plan.__new__(W.Plan)
         plan.launcher = "/L"
+        plan.fhs_env = None
         plan.group_roots = lambda g: set()
         plan.service_exportable = lambda g, n: False
         it = It()

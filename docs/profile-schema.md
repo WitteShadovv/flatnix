@@ -61,7 +61,7 @@ Rules that hold for every profile:
 
 The builder never produces the method `heuristic`; the value is reserved.
 Heuristic and prefix matches, and desktop or metainfo ID hits that the
-package's program names do not corroborate, are only listed in
+package's program names and homepage do not corroborate, are only listed in
 `heuristicCandidates` (architecture.md §5.2).
 
 Examples of `dropped` entries: an `[Environment]` value pointing into
@@ -322,7 +322,8 @@ It also sets `XCURSOR_PATH` (architecture.md 6.13).
 
 The builder writes the effective policy. By default that is
 `wayland-preferred`. It writes `flatpak` for an app whose X11 it kept
-because the app is an X11-only client without Wayland window code
+because the app is an X11-only client without Wayland window code, or
+because its environment or a wrapper forces an X11 backend
 (wayland-only.md 2.6).
 
 The launcher refuses a profile whose `context.sockets` contradicts the

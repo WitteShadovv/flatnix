@@ -529,6 +529,27 @@ class NixpkgsTest(Tmp):
         self.assertEqual(r["status"], "error")
         self.assertIn("haskellPackages.talk", r["detail"])
 
+    def test_release_line_keys(self):
+        # byPname `<pname>@<line>`: a package with that pname and a version
+        # of that release line (the builder's appid.alias_keys)
+        home = {"homepage": "https://mail.example.org"}
+        pkgs = {
+            "mail": {"name": "mail-162.0", "pname": "mail", "meta": home},
+            "mail-esr": {"name": "mail-153.9.0esr", "pname": "mail", "meta": home},
+        }
+        nd = world_nixpkgs(packages=pkgs)
+        al = {"byPname": {"mail@esr": "org.x.MailEsr", "mail@beta": "org.x.MailBeta"}}
+        r, attrs = ca.check_release_line(nd, "mail@esr", "org.x.MailEsr", al)
+        self.assertEqual((r["status"], attrs), ("ok", ["mail-esr"]))
+        r, attrs = ca.check_release_line(nd, "mail@beta", "org.x.MailBeta", al)
+        self.assertEqual((r["status"], r["suggestion"], attrs), ("error", "remove", []))
+        r, _ = ca.check_release_line(nd, "gone@esr", "org.x.MailEsr", al)
+        self.assertEqual(r["status"], "error")
+        self.assertEqual(
+            [ca.release_line(v) for v in ("153.9.0esr", "1.0-beta", "2.16.0", "1.0rc1", None)],
+            ["esr", "beta", None, None, None],
+        )
+
     def test_suggest_existing_key(self):
         al = {"byPname": {"a": "org.x.A", "a-bin": "org.x.A", "b": "org.x.B"}}
         self.assertTrue(ca.suggest_for_name("a", "org.x.A", al).startswith("remove"))

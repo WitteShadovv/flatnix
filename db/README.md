@@ -434,7 +434,9 @@ and its `~/.var/app` directory. `check_aliases.py` checks every entry:
   scrape, or the checked-in database with `--flathub db`.
 - **nixpkgs**: the key still names something at the `flake.lock`
   revision: a pname, or a desktop file or program that the packages of the
-  same target ship. The sources are that release's `packages.json.br`
+  same target ship. A `byPname` key `<pname>@<release line>`
+  (`thunderbird@esr`) needs a package with that pname whose version ends
+  with the release line (`153.9.0esr`). The sources are that release's `packages.json.br`
   (10.6 MB, SHA-256 checked), `store-paths.xz` (6 MB), the binary cache's
   `.ls` file lists of a few dozen store paths and `aliases.nix`, which
   explains removed and renamed attributes. `--nixpkgs nixos-26.11` adds

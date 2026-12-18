@@ -135,10 +135,19 @@ The first release (v1). Everything below is new.
     <symbol>) and has no Wayland client code` or `CHECK: X11 removed
     (wayland-preferred): no Wayland window code found, but no X11-only
     evidence either`. The manifest's `x11.detection` holds the evidence.
+  - An app whose own environment, desktop entry `Exec` line or wrapper
+    sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
+    `SDL_VIDEO_DRIVER`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+    `ELECTRON_OZONE_PLATFORM_HINT=x11`) keeps its declared X11 as well,
+    whatever Wayland code it carries. nixpkgs' ppsspp, which sets
+    `SDL_VIDEODRIVER=x11`, starts again on a Wayland session. A default
+    that the session's environment can override (`--set-default`) does
+    not count. The report says `CHECK: X11 kept: <wrapper> sets
+    <NAME>=<value>`, and the manifest's `x11.detection.x11.setting` holds
+    the value.
   - An explicit `apps.<name>.x11` overrides the detection, and the
-    detection never adds X11. Apps that have a Wayland backend but force
-    X11 themselves (`GDK_BACKEND=x11`, SDL's x11 driver) need
-    `apps.<name>.x11 = "flatpak"` as well.
+    detection never adds X11. Apps that have a Wayland backend but select
+    X11 in their own code need `apps.<name>.x11 = "flatpak"` as well.
 - `XDG_SESSION_TYPE` inside the sandbox names the only display the app
   has: `x11` when it has X11 and no Wayland socket, `wayland` when it has
   Wayland and no X11. With both or neither it keeps the host's value. A
@@ -186,6 +195,13 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see [Steam](#steam)).
   The other game launchers stay excluded for now, and `steam-run` is
   sandboxed on request (`extraPackagesToWrap`).
+- FHS mode: a desktop entry, D-Bus service or user unit that names a
+  launcher by its absolute path (`$out/bin/<name>`, as `onlyoffice-desktopeditors`
+  and other nixpkgs packages write it) runs that launcher's `runScript` in
+  the sandbox, as the default command does. Before, the app failed to start
+  with `bwrap: execvp ...: No such file or directory`: the path leads to the
+  package's bubblewrap script, which is not in the sandbox. Tests:
+  `lib-tests` `fhs-absolute-exec`, `vm-fhs-env`.
 - The report says `CHECK` for every app whose profile turns on the
   `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
   filtered), not only for multi-arch FHS roots. It names the layers that
@@ -783,6 +799,15 @@ The first release (v1). Everything below is new.
   `bin/zoom`. The `ark` pname alias is gone: it gave `ark`, posit-dev's
   Jupyter kernel, KDE Ark's ID, and `kdePackages.ark` gets `org.kde.ark`
   from its own AppStream file.
+- App IDs found by the app matrix: a package that ships its Flathub ID
+  gets it when its `meta.homepage` is the app's homepage, or when a
+  program name differs from the app's only in word separators
+  (ProtonUp-Qt, OrcaSlicer). Before, these got `org.flatnix.<pname>` and
+  the strict profile. Alias keys can name a release line of the version:
+  `thunderbird-esr` (pname `thunderbird`) gets
+  `org.mozilla.thunderbird_esr`, not `org.mozilla.thunderbird`. The
+  Epic Games Launcher has an alias. See
+  [trade-off 4.11](docs/security-tradeoffs.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling

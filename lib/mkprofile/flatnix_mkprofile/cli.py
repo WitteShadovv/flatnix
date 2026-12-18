@@ -292,15 +292,27 @@ def x11_flags(g):
     elif action == "kept-x11-client":
         # wayland-only.md 2.6: positive X11-only evidence
         x11 = (x.get("detection") or {}).get("x11") or {}
-        out.append(
-            "CHECK: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
-            " code: the app declared X11 next to Wayland and keeps X11"
-            ' (its profile gets x11 = "flatpak" instead of {}),'
-            " which can read input of other X11 apps; if it has a Wayland"
-            ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
-                x11.get("program") or "a program", x11.get("symbol") or "?", mode
+        if x11.get("setting"):
+            # a wrapper forces an X11 backend
+            out.append(
+                "CHECK: X11 kept: {} sets {}, which selects X11 whatever Wayland"
+                " code the app has: the app declared X11 next to Wayland and keeps"
+                ' X11 (its profile gets x11 = "flatpak" instead of {}), which can'
+                " read input of other X11 apps; if it works on Wayland without that"
+                ' setting, set apps.<name>.x11 = "wayland-preferred"'.format(
+                    x11.get("program") or "the app's environment", x11["setting"], mode
+                )
             )
-        )
+        else:
+            out.append(
+                "CHECK: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
+                " code: the app declared X11 next to Wayland and keeps X11"
+                ' (its profile gets x11 = "flatpak" instead of {}),'
+                " which can read input of other X11 apps; if it has a Wayland"
+                ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
+                    x11.get("program") or "a program", x11.get("symbol") or "?", mode
+                )
+            )
     elif action == "fallback":
         # The app declared X11 next to Wayland, which in Flatpak terms means
         # it needs X11 even on Wayland; a toolkit without a Wayland backend
