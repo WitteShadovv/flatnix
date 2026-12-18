@@ -970,7 +970,7 @@ class ExecScanner:
                 return list(chain) + [real], syms[0]
         return None
 
-    def x11_forced(self, entries, env=None):
+    def x11_forced(self, entries, env=None, source=None):
         """(chain, setter, name, value) for the X11 policy, or None: a
         backend variable of X11_BACKEND_VARS names X11 backends only
         (x11_only_value) when one of `entries` (the app's programs) reaches
@@ -980,13 +980,16 @@ class ExecScanner:
         wrapper's settings then apply in order, an inner wrapper's after an
         outer one's (wrapper_backend_env). `chain` is [real, ...] from the
         entry to that program, `setter` the wrapper that set the value, or
-        None for the app's environment. The chain is that of x11_client:
+        `source` for a value of `env` (None: the app's environment; a
+        desktop entry for an `env` in its Exec line). The chain is that of x11_client:
         wrapper scripts and binary wrappers and the store programs they
         exec (exec targets only, at most MAX_CHAIN hops). Positive evidence
         only: a chain the bound cuts gives nothing."""
         seen = set()
         start = {
-            k: (v, None) for k, v in (env or {}).items() if k in X11_BACKEND_VARS and v is not None
+            k: (v, source)
+            for k, v in (env or {}).items()
+            if k in X11_BACKEND_VARS and v is not None
         }
         queue = [(p, 0, (), start) for p in entries]
         while queue:

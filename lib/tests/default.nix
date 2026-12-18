@@ -1054,6 +1054,19 @@ let
   fakeX11OrWayland =
     x11BackendWrap "fake-x11orwayland" "io.example.X11OrWayland" pkgs.makeWrapper
       "--set SDL_VIDEODRIVER wayland,x11";
+  # ... and a desktop entry whose Exec line sets it with `env`
+  fakeX11ExecEnv =
+    pkgs.runCommand "fake-x11execenv-1.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+      (
+        ''
+          mkdir -p $out/bin
+          makeWrapper ${fakeXdgWin}/libexec/fake-xdgwin $out/bin/fake-x11execenv
+        ''
+        + desktop {
+          id = "io.example.X11ExecEnv";
+          exec = "env SDL_VIDEODRIVER=x11 fake-x11execenv";
+        }
+      );
   fakeDlopenWin = smallProg {
     pname = "fake-dlopenwin";
     id = "io.example.DlopenWin";
@@ -2958,6 +2971,25 @@ let
                 evidence = "bin/fake-x11default -> fake-xdgwin-1.0/libexec/fake-xdgwin";
                 program = null;
                 setting = "GDK_BACKEND=x11";
+              };
+            };
+          };
+        };
+    x11-detect-forced-exec-env =
+      check "x11-detect-forced-exec-env" (wxWrap fakeX11ExecEnv { }) fakeX11ExecEnv
+        {
+          decision = "wrapped";
+          groups."io.example.X11ExecEnv" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11execenv -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = "share/applications/io.example.X11ExecEnv.desktop";
+                setting = "SDL_VIDEODRIVER=x11";
               };
             };
           };

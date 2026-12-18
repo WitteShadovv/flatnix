@@ -536,6 +536,37 @@ def env_prog_index(argv):
     return i if i < len(argv) else None
 
 
+def env_assignments(argv):
+    """What an `env [OPTION]... [NAME=VALUE]... PROG` argv does for PROG:
+    (it starts from an empty environment (`-i`), {name: value, or None for
+    `-u NAME`}); (False, {}) when argv[0] is not env or the program cannot
+    be determined (env_prog_index)."""
+    end = env_prog_index(argv)
+    if not end:
+        return False, {}
+    out = {}
+    clear = False
+    i = 1
+    while i < end:
+        a = argv[i]
+        if a in ("-i", "--ignore-environment", "-"):
+            clear = True
+        if a in ("-u", "--unset") and i + 1 < end:
+            out[argv[i + 1]] = None
+            i += 2
+            continue
+        if a.startswith("--unset="):
+            out[a[len("--unset=") :]] = None
+        elif a in ("-C", "--chdir"):
+            i += 2
+            continue
+        elif not a.startswith("-") and "=" in a:
+            k, _sep, v = a.partition("=")
+            out[k] = v
+        i += 1
+    return clear, out
+
+
 def field_codes(arg):
     """The field code letters in one Exec argument ("%" for "%%"). Desktops
     expand a code anywhere in an argument, not only as a whole one."""
@@ -740,6 +771,9 @@ class Item:
         self.exec_owner = None
         self.exec_prog = None
         self.exec_path = None  # resolved Exec program (store path), if any
+        # what an `env` in front of the Exec program does: (clears the
+        # environment, {name: value, None for -u}) (env_assignments)
+        self.exec_env = (False, {})
         self.kf = None
         self.qualifies = False
         self.desktop_id = None
@@ -1321,6 +1355,7 @@ class Plan:
                     argv = parse_exec(ex)
                     it.exec_prog, tgt = self.exec_target(argv)
                     it.exec_path = tgt
+                    it.exec_env = env_assignments(argv)
                     if tgt:
                         it.exec_owner = (
                             self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -2841,6 +2876,16 @@ class Plan:
 
         x11 = None
         forced = self.scanner.x11_forced(progs, env)
+        # ... or an `env NAME=value` in front of an entry's Exec program
+        for it in g.desktops + g.autostart:
+            if forced is not None:
+                break
+            clear, assigns = it.exec_env
+            if it.exec_path and assigns:
+                base = {} if clear else (env or {})
+                forced = self.scanner.x11_forced(
+                    [it.exec_path], {**base, **assigns}, source=it.path
+                )
         if forced is not None:
             path, setter, var, value = forced
             x11 = {

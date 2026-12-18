@@ -1351,6 +1351,20 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIsNone(env_prog_index(["env", "-S", "prog -x"]))
         self.assertIsNone(env_prog_index(["env", "A=1"]))
 
+    def test_env_assignments(self):
+        """What an `env` in front of an Exec program sets (wayland-only.md
+        2.6: an X11 backend forced in the Exec line)."""
+        f = W.env_assignments
+        self.assertEqual(f(["prog", "GDK_BACKEND=x11"]), (False, {}))
+        self.assertEqual(f(["env", "GDK_BACKEND=x11", "prog"]), (False, {"GDK_BACKEND": "x11"}))
+        self.assertEqual(
+            f(["env", "-u", "A", "--unset=B", "-C", "/tmp", "C=1", "prog", "D=2"]),
+            (False, {"A": None, "B": None, "C": "1"}),
+        )
+        self.assertEqual(f(["/usr/bin/env", "-i", "A=b", "prog"]), (True, {"A": "b"}))
+        self.assertEqual(f(["env", "-S", "A=1 prog"]), (False, {}))
+        self.assertEqual(f(["env", "A=1"]), (False, {}))
+
     def test_field_codes(self):
         from flatnix_mkprofile.wrap import field_codes
 
