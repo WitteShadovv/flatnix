@@ -260,7 +260,10 @@ built:
 
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID, or globally, also apply to the flatnix app at launch. Grants in those
-files do not.
+files do not: each launch names them in one warning, and
+`flatnix-run --show-permissions <appId>` lists them after the permissions.
+Make the grants you want in `apps.<name>.permissions`; a grant you did not
+make may come from an app that can write the file.
 
 If such a file is broken (GLib cannot parse it, or it holds an invalid
 value), the launch stops with exit status 125 and names the file and line,
