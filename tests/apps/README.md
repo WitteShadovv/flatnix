@@ -20,7 +20,10 @@ reference: the checks, the verdicts, the data formats, CI and fidelity.
 | `fixtures/amfixture.py` | the self-test's fixture app, one mode per verdict |
 | `test_appmatrix.py`, `minischema.py`, `testdata/` | unit tests on recorded inputs, with Nix and Flathub replaced by fakes ([`testdata/README.md`](testdata/README.md)) |
 
-The weekly workflow is `.github/workflows/app-matrix.yml`; the results of
+The weekly workflow is `.github/workflows/app-matrix.yml`. On a pull
+request, adding the label `app-matrix` runs the whole matrix on the pull
+request's merge commit; remove the label and add it again for another
+run. The label has to exist in the repository's labels. The results of
 the first full run are in
 [`docs/app-matrix-results.md`](../../docs/app-matrix-results.md).
 

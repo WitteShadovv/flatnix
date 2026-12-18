@@ -78,10 +78,19 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
         sec_before = b["status"] == "fail" and b.get("category") == "security"
         if sec_now and not sec_before:
             out["securityNew"].append(row)
-        if r["status"] == "fail" and (
-            b["status"] in GOOD
-            or (sec_now and not sec_before)
-            or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
+        # an app the baseline tested that flatnix now leaves unsandboxed
+        unsandboxed = (
+            r["status"] == "skip"
+            and r.get("category") == "not-sandboxed"
+            and b["status"] in ("pass", "warn", "fail")
+        )
+        if unsandboxed or (
+            r["status"] == "fail"
+            and (
+                b["status"] in GOOD
+                or (sec_now and not sec_before)
+                or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
+            )
         ):
             out["regressions"].append(row)
         elif b["status"] in ("fail", "error") and r["status"] in GOOD:

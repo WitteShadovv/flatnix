@@ -145,16 +145,38 @@ class Run:
         self.t0 = time.monotonic()
         self.window: dict[str, Any] | None = None
         self.exit: str | None = None
+        # new views another program drew (a keyring prompt, a portal
+        # dialog): never taken for the app's window
+        self.foreign: dict[int, dict[str, Any]] = {}
+        self.own: set[int] = set()
 
     def new_views(self, vs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         return [v for v in vs or [] if v["id"] not in self.before]
+
+    def own_views(self, vs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        """The new views a process of this launch drew. sway's PID of a
+        Wayland view is its client's, from the socket; that of an Xwayland
+        view is what the X client claims (from inside the sandbox's PID
+        namespace), so only Wayland views are checked."""
+        out = []
+        for v in self.new_views(vs):
+            if v["id"] in self.foreign:
+                continue
+            if v["id"] not in self.own and v.get("shell") == "xdg_shell" and v.get("pid"):
+                st, cg = ax(f"cat /proc/{int(v['pid'])}/cgroup", 30)
+                if st == 0 and not diag.cgroup_in_launch(cg, self.unit):
+                    self.foreign[v["id"]] = v
+                    continue
+            self.own.add(v["id"])
+            out.append(v)
+        return out
 
     def wait_window(self, timeout: int) -> None:
         """Step W: the first view that was not there before the launch (one
         app at a time: no other views appear in the session)."""
         while time.monotonic() - self.t0 < timeout:
             vs, st = poll(self.unit)
-            new = self.new_views(vs)
+            new = self.own_views(vs)
             if new:
                 self.window = max(new, key=lambda v: v["rect"][2] * v["rect"][3])
                 self.window["ms"] = int((time.monotonic() - self.t0) * 1000)
@@ -167,7 +189,7 @@ class Run:
     def alive(self) -> tuple[bool, str]:
         """Step A: the unit still runs and one of its views is mapped."""
         vs, st = poll(self.unit)
-        new = self.new_views(vs)
+        new = self.own_views(vs)
         if st.get("ActiveState") != "active":
             return False, f"the app exited ({exit_text(st)})"
         if not new:
@@ -251,9 +273,13 @@ def health() -> list[str]:
     return bad
 
 
-def clean(app_id: str) -> None:
+def clean(app: dict[str, Any]) -> None:
+    data = " ".join(
+        f"{HOME}/.var/app/{shlex.quote(i)}"
+        for i in sorted({app["appId"], app.get("sandboxAppId") or app["appId"]})
+    )
     ax(
-        f"systemctl --user reset-failed; rm -rf {HOME}/.var/app/{shlex.quote(app_id)} "
+        f"systemctl --user reset-failed; rm -rf {data} "
         f"{HOME}/.ssh/id_canary {HOME}/Documents/canary.txt {HOME}/canary-top; "
         "find /tmp -mindepth 1 -maxdepth 1 -user $(id -u) ! -name '.*' "
         "-exec rm -rf {} + 2>/dev/null; true",
@@ -299,7 +325,7 @@ def inspect(run: Run, app: dict[str, Any]) -> tuple[dict[str, Any], list[str], l
     report = json.loads(sh(cmd))
     return sandbox.evaluate(
         report,
-        app["appId"],
+        app.get("sandboxAppId") or app["appId"],
         app["filesystems"],
         app["network"],
         app.get("appRoot"),
@@ -347,7 +373,7 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str) -> str:
     (the sandbox is the difference), "environment" when it fails too."""
     if not app.get("control"):
         return "unknown"
-    clean(app["appId"])
+    clean(app)
     run = Run(f"{n}-control", app["control"], f"{AM}/{n}-control", {})
     verdict = "environment"
     try:
@@ -360,7 +386,7 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str) -> str:
     finally:
         run.stop()
         run.logs(rel, out, "control-")
-        clean(app["appId"])
+        clean(app)
     return verdict
 
 
@@ -371,7 +397,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     t_start = time.monotonic()
     os.makedirs(os.path.join(out, rel), exist_ok=True)
     pre = rel.split("/", 1)[1] + "/" if "/" in rel else ""
-    clean(app["appId"])
+    clean(app)
     alice(
         f"mkdir -p -m 0700 {HOME}/.ssh {HOME}/Documents && echo CANARY > {HOME}/.ssh/id_canary "
         f"&& echo CANARY > {HOME}/Documents/canary.txt && echo CANARY > {HOME}/canary-top"
@@ -415,6 +441,16 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
                         f"{stats['distinctColours']} colours",
                     )
     finally:
+        if run.foreign:
+            R.warn(
+                res,
+                "foreign-window",
+                count=len(run.foreign),
+                sample=", ".join(
+                    f"{v.get('appId') or v.get('class')} '{v.get('title') or ''}'"
+                    for v in list(run.foreign.values())[:3]
+                ),
+            )
         run.stop()
         texts = run.logs(rel, out)
         res["logs"] = {k.split(".")[0]: f"{pre}{k}" for k in texts}
@@ -430,7 +466,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         except Exception as e:  # noqa: BLE001
             res["cause"] = "unknown"
             res["reasons"].append(f"control run failed: {e}")
-    clean(app["appId"])
+    clean(app)
     res["times"]["guestS"] = round(time.monotonic() - t_start, 1)
     return R.finalize(res)
 

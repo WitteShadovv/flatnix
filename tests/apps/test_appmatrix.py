@@ -460,6 +460,29 @@ class ShardTest(unittest.TestCase):
 # ------------------------------------------------------------ diagnostics
 
 
+class ViewOwnerTest(unittest.TestCase):
+    """A window counts only when a process of the launch drew it."""
+
+    U = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+
+    def test_owner(self):
+        self.assertTrue(diag.cgroup_in_launch(self.U + "am-3.service\n", "am-3"))
+        self.assertTrue(
+            diag.cgroup_in_launch(self.U + "app-flatnix-org.example.App-17.scope\n", "am-3")
+        )
+        # a dialog of another program (a keyring prompt), another launch
+        self.assertFalse(diag.cgroup_in_launch(self.U + "dbus.service\n", "am-3"))
+        self.assertFalse(
+            diag.cgroup_in_launch(
+                "0::/user.slice/user-1000.slice/user@1000.service/session.slice/"
+                "gnome-keyring-daemon.service\n",
+                "am-3",
+            )
+        )
+        self.assertFalse(diag.cgroup_in_launch(self.U + "am-33.service\n", "am-3"))
+        self.assertFalse(diag.cgroup_in_launch(self.U + "am-3-control.service\n", "am-3"))
+
+
 class PixelTest(unittest.TestCase):
     def test_pixels(self):
         blank = diag.pixel_stats(ppm(40, 30, lambda x, y: (0x33, 0x66, 0x99)))
@@ -536,7 +559,7 @@ class FlathubDiffTest(unittest.TestCase):
 # ---------------------------------------------------------- profile check
 
 
-def fake_wrapper(root: str, app_id: str, source: str = "flathub", fs=None) -> str:
+def fake_wrapper(root: str, app_id: str, source: str = "flathub", fs=None, eol=None) -> str:
     w = os.path.join(root, "wrapper")
     for d in ("nix-support", "share/flatnix", "share/applications", "bin"):
         os.makedirs(os.path.join(w, d))
@@ -568,6 +591,7 @@ def fake_wrapper(root: str, app_id: str, source: str = "flathub", fs=None) -> st
                         "profile": f"share/flatnix/{app_id}.profile.json",
                         "desktopFiles": [f"{app_id}.desktop"],
                         "bins": ["app"],
+                        "eol": eol,
                     }
                 ],
             },
@@ -585,7 +609,8 @@ def fake_wrapper(root: str, app_id: str, source: str = "flathub", fs=None) -> st
 class FakeTools:
     """flatnix-run --check-profile and flatnix-permissions-diff, recorded."""
 
-    def __init__(self, check_rc=0, diff=None):
+    def __init__(self, check_rc=0, diff=None, app_id="org.example.App"):
+        self.app_id = app_id
         self.calls: list[list[str]] = []
         self.check_rc = check_rc
         self.diff = diff if diff is not None else []
@@ -599,7 +624,7 @@ class FakeTools:
             with open(argv[argv.index("--roots") + 1]) as f:
                 roots = f.read().split()
             app = {
-                "appId": "org.example.App",
+                "appId": self.app_id,
                 "source": "flathub",
                 "permissions": {"context": {"sockets": ["wayland"]}},
                 "options": {"x11": "wayland-preferred"},
@@ -611,7 +636,7 @@ class FakeTools:
                     {
                         "kind": "flatnix-permissions",
                         "schemaVersion": 1,
-                        "apps": {"org.example.App": app},
+                        "apps": {self.app_id: app},
                     },
                     f,
                 )
@@ -691,6 +716,28 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertIsNone(job)
         self.assertEqual(res["category"], "mapping")
         self.assertIn("matched org.example.Other via metainfo", res["reasons"][0])
+
+    def test_kept_old_id_of_a_renamed_app_is_tested_under_that_id(self):
+        # the package ships the ID Flathub later renamed (eolRebase) and
+        # flatnix keeps it (docs/updates.md 3): the app runs under the old
+        # ID; the matrix tests it under that ID with a warning, not a
+        # mapping failure
+        old = "com.example.Old"
+        w = fake_wrapper(self.tmp.name, old, eol={"message": None, "rebasedTo": "org.example.App"})
+        job, res, tools = self.job(w, tools=FakeTools(app_id=old))
+        self.assertIsNotNone(job, res["reasons"])
+        self.assertEqual(res["status"], None)
+        self.assertEqual(job["sandboxAppId"], old)
+        self.assertEqual(res["warnings"][0]["kind"], "old-app-id")
+        self.assertIn(old, res["warnings"][0]["sample"])
+        self.assertIn(old, tools.old["apps"])
+        # another ID that Flathub did not rebase to this app stays a failure
+        w2 = fake_wrapper(
+            os.path.join(self.tmp.name, "b"), old, eol={"message": None, "rebasedTo": "x.y.Z"}
+        )
+        job, res, _ = self.job(w2, tools=FakeTools(app_id=old))
+        self.assertIsNone(job)
+        self.assertEqual(res["category"], "mapping")
 
     def test_profile_failures(self):
         w = fake_wrapper(self.tmp.name, "org.example.App")
@@ -887,6 +934,23 @@ class ResultTest(unittest.TestCase):
         self.assertTrue(any("no retry" in x for x in m["reasons"]))
         self.assertEqual(minischema.errors(m, schema("result")), [])
 
+    def test_retry_whose_control_runs_disagree_has_no_cause(self):
+        # the app without flatnix failed in one boot and passed in the other:
+        # the control runs cannot tell what the sandboxed failures are from
+        def failed(cause):
+            r = R.new({"appId": "a"})
+            R.fail(r, "launch", "exited before a window: status 139")
+            r["cause"] = cause
+            r["attempts"] = 1
+            return R.finalize(r)
+
+        m = R.merge_retry(failed("environment"), failed("flatnix"))
+        self.assertEqual((m["status"], m["category"], m["cause"]), ("fail", "launch", "unknown"))
+        self.assertTrue(any("control run" in x for x in m["reasons"]))
+        self.assertEqual(minischema.errors(m, schema("result")), [])
+        m = R.merge_retry(failed("flatnix"), failed("flatnix"))
+        self.assertEqual(m["cause"], "flatnix")
+
     def test_which_are_retried(self):
         def r(status, cat=None, reasons=()):
             x = R.new({"appId": "a"})
@@ -976,6 +1040,23 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(
             report.compare(base, cur)["newWarnings"], [{"appId": "a", "kinds": ["dbus:x.Z"]}]
         )
+
+    def test_app_no_longer_sandboxed_is_a_regression(self):
+        # an app the last run tested that flatnix now passes through
+        # unsandboxed (an exclude or a passthrough that was not there)
+        base = report.merge(
+            [res("a", "pass"), res("b", "skip", "not-sandboxed"), res("c", "fail", "launch")], {}
+        )
+        cur = report.merge(
+            [
+                res("a", "skip", "not-sandboxed", reasons=["passed through"]),
+                res("b", "skip", "not-sandboxed"),
+                res("c", "skip", "not-sandboxed"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual([x["appId"] for x in d["regressions"]], ["a", "c"])
 
     def test_flaky_and_errors_are_not_regressions(self):
         base = report.merge([res("a", "pass"), res("b", "pass")], {})

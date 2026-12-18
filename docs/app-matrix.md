@@ -389,10 +389,11 @@ with the reason.
   With `skip`: the skip reason. With `error`: `infra`.
 - `cause` with `fail`, from the control run: `flatnix` (the app without
   flatnix passes the same steps), `environment` (it fails too) or
-  `unknown` (no control run possible).
+  `unknown` (no control run possible, or the control runs of the two
+  attempts disagree).
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
   `wider-than-flathub`, `broad-grant`, `outside-sandbox`, `flaky`,
-  `unclean-teardown`.
+  `unclean-teardown`, `old-app-id`, `foreign-window`.
 - Logs are capped at 256 KiB each (head and tail kept). The merged
   `results.json` is `{schemaVersion, run: {the plan's header, the
   popular.json source and fetchedAt, start and end, counts per status},
@@ -417,14 +418,19 @@ running app, but the diagnostics are still collected. The status is
   `build-budget-exceeded`.
 - **P1 profile present**: the wrapper has `nix-support/flatnix-manifest.json`
   with a wrapped group and that group's profile. Missing: FAIL `profile`.
-  The group is the one with the row's app ID, else the first.
+  The group is the one with the row's app ID, else one that kept an ID
+  Flathub renamed to the row's ID, else the first.
 - **P2 check-profile**: `flatnix-run --check-profile` on the profile. A
   failure is FAIL `profile`.
 - **P3 mapping**: the profile's app ID is the row's Flathub ID and
   `match.source` is `flathub`. Otherwise FAIL `mapping`, with the reason
   `matched <id> via <method> (source <source>)`: either a wrong row in
   `apps.json` or a missing alias in flatnix. The report marks rows that
-  are guesses.
+  are guesses. One exception: a package that still ships the ID Flathub
+  renamed to the row's ID keeps that old ID in flatnix
+  ([`updates.md`](updates.md) section 3), with the old entry's
+  permissions. That is WARN `old-app-id`, and the app is tested under the
+  ID it runs with (`/.flatpak-info`, the Flathub comparison).
 - **P4 Flathub comparison**, by flatnix's own tool.
   `flatnix-permissions-diff --write-manifest` writes the manifest a NixOS
   system would get for the wrapper: the merged permissions and, for an
@@ -452,7 +458,13 @@ running app, but the diagnostics are still collected. The status is
   last lines of stderr.
 - **W window**: `get_tree` over sway's IPC every 0.5 s. The first view
   that was not there before the launch counts (one app at a time, no other
-  views in the session). The timeout is 60 s, 90 s when the wrapper uses
+  views in the session), if a process of the launch drew it: for a Wayland
+  view, sway's PID of its client must be in the launch's unit or in one of
+  flatnix's `app-flatnix-*.scope` units. A view of another program, such
+  as a keyring prompt the app asked for, is WARN `foreign-window` and is
+  never taken for the app's window. Xwayland views are not checked: their
+  PID is what the X client claims, from inside the sandbox's PID
+  namespace. The timeout is 60 s, 90 s when the wrapper uses
   zypak, or `hints.windowTimeout`. Recorded: `shell` (`xdg_shell` or
   `xwayland`), the `app_id` or X11 `class`, the title and
   `launchToWindowMs`. No view: FAIL `window`.
@@ -521,6 +533,8 @@ running app, but the diagnostics are still collected. The status is
 and `build` (deterministic for a given build), and every ERROR except an
 exhausted shard time budget, runs once more in a freshly booted VM. Passing
 on retry is WARN `flaky`, and the first attempt is kept in `firstAttempt`.
+When both attempts fail and only one of the two control runs passes, the
+app also fails now and then without flatnix: `cause` is `unknown`.
 `hints.memoryMiB` applies to the retry boot (QEMU takes the last `-m`, so
 `QEMU_OPTS` raises the memory of that boot only).
 
@@ -541,7 +555,7 @@ on:
   pull_request:
     types: [labeled]             # adding the app-matrix label runs it once; add it again to rerun
 permissions: {contents: read, actions: read}
-concurrency: {group: "app-matrix-${{ github.ref }}", cancel-in-progress: true}
+concurrency: {group: "app-matrix-${{ github.ref }}", cancel-in-progress: true}   # another label: a group of its own
 jobs:
   plan:    # if: not a pull request, or the label is app-matrix; timeout-minutes: 30
   shard:   # needs: plan; matrix from the plan's output; fail-fast: false; timeout-minutes: 75
@@ -688,8 +702,10 @@ thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
 Per app ID:
 
 - regression: `pass` or `warn` to `fail`; any new `security` FAIL; a skip
-  `not-in-binary-cache` to `fail` (an app that came back broken). An
-  ERROR or a pass on retry (WARN `flaky`) is not a regression;
+  `not-in-binary-cache` to `fail` (an app that came back broken); an app
+  the baseline tested that is now SKIP `not-sandboxed` (flatnix stopped
+  sandboxing it). An ERROR or a pass on retry (WARN `flaky`) is not a
+  regression;
 - new warning kinds: a new signature or a new denied destination, counts
   ignored;
 - slower: `launchToWindowMs` more than twice and more than 5 s over the

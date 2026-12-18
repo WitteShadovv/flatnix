@@ -205,3 +205,18 @@ def flathub_diff(tool_json: list[dict[str, Any]]) -> dict[str, list[str]]:
         key = {"widen": "wider", "narrow": "narrower"}.get(c.get("direction"), "other")
         out[key].append(c["change"])
     return out
+
+
+def cgroup_in_launch(cgroup: str, unit: str) -> bool:
+    """Whether a process with this /proc/<pid>/cgroup belongs to the launch
+    in the user unit `unit`: the unit itself, or a scope flatnix-run moved
+    a process of the app into (app-flatnix-<app>-<n>.scope, the Spawn
+    portal's). A window of any other process (a keyring prompt, a portal
+    dialog, another launch) is not the app's."""
+    for line in cgroup.splitlines():
+        leaf = line.rpartition("/")[2]
+        if leaf == f"{unit}.service" or (
+            leaf.startswith("app-flatnix-") and leaf.endswith(".scope")
+        ):
+            return True
+    return False

@@ -94,8 +94,9 @@ def wants_retry(res: dict[str, Any]) -> bool:
 
 def merge_retry(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
     """The verdict after a retry in a fresh boot: the second attempt's
-    result, WARN `flaky` if it passed where the first did not. A retry the
-    shard had no time left for keeps the first attempt."""
+    result, WARN `flaky` if it passed where the first did not, cause
+    `unknown` if the two control runs disagree. A retry the shard had no
+    time left for keeps the first attempt."""
     if second["status"] == "error" and any(
         r.startswith(BUDGET_ERROR) for r in second.get("reasons") or []
     ):
@@ -106,6 +107,15 @@ def merge_retry(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]
         return out
     out = dict(second)
     out["attempts"] = first.get("attempts", 1) + 1
+    causes = {first.get("cause"), second.get("cause")}
+    if first["status"] == second["status"] == "fail" and causes == {"flatnix", "environment"}:
+        # the app without flatnix failed in one boot and passed in the
+        # other: it fails on its own now and then, and the control runs
+        # cannot tell what the sandboxed failures came from
+        out["cause"] = "unknown"
+        out["reasons"] = list(second.get("reasons") or []) + [
+            "the control run without flatnix failed in one attempt and passed in the other"
+        ]
     out["firstAttempt"] = {
         k: first.get(k) for k in ("status", "category", "reasons", "cause", "times")
     }

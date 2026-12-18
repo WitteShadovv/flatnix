@@ -70,6 +70,8 @@ WARNING_KINDS = (
     "outside-sandbox",
     "flaky",
     "unclean-teardown",
+    "old-app-id",
+    "foreign-window",
 )
 
 # Defaults of the per-app steps (docs/app-matrix.md 6).
