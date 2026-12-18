@@ -432,9 +432,13 @@ The first release (v1). Everything below is new.
 - Grants: `network`, `portals`, `allowSshAgent`, `allowNixDaemon`,
   `allowUserNamespaces` (with flatnix-only `userns` seccomp variants),
   `binds`, `envPassthrough`, `inheritPath`, `homePerProject`.
-- Landlock IPC scoping follows `security.flatnix.landlock` as for apps:
-  host abstract sockets and signals are out of reach, also with `network`.
-  Host theming is off: the launcher ignores `hostTheming` for CLI profiles.
+- Landlock IPC scoping follows `cli.<name>.landlock`, or
+  `security.flatnix.landlock` when it is `null` (the default): host
+  abstract sockets and signals are out of reach, also with `network`.
+  `"require"` for a networked agent leaves GUI apps alone, and `"off"`
+  for one tool that needs a host abstract socket leaves Landlock on for
+  everything else. Host theming is off: the launcher ignores
+  `hostTheming` for CLI profiles.
 - `allowNixDaemon` binds the host's Nix configuration file by file at its
   resolved target. On NixOS the files in `/etc/nix/` link into
   `/etc/static`, and without this `nix` inside the sandbox runs without
@@ -958,6 +962,29 @@ Hardening against hostile packages:
   apps whose X11 the policy withheld, also for a conditional
   `--share-if=network:<condition>` whose condition can hold at a launch.
   The manifest's `x11` object gains `network`.
+- CLI sandboxes with `network` warn at each launch when no abstract-socket
+  scope applies (no Landlock, or a setuid `bwrap`) and `DISPLAY` is local:
+  the X server's abstract socket is then reachable although a CLI entry
+  has no X11 grant. Not when the entry's `landlock` (its own, or the
+  global one when that is `null`) is `"off"`; the report marks that with
+  `CHECK: landlock = off with the network`
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+- The CLI report marks grants with the GUI report's generic classifiers:
+  host-escape and runtime-directory grants in `permissions` or binds,
+  read-write binds into a home directory and writable home grants, user
+  namespaces together with a socket of a service that identifies its
+  clients by `/.flatpak-info`, and `allowSshAgent`, each with a `CHECK`
+  ([security-tradeoffs.md 8.3](docs/security-tradeoffs.md#83-other-cli-grants)).
+  Writable home grants in `permissions` count in their absolute spellings
+  too (`/home/<user>/…`, `/root/…`, `/home`). The section is now built by
+  `flatnix-mkprofile cli-report`: `system.build.flatnixCliReport` is still
+  a text file, now the `txt` output of that derivation. It has no `.text`
+  attribute any more; its content is known only once it is built.
+- `cli.<name>.binds` refuses a `src` that is the runtime directory, in it
+  or above it (`/run`, `/run/user`, in any spelling) and `/nix`, at
+  evaluation, in the builder and in the launcher: such a bind showed
+  every host socket in the runtime directory, flatnix's own state, or
+  the Nix daemon's socket.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
   out `landlock`, as long as some app or CLI sandbox (Home Manager users'

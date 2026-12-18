@@ -820,6 +820,10 @@ pub fn user_bind(
         if util::has_path_prefix(&real, &bad) {
             return Err(format!("binds: source {} is in {} ({})", b.src, bad, what));
         }
+        // a directory above it shows it too (/run, /run/user, /nix)
+        if util::has_path_prefix(&bad, &real) {
+            return Err(format!("binds: source {} is above {} ({})", b.src, bad, what));
+        }
     }
     for f in [
         "/",
@@ -1846,6 +1850,30 @@ mod tests {
             );
         }
         assert!(user_bind(&b("~/.ssh", Some("/etc/ssh"), "ro", false), &home, &sh, "/run/user/1").is_err());
+        // the runtime directory, a directory above it (every host socket
+        // in it, flatpak's and flatnix's state) and one above Nix's state
+        // are refused like the directories in them
+        let rt = format!("{}/run/user/1", d);
+        std::fs::create_dir_all(format!("{}/bus", rt)).unwrap();
+        for bad in [
+            rt.clone(),
+            format!("{}/run/user", d),
+            format!("{}/run", d),
+            format!("{}/bus", rt),
+        ] {
+            let e = user_bind(&b(&bad, Some("/hostrun"), "ro", false), &home, &sh, &rt);
+            assert!(e.is_err(), "{}", bad);
+        }
+        assert!(user_bind(&b("/nix", Some("/hostnix"), "ro", false), &home, &sh, &rt).is_err());
+        // a sibling is not above it
+        std::fs::create_dir_all(format!("{}/run/media", d)).unwrap();
+        assert!(user_bind(
+            &b(&format!("{}/run/media", d), Some("/m"), "ro", false),
+            &home,
+            &sh,
+            &rt
+        )
+        .is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 
