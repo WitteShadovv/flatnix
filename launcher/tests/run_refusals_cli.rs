@@ -583,14 +583,49 @@ fn missing_seccomp_filter_fails_closed() {
 
 const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";
 
+/// A runtime directory whose `.dbus-proxy/session-bus-proxy-XXXXXX` fits
+/// in `sun_path` (107 bytes): `rt` itself when short enough, else a fresh
+/// 0700 directory under /tmp, removed on drop.
+struct ShortDir(PathBuf, bool);
+
+impl ShortDir {
+    fn new(rt: &str) -> ShortDir {
+        const SUFFIX: usize = "/.dbus-proxy/session-bus-proxy-XXXXXX".len();
+        if rt.len() + SUFFIX <= 107 {
+            return ShortDir(PathBuf::from(rt), false);
+        }
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = PathBuf::from(format!("/tmp/fnx-rt-{}-{}", std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ShortDir(d, true)
+    }
+}
+
+impl Drop for ShortDir {
+    fn drop(&mut self) {
+        if self.1 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
 impl Env {
     /// A dry run of `profile.json` with a session bus: its proxy arguments
     /// and stderr.
+    ///
+    /// The proxy's socket path has to fit in a unix socket address, so the
+    /// run gets a short XDG_RUNTIME_DIR when the test's own is too long
+    /// (a nix-shell TMPDIR).
     fn proxy(&self) -> (Vec<String>, String) {
         let prof = self.p("profile.json");
-        let bus = format!("unix:path={}", self.p("rt/bus"));
+        let rt = ShortDir::new(&self.rt());
+        let bus = format!("unix:path={}/bus", rt.0.display());
         let o = self
             .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .env("XDG_RUNTIME_DIR", &rt.0)
             .env("DBUS_SESSION_BUS_ADDRESS", &bus)
             .output()
             .unwrap();
