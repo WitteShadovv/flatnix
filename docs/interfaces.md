@@ -255,6 +255,7 @@ flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classificat
 flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
 flatnix-mkprofile check-profile [--schema S] <profile.json>...   # semantic validation, plus JSON Schema if available
 flatnix-mkprofile report          # builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+flatnix-mkprofile cli-report      # builder of the CLI report section (cli-sandbox.md 6.1), $NIX_ATTRS_JSON_FILE
 flatnix-mkprofile fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
                                   # FHS mode: $out/bin/<name> per launcher and launchers.json (architecture.md 5.10)
 ```
@@ -721,8 +722,13 @@ the flatnix module: `=== Home Manager user <name> (...) ===` in
 
 `system.build.flatnixCliReport` (NixOS) is a text file listing every
 enabled `cli` entry with its grants: `CHECK` for the Nix daemon, user
-namespaces and the whole store, and each bind with its mode and the paths
-kept read-only inside it. The same list is a section of
+namespaces, the whole store, the SSH agent and `landlock = "off"` with the
+network, and each bind with its mode and the paths kept read-only inside
+it. At build time, `flatnix-mkprofile cli-report` adds the `CHECK` lines
+of the GUI report's classifiers for the entry's `permissions` and binds:
+host-escape grants, runtime-directory grants, writable home paths, and
+user namespaces with an identity-bearing socket (docs/cli-sandbox.md
+§6.1). The same list is a section of
 `system.build.flatnixReport` and of `home.flatnixReport`, labelled
 `cli sandboxes (security.flatnix.cli)`, with the entries of that NixOS or
 Home Manager configuration. Its `report.json` is

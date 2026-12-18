@@ -394,9 +394,13 @@ The first release (v1). Everything below is new.
 - Grants: `network`, `portals`, `allowSshAgent`, `allowNixDaemon`,
   `allowUserNamespaces` (with flatnix-only `userns` seccomp variants),
   `binds`, `envPassthrough`, `inheritPath`, `homePerProject`.
-- Landlock IPC scoping follows `security.flatnix.landlock` as for apps:
-  host abstract sockets and signals are out of reach, also with `network`.
-  Host theming is off: the launcher ignores `hostTheming` for CLI profiles.
+- Landlock IPC scoping follows `cli.<name>.landlock`, or
+  `security.flatnix.landlock` when it is `null` (the default): host
+  abstract sockets and signals are out of reach, also with `network`.
+  `"require"` for a networked agent leaves GUI apps alone, and `"off"`
+  for one tool that needs a host abstract socket leaves Landlock on for
+  everything else. Host theming is off: the launcher ignores
+  `hostTheming` for CLI profiles.
 - `allowNixDaemon` binds the host's Nix configuration file by file at its
   resolved target. On NixOS the files in `/etc/nix/` link into
   `/etc/static`, and without this `nix` inside the sandbox runs without
@@ -878,6 +882,19 @@ Hardening against hostile packages:
   `landlock = "off"` (`CHECK: landlock = off with the network`), not only
   apps whose X11 the policy withheld. The manifest's `x11` object gains
   `network`.
+- CLI sandboxes with `network` warn at each launch when no abstract-socket
+  scope applies (no Landlock, or a setuid `bwrap`) and `DISPLAY` is local:
+  the X server's abstract socket is then reachable although a CLI entry
+  has no X11 grant. Not with `cli.<name>.landlock = "off"`; the report
+  marks that with `CHECK: landlock = off with the network`
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+- The CLI report marks grants with the GUI report's generic classifiers:
+  host-escape and runtime-directory grants in `permissions` or binds,
+  read-write binds into a home directory and writable home grants, user
+  namespaces together with a socket of a service that identifies its
+  clients by `/.flatpak-info`, and `allowSshAgent`, each with a `CHECK`
+  ([security-tradeoffs.md 8.3](docs/security-tradeoffs.md#83-other-cli-grants)).
+  The section is now built by `flatnix-mkprofile cli-report`.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
   out `landlock`, as long as some app or CLI sandbox uses Landlock and the

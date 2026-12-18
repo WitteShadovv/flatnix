@@ -117,13 +117,14 @@ do.
 | Option | What the sandbox gets |
 |---|---|
 | `network` | the host network namespace, as Flatpak's `--share=network` |
-| `allowSshAgent` | your SSH agent: the tool can use its keys, not read them |
+| `allowSshAgent` | your SSH agent: the tool can use its keys, not read them, to authenticate and to sign (git commits and tags too) |
 | `portals` | a session bus filtered to the desktop portals |
 | `binds` | further host paths, such as `{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }`. In `src`, `~` is your home; in `dest`, it is the private home |
 | `inheritPath` | the programs a `nix shell` or `nix develop` put on `PATH` |
 | `allowNixDaemon` | the Nix daemon, the whole store and the host's Nix configuration, so `nix` inside uses your substituters and experimental features |
 | `allowUserNamespaces` | user namespaces, for tools that start their own sandbox (§5.10) |
 | `permissions` | Flatpak finish-args |
+| `landlock` | Landlock IPC scoping for this entry; `null` uses `security.flatnix.landlock` (§5.12) |
 
 ### Files your host runs by itself (`protectHostExecuted`)
 
@@ -255,7 +256,10 @@ full list.
   send the project and its own auth token anywhere; the sandbox does not
   filter destinations. Through the host network namespace it also reaches
   services on your loopback, and abstract Unix sockets of the host where
-  Landlock is not used.
+  Landlock is not used, the X server's among them: with an X server that
+  accepts local clients without a cookie, that is your whole desktop. The
+  launcher warns at each launch then (§5.12); on a kernel with Landlock,
+  `landlock = "require"` makes sure it is used.
 - **Plant code that runs later.** Whatever the tool writes, you may later
   run on the host: build files, scripts, `.envrc`, a flake's `shellHook`,
   the code itself. Some host programs also run files from the project
@@ -574,17 +578,20 @@ defines commands), the tool can change them. The bind's `readOnly` keeps
 the paths you name read-only, with the rules and the limits of
 `projectReadOnly`: a file the tool adds elsewhere in the directory is not
 covered. A `readOnly` path that the sandbox could also write through the
-project root or another writable mount refuses the launch (§5.5).
+project root or another writable mount refuses the launch (§5.5). The
+report marks every read-write bind into a home directory (`~/`, `/home`,
+`/root`) with a `CHECK`, `readOnly` or not, and so does a writable home
+grant in `permissions` (§6.1).
 
 ### 4.4 Grants that change the model
 
 | Grant | What the tool can then do |
 |---|---|
 | `allowNixDaemon` | Build and realise arbitrary derivations through the host's daemon. Nix sandboxes builds only when the host's `nix.settings.sandbox` is `true`; with `"relaxed"` any client may opt out with `__noChroot`, and the NixOS module warns. Fixed-output derivations and substituters fetch from the network even with `network = false`, so the daemon is an exfiltration channel. Fixed-output builds also run in the host's network namespace, so the tool can talk to services on the host's loopback (`127.0.0.1`) and abstract sockets and read their answers through the build log, even with `network = false` and outside Landlock's scope (§5.9). It can fill the disk and read the whole `/nix/store`. If your user is in `nix.settings.trusted-users`, this grant is equivalent to root (a trusted client can disable the build sandbox and add substituters), and the module warns (§5.9). |
-| `allowSshAgent` | Use (not read) every key in your agent, for any host, for as long as it runs. Prefer an agent with only a deploy key, or confirm-on-use keys (`ssh-add -c`). |
+| `allowSshAgent` | Use (not read) every key in your agent, for any host, for as long as it runs: to log in, and to sign, for example git commits and tags (`gpg.format = ssh`). Prefer an agent with only a deploy key, or confirm-on-use keys (`ssh-add -c`). The report marks it `CHECK`. |
 | `allowUserNamespaces` | Create user, mount, pid and network namespaces: the kernel's user-namespace attack surface (historically a frequent source of local privilege escalations), and a flatnix-only seccomp variant instead of Flatpak's filter. It cannot undo the outer sandbox's mounts: they are locked in a nested namespace. |
 | `portals` | Call xdg-desktop-portal interfaces as app `org.flatnix.cli.<name>` (open URLs, notifications, the file chooser). Each portal applies its own consent. |
-| `permissions` | Anything a Flatpak finish-arg grants (§6.1), with the same meaning as for GUI apps. |
+| `permissions` | Anything a Flatpak finish-arg grants (§6.1), with the same meaning as for GUI apps. The report marks host-escape grants (the names, sockets and paths that the GUI builder never takes from Flathub, security-tradeoffs.md §4.3) and runtime-directory grants with a `CHECK`, as the GUI report does for `apps.<name>.permissions`. |
 
 ### 4.5 Invariants
 
@@ -1163,16 +1170,36 @@ no host state and needs no index file.
 
 ### 5.12 Landlock (optional, not a dependency)
 
-cli profiles take the global `security.flatnix.landlock`
-([wayland-only.md](wayland-only.md) §3) like apps. With `auto` (the
-default), on kernels that offer it (Linux 6.12 and later, Landlock ABI 6),
-the launcher applies `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (the host's
-abstract sockets, §4.2, become unreachable even with `network`) and
-`LANDLOCK_SCOPE_SIGNAL`. `require` refuses to start without it; `off`
-never uses it. Processes the tool starts, a nested bubblewrap included,
-stay in the same domain. Filesystem rules that mirror the bind set, as
-further defence in depth, are not implemented. Nothing else in this design
-needs Landlock.
+cli profiles take `cli.<name>.landlock`, or the global
+`security.flatnix.landlock` ([wayland-only.md](wayland-only.md) §3) when
+it is `null` (the default). With `auto` (the global default), on kernels
+that offer it (Linux 6.12 and later, Landlock ABI 6), the launcher applies
+`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (the host's abstract sockets, §4.2,
+become unreachable even with `network`) and `LANDLOCK_SCOPE_SIGNAL`.
+`require` refuses to start without it (exit 126); `off` never uses it.
+Processes the tool starts, a nested bubblewrap included, stay in the same
+domain. Filesystem rules that mirror the bind set, as further defence in
+depth, are not implemented. Nothing else in this design needs Landlock.
+
+Without the abstract-socket scope (an older kernel, Landlock left out of
+`lsm=`, a setuid `bwrap`), an entry with `network` shares every abstract
+socket of the host, the X server's `@/tmp/.X11-unix/X<n>` among them,
+although a cli entry has no X11 grant. An X server that accepts local
+clients without a cookie (wlroots' Xwayland, `xhost +SI:localuser:<you>`)
+then gives the tool full X11 access to your desktop: it can read other
+windows and inject input. The launcher warns at each launch while
+`DISPLAY` names a local display and the entry is not granted X11:
+`the sandbox shares the host network and Landlock is not used (<why>):
+host abstract sockets, including the X server's, are reachable`. It does
+not warn for `landlock = "off"`, which is the entry's own choice; the
+report marks an entry with `network` and `off` with a `CHECK` instead.
+
+For a networked tool, such as a coding agent, on a host whose kernel has
+Landlock, set `cli.<name>.landlock = "require"`: the tool then never runs
+without the scope, also not on an older or rescue kernel. A tool that
+needs an abstract socket of the host gets `cli.<name>.landlock = "off"`,
+which leaves every GUI app and other entry as it is
+([security-tradeoffs.md](security-tradeoffs.md) §1.2).
 
 Host theming (`security.flatnix.hostTheming`) is off in every cli
 profile: it shows parts of the host's home (GTK and Qt configuration,
@@ -1224,6 +1251,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `allowSshAgent` | bool | `false` | `--socket=ssh-auth` |
 | `allowUserNamespaces` | bool | `false` | §5.10 |
 | `permissions` | listOf (Flatpak finish-arg string) | `[ ]` | applied last (interfaces.md §5.3) |
+| `landlock` | nullOr enum `"auto"` `"require"` `"off"` | `null` | §5.12; `null` = `security.flatnix.landlock` |
 
 Also `security.flatnix.cliShell.default` (nullOr str, default `null`):
 the entry `flatnix-shell` uses without `-s`.
@@ -1267,7 +1295,33 @@ Manager, the configuration's own entries), in `report.txt` and
 * `CHECK: host-executed paths writable: …` for default
   `protectHostExecuted` paths the entry does not protect (neither in
   `protectHostExecuted` nor in `projectReadOnly`);
+* `CHECK: ssh-agent` for `allowSshAgent`;
+* `CHECK: landlock = off with the network` for `network` with
+  `landlock = "off"` (§5.12);
 * each bind with its mode and its `readOnly` paths.
+
+At build time, `flatnix-mkprofile cli-report` adds the `CHECK` lines of
+the generic classifiers that the GUI report uses
+(`lib/mkprofile/flatnix_mkprofile/context.py`):
+
+* `CHECK: host-escape grant: …` for grants in `permissions` and binds
+  that run code outside the sandbox: the session-bus names, sockets and
+  paths that the GUI builder never takes from Flathub
+  ([security-tradeoffs.md](security-tradeoffs.md) §4.3), such as
+  `--talk-name=org.freedesktop.Flatpak`, `--socket=session-bus`, a
+  container engine socket or a writable `~/.config/autostart`;
+* `CHECK: runtime-directory grant: …` for grants and binds in
+  `$XDG_RUNTIME_DIR`, read-only ones too: a socket there can be connected
+  to through a read-only bind;
+* `CHECK: writable home path: …` for read-write binds into a home
+  directory (`~/`, `/home`, `/root`, with or without `readOnly`) and
+  writable home grants in `permissions`: a host program that later runs
+  or loads files from there runs code the tool wrote (§4.3);
+* `CHECK: user namespaces with …` for `allowUserNamespaces` together with
+  a socket of a service that may identify its clients by `/.flatpak-info`
+  (PulseAudio, PipeWire, Wayland without the security context): with
+  `chroot` the tool can hide or forge that file
+  ([apps.md](apps.md#firefox-based-browsers)).
 
 `system.build.flatnixCliReport` (NixOS only) is the same list as a text
 file.
@@ -1450,7 +1504,25 @@ rewritten `TERMINFO_DIRS`.
   without network, trusted users; none for `protectHostExecuted` at its
   default or `[ ]`), the `protectHostExecuted` default, `hiPrio`, the Home
   Manager module equivalent, and that the GUI hook leaves the wrappers
-  alone.
+  alone. `cli.<name>.landlock` reaches the profile (`null`: the global
+  value), the report's `CHECK` for `allowSshAgent` and for `network` with
+  `landlock = "off"`, and the permissions and binds the report builder
+  classifies.
+* `lib-tests` (`CliWrapper` in `lib/tests/test_mkprofile.py`): the
+  report's `CHECK` lines from the generic classifiers (writable home
+  binds, host-escape, runtime-directory and user-namespace identity
+  grants; none for a default entry), `flatnix-mkprofile cli-report`, and
+  an invalid `landlock` value refused.
+* `launcher` (cargo test): `cli_networked_without_landlock_warns` in
+  `launcher/src/run/landlock.rs`: the launch warning for a networked cli
+  profile without the abstract-socket scope and with a local `DISPLAY`;
+  none without the network, with a remote display, with X11 granted, or
+  with `landlock = "off"`.
+* `vm-landlock`, `vm-landlock-unavailable`: networked cli entries. With
+  Landlock the X server's abstract socket is refused and nothing warns;
+  without it the entry reaches it and warns once per launch (not without
+  `DISPLAY`, without the network or with `off`), `require` refuses to
+  start, and the report marks `off` with the network.
 
 ---------------------------------------------------------------------------
 ## 9. Implementation notes
@@ -1461,7 +1533,10 @@ rewritten `TERMINFO_DIRS`.
 builds the profile, rather than `wrap` with a `cli` spec, so the GUI
 builder's classification and app-ID code is never involved.
 `lib.wrapCli` and `lib.mkCliShell` (`lib/wrapCli.nix`) build the wrapper
-and `flatnix-shell`. `modules/cli.nix` connects them to the options.
+and `flatnix-shell`; `lib.cliReport` builds the report section with
+`flatnix-mkprofile cli-report`, which reuses the GUI report's classifiers
+(`wrapcli.py`, `report_checks`). `modules/cli.nix` connects them to the
+options.
 
 Each entry has an `enable` option (default `true`). The NixOS module adds
 `system.build.flatnixCliReport`; Home Manager has no separate CLI report,

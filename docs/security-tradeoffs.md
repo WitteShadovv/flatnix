@@ -87,7 +87,7 @@ Options are under `security.flatnix`.
 | Trade-off | Default | Change it with | Entry |
 |---|---|---|---|
 | user namespaces and `chroot` for an app | off | `apps.<name>.allowUserNamespaces` | [1.1](#11-appsnameallowusernamespaces) |
-| Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
+| Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock`, `cli.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
 | unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](#14-host-requirement-unprivileged-user-namespaces) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](#23-wayland-security-context-falls-back-to-the-raw-socket) |
@@ -299,7 +299,9 @@ Options are under `security.flatnix`.
   sockets, as under Flatpak. In particular it can reach the X server's
   abstract socket even when the X11 policy took X11 away from it. An X
   server that accepts local clients without a cookie (wlroots' Xwayland)
-  then gives it full X11 access. With Landlock there are two exceptions:
+  then gives it full X11 access. The same holds for a CLI sandbox
+  (`security.flatnix.cli.<name>`) with `network`, which has no X11 grant
+  at all. With Landlock there are two exceptions:
   an app that is granted a local X11 display and the network gets only the
   signal scope, because libxcb does not fall back to the path socket. And
   two instances of one network app cannot reach each other's abstract
@@ -317,12 +319,19 @@ Options are under `security.flatnix`.
   silent. Sub-sandboxes started through Spawn log at debug level, because
   the app's own launch already warned. The launcher also warns at each
   launch when the X11 policy withheld X11, the app has the network,
-  `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
+  `DISPLAY` is local and no scope applies. A CLI sandbox has no X11
+  policy; for one with `network` that is not granted X11, the launcher
+  gives the same warning at each launch while `DISPLAY` is local and no
+  scope applies (`the sandbox shares the host network and Landlock is not
+  used (<why>): host abstract sockets, including the X server's, are
+  reachable`), except with `landlock = "off"`. A CLI sandbox takes
+  `cli.<name>.landlock`, or the global `landlock` when that is `null` (the
+  default). Under `x11 = "deny"` an app
   with the network refuses to start without Landlock: `auto` acts as
   `require` (exit 126).
 
-  The report marks every app that shares the network and has
-  `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
+  The report marks every app and every CLI sandbox that shares the
+  network and has `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
   withheld, that `CHECK` names the X server's abstract socket. An app
   without the network gets no `CHECK`: it has its own network namespace,
   so the host's abstract sockets are out of its reach with or without
@@ -357,7 +366,10 @@ Options are under `security.flatnix`.
   later host without Landlock, every launch warns until Landlock is
   enabled or `landlock = "off"` is set. Apps that rely on
   abstract sockets of the host or of their own other instances need
-  `apps.<name>.landlock = "off"`.
+  `apps.<name>.landlock = "off"`. CLI sandboxes with `network` warn on
+  hosts without Landlock while `DISPLAY` is local, typically a terminal
+  in a graphical session; a tool that needs a host abstract socket needs
+  `cli.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
   Flatpak's behaviour. `require` refuses to start any app (exit 126) on a
@@ -370,7 +382,12 @@ Options are under `security.flatnix`.
   accepts the risk above. Otherwise set `apps.<name>.landlock = "off"`
   only for an app that needs the abstract sockets of the host or of its
   own other instances. If it shares the network, the report then lists it
-  with a `CHECK`.
+  with a `CHECK`. A CLI sandbox with `network`, such as a coding agent
+  that runs commands from what it reads, is where a reachable X server
+  matters most: on a host whose kernel has Landlock, set
+  `cli.<name>.landlock = "require"` for it, so that it never runs without
+  the scope, also not on an older or rescue kernel. The per-entry value
+  leaves GUI apps and other entries as they are, in both directions.
 - **How to verify.** `cat /sys/kernel/security/lsm` shows whether the
   running kernel has Landlock enabled (`landlock` in the list), and
   `uname -r` its version. `FLATNIX_DEBUG=1 <app>` prints
@@ -382,7 +399,16 @@ Options are under `security.flatnix`.
   without it. `system.build.flatnixReport` lists the `CHECK` lines above.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
-  `"require"` on hosts where you want a guarantee.
+  `"require"` on hosts where you want a guarantee, and
+  `cli.<name>.landlock = "require"` for CLI sandboxes with `network`:
+
+  ```nix
+  security.flatnix.cli.my-agent = {
+    package = pkgs.my-agent;
+    network = true;
+    landlock = "require";
+  };
+  ```
 - **Evidence.** [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping)
   in the Flatpak comparison;
   [architecture.md §6.9](architecture.md#69-x11);
@@ -400,6 +426,16 @@ Options are under `security.flatnix`.
   `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`;
   the report lines in `lib/tests/test_mkprofile.py` (`test_report_lines`,
   `test_landlock_off_network_report`, `test_landlock_kernel_report`).
+  CLI sandboxes: the unit test `cli_networked_without_landlock_warns`
+  (`launcher/src/run/landlock.rs`: the warning with the network, no scope
+  and a local `DISPLAY`; none without the network, with a remote display,
+  with X11 granted or with `off`); `vm-landlock` and
+  `vm-landlock-unavailable` with networked cli entries (with Landlock the
+  X server's abstract socket gives `EPERM` and nothing warns; without it
+  the entry reaches it and warns once per launch, `off` does not, and
+  `require` refuses to start); `eval-cli` (`cli.<name>.landlock` reaches
+  the profile, `null` is the global value, the report's `CHECK`);
+  `test_landlock_per_entry` in `lib/tests/test_mkprofile.py`.
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
@@ -1948,14 +1984,25 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 
 | Grant | Default | Risk |
 |---|---|---|
-| `network` | off | the host network namespace: anything reachable, loopback services included; abstract sockets only where Landlock is not used |
-| `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs |
+| `network` | off | the host network namespace: anything reachable, loopback services included. Where Landlock is not used, also the host's abstract sockets, the X server's among them: with an X server that accepts local clients without a cookie that is X11 access to your desktop without any X11 grant. The launcher warns at each launch then (1.2). On a host whose kernel has Landlock, set `cli.<name>.landlock = "require"` for networked agents |
+| `landlock` | `null`: the global `landlock` | `"off"` leaves a networked entry with the host's abstract sockets, without a launch warning; the report marks it `CHECK` (1.2) |
+| `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs: to authenticate and to sign, for example git commits and tags. The report marks it `CHECK` |
 | `portals` | off | a session bus filtered to the desktop portals |
 | `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Prefer turning the tool's own sandbox off |
-| `binds`, `inheritPath`, `permissions` | none | what you grant; a bound configuration file is readable with any token in it |
+| `binds`, `inheritPath`, `permissions` | none | what you grant. The main risk is code the host later runs from a read-write bind: a host program that runs or loads files from it (hooks, plugins, a settings file that defines commands) runs what the tool wrote ([cli-sandbox.md §4.3](cli-sandbox.md#43-residual-host-escape-code-you-run-later)); `readOnly` covers only the paths it names. A bound configuration file is readable with any token in it. The report marks read-write binds into a home directory, host-escape and runtime-directory grants (in `permissions` or as binds), writable home grants in `permissions`, and user namespaces together with a socket of a service that identifies its clients by `/.flatpak-info`, each with a `CHECK` |
 
-Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes). Checks:
-`vm-cli-grants`, `eval-cli`.
+The report's `CHECK` lines for `binds` and `permissions` come from the
+same generic classifiers as the GUI report's (4.3, 6.3); they name the
+grant, not a tool. Review each one: keep binds into your home read-only
+where the tool only reads, and drop a host-escape grant unless the tool
+needs to run code on the host.
+
+Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes),
+[the report](cli-sandbox.md#report). Checks: `vm-cli-grants`, `eval-cli`,
+`vm-cli` (the report's `CHECK` for a read-write bind and for the SSH
+agent), `test_report_checks` and `test_cli_report` in
+`lib/tests/test_mkprofile.py`, and for `network` without Landlock the
+checks in 1.2.
 
 ### 8.4 An unsandboxed copy earlier on `PATH`
 
