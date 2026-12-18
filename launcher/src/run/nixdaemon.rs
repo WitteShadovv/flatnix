@@ -529,10 +529,20 @@ mod tests {
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
 
+    /// `name` on the test's PATH (the proxy runs with a clean environment).
+    fn bin(name: &str) -> String {
+        std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .map(|d| format!("{}/{}", d, name))
+            .find(|p| std::path::Path::new(p).is_file())
+            .unwrap_or_else(|| panic!("{} is not on PATH", name))
+    }
+
     /// A stand-in proxy: a process that runs until killed, with the fake
     /// daemon answering on its socket.
     fn sleeper() -> Vec<String> {
-        vec!["/bin/sh".into(), "-c".into(), "exec sleep 600".into()]
+        vec!["/bin/sh".into(), "-c".into(), format!("exec {} 600", bin("sleep"))]
     }
 
     #[test]
@@ -567,10 +577,11 @@ mod tests {
             "/bin/sh".to_string(),
             "-c".to_string(),
             format!(
-                "ls /proc/$$/fd > {}.tmp; mv {}.tmp {}; exec sleep 600",
-                out.display(),
-                out.display(),
-                out.display()
+                "{ls} /proc/$$/fd > {o}.tmp; {mv} {o}.tmp {o}; exec {sleep} 600",
+                ls = bin("ls"),
+                mv = bin("mv"),
+                sleep = bin("sleep"),
+                o = out.display()
             ),
         ];
         let proxy = Proxy::start(&argv, &path, Duration::from_secs(10)).unwrap();
