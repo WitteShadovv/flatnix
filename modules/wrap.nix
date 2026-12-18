@@ -693,6 +693,14 @@ in
       )
     );
 
+  # Names among `candidates` (originals) that say they are a flatnix wrapper
+  # (flatnixWrapped) that these settings did not make, not listed in
+  # `exclude` or `extraPackagesToWrap`: the builder passes them through when
+  # their files have the shape of a wrapper (security-tradeoffs.md 5.6).
+  claimedWrappers =
+    candidates:
+    lib.unique (map lib.getName (lib.filter (flatnixLib.isClaimedWrapper wrapCfg) candidates));
+
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes.
   builtinExcludedApps =

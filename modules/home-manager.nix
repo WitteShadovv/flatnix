@@ -144,6 +144,7 @@ let
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
   selfOptOuts = glue.selfOptOuts candidates;
+  claimedWrappers = glue.claimedWrappers candidates;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path: user units and autostart entries.
@@ -450,6 +451,16 @@ in
               The package decides this, not your configuration. Add them to
               `security.flatnix.exclude` to acknowledge and silence this warning, or
               to `security.flatnix.extraPackagesToWrap` to sandbox them.
+            ''
+            ++ lib.optional (claimedWrappers != [ ]) ''
+              security.flatnix: these packages in `home.packages` say they are flatnix
+              wrappers (`flatnixWrapped`) that this configuration did not make:
+                ${lib.concatStringsSep ", " claimedWrappers}
+              The build passes such a package through unchanged when its files have the
+              shape of a wrapper; its own files, not your configuration, then decide its
+              sandbox, and the report marks it CHECK. Add them to
+              `security.flatnix.exclude` to acknowledge and silence this warning, or to
+              `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
             ''
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`

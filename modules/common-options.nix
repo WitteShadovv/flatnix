@@ -1409,8 +1409,11 @@ in
       default = [ ];
       description = ''
         Force-wrap these packages, ignoring the no-GUI and system-component
-        heuristics, the built-in excludes and `passthru.flatnixSkip` (but not
-        `exclude`). They are
+        heuristics, the built-in excludes, `passthru.flatnixSkip` and the
+        shape of a flatnix wrapper that this configuration did not make (but
+        not `exclude`). Packages are matched by `lib.getName`: the name of
+        one of flatnix's own helper packages (`flatnix-migrate`) forces that
+        helper too. They are
         also installed (added to ${if isNixOS then "`environment.systemPackages`" else "`home.packages`"}).
       '';
     };

@@ -56,6 +56,7 @@ in
     builtinExcludes
     defaultChromiumSandbox
     genuineWrapper
+    isClaimedWrapper
     isSelfOptOut
     ;
   inherit mkprofile zypak;

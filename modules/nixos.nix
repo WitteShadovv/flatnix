@@ -321,7 +321,17 @@ let
   # NixOS `exclude` entries also apply to every Home Manager user.
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
-  selfOptOuts = glue.selfOptOuts candidates;
+  # The packages of every list the hooks wrap, for the warnings about
+  # packages that decide their own sandbox (security-tradeoffs.md 5.6):
+  # the D-Bus service and unit packages too, when their hooks are on.
+  serviceCandidates = glue.unwrapped (
+    lib.optionals cfg.wrapServicePackages (
+      lib.filter (p: !(isSystemPath p)) config.services.dbus.packages
+    )
+    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages
+  );
+  selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
+  claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
@@ -661,12 +671,24 @@ in
           `security.flatnix.exclude` to acknowledge and silence this warning.
         ''
         ++ lib.optional (selfOptOuts != [ ]) ''
-          security.flatnix: these installed packages opt themselves out of
-          sandboxing (`passthru.flatnixSkip`) and run UNSANDBOXED:
+          security.flatnix: these installed packages (system, user, D-Bus service
+          or unit packages) opt themselves out of sandboxing
+          (`passthru.flatnixSkip`) and run UNSANDBOXED:
             ${lib.concatStringsSep ", " selfOptOuts}
           The package decides this, not your configuration. Add them to
           `security.flatnix.exclude` to acknowledge and silence this warning, or
           to `security.flatnix.extraPackagesToWrap` to sandbox them.
+        ''
+        ++ lib.optional (claimedWrappers != [ ]) ''
+          security.flatnix: these installed packages (system, user, D-Bus service
+          or unit packages) say they are flatnix wrappers (`flatnixWrapped`) that
+          this configuration did not make:
+            ${lib.concatStringsSep ", " claimedWrappers}
+          The build passes such a package through unchanged when its files have the
+          shape of a wrapper; its own files, not your configuration, then decide its
+          sandbox, and the report marks it CHECK. Add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning, or to
+          `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
         ''
         ++ lib.optional (broadGrantApps != [ ]) ''
           security.flatnix (informational): these sandboxed apps keep a

@@ -180,18 +180,32 @@ let
   outPathOf = p: builtins.unsafeDiscardStringContext (toString p);
 
   # A wrapper this `cfg` itself makes: the result of wrapping its
-  # `unwrapped` is this very derivation. `cfg.knownWrappers` (store paths)
-  # are wrappers made elsewhere that the caller vouches for (the modules'
-  # cli sandboxes). Any other element marked flatnixWrapped is wrapped like
-  # every package; the builder then passes a real wrapper through
-  # (already-wrapped, after checking its files) and classifies a forged
-  # one as the package it is.
+  # `unwrapped` is this very derivation, by drvPath and by outPath (what is
+  # installed). `cfg.knownWrappers` (store paths) are wrappers made
+  # elsewhere that the caller vouches for (the modules' cli sandboxes).
+  # Any other element marked flatnixWrapped is wrapped like every package.
+  # The builder cannot tell a wrapper made elsewhere from a package that
+  # only has the shape of one: it passes both through (already-wrapped)
+  # and marks them in the report (foreignWrappers, security-tradeoffs.md
+  # 5.6).
   genuineWrapper =
     cfg: p:
     (p.flatnixWrapped or false)
     && (
       builtins.elem (outPathOf p) (cfg.knownWrappers or [ ])
-      || (lib.isDerivation (p.unwrapped or null) && p.drvPath == (mkWrapFn cfg p.unwrapped).drvPath)
+      || (
+        let
+          u = p.unwrapped or null;
+          w = mkWrapFn cfg u;
+        in
+        lib.isDerivation u
+        # At most one wrapper below: wrapping `u` asks the same of
+        # u.unwrapped, so a package that names itself, or a cycle, as its
+        # `unwrapped` would never finish evaluating.
+        && !((u.flatnixWrapped or false) && (u.unwrapped.flatnixWrapped or false))
+        && p.drvPath == w.drvPath
+        && outPathOf p == outPathOf w
+      )
     );
 
   # Home Manager's aggregate environment (its members are wrapped by the
@@ -229,6 +243,18 @@ let
       null;
 
   isForced = cfg: p: builtins.elem (lib.getName p) (map nameOf (cfg.extraPackagesToWrap or [ ]));
+
+  # A package that says it is a flatnix wrapper (flatnixWrapped) that
+  # `cfg` did not make, and that the hooks send to the builder (not listed
+  # in `exclude` or `extraPackagesToWrap`). The builder passes it through
+  # unchanged when its files have the shape of a wrapper: its own files
+  # then decide its sandbox (security-tradeoffs.md 5.6).
+  isClaimedWrapper =
+    cfg: p:
+    lib.isDerivation p
+    && (p.flatnixWrapped or false)
+    && evalSkipReason cfg p == null
+    && !(isForced cfg p);
 
   # A package that stays unsandboxed only because it says so
   # (passthru.flatnixSkip), and that the configuration does not list in
@@ -933,6 +959,7 @@ in
     builtinExcludes
     evalSkipReason
     genuineWrapper
+    isClaimedWrapper
     isSelfOptOut
     mkSpec
     defaultChromiumSandbox
