@@ -409,8 +409,12 @@ mod tests {
 
     /// Without a Wayland grant the fd named by WAYLAND_SOCKET is closed on
     /// exec, so it never reaches the sandbox.
+    /// The tests that set WAYLAND_SOCKET.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn wayland_socket_fd_closed_without_grant() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let mut fds = [0; 2];
         // SAFETY: valid out-array; plain socketpair without CLOEXEC.
         assert_eq!(
@@ -648,5 +652,42 @@ mod tests {
         assert!(e.contains(&wl_socket_template(&long)), "{}", e);
         assert!(e.starts_with("Wayland security-context socket path "), "{}", e);
         assert!(create_wl_socket(&long).is_err());
+    }
+
+    /// Without a Wayland grant nothing is bound and the variables that name
+    /// a compositor connection are dropped; a WAYLAND_SOCKET that is not a
+    /// file descriptor number is ignored. Takes the variable only while the
+    /// other test of it (above) cannot run: both serialise on ENV.
+    #[test]
+    fn no_wayland_grant_binds_nothing() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bw = Bwrap::new(true);
+        bw.set_env("WAYLAND_DISPLAY", "wayland-1");
+        bw.set_env("WAYLAND_SOCKET", "3");
+        bw.set_env("OTHER", "x");
+        let d = std::env::temp_dir().join(format!("flatnix-wl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let rt = d.to_str().unwrap();
+        assert_eq!(
+            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto"),
+            Ok(false)
+        );
+        assert!(bw.is_empty(), "{:?}", bw.render_dry());
+        assert!(bw.runtime_dir_members.is_empty());
+        assert_eq!(bw.env.keys().collect::<Vec<_>>(), vec!["OTHER"]);
+        for (v, want) in [
+            ("2147483648", None),
+            ("2147483647", Some(i32::MAX)),
+            ("-1", None),
+            ("3x", None),
+            ("", None),
+            ("7", Some(7)),
+        ] {
+            std::env::set_var("WAYLAND_SOCKET", v);
+            assert_eq!(socket_fd_env(), want, "{:?}", v);
+        }
+        std::env::remove_var("WAYLAND_SOCKET");
+        assert_eq!(socket_fd_env(), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
