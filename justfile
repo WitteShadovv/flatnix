@@ -186,9 +186,11 @@ unit-migrate:
     python3 -I -B migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder, against GLib
-# (PyGObject), offline: generated metadata and the fixtures in db/tests.
+# (PyGObject), offline: generated metadata and the fixtures in db/tests;
+# and the alias checker (offline, with fixtures).
 unit-db:
     python3 -I -B db/tests/test_units.py --require-glib
+    python3 -I -B db/tests/test_check_aliases.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:
@@ -228,6 +230,11 @@ test-group name:
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
     nix run .#flathub-db-update -- db {{ args }}
+
+# Check lib/data/aliases.json against Flathub and nixpkgs (db/README.md),
+# e.g. `just check-aliases --offline` or `just check-aliases --nixpkgs nixos-26.11`.
+check-aliases *args:
+    nix run .#check-aliases -- {{ args }}
 
 # Compare two probe reports (tests/probe/README.md); fails if the second
 # sandbox is more permissive than the first, e.g.

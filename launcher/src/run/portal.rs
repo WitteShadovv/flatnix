@@ -140,12 +140,31 @@ pub fn instance_app_id(pid: u32) -> Option<String> {
     crate::keyfile::KeyFile::parse(&data).get_string("Application", "name")
 }
 
+/// The names of a `ListNames`/`ListActivatableNames` reply.
+fn reply_names(m: &crate::dbus::Message) -> Option<Vec<String>> {
+    match m.body.first() {
+        Some(Value::Array(_, v)) => Some(v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+        _ => None,
+    }
+}
+
+/// `names` the app could own through its implicit `--own=<appId>.*` or
+/// `--own=org.mpris.MediaPlayer2.<appId>.*`.
+fn names_in_app_subtrees(names: Vec<String>, app_id: &str) -> Vec<String> {
+    let mpris = format!("org.mpris.MediaPlayer2.{}", app_id);
+    names
+        .into_iter()
+        .filter(|n| in_subtree(n, app_id) || in_subtree(n, &mpris))
+        .collect()
+}
+
 /// [+] A bus name the app could own through its implicit `--own=<appId>.*`
 /// (or `org.mpris.MediaPlayer2.<appId>.*`) that some other connection owns
 /// now: a host service, or another app whose ID lies below this one. Names
 /// owned by instances of the same app (their sandbox's `/.flatpak-info`
 /// names `app_id`) are fine. Used for app IDs that only the package chose.
-/// None if the bus cannot be asked.
+/// None if the bus cannot be asked (fail-open: without a session bus there
+/// is no name to squat, and the app gets no bus either).
 pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> {
     let c = s.get()?;
     let m = c
@@ -159,29 +178,41 @@ pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> 
             TIMEOUT,
         )
         .ok()?;
-    let names: Vec<String> = match m.body.first() {
-        Some(Value::Array(_, v)) => v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-        _ => return None,
-    };
-    let mpris = format!("org.mpris.MediaPlayer2.{}", app_id);
-    for n in names
-        .into_iter()
-        .filter(|n| in_subtree(n, app_id) || in_subtree(n, &mpris))
-    {
-        let pid = match c.call(
+    let names = reply_names(&m)?;
+    let mut owner_pid = |n: &str| {
+        c.call(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
             "GetConnectionUnixProcessID",
-            vec![Value::Str(n.clone())],
+            vec![Value::Str(n.to_string())],
             vec![],
             TIMEOUT,
-        ) {
-            Ok(m) => m.body.first().and_then(|v| v.as_u32()),
+        )
+        .map(|m| m.body.first().and_then(|v| v.as_u32()))
+    };
+    first_foreign_owner(names, app_id, &mut owner_pid, &instance_app_id)
+}
+
+/// The decision of `foreign_name_in_subtree`: the first of `names` in the
+/// app's subtrees whose owner is not an instance of `app_id`.
+/// `owner_pid` asks the bus for the pid of a name's owner, `pid_app_id`
+/// gives the app ID of the sandbox a pid runs in (`instance_app_id`). A
+/// name that has no owner by the time it is asked (`NameHasNoOwner`) is
+/// skipped; an owner whose pid or sandbox cannot be told is foreign.
+pub fn first_foreign_owner(
+    names: Vec<String>,
+    app_id: &str,
+    owner_pid: &mut dyn FnMut(&str) -> Result<Option<u32>, DbusError>,
+    pid_app_id: &dyn Fn(u32) -> Option<String>,
+) -> Option<String> {
+    for n in names_in_app_subtrees(names, app_id) {
+        let pid = match owner_pid(&n) {
+            Ok(pid) => pid,
             Err(e) if e.name == "org.freedesktop.DBus.Error.NameHasNoOwner" => continue,
             Err(_) => None,
         };
-        if pid.and_then(instance_app_id).as_deref() != Some(app_id) {
+        if pid.and_then(pid_app_id).as_deref() != Some(app_id) {
             return Some(n);
         }
     }
@@ -196,7 +227,8 @@ pub fn foreign_name_in_subtree(s: &mut Session, app_id: &str) -> Option<String> 
 /// file counts as the app's own when its Exec runs a launcher with
 /// `--profile` P and P's app ID is `app_id`. A name whose service file is not
 /// found in `service_dirs` is not reported (the bus may read other
-/// directories). None if the bus cannot be asked.
+/// directories). None if the bus cannot be asked (fail-open, as
+/// `foreign_name_in_subtree`).
 pub fn foreign_activatable_in_subtree(s: &mut Session, app_id: &str, service_dirs: &[String]) -> Option<String> {
     let c = s.get()?;
     let m = c
@@ -210,19 +242,25 @@ pub fn foreign_activatable_in_subtree(s: &mut Session, app_id: &str, service_dir
             TIMEOUT,
         )
         .ok()?;
-    let names: Vec<String> = match m.body.first() {
-        Some(Value::Array(_, v)) => v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-        _ => return None,
-    };
-    let mpris = format!("org.mpris.MediaPlayer2.{}", app_id);
-    let names: Vec<String> = names
-        .into_iter()
-        .filter(|n| in_subtree(n, app_id) || in_subtree(n, &mpris))
-        .collect();
+    let names = reply_names(&m)?;
+    first_foreign_activatable(names, app_id, &|| service_files(service_dirs), &exec_is_app)
+}
+
+/// The decision of `foreign_activatable_in_subtree`: the first of `names`
+/// in the app's subtrees that one of the (Name, Exec) `service_files`
+/// starts with an Exec that `exec_is_app` does not take for `app_id`'s.
+/// The service files are read only when a name is in the subtrees.
+pub fn first_foreign_activatable(
+    names: Vec<String>,
+    app_id: &str,
+    service_files: &dyn Fn() -> Vec<(String, String)>,
+    exec_is_app: &dyn Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let names = names_in_app_subtrees(names, app_id);
     if names.is_empty() {
         return None;
     }
-    let files = service_files(service_dirs);
+    let files = service_files();
     names
         .into_iter()
         .find(|n| files.iter().any(|(name, exec)| name == n && !exec_is_app(exec, app_id)))
@@ -496,6 +534,10 @@ pub fn run_in_transient_unit(uid: u32, app_id: &str, instance_id: &str) -> Resul
 }
 
 #[cfg(test)]
+#[path = "portal_tests.rs"]
+mod decision_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -503,9 +545,11 @@ mod tests {
     /// directory are bound into the sandbox.
     #[test]
     fn session_helper_reply_is_checked() {
-        let d = std::env::temp_dir().join(format!("flatnix-fsh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let rt = format!("{}/rt", d.to_str().unwrap());
+        // a unix socket path must fit in sun_path: a short directory, or none
+        let Some(d) = super::decision_tests::short_tmp("fsh") else {
+            return;
+        };
+        let rt = format!("{}/rt", d.0);
         let hd = format!("{}/.flatpak-helper", rt);
         std::fs::create_dir_all(format!("{}/monitor", hd)).unwrap();
         std::fs::create_dir_all(format!("{}/monitor", rt)).unwrap();
@@ -543,15 +587,14 @@ mod tests {
         assert!(in_subtree("org.example.App", "org.example.App"));
         assert!(in_subtree("org.example.App.Helper", "org.example.App"));
         assert!(!in_subtree("org.example.AppX", "org.example.App"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A host service the bus starts on demand under the app's own ID is told
     /// from the app's own service files by the profile its Exec names.
     #[test]
     fn activatable_service_owner() {
-        let d = std::env::temp_dir().join(format!("flatnix-svc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let t = super::decision_tests::Tmp::new("svc");
+        let d = std::path::Path::new(&t.0);
         let svc = d.join("services");
         std::fs::create_dir_all(&svc).unwrap();
         let prof = d.join("profile.json");
@@ -581,7 +624,6 @@ mod tests {
             .map(|(n, _)| n.as_str())
             .collect();
         assert_eq!(foreign, ["org.example.Term"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

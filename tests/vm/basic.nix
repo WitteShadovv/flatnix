@@ -9,14 +9,17 @@
 #     service, profile matched to Flathub org.gnome.TextEditor, check-profile OK;
 #   * swayimg in users.users.alice.packages is wrapped with the strict profile
 #     (synthesized org.flatnix.swayimg + hidden alias desktop file);
+#   * a terminal file argument the strict profile cannot see gets a hint;
+#     a closed or full stdout ends a dry run with 141 or 1, never an abort;
 #   * --print-bwrap-args (dry run) of both profiles obeys I3-I6 (full bwrap
 #     option parser: no bind of /, /nix, /nix/store, /nix/var, /run, /etc or
 #     the profile roots; identity store binds inside the closure; / and /nix
 #     sources only with a covering tmpfs; instance dir --ro-bind;
 #     --remount-ro / last before the --setenv block);
 #   * a package's user unit (inline command, default.target.wants) and fish
-#     script do not run unsandboxed; evolution-data-server and GNOME Online
-#     Accounts keep their D-Bus services; the user profile exposes only icon
+#     script do not run unsandboxed, also when the package is in
+#     `systemd.packages` (/etc/systemd/user); evolution-data-server and
+#     GNOME Online Accounts keep their D-Bus services; the user profile exposes only icon
 #     themes, never its package list;
 #   * /etc/flatnix/host.json and system.build.flatnixReport.
 {
@@ -49,6 +52,9 @@ in
         pkgs.hello
         common.evilApp
       ];
+      # its user unit reaches /etc/systemd/user through the systemd.packages
+      # hook (modules/nixos.nix)
+      systemd.packages = [ common.evilApp ];
       users.users.${common.user}.packages = [
         pkgs.swayimg
         common.iconTheme
@@ -69,6 +75,7 @@ in
         iconTheme = "${common.iconTheme}";
         userIcons = "${common.userIcons}";
         report = if report nodes == null then null else "${report nodes}";
+        python3 = "${pkgs.python3}/bin/python3";
       }
       // common.nodeCfg nodes
     )
@@ -156,6 +163,43 @@ in
               check(("--unshare-net", []) in ops2, "strict profile shares the network")
               check(("--tmpfs", [HOME]) in ops2, "strict profile: $HOME is not an ephemeral tmpfs")
 
+          with subtest("a terminal file argument the sandbox cannot see gets a hint (interfaces.md 2)"):
+              alice(f"mkdir -p {HOME}/hint && touch {HOME}/hint/pic.png")
+              tag = "flatnix-run[org.flatnix.swayimg]: "
+              def dry_err(r, p, extra):
+                  return alice(f"cd {HOME}/hint && {r} --profile {p} {extra} 2>&1 >/dev/null")
+              err = dry_err(run2, prof2_path, f"--print-bwrap-args -- swayimg pic.png /etc/hostname {HOME}/hint -v")
+              lines = err.splitlines()
+              want = (f"{tag}pic.png is not visible in the sandbox; open it via the desktop entry or file chooser, "
+                      'or grant apps.<name>.permissions = [ "--filesystem=~/hint:ro" ]')
+              check(want in lines, f"no hint for pic.png:\n{err}")
+              check(any(ln.startswith(f"{tag}{HOME}/hint is not visible") and "~/hint:ro" in ln for ln in lines),
+                    f"no hint for the directory:\n{err}")
+              # /etc cannot be granted; options are not paths
+              check("/etc/hostname" not in err and " -v " not in err, f"hint for a reserved path or an option:\n{err}")
+              # desktop entries forward files through the portal: no hint
+              err = dry_err(run2, prof2_path, "--file-forwarding --print-bwrap-args -- swayimg pic.png")
+              check("not visible" not in err, f"hint with --file-forwarding:\n{err}")
+              # filesystems=host sees it
+              err = dry_err(run, prof_path, "--print-bwrap-args -- gnome-text-editor pic.png")
+              check("not visible" not in err, f"hint for a visible file:\n{err}")
+              alice(f"rm -rf {HOME}/hint")
+
+          with subtest("a closed or full stdout ends the dry run with a status, never an abort"):
+              # the release build has panic = "abort": a panicking print would be SIGABRT + core dump
+              closed = (f"{CFG['python3']} -I -c 'import os, subprocess, sys; r, w = os.pipe(); os.close(r); "
+                        "p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE); "
+                        "sys.stdout.write(str(p.returncode) + chr(10) + p.stderr.decode())'")
+              for fmt in ("lines", "json"):
+                  out = alice(f"{closed} {run} --profile {prof_path} --print-bwrap-args={fmt}")
+                  rc, err = out.split("\n", 1)
+                  check(rc == "141" and err == "", f"--print-bwrap-args={fmt} into a closed pipe: {rc}\n{err}")
+                  st, out = machine.execute(as_alice(f"{run} --profile {prof_path} --print-bwrap-args={fmt} 2>&1 >/dev/full"))
+                  check(st == 1 and "flatnix-run[org.gnome.TextEditor]: stdout: No space left on device" in out and "panicked" not in out,
+                        f"--print-bwrap-args={fmt} >/dev/full: {st}\n{out}")
+              out = alice(f"{closed} {run} --show-permissions --profile {prof_path}")
+              check(out == "141\n", f"--show-permissions into a closed pipe: {out}")
+
           with subtest("runtime overrides are off by default (roadmap-v2 section 5)"):
               for p in (prof, prof2):
                   check(not p["options"].get("runtimeOverrides", False), f"runtimeOverrides on by default in {p['appId']}")
@@ -183,6 +227,11 @@ in
               for q in ("/run/current-system/sw/share/systemd/user/default.target.wants/flatnix-vmtest-evil.service",
                         "/run/current-system/sw/share/fish/vendor_conf.d/evil.fish"):
                   sh(f"test ! -e {q}")
+              # systemd.packages: the unit in /etc/systemd/user (which takes
+              # precedence over the profile's share/systemd/user) is the
+              # wrapper's
+              etc_unit = sh("cat /etc/systemd/user/flatnix-vmtest-evil.service")
+              check("flatnix-run --profile" in etc_unit, f"/etc/systemd/user unit not routed through the launcher:\n{etc_unit}")
               # started by hand it runs in the app's sandbox (private /tmp)
               machine.execute(as_alice("systemctl --user start flatnix-vmtest-evil.service"))
               sh("test ! -e /tmp/flatnix-vmtest-evil-ran")

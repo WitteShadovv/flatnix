@@ -13,7 +13,7 @@ justfile                          development tasks (CONTRIBUTING.md)
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
@@ -25,6 +25,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatnix-run.rs
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   src/bin/flatpak-shim.rs
+  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report`, and the shim's `flatpak list/info`
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
   tests/shim_cli.rs               the shim's dispatch, pass-through and refusals, run as a program
@@ -122,8 +123,21 @@ Launcher errors before exec:
 | 125 | profile, command-line or validation error, including a refused command |
 | 126 | setup failure: D-Bus proxy, instance directory, bwrap missing |
 | 127 | command not found |
+| 141 | `--help`, `--version`, `--check-profile`, `--show-permissions`, `--file-access` or `--print-bwrap-args`: stdout is a closed pipe (128 + SIGPIPE, no message) |
+| 1 | the same modes: another stdout write error, such as a full disk (message `stdout: <error>`) |
 
-Messages go to stderr with the prefix `flatnix-run: `.
+Messages go to stderr with the prefix `flatnix-run: `, or
+`flatnix-run[<appId>]: ` once the profile is loaded.
+
+Before the launch, every argument after the command that names an existing
+host file or directory (absolute, or relative to the working directory)
+which the sandbox will not see gets one line on stderr:
+`flatnix-run[<appId>]: <path> is not visible in the sandbox; open it via
+the desktop entry or file chooser, or grant apps.<name>.permissions = [
+"--filesystem=<dir>:ro" ]`, where `<dir>` is the file's directory (the
+file itself when it is directly in the home directory). The launch goes
+on. There is no such line with `--file-forwarding`, for CLI profiles, or
+for paths no permission can expose (`/usr`, `/etc`, the Nix store).
 
 ### 2.1 Environment read by the launcher
 
@@ -136,7 +150,7 @@ Messages go to stderr with the prefix `flatnix-run: `.
 
 | variable | effect |
 |---|---|
-| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up |
+| `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up. Any value other than empty, `0`, `false`, `no` or `off` turns it on |
 | `FLATNIX_LOG_DBUS=session,system,a11y` | add `--log` for those buses on the proxy (as `flatpak run --log-*-bus`) |
 | `FLATNIX_PROBE`, `FLATNIX_PROBE_DIR` | probe hook, only in `withProbeHook` builds (§2.4) |
 
@@ -285,6 +299,9 @@ zypak and FHS mode add.
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
+      "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
+                                       // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
+                                       // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added: [{ grant, option }]
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
@@ -682,8 +699,9 @@ Other markings in `report.txt`:
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
   Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
   covers every app.
-- Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage? }` or
-  null), marked `NOTE` (updates.md §3).
+- Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage?,
+  rebasedTo? }` or null), marked `NOTE` (updates.md §3). `rebasedTo` is the
+  ID Flathub's `eolRebase` points to when the package kept its own ID.
 
 The NixOS report ends with one section per Home Manager user that loads
 the flatnix module: `=== Home Manager user <name> (...) ===` in
@@ -724,7 +742,7 @@ Home Manager configuration. Its `report.json` is
   defaults taken from the NixOS configuration.
 - Assertions: `security.allowUserNamespaces` is on, and neither
   `user.max_user_namespaces` nor `kernel.unprivileged_userns_clone` is 0
-  (bwrap needs unprivileged user namespaces). No tool path is setuid or
+  (bwrap needs unprivileged user namespaces; `eval-host-userns`). No tool path is setuid or
   outside the store. A `chromiumSandbox` of `zypak` needs Spawn.
 - Warnings: `xdg.portal.enable` is false (strict apps get no file access);
   Home Manager is used with `useUserPackages` but `homeManager.enable` is

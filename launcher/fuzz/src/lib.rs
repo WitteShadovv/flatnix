@@ -670,7 +670,7 @@ pub fn shim_argv(data: &[u8]) {
             };
             assert_eq!(out[3..out.len() - r.args.len()], program[..], "{:?}", out);
         }
-        Invocation::Ps(rest) | Invocation::Kill(rest) => {
+        Invocation::Ps(rest) | Invocation::Kill(rest) | Invocation::List(rest) | Invocation::Info(rest) => {
             assert!(argv.ends_with(&rest), "{:?} {:?}", argv, rest)
         }
         Invocation::Other => {}

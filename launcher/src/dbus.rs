@@ -732,6 +732,11 @@ impl Connection {
         if r < 0 {
             return Err(DbusError::io(io::Error::last_os_error()));
         }
+        Connection::handshake(fd, bus, negotiate_fds)
+    }
+
+    /// Authenticate on the connected socket `fd`, and send Hello if `bus`.
+    fn handshake(fd: OwnedFd, bus: bool, negotiate_fds: bool) -> DResult<Connection> {
         let mut c = Connection {
             fd,
             serial: 0,
@@ -953,8 +958,14 @@ impl Connection {
         }
     }
 
-    /// Wait for the reply to `serial`; other messages are queued.
+    /// Wait for the reply to `serial`; other messages are queued. A reply
+    /// queued while waiting for another serial is taken from the queue.
     pub fn wait_reply(&mut self, serial: u32, timeout: Duration) -> DResult<Message> {
+        let is_reply =
+            |m: &Message| (m.msg_type == METHOD_RETURN || m.msg_type == ERROR) && m.reply_serial == Some(serial);
+        if let Some(i) = self.pending.iter().position(is_reply) {
+            return Self::reply_result(self.pending.remove(i).expect("index from position"));
+        }
         let deadline = Instant::now() + timeout;
         loop {
             let m = loop {
@@ -963,18 +974,23 @@ impl Connection {
                 }
                 self.fill(deadline)?;
             };
-            if (m.msg_type == METHOD_RETURN || m.msg_type == ERROR) && m.reply_serial == Some(serial) {
-                if m.msg_type == ERROR {
-                    let msg = m.body.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    return Err(DbusError {
-                        name: m.error_name.unwrap_or_default(),
-                        message: msg,
-                    });
-                }
-                return Ok(m);
+            if is_reply(&m) {
+                return Self::reply_result(m);
             }
             self.pending.push_back(m);
         }
+    }
+
+    /// A METHOD_RETURN as is, an ERROR as its name and first string.
+    fn reply_result(m: Message) -> DResult<Message> {
+        if m.msg_type == ERROR {
+            let msg = m.body.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+            return Err(DbusError {
+                name: m.error_name.unwrap_or_default(),
+                message: msg,
+            });
+        }
+        Ok(m)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1010,6 +1026,10 @@ impl Connection {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dbus_wire_tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {
