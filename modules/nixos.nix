@@ -258,6 +258,35 @@ let
     )
   );
 
+  # Host options that make X11 reachable over TCP (docs/security-tradeoffs.md
+  # 2.2): sandboxed apps with the network reach it under every `x11` mode.
+  # Not `services.xserver.enableTCP`: it only drops "-nolisten tcp", and
+  # Xorg 1.17 and later do not listen on TCP without "-listen tcp". Not
+  # `programs.ssh.forwardX11`: an ssh client opens no listener on this host.
+  xserverListensTcp =
+    let
+      words = lib.filter (w: lib.isString w && w != "") (
+        builtins.split "[[:space:]]+" (toString config.services.xserver.displayManager.xserverArgs)
+      );
+    in
+    lib.any (
+      i:
+      builtins.elemAt words i == "-listen"
+      && lib.elem (builtins.elemAt words (i + 1)) [
+        "tcp"
+        "inet"
+        "inet6"
+      ]
+    ) (lib.range 0 (builtins.length words - 2));
+  hostX11Tcp =
+    lib.optional (
+      config.services.openssh.enable && config.services.openssh.settings.X11Forwarding == true
+    ) "services.openssh.settings.X11Forwarding = true"
+    ++ lib.optional (
+      config.services.xserver.enable && xserverListensTcp
+    ) "\"-listen tcp\" in services.xserver.displayManager.xserverArgs";
+  sshForwardsX11 = lib.any (lib.hasPrefix "services.openssh") hostX11Tcp;
+
   # Places where NixOS modules start programs by store path: user units and
   # XDG autostart entries in /etc/xdg/autostart.
   unitSources =
@@ -351,6 +380,30 @@ in
           indexes = [ "/etc/flatnix/apps.json" ];
           reportDirs = [ "/etc/flatnix" ];
         })
+      ];
+    })
+
+    # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
+    # Also for Home Manager users' apps on this host.
+    (mkIf ((cfg.enable || hmEnabled) && cfg.warnHostX11Exposure && hostX11Tcp != [ ]) {
+      warnings = [
+        ''
+          security.flatnix: X11 is reachable over TCP on this host:
+            ${lib.concatStringsSep "\n  " hostX11Tcp}
+          Sandboxed apps that share the network can connect to it, also under
+          `x11 = "deny"`: the X11 policy and Landlock withhold only the local
+          X11 sockets. The X server still checks its cookie, so an app gets
+          full X11 access (it can read the screen and the keyboard and inject
+          input) when it can also read ~/.Xauthority or $XAUTHORITY (home or
+          host access). The report marks these apps
+          `CHECK: X11 withheld, but network + home access`.${lib.optionalString sshForwardsX11 ''
+
+            With X11Forwarding, sshd listens on 127.0.0.1:6010 and up while a
+            forwarded session is open. The display behind it is the ssh
+            client's, and its cookie is in ~/.Xauthority on this host.''}
+          See docs/security-tradeoffs.md 2.2. Set
+          `security.flatnix.warnHostX11Exposure = false` to silence this warning.
+        ''
       ];
     })
 

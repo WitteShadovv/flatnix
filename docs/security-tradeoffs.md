@@ -487,17 +487,24 @@ Options are under `security.flatnix`.
   full X11 access to an app that can also read the X authority file (home
   or host access), or to any such app when the server needs no cookie
   (`xhost +`, `-ac`).
-- **Default.** Not filtered. At start the launcher reads the host's TCP
-  tables (`/proc/net/tcp` and `/proc/net/tcp6`, in the host network
-  namespace, before the sandbox exists). If something listens on an X11
-  port (6000 to 6063, display n on 6000 + n) and the app shares the
-  network but is not granted X11, it prints one warning that names every
-  such address. It warns under every `x11` mode and never refuses to start,
-  also under `x11 = "deny"`: the listener may be another user's forwarded
-  session whose cookie the app cannot read. The build report still marks
-  apps with the network and home or host access
-  `CHECK: X11 withheld, but network + home access`, because the build cannot
-  see the host.
+- **Default.** Not filtered. flatnix warns twice: at start for the running
+  host, and at evaluation for the host options that open such a listener.
+  - At start the launcher reads the host's TCP tables (`/proc/net/tcp` and
+    `/proc/net/tcp6`, in the host network namespace, before the sandbox
+    exists). If something listens on an X11 port (6000 to 6063, display n
+    on 6000 + n) and the app shares the network but is not granted X11, it
+    prints one warning that names every such address. It warns under every
+    `x11` mode and never refuses to start, also under `x11 = "deny"`: the
+    listener may be another user's forwarded session whose cookie the app
+    cannot read.
+  - The NixOS module warns at evaluation when sshd forwards X11
+    (`services.openssh.settings.X11Forwarding = true` with
+    `services.openssh.enable`) or `services.xserver.displayManager.xserverArgs`
+    contain `-listen tcp` (with `services.xserver.enable`).
+    `security.flatnix.warnHostX11Exposure = false` silences that warning.
+  - The build report still marks apps with the network and home or host
+    access `CHECK: X11 withheld, but network + home access`, because the
+    build cannot see the host; the CHECK points at the launch-time warning.
 - **False positives.** A port in that range is weak evidence on its own:
   TensorBoard listens on 6006 by default and Go's pprof often on 6060. The
   launcher therefore says "an X server listens on TCP …" only when display
@@ -506,25 +513,56 @@ Options are under `security.flatnix`.
   (`ssh -X` sets `localhost:10`). For any other listener it says "a service
   listens on TCP …, the port of an X display (for example ssh -X
   forwarding); if it is an X server, …".
-- **Limits.** The check runs once, at start. A listener that appears later,
-  such as an `ssh -X` login after the app started, is not reported. An X
-  server on another host is not in the local tables and is not reported
-  either.
-- **Who is affected.** Hosts whose X server listens on TCP, or that forward
-  X11 over ssh.
-- **How to decide.** If no app prints the warning, no X server listened on
-  TCP when it started. If one does, stop the listener (see Recommended) or
-  narrow that app's home access or network. The report's `CHECK` lists the
-  apps that would get full X11 if a listener appeared.
+- **Limits.** The launch-time check runs once, at start. A listener that
+  appears later, such as an `ssh -X` login after the app started, is not
+  reported. An X server on another host is not in the local tables and is
+  not reported either. If `/proc/net/tcp` cannot be read (a hardened
+  `/proc`), the launcher says nothing. The evaluation warning reads only
+  the options above. It does not see `X11Forwarding` set in a `Match` block
+  through `services.openssh.extraConfig`, lightdm's own `xserver-allow-tcp`,
+  Xwayland started with `-listen tcp` by a compositor, or an X server
+  started outside NixOS options. Home Manager cannot see these host
+  options, so a Home-Manager-only install gets only the launch-time
+  warning; the NixOS module warns for its Home Manager users' apps too.
+- **Who is affected.** Hosts whose X server listens on TCP, or that run
+  sshd with X11 forwarding.
+  - `services.xserver.enableTCP = true` alone opens no listener. It only
+    drops `-nolisten tcp`, and Xorg 1.17 and later listen on TCP only with
+    `-listen tcp`.
+  - sshd with `X11Forwarding` puts the risk on the host where sshd runs.
+    While a forwarded session is open, sshd listens on `127.0.0.1:6010` and
+    up on that host and writes the cookie to `~/.Xauthority` there. The
+    display behind it is the ssh client's, so sandboxed apps on the sshd
+    host can reach the X display of the machine the user connects from.
+  - `ssh -X` or `-Y` as a client (`programs.ssh.forwardX11`) opens no
+    listener on the client.
+- **How to decide.** If neither warning appears, no X server listened on
+  TCP when the app started and the host options open none. If the
+  evaluation warning appears, decide whether this host needs to forward X11
+  or serve X over TCP; if it does, set `warnHostX11Exposure = false` and
+  rely on the launch-time warning. If an app prints the launch-time
+  warning, stop the listener (see Recommended) or narrow that app's home
+  access or network. The report's `CHECK` lists the apps that would get
+  full X11 if a listener appeared.
 - **Recommended.** Do not let the X server listen on TCP (the default of
   current Xorg and Xwayland), and do not forward X11 over ssh on a host
-  that must not expose X11.
+  that must not expose X11. Keep `-listen tcp` out of
+  `services.xserver.displayManager.xserverArgs` and keep the warning on:
+
+  ```nix
+  services.openssh.settings.X11Forwarding = false; # the NixOS default
+  security.flatnix.warnHostX11Exposure = true;     # the default
+  ```
+
 - **Evidence.** [X11 over TCP](apps.md#x11-over-tcp);
   [wayland-only.md §8.8](wayland-only.md#88-tcp-x-displays). Checks:
   `vm-landlock` ("a TCP X display stays reachable (documented gap)": the
   warning for an X server and for a bare listener, none without a listener
   or for apps granted X11 or without the network); the table parser and the
-  decision in `launcher/src/run/x11tcp.rs`.
+  decision in `launcher/src/run/x11tcp.rs`; `eval-host-x11-tcp` (the warning
+  for `X11Forwarding` and `-listen tcp`, none for `enableTCP` alone,
+  `-listen unix`, sshd off, `programs.ssh.forwardX11`,
+  `warnHostX11Exposure = false` or `enable = false`).
 
 ### 2.3 Wayland security context falls back to the raw socket
 

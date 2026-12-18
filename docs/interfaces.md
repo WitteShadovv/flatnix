@@ -586,6 +586,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
+| `warnHostX11Exposure` | bool | `true` | NixOS only: one warning when `services.openssh.settings.X11Forwarding = true` (with `services.openssh.enable`) or `services.xserver.displayManager.xserverArgs` contain `-listen tcp` (with `services.xserver.enable`): X11 over TCP is reachable from sandboxed apps with the network (security-tradeoffs.md §2.2) |
 | `homeManager.enable` | bool | `true` | NixOS only: add the Home Manager module to `home-manager.sharedModules` when Home Manager's NixOS module is present |
 | `flatpakShim.enable` | nullOr bool | `null` | the `flatpak` shim (architecture.md §6.15); `null`: on, except next to `services.flatpak.enable` on NixOS, where it is off, and next to a host `flatpak` under standalone Home Manager, where it passes every call to that `flatpak`; in both cases a warning says what that costs. Home Manager inside NixOS follows the NixOS setting |
 | `flatpakShim.active` | bool, read-only | computed | whether the shim serves flatnix apps |

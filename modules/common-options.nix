@@ -1963,6 +1963,22 @@ in
       '';
     };
 
+    warnHostX11Exposure = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Warn at evaluation when a host option makes X11 reachable over TCP,
+        where sandboxed apps that share the network can connect to it under
+        every `x11` mode: `services.openssh.settings.X11Forwarding = true`
+        with `services.openssh.enable`, or `-listen tcp` in
+        `services.xserver.displayManager.xserverArgs` with
+        `services.xserver.enable`. `services.xserver.enableTCP` alone opens
+        no listener and does not warn. `false` silences the warning; the
+        report still marks the apps that could use such a display. See
+        `docs/security-tradeoffs.md` 2.2.
+      '';
+    };
+
     homeManager.enable = mkOption {
       type = types.bool;
       default = true;

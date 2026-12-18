@@ -1006,6 +1006,13 @@ that the documentation stays true, and the warning: an X server for
 nothing before a listener exists or after it stops, and nothing for apps
 granted X11 or without the network.
 
+The NixOS module warns at evaluation when a host option opens such a
+listener: sshd with `services.openssh.settings.X11Forwarding = true`, or
+`-listen tcp` in `services.xserver.displayManager.xserverArgs`
+(`warnHostX11Exposure`, checked by `eval-host-x11-tcp`).
+`services.xserver.enableTCP` only drops `-nolisten tcp` and opens no
+listener on its own, so it does not warn.
+
 ### 8.9 The consistency check parses like Flatpak
 
 Both `x11_policy_conflict` implementations parse the socket list with

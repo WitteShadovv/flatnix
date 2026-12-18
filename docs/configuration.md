@@ -110,6 +110,7 @@ See [Theming](desktop-integration.md#theming).
 |---|---|---|
 | `wrapServicePackages` | `true` | Also wrap `services.dbus.packages`. |
 | `wrapSystemdPackages` | `true` | Also wrap `systemd.packages`. |
+| `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 or the X server is started with `-listen tcp`: sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
 
