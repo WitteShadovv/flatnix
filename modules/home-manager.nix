@@ -148,25 +148,51 @@ let
   fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
-  # Programs started by store path: user units and autostart entries.
-  unitSources = lib.concatMapAttrs (n: u: {
-    "systemd.user.services.${n}.Service.ExecStart" = u.Service.ExecStart or null;
-  }) (config.systemd.user.services or { });
-  autostartSources =
-    lib.mapAttrs'
-      (
+  # Programs started by store path (warnings only, see wrap.nix
+  # rawReferences): user units, every home.file entry (xdg.configFile and
+  # xdg.dataFile end up there) and the session variables. Unit ExecStart
+  # and autostart entries count with any reference to a package, the other
+  # sources only with a reference to its programs.
+  rawSources =
+    let
+      exec = value: { inherit value; };
+      unit =
+        n: u:
+        let
+          l = "systemd.user.services.${n}.Service";
+          sv = u.Service or { };
+        in
+        lib.mapAttrs' (
+          k: v:
+          lib.nameValuePair "${l}.${k}" {
+            value = v;
+            any = k == "ExecStart";
+          }
+        ) (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) sv)
+        // lib.optionalAttrs (sv ? Environment) { "${l}.Environment" = exec sv.Environment; };
+      homeFile =
         n: f:
-        lib.nameValuePair "home.file.\"${n}\"" [
-          (f.text or null)
-          (f.source or null)
-        ]
-      )
-      (
-        lib.filterAttrs (
-          _: f: (f.enable or true) && lib.hasInfix "autostart/" (f.target or "")
-        ) config.home.file
-      );
-  rawRefs = glue.rawReferences config.home.packages (unitSources // autostartSources);
+        lib.nameValuePair "home.file.\"${n}\"" {
+          value = glue.fileValues f;
+          # xdg.autostart.entries: the target is the directory itself
+          any = lib.hasInfix "autostart/" ((f.target or "") + "/");
+        };
+    in
+    lib.concatMapAttrs unit (config.systemd.user.services or { })
+    // lib.mapAttrs' homeFile (lib.filterAttrs (_: f: f.enable or true) (config.home.file or { }))
+    // lib.mapAttrs' (k: v: lib.nameValuePair "home.sessionVariables.${k}" (exec v)) (
+      config.home.sessionVariables or { }
+    );
+  # Inside NixOS the system packages and this user's users.users.<n>.packages
+  # count as installed too.
+  osPackages =
+    (osConfig.environment.systemPackages or [ ])
+    ++ lib.concatMap (u: lib.optionals ((u.name or null) == config.home.username) (u.packages or [ ])) (
+      lib.attrValues (osConfig.users.users or { })
+    );
+  rawRefs = glue.rawReferences (
+    config.home.packages ++ lib.optionals insideNixOS osPackages
+  ) rawSources;
 
   # security.flatnix.cli.* (docs/cli-sandbox.md): this configuration's own
   # entries (NixOS installs its entries system-wide).
@@ -441,13 +467,20 @@ in
                 the portal; under the strict default profile they cannot open or save
                 files outside ~/.var/app/<appId>.
               ''
-            ++ lib.optional (rawRefs != [ ]) ''
+            ++ lib.optional (rawRefs.sandboxed != [ ]) ''
               security.flatnix: these programs are started by store path, bypassing the
-              sandbox wrapper of the package installed in `home.packages`:
-                ${lib.concatStringsSep "\n  " rawRefs}
-              They run UNSANDBOXED. Point the module at the wrapper, e.g.
-              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
-              or disable the service.
+              sandbox wrapper of the package that is installed sandboxed:
+                ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
+              They run UNSANDBOXED. Point the option at the wrapper, e.g.
+              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
+              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+            ''
+            ++ lib.optional (rawRefs.notInstalled != [ ]) ''
+              security.flatnix: these graphical apps are started by store path and are not
+              installed in this configuration, so nothing sandboxes them:
+                ${lib.concatStringsSep "\n  " rawRefs.notInstalled}
+              They run UNSANDBOXED. Use the wrapper instead, e.g.
+              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
             ''
             ++ lib.optional (unmatchedApps != [ ]) ''
               security.flatnix: these `apps.<name>` entries match no package in

@@ -485,19 +485,126 @@ let
     ${manifestPath} of the new generation.
   '';
 
-  # Store-path references in a value (string, list, path, null), as the
-  # derivation paths of its string context. Errors count as no reference.
-  contextDrvs =
+  # The strings of a value through which a module can start a program:
+  # strings, paths and derivations (their outPath), in lists and attribute
+  # sets of them; anything else is skipped.
+  stringsOf =
+    v:
+    if v == null then
+      [ ]
+    else if lib.isStringLike v then
+      [ v ]
+    else if builtins.isList v then
+      lib.concatMap stringsOf v
+    else if builtins.isAttrs v then
+      lib.concatMap stringsOf (lib.attrValues v)
+    else
+      [ ];
+
+  # The store references of a value: the derivation paths of its string
+  # context and its text without context. Errors count as no reference.
+  storeRefs =
     v:
     let
       r = builtins.tryEval (
         let
-          ks = builtins.attrNames (builtins.getContext (toString v));
+          s = lib.concatMapStringsSep "\n" toString (stringsOf v);
+          drvs = builtins.attrNames (builtins.getContext s);
         in
-        builtins.deepSeq ks ks
+        builtins.deepSeq drvs {
+          inherit drvs;
+          text = builtins.unsafeDiscardStringContext s;
+        }
+      );
+    in
+    if r.success then
+      r.value
+    else
+      {
+        drvs = [ ];
+        text = "";
+      };
+
+  # Whether `text` runs a program of one of the store paths `outs`:
+  # "<out>/bin", "/sbin" or "/libexec", followed by the end or by anything
+  # that cannot continue a file name (a path, PATH or word separator, a
+  # quote, a shell expansion). Icons, data and configuration files of a
+  # package are not launches.
+  runsFrom =
+    text: outs:
+    let
+      nameChar = c: builtins.match "[A-Za-z0-9._+-]" c != null;
+      ends = s: s == "" || !(nameChar (builtins.substring 0 1 s));
+      at =
+        p:
+        lib.hasInfix p text
+        && lib.any ends (
+          builtins.tail (lib.filter builtins.isString (builtins.split (lib.escapeRegex p) text))
+        );
+    in
+    lib.any (
+      o:
+      lib.any (d: at "${o}/${d}") [
+        "bin"
+        "sbin"
+        "libexec"
+      ]
+    ) outs;
+  outPathsOf =
+    p:
+    let
+      r = builtins.tryEval (
+        map builtins.unsafeDiscardStringContext (
+          if p ? outputs then map (o: p.${o}.outPath) (lib.filter (o: p ? ${o}) p.outputs) else [ p.outPath ]
+        )
       );
     in
     if r.success then r.value else [ ];
+  drvKey = p: builtins.unsafeDiscardStringContext p.drvPath;
+
+  # The name of a derivation path: /nix/store/<hash>-firefox-133.0.drv -> firefox
+  drvPname =
+    d:
+    let
+      b = baseNameOf d;
+    in
+    (builtins.parseDrvName (
+      lib.removeSuffix ".drv" (builtins.substring 33 (builtins.stringLength b) b)
+    )).name;
+  # Names of graphical apps in the curated data only (the pname aliases and
+  # the `apps` keys), for store references to packages that are not
+  # installed: the last components of Flathub app IDs also name many
+  # command-line tools and services.
+  knownGuiNames = (lib.importJSON ../lib/data/aliases.json).byPname or { };
+  knownGui = n: apps ? ${n} || knownGuiNames ? ${n} || knownGuiNames ? ${stripSuffixes n};
+  excludedName =
+    n:
+    !(builtins.elem n forcedNames)
+    && (builtins.elem n excludeNames || (cfg.useBuiltinExcludes && excludesData ? ${n}));
+  # The nixpkgs package a store reference `d` is, if it is a graphical app
+  # by the curated data that flatnix would sandbox: `pkgs.<name>` with
+  # exactly that derivation. A wrapper (config.security.flatnix.wrapPackage)
+  # or an override is another derivation and never matches.
+  pkgsGuiOf =
+    d:
+    let
+      n = drvPname d;
+      p = builtins.tryEval pkgs.${n};
+      same = builtins.tryEval (drvKey p.value == d);
+    in
+    if
+      knownGui n
+      && !(excludedName n)
+      && pkgs ? ${n}
+      && p.success
+      && lib.isDerivation p.value
+      && !(isSkipped p.value)
+      && same.success
+      && same.value
+    then
+      p.value
+    else
+      null;
 
   # The command on PATH (passthru.flatnixSkip: never wrapped itself).
   permissionsDiffTool =
@@ -755,29 +862,76 @@ in
       lib.filter (x: x != null) (map (p: broadGrantsOf p.unwrapped) (lib.filter isGuiWrapper packages))
     );
 
-  # Raw (unsandboxed) uses of wrapped GUI packages: `sources` is an attrset
-  # label -> value (unit ExecStart, script, autostart entry, ...); `packages`
-  # the hooked package list. Returns [ "label: name" ].
+  # Raw (unsandboxed) uses of GUI packages: programs started by store path
+  # instead of through a sandbox wrapper (docs/security-tradeoffs.md 5.5).
+  # `packages`: the hooked package lists. `sources`: label -> { value;
+  # any ? false; }; with `any`, every reference to a package counts (unit
+  # ExecStart, autostart entries), otherwise only a reference to a program
+  # in its bin, sbin or libexec (runsFrom).
+  #   sandboxed:    [ "label -> name" ] references to the original of a
+  #                 package that is installed sandboxed and looks like a
+  #                 GUI app (likelyGui)
+  #   notInstalled: [ "label -> name" ] references to a nixpkgs package that
+  #                 is a GUI app by the curated data (knownGui), is not
+  #                 excluded and is not installed at all (pkgsGuiOf)
   rawReferences =
     packages: sources:
     let
       originals = lib.listToAttrs (
-        map (
-          p:
-          lib.nameValuePair (builtins.unsafeDiscardStringContext p.unwrapped.drvPath) (
-            lib.getName p.unwrapped
-          )
-        ) (lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages)
+        map (p: lib.nameValuePair (drvKey p.unwrapped) p.unwrapped) (
+          lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages
+        )
       );
+      # every installed package (wrapped or not), as its original; a cli
+      # wrapper has none
+      installed = lib.genAttrs (map (p: drvKey (p.unwrapped or p)) (
+        lib.filter lib.isDerivation packages
+      )) (_: true);
+      found =
+        label: src:
+        let
+          r = storeRefs src.value;
+          hit = p: (src.any or false) || runsFrom r.text (outPathsOf p);
+          line = p: "${label} -> ${lib.getName p}";
+          sandboxed = lib.concatMap (
+            d: lib.optional (originals ? ${d} && hit originals.${d}) (line originals.${d})
+          ) r.drvs;
+          notInstalled = lib.concatMap (
+            d:
+            let
+              p = if originals ? ${d} then null else pkgsGuiOf d;
+            in
+            lib.optional (p != null && hit p && !(installed ? ${d})) (line p)
+          ) r.drvs;
+        in
+        {
+          sandboxed = lib.unique sandboxed;
+          notInstalled = lib.unique notInstalled;
+        };
+      all = lib.mapAttrsToList found sources;
     in
-    lib.optionals (originals != { }) (
-      lib.concatLists (
-        lib.mapAttrsToList (
-          label: v:
-          lib.unique (
-            map (d: "${label} -> ${originals.${d}}") (lib.filter (d: originals ? ${d}) (contextDrvs v))
-          )
-        ) sources
-      )
+    {
+      sandboxed = lib.concatMap (x: x.sandboxed) all;
+      notInstalled = lib.concatMap (x: x.notInstalled) all;
+    };
+
+  # The file sources of environment.etc and home.file entries: `text`, and
+  # `source` or, for a derivation, the string `text` (pkgs.writeTextFile)
+  # or `buildCommand` (pkgs.runCommand) it was built from. The file's own
+  # store path is not a launch.
+  fileValues =
+    f:
+    let
+      src = f.source or null;
+    in
+    [ (f.text or null) ]
+    ++ (
+      if lib.isDerivation src then
+        lib.filter builtins.isString [
+          (src.text or null)
+          (src.buildCommand or null)
+        ]
+      else
+        [ src ]
     );
 }

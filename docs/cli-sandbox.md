@@ -333,11 +333,23 @@ without it.
 
 NixOS installs the wrappers into the system profile with high priority,
 which wins only inside that profile. A copy of the same tool in a per-user
-profile (`users.users.<u>.packages`, Home Manager with `useUserPackages`,
+profile (`users.users.<u>.packages`, Home Manager's `home.packages`,
 `~/.nix-profile`, `nix profile install`) or in `~/.local/bin` comes first
-on `PATH` and runs unsandboxed. Install the tool only through the
-`security.flatnix.cli` entry, or declare the entry in that user's Home
-Manager configuration (§6.1).
+on `PATH` and runs unsandboxed. So does the tool in `nix run`, `nix shell`
+or a dev shell, and a copy an editor extension bundles. Install the tool
+only through the `security.flatnix.cli` entry, or declare the entry in
+that user's Home Manager configuration (§6.1).
+
+The NixOS module warns when `users.users.<u>.packages`, or a Home Manager
+user's `home.packages`, holds a copy of a cli entry's package (by
+`lib.getName`, `meta.mainProgram` or the entry's `programs`), and names
+the user and the profile. With `useUserPackages` it also warns about a
+copy in `users.users.<u>.packages` of a Home Manager entry's package:
+both end up in one profile at the same priority. A copy in the wrapper's
+own profile does not warn. `flatnix check` lists the copies that come
+first on the `PATH` of the user who runs it, including `~/.nix-profile`
+and `~/.local/bin`
+([security-tradeoffs.md 8.4](security-tradeoffs.md#84-an-unsandboxed-copy-earlier-on-path)).
 
 ### Checking the result
 

@@ -8,7 +8,14 @@ from typing import Any
 from . import diag
 
 HELPERS = ("bwrap", "xdg-dbus-proxy")
-LAUNCHER = ("flatnix-run", "bwrap")
+# flatnix's own processes outside the sandbox: the launcher, bwrap, and
+# the host side of the Spawn portal (docs/spawn.md)
+LAUNCHER = ("flatnix-run", "bwrap", "flatnix-spawn")
+
+
+def _zombie(p: dict[str, Any]) -> bool:
+    """An exited process its parent has not reaped: it runs nowhere."""
+    return ((p.get("status") or {}).get("State") or "").startswith("Z")
 
 
 def _hex0(v: str | None) -> bool:
@@ -32,17 +39,44 @@ def evaluate(
     warns: list[dict[str, Any]] = []
     app_procs = [p for p in procs if p["sandboxed"] and p["comm"] not in HELPERS]
     proxies = [p for p in procs if p["sandboxed"] and p["comm"] == "xdg-dbus-proxy"]
-    outside = [p for p in procs if not p["sandboxed"] and p["comm"] not in LAUNCHER]
+
+    def own(p: dict[str, Any]) -> bool:
+        """A program of the app's own package (never excused by its name)."""
+        return bool(app_root) and any(
+            (p.get(k) or "").startswith(f"{app_root}/") for k in ("exe", "argv0")
+        )
+
+    # window_pid is only given when it is trustworthy (a Wayland view: sway
+    # has it from the socket), so an unsandboxed process that drew the
+    # app's window is a violation whatever its program
+    drew = next(
+        (
+            p
+            for p in procs
+            if window_pid and p["pid"] == window_pid and not p["sandboxed"] and not _zombie(p)
+        ),
+        None,
+    )
+    outside = [
+        p
+        for p in procs
+        if not p["sandboxed"] and not _zombie(p) and (p["comm"] not in LAUNCHER or own(p))
+    ]
     found: dict[str, Any] = {
         "processes": len(app_procs),
         "proxies": len(proxies),
         "outside": [f"{p['comm']} ({p['pid']})" for p in outside],
     }
+    if drew is not None:
+        fails.append(
+            f"the window's process runs outside the sandbox: {drew['comm']} ({drew['pid']}) "
+            f"{drew.get('exe') or drew.get('argv0') or ''}".rstrip()
+        )
     for p in outside:
         exe = p.get("exe") or p.get("argv0") or ""
-        if app_root and (
-            exe.startswith(app_root + "/") or (p.get("argv0") or "").startswith(app_root + "/")
-        ):
+        if p is drew:
+            continue
+        if own(p):
             fails.append(f"the app's own program runs outside the sandbox: {p['comm']} {exe}")
         else:
             warns.append({"kind": "outside-sandbox", "sample": f"{p['comm']} {exe}"})
@@ -111,9 +145,25 @@ def evaluate(
     if seen:
         warns.append({"kind": "broad-grant", "count": len(seen), "sample": ", ".join(seen)})
 
+    # X5 and X6 read the bus address and WAYLAND_DISPLAY from the process's
+    # environment. A process that rewrote it (Chromium sets its process
+    # title over it) has neither: another process of the app is used, and
+    # `unverified` says when none has them.
+    def with_env(key: str, field: str) -> dict[str, Any] | None:
+        for p in [main] + [p for p in app_procs if p is not main]:
+            v = p.get(key) or {}
+            if v.get(field):
+                return {**v, "pid": p["pid"]}
+        return None
+
+    unverified = []
     # X5 D-Bus: a proxied bus, never the real one
-    bus = main.get("bus") or {}
-    found["dbus"] = {"address": bus.get("address"), "proxy": bool(proxies)}
+    bus = with_env("bus", "address") or {}
+    if not bus:
+        unverified.append("dbus")
+    found["dbus"] = {"address": bus.get("address"), "proxy": bool(proxies), "pid": bus.get("pid")}
+    if bus.get("guessed"):
+        found["dbus"]["guessed"] = True
     if bus.get("address"):
         real = report.get("hostBus")
         found["dbus"]["realBusHidden"] = bus.get("inside") != real
@@ -123,8 +173,12 @@ def evaluate(
             fails.append("a session bus without an xdg-dbus-proxy")
 
     # X6 Wayland: a security-context socket, not the compositor's own
-    wl = main.get("wayland")
+    wl = with_env("wayland", "display")
     found["wayland"] = wl
+    if not wl and not main.get("x11"):
+        unverified.append("wayland")
+    if unverified:
+        found["unverified"] = unverified
     if wl:
         if wl.get("inside") and wl.get("inside") == report.get("hostWayland"):
             fails.append("connected to the compositor's own Wayland socket")

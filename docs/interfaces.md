@@ -25,11 +25,12 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatnix-run.rs
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   src/bin/flatpak-shim.rs
-  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report`, and the shim's `flatpak list/info`
+  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
   tests/shim_cli.rs               the shim's dispatch, pass-through and refusals, run as a program
   tests/run_info_cli.rs           --show-permissions and --file-access, run as a program
+  tests/flatnix_check_cli.rs      `flatnix check` with a fake store, PATH and XDG_DATA_DIRS
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules

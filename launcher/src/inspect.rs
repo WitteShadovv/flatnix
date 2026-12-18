@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Inspecting installed flatnix apps: the `flatnix` command (`flatnix list`,
-// `flatnix info`, `flatnix report`; bin/flatnix.rs) and the flatpak shim's
-// answers to `flatpak list` and `flatpak info` for flatnix apps
-// (bin/flatpak-shim.rs) share this code. Apps are found through the app
+// `flatnix info`, `flatnix report`, `flatnix check`; bin/flatnix.rs) and
+// the flatpak shim's answers to `flatpak list` and `flatpak info` for
+// flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
 // indexes (shim.rs `indexed_apps`, `lookup_in`), under the same rules as
 // the shim's `flatpak run`; permissions come from run/info.rs, the code
 // behind `flatnix-run --show-permissions` and `--file-access`.
@@ -13,6 +13,8 @@ use std::ffi::OsString;
 use serde::Deserialize;
 
 use crate::context;
+use crate::gshell;
+use crate::keyfile::KeyFile;
 use crate::profile::Profile;
 use crate::run;
 use crate::shim::{self, Lookup};
@@ -399,6 +401,11 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         .clone()
         .or_else(|| p.match_.package.outputs.get("out").cloned())
         .unwrap_or_default();
+    // [+] What the ID shares with an installed Flatpak (security-tradeoffs.md
+    // 4.5), on stderr; run::info::info says it for the permission parts
+    if !(r.show_permissions || r.file_access.is_some()) {
+        run::info::warn_same_id_flatpak_of(p);
+    }
     let mut out = String::new();
     if !r.shows_parts() {
         let lines = [
@@ -465,6 +472,419 @@ pub fn reports(dirs: &[String], store_dir: &str, json: bool, warn: &mut dyn FnMu
         }
     }
     v
+}
+
+// ---------------------------------------------------------------------------
+// check (docs/security-tradeoffs.md 5.5, 8.4)
+//
+// An unsandboxed copy of a sandboxed app or cli tool that comes first wins:
+// a program earlier on PATH, a desktop entry or a session D-Bus service
+// earlier in XDG_DATA_HOME and XDG_DATA_DIRS (~/.nix-profile and the
+// per-user profiles come before the system profile on NixOS). Evaluation
+// cannot see imperative installs, so `check` looks at what the user's
+// session finds. A name counts as sandboxed when a copy of it starts
+// through flatnix-run: a launch script `exec <flatnix-run> --profile P --
+// ...` (lib/mkprofile wrap.py LAUNCH_SCRIPT_RE), or an `Exec` that runs
+// flatnix-run or such a script. The copies come from the search paths and
+// from the outputs of the profiles the app indexes and the `flatnix`
+// profile directories name. Nothing is started.
+
+/// What `check` looks up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Program,
+    DesktopEntry,
+    DbusService,
+}
+
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Program => "program",
+            Kind::DesktopEntry => "desktop entry",
+            Kind::DbusService => "D-Bus service",
+        }
+    }
+
+    fn search(self) -> &'static str {
+        match self {
+            Kind::Program => "on PATH",
+            Kind::DesktopEntry => "in XDG_DATA_HOME and XDG_DATA_DIRS",
+            Kind::DbusService => "among the session D-Bus services",
+        }
+    }
+}
+
+/// The search order of `check`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct SearchPath {
+    /// The directories of PATH, in order.
+    pub bin_dirs: Vec<String>,
+    /// XDG_DATA_HOME, then XDG_DATA_DIRS (the XDG Base Directory
+    /// defaults when unset), in order.
+    pub data_dirs: Vec<String>,
+}
+
+impl SearchPath {
+    /// From PATH, HOME, XDG_DATA_HOME and XDG_DATA_DIRS (`get`).
+    pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> SearchPath {
+        let abs = |s: &str| -> Option<String> {
+            let t = s.trim_end_matches('/');
+            s.starts_with('/')
+                .then(|| if t.is_empty() { "/".into() } else { t.into() })
+        };
+        let mut sp = SearchPath::default();
+        for d in get("PATH").unwrap_or_default().split(':').filter_map(abs) {
+            if !sp.bin_dirs.contains(&d) {
+                sp.bin_dirs.push(d);
+            }
+        }
+        let home = get("XDG_DATA_HOME")
+            .and_then(|h| abs(&h))
+            .or_else(|| get("HOME").and_then(|h| abs(&h)).map(|h| format!("{}/.local/share", h)));
+        let dirs = get("XDG_DATA_DIRS")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        for d in home.into_iter().chain(dirs.split(':').filter_map(abs)) {
+            if !sp.data_dirs.contains(&d) {
+                sp.data_dirs.push(d);
+            }
+        }
+        sp
+    }
+}
+
+/// An unsandboxed copy that comes first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shadow {
+    pub kind: Kind,
+    /// The program name, desktop file ID or D-Bus name (the service file
+    /// name for a file without `Name=`).
+    pub name: String,
+    /// The copy that wins.
+    pub first: String,
+    /// A copy that starts through flatnix-run.
+    pub sandboxed: String,
+}
+
+/// How a copy starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Starts {
+    /// through flatnix-run
+    Sandboxed,
+    /// without it
+    Unsandboxed,
+    /// not at all: a hidden or non-application desktop entry, one without
+    /// `Exec`, an unreadable file
+    Nothing,
+}
+
+const MAX_SCRIPT: usize = 4096;
+const MAX_KEY_FILE: u64 = 1024 * 1024;
+/// How deep share/applications is walked (desktop file IDs with `-` for
+/// each subdirectory).
+const MAX_APP_DEPTH: usize = 4;
+
+struct Checker<'a> {
+    store_dir: &'a str,
+    search: &'a SearchPath,
+}
+
+impl Checker<'_> {
+    /// flatnix-run in the store.
+    fn is_launcher(&self, p: &str) -> bool {
+        shim::in_store_dir(self.store_dir, p) && p.ends_with("/bin/flatnix-run")
+    }
+
+    /// Whether `path` (followed) is a launch script of a flatnix wrapper.
+    /// Only a regular file is read: opened without blocking, so a FIFO
+    /// named by an `Exec` cannot stall the command.
+    fn is_launch_script(&self, path: &str) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(real) = util::realpath(path) else {
+            return false;
+        };
+        let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&real)
+        else {
+            return false;
+        };
+        if !f.metadata().is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        let mut buf = Vec::with_capacity(MAX_SCRIPT);
+        if std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_SCRIPT as u64), &mut buf).is_err() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines = text.lines();
+        if !lines.next().is_some_and(|l| l.starts_with("#!")) {
+            return false;
+        }
+        let words: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
+        words.len() >= 5
+            && words[0] == "exec"
+            && self.is_launcher(words[1])
+            && words[2] == "--profile"
+            && words[4] == "--"
+    }
+
+    /// The first executable `name` on PATH.
+    fn which(&self, name: &str) -> Option<String> {
+        self.search
+            .bin_dirs
+            .iter()
+            .map(|d| format!("{}/{}", d, name))
+            .find(|p| is_executable(p))
+    }
+
+    /// How an `Exec` line starts: flatnix-run itself, or a program that is
+    /// a launch script (by path, or the first one on PATH).
+    fn exec_starts(&self, exec: &str) -> Starts {
+        let Ok(argv) = gshell::parse_argv(exec) else {
+            return Starts::Nothing;
+        };
+        let Some(prog) = argv.first() else {
+            return Starts::Nothing;
+        };
+        if self.is_launcher(prog) && argv.get(1).map(String::as_str) == Some("--profile") {
+            return Starts::Sandboxed;
+        }
+        let path = if prog.contains('/') {
+            Some(prog.clone())
+        } else {
+            self.which(prog)
+        };
+        match path {
+            Some(p) if self.is_launch_script(&p) => Starts::Sandboxed,
+            _ => Starts::Unsandboxed,
+        }
+    }
+
+    fn key_file_starts(&self, kind: Kind, path: &str) -> Starts {
+        let Some(kf) = read_key_file(path) else {
+            return Starts::Nothing;
+        };
+        let group = if kind == Kind::DbusService {
+            DBUS_GROUP
+        } else {
+            "Desktop Entry"
+        };
+        if kind == Kind::DesktopEntry {
+            let yes = |k: &str| kf.get_string(group, k).as_deref() == Some("true");
+            if yes("Hidden") || kf.get_string(group, "Type").as_deref() != Some("Application") {
+                return Starts::Nothing;
+            }
+        }
+        match kf.get_string(group, "Exec") {
+            Some(e) => self.exec_starts(&e),
+            None => Starts::Nothing,
+        }
+    }
+
+    fn starts(&self, kind: Kind, path: &str) -> Starts {
+        match kind {
+            Kind::Program if self.is_launch_script(path) => Starts::Sandboxed,
+            Kind::Program => Starts::Unsandboxed,
+            _ => self.key_file_starts(kind, path),
+        }
+    }
+}
+
+const DBUS_GROUP: &str = "D-BUS Service";
+
+/// A desktop entry or D-Bus service file: a regular file of at most
+/// MAX_KEY_FILE bytes.
+fn read_key_file(path: &str) -> Option<KeyFile> {
+    let ok = std::fs::metadata(path).map(|m| m.is_file() && m.len() <= MAX_KEY_FILE);
+    if !matches!(ok, Ok(true)) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok().map(|d| KeyFile::parse(&d))
+}
+
+fn is_executable(p: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn sorted_names(dir: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The copies in the tree `root` (a data directory) of `kind`, as
+/// (name, path). Programs: `bin_dir` instead.
+fn copies_in(kind: Kind, dir: &str, out: &mut Vec<(String, String)>) {
+    match kind {
+        Kind::Program => {
+            for n in sorted_names(dir) {
+                let p = format!("{}/{}", dir, n);
+                if is_executable(&p) {
+                    out.push((n, p));
+                }
+            }
+        }
+        // The session bus finds a service by its Name= key; the file
+        // name only when it has none.
+        Kind::DbusService => {
+            let d = format!("{}/dbus-1/services", dir);
+            for n in sorted_names(&d) {
+                if n.ends_with(".service") {
+                    let p = format!("{}/{}", d, n);
+                    let name = read_key_file(&p)
+                        .and_then(|kf| kf.get_string(DBUS_GROUP, "Name"))
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(n);
+                    out.push((name, p));
+                }
+            }
+        }
+        Kind::DesktopEntry => walk_apps(&format!("{}/applications", dir), "", 0, out),
+    }
+}
+
+/// share/applications: desktop file IDs (subdirectories joined with `-`).
+fn walk_apps(dir: &str, prefix: &str, depth: usize, out: &mut Vec<(String, String)>) {
+    for n in sorted_names(dir) {
+        let p = format!("{}/{}", dir, n);
+        if n.ends_with(".desktop") && util::is_regular(&p) {
+            out.push((format!("{}{}", prefix, n), p));
+        } else if depth < MAX_APP_DEPTH && util::is_dir(&p) {
+            walk_apps(&p, &format!("{}{}-", prefix, n), depth + 1, out);
+        }
+    }
+}
+
+/// The store outputs of the flatnix profiles that the app indexes name for
+/// `user`, and that the `flatnix` directories of the data directories hold
+/// (cli sandboxes too): `<out>/share/flatnix/<id>.profile.json` -> `<out>`.
+fn wrapper_roots(
+    search: &SearchPath,
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    warn: &mut dyn FnMut(String),
+) -> Vec<String> {
+    let mut profiles: Vec<String> = shim::indexed_apps(indexes, store_dir, user, warn)
+        .into_values()
+        .flatten()
+        .collect();
+    for d in &search.data_dirs {
+        let fd = format!("{}/flatnix", d);
+        for n in sorted_names(&fd) {
+            if n.ends_with(".profile.json") {
+                profiles.push(format!("{}/{}", fd, n));
+            }
+        }
+    }
+    let mut roots = vec![];
+    for p in profiles {
+        let Some(real) = util::realpath(&p).filter(|r| shim::in_store_dir(store_dir, r)) else {
+            continue;
+        };
+        let Some((root, _)) = real.rsplit_once("/share/flatnix/") else {
+            continue;
+        };
+        if !roots.iter().any(|r| r == root) {
+            roots.push(root.to_string());
+        }
+    }
+    roots
+}
+
+/// The unsandboxed copies that come first, for the user `user`: the first
+/// copy of a name starts without flatnix-run while another copy of it (on
+/// the search path or in a wrapper output) starts through it.
+pub fn check(
+    search: &SearchPath,
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    warn: &mut dyn FnMut(String),
+) -> Vec<Shadow> {
+    use std::collections::BTreeMap;
+    let c = Checker { store_dir, search };
+    let roots = wrapper_roots(search, indexes, store_dir, user, warn);
+    let mut found = vec![];
+    for kind in [Kind::Program, Kind::DesktopEntry, Kind::DbusService] {
+        // every copy in search order, by name
+        let mut order: Vec<(String, String)> = vec![];
+        let dirs = if kind == Kind::Program {
+            &search.bin_dirs
+        } else {
+            &search.data_dirs
+        };
+        for d in dirs {
+            copies_in(kind, d, &mut order);
+        }
+        let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (n, p) in order {
+            by_name.entry(n).or_default().push(p);
+        }
+        // the copies in the wrapper outputs
+        let mut wrapped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for r in &roots {
+            let mut v = vec![];
+            match kind {
+                Kind::Program => copies_in(kind, &format!("{}/bin", r), &mut v),
+                _ => copies_in(kind, &format!("{}/share", r), &mut v),
+            }
+            for (n, p) in v {
+                wrapped.entry(n).or_default().push(p);
+            }
+        }
+        for (name, copies) in &by_name {
+            let others = wrapped.get(name);
+            // a name found once and in no wrapper output has no rival
+            if copies.len() < 2 && others.is_none() {
+                continue;
+            }
+            let first = &copies[0];
+            if c.starts(kind, first) != Starts::Unsandboxed {
+                continue;
+            }
+            let sandboxed = copies[1..]
+                .iter()
+                .chain(others.into_iter().flatten())
+                .find(|p| c.starts(kind, p) == Starts::Sandboxed);
+            if let Some(s) = sandboxed {
+                found.push(Shadow {
+                    kind,
+                    name: name.clone(),
+                    first: first.clone(),
+                    sandboxed: s.clone(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The text of `check`: one line per copy, or a line saying there is none.
+pub fn format_check(found: &[Shadow]) -> String {
+    if found.is_empty() {
+        return "no unsandboxed copy of a flatnix app or cli tool comes first on PATH, in \
+                XDG_DATA_DIRS or among the session D-Bus services\n"
+            .into();
+    }
+    let mut out = String::new();
+    for s in found {
+        out.push_str(&format!(
+            "{} {}: {} comes first {} and does not start through flatnix-run (sandboxed: {})\n",
+            s.kind.label(),
+            s.name,
+            s.first,
+            s.kind.search(),
+            s.sandboxed
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -583,6 +1003,25 @@ mod tests {
             ..Default::default()
         };
         assert!(info(&r, path, &p).unwrap_err().msg.contains("built for x86_64 only"));
+    }
+
+    #[test]
+    fn check_search_path_from_env() {
+        let env = |k: &str| match k {
+            "HOME" => Some("/h/".to_string()),
+            "PATH" => Some("/a:relative::/b/:/a".to_string()),
+            _ => None,
+        };
+        let s = SearchPath::from_env(&env);
+        assert_eq!(s.bin_dirs, ["/a", "/b"]);
+        // the XDG Base Directory defaults
+        assert_eq!(s.data_dirs, ["/h/.local/share", "/usr/local/share", "/usr/share"]);
+        let env = |k: &str| match k {
+            "XDG_DATA_HOME" => Some("/d".to_string()),
+            "XDG_DATA_DIRS" => Some("/x:/d:rel".to_string()),
+            _ => None,
+        };
+        assert_eq!(SearchPath::from_env(&env).data_dirs, ["/d", "/x"]);
     }
 
     #[test]
