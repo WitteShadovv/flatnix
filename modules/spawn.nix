@@ -159,6 +159,25 @@ in
       them without Spawn, set security.flatnix.chromiumSandbox.browsers =
       "unsandboxed-app" and .electron = "disabled".'';
 
+  # `spawn.defaultAccess = "all"` (docs/spawn.md 5.1, security-tradeoffs.md
+  # 3.3): relaunches for every app without its own `apps.<name>.spawn`. The
+  # report marks only per-app `all`, so this warning is where the global
+  # value shows. "sandbox" does not warn: sub-sandboxes are strictly
+  # narrower than their caller. `report`: the option path of the report.
+  defaultAccessWarnings =
+    report:
+    lib.optional (cfg.spawn.defaultAccess == "all") ''
+      security.flatnix: `spawn.defaultAccess = "all"`: every app without its own
+      `apps.<name>.spawn` may relaunch itself through Spawn, with a /usr and /app
+      of its choosing and optionally inside its own pid namespace. A sub-process
+      that confined itself (a renderer, a helper with its own seccomp filter)
+      can then start an unconfined copy of the app. Grant Spawn per app instead:
+      keep `spawn.defaultAccess = "none"` and set `apps.<name>.spawn = "all"`
+      only for apps that relaunch themselves (Steam), or "sandbox" for apps
+      that start sub-sandboxes. The `Spawn:` line of `${report}` shows the
+      default access.
+    '';
+
   # The same situation with `spawn.enable = true` set explicitly: the user
   # asked for flatnix's own service, which cannot coexist, so it is an error.
   conflictMessage = ''

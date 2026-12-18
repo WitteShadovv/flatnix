@@ -867,6 +867,18 @@ in
         && (hmActivation hm) ? flatnixSpawnHostPortal
       )
       "eval-home-manager-stub: realFlatpak without interceptFlatpakPortal is not ignored with a warning";
+    # spawn.defaultAccess = "all": the same warning as on NixOS, naming
+    # home.flatnixReport; nothing for "sandbox"
+    assert lib.assertMsg (
+      let
+        access =
+          v: (hmStub.extendModules { modules = [ { security.flatnix.spawn.defaultAccess = v; } ]; }).config;
+        w = c: lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"") c.warnings;
+      in
+      lib.length (w (access "all")) == 1
+      && lib.hasInfix "home.flatnixReport" (lib.concatStrings (w (access "all")))
+      && w (access "sandbox") == [ ]
+    ) "eval-home-manager-stub: spawn.defaultAccess = \"all\" does not warn once, or \"sandbox\" warns";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
   # flatnix-migrate and the app index (docs/configuration.md, "Moving existing
@@ -1400,8 +1412,40 @@ in
       )
       "eval-spawn-modes: default with Flatpak: spawn.available/status ${builtins.toJSON (spawnOf fpDefault)}";
     assert lib.assertMsg (
-      fpDefault.config.system.build.flatnixReport.flatnix.spawn == spawnOf fpDefault
-    ) "eval-spawn-modes: the report does not get the Spawn status";
+      fpDefault.config.system.build.flatnixReport.flatnix.spawn
+      == spawnOf fpDefault // { defaultAccess = "none"; }
+    ) "eval-spawn-modes: the report does not get the Spawn status and default access";
+    # spawn.defaultAccess (security-tradeoffs.md 3.3, docs/spawn.md 5.1):
+    # exactly one warning for "all", none for "none" (the default) and
+    # "sandbox" (narrower than the caller by construction); the report's
+    # header gets the level either way
+    assert lib.assertMsg (
+      let
+        access =
+          v:
+          mkSystem {
+            security.flatnix = {
+              enable = true;
+              spawn.defaultAccess = v;
+            };
+          };
+        w = sys: lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"") sys.config.warnings;
+        all = access "all";
+        text = lib.concatStrings (w all);
+      in
+      lib.length (w all) == 1
+      && lib.all (t: lib.hasInfix t text) [
+        "every app without its own"
+        "relaunch itself through Spawn"
+        "unconfined copy"
+        "apps.<name>.spawn = \"all\""
+        "system.build.flatnixReport"
+      ]
+      && w enabled == [ ]
+      && w (access "none") == [ ]
+      && w (access "sandbox") == [ ]
+      && all.config.system.build.flatnixReport.flatnix.spawn.defaultAccess == "all"
+    ) "eval-spawn-modes: spawn.defaultAccess = \"all\" does not warn once, or another level warns";
     assert lib.assertMsg
       ((spawnOf enabled).available && (spawnOf fpIntercept).available && !(spawnOf fpOff).available)
       "eval-spawn-modes: spawn.available is wrong without Flatpak, with interception or with spawn.enable = false";
@@ -1480,6 +1524,9 @@ in
   # The report with Spawn given way to a system Flatpak (docs/spawn.md
   # 2.4): one top-level line, and a CHECK on each app whose profile asks
   # for Spawn (swayimg: apps.swayimg.spawn = "sandbox"), none on the others.
+  # With Spawn on (security-tradeoffs.md 3.3, docs/spawn.md 5.1): the
+  # default access on the top line, the `all` CHECK only on the app that
+  # sets it (swayimg), and the allowUserNamespaces CHECK on it as well.
   spawn-report =
     let
       sys = mkSystem {
@@ -1490,6 +1537,17 @@ in
         };
       };
       r = sys.config.system.build.flatnixReport;
+      on =
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            spawn.defaultAccess = "sandbox";
+            apps.swayimg = {
+              spawn = "all";
+              allowUserNamespaces = true;
+            };
+          };
+        }).config.system.build.flatnixReport;
     in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
@@ -1497,6 +1555,16 @@ in
       [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
+      ! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt
+
+      cat ${on}/report.txt
+      head -n 1 ${on}/report.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
+      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt | grep -q swayimg
+      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
+      ! grep -q 'but Spawn is' ${on}/report.txt
+      grep -q '"defaultAccess": "sandbox"' ${on}/report.json
       touch $out
     '';
 

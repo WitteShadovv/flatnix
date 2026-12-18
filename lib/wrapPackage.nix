@@ -852,7 +852,8 @@ let
       allowSubstitutes = false;
       flatnix = {
         report = map entry packages;
-        # { available; status; } of the module (docs/spawn.md 2.4), or null
+        # { available; status; defaultAccess; } of the module (docs/spawn.md
+        # 2.4, 5.1), or null
         spawn = cfg.spawn or null;
         # docs/updates.md 1: when the DB was generated; with the modules,
         # its age against the nixpkgs date (modules/wrap.nix databaseAge)

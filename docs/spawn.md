@@ -326,8 +326,9 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
   `CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
   Access that comes only from `spawn.defaultAccess`, which applies to every
   app without its own setting, is covered by the `Spawn:` line.
-  `report.json` has `spawn: { available, status }` and each group's `spawn`
-  and `spawnPerApp`.
+  `report.json` has `spawn: { available, status, defaultAccess }` and each
+  group's `spawn` and `spawnPerApp`. While Spawn is on, the report marks
+  Spawn access instead (§5.1).
 * NixOS adds the warning below to `warnings`.
 
 The warning names only what flatnix does with Spawn off. Each part whose
@@ -621,6 +622,30 @@ flatnix's policy:
   `steam-runtime-check-requirements` relaunch Steam. A refused relaunch
   exits 125, and `flatnix-spawn`'s error on the caller's stderr names
   `apps.<name>.spawn = "all"`.
+* **Every widening is visible** (security-tradeoffs.md §3.3). With Spawn
+  on, the report (`system.build.flatnixReport`, `home.flatnixReport`)
+  shows:
+
+  | where | when | text |
+  |---|---|---|
+  | first line | `spawn.defaultAccess` is not `none` | `Spawn: <status>, default access <level> (every app without apps.<name>.spawn)` |
+  | the app's line | `apps.<name>.spawn = "all"` | `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing; a sub-process that confined itself can start an unconfined copy` |
+  | the app's line | access `sandbox` or `all` (from either option) and `allowUserNamespaces` | `CHECK: Spawn with allowUserNamespaces: requests that join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a new pid namespace still work` |
+
+  Access `all` that comes only from `spawn.defaultAccess` is not marked on
+  each app: the first line and an evaluation warning name it once. The
+  NixOS and Home Manager modules warn when `spawn.defaultAccess = "all"`;
+  the warning says that every app without its own `apps.<name>.spawn` may
+  relaunch itself with a `/usr` and `/app` of its choosing and recommends
+  per-app grants. Home Manager inside NixOS does not repeat the NixOS
+  module's warning when it inherits the value. `"sandbox"` gives no
+  warning, because a sub-sandbox is strictly narrower than its caller
+  (§5.2). zypak apps that get `sandbox` from their `chromiumSandbox` mode
+  get no Spawn line. The `allowUserNamespaces` line is a `CHECK`, not a
+  build error, because only requests that join the app's pid namespace
+  are refused (§5.8); zypak, which always joins it, is a build error
+  there. While Spawn is off, `CHECK: Spawn access <access> but Spawn is
+  off` replaces these lines (§2.4).
 
 ### 5.2 Sandbox mode (`SANDBOX`; zypak)
 
@@ -1547,7 +1572,8 @@ is still wrapped and starts in its sandbox, but its Spawn calls fail:
 `steam.sh` stops on that check's requirements-not-met status, so Steam is
 expected to show that message and exit before the client starts. No VM
 test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
-(`CHECK: Spawn access all but Spawn is off`), and the first bullet of
+(`CHECK: Spawn access all but Spawn is off`; with Spawn on, the `all`
+`CHECK` of §5.1), and the first bullet of
 §2.4's warning covers it. The fix is
 `security.flatnix.spawn.interceptFlatpakPortal = true`.
 
@@ -1953,9 +1979,10 @@ file and unit (not flatpak's portal), unless the test enables
 |---|---|
 | `vm-spawn` | mode A, the default (§10.2) |
 | `vm-spawn-intercept` | mode B (`interceptFlatpakPortal`) |
-| `eval-spawn-modes` | every row of §2.2's table, including the give-way row (no error, nothing wired, `spawn.available = false`, exactly one warning with every part of §2.4's text), the explicit `spawn.enable = true` error (`mkDefault true` included), `interceptFlatpakPortal` without `services.flatpak.enable` (warning, mode A), and `realFlatpak` where it is not used (warning) |
-| `spawn-report` | the report of the give-way row: the `Spawn:` line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"` |
-| `eval-home-manager-stub` | the two activation steps (warn, then remove the link; with an explicit `spawn.enable = true`: fail) and the ignored settings |
+| `eval-spawn-modes` | every row of §2.2's table, including the give-way row (no error, nothing wired, `spawn.available = false`, exactly one warning with every part of §2.4's text), the explicit `spawn.enable = true` error (`mkDefault true` included), `interceptFlatpakPortal` without `services.flatpak.enable` (warning, mode A), `realFlatpak` where it is not used (warning), and the `spawn.defaultAccess` warning (exactly one for `"all"`, none for `"none"` or `"sandbox"`; the report gets the level) |
+| `spawn-report` | the report of the give-way row: the `Spawn:` line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"`: the default access on the `Spawn:` line, and exactly one `all` `CHECK` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1) |
+| `eval-home-manager-stub` | the two activation steps (warn, then remove the link; with an explicit `spawn.enable = true`: fail), the ignored settings and the `spawn.defaultAccess = "all"` warning |
+| `lib-tests` (`test_report_spawn_access`, `test_report_spawn_header`) | the report lines of §5.1: the `all` `CHECK` only from `apps.<name>.spawn`, the `allowUserNamespaces` `CHECK`, none for zypak, passthrough groups or Spawn off, and the default access on the `Spawn:` line |
 | `spawn-host-portal-check` | the check step against a foreign service file and flatnix's own (path named verbatim, `&` included) |
 | `eval-home-manager-nixos` | Home Manager inside NixOS reports the NixOS module's `spawn.available` and `status` |
 | `vm-home-manager-standalone` | starts flatnix's portal, activates with a host portal service file in `$XDG_DATA_DIRS` (succeeds, warns, flatnix's file is gone, the running portal is stopped and cannot be started again), then activates without it (the file is back) |

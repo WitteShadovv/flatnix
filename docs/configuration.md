@@ -349,6 +349,14 @@ permission for Spawn, so nothing in an app's metadata says whether it needs
 it. A refused request exits 125, and the error of a refused relaunch names
 `spawn = "all"`.
 
+Grant Spawn per app. The report marks every app with
+`apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
+Spawn with `allowUserNamespaces` with another, because its requests that
+join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
+gives an evaluation warning, and the report's `Spawn:` line names any
+default access other than `none`
+([security-tradeoffs.md §3.3](security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+
 ### Next to a real Flatpak
 
 There can be only one owner of the bus name `org.freedesktop.portal.Flatpak`

@@ -726,21 +726,64 @@ Options are under `security.flatnix`.
   (a renderer, a sub-process with its own seccomp filter) start an
   unconfined copy of the app. `sandbox` is safe by construction but
   exposes the sub-sandbox code.
-- **Default.** `spawn.defaultAccess = "none"`.
+- **Default.** `spawn.defaultAccess = "none"`. Every widening shows up
+  where you look for it:
+  - The report marks each app whose `apps.<name>.spawn` is `all` with
+    `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch
+    itself with a /usr and /app of its choosing; a sub-process that
+    confined itself can start an unconfined copy`.
+  - `spawn.defaultAccess = "all"` gives an evaluation warning that names
+    the level and says that it applies to every app without its own
+    `apps.<name>.spawn`. The report's first line then reads
+    `Spawn: <status>, default access all (every app without
+    apps.<name>.spawn)`, and the apps are not marked one by one, so the
+    report stays readable. `"sandbox"` gives no warning, because a
+    sub-sandbox is strictly narrower than its caller; the `Spawn:` line
+    still names it.
+  - An app with Spawn access (`sandbox` or `all`) and
+    `allowUserNamespaces` (1.1) is marked with `CHECK: Spawn with
+    allowUserNamespaces: requests that join the app's pid namespace
+    (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests
+    with a new pid namespace still work`. The launcher refuses these
+    requests at run time (exit 125). The build does not fail, because
+    `flatpak-spawn --sandbox` and relaunches without `SHARE_PIDS` keep
+    working. Only zypak, which always needs `EXPOSE_PIDS`, is a build
+    error next to `allowUserNamespaces`.
+  - Access that `apps.<name>.spawn` sets while Spawn is off gets its own
+    `CHECK` (3.2); the two lines above appear only while Spawn is on.
 - **Who is affected.** Steam needs `all`: the Steam Linux Runtime,
   pressure-vessel and Steam's start-up check relaunch Steam. A refused
   relaunch exits 125 with an error that names `apps.<name>.spawn = "all"`.
-  Apps that call `flatpak-spawn --sandbox` need `sandbox`.
+  With the recommended configuration Steam's report line has the `all`
+  `CHECK`; that is expected. Apps that call `flatpak-spawn --sandbox` need
+  `sandbox`. Nothing changes at run time: these are report lines and one
+  warning.
 - **How to decide.** Grant per app the lowest level that works.
   `defaultAccess = "sandbox"` or `"all"` moves every app towards Flatpak's
-  behaviour.
+  behaviour. Read every `all` `CHECK` in the report as a list of the apps
+  that can start an unconfined copy of themselves, and remove the ones that
+  do not need it. Do not combine `allowUserNamespaces` with an app that
+  needs `SHARE_PIDS` relaunches (Steam): those relaunches are refused.
 - **Recommended.** `security.flatnix.apps.steam.spawn = "all";` and nothing
-  else unless an app asks for it.
-- **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what).
+  else unless an app asks for it. Keep `spawn.defaultAccess = "none"`.
+- **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what),
+  [§5.8](spawn.md#58-process-and-pid-namespaces).
   Checks: `vm-spawn` ("spawn = none: refused with 125; spawn = sandbox
   cannot relaunch", "sandbox mode: narrower than the caller", "a
   sub-sandbox record has spawn = none"), `vm-steam-fhs`. Unit tests in
-  `launcher/src/spawn/policy.rs`.
+  `launcher/src/spawn/policy.rs` and, for the pid-namespace refusal,
+  `userns_apps_refuse_joined_sub_instances` in `launcher/src/run/sub.rs`.
+  `test_report_spawn_access` and `test_report_spawn_header` in
+  `lib/tests/test_mkprofile.py` check the report lines: the `all` `CHECK`
+  only for `apps.<name>.spawn`, none for zypak apps, for `sandbox`, for
+  `none` or for passthrough groups, the `allowUserNamespaces` `CHECK` for
+  `sandbox` and `all`, and nothing new while Spawn is off.
+  `spawn-report` checks the same lines in a built report.
+  `eval-spawn-modes` and `eval-home-manager-stub` check that
+  `spawn.defaultAccess = "all"` gives exactly one warning and that
+  `"none"` and `"sandbox"` give none. `eval-home-manager-nixos` checks that
+  Home Manager inside NixOS does not repeat the NixOS warning for an
+  inherited value.
 
 ### 3.4 Chromium and Electron: `chromiumSandbox`
 

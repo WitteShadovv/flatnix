@@ -439,6 +439,45 @@ def spawn_off_check(g, spawn):
     )
 
 
+def spawn_access_checks(g, spawn):
+    """The CHECKs of a group whose Spawn access widens what its sandbox can
+    start (docs/spawn.md 5.1, security-tradeoffs.md 3.3), with Spawn on.
+    Nothing while Spawn is off: spawn_off_check covers that.
+
+    - `all` from apps.<name>.spawn: relaunches. Access `all` from
+      spawn.defaultAccess alone is not marked per app; the report's
+      `Spawn:` line and the module's warning name it once.
+    - `sandbox` or `all` with allowUserNamespaces: requests that join the
+      app's pid namespace are refused (docs/spawn.md 5.8)."""
+    if g.get("passthrough") or (spawn and not spawn.get("available", True)):
+        return []
+    access = g.get("spawn")
+    out = []
+    if access == "all" and g.get("spawnPerApp"):
+        out.append(
+            "CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch"
+            " itself with a /usr and /app of its choosing; a sub-process that"
+            " confined itself can start an unconfined copy"
+        )
+    if access in ("sandbox", "all") and g.get("userNamespaces"):
+        out.append(
+            "CHECK: Spawn with allowUserNamespaces: requests that join the app's"
+            " pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are"
+            " refused; requests with a new pid namespace still work"
+        )
+    return out
+
+
+def spawn_header(spawn):
+    """The report's `Spawn:` line (docs/spawn.md 2.4): the module's Spawn
+    status, and the default access when it is not `none` (5.1)."""
+    line = "Spawn: {}".format(spawn.get("status") or ("on" if spawn.get("available") else "off"))
+    access = spawn.get("defaultAccess")
+    if access and access != "none":
+        line += f", default access {access} (every app without apps.<name>.spawn)"
+    return line
+
+
 def eol_flags(g):
     """The report notes of a group whose Flathub entry is end-of-life or
     was rebased to another ID (eol-rebase; docs/updates.md 3)."""
@@ -576,7 +615,8 @@ def zypak_hint(spawn):
 
 def _row_lines(r, spawn=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
-    availability ({available, status}) or None."""
+    availability and default access ({available, status, defaultAccess})
+    or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
     if r["reason"] == "home-manager-path":
         out.append(
@@ -760,6 +800,7 @@ def _row_lines(r, spawn=None):
         off = spawn_off_check(g, spawn)
         if off:
             flags.append(off)
+        flags += spawn_access_checks(g, spawn)
         flags += x11_flags(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
@@ -916,9 +957,7 @@ def cmd_report(argv):
         )
     with open(os.path.join(out, "report.txt"), "w") as f:
         if spawn is not None:
-            f.write(
-                "Spawn: {}\n".format(spawn.get("status") or ("on" if spawn["available"] else "off"))
-            )
+            f.write(spawn_header(spawn) + "\n")
         f.write("".join(x + "\n" for x in database_lines(database)))
         if spawn is not None or database:
             f.write("\n")

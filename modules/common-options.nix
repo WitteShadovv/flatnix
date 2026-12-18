@@ -1709,7 +1709,9 @@ in
             (also relaunches; Flatpak parity). Grant Spawn per app instead:
             Flatpak has no permission for it, so nothing tells which app
             needs it, and relaunches (`all`, e.g. Steam's pressure-vessel)
-            in particular (docs/spawn.md 5.1).
+            in particular (docs/spawn.md 5.1). `all` gives an evaluation
+            warning; the report's `Spawn:` line names any level other than
+            `none`.
           '';
         }
         // dflt [ "spawn" "defaultAccess" ] "none" null
