@@ -321,10 +321,6 @@ in
               check(re.fullmatch(r"wayland-[0-9]+", SWAY_WL) is not None, f"sway socket: {SWAY_WL!r}")
               WARN = "so the app gets X11 instead of Wayland"
               stale = f"WAYLAND_DISPLAY=wayland-vmtest-none names no socket, but {SWAY_WL} is live"
-              v, err = inside("wx", NO_WL)
-              check(x11_ok(v), f"wx (stale WAYLAND_DISPLAY): X11 missing: {v}\n{err}")
-              check(f"warning: {stale}, so the app gets X11 instead of Wayland (x11 = wayland-preferred)" in err, f"wx (stale): no warning:\n{err}")
-              check("systemctl --user import-environment WAYLAND_DISPLAY" in err, f"wx (stale): no advice:\n{err}")
               # unset: has-wayland tests wayland-0, and sway's socket is not
               # wayland-0 (libwayland's automatic names start at wayland-1)
               check(SWAY_WL != "wayland-0", "sway listens on wayland-0; the unset case would prove nothing")
@@ -336,6 +332,11 @@ in
                   f"wx (unset): no warning:\n{err}",
               )
               check(err.count(WARN) == 1, f"wx (unset): {err.count(WARN)} warnings:\n{err}")
+              # a name with no socket behind it
+              v, err = inside("wx", NO_WL)
+              check(x11_ok(v), f"wx (stale WAYLAND_DISPLAY): X11 missing: {v}\n{err}")
+              check(f"warning: {stale}, so the app gets X11 instead of Wayland (x11 = wayland-preferred)" in err, f"wx (stale): no warning:\n{err}")
+              check("systemctl --user import-environment WAYLAND_DISPLAY" in err, f"wx (stale): no advice:\n{err}")
               # negatives: the normal launch, x11 = flatpak, a nested compositor on X11
               # (xo: X11 declared, not through fallback-x11)
               for n, env, x11 in (

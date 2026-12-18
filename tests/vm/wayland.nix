@@ -297,8 +297,9 @@ in
                   return status, out, sh(f"cat /tmp/wl-{tag}.err")
 
               ns_auto = ns_variant("ns-auto", "auto", True)
-              dry = alice(f"{run} --profile {ns_auto} --print-bwrap-args 2>&1")
-              check("nsnomount.bpf" in dry, f"the opted-in profile has no nsnomount filter:\n{dry[-3000:]}")
+              alice_run(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} --print-bwrap-args >/dev/null", "/tmp/wl-ns-dry.err")
+              dry = sh("cat /tmp/wl-ns-dry.err")
+              check(re.search(r"seccomp filter \S*nsnomount\.bpf", dry) is not None, f"the opted-in profile has no nsnomount filter:\n{dry[-3000:]}")
 
               # opted in, auto: raw socket, the app works, exactly one warning
               st, out, err = cage_launch("ns-auto", ns_auto)
