@@ -18,7 +18,8 @@
 #     apps.<name>.spawn): the session-bus proxy answers Spawn and
 #     SpawnSignal with AccessDenied, so neither flatpak-portal nor
 #     flatnix-spawn sees the request, while the portal's version property
-#     and CreateUpdateMonitor still work; the caller has
+#     stays readable and the proxy lets CreateUpdateMonitor through; the
+#     caller has
 #     apps.<name>.spawn = "sandbox", which cannot relaunch: flatnix-spawn
 #     exits 125, and its error says that relaunches need spawn = "all";
 #   * sandbox mode: /.flatpak-info sandbox=true and an own instance, no
@@ -463,10 +464,11 @@ in
           check(c["status"] is None and c["probe"] is None, f"payload ran for spawn=none: {c}")
           check(proxy_denied(x["raw_signal"]["error"]), f"spawn=none SpawnSignal not refused by the proxy: {x}")
           # the rest of the Flatpak portal stays reachable: the version probe
-          # (zypak, pressure-vessel, WebKitGTK) and the update monitor
+          # (zypak, pressure-vessel) and the update monitor (not denied by
+          # the proxy; what flatpak-portal answers is not checked here)
           check(x["version"]["error"] is None and isinstance((x["version"]["ok"] or [None])[0], int),
                 f"spawn=none lost the Flatpak portal's version property: {x}")
-          check(not proxy_denied(x["update_monitor"]["error"]), f"spawn=none lost CreateUpdateMonitor: {x}")
+          check(not proxy_denied(x["update_monitor"]["error"]), f"spawn=none: the proxy denied CreateUpdateMonitor: {x}")
           subs = sh(f"grep -l '\"sub-sandbox\"' /run/user/{UID}/.flatnix/instances/*.json 2>/dev/null || true").split()
           check(subs == [], f"spawn=none left a sub-sandbox record: {subs}")
           # the same SpawnSignal from a spawn = sandbox app reaches

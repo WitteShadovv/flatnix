@@ -596,8 +596,8 @@ rules from the same `options.spawn` that it writes to the instance record
   `org.freedesktop.DBus.Error.AccessDenied` from xdg-dbus-proxy, so
   flatpak-portal's Spawn handler, the request parser (§4.2) and the caller
   identification (§3) never see the request. The `version` and `supports`
-  properties stay readable, so a client that checks them first (zypak,
-  pressure-vessel, WebKitGTK) behaves as it does when a Spawn call fails;
+  properties stay readable, so a client that checks them first (zypak
+  §1.2, pressure-vessel §1.3) behaves as it does when a Spawn call fails;
 * a session-bus `talk` or `own` grant that covers the name (exactly or as
   `NAME.*`, such as `org.freedesktop.portal.*`) is lowered to `see` with a
   warning at launch, and an app ID whose implicit `--own=<appId>.*` covers
@@ -1731,7 +1731,8 @@ service file) check it in standalone Home Manager (§12).
 1. `spawn = none`: `Spawn` and `SpawnSignal` fail with the proxy's own
    `AccessDenied` (no pid, so flatpak-portal never started
    `flatnix-spawn`), and no sub-sandbox record appears. The portal's
-   `version` property and `CreateUpdateMonitor` still work. The same
+   `version` property is readable, and the proxy lets
+   `CreateUpdateMonitor` through to flatpak-portal. The same
    `SpawnSignal` from the `spawn = sandbox` app reaches flatpak-portal. A
    relaunch from the `sandbox` app exits 125 with an error naming
    `spawn = "all"`.

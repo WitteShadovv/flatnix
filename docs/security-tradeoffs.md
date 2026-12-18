@@ -971,8 +971,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - `none`: the app cannot call Spawn. The D-Bus proxy answers `Spawn` and
     `SpawnSignal` with `org.freedesktop.DBus.Error.AccessDenied`. The rest
     of the Flatpak portal stays reachable: its `version` and `supports`
-    properties, which zypak, pressure-vessel and WebKitGTK read before
-    they try Spawn, and `CreateUpdateMonitor`. A session-bus `talk` or
+    properties, which zypak and pressure-vessel read before they try
+    Spawn, and `CreateUpdateMonitor`. A session-bus `talk` or
     `own` grant that covers `org.freedesktop.portal.Flatpak` (exactly or
     through a wildcard such as `org.freedesktop.portal.*`) is lowered to
     `see` with a warning at launch, and an app ID that covers the name
@@ -1032,10 +1032,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `org.freedesktop.portal.Flatpak.Spawn`. That error means the app needs
   `apps.<name>.spawn`. With the recommended configuration Steam's report
   line has the `all` `CHECK`; that is expected. Apps that call
-  `flatpak-spawn --sandbox` need `sandbox`. A WebKitGTK app without Spawn
-  access runs its web processes without WebKit's own sandbox, as it does
-  when Spawn fails for any other reason; they stay inside the app's
-  flatnix sandbox.
+  `flatpak-spawn --sandbox` need `sandbox`.
 - **How to decide.** Grant per app the lowest level that works.
   `defaultAccess = "sandbox"` or `"all"` moves every app towards Flatpak's
   behaviour. Read every `all` `CHECK` in the report as a list of the apps
@@ -1052,8 +1049,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   tests in `launcher/src/spawn/policy.rs`, in `launcher/src/run/proxy.rs`
   (`spawn_none_denies_spawn_at_the_proxy`,
   `spawn_none_lowers_grants_covering_the_flatpak_portal`,
-  `app_id_covering_the_flatpak_portal_is_refused_without_spawn`) and in
-  `launcher/src/profile.rs` (`spawn_access_absent_is_none`).
+  `app_id_covering_the_flatpak_portal_is_refused_without_spawn`,
+  `portal_grant_warning_names_every_option`) and in
+  `launcher/src/profile.rs` (`spawn_access_absent_is_none`), and the
+  dry-run launches of `launcher/tests/run_refusals_cli.rs`
+  (`spawn_access_reaches_the_proxy`, `portal_grant_warning_names_every_option`).
   `proxy-parity` lists the Spawn rule as an intended difference from
   Flatpak's proxy rules for every app in the database; the
   pid-namespace refusal: `userns_apps_refuse_joined_sub_instances` in
