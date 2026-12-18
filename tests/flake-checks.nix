@@ -1417,11 +1417,12 @@ in
     ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
     # the report does not promise the proxy: the build falls back to the
     # direct socket when the entry's Nix cannot run it
-    assert lib.assertMsg (
-      lib.hasInfix "org.flatnix.cli.dev " c.system.build.flatnixCliReport.text
-      && lib.hasInfix "CHECK: nix-daemon (untrusted client if Nix supports it)" c.system.build.flatnixCliReport.text
-      && lib.hasInfix "CHECK: nix-daemon with your own Nix trust" c.system.build.flatnixCliReport.text
-    ) "eval-cli: the report's nix-daemon labels: ${c.system.build.flatnixCliReport.text}";
+    assert lib.assertMsg
+      (
+        lib.elem "CHECK: nix-daemon (untrusted client if Nix supports it)" (grantsIn sys "dev")
+        && lib.elem "CHECK: nix-daemon with your own Nix trust" (grantsIn sys "devi")
+      )
+      "eval-cli: the report's nix-daemon labels: dev ${builtins.toJSON (grantsIn sys "dev")}, devi ${builtins.toJSON (grantsIn sys "devi")}";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (

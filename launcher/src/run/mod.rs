@@ -833,7 +833,7 @@ pub struct Launch {
     pub landlock: Option<landlock::Ruleset>,
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
-    pub nix_proxy: Option<nixdaemon::Proxy>,
+    pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
 }
@@ -2304,7 +2304,7 @@ fn prepare_full(
     // daemon, the terminal database, and the working directory
     // (docs/cli-sandbox.md 5.3-5.9).
     // the untrusted Nix daemon proxy (allowNixDaemon), killed with the launch
-    let mut nix_proxy: Option<nixdaemon::Proxy> = None;
+    let mut nix_proxy: Option<Box<nixdaemon::Proxy>> = None;
     if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
         // Bind sources are fds opened below the project root without
         // following a link, so a link swapped in after the check cannot
@@ -2455,7 +2455,7 @@ fn prepare_full(
                 bw.add(&["--ro-bind", socket.source(), sock_dir]);
                 bw.set_env("NIX_REMOTE", "daemon");
                 match socket {
-                    nixdaemon::Socket::Proxy { proxy, .. } => nix_proxy = proxy,
+                    nixdaemon::Socket::Proxy { proxy, .. } => nix_proxy = proxy.map(Box::new),
                     nixdaemon::Socket::Direct { why } => {
                         if !dry {
                             nixdaemon::warn_if_trusted(&format!("{}/socket", sock_dir), why);

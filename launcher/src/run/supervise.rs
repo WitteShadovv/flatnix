@@ -106,7 +106,7 @@ impl Tty {
 static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// The untrusted Nix daemon proxy, killed before the launcher exits
 /// (`std::process::exit` runs no destructors).
-static NIX_PROXY: std::sync::Mutex<Option<super::nixdaemon::Proxy>> = std::sync::Mutex::new(None);
+static NIX_PROXY: std::sync::Mutex<Option<Box<super::nixdaemon::Proxy>>> = std::sync::Mutex::new(None);
 
 /// cli mode: the paths to check when the sandbox has exited
 /// (docs/cli-sandbox.md 5.4).
@@ -527,7 +527,7 @@ mod tests {
         let p = Proxy::start(&nd::sleeper(), &path, std::time::Duration::from_secs(10)).unwrap();
         t.join().unwrap();
         let pid = p.pid().unwrap();
-        *NIX_PROXY.lock().unwrap() = Some(p);
+        *NIX_PROXY.lock().unwrap() = Some(Box::new(p));
         run_cleanup();
         assert!(!nd::alive(pid), "run_cleanup left the proxy running");
         assert!(
