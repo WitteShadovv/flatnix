@@ -602,6 +602,14 @@ The first release (v1). Everything below is new.
     start-up check fails. The report marks Steam.
   - `apps.steam.x11 = "flatpak"`, so that the X11 policy keeps the X11
     socket the Steam client needs (Flathub also grants `wayland`).
+- An evaluation warning (NixOS and Home Manager) names every sandboxed
+  multi-arch FHS environment, such as Steam, whose Spawn access is `none`
+  only because nothing set another. Without `apps.<name>.spawn`, Steam's
+  first start stopped at a dialog saying that it needs a working D-Bus
+  session bus and flatpak-portal service, and nothing pointed at
+  `apps.steam.spawn`. Setting `apps.<name>.spawn` to any value, `"none"`
+  included, silences it. The default access stays `none`. Test:
+  `eval-warnings`.
 - A relaunch with a caller-supplied `/usr` of an FHS app gives every glibc
   of the FHS root (`fhs.glibcEtc`) the same read-only `<glibc>/etc` links
   to `/etc/ld.so.cache` and `/etc/ld.so.conf` as FHS mode. A Nix glibc

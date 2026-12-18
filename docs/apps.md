@@ -638,7 +638,11 @@ security.flatnix.apps.steam = {
   portal](configuration.md#the-spawn-portal)). Without the setting, Steam's
   `steam-runtime-check-requirements` fails: with the default access `none`
   the D-Bus proxy refuses its Spawn calls with
-  `org.freedesktop.DBus.Error.AccessDenied`. The report marks Steam with
+  `org.freedesktop.DBus.Error.AccessDenied`, and Steam's first start stops
+  at a dialog saying that it "requires a working D-Bus session bus and
+  flatpak-portal service". Evaluation warns about this beforehand: the
+  warning about multi-arch FHS environments with Spawn access `none` names
+  `steam` until `apps.steam.spawn` is set. The report marks Steam with
   `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
   a relaunch can use a `/usr` of the caller's choosing. That line is
   expected for Steam.
