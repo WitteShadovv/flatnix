@@ -32,15 +32,25 @@ on x86_64. On aarch64 the flake evaluates and the seccomp filters are
 generated natively, but flatnix has not been tested on aarch64 hardware.
 There are no seccomp filters for i386: only the x86_64 and aarch64 filters
 and their multiarch variants are pre-generated. Outside FHS mode an app gets
-the multiarch filter only from its Flathub entry or your `permissions`;
-without it, seccomp kills 32-bit programs (`Bad system call`). The report
+the multiarch filter only from its Flathub entry, flatnix's own overrides
+(`lib/data/nix-overrides.json`) or your `permissions`; without it, seccomp
+kills 32-bit programs (`Bad system call`). The report
 names the 32-bit programs it finds in a package without the grant, but not
 32-bit code that a launcher downloads at run time
 ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 flatnix has one author and has had no outside security review.
 
-[`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover and
-what they do not.
+### Known gaps
+
+- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
+  but the dconf binds are not implemented: apps that rely on
+  `migrate-path` do not migrate their settings
+  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
+  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
+  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
+  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
+  tests cover and what they do not.
 
 ## How it works
 
@@ -408,7 +418,11 @@ Using flatnix:
 - [Desktop integration](docs/desktop-integration.md): background apps,
   autostart, launchers, the `flatpak` shim and theming.
 - [CLI sandboxes](docs/cli-sandbox.md#using-cli-sandboxes): sandboxes for
-  command-line tools and coding agents.
+  command-line tools and coding agents. The project stays writable: files
+  the host runs by itself are read-only when present, and the launcher
+  reports at exit the ones that appeared during the session. Review them
+  before you run git on the host
+  ([trade-offs](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - [Troubleshooting](docs/troubleshooting.md): the report, debugging
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes

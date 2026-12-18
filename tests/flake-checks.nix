@@ -932,7 +932,59 @@ in
           };
         }
       );
+      # global off, and the one apps entry off as well
+      appOff = host (
+        { lib, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.landlock = "off";
+            flatnix.apps.swayimg.landlock = "off";
+          };
+        }
+      );
+      # cli sandboxes only (enable = false) use Landlock too
+      cliOnly = host (
+        { lib, pkgs, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.enable = lib.mkForce false;
+            flatnix.cli.tool.package = pkgs.writeShellScriptBin "flatnix-lsm-tool" "echo tool";
+          };
+        }
+      );
+      # the kernel strips quotes around a parameter's value
+      quoted =
+        list:
+        host (
+          { lib, ... }:
+          {
+            boot.kernelParams = lib.mkAfter [ "lsm=\"${list}\"" ];
+          }
+        );
       lts = host ({ pkgs, ... }: { boot.kernelPackages = pkgs.linuxPackages_6_6; });
+      # 6.6 has no IPC scopes to lose: no warning about lsm=, the report
+      # flag only
+      ltsNoLandlock = host (
+        { lib, pkgs, ... }:
+        {
+          boot.kernelPackages = pkgs.linuxPackages_6_6;
+          security.lsm = lib.mkForce [ "yama" ];
+        }
+      );
+      # no kernel of its own (systemd-like containers)
+      noKernel = host (
+        { lib, pkgs, ... }:
+        {
+          boot = {
+            kernel.enable = false;
+            initrd.enable = false;
+            kernelPackages = pkgs.linuxPackages_6_6;
+          };
+          security.lsm = lib.mkForce [ "yama" ];
+        }
+      );
       ltsOff = host (
         { pkgs, ... }:
         {
@@ -966,6 +1018,10 @@ in
     assert quiet "security.lsm = mkForce [ ]" noLsm;
     assert quiet "landlock = off everywhere" allOff;
     assert warns "one app with landlock = require" oneApp;
+    assert quiet "landlock = off and apps.swayimg.landlock = off" appOff;
+    assert warns "cli sandboxes only" cliOnly;
+    assert warns "a quoted lsm= without landlock" (quoted "yama,bpf");
+    assert quiet "a quoted lsm= with landlock" (quoted "yama,landlock");
     assert lib.assertMsg (lib.versionOlder ltsVersion "6.12")
       "eval-landlock-kernel: linuxPackages_6_6 is ${ltsVersion}";
     assert lib.assertMsg (
@@ -975,6 +1031,9 @@ in
       oldKernel lts == ltsVersion
     ) "eval-landlock-kernel: 6.6: report flag ${toString (oldKernel lts)}";
     assert quiet "6.6 with landlock = off" ltsOff;
+    assert lib.assertMsg (warned ltsNoLandlock == [ ] && oldKernel ltsNoLandlock == ltsVersion)
+      "eval-landlock-kernel: 6.6 with security.lsm without landlock: ${toString (warned ltsNoLandlock)} / ${toString (oldKernel ltsNoLandlock)}";
+    assert quiet "boot.kernel.enable = false" noKernel;
     assert quiet "a container" container;
     # report-only: the kernel never changes a wrapper
     assert lib.assertMsg (
@@ -1088,11 +1147,19 @@ in
     assert lib.assertMsg (builtins.length cliWarnings == 3)
       "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
     # protectHostExecuted: the documented default, not a warning
-    assert lib.assertMsg (
-      c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
-      && builtins.elem ".git/hooks" c.security.flatnix.cli.tool.protectHostExecuted
-      && builtins.elem ".envrc" c.security.flatnix.cli.tool.protectHostExecuted
-    ) "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix";
+    assert lib.assertMsg
+      (
+        c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
+        && lib.all (p: builtins.elem p c.security.flatnix.cli.tool.protectHostExecuted) [
+          ".git/config"
+          ".git/config.worktree"
+          ".git/hooks"
+          ".git/commondir"
+          ".envrc"
+          ".direnv"
+        ]
+      )
+      "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix with its documented entries";
     assert lib.assertMsg (
       c.security.flatnix.cli.open.protectHostExecuted == [ ]
     ) "eval-cli: protectHostExecuted = [ ] is not honoured";

@@ -193,13 +193,17 @@ The first release (v1). Everything below is new.
   be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes the filter and the `CHECK`
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
-- The report flags non-FHS packages that ship dynamically linked 32-bit
-  programs while their profile has no multiarch grant (`CHECK: <path> is a
-  32-bit program; without multiarch seccomp kills it (Bad system call)`).
-  It counts 32-bit ELF programs with a program interpreter, for the 32-bit
-  machine the multiarch filter adds (i386 on x86_64, 32-bit Arm on
-  aarch64); static images and relocatable objects do not count. The
-  manifest lists them in `compatPrograms`. Nothing is granted or removed
+- The report flags packages (except multi-arch FHS roots) that ship
+  dynamically linked 32-bit programs while their profile has no multiarch
+  grant (`CHECK: <path> is a 32-bit program; without multiarch seccomp
+  kills it (Bad system call)`), or only a conditional one
+  (`--allow-if=multiarch:<condition>`; the `CHECK` names the condition).
+  It counts 32-bit ELF programs whose program interpreter is in the Nix
+  store, for the 32-bit machine the multiarch filter adds (i386 on x86_64,
+  32-bit Arm on aarch64); static images, relocatable objects and programs
+  that expect a loader such as `/lib/ld-linux.so.2`, which cannot start
+  outside FHS mode, do not count. The manifest lists them in
+  `compatPrograms`. Nothing is granted or removed
   automatically, and a missing `CHECK` proves nothing
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.
@@ -255,6 +259,25 @@ The first release (v1). Everything below is new.
     `allowUserNamespaces = true` alone
     ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
     lib tests `userns-pipewire-*`).
+  - The flatnix-only `nsnomount` and `userns` seccomp variants (GUI apps
+    and CLI sandboxes with `allowUserNamespaces`) refuse netfilter
+    configuration in the app's own network namespace:
+    `socket(AF_NETLINK, *, NETLINK_NETFILTER)` fails with `EAFNOSUPPORT`,
+    and `setsockopt` of the x_tables replace and add-counters options
+    (iptables, ip6tables, arptables, ebtables) with `EPERM`. Arguments are
+    compared on their low 32 bits. `NETLINK_ROUTE`, other socket options,
+    Gecko's content-process namespaces and a nested
+    `bwrap --unshare-net` keep working. A tool that sets up a firewall in
+    a network namespace of its own fails at that step. With `multiarch`
+    the rules are left out, like Flatpak's socket family rules. seccomp
+    does not see requests submitted through an io_uring ring, so these
+    variants also refuse `io_uring_setup`, `io_uring_enter` and
+    `io_uring_register` with `ENOSYS`, also with `multiarch`; programs
+    fall back to ordinary system calls, and one that requires io_uring
+    fails. The 16
+    Flatpak filters are unchanged ([security trade-offs](docs/security-tradeoffs.md)
+    1.1 and 8.3, [seccomp/README.md](seccomp/README.md);
+    `seccomp-behaviour`, `seccomp-golden`, `vm-userns`, `vm-cli-grants`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
@@ -386,12 +409,15 @@ The first release (v1). Everything below is new.
     format);
   - files that host programs run by themselves read-only when present
     (`protectHostExecuted`). The default list is a repository's
-    `.git/config`, `.git/config.worktree` and `.git/hooks`, and `.envrc`
-    and `.direnv` at the project root. It is the one built-in list, a
-    documented exception to the rule that flatnix has no per-tool
-    knowledge. The launcher says when the root is a directory of
-    repositories it does not cover, and refuses to start when a link was
-    planted at one of the paths;
+    `.git/config`, `.git/config.worktree`, `.git/hooks` and
+    `.git/commondir`, and `.envrc` and `.direnv`, at the project root and
+    in up to 32 directories directly below it (a directory of checkouts).
+    It is the one built-in list, a documented exception to the rule that
+    flatnix has no per-tool knowledge. The launcher says when the root
+    holds more repositories than it covers, refuses to start when a link
+    was planted at one of the paths, and reports at exit the paths that
+    were missing at launch and appeared while the tool ran (a new `.envrc`,
+    `git init`, a `commondir`);
   - the paths you list in `projectReadOnly` read-only;
   - no session bus, display, network, SSH agent or Nix daemon unless
     granted.
@@ -631,8 +657,9 @@ The first release (v1). Everything below is new.
     interfaces without `org.freedesktop.portal.DynamicLauncher`, plus the
     standard `Properties`, `Introspectable` and `Peer` interfaces so that
     version discovery keeps working. It keeps `*` for the other portal
-    services (documents, Flatpak, input methods, search). Calls to the
-    DynamicLauncher interface get `AccessDenied`.
+    services (documents, input methods, search, and the Flatpak portal for
+    apps with Spawn access). Calls to the DynamicLauncher interface get
+    `AccessDenied`.
   - Without the option, a session-bus `talk` or `own` grant that covers a
     name of the portal's connection (`org.freedesktop.portal.Desktop`,
     `org.freedesktop.background.Monitor`, or a wildcard over them) is
@@ -801,6 +828,33 @@ Hardening against hostile packages:
   `monitor` directory and `pkcs11-flatpak-<pid>` socket.
 - Key files merge repeated groups as GKeyFile does. Rewritten desktop
   files are read back and must start the launcher in every `Exec`.
+- The other launch points of a sandboxed package fail closed: KDE service
+  menus, file-manager actions, contractor files and, newly covered,
+  kglobalaccel components (`share/kglobalaccel`). Only actions whose `Exec`
+  starts the app stay, rewritten through the launcher; other actions are
+  removed and listed in `match.dropped`, and a file with no action left is
+  not exported. Each format keeps only its display and match keys, so
+  `X-KDE-ShowIfDBusCall`, `X-KDE-SubstituteUID`, `ShowIfTrue`, `ExecuteAs`
+  and kglobalaccel's default shortcuts are dropped. Every launch file of
+  the package is checked: links into other store paths, any case of the
+  suffix (`upper.DESKTOP`) and service menus at the top of
+  `share/kservices5` (`ServiceTypes=KonqPopupMenu/Plugin`). A kglobalaccel
+  component must be named after the app ID or one of its desktop IDs
+  ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
+- Links out of the store in a sandboxed package's `bin/`, `sbin/`, `etc/`,
+  `lib/` and `share/` are removed from the wrapper: host programs would
+  read whatever is there after the build, for example a service-menu or
+  autostart directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
+- Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
+  `etc/xdg/vulkan`), OpenXR API layers (`share/openxr/1/api_layers`,
+  `etc/xdg/openxr`), KWin scripts and effects (`share/kwin`,
+  `share/kwin-wayland`, `share/kwin-x11`), Plasma packages
+  (`share/plasma`), Nemo actions, search helpers and extensions
+  (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
+  desklets and extensions (`share/cinnamon`) of a sandboxed package are
+  not exported: host programs load them from every profile
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
   type-wide drop-ins, no in-package links naming another unit's drop-in
@@ -813,6 +867,18 @@ Hardening against hostile packages:
 - CLI sandboxes: a path of `projectReadOnly` or `protectHostExecuted` that
   cannot be checked (`EACCES`) refuses the launch instead of counting as
   missing.
+- CLI sandboxes: `protectHostExecuted` also covers the repositories
+  directly below the project root (up to 32), so a tool started in a
+  directory of checkouts cannot change their git configuration and hooks.
+  Above that, none is covered and the launcher names every one of them,
+  whatever the root has. `.git/commondir` is on the default list. When the
+  sandbox exits, the launcher prints one line for each protected path that
+  was missing at launch and appeared while the tool ran, or that it can no
+  longer check, and for each new repository or `.envrc` directly below the
+  root. Names in these lines have their control characters escaped. Each
+  covered directory is a mount point, so `git mv` between two of them
+  fails with `EXDEV`
+  ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - Font, font-cache and icon directories are bound by file descriptor,
   never through a link out of the store.
 - More host-escape grants are not taken from Flathub: desktop-shell and
@@ -888,18 +954,20 @@ Hardening against hostile packages:
   the grant) and `"require"` without a Wayland socket.
 - The report marks every app that shares the network and has
   `landlock = "off"` (`CHECK: landlock = off with the network`), not only
-  apps whose X11 the policy withheld. The manifest's `x11` object gains
-  `network`.
+  apps whose X11 the policy withheld, also for a conditional
+  `--share-if=network:<condition>` whose condition can hold at a launch.
+  The manifest's `x11` object gains `network`.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
-  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
-  system is not a container. Without any `lsm=` the kernel's built-in list
-  decides and nothing is said. A configured kernel older than 6.12 gets no
+  out `landlock`, as long as some app or CLI sandbox (Home Manager users'
+  included) uses Landlock and the system boots a kernel of its own (not a
+  container, not `boot.kernel.enable = false`). Without any `lsm=` the
+  kernel's built-in list decides and nothing is said. A configured kernel older than 6.12 gets no
   warning but a first report line,
   `CHECK: configured kernel <version> is older than 6.12`, and `host` in
   `report.json`; wrappers do not depend on it. Nothing switches to
-  `landlock = "require"` on its own. Home Manager cannot see the kernel;
-  the launcher's warning at each launch covers it
+  `landlock = "require"` on its own. Standalone Home Manager cannot see the
+  kernel; the launcher's warning at each launch covers it on 6.12 or later
   ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
@@ -917,6 +985,18 @@ Hardening against hostile packages:
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
+- Apps with Spawn access `none` (the default) cannot reach Spawn at all:
+  the session-bus proxy answers `org.freedesktop.portal.Flatpak.Spawn` and
+  `SpawnSignal` with `AccessDenied`, so neither flatpak-portal's Spawn
+  handler nor `flatnix-spawn` sees their requests. The portal's `version`
+  and `supports` properties and `CreateUpdateMonitor` stay reachable. A
+  session-bus `talk` or `own` grant that covers the Flatpak portal's name
+  is lowered to `see` for these apps, and an app ID that covers it is
+  refused. Such an app now reports a D-Bus `AccessDenied` error instead of
+  exit status 125 from `flatnix-spawn`; the fix is still
+  `apps.<name>.spawn`. A grant or app ID that covers both the desktop
+  portal and the Flatpak portal gets a warning or error that names both
+  `dynamicLauncher` and `spawn`.
 - TCP X displays: at start the launcher reads the host's TCP tables and
   warns when something listens on an X11 port (6000 to 6063) and the app
   shares the network but is not granted X11, under every `x11` mode. It

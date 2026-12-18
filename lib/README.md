@@ -162,14 +162,22 @@ This deviates from architecture.md 5.2:
   `wrap.py`) is removed from the wrapper for sandboxed groups: shell
   start-up and completion scripts, Qt, GTK, GIO, GStreamer and audio
   plugins, file-manager and shell extensions, PKCS#11 modules, IBus
-  components and systemd generators. Files of excluded members of an
-  aggregate stay.
+  components, systemd generators, Vulkan and OpenXR layers and drivers,
+  KWin scripts and effects, Plasma packages, Nemo actions and extensions
+  and Cinnamon applets. Files of excluded members of an aggregate stay.
+- Links in `bin/`, `sbin/`, `etc/`, `lib/` and `share/` that leave the
+  store are removed from the wrapper for sandboxed groups
+  (`plan_outside_links`): what they point at is decided after the build.
 - D-Bus services a group cannot own are removed with a build-log warning
   and listed in the report (`CHECK`). Desktop services such as
   evolution-data-server, GNOME Online Accounts, gcr and Rygel are on the
   exclude list for this reason.
-- KDE service menus, file-manager actions and contractor files are
-  rewritten through the launcher.
+- KDE service menus, file-manager actions, contractor files and
+  kglobalaccel components keep the keys of their format and only the
+  actions that start the app, rewritten through the launcher. A file with
+  no such action left is removed, and so is a kglobalaccel component not
+  named after the app ID or one of its desktop IDs. Every such file of the
+  package is checked, links into store paths no group claims included.
 - A final fail-closed sweep goes over small text files in `share/`, `etc/`
   and `lib/**/native-messaging-hosts`. It removes anything with an
   `Exec*=` or `TryExec=` line naming a sandboxed group's store path, such as
@@ -256,25 +264,30 @@ added and the profile is unchanged. The PulseAudio socket, `host` and
 
 ### 32-bit programs
 
-For a non-FHS group whose final features have no multiarch grant (after
-the user's overrides; `multiarch` and `if:multiarch:*` both count), the
-build looks for dynamically linked 32-bit programs
-(docs/security-tradeoffs.md 1.3).
+For a group whose final features have no unconditional multiarch grant
+(after the user's overrides), the build looks for dynamically linked
+32-bit programs (docs/security-tradeoffs.md 1.3). Groups of a multi-arch
+FHS root are not searched: the root grants multiarch.
 
 - `component.compat_program` matches an ELFCLASS32 file of the 32-bit
   machine of `flatpakInfo.arch` (`COMPAT_MACHINE`), of type `ET_EXEC` or
-  `ET_DYN`, with a `PT_INTERP`.
+  `ET_DYN`, with a `PT_INTERP` in the store. A loader outside the store
+  (`/lib/ld-linux.so.2`) does not exist in a non-FHS sandbox or in a
+  single-arch FHS root, so such a program fails in `execve()`.
 - `ExecScanner.compat_programs` searches the group's programs, the exec
   targets of its wrappers, and every ELF file of those programs' own
   packages.
 - The manifest's `compatPrograms` lists up to eight of them, with `cut`
-  when there may be more. It is `null` when no search ran.
+  when there may be more, and `onlyIf` (the conditions) when multiarch is
+  granted only by `if:multiarch:<cond>`. It is `null` when no search ran.
 - The report says `CHECK: <path> is a 32-bit program; ...` for each of
-  them (`cli.compat_checks`), and one more `CHECK` when `cut` is set. The
-  profile does not change, and nothing is said when the list is empty.
+  them (`cli.compat_checks`), and one more `CHECK` when the list is not
+  empty and `cut` is set. The profile does not change, and nothing is
+  said when the list is empty.
 - The search uses the bounds of the other program scans: at most
   `MAX_WINDOW_FILES` files, `MAX_PLUGINS` files and `OWN_DEPTH`
-  directories per package, and `MAX_CHAIN` wrapper hops.
+  directories per package, `MAX_CHAIN` wrapper hops, and `FOLLOW_MAX`
+  store paths per wrapper. Each bound sets `cut`.
 
 ## Tests
 
