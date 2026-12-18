@@ -1622,10 +1622,10 @@ test covers this: `vm-steam-fhs` runs with Spawn on. The same happens with
 Spawn on and no `apps.steam.spawn`, because the default access `none`
 refuses the check's Spawn call at the proxy (§5.1); the app matrix showed
 that dialog on Steam's first start, and the evaluation warning about
-multi-arch FHS environments with access `none` (§5.1) names Steam then. The report marks Steam
-(`CHECK: Spawn access all but Spawn is off`; with Spawn on, the `all`
-`CHECK` of §5.1), and the first bullet of
-§2.4's warning covers it. The fix is
+multi-arch FHS environments with access `none` (§5.1) names Steam then.
+The report marks Steam (`CHECK: Spawn access all but Spawn is off`; with
+Spawn on, the `all` `CHECK` of §5.1), and the first bullet of §2.4's
+warning covers it. The fix is
 `security.flatnix.spawn.interceptFlatpakPortal = true`.
 
 ## 8. Interfaces (summary; details in interfaces.md §6)

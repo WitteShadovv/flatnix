@@ -1397,7 +1397,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   inherited value. `eval-warnings` checks the multi-arch FHS warning:
   exactly one for a multi-arch FHS environment and for Steam (NixOS and
   Home Manager), none once `apps.<name>.spawn` is set (under the pname or
-  the app ID) or `spawn.defaultAccess` is not `none`.
+  the app ID), `spawn.defaultAccess` is not `none` or Spawn is off.
 
 ### 3.4 Chromium and Electron: `chromiumSandbox`
 

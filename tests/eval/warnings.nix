@@ -521,6 +521,20 @@ let
       }
       fhsSpawnInfix
     ]
+    # Spawn off: the Spawn-off warning covers it (docs/spawn.md 2.4)
+    [
+      "multi-arch FHS: Spawn off silences"
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+      }
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+        security.flatnix.spawn.enable = false;
+      }
+      fhsSpawnInfix
+    ]
     # Steam (programs.steam), keyed by its Flathub app ID
     [
       "Steam with Spawn access none by default"
