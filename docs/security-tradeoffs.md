@@ -122,17 +122,43 @@ Options are under `security.flatnix`.
   `--disable-userns`, and the app's seccomp filter is the flatnix-only
   `nsnomount` variant. It allows `clone(CLONE_NEWUSER)`, `unshare` and
   `chroot`, and keeps `mount`, `umount`, `umount2`, `pivot_root`, `setns`,
-  `clone3` and the new mount API blocked. A direct PipeWire socket grant
-  is withheld (see Default); nothing else in the sandbox changes.
+  `clone3` and the new mount API blocked. It also refuses the packet
+  filter configuration interfaces, which Flatpak's filter does not: a
+  socket of netlink protocol `NETLINK_NETFILTER` (nf_tables and the other
+  nfnetlink subsystems) fails with `EAFNOSUPPORT`, and `setsockopt` of
+  the x_tables replace and add-counters options (iptables, ip6tables,
+  arptables, ebtables) fails with `EPERM`. seccomp does not see requests
+  submitted through an io_uring ring, which can open the same socket and
+  set the same options, so the variant also refuses io_uring:
+  `io_uring_setup`, `io_uring_enter` and `io_uring_register` fail with
+  `ENOSYS`, as `clone3` does, and callers fall back to ordinary system
+  calls. A direct PipeWire socket grant is withheld (see Default);
+  nothing else in the sandbox changes.
 - **Why.** Flatpak blocks nested user namespaces for every app. flatnix
   keeps that default and never turns the option on by itself, because no
-  package signal can decide it.
+  package signal can decide it. The netfilter and io_uring rules narrow
+  what the option opens to what the sandboxes it is meant for use: none
+  of them configures packet filtering inside its namespaces or needs
+  io_uring.
 - **Risk.**
   1. More kernel attack surface. Inside its own namespaces the app holds
-     capabilities and reaches kernel code (network configuration,
-     netfilter and others) that has been a frequent source of local
-     privilege escalation bugs. The surface belongs to the whole app, not
-     only to its content processes.
+     capabilities and reaches kernel code that has been a frequent source
+     of local privilege escalation bugs. The surface belongs to the whole
+     app, not only to its content processes. The app's seccomp filter
+     refuses nfnetlink and the x_tables replace and add-counters options
+     (see What), directly and through io_uring. Every operation behind
+     those interfaces needs `CAP_NET_ADMIN`, which the app holds only in a
+     network namespace of its own, and the sandboxes the option is for
+     (Gecko's, a nested bubblewrap) set up their network namespace
+     through `NETLINK_ROUTE` alone. Other network configuration stays
+     reachable: routes, addresses, links, traffic control, xfrm, the IPVS
+     socket options and the read-only x_tables options, as does the rest
+     of the namespaced kernel code. With `multiarch` the `NETLINK_NETFILTER`
+     and x_tables rules are not in the filter: they are added like
+     Flatpak's socket family rules, which libseccomp cannot express for
+     the `socketcall()` ABI of the 32-bit architecture in the filter
+     (i386 on x86_64, 32-bit Arm on aarch64) and so leaves out for every
+     architecture (see 1.3). The io_uring rules stay.
   2. App identity. With `chroot`, a compromised app can hide or forge its
      `/.flatpak-info` towards host services that identify a directly
      connected client by `/proc/<pid>/root/.flatpak-info`. Measured for
@@ -158,10 +184,11 @@ Options are under `security.flatnix`.
   3. Spawn requests that would join the app's namespaces (`EXPOSE_PIDS`
      for zypak, `SHARE_PIDS` for relaunches such as Steam's) are refused.
      The option together with `chromiumSandbox = "zypak"` is a build error.
-- **Default.** Off for every app. When you turn it on, flatnix withholds
-  the direct PipeWire socket automatically: every grant of a PipeWire
-  socket in the runtime directory (`xdg-run/pipewire-*` or
-  `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
+- **Default.** Off for every app. The netfilter and io_uring rules come
+  with the option (GUI and CLI) and cannot be turned off on their own.
+  When you turn it on, flatnix withholds the direct PipeWire socket
+  automatically: every grant of a PipeWire socket in the runtime
+  directory (`xdg-run/pipewire-*` or `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
   `pipewire-0-manager`) that the Flathub profile, flatnix's nix-overrides
   or another generated layer makes, in any mode. A read-only grant counts
   too, because a read-only bind does not stop `connect()`. This is the
@@ -198,7 +225,15 @@ Options are under `security.flatnix`.
   compositors without `wp_security_context_v1` see the Wayland warning
   above at every start of an opted-in app. Many of these compositors do
   not read `/.flatpak-info` at all, so the warning names a possibility, not
-  a measured weakness of your compositor.
+  a measured weakness of your compositor. An opted-in app (or CLI tool,
+  8.3) that sets up packet filtering in a network namespace of its own,
+  such as a nested container runtime with its own firewall, fails at that
+  step; nothing turns the netfilter rules off. An opted-in program that
+  uses io_uring where the kernel offers it (through liburing or libuv,
+  for example) gets `ENOSYS`, the answer of a kernel without io_uring,
+  and uses ordinary system calls instead; one that cannot work without
+  io_uring, or is configured to require it, fails. Without the option
+  io_uring stays available, as in Flatpak.
 - **How to decide.** flatnix requires unprivileged user namespaces on the
   host (bubblewrap needs them, and the NixOS module refuses to build
   without them), so any unsandboxed process of your user, including an
@@ -209,12 +244,14 @@ Options are under `security.flatnix`.
   Gecko browser or mail client when you want the inner isolation, with a
   compositor that supports the security context. Leave it off if you treat
   the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a
-  shared machine). Also leave it off for Chromium and Electron apps, apps
-  that relaunch through Spawn, and any app that does not build its own
-  namespace sandbox. The option withholds a direct PipeWire socket grant
-  by itself. Granting it back in `apps.<name>.permissions` is your
-  explicit choice, and it gives a compromised app unrestricted PipeWire
-  access.
+  shared machine). A tool that must configure netfilter in a network
+  namespace of its own, or that needs io_uring, does not work with the
+  option; run it outside flatnix or without that step. Also leave it off
+  for Chromium and Electron apps, apps that relaunch through Spawn, and
+  any app that does not build its own namespace sandbox. The option
+  withholds a direct PipeWire socket grant by itself. Granting it back in
+  `apps.<name>.permissions` is your explicit choice, and it gives a
+  compromised app unrestricted PipeWire access.
   The report's `CHECK` for the option lists the grants through which the
   app reaches such a service: the `pulseaudio` socket, the `wayland`
   socket unless `wayland.securityContext = "require"`, and filesystem
@@ -247,7 +284,9 @@ Options are under `security.flatnix`.
 
   Also remove `host` or `host-root` grants from such an app. They carry
   the runtime directory along and are not withheld; the report's `CHECK`
-  lists them.
+  lists them. Keep `multiarch` off for an opted-in app that runs no 32-bit
+  code (`--disallow=multiarch`, 1.3): with it, the `NETLINK_NETFILTER`
+  and x_tables rules are not in the filter.
 
 - **Evidence.** [Firefox-based browsers](apps.md#firefox-based-browsers)
   has all of the above, with measurements; the PulseAudio socket is in its
@@ -258,7 +297,17 @@ Options are under `security.flatnix`.
   verdict on a PulseAudio client and whether it may mute a sink and record,
   for a genuine, self-declared manager, hidden and forged identity, with
   `devices=all` and `devices=dri`), `seccomp-behaviour` (probes
-  against every filter), `eval-allow-userns`. Unit tests in
+  against every filter; in a new user and network namespace the
+  `userns` and `nsnomount` variants refuse `NETLINK_NETFILTER` and the
+  x_tables options, also with the high bits of the int arguments set,
+  while `NETLINK_ROUTE`, bringing up loopback, other socket options and a
+  nested `bwrap --unshare-net` still work; they refuse the three io_uring
+  calls with `ENOSYS`, multiarch included and also through the i386 ABI,
+  so a `NETLINK_NETFILTER` socket requested through an io_uring ring
+  fails at `io_uring_setup`; the Flatpak variants are unchanged),
+  `seccomp-golden` (the 16 Flatpak filters keep their hashes),
+  `eval-allow-userns`. `vm-userns` also runs the netfilter and io_uring
+  probes in an opted-in app's sandbox. Unit tests in
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
   `test_userns_identity_grants`, `UsernsPipewireLayer`). The build error
   and `USERNS_PIPEWIRE_LAYER` are in
@@ -441,7 +490,10 @@ Options are under `security.flatnix`.
   local descriptor table, a kernel interface that every other Flatpak
   filter blocks. For a package that runs no 32-bit code, the grant only adds
   kernel attack surface. The other way round, a 32-bit program that runs
-  without the filter crashes.
+  without the filter crashes. Together with `allowUserNamespaces`
+  (1.1, 8.3), `multiarch` also drops the flatnix-only `NETLINK_NETFILTER`
+  and x_tables rules for the app's own network namespace; the io_uring
+  rules stay.
 - **Default.** The filter is on when a layer above grants it and no later
   layer removes it. Whenever it is on, the report says `CHECK` once for the
   app and names the layers that granted it, for example `granted by:
@@ -1014,7 +1066,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
-  names does not start (exit 126).
+  names does not start (exit 126). The rule composes with the Spawn rule
+  of 3.3: the option opens the DynamicLauncher interface only, so an app
+  with `dynamicLauncher = true` and Spawn access `none` reaches
+  DynamicLauncher but still gets `AccessDenied` for `Spawn` and
+  `SpawnSignal`.
 - **Why.** Defence in depth: with the portal, an app can add menu entries
   that start it again later.
 - **Risk.** With the option, the app can add menu entries that run
@@ -1036,8 +1092,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
   "an installed launcher starts the app sandboxed"); `proxy-parity` (the
-  portal rules are the only other difference from Flatpak's proxy rules
-  across the database).
+  portal rules, with the Spawn rule of 3.3, are the only other difference
+  from Flatpak's proxy rules across the database).
 
 ### 3.2 Spawn: on by default, and what happens next to Flatpak
 
@@ -1063,11 +1119,18 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   not break its build or activation, so flatnix gives way unless you choose
   otherwise. The interception is opt-in so that real Flatpak apps' Spawn
   calls never pass through `flatnix-spawn` unless you ask for it.
-- **Risk.** Spawn is new attack surface. Every flatnix app can send a
-  request, and `flatnix-spawn` parses it and identifies the caller before
-  it checks the app's Spawn access (3.3), so that code is reachable from
-  every sandbox. With `interceptFlatpakPortal`, a bug in the caller check
-  of `flatnix-spawn` would also affect real Flatpak apps' Spawn calls. When
+- **Risk.** Spawn is new attack surface: flatpak-portal's Spawn handler,
+  `flatnix-spawn`'s request parser and its caller check run on the host
+  for every request. Only apps with Spawn access `sandbox` or `all` (3.3)
+  can send one. For an app with `none`, the default, the D-Bus proxy
+  answers `Spawn` and `SpawnSignal` with `AccessDenied`, so none of that
+  code sees the request. `flatnix-spawn` checks the access again, as a
+  second layer. An app with `--socket=session-bus` has no proxy and can
+  reach Spawn whatever its access; there only `flatnix-spawn`'s check
+  applies, after it has parsed the request. flatnix never takes that grant
+  from Flathub (4.3). With `interceptFlatpakPortal`, a bug in the caller
+  check of `flatnix-spawn` would also affect real Flatpak apps' Spawn
+  calls. When
   flatnix gives way, flatnix apps that need Spawn lose it: zypak apps
   cannot start their renderers, Steam cannot start games, and the Chromium
   defaults change (3.4).
@@ -1096,7 +1159,16 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 ### 3.3 Spawn access: `none` by default, `all` for relaunches (Steam)
 
 - **What.** flatnix gives each app a Spawn access level:
-  - `none`: requests are refused (exit 125).
+  - `none`: the app cannot call Spawn. The D-Bus proxy answers `Spawn` and
+    `SpawnSignal` with `org.freedesktop.DBus.Error.AccessDenied`. The rest
+    of the Flatpak portal stays reachable: its `version` and `supports`
+    properties, which zypak and pressure-vessel read before they try
+    Spawn, and `CreateUpdateMonitor`. A session-bus `talk` or
+    `own` grant that covers `org.freedesktop.portal.Flatpak` (exactly or
+    through a wildcard such as `org.freedesktop.portal.*`) is lowered to
+    `see` with a warning at launch, and an app ID that covers the name
+    does not start (exit 126). No app in the Flathub database has such a
+    grant.
   - `sandbox`: sub-sandboxes, each strictly narrower than the caller: no
     home, no app data, no D-Bus, and only the display, sound and devices
     the caller has and asks for.
@@ -1114,9 +1186,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   and reaches more new code. It also lets a process that confined itself
   (a renderer, a sub-process with its own seccomp filter) start an
   unconfined copy of the app. `sandbox` is safe by construction but
-  exposes the sub-sandbox code.
-- **Default.** `spawn.defaultAccess = "none"`. Every widening shows up
-  where you look for it:
+  exposes the sub-sandbox code, and with `sandbox` or `all` the request
+  reaches flatpak-portal and `flatnix-spawn` before the access check.
+  With `none` the request stops at the D-Bus proxy.
+- **Default.** `spawn.defaultAccess = "none"`: an app without
+  `apps.<name>.spawn` cannot reach Spawn or SpawnSignal through its D-Bus
+  proxy. Every widening shows up where you look for it:
   - The report marks each app whose `apps.<name>.spawn` is `all` with
     `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch
     itself with a /usr and /app of its choosing; a sub-process that
@@ -1141,12 +1216,14 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - Access that `apps.<name>.spawn` sets while Spawn is off gets its own
     `CHECK` (3.2); the two lines above appear only while Spawn is on.
 - **Who is affected.** Steam needs `all`: the Steam Linux Runtime,
-  pressure-vessel and Steam's start-up check relaunch Steam. A refused
-  relaunch exits 125 with an error that names `apps.<name>.spawn = "all"`.
-  With the recommended configuration Steam's report line has the `all`
-  `CHECK`; that is expected. Apps that call `flatpak-spawn --sandbox` need
-  `sandbox`. Nothing changes at run time: these are report lines and one
-  warning.
+  pressure-vessel and Steam's start-up check relaunch Steam. With
+  `sandbox`, a refused relaunch exits 125 with an error that names
+  `apps.<name>.spawn = "all"`. With `none` there is no such hint: the app
+  reports a D-Bus error, `org.freedesktop.DBus.Error.AccessDenied` on
+  `org.freedesktop.portal.Flatpak.Spawn`. That error means the app needs
+  `apps.<name>.spawn`. With the recommended configuration Steam's report
+  line has the `all` `CHECK`; that is expected. Apps that call
+  `flatpak-spawn --sandbox` need `sandbox`.
 - **How to decide.** Grant per app the lowest level that works.
   `defaultAccess = "sandbox"` or `"all"` moves every app towards Flatpak's
   behaviour. Read every `all` `CHECK` in the report as a list of the apps
@@ -1155,13 +1232,23 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   needs `SHARE_PIDS` relaunches (Steam): those relaunches are refused.
 - **Recommended.** `security.flatnix.apps.steam.spawn = "all";` and nothing
   else unless an app asks for it. Keep `spawn.defaultAccess = "none"`.
-- **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what),
-  [§5.8](spawn.md#58-process-and-pid-namespaces).
-  Checks: `vm-spawn` ("spawn = none: refused with 125; spawn = sandbox
-  cannot relaunch", "sandbox mode: narrower than the caller", "a
-  sub-sandbox record has spawn = none"), `vm-steam-fhs`. Unit tests in
-  `launcher/src/spawn/policy.rs` and, for the pid-namespace refusal,
-  `userns_apps_refuse_joined_sub_instances` in `launcher/src/run/sub.rs`.
+- **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what);
+  [architecture.md §6.7](architecture.md#67-d-bus-proxy). Checks:
+  `vm-spawn` ("spawn = none: the proxy refuses Spawn and SpawnSignal;
+  spawn = sandbox cannot relaunch", "sandbox mode: narrower than the
+  caller", "a sub-sandbox record has spawn = none"), `vm-steam-fhs`. Unit
+  tests in `launcher/src/spawn/policy.rs`, in `launcher/src/run/proxy.rs`
+  (`spawn_none_denies_spawn_at_the_proxy`,
+  `spawn_none_lowers_grants_covering_the_flatpak_portal`,
+  `app_id_covering_the_flatpak_portal_is_refused_without_spawn`,
+  `portal_grant_warning_names_every_option`) and in
+  `launcher/src/profile.rs` (`spawn_access_absent_is_none`), and the
+  dry-run launches of `launcher/tests/run_refusals_cli.rs`
+  (`spawn_access_reaches_the_proxy`, `portal_grant_warning_names_every_option`).
+  `proxy-parity` lists the Spawn rule as an intended difference from
+  Flatpak's proxy rules for every app in the database; the
+  pid-namespace refusal: `userns_apps_refuse_joined_sub_instances` in
+  `launcher/src/run/sub.rs`.
   `test_report_spawn_access` and `test_report_spawn_header` in
   `lib/tests/test_mkprofile.py` check the report lines: the `all` `CHECK`
   only for `apps.<name>.spawn`, none for zypak apps, for `sandbox`, for
@@ -2064,7 +2151,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `/usr`. `x11 = "flatpak"` gives it X11, with the input of the other X11
   clients.
 - **Default.** Sandboxed, without the two settings. Steam's start-up check
-  then fails.
+  then fails. With the default Spawn access `none`, its Spawn calls get
+  `org.freedesktop.DBus.Error.AccessDenied` from the D-Bus proxy (3.3).
 - **Who is affected.** Steam users.
 - **How to decide.** If you use Steam, set both. Without Spawn (next to
   Flatpak without `interceptFlatpakPortal`), Steam stays sandboxed but
@@ -2158,11 +2246,15 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 | `network` | off | the host network namespace: anything reachable, loopback services included; abstract sockets only where Landlock is not used |
 | `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs |
 | `portals` | off | a session bus filtered to the desktop portals |
-| `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Prefer turning the tool's own sandbox off |
+| `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Packet filter configuration stays refused (`NETLINK_NETFILTER`, the x_tables socket options; not with `multiarch`), and so does io_uring (`ENOSYS`), so a tool that sets up a firewall in its own network namespace fails at that step and one that needs io_uring fails. Prefer turning the tool's own sandbox off |
 | `binds`, `inheritPath`, `permissions` | none | what you grant; a bound configuration file is readable with any token in it |
 
 Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes). Checks:
-`vm-cli-grants`, `eval-cli`.
+`vm-cli-grants` (with `allowUserNamespaces`: a nested bubblewrap, also
+with `--unshare-net`, runs; `NETLINK_NETFILTER` and
+`IPT_SO_SET_REPLACE` are refused in the tool's own network namespace, and
+`io_uring_setup` fails with `ENOSYS`),
+`seccomp-behaviour`, `eval-cli`.
 
 ### 8.4 An unsandboxed copy earlier on `PATH`
 

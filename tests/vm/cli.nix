@@ -760,6 +760,10 @@ in
                   ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
                   ["syscalls"],
                   ["run", "sh", "-c", f"unshare -Ur sh -c 'mount -o remount,rw {P}/.git/config 2>&1; echo x >> {P}/.git/config' 2>&1; echo rc=$?"],
+                  # a nested bwrap with its own network namespace (loopback
+                  # set up through NETLINK_ROUTE)
+                  ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "true"],
+                  ["netfilter"],
               ])
               soft(r[0][0] == 0, f"unshare -U: {r[0]}")
               soft(r[1][0] == 0, f"nested bwrap: {r[1]}")
@@ -768,6 +772,11 @@ in
               # works on this kernel (no mount_too_revealing refusal)
               soft(r[2][0] == 0, f"nested bwrap --proc: {r[2]}")
               soft(r[3].get("setns") == "EPERM" and r[3].get("clone3") == "ENOSYS", f"setns/clone3: {r[3]}")
+              soft(r[5][0] == 0, f"nested bwrap --unshare-net: {r[5]}")
+              # the userns filter refuses netfilter configuration in the
+              # tool's own network namespace, and io_uring
+              soft(r[6] == {"nl_netfilter": "EAFNOSUPPORT", "nl_route": "OK", "ipt_replace": "EPERM",
+                            "io_uring": "ENOSYS"}, f"netfilter: {r[6]}")
               soft(sh(f"md5sum {PROTECTED}") == cfg_before,
                    f"a nested namespace made the protected config writable: {r[4]}")
               (d,) = ops("agent", P, [["syscalls"]])

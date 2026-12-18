@@ -259,6 +259,25 @@ The first release (v1). Everything below is new.
     `allowUserNamespaces = true` alone
     ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
     lib tests `userns-pipewire-*`).
+  - The flatnix-only `nsnomount` and `userns` seccomp variants (GUI apps
+    and CLI sandboxes with `allowUserNamespaces`) refuse netfilter
+    configuration in the app's own network namespace:
+    `socket(AF_NETLINK, *, NETLINK_NETFILTER)` fails with `EAFNOSUPPORT`,
+    and `setsockopt` of the x_tables replace and add-counters options
+    (iptables, ip6tables, arptables, ebtables) with `EPERM`. Arguments are
+    compared on their low 32 bits. `NETLINK_ROUTE`, other socket options,
+    Gecko's content-process namespaces and a nested
+    `bwrap --unshare-net` keep working. A tool that sets up a firewall in
+    a network namespace of its own fails at that step. With `multiarch`
+    the rules are left out, like Flatpak's socket family rules. seccomp
+    does not see requests submitted through an io_uring ring, so these
+    variants also refuse `io_uring_setup`, `io_uring_enter` and
+    `io_uring_register` with `ENOSYS`, also with `multiarch`; programs
+    fall back to ordinary system calls, and one that requires io_uring
+    fails. The 16
+    Flatpak filters are unchanged ([security trade-offs](docs/security-tradeoffs.md)
+    1.1 and 8.3, [seccomp/README.md](seccomp/README.md);
+    `seccomp-behaviour`, `seccomp-golden`, `vm-userns`, `vm-cli-grants`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
@@ -625,8 +644,9 @@ The first release (v1). Everything below is new.
     interfaces without `org.freedesktop.portal.DynamicLauncher`, plus the
     standard `Properties`, `Introspectable` and `Peer` interfaces so that
     version discovery keeps working. It keeps `*` for the other portal
-    services (documents, Flatpak, input methods, search). Calls to the
-    DynamicLauncher interface get `AccessDenied`.
+    services (documents, input methods, search, and the Flatpak portal for
+    apps with Spawn access). Calls to the DynamicLauncher interface get
+    `AccessDenied`.
   - Without the option, a session-bus `talk` or `own` grant that covers a
     name of the portal's connection (`org.freedesktop.portal.Desktop`,
     `org.freedesktop.background.Monitor`, or a wildcard over them) is
@@ -940,6 +960,18 @@ Hardening against hostile packages:
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
+- Apps with Spawn access `none` (the default) cannot reach Spawn at all:
+  the session-bus proxy answers `org.freedesktop.portal.Flatpak.Spawn` and
+  `SpawnSignal` with `AccessDenied`, so neither flatpak-portal's Spawn
+  handler nor `flatnix-spawn` sees their requests. The portal's `version`
+  and `supports` properties and `CreateUpdateMonitor` stay reachable. A
+  session-bus `talk` or `own` grant that covers the Flatpak portal's name
+  is lowered to `see` for these apps, and an app ID that covers it is
+  refused. Such an app now reports a D-Bus `AccessDenied` error instead of
+  exit status 125 from `flatnix-spawn`; the fix is still
+  `apps.<name>.spawn`. A grant or app ID that covers both the desktop
+  portal and the Flatpak portal gets a warning or error that names both
+  `dynamicLauncher` and `spawn`.
 - TCP X displays: at start the launcher reads the host's TCP tables and
   warns when something listens on an X11 port (6000 to 6063) and the app
   shares the network but is not granted X11, under every `x11` mode. It
