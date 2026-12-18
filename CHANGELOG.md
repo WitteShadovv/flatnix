@@ -720,9 +720,25 @@ The first release (v1). Everything below is new.
   data in `~/.var/app/<old ID>` moves to the new ID at its first launch,
   with a symlink left behind, as Flatpak does.
   Data of an installed Flatpak with the old ID is left alone.
+- The database refresh verifies Flathub's signature: `db/scrape.py` checks
+  `summary.idx` against `summary.idx.sig` with `gpgv` and Flathub's key,
+  pinned in `db/flathub.gpg`, and writes nothing unless a good signature by
+  that key matches. A summary signed before the checked-in database's is
+  refused. The subsummaries, which carry every app's permissions, are
+  checked against their sha256 in the signed `summary.idx`. The pinned
+  copy of the key expires on 2027-06-14; from then on the refresh fails
+  until the pin is updated, and a new primary key or signing subkey fails
+  it at once. The weekly workflow's `pinned-key` job fails from 60 days
+  before the expiry (`db/README.md`, "The signing key").
+- `db/update.sh --validate` cross-checks every app that was added, or whose
+  entry changed in any field or commit, with `flatpak remote-info`, on top
+  of the fixed and random sample, in a throwaway Flatpak installation that adds
+  Flathub with the pinned key. More than `--validate-max` (default 2000)
+  changed app refs fail the refresh. The refresh pull request and the
+  validation take their list of changes from the same `db/changes.py`.
 - `db/README.md` states what is verified about the downloaded Flathub
-  data: `summary.idx` is not signature-checked and the AppStream objects
-  are not checksummed.
+  data. The AppStream objects behind the desktop-ID index are not
+  checksummed yet.
 - `just check-aliases` (`db/check_aliases.py`) checks the alias table
   `lib/data/aliases.json` against Flathub (targets that are gone, end of
   life or renamed) and the locked nixpkgs (pnames, desktop files and
@@ -854,14 +870,17 @@ Hardening against hostile packages:
   `X-KDE-ShowIfDBusCall`, `X-KDE-SubstituteUID`, `ShowIfTrue`, `ExecuteAs`
   and kglobalaccel's default shortcuts are dropped. Every launch file of
   the package is checked: links into other store paths, any case of the
-  suffix (`upper.DESKTOP`) and service menus at the top of
-  `share/kservices5` (`ServiceTypes=KonqPopupMenu/Plugin`). A kglobalaccel
+  suffix (`upper.DESKTOP`), every `*.desktop` and `*.protocol` file below
+  `share/kservices5` at any depth (KConfig decodes escapes there, so a file
+  is not judged by its text), and files whose action starts the program of
+  an app left unsandboxed (`enable = false`). A kglobalaccel
   component must be named after the app ID or one of its desktop IDs
   ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
 - Links out of the store in a sandboxed package's `bin/`, `sbin/`, `etc/`,
-  `lib/` and `share/` are removed from the wrapper: host programs would
-  read whatever is there after the build, for example a service-menu or
-  autostart directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
+  `lib/` and `share/` are removed from the wrapper, at any depth and
+  resolved as the kernel resolves them: host programs would read whatever
+  is there after the build, for example a service-menu or autostart
+  directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
   ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
   `etc/xdg/vulkan`), OpenXR API layers (`share/openxr/1/api_layers`,
@@ -870,7 +889,8 @@ Hardening against hostile packages:
   (`share/plasma`), Nemo actions, search helpers and extensions
   (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
   desklets and extensions (`share/cinnamon`) of a sandboxed package are
-  not exported: host programs load them from every profile
+  not exported, also when they are linked from a joined plugin package:
+  host programs load them from every profile
   ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
@@ -1093,3 +1113,28 @@ Hardening against hostile packages:
   `.dbus-proxy` directories, which `--filesystem=host` masks and a bind
   does not. The documentation already listed `/` as refused
   ([configuration.md, Extra binds](docs/configuration.md#extra-binds)).
+- `fhs.enable = false` gives an evaluation warning on NixOS and in Home
+  Manager that names every FHS (`buildFHSEnv`) package in
+  `environment.systemPackages`, `users.users.*.packages` or
+  `home.packages` that it leaves unsandboxed, Steam included. Packages in `exclude` or with `flatnixSkip`
+  are not named. The documentation recommends a per-package `exclude`
+  instead ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied);
+  check: `eval-fhs-disabled`).
+- The FHS and Steam trade-offs are complete. 7.1 says which package
+  settings FHS mode does not read (`unshare*`, `privateTmp`,
+  `dieWithParent`, `chdirToPwd`), which nixpkgs packages are multi-arch
+  (examples),
+  why no socket-family filter holds while the 32-bit ABI is allowed, and
+  that a wrongly removed `multiarch` shows as `SIGSYS`. 7.2 lists Steam's
+  full Flathub grant set (`devel`, `multiarch`, `bluetooth`,
+  `per-app-dev-shm`, `shared=ipc`, the filesystem and bus grants), the
+  loss of Landlock's abstract-socket scope with `x11 = "flatpak"` and the
+  network, and that `steam-run` stays unsandboxed. The library advice
+  changed: a library the sandboxed Steam can write must not be used by an
+  unsandboxed Steam, because the sandboxed Steam installs games, Proton
+  and the Steam Linux Runtime into it, and that includes libraries on
+  `/mnt` and `/media`. A library under your home that only the sandboxed
+  Steam uses is granted by its folder, such as
+  `~/.local/share/Steam/steamapps`, never the whole `~/.local/share/Steam`,
+  which also holds the host's Steam client
+  ([security-tradeoffs.md 7.2](docs/security-tradeoffs.md#72-steam)).

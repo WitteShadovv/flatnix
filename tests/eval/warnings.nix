@@ -5,6 +5,9 @@
 # and none once its trigger is removed (the base system has no warnings at
 # all, see eval-nixos). Home Manager: the stub here, the real Home Manager
 # in tests/eval/home-manager.nix. Imported by tests/flake-checks.nix.
+#
+# eval-fhs-disabled: the warning for `fhs.enable = false`, which names the
+# FHS packages it leaves unsandboxed (docs/security-tradeoffs.md 7.1).
 {
   pkgs,
   mkSystem,
@@ -202,6 +205,100 @@ let
   }) hmCases;
   hmWrong = lib.filter (r: r.with' != 1 || r.without != 0) hmResults;
   json = builtins.toJSON;
+
+  # ------------------------------------------------------- FHS mode off
+  # `fhs.enable = false` passes every buildFHSEnv package through
+  # unsandboxed (docs/security-tradeoffs.md 7.1). Exactly one warning names
+  # them; `exclude` and flatnixSkip packages are never wrapped and so not
+  # named; with FHS mode on there is none.
+  fhsPlain = pkgs.buildFHSEnv {
+    name = "flatnix-eval-fhs";
+    runScript = pkgs.writeShellScript "flatnix-eval-fhs-run" ''exec "$@"'';
+  };
+  # The shared package set refuses unfree packages, and the warnings read
+  # the wrappers' drvPaths (rawReferences). Steam is never built here, so
+  # its licence is replaced in this package set instead of evaluating a
+  # second nixpkgs with an unfree exception (CONTRIBUTING.md, "Evaluation
+  # cost").
+  steamModule = {
+    programs.steam = {
+      enable = true;
+      package = pkgs.steam.override {
+        steam-unwrapped = pkgs.steam-unwrapped.overrideAttrs (o: {
+          meta = o.meta // {
+            license = lib.licenses.free;
+          };
+        });
+      };
+    };
+  };
+  fhsInfix = "`fhs.enable = false`";
+  fhsWarnings = ws: lib.filter (lib.hasInfix fhsInfix) ws;
+  # the names line of the one warning, or null
+  fhsNames =
+    ws:
+    let
+      w = fhsWarnings ws;
+      m = builtins.match ".*UNSANDBOXED:\n  ([^\n]*)\n.*" (builtins.head w);
+    in
+    if builtins.length w == 1 && m != null then builtins.head m else null;
+  fhsOff =
+    extra:
+    on {
+      imports = [ extra ];
+      security.flatnix.fhs.enable = false;
+    };
+  fhsCases = {
+    nixos-off = fhsNames (fhsOff { environment.systemPackages = [ fhsPlain ]; }).config.warnings;
+    nixos-excluded =
+      fhsWarnings
+        (fhsOff {
+          environment.systemPackages = [ fhsPlain ];
+          security.flatnix.exclude = [ "flatnix-eval-fhs" ];
+        }).config.warnings;
+    nixos-skipped =
+      fhsWarnings
+        (fhsOff { environment.systemPackages = [ (fhsPlain // { flatnixSkip = true; }) ]; })
+        .config.warnings;
+    nixos-on = fhsWarnings (on { environment.systemPackages = [ fhsPlain ]; }).config.warnings;
+    hm-off = fhsNames (hm {
+      security.flatnix.fhs.enable = false;
+      home.packages = [ fhsPlain ];
+    });
+    hm-excluded = fhsWarnings (hm {
+      security.flatnix.fhs.enable = false;
+      security.flatnix.exclude = [ "flatnix-eval-fhs" ];
+      home.packages = [ fhsPlain ];
+    });
+    hm-on = fhsWarnings (hm {
+      home.packages = [ fhsPlain ];
+    });
+  }
+  # programs.steam needs the i686 package set (enable32Bit). steam-run, which
+  # it also installs, is a built-in exclude and stays unwrapped either way.
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+    steam-off = fhsNames (fhsOff steamModule).config.warnings;
+    steam-excluded =
+      fhsWarnings
+        (fhsOff {
+          imports = [ steamModule ];
+          security.flatnix.exclude = [ "steam" ];
+        }).config.warnings;
+  };
+  fhsExpected = {
+    nixos-off = "flatnix-eval-fhs";
+    nixos-excluded = [ ];
+    nixos-skipped = [ ];
+    nixos-on = [ ];
+    hm-off = "flatnix-eval-fhs";
+    hm-excluded = [ ];
+    hm-on = [ ];
+  }
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+    steam-off = "steam";
+    steam-excluded = [ ];
+  };
+  fhsWrong = lib.filterAttrs (n: v: v != fhsExpected.${n}) fhsCases;
 in
 {
   eval-warnings =
@@ -220,4 +317,8 @@ in
       (byName unsandboxed "swayimg").flatnixSpec.policy == "unsandboxed"
     ) "eval-warnings: defaultPolicy does not reach the wrapper spec";
     evalCheck "eval-warnings" (json (results ++ hmResults));
+
+  eval-fhs-disabled =
+    assert lib.assertMsg (fhsWrong == { }) "eval-fhs-disabled: ${json fhsWrong}";
+    evalCheck "eval-fhs-disabled" (json fhsCases);
 }

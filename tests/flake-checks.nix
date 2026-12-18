@@ -263,7 +263,13 @@ in
   inherit (p) flathub-db;
   db-units =
     pkgs.runCommand "flatnix-db-units"
-      { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ]; }
+      {
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
+          # test_provenance.py: throwaway keys (gpg) and the scraper's gpgv
+          pkgs.gnupg
+        ];
+      }
       ''
         cp -r ${
           lib.fileset.toSource {
@@ -272,7 +278,12 @@ in
               (root + "/db/scrape.py")
               (root + "/db/gvariant.py")
               (root + "/db/check_aliases.py")
+              (root + "/db/changes.py")
+              (root + "/db/update.sh")
+              (root + "/db/flathub.gpg")
               (root + "/db/tests/test_units.py")
+              (root + "/db/tests/test_provenance.py")
+              (root + "/db/tests/validate.py")
               (root + "/db/tests/check_glib.py")
               (root + "/db/tests/fixtures")
               (root + "/db/tests/test_check_aliases.py")
@@ -291,6 +302,9 @@ in
         # db/check_aliases.py (lib/data/aliases.json against Flathub and
         # nixpkgs), with fixtures and no network
         python3 -I -B db/tests/test_check_aliases.py 2>&1 | tee -a $out
+        # the summary's signature (throwaway keys and Flathub's pinned one),
+        # the change set and update.sh --validate (offline)
+        python3 -I -B db/tests/test_provenance.py 2>&1 | tee -a $out
       '';
   # Cross-file consistency of the vendored DB and the curated lib/data.
   db-consistency =

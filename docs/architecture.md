@@ -394,7 +394,7 @@ The flake checks (`nix flake check`; how to run them is in
 | seccomp | `seccomp-filters`, `seccomp-behaviour` (every filter under `bwrap`), `seccomp-sanitizers` |
 | Flathub database | `flathub-db`, `db-units`, `db-consistency` |
 | profiles and wrapper builder | `profile-schema` (the examples validate against the JSON Schema), `lib-tests` (the wrapper-builder suite: real wrappers of several apps, each profile accepted by `flatnix-run --check-profile`), `report-user-home-grants`, `app-index`, `flatpak-shim-index` |
-| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version` |
+| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
 | consumer system | `consumer` (a minimal NixOS system using the module builds) |
@@ -1209,14 +1209,28 @@ symlink is replaced by the file).
   desklets and extensions (`share/cinnamon`, loaded by the Cinnamon
   shell). Other files under `share/vulkan` (the registry) and
   `share/openxr` (runtime manifests, used only when selected) stay. Files
-  of excluded or passthrough members of an aggregate stay. Each removed
-  tree is listed in `swept` and `match.dropped`.
+  of excluded or passthrough members of an aggregate stay. A file linked
+  from a store path that no group claims (the `symlinkJoin` layout of an
+  app joined with a plugin package) counts as the package's own and is
+  removed too: a Vulkan layer of such a plugin is not exported. A tree
+  shared with excluded or passthrough members is removed file by file, at
+  any depth. Each removed tree is listed in `swept` and `match.dropped`.
 * **Links out of the store** are removed for sandboxed groups. In `bin/`,
   `sbin/`, `etc/`, `lib/` and `share/` (and these directories
-  themselves), down to eight levels, every symlink that leaves the store
-  on any hop is removed, a directory link with everything under it: for
-  example `share/kio/servicemenus -> /run/user/1000/app/<appId>/menus`,
-  `etc/xdg/autostart -> ...` or `bin/helper -> ...`. What such a link
+  themselves), at any depth, every symlink that leaves the store on any
+  hop is removed, a directory link with everything under it: for example
+  `share/kio/servicemenus -> /run/user/1000/app/<appId>/menus`,
+  `etc/xdg/autostart -> ...` or `bin/helper -> ...`. A link is resolved
+  the way the kernel resolves it, one component at a time, each link
+  followed before the `..` after it is applied: every path on the way
+  counts, the links its target passes through included, wherever they
+  are in the package. So `share/kglobalaccel -> ../s/../../<hash>-x/kga`,
+  whose text reduces to a store path, is removed when `s` leads out of
+  the store. Passing through the store directory and its parents does not
+  count; a link loop counts as leaving. A directory link back to a
+  directory above it is not entered again (what is below it is checked
+  from there); the build fails past two million entries in one tree, so
+  directory links that multiply the paths cannot stall it. What such a link
   points at is decided after the build, by the host or by the app itself,
   which may write `$XDG_RUNTIME_DIR/app/<appId>` (6a). Host programs would
   read it from the profile without any of the sanitising in this section.
@@ -1234,15 +1248,25 @@ symlink is replaced by the file).
   `[Desktop Entry]` group cannot keep an unwrapped `Exec` that GLib would
   run.
 * **Other launch points**: KDE service menus (`share/kio/servicemenus`,
-  read by KIO 6; `share/kservices5/*.desktop` whose `ServiceTypes` or
-  `X-KDE-ServiceTypes` name `KonqPopupMenu/Plugin`, read by KIO 6 at the
-  top level of that directory; `share/kservices5/ServiceMenus`, read by
-  KDE Frameworks 5; `share/kservices6/ServiceMenus`), file-manager actions
+  read by KIO 6; `share/kservices5`, whose top-level `*.desktop` files
+  KIO 6 reads as service menus when their `ServiceTypes` names
+  `KonqPopupMenu/Plugin`, and in every directory of which KDE Frameworks 5
+  finds service files through ksycoca, `ServiceMenus` included;
+  `share/kservices6/ServiceMenus`, which no current reader uses and is
+  checked all the same), file-manager actions
   (`share/file-manager/actions`), contractor files (`share/contractor`)
   and kglobalaccel components (`share/kglobalaccel`, whose `Exec`
   kglobalacceld runs on a global shortcut). The suffix (`.desktop`,
-  `.contract`) matches in any case, as KIO's file filter does. Every such
-  file of a sandboxed package fails closed. It keeps only the keys of its
+  `.contract`) matches in any case, as KIO's file filter does. Below
+  `share/kservices5` every `*.desktop` file, at any depth, counts as a
+  service menu: whether KConfig reads one as a menu depends on how it
+  decodes the file (`\xNN` escapes in keys and values, its whitespace
+  rules, the whole file at any size), so flatnix does not try to tell.
+  Other KF5 service files there (KParts, KCMs) have no action that starts
+  the app and are removed, and so are KIO worker descriptions
+  (`*.protocol`), whose `exec` names a library that KF5 programs load.
+  Flatpak exports none of `share/kservices5`. Every such file of a
+  sandboxed package fails closed. It keeps only the keys of its
   format (5.4.1). Each action whose `Exec` starts one of the group's programs is routed through the
   launcher with file forwarding. Every other action is removed, together
   with its name in `Actions=` or `Profiles=`, and listed in
@@ -1259,8 +1283,11 @@ symlink is replaced by the file).
   other actions; only the actions that start the group's programs are
   rewritten. Every other launch file counts as the sandboxed package's
   own, a link into a store path no group claims included, also when none
-  of its actions starts the app (it is then removed); files of excluded
-  members stay as they are. A launch file that links out of the store is
+  of its actions starts the app (it is then removed), and also when an
+  action starts a passthrough member's program: such an action does not
+  make the file that member's. Files of excluded members, and a
+  passthrough member's own files that start no sandboxed program, stay
+  as they are. A launch file that links out of the store is
   removed with the other links out of the store (above). A final
   fail-closed sweep over small text files in `share/`,
   `etc/` and `lib/**/native-messaging-hosts` removes anything with an
@@ -1438,9 +1465,9 @@ false`, which also gives up the sandbox):
 | MIME `<magic>` removed, glob weight 5, generated database removed (as Flatpak); `<root-XML>` and `<treemagic>` removed too (stricter) | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing or XML root matching: their files are recognised by name pattern only | keep it | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
 | search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | every shell search sends the typed text to the app | on | GNOME users: enable the app in Settings, Search (once) | keep it, as Flatpak | `test_search_provider`, `ExportPlan.test_search_providers` |
 | KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one | on | KDE users of apps whose plugin file is not named after the app ID or an owned name: no KRunner plugin; enable kept plugins in KRunner's settings if they are off | keep it, as Flatpak | `ExportPlan.test_krunner` |
-| other launch points: key allowlist per format, only actions that start the app, file removed when none is left, every launch file of the package checked (links into other store paths, any suffix case, KF5 service menus at the top of `share/kservices5`) | a service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`), runs it as another user, or makes the file manager call D-Bus or run a command each time it shows the menu; a kglobalaccel component runs a host command on a global shortcut | on | packages whose menus run programs other than the app: those actions are gone (`match.dropped` names each); file-manager menus (`Type=Menu`) are gone; kglobalaccel components of sandboxed apps have no default shortcut (assign one in System Settings, Shortcuts) | keep it; Flatpak exports none of these files | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`, `test_launch_file_edge_cases`; `LaunchDiscovery`; lib check `export-sanitisation` |
+| other launch points: key allowlist per format, only actions that start the app, file removed when none is left, every launch file of the package checked (links into other store paths, any suffix case, every `*.desktop` and `*.protocol` file below `share/kservices5`, files whose action starts a passthrough member) | a service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`), runs it as another user, or makes the file manager call D-Bus or run a command each time it shows the menu; a kglobalaccel component runs a host command on a global shortcut | on | packages whose menus run programs other than the app: those actions are gone (`match.dropped` names each); file-manager menus (`Type=Menu`) are gone; KF5 service files in `share/kservices5` other than service menus that start the app (KParts, KCMs, KIO worker descriptions) are gone for host programs, the app keeps them; kglobalaccel components of sandboxed apps have no default shortcut (assign one in System Settings, Shortcuts) | keep it; Flatpak exports none of these files | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`, `test_launch_file_edge_cases`; `LaunchDiscovery`; lib check `export-sanitisation` |
 | kglobalaccel component named after the app ID or a desktop ID | a component under another app's name (`org.kde.konsole.desktop`) comes first on `XDG_DATA_DIRS` and receives the shortcuts the user gave that app, which then start the sandboxed app instead (for example a look-alike terminal) | on | sandboxed apps whose component file has another name: no global shortcuts from it (KDE's own apps name it after their desktop ID) | keep it | `ExportPlan.test_kglobalaccel_component_is_named_after_the_app`; lib check `export-sanitisation` |
-| links out of the store removed (`bin/`, `sbin/`, `etc/`, `lib/`, `share/`) | the target is chosen after the build, also by the app through `$XDG_RUNTIME_DIR/app/<appId>`; host programs read it unsanitised (service menus, autostart entries, programs on `PATH`) | on | packages that link a file or directory of these trees to a path outside the store (`/run`, `/etc`, `/var`): the link is missing from the profile; the app keeps it | keep it; if a host program needs such a link, create it in your own configuration | `LaunchDiscovery.test_links_outside_the_store_are_removed`; lib check `export-links-outside-store` |
+| links out of the store removed (`bin/`, `sbin/`, `etc/`, `lib/`, `share/`) | the target is chosen after the build, also by the app through `$XDG_RUNTIME_DIR/app/<appId>`; host programs read it unsanitised (service menus, autostart entries, programs on `PATH`) | on | packages that link a file or directory of these trees to a path outside the store (`/run`, `/etc`, `/var`): the link is missing from the profile; the app keeps it | keep it; if a host program needs such a link, create it in your own configuration | `LaunchDiscovery.test_links_outside_the_store_are_removed`, `test_links_are_followed_before_dotdot`, `test_links_at_any_depth_and_in_loops`; lib check `export-links-outside-store` |
 | strict parsing, malformed files removed | a file read one way by flatnix and another way by the host | on | packages with malformed key files or MIME XML (rare): that file is missing | keep it; report the malformed file upstream | `test_parser_differentials`, `test_malformed_refused` |
 
 ### 5.5 Propagated user-env packages
