@@ -54,10 +54,10 @@ confines more. Flatpak is stronger in these places:
   ([What stays unsandboxed](#what-stays-unsandboxed)).
 - **Export filtering.** flatnix applies Flatpak's key allowlists, MIME
   rewriting and search-provider rules. It does not filter exported icons,
-  MIME packages and metainfo by app-ID prefix. It rewrites other launch
-  points (KDE service menus, file-manager actions, contractor files)
-  through the launcher but does not key-filter them; Flatpak exports none
-  of them.
+  MIME packages and metainfo by app-ID prefix. It exports other launch
+  points (KDE service menus, file-manager actions, contractor files,
+  kglobalaccel components), key-filtered and with only the actions that
+  start the app; Flatpak exports none of them.
 - **Spawn next to a system Flatpak.** With `services.flatpak.enable`,
   Spawn for flatnix apps is off unless you set
   `spawn.interceptFlatpakPortal`. Without Spawn, Chromium's own sandbox
@@ -131,8 +131,8 @@ model and its invariants.
   from `WAYLAND_SOCKET` into the sandbox, as in Flatpak
   ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - Broad grants. `filesystems=host` and `host-root` expose the raw session
-  bus and Wayland sockets, as in Flatpak
-  ([below](#filesystemshost-and-host-root)).
+  bus and the compositor, PipeWire and PulseAudio sockets, read-only too,
+  as in Flatpak ([below](#filesystemshost-and-host-root)).
 
 ## Stricter than Flatpak
 
@@ -341,10 +341,12 @@ has the entry.
 
 ### `filesystems=host` and `host-root`
 
-These grants expose the raw session bus and Wayland sockets in your
-runtime directory, as in Flatpak. An app with these permissions is not
-meaningfully sandboxed. flatnix masks only its own and Flatpak's
-bookkeeping directories there.
+These grants expose your runtime directory under `/run/host/root`, as in
+Flatpak: the raw session bus and the compositor's Wayland and IPC, PipeWire
+and PulseAudio sockets. `:ro` does not help, because `connect()` works on
+a read-only bind. An app with these permissions is not meaningfully
+sandboxed, and the report says so with a `CHECK`. flatnix masks only its
+own and Flatpak's bookkeeping directories there.
 [Trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root)
 has the entry.
 
@@ -362,6 +364,7 @@ flatnix limits what a package can get by declaring it:
     `org.freedesktop.systemd1` on the session bus;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - docker, podman and libvirt sockets;
+  - Hyprland's, sway's, niri's and i3's IPC sockets, read-only ones too;
   - write access to autostart, systemd, D-Bus service, `~/.local/bin` or
     shell and session start-up locations, or to a directory between one of
     them and its base directory (such as `xdg-config/systemd`).
@@ -653,7 +656,7 @@ Abbreviations in the Evidence column:
 | export name filter (app-ID prefix) | yes | PARTIAL | Desktop IDs are kept so that favourites keep working. Icons, MIME packages and metainfo are mirrored without a name filter. Every shipped Exec still runs sandboxed. | arch §5.4; `wrap.py:140-151` |
 | MIME package sanitisation | `rewrite_mime_xml` drops `<magic>` and forces glob weight 5 | HAVE (slightly stricter) | Also drops `<root-XML>`, `<treemagic>`, `<magic-deleteall/>`, `<glob-deleteall/>`, foreign elements and DTDs; the generated database is not exported. | arch §5.4.1; `mkp/exports.py`; `FP:common/flatpak-dir.c:8560-8615` |
 | search providers, KRunner plugins | `DefaultDisabled=true` forced for GNOME Shell search providers; KRunner D-Bus plugins filtered by name prefix and a key allowlist | HAVE (slightly stricter) | Search providers must also name one of the app's desktop IDs and a bus name it may own. KRunner plugins may also be named after an owned name, lose `Exec`, and must point at a bus name the app may own. | arch §5.4.1; `mkp/exports.py`; `FP:common/flatpak-dir.c:8500-8550,9098-9104`; `FP:common/flatpak-context.c:4380-4387` |
-| other launch points (KDE service menus, file-manager actions, contractor files) | not exported | PARTIAL | Rewritten through the launcher, but not key-filtered. | arch §5.4.1; [trade-off 9](security-tradeoffs.md#9-smaller-trade-offs) |
+| other launch points (KDE service menus, file-manager actions, contractor files, kglobalaccel components) | not exported | PARTIAL | Exported key-filtered; only actions that start the app stay, rewritten through the launcher. | arch §5.4.1; [trade-off 9](security-tradeoffs.md#9-smaller-trade-offs) |
 | D-Bus session services | `<appId>`, `<appId>.*` | HAVE (slightly wider) | Also names the context may own. Exec goes through the launcher. | `wrap.py:1627-1656`; `vm-sandbox` |
 | systemd user units, package autostart | not exported | NOT APPLICABLE (made safe) | Units and autostart entries are rewritten through the launcher; `.wants` links are dropped. | arch §5.4; `vm-basic` |
 | shell, plugin and extension code | not exported | HAVE | Swept and listed. | arch §5.4; `vm-basic` |
@@ -667,7 +670,7 @@ Abbreviations in the Evidence column:
 | Background portal (autostart) | writes `Exec=flatpak run ...` | HAVE | Through the `flatpak` shim; next to a system Flatpak only with `flatpakShim.enable = true`. | arch §6.15; `vm-background` |
 | background monitor | instance list | HAVE | `BackgroundApps`, `SetStatus`, kill without permission. | `vm-background` |
 | DynamicLauncher portal | `Exec=flatpak run` | HAVE (opt-in) | Through the shim; no `TryExec`. Not reachable unless `apps.<name>.dynamicLauncher = true`: the proxy refuses it, and every other portal stays reachable. | arch §6.7, §6.15; `vm-background` |
-| Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | HAVE (per app) | flatnix's own flatpak-portal (`flatnix-flatpak-portal.service`) runs `flatnix-spawn`: sub-sandboxes, relaunches with `usr-fd` and `app-fd` (only for `spawn = "all"`), per-app access (default `none`). The portal version that carries the CVE-2026-133845 fix is asserted. Next to a system Flatpak only with `spawn.interceptFlatpakPortal = true`. | [spawn.md](spawn.md); `launcher/src/spawn/`; `vm-spawn`, `vm-spawn-intercept`, `eval-spawn-portal-version`; `FP:portal/flatpak-portal.c:650` |
+| Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | HAVE (per app) | flatnix's own flatpak-portal (`flatnix-flatpak-portal.service`) runs `flatnix-spawn`: sub-sandboxes, relaunches with `usr-fd` and `app-fd` (only for `spawn = "all"`), per-app access (default `none`; with `none` the D-Bus proxy refuses `Spawn` and `SpawnSignal`, [trade-off 3.3](security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)). The portal version that carries the CVE-2026-133845 fix is asserted. Next to a system Flatpak only with `spawn.interceptFlatpakPortal = true`. | [spawn.md](spawn.md); `launcher/src/spawn/`; `vm-spawn`, `vm-spawn-intercept`, `eval-spawn-portal-version`; `FP:portal/flatpak-portal.c:650` |
 | `flatpak-spawn --host` | session helper HostCommand | PARTIAL | `flatpak-spawn` is on the sandbox `PATH` (from `flatpak-xdg-utils`). The talk-name is never taken from Flathub. Only the blocked-by-default case is tested. | `lib/wrapPackage.nix:44,236`; `mkp/context.py:963-964`; `helpers.py:649-653,1013` |
 | Chromium and Electron inner sandbox (zypak) | zypak via Spawn | HAVE (needs Spawn) | `chromiumSandbox = "zypak"` is the default where Spawn is available. Without Spawn, browsers stay unwrapped and Electron apps run with the sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`; browsers set to `disabled` get `--no-sandbox`), reported as `CHECK` ([trade-off 3.4](security-tradeoffs.md#34-chromium-and-electron-chromiumsandbox)). | [Chromium and Electron apps](apps.md#chromium-and-electron-apps); spawn.md §6; `vm-zypak`, `vm-zypak-off`, `vm-electron-inner-sandbox` |
 | Steam and pressure-vessel | Spawn sub-sandboxes | HAVE (offline bootstrap tested) | Steam runs sandboxed in FHS mode with Spawn relaunches. It needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`. The client update, login, games and Proton are untested. | [Steam](apps.md#steam); `vm-steam-fhs` |
@@ -742,7 +745,7 @@ Abbreviations in the Evidence column:
 | host-escape grants in metadata | honoured | named grants stripped and reported as `CHECK`; read-write `home`, `host` and whole `xdg-config` or `xdg-data` kept and reported | flatnix stricter for named grants only |
 | override files | grant and restrict | Flatpak's files restrict only; runtime overrides hardened and opt-in; a malformed or unreadable file aborts the launch | flatnix stricter |
 | app identity | bound to a GPG-signed remote | heuristic, with a same-ID refusal | Flatpak stronger |
-| exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Flatpak's key allowlists, MIME rewrite and search-provider rules; no name-prefix filter for icons, MIME and metainfo; other launch points rewritten but not key-filtered; units, scripts and plugins neutralised | Flatpak stronger on name filtering; otherwise at parity or stricter |
+| exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Flatpak's key allowlists, MIME rewrite and search-provider rules; no name-prefix filter for icons, MIME and metainfo; other launch points exported key-filtered, with only the actions that start the app; units, scripts and plugins neutralised | Flatpak stronger on name filtering; otherwise at parity or stricter |
 | sub-sandboxes (Spawn, zypak) | every app | per-app access (default `none`); off next to a system Flatpak unless intercepted | identical where Spawn is available; flatnix stricter per app |
 | game launchers, FHS environments | Flathub builds are ordinary sandboxed apps; Steam games use Spawn sub-sandboxes | Steam sandboxed in FHS mode with Spawn relaunches; other FHS game launchers excluded and unsandboxed | Flatpak stronger for launchers other than Steam |
 | what is sandboxed | everything installed as a Flatpak | declared packages only; imperative Nix installs bypass | Flatpak stronger |

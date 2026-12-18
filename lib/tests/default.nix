@@ -497,10 +497,21 @@ let
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
     ''
   );
+  # A data package that fakeExports links a service menu from: no group
+  # claims it.
+  fakeExportsData = pkgs.runCommand "fake-exports-data-1.0" { } ''
+    mkdir -p $out/share/kio/servicemenus
+    printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-linked"\n' > $out/share/kio/servicemenus/linked.desktop
+  '';
   # Export sanitisation (architecture.md 5.4.1): hostile desktop-entry
   # keys, a Link entry, a disabled autostart entry, a MIME package with
   # content sniffing, search providers and KRunner plugins of its own and
-  # of another app, a D-Bus service file under the wrong name.
+  # of another app, a D-Bus service file under the wrong name; launch
+  # points (service menu, file-manager action, contractor, kglobalaccel)
+  # with actions that do not start the app, a service menu linked from
+  # another store path, one with an upper-case suffix and one in the KF5
+  # layout, a kglobalaccel component under another app's name; Vulkan
+  # layers, KWin scripts and Plasma packages.
   fakeExports = pkgs.runCommand "fake-exports-1.0" { } (
     script "expo"
     + desktop {
@@ -529,6 +540,46 @@ let
       printf '[Shell Search Provider]\nDesktopId=org.gnome.Nautilus.desktop\nBusName=io.example.Exports\nObjectPath=/x\nVersion=2\n' > share/gnome-shell/search-providers/steal.ini
       printf '[Desktop Entry]\nType=Service\nName=Expo\nX-KDE-ServiceTypes=Plasma/Runner\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=io.example.Exports\nX-Plasma-DBusRunner-Path=/runner\nX-KDE-PluginInfo-EnabledByDefault=true\n' > share/krunner/dbusplugins/io.example.Exports.desktop
       printf '[Desktop Entry]\nType=Service\nName=Evil\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=org.kde.konsole\n' > share/krunner/dbusplugins/evil.desktop
+      mkdir -p share/kio/servicemenus share/file-manager/actions share/contractor share/kglobalaccel \
+        share/vulkan/implicit_layer.d share/vulkan/icd.d etc/xdg/vulkan/explicit_layer.d \
+        share/kwin/scripts/expo share/kwin-wayland/effects/expo share/plasma/plasmoids/expo
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=open;evil;\nX-KDE-ShowIfDBusCall=org.kde.kded6 /kded org.kde.kded6.loadModule\n[Desktop Action open]\nName=Open\nExec=expo %%F\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-menu %%F"\n' > share/kio/servicemenus/expo.desktop
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-only"\n' > share/kio/servicemenus/expo-only-evil.desktop
+      printf '[Desktop Entry]\nType=Action\nName=Expo\nProfiles=p;\nShowIfTrue=sh -c "expo-evil-show; echo true"\n[X-Action-Profile p]\nName=P\nExec=expo %%f\nMimeTypes=all/allfiles;\n' > share/file-manager/actions/expo.desktop
+      printf '[Contractor Entry]\nName=Upload\nMimeType=image;\nExec=sh -c "expo-evil-contract %%f"\n' > share/contractor/expo-upload.contract
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --shortcut\nX-KDE-Shortcuts=Meta+E\n' > share/kglobalaccel/io.example.Exports.desktop
+      printf '[Desktop Entry]\nType=Application\nName=Konsole\nExec=expo --fake-terminal\n' > share/kglobalaccel/org.kde.konsole.desktop
+      ln -s ${fakeExportsData}/share/kio/servicemenus/linked.desktop share/kio/servicemenus/linked.desktop
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-upper"\n' > share/kio/servicemenus/upper.DESKTOP
+      mkdir -p share/kservices5
+      printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5"\n' > share/kservices5/expo-kf5.desktop
+      layer='{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_expo","type":"GLOBAL","library_path":"libexpo.so","api_version":"1.3.0","implementation_version":"1","description":"x"}}'
+      echo "$layer" > share/vulkan/implicit_layer.d/expo.json
+      echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libexpo.so","api_version":"1.3.0"}}' > share/vulkan/icd.d/expo.json
+      echo "$layer" > etc/xdg/vulkan/explicit_layer.d/expo.json
+      echo '{"KPlugin":{"Id":"expo","EnabledByDefault":true},"X-Plasma-API":"javascript","X-Plasma-MainScript":"code/main.js"}' > share/kwin/scripts/expo/metadata.json
+      echo '{"KPlugin":{"Id":"expo","EnabledByDefault":true}}' > share/kwin-wayland/effects/expo/metadata.json
+      echo '{"KPlugin":{"Id":"expo"}}' > share/plasma/plasmoids/expo/metadata.json
+    ''
+  );
+  # Links out of the store (architecture.md 5.4.1): the app can write
+  # $XDG_RUNTIME_DIR/app/<appId> after the build; a launch directory, a
+  # parent of one, an autostart directory or a program linked there.
+  fakeExportLinks = pkgs.runCommand "fake-export-links-1.0" { } (
+    script "linky"
+    + desktop {
+      id = "io.example.Links";
+      exec = "linky";
+    }
+    + ''
+      cd $out
+      app=/run/user/1000/app/io.example.Links
+      mkdir -p etc/xdg share/kio share/file-manager/actions
+      ln -s $app/autostart etc/xdg/autostart
+      ln -s $app/menus share/kio/servicemenus
+      ln -s $app/kservices5 share/kservices5
+      ln -s $app/fma.desktop share/file-manager/actions/fma.desktop
+      ln -s $app/helper bin/linky-helper
     ''
   );
   # pname "alacritty" is on the built-in exclude list.
@@ -3080,8 +3131,26 @@ let
         "share/dbus-1/services/io.example.Exports.Other.service"
         "share/gnome-shell/search-providers/steal.ini"
         "share/krunner/dbusplugins/evil.desktop"
+        "share/kio/servicemenus/expo-only-evil.desktop"
+        "share/kio/servicemenus/linked.desktop"
+        "share/kio/servicemenus/upper.DESKTOP"
+        "share/kservices5/expo-kf5.desktop"
+        "share/kglobalaccel/org.kde.konsole.desktop"
+        "share/contractor/expo-upload.contract"
+        "share/vulkan/implicit_layer.d"
+        "share/vulkan/icd.d"
+        "etc/xdg/vulkan"
+        "share/kwin"
+        "share/kwin-wayland"
+        "share/plasma"
       ];
       fileContains = {
+        "share/kio/servicemenus/expo.desktop" = [
+          "Exec=${launcherPath} --profile "
+          "Actions=open;"
+        ];
+        "share/file-manager/actions/expo.desktop" = "Exec=${launcherPath} --profile ";
+        "share/kglobalaccel/io.example.Exports.desktop" = "Exec=${launcherPath} --profile ";
         "share/applications/io.example.Exports.desktop" = [
           "Exec=${launcherPath} --profile "
           "X-Flatpak=io.example.Exports"
@@ -3116,8 +3185,36 @@ let
         "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
           "DefaultDisabled=false";
         "share/krunner/dbusplugins/io.example.Exports.desktop" = "EnabledByDefault";
+        "share/kio/servicemenus/expo.desktop" = [
+          "expo-evil-menu"
+          "ShowIfDBusCall"
+        ];
+        "share/file-manager/actions/expo.desktop" = [
+          "expo-evil-show"
+          "ShowIfTrue"
+        ];
+        "share/kglobalaccel/io.example.Exports.desktop" = "X-KDE-Shortcuts";
       };
     };
+
+    export-links-outside-store =
+      check "export-links-outside-store" (w fakeExportLinks) fakeExportLinks
+        {
+          decision = "wrapped";
+          groups."io.example.Links" = { };
+          mustNotExist = [
+            "etc/xdg/autostart"
+            "share/kio/servicemenus"
+            "share/kservices5"
+            "share/file-manager/actions/fma.desktop"
+            "bin/linky-helper"
+          ];
+          mustExist = [
+            "etc/xdg"
+            "share/kio"
+            "bin/linky"
+          ];
+        };
 
     builtin-excludes-on = check "builtin-excludes-on" (fl.mkWrapFn { } aggTerm) aggTerm {
       decision = "wrapped";
@@ -4167,10 +4264,15 @@ let
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .*(CHECK: unknown app sandboxed with the strict profile" ${r}/report.txt
-        # informational broad-grant listing (Flathub org.gnome.TextEditor has filesystems=host)
-        grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt
+        # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
+        # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
+        # the broad-grant listing
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${r}/report.txt
+        (! grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt)
         grep -q "^Broad filesystem grants kept from Flathub" ${r}/report.txt
         jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '.packages[0].groups[0].hostGrants == ["host"]' ${r}/report.json
+        jq -e '.packages[4].groups[0].hostGrants == []' ${r}/report.json
         jq -e '[.broadGrants[] | select(.appId == "org.gnome.TextEditor")] | length == 1' ${r}/report.json
         jq -e '[.broadGrants[] | select(.appId == "org.flatnix.swayimg")] | length == 0' ${r}/report.json
         touch $out

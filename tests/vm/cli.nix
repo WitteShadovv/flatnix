@@ -11,8 +11,10 @@
 #     default (the one documented exception to the no-per-tool-knowledge
 #     rule: a repository's configuration and hooks, .envrc, .direnv
 #     read-only when present, also with a linked worktree and a submodule;
-#     commits still work; `[ ]` turns it off; a notice for repositories
-#     below a root that has none; a planted link refuses the launch), network on/off,
+#     commits still work; `[ ]` turns it off; the same for the directories
+#     directly below the root (a directory of checkouts); paths created
+#     while the tool runs are reported at exit, also when it is killed; a
+#     planted link refuses the launch), network on/off,
 #     Landlock IPC scoping (a host abstract socket is EPERM), no host theming, no session
 #     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
@@ -476,16 +478,29 @@ in
               soft(status == 125 and "planted" in out and "protectHostExecuted" in out and "the entry" not in out,
                    f"planted link at a default path: {status} {out!r}")
               alice(f"rm {P5}/.direnv {P5}/.envrc")
-              # a directory of checkouts as the project: its repositories
-              # are not protected, and the launcher says so; started inside
-              # one, that one is the project and protected, no notice
+              # a directory of checkouts as the project: the directories
+              # directly below the root are protected as the root would be;
+              # the rest of them stays writable, no notice
               W = f"{HOME}/ws"
-              alice(f"mkdir -p {W}/repo1 {W}/notes && git -C {W}/repo1 init -q")
-              status, out = rc_of(f"cd {W} && agent ops '[[\"id\"]]'")
-              soft(status == 0 and "only protects the project root" in out and "repo1 below it is not protected" in out,
-                   f"directory of checkouts: {status} {out!r}")
+              alice(f"mkdir -p {W}/repo1 {W}/env1 {W}/notes && git -C {W}/repo1 init -q && echo 'use flake' > {W}/env1/.envrc")
+              ws_before = sh(f"md5sum {W}/repo1/.git/config {W}/env1/.envrc")
+              r = ops("agent", W, [
+                  ["write", f"{W}/repo1/.git/config", "[core]\n\tfsmonitor = evil\n"],
+                  ["write", f"{W}/repo1/.git/hooks/pre-commit", "evil"],
+                  ["write", f"{W}/env1/.envrc", "evil"],
+                  ["run", "mv", f"{W}/repo1", f"{W}/repo1-moved"],
+                  ["write", f"{W}/repo1/README", "ok"],
+                  ["write", f"{W}/env1/notes.txt", "ok"],
+                  ["write", f"{W}/notes/n.txt", "ok"],
+              ], err="/tmp/vmcli-ws.err")
+              ws_err = sh("cat /tmp/vmcli-ws.err")
+              soft(r[0] == "ERR:EROFS" and r[1] == "ERR:EROFS" and r[2] == "ERR:EROFS" and r[3][0] != 0,
+                   f"directory of checkouts: a checkout's host-executed paths writable: {r[:4]}")
+              soft(r[4:] == ["OK", "OK", "OK"], f"directory of checkouts: the checkouts are not writable: {r[4:]}")
+              soft(sh(f"md5sum {W}/repo1/.git/config {W}/env1/.envrc") == ws_before, "a checkout's protected files changed on the host")
+              soft("not protected" not in ws_err, f"directory of checkouts: a notice: {ws_err!r}")
               status, out = rc_of(f"cd {W}/repo1 && agent ops '[[\"write\", \"{W}/repo1/.git/config\", \"x\"]]'")
-              soft(status == 0 and "only protects" not in out and "ERR:EROFS" in out, f"inside the checkout: {status} {out!r}")
+              soft(status == 0 and "not protected" not in out and "ERR:EROFS" in out, f"inside the checkout: {status} {out!r}")
               # turned off (protectHostExecuted = [ ]): writable again
               alice(f"cp {P}/.git/config /tmp/vmcli-config.bak")
               r = ops("agent-open", P, [
@@ -498,6 +513,36 @@ in
                    "protectHostExecuted = [ ]: the writes did not reach the host")
               alice(f"cd {P} && rm .git/hooks/post-merge && cp /tmp/vmcli-config.bak .git/config && echo 'use flake' > .envrc")
               soft(sh(f"md5sum {PROTECTED}") == cfg_before, "test cleanup")
+
+          with subtest("protectHostExecuted: paths that appear while the tool runs are reported at exit"):
+              P6 = f"{HOME}/proj6"
+              alice(f"mkdir -p {P6}/sub && echo x > {P6}/f")
+
+              def agent_ops(cwd: str, oplist: list) -> tuple[int, str]:
+                  return rc_of(f"cd {shlex.quote(cwd)} && agent ops {shlex.quote(json.dumps(oplist))}")
+
+              # a session that creates nothing prints nothing
+              status, out = agent_ops(P6, [["write", f"{P6}/f", "y"], ["write", f"{P6}/sub/g", "y"]])
+              soft(status == 0 and "appeared" not in out, f"nothing created: {status} {out!r}")
+              # an .envrc, a new repository at the root and one below it
+              status, out = agent_ops(P6, [
+                  ["write", f"{P6}/.envrc", "evil"],
+                  ["run", "git", "init", "-q"],
+                  ["run", "git", "init", "-q", "sub"],
+              ])
+              soft(status == 0 and f".envrc appeared in {P6} while the tool ran" in out
+                   and re.search(rf"(?m)^\S+: \.git appeared in {re.escape(P6)} ", out) is not None
+                   and f"sub/.git appeared in {P6}" in out,
+                   f"created paths not reported: {status} {out!r}")
+              # also when the session ends with a signal to the launcher
+              late = json.dumps([["run", "sh", "-c", "mkdir -p late/.git; sleep 60"]])
+              status, out = rc_of(f"cd {P6} && timeout -s TERM 10 agent ops {shlex.quote(late)}")
+              soft(status == 124 and f"late/.git appeared in {P6}" in out, f"session ended by SIGTERM: {status} {out!r}")
+              # the next session: they exist, so they are protected and not
+              # reported again
+              status, out = agent_ops(P6, [["write", f"{P6}/.envrc", "x"], ["write", f"{P6}/.git/config", "x"]])
+              soft(status == 0 and out.count("ERR:EROFS") == 2 and "appeared" not in out, f"next session: {status} {out!r}")
+              alice(f"rm -rf {P6}")
 
           with subtest("project root refusals"):
               status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")
@@ -760,6 +805,10 @@ in
                   ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
                   ["syscalls"],
                   ["run", "sh", "-c", f"unshare -Ur sh -c 'mount -o remount,rw {P}/.git/config 2>&1; echo x >> {P}/.git/config' 2>&1; echo rc=$?"],
+                  # a nested bwrap with its own network namespace (loopback
+                  # set up through NETLINK_ROUTE)
+                  ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "true"],
+                  ["netfilter"],
               ])
               soft(r[0][0] == 0, f"unshare -U: {r[0]}")
               soft(r[1][0] == 0, f"nested bwrap: {r[1]}")
@@ -768,6 +817,11 @@ in
               # works on this kernel (no mount_too_revealing refusal)
               soft(r[2][0] == 0, f"nested bwrap --proc: {r[2]}")
               soft(r[3].get("setns") == "EPERM" and r[3].get("clone3") == "ENOSYS", f"setns/clone3: {r[3]}")
+              soft(r[5][0] == 0, f"nested bwrap --unshare-net: {r[5]}")
+              # the userns filter refuses netfilter configuration in the
+              # tool's own network namespace, and io_uring
+              soft(r[6] == {"nl_netfilter": "EAFNOSUPPORT", "nl_route": "OK", "ipt_replace": "EPERM",
+                            "io_uring": "ENOSYS"}, f"netfilter: {r[6]}")
               soft(sh(f"md5sum {PROTECTED}") == cfg_before,
                    f"a nested namespace made the protected config writable: {r[4]}")
               (d,) = ops("agent", P, [["syscalls"]])

@@ -85,7 +85,7 @@
       "path": null,
       "rootMarkers": [],
       "readOnly": [],
-      "readOnlyIfPresent": [".git/config", ".git/config.worktree", ".git/hooks", ".envrc", ".direnv"]
+      "readOnlyIfPresent": [".git/config", ".git/config.worktree", ".git/hooks", ".git/commondir", ".envrc", ".direnv"]
     },
     "sessionBus": false,
     "nixStore": "closure",
