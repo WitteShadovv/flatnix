@@ -850,6 +850,11 @@ let
       __structuredAttrs = true;
       preferLocalBuild = true;
       allowSubstitutes = false;
+      # the references of the classified packages, for the checks that need
+      # them (the session services of the packages an app links)
+      exportReferencesGraph.closure = lib.concatMap (
+        p: if (entry p).spec == null then [ ] else map (o: "${p.${o}}") (outputsToInstallOf p)
+      ) packages;
       flatnix = {
         report = map entry packages;
         # { available; status; defaultAccess; } of the module (docs/spawn.md

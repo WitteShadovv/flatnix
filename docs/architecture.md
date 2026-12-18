@@ -759,6 +759,23 @@ A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
 warning in the build log). To keep the package's own ID anyway, set
 `apps.<name>.appId`.
 
+**Own IDs that differ only in case.** Flathub's build sometimes changes the
+case of an upstream ID (meld is `org.gnome.Meld` upstream and in nixpkgs,
+`org.gnome.meld` on Flathub). The program still asks the bus for its
+upstream ID (its GApplication ID), and D-Bus names are case-sensitive, so
+the implicit `--own=<appId>.*` does not cover it and the app cannot start
+as a single instance. When the app ID comes from a Flathub match (steps 2
+to 4) or an explicit `appId` (step 1), every metainfo, launchable, provides
+or desktop ID of the package that equals the app ID apart from case gets
+`--own-name=<that ID>.*`, as the layer `nix-own-id:<that ID>` (applied with
+`replacePermissions` too, as part of the identity). The variant is skipped
+when it is or was a Flathub app's ID, lies above one, lies in a reserved
+namespace or is no valid app ID. IDs that differ in more than case are
+never granted: a package can declare any ID, and only the case-only rule
+ties the name to the app ID the database or the user chose. The report
+lists the variant as a `NOTE`. An app whose upstream ID Flathub renamed
+in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`.
+
 **Residual risk.** Two cases remain:
 
 * A service that starts after the app (and so was neither owned nor

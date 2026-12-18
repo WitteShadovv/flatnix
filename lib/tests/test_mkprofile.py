@@ -761,6 +761,203 @@ class Resolution(unittest.TestCase):
         self.assertEqual(p["dbCommit"], "a" * 64)
 
 
+class OwnIdVariants(unittest.TestCase):
+    """A package matched to a Flathub app whose own ID differs from the
+    Flathub ID only in case (Flathub's build rewrote the upstream ID): the
+    program asks the bus for its own ID (GApplication), which the implicit
+    --own=<appId>.* does not cover, as D-Bus names are case-sensitive.
+    The builder grants own for that variant, derived from the package's own
+    metainfo and desktop IDs."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+        self.db.aliases = {"byPname": {"pkg": "org.example.Good"}}
+
+    def r(self, **kw):
+        args = dict(
+            override_id=None,
+            metainfo_cands=[],
+            desktop_ids=[],
+            alias_keys=[("byPname", "pkg")],
+            heuristic_names=[],
+            homepage=None,
+            pname="pkg",
+        )
+        args.update(kw)
+        return A.resolve(self.db, **args)
+
+    def test_case_variant_of_the_match(self):
+        res = self.r(
+            metainfo_cands=[("metainfo", "org.example.GOOD")],
+            desktop_ids=["org.example.GOOD.desktop"],
+        )
+        self.assertEqual((res["appId"], res["method"]), ("org.example.Good", "alias"))
+        self.assertEqual(res["ownIdVariants"], ["org.example.GOOD"])
+        # an explicit appId override gets the same
+        res = self.r(override_id="org.example.Good", desktop_ids=["org.example.GOOD.desktop"])
+        self.assertEqual(res["ownIdVariants"], ["org.example.GOOD"])
+
+    def test_only_case_variants(self):
+        # another ID the package declares is not its Flathub identity
+        res = self.r(metainfo_cands=[("metainfo", "org.other.Thing")])
+        self.assertEqual(res["ownIdVariants"], [])
+        # the same ID, an earlier ID (replaces) and no Flathub match: nothing
+        self.assertEqual(self.r(desktop_ids=["org.example.Good.desktop"])["ownIdVariants"], [])
+        self.assertEqual(
+            self.r(metainfo_cands=[("replaces", "org.example.GOOD")])["ownIdVariants"], []
+        )
+        res = self.r(alias_keys=[], desktop_ids=["io.example.Unknown.desktop"])
+        self.assertEqual((res["method"], res["ownIdVariants"]), ("own-id", []))
+        res = self.r(alias_keys=[], pname="good")
+        self.assertEqual((res["method"], res["ownIdVariants"]), ("synthesized", []))
+
+    def test_refused_variants(self):
+        # a variant that is a Flathub app's ID, or lies above one, would take
+        # that app's bus names
+        self.db.perms["org.example.GOOD"] = {}
+        self.assertEqual(self.r(desktop_ids=["org.example.GOOD.desktop"])["ownIdVariants"], [])
+        del self.db.perms["org.example.GOOD"]
+        self.db.perms["org.example.GOOD.Plugin"] = {}
+        self.assertEqual(self.r(desktop_ids=["org.example.GOOD.desktop"])["ownIdVariants"], [])
+
+    def test_layer_grants_own(self):
+        p, g = DisplayPolicyLayer.plan(DisplayPolicyLayer(), client="wayland")
+        g.res["ownIdVariants"] = ["org.example.FAKE"]
+        _s, layers, perms, _e, ctx = p.build_permissions(g)
+        self.assertIn("nix-own-id:org.example.FAKE", layers)
+        self.assertEqual(ctx.session_bus.get("org.example.FAKE.*"), "own")
+        self.assertEqual(perms["sessionBus"].get("org.example.FAKE.*"), "own")
+        # replacePermissions keeps it: it is part of the app's identity
+        p, g = DisplayPolicyLayer.plan(
+            DisplayPolicyLayer(), overrides={"fake": {"replacePermissions": True}}
+        )
+        g.res["ownIdVariants"] = ["org.example.FAKE"]
+        _s, layers, _p, _e, ctx = p.build_permissions(g)
+        self.assertEqual(ctx.session_bus.get("org.example.FAKE.*"), "own")
+
+    def test_report_note(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("ownIdVariants", GROUP_KEYS)
+        g = {
+            "appId": "org.example.Good",
+            "method": "alias",
+            "source": "flathub",
+            "ownIdVariants": ["org.example.GOOD"],
+        }
+        row = {"package": "good-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(
+            "NOTE: may own its own ID org.example.GOOD (Flathub's ID differs only in case)",
+            "\n".join(_row_lines(row)),
+        )
+
+
+class DependencyServices(unittest.TestCase):
+    """A package that links a library whose package ships a session D-Bus
+    service (nixpkgs evolution and evolution-data-server) talks to the
+    host's service, which Flathub's build bundles under the app ID instead.
+    The profile hides that name, so the report says CHECK with the grant
+    that would reach the host's service; nothing is granted."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name)
+        self.pkg = self.store + "/aaaa-app-1.0"
+        self.dep = self.store + "/bbbb-data-server-2.0"
+        self.indirect = self.store + "/cccc-indirect-1.0"
+        for root, names in (
+            (self.pkg, ["org.example.App.service"]),
+            (
+                self.dep,
+                [
+                    "org.example.data.Sources5",
+                    "org.example.data.Calendar8",
+                    "org.freedesktop.portal.Tracker",
+                    "org.example.App.Helper",
+                    "org.example.Granted",
+                    "org.example.Wild.One",
+                ],
+            ),
+            (self.indirect, ["org.example.Indirect"]),
+        ):
+            d = os.path.join(root, "share/dbus-1/services")
+            os.makedirs(d)
+            for n in names:
+                n = n.removesuffix(".service")
+                with open(os.path.join(d, n + ".service"), "w") as f:
+                    f.write(f"[D-BUS Service]\nName={n}\nExec=/bin/false\n")
+        with open(os.path.join(self.dep, "share/dbus-1/services/broken.service"), "w") as f:
+            f.write("[D-BUS Service]\nName=not a name\n")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def plan(self, grants=()):
+        p = W.Plan.__new__(W.Plan)
+        p.oti = ["out"]
+        p.orig = {"out": self.pkg}
+        p.graph = {self.pkg: [self.pkg, self.dep], self.dep: [self.indirect], self.indirect: []}
+        g = W.Group(W.SELF)
+        g.owners = {W.SELF}
+        g.app_id = "org.example.App"
+        g.ctx = C.parse_finish_args(list(grants))
+        return p, g
+
+    def test_direct_references_only(self):
+        p, g = self.plan(["--talk-name=org.example.Granted", "--own-name=org.example.Wild.*"])
+        self.assertEqual(
+            p.dependency_services(g),
+            [
+                {"name": "org.example.data.Calendar8", "package": "data-server-2.0"},
+                {"name": "org.example.data.Sources5", "package": "data-server-2.0"},
+            ],
+        )
+        # `see` does not reach a service
+        p, g = self.plan(["--talk-name=org.example.data.*"])
+        g.ctx.session_bus["org.example.Granted"] = "see"
+        self.assertEqual(
+            [s["name"] for s in p.dependency_services(g)],
+            ["org.example.Granted", "org.example.Wild.One"],
+        )
+        # no graph (classify without one): nothing
+        p.graph = {}
+        self.assertEqual(p.dependency_services(g), [])
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("dependencyServices", GROUP_KEYS)
+        g = {
+            "appId": "org.example.App",
+            "method": "desktop-id",
+            "source": "flathub",
+            "pname": "app",
+            "dependencyServices": [
+                {"name": "org.example.data.Calendar8", "package": "data-server-2.0"},
+                {"name": "org.example.data.Sources5", "package": "data-server-2.0"},
+            ],
+        }
+        row = {"package": "app-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        text = "\n".join(_row_lines(row))
+        self.assertIn(
+            "CHECK: links data-server-2.0, whose session D-Bus services its profile hides:"
+            " org.example.data.Calendar8 org.example.data.Sources5;",
+            text,
+        )
+        self.assertIn(
+            'apps.app.permissions = [ "--talk-name=org.example.data.Calendar8"'
+            ' "--talk-name=org.example.data.Sources5" ]',
+            text,
+        )
+        g["passthrough"] = "x"
+        self.assertNotIn("D-Bus services its profile hides", "\n".join(_row_lines(row)))
+
+
 class EolRebaseIdentity(unittest.TestCase):
     """docs/updates.md 3: Flathub's `eolRebase` marks both renames and
     end-of-life apps superseded by another program. The package's own IDs

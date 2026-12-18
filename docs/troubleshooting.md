@@ -47,6 +47,8 @@ Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
 | `CHECK: possible Flathub match <appIds>` | A Flathub entry may fit, but flatnix never adopts a guess. | Add an alias, or set `apps.<name>.appId`. |
 | `CHECK: host-escape grants not applied: <grants>` | Flathub grants that flatnix does not take from the database ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). | Grant them with `apps.<name>.permissions` if you want Flatpak's behaviour for this app. |
 | `CHECK: tray names kept from the dropped wildcards: <names>` | A dropped wildcard such as `org.kde.*=own` covered the tray names; flatnix keeps those ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if the tray icon shows. Otherwise find the refused name ([An app fails when it asks for a bus name](#an-app-fails-when-it-asks-for-a-bus-name)) and grant that exact name. |
+| `NOTE: may own its own ID <ID> (Flathub's ID differs only in case)` | The package's own ID differs from its Flathub ID only in case (meld: `org.gnome.Meld` and `org.gnome.meld`). The app may own `<ID>.*` as well, so its single-instance name works ([architecture.md 5.2](architecture.md#52-app-id-resolution-per-group)). | Nothing. |
+| `CHECK: links <package>, whose session D-Bus services its profile hides: <names>` | The app links a library whose package ships a session D-Bus service, and its profile does not let it reach that name. The app then talks to the host's instance of that service, if any. Flathub's build often bundles such a service inside the app and renames it under the app ID. See [An app cannot reach a service it links](#an-app-cannot-reach-a-service-it-links). | Nothing if the app works. Otherwise grant the names the line lists. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps a `filesystems=home`, `host`, `host-os` or `host-root` grant of its Flathub entry. flatnix applies these as Flatpak does. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=host" ]` if the app does not need it. |
 | `CHECK: writable home grant added by apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `CHECK: runtime-directory grant added by apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. | The same. |
@@ -223,6 +225,64 @@ shows. A name that contains the app's ID avoids this.
 The lasting fix belongs in the app: handle the error, and use a name under
 its app ID, or register the tray item by its unique connection name, which
 needs no grant.
+
+#### Electron tray icons
+
+Electron 43 and 44 (Chromium 150 to 152) register a tray item as
+`org.freedesktop.StatusNotifierItem-<pid>-<n>`, where `<n>` counts the
+tray icons of the process from 1. No Flathub entry grants that name, so
+the request is refused under Flatpak too, and flatnix grants nothing by
+default. Most Electron apps handle the error and fall back to the older
+tray protocol; if the tray icon is missing, grant the exact name for the
+app. The Electron main process is PID 2 in its sandbox, so the first tray
+icon is always the same name:
+
+```nix
+security.flatnix.apps.<name>.permissions = [
+  "--talk-name=org.kde.StatusNotifierWatcher"
+  "--own-name=org.freedesktop.StatusNotifierItem-2-1"
+];
+```
+
+Check the name with `FLATNIX_LOG_DBUS=session` first: an app that starts
+Electron through a helper process that stays alive has another PID, and an
+app with two tray icons also needs `-2-2`. Do not grant
+`--own-name=org.freedesktop.*`: it covers the portals, the notification
+service and systemd.
+
+### An app cannot reach a service it links
+
+Some apps use a desktop service that comes from a library they link, such
+as Evolution and evolution-data-server (calendars, contacts and accounts).
+Flathub's build bundles evolution-data-server inside the app and renames
+its bus names under the app ID (`org.gnome.Evolution.*`), which the app may
+own. nixpkgs links the library instead, and the program talks to the host's
+service under the library's names (`org.gnome.evolution.dataserver.*`). The
+app's profile does not grant those names, so the app cannot reach its data.
+
+flatnix does not grant these names on its own. The host's service runs
+outside the sandbox and works on the host's data: granting it lets the app
+read and change everything that service manages, for every program that
+uses it. The report marks each such app with
+`CHECK: links <package>, whose session D-Bus services its profile hides`,
+built from the session D-Bus services of the packages the app links
+directly (services in the `org.freedesktop`, `org.a11y`, `org.gtk` and
+`org.mpris` namespaces are left out: the platform provides those). If the
+app needs the host's service, grant the names the line lists:
+
+```nix
+security.flatnix.apps.evolution.permissions = [
+  "--talk-name=org.gnome.evolution.dataserver.AddressBook10"
+  "--talk-name=org.gnome.evolution.dataserver.Calendar8"
+  "--talk-name=org.gnome.evolution.dataserver.Sources5"
+  "--talk-name=org.gnome.evolution.dataserver.UserPrompter0"
+];
+```
+
+The host must run the service: on NixOS, `services.gnome.evolution-data-server.enable = true`
+for Evolution. The grant shares the host's data with the sandboxed app; the
+alternative is to leave the app unsandboxed with
+`apps.<name>.enable = false`, which shares everything else as well.
 
 ## Debugging commands
 

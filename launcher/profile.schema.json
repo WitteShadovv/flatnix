@@ -130,7 +130,7 @@
           "type": ["string", "null"]
         },
         "layers": {
-          "description": "Applied permission layers in order, e.g. flathub:<id>, strict, nix-overrides:<id>, module:apps.<name>.",
+          "description": "Applied permission layers in order, e.g. flathub:<id>, strict, nix-overrides:<id>, nix-own-id:<id>, module:apps.<name>.",
           "type": "array",
           "items": { "type": "string" }
         },
