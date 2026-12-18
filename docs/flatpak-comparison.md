@@ -131,8 +131,8 @@ model and its invariants.
   from `WAYLAND_SOCKET` into the sandbox, as in Flatpak
   ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - Broad grants. `filesystems=host` and `host-root` expose the raw session
-  bus and Wayland sockets, as in Flatpak
-  ([below](#filesystemshost-and-host-root)).
+  bus and the compositor, PipeWire and PulseAudio sockets, read-only too,
+  as in Flatpak ([below](#filesystemshost-and-host-root)).
 
 ## Stricter than Flatpak
 
@@ -341,10 +341,12 @@ has the entry.
 
 ### `filesystems=host` and `host-root`
 
-These grants expose the raw session bus and Wayland sockets in your
-runtime directory, as in Flatpak. An app with these permissions is not
-meaningfully sandboxed. flatnix masks only its own and Flatpak's
-bookkeeping directories there.
+These grants expose your runtime directory under `/run/host/root`, as in
+Flatpak: the raw session bus and the compositor's Wayland and IPC, PipeWire
+and PulseAudio sockets. `:ro` does not help, because `connect()` works on
+a read-only bind. An app with these permissions is not meaningfully
+sandboxed, and the report says so with a `CHECK`. flatnix masks only its
+own and Flatpak's bookkeeping directories there.
 [Trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root)
 has the entry.
 
@@ -362,6 +364,7 @@ flatnix limits what a package can get by declaring it:
     `org.freedesktop.systemd1` on the session bus;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - docker, podman and libvirt sockets;
+  - Hyprland's, sway's and niri's IPC sockets, read-only ones too;
   - write access to autostart, systemd, D-Bus service, `~/.local/bin` or
     shell and session start-up locations, or to a directory between one of
     them and its base directory (such as `xdg-config/systemd`).

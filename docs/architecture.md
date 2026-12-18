@@ -935,6 +935,12 @@ reason.
   * the `session-bus` and `system-bus` sockets;
   * filesystems naming docker, podman, libvirt, containerd, incus or lxd
     sockets or the user manager's `xdg-run/systemd`;
+  * compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`):
+    Hyprland's `xdg-run/hypr` (`dispatch exec`), sway's
+    `xdg-run/sway-ipc.*` (`exec`) and niri's `xdg-run/niri.*` (`spawn`),
+    and their `/run/user/<uid>/` spellings; `connect()` works on a
+    read-only bind. Absolute spellings are compared after
+    `canonical_host_path`, so `/var/run/user/<uid>/...` counts too;
   * writable (`rw`, `create`) grants of, below, or between the base
     directory and one of: in `xdg-config` (or `~/.config`): `autostart`,
     `systemd`, `environment.d`, `plasma-workspace`, `git`, `fish`; in
@@ -994,7 +1000,8 @@ reason.
   download managers (Bitwarden, KeyGuard, OneKeePass), whose browser
   integration writes native-messaging manifests; GTK 3 theming tools and
   Inkscape (`gtk-3.0`); MangoHud front ends; `sway` and WiVRn
-  configuration tools. Default: dropped. How to choose: re-grant one only
+  configuration tools. Compositor IPC sockets drop a grant of 2 apps, both
+  of Hyprland's. Default: dropped. How to choose: re-grant one only
   for a package you trust, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
   `[ "--filesystem=~/.gnupg:create" ]`. Evidence: the vendored
@@ -1011,10 +1018,17 @@ reason.
   `xdg-config`, `~/.config`, `xdg-data` and `~/.local/share` are equally
   broad but are kept: about a quarter of Flathub uses one, mostly to open
   arbitrary files. The manifest lists those that survive the overrides as
-  `broadGrants`, the report marks the group `NOTE` and collects them in a
-  `broadGrants` section, and the opt-in module option `warnBroadGrants`
-  repeats them in one evaluation warning for app IDs known at evaluation
-  time.
+  `broadGrants`, the report collects them in a `broadGrants` section, and
+  the opt-in module option `warnBroadGrants` repeats them in one
+  evaluation warning for app IDs known at evaluation time. The report
+  marks `host` and `host-root`, in any mode and from any layer (manifest
+  `hostGrants`), with `CHECK: not meaningfully sandboxed`: their bind of
+  `/` at `/run/host/root` carries the runtime directory with the raw
+  session bus and the compositor, PipeWire and PulseAudio sockets, which
+  a read-only bind does not keep the app from connecting to
+  (security-tradeoffs.md 6.2). A writable whole-home grant gets
+  `NOTE: write access to your home`, the other broad grants a plain
+  `NOTE`.
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,

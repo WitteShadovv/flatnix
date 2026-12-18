@@ -925,3 +925,24 @@ Hardening against hostile packages:
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+- Compositor IPC sockets are host-escape grants: a Flathub grant of
+  Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`) or niri's
+  (`xdg-run/niri.*`) socket, read-only ones included, is dropped and
+  reported with the other `escapeGrantsDropped`; `apps.<name>.permissions`
+  can grant it again. Two Flathub apps grant Hyprland's. A grant you add
+  gets `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  An absolute `/var/run/user/<uid>/systemd` grant is now dropped as
+  `xdg-run/systemd` is
+  ([security-tradeoffs.md 4.3](docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+- `host` and `host-root`, in any mode and from any layer, are marked
+  `CHECK: not meaningfully sandboxed` in the report instead of the broad
+  grant `NOTE`: they reach the raw session bus and the compositor,
+  PipeWire and PulseAudio sockets under `/run/host/root`, read-only too.
+  The manifest and `report.json` list them as `hostGrants`. A writable
+  `home`, `xdg-config` or `xdg-data` gets `NOTE: write access to your
+  home` ([security-tradeoffs.md 6.2](docs/security-tradeoffs.md#62-filesystemshost-and-host-root)).
+- Grants you add: `host` and `host-root` in any mode count as
+  runtime-directory grants, and absolute paths under `/home` and `/root`
+  (`--filesystem=/home/alice/.local/bin`, an `rw` `extraBinds` source) as
+  home grants, so the report marks them `CHECK`
+  ([security-tradeoffs.md 6.3](docs/security-tradeoffs.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).

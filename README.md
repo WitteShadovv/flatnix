@@ -312,7 +312,8 @@ It does not protect against:
 
 - kernel exploits: the sandbox shares the host kernel, as Flatpak does;
 - apps that keep a `home` or `host` grant: they can change your files,
-  including shell start-up files;
+  including shell start-up files, and `host`, even read-only, reaches the
+  raw session bus (the report marks it `CHECK`);
 - X11 apps reading each other's input and windows;
 - malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
   it does not review it;

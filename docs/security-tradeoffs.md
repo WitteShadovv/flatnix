@@ -1319,20 +1319,25 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** Such an app can read and write your home directory, including
   shell start-up files, and so leave the sandbox, as under Flatpak. Its
   sandbox is no stronger than those grants.
-- **Default.** Applied. The report marks each such app with a `NOTE` and
-  lists it under `broadGrants`. `warnBroadGrants = false`: no evaluation
-  warning.
+- **Default.** Applied. The report lists each such app under
+  `broadGrants`. It marks `host` and `host-root`, in any mode, with
+  `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
+  `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`
+  with `NOTE: write access to your home ... can run code outside the
+  sandbox (as under Flatpak)`, and the other broad grants (read-only ones,
+  `host-os`) with `NOTE: broad Flathub filesystem grant`.
+  `warnBroadGrants = false`: no evaluation warning.
 - **Who is affected.** Users of those apps.
-- **How to decide.** Read the report's `NOTE` lines and `broadGrants` list,
-  and narrow the apps you do not trust.
+- **How to decide.** Read the report's `CHECK` and `NOTE` lines and the
+  `broadGrants` list, and narrow the apps you do not trust.
 - **Recommended.** `warnBroadGrants = true` to see them at every
   evaluation. It only knows app IDs fixed at evaluation time: an
   `apps.<name>.appId` or a curated alias. Narrow an app with, for example,
   `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
 - **Evidence.** [Threat model](flatpak-comparison.md#threat-model);
   [Reading the report](troubleshooting.md#reading-the-report). Check:
-  `eval-broad-grants`. Unit test in `lib/tests/test_mkprofile.py`
-  (`test_broad_filesystem_grants`).
+  `eval-broad-grants`. Unit tests in `lib/tests/test_mkprofile.py`
+  (`test_broad_filesystem_grants`, `HostGrants`).
 
 ### 4.3 Host-escape grants are not taken from Flathub
 
@@ -1343,6 +1348,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - desktop-shell and compositor services;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - container and VM engine sockets;
+  - compositor IPC sockets in any mode, read-only included, because
+    `connect()` works on a read-only bind: Hyprland's
+    (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`) and niri's
+    (`xdg-run/niri.*`), also spelled `/run/user/<uid>/...`. Each starts
+    host programs on request;
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
@@ -1388,7 +1398,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   the main list of writable locations, and 60 more to the second list
   (native-messaging manifests, browser profiles, Steam's tree and others).
   This comes on top of the older Flatpak, container-socket and autostart,
-  systemd and shell cases.
+  systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
+  (`xdg-run/hypr`, one read-only), none sway's or niri's. The loss
+  matters only on Hyprland.
   [architecture.md §5.3](architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
@@ -1403,6 +1415,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
+  `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
   `test_escape_grants_whole_database`,
   `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
@@ -1861,20 +1874,55 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 6.2 `filesystems=host` and `host-root`
 
-- **What.** As in Flatpak, these grants expose the raw session bus and
-  Wayland sockets in your runtime directory, through `/run/host/root`.
-  flatnix masks only its own and Flatpak's bookkeeping directories there.
-- **Why.** flatnix applies Flathub's grants as Flatpak does (4.2).
-- **Risk.** An app with these permissions is not meaningfully sandboxed.
-- **Default.** Applied as Flathub declares them, and reported as broad
-  grants (4.2).
-- **Who is affected.** Apps with `filesystems=host` or `host-root`; the
-  report lists them under `broadGrants`.
-- **How to decide.** Narrow every such app you do not trust completely.
-- **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" ]`,
-  plus the directories the app needs.
+- **What.** As in Flatpak, `host` and `host-root` bind the host's `/` at
+  `/run/host/root`, and `host` implies `host-root`. Your runtime directory
+  is part of that tree, with every socket in it: the raw session bus (and
+  through it `org.freedesktop.Flatpak`, which runs host commands, and
+  `org.freedesktop.systemd1`), the compositor's Wayland socket without the
+  security context, the compositor's IPC socket (`$SWAYSOCK`,
+  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. flatnix masks
+  only its own and Flatpak's bookkeeping directories there, and `/nix`.
+  `:ro` does not help: `connect()` works on a read-only bind, so
+  `host:ro` reaches the same sockets. A writable `host` also covers your
+  home directory with its shell start-up files.
+- **Why.** flatnix applies Flathub's grants as Flatpak does (4.2), and
+  dropping these would break the file managers, IDEs and other tools that
+  use them. It does not mask the sockets under `/run/host/root` either.
+  A mask is a list of known socket names and misses the next service.
+  Where Landlock (1.2) is not in effect, the host's `/proc` under
+  `/run/host/root` leads to the same runtime directory again through
+  `/proc/<pid>/root` of any of your unsandboxed processes. A writable
+  `host` can change `~/.bashrc` anyway. What is left is to say so.
+- **Risk.** An app with one of these grants, read-only included, is not
+  meaningfully sandboxed: it can run commands on the host through the
+  session bus or a compositor's IPC socket.
+- **Default.** Applied as Flathub declares them. The report marks every
+  group that keeps `host` or `host-root` in any mode, from Flathub, from
+  `nix-overrides` or from `apps.<name>.permissions`, with
+  `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus
+  and the compositor, PipeWire and PulseAudio sockets in your runtime
+  directory, even read-only`. The manifest and `report.json` list them as
+  `hostGrants`. Flathub's grants are also in `broadGrants` (4.2), and
+  grants you add are also runtime-directory grants (6.3).
+- **Who is affected.** In the database snapshot, 434 apps have `host`:
+  375 read-write and 59 read-only. None has `host-root` directly. Find
+  yours with the report's `CHECK: not meaningfully sandboxed` lines or
+  `hostGrants` in `report.json`.
+- **How to decide.** Ask whether you would run the app unsandboxed. If
+  not, replace the grant with the directories it needs. `host:ro` is no
+  safer narrowing for this purpose.
+- **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`,
+  with the directories the app needs in place of `xdg-documents`. Use
+  `--nofilesystem=host-root` the same way for `host-root`.
 - **Evidence.** [`filesystems=host` and `host-root`](flatpak-comparison.md#filesystemshost-and-host-root);
   [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different).
+  The bind and its masks: `launcher/src/run/exports.rs` (`host_root`,
+  unit test `host_root_masks_guarded_runtime_dirs`). Unit tests in
+  `lib/tests/test_mkprofile.py` (`HostGrants`,
+  `RuntimeDirGrants.test_host_grants`). Checks: `lib-tests` (the report of
+  `gnome-text-editor`, whose Flathub entry has `host`) and
+  `report-user-home-grants` (`host-root:ro` added by the configuration).
+  The `/proc/<pid>/root` path is not tested.
 
 ### 6.3 Grants you add: writable home and runtime-directory grants
 
@@ -1890,16 +1938,27 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** Applied. The report marks with a `CHECK` every writable home
   grant and every runtime-directory grant that your
   `apps.<name>.permissions` or `extraBinds` add (`userHomeGrants` and
-  `runtimeDirGrants` in `report.json`). Absolute `/home/...` spellings are
-  not recognised.
+  `runtimeDirGrants` in `report.json`). Absolute paths under `/home` and
+  `/root` count as home grants, whoever's home they are in; `/homework`
+  does not. `host` and `host-root` count as runtime-directory grants in
+  any mode, because they carry the runtime directory under
+  `/run/host/root` (6.2). A compositor IPC socket (4.3) gets its own
+  `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  Flathub's own grants of compositor IPC sockets are dropped (4.3); its
+  other narrow runtime-directory grants, such as `xdg-run/pipewire-0`, are
+  applied without a mark.
 - **Who is affected.** Configurations that add such grants.
 - **How to decide.** Prefer read-only grants or the file chooser, and grant
-  the narrowest directory.
+  the narrowest directory. For the runtime directory, `:ro` changes
+  nothing, and `host:ro` is no safe narrowing of `host` (6.2).
 - **Recommended.** Never grant a directory an unsandboxed program loads
   code or settings from, or one on your `PATH`. Never grant a compositor
   IPC socket.
 - **Evidence.** [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs);
-  [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`.
+  [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`
+  (absolute home paths, an `extraBinds` source under `/home`,
+  `host-root:ro`, `xdg-run/hypr`). Unit tests in
+  `lib/tests/test_mkprofile.py` (`UserHomeGrants`, `RuntimeDirGrants`).
 
 ### 6.4 The document portal asks the installed Flatpak
 

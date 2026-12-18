@@ -527,14 +527,18 @@ is a way out of the sandbox, under Flatpak as under flatnix.
 
 flatnix leaves out of the Flathub permissions the grants of well-known
 locations that the host runs code from by itself: autostart, systemd user
-units and shell start-up files (see
-[Host-escape grants](flatpak-comparison.md#what-a-package-can-claim)).
+units, shell start-up files, a compositor's configuration and its IPC
+socket (Hyprland's, sway's, niri's), and the others in
+[trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub).
 Flathub's other grants are applied, including narrow ones that a
-particular host program may load code or commands from, such as a desktop
-shell's extension directory or a compositor's configuration or IPC socket.
-The report lists only the broad ones (`home`, `host` and others) as `NOTE`.
-Check the Flathub permissions of an app before you trust it, and narrow
-them with `apps.<name>.permissions` (`--nofilesystem=...`).
+particular host program may load code or commands from, such as a
+directory a tool reads plugins from. The report marks the broad ones:
+`host` and `host-root` with `CHECK: not meaningfully sandboxed`, even
+read-only ([trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+a writable `home`, `xdg-config` or `xdg-data` with
+`NOTE: write access to your home`; the others with `NOTE`. Check the
+Flathub permissions of an app before you trust it, and narrow them with
+`apps.<name>.permissions` (`--nofilesystem=...`).
 
 flatnix also applies every grant you add yourself. Which unsandboxed
 program uses which path is not known when the configuration is built, so
@@ -543,16 +547,18 @@ the report marks the grants you add.
 ### Writable grants into your home directory
 
 The report marks every writable grant into your home directory (`home`,
-`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
+paths under `/home` or `/root`) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
 `CHECK: writable home grant added by apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
 Not marked: read-only grants, grants revoked by a later entry, and grants
-outside the home directory. An absolute path into the home directory
-(`--filesystem=/home/...`, an `extraBinds` source `/home/...`) is not
-recognised as one, so spell home paths with `~/`.
+outside the home directory. An absolute path counts when its first
+component is `home` or `root` (`--filesystem=/home/alice/.local/bin`, an
+`rw` `extraBinds` source `/home/alice/x`), whichever user's home it is in;
+`/homework` does not.
 
 ### Grants into the runtime directory
 
@@ -560,14 +566,19 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by apps.<name>...`. It lists them
-under "Runtime-directory grants added by this configuration"
-(`runtimeDirGrants` in `report.json`).
+`CHECK: runtime-directory grant added by apps.<name>...`. `host` and
+`host-root` count too, in any mode: they bind the host's `/`, your runtime
+directory included, at `/run/host/root`. The report lists them under
+"Runtime-directory grants added by this configuration" (`runtimeDirGrants`
+in `report.json`).
 
 Read-only grants are marked here because the sockets there belong to host
 services, and a read-only bind does not keep the app from connecting to
-them. A service that starts programs on request, such as a compositor's IPC
-socket, is a way out of the sandbox.
+them. A service that starts programs on request is a way out of the
+sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
+sway's (`xdg-run/sway-ipc.*`) and niri's (`xdg-run/niri.*`) get
+`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+of the generic line.
 
 ### What to do with a marked grant
 
