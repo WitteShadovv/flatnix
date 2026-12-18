@@ -6373,6 +6373,19 @@ class LaunchDiscovery(unittest.TestCase):
         self.assertTrue(self.gone(p, lay))
         self.assertTrue(self.gone(p, "share/kwin/scripts/x/main.js"))
 
+    def test_host_loaded_files_at_any_depth(self):
+        # a tree shared with an excluded member is removed file by file:
+        # every file of the package goes, however deep
+        tool = self.store + "/" + "c" * 32 + "-tool-1.0"
+        self.link("share/kwin/scripts/t", self.put("share/kwin/scripts/t/main.js", "", root=tool))
+        deep = "share/kwin/scripts/x/a/b/c/d/e/f/g/h/i/main.js"
+        self.put(deep, "")
+        self.link("share/kwin/scripts/x/a/loop", "..")
+        p, g = self.plan(exclude=["tool"])
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, deep))
+        self.assertFalse(self.gone(p, "share/kwin/scripts/t/main.js"))
+
     def dropped(self, g):
         return {d["value"]: d["reason"] for d in g.dropped}
 
