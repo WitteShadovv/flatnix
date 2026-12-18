@@ -3550,7 +3550,7 @@ class Plan:
 
     def resolve_prog(self, prog, g, path):
         if prog.startswith("/"):
-            return prog
+            return self.own_program(g, prog)
         if "/" in prog:
             return None
         if prog in getattr(g, "binaries", {}):
@@ -3649,7 +3649,11 @@ class Plan:
                     self.add_remove(it.output, it.rel)
                     g.removed_services.append(it.name)
                     continue
-                kf.set_raw("D-BUS Service", "Exec", f"{launcher} --profile {P} -- {raw}")
+                kf.set_raw(
+                    "D-BUS Service",
+                    "Exec",
+                    f"{launcher} --profile {P} -- {self.own_exec_line(g, raw)}",
+                )
                 sd = kf.get("D-BUS Service", "SystemdService")
                 if sd and sd not in g.rewritten_units:
                     kf.remove("D-BUS Service", "SystemdService")
@@ -3700,14 +3704,48 @@ class Plan:
             roots |= self.self_roots
         return roots
 
+    def own_program(self, g, prog):
+        """The program the sandbox runs for `prog`, the program word of an
+        Exec line: a bare name of one of the group's bins is its original
+        executable (`command.binaries`). In FHS mode a path whose target is
+        one of the package's bubblewrap scripts (`$out/bin/<name>`, as
+        packages write it into their own desktop entries) is that
+        launcher's init script: the bubblewrap script is not in the
+        sandbox. Anything else is left as it is."""
+        if "/" not in prog:
+            return g.binaries.get(prog, prog)
+        if prog.startswith("/") and self.is_fhs_group(g):
+            return self.fhs_inits.get(os.path.realpath(prog), prog)
+        return prog
+
+    def own_exec_line(self, g, line):
+        """An unparsed command line (D-Bus service Exec=, unit Exec*=) with
+        its program word, also behind an `env` prefix, replaced as
+        own_program() does, in FHS mode only: there the package's bin/
+        directory is not on command.path and its bubblewrap scripts are
+        not in the sandbox. Quoted or escaped program words are left as
+        they are."""
+        if not self.is_fhs_group(g):
+            return line
+        parts = re.split(r"(\s+)", line)
+        words = parts[::2]
+        i0 = env_prog_index(words)
+        if i0 is None or i0 >= len(words) or not words[i0]:
+            return line
+        new = self.own_program(g, words[i0])
+        if new == words[i0] or not STORE_PATH_RE.match(store_root(new) or ""):
+            return line
+        parts[2 * i0] = new
+        return "".join(parts)
+
     def launcher_argv(self, g, argv, file_forwarding=True):
         """argv of an Exec line routed through the launcher; the program
         (also behind an `env` prefix) is resolved to the group's original
-        executable when it names one of its bins."""
+        executable when it names one of its bins (own_program)."""
         argv = list(argv)
         i0 = env_prog_index(argv) or 0
-        if i0 < len(argv) and "/" not in argv[i0] and argv[i0] in g.binaries:
-            argv[i0] = g.binaries[argv[i0]]
+        if i0 < len(argv):
+            argv[i0] = self.own_program(g, argv[i0])
         new = [self.launcher, "--profile", g.profile_path]
         if file_forwarding:
             new.append("--file-forwarding")
@@ -4281,6 +4319,7 @@ class Plan:
                             parts = rest.split(None, 2)
                             rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
                             prefix = prefix.replace("@", "")
+                        rest = self.own_exec_line(g, rest)
                         v = f"{prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
                         changed = True
                 out.append(f"{k}={v}")

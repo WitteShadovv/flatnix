@@ -674,6 +674,26 @@ let
         > $out/share/applications/io.example.FakeFhsPlain.desktop
     '';
   };
+  # A launcher named by its absolute path (`$out/bin/<name>`, the package's
+  # own bubblewrap script) in its desktop entry, D-Bus service and user
+  # unit, as nixpkgs packages write it in extraInstallCommands: each must
+  # run the launcher's init script, not the bubblewrap script, which is
+  # not in the sandbox.
+  fakeFhsAbs = pkgs.buildFHSEnv {
+    name = "fake-fhs-abs";
+    runScript = pkgs.writeShellScript "fake-fhs-abs-run" ''exec "$@"'';
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications $out/share/dbus-1/services $out/share/systemd/user
+      printf '[Desktop Entry]\nType=Application\nName=abs\nExec=%s %%U\nActions=new;\n[Desktop Action new]\nName=new\nExec=env A=1 %s --new\n' \
+        "$out/bin/fake-fhs-abs" "$out/bin/fake-fhs-abs" \
+        > $out/share/applications/io.example.FakeFhsAbs.desktop
+      printf '[D-BUS Service]\nName=io.example.FakeFhsAbs\nExec=%s --gapplication-service\n' \
+        "$out/bin/fake-fhs-abs" > $out/share/dbus-1/services/io.example.FakeFhsAbs.service
+      printf '[Service]\nType=simple\nExecStart=%s --daemon\n' \
+        "$out/bin/fake-fhs-abs" > $out/share/systemd/user/io.example.FakeFhsAbs.service
+    '';
+  };
+  fakeFhsAbsSpec = (w fakeFhsAbs).flatnixSpec.fhsEnv;
   # Two launchers (bubblewrap scripts) that share one FHS root but run
   # different programs (runScripts): each must run its own.
   fakeFhsTwoB = pkgs.buildFHSEnv {
@@ -2125,6 +2145,38 @@ let
         jq -e '.errors == []' ${l}/launchers.json
         touch $out
       '';
+
+    # A launcher named by its absolute path ($out/bin/<name>) in the
+    # package's desktop entry, D-Bus service and user unit: the default
+    # command and every rewritten Exec run the launcher's init script; the
+    # package's own bubblewrap script is outside the sandbox.
+    fhs-absolute-exec =
+      let
+        l = fakeFhsAbsSpec.launchers;
+        own = "${fakeFhsAbs}/bin/fake-fhs-abs";
+      in
+      check "fhs-absolute-exec" (w fakeFhsAbs) fakeFhsAbs {
+        decision = "wrapped";
+        groups."io.example.FakeFhsAbs" = {
+          method = "own-id";
+          defaultCommand = [ "${l}/bin/fake-fhs-abs" ];
+          closureExcludes = [ "${pkgs.bubblewrap}" ];
+        };
+        fileContains = {
+          "share/applications/io.example.FakeFhsAbs.desktop" = [
+            "-- ${l}/bin/fake-fhs-abs @@u %U @@"
+            "-- env A=1 ${l}/bin/fake-fhs-abs --new"
+          ];
+          "share/dbus-1/services/io.example.FakeFhsAbs.service" =
+            "-- ${l}/bin/fake-fhs-abs --gapplication-service";
+          "share/systemd/user/io.example.FakeFhsAbs.service" = "-- ${l}/bin/fake-fhs-abs --daemon";
+        };
+        fileLacks = {
+          "share/applications/io.example.FakeFhsAbs.desktop" = own;
+          "share/dbus-1/services/io.example.FakeFhsAbs.service" = own;
+          "share/systemd/user/io.example.FakeFhsAbs.service" = own;
+        };
+      };
 
     # F4: a launcher whose program cannot be found fails the build, naming
     # the package, the launcher and what to do

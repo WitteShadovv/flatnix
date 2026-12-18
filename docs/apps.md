@@ -785,7 +785,10 @@ inside its own sandbox.
   `/tmp` and working-directory rules apply, and the network comes from the
   app's profile.
 - Each launcher of a package runs its own `runScript`. One whose program
-  cannot be told apart fails the build.
+  cannot be told apart fails the build. The package's desktop entries,
+  D-Bus services and user units may name a launcher by its bare name or by
+  its absolute path (`$out/bin/<name>`); both run the launcher's
+  `runScript` inside the sandbox.
 
 The other game launchers stay in the built-in excludes until each has its
 own VM test; `extraPackagesToWrap` sandboxes one anyway.

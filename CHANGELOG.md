@@ -184,6 +184,13 @@ The first release (v1). Everything below is new.
   told apart fails the build. Steam is sandboxed (see [Steam](#steam)).
   The other game launchers stay excluded for now, and `steam-run` is
   sandboxed on request (`extraPackagesToWrap`).
+- FHS mode: a desktop entry, D-Bus service or user unit that names a
+  launcher by its absolute path (`$out/bin/<name>`, as `onlyoffice-desktopeditors`
+  and other nixpkgs packages write it) runs that launcher's `runScript` in
+  the sandbox, as the default command does. Before, the app failed to start
+  with `bwrap: execvp ...: No such file or directory`: the path leads to the
+  package's bubblewrap script, which is not in the sandbox. Tests:
+  `lib-tests` `fhs-absolute-exec`, `vm-fhs-env`.
 - The report says `CHECK` for every app whose profile turns on the
   `multiarch` seccomp filter (32-bit syscalls allowed, socket families not
   filtered), not only for multi-arch FHS roots. It names the layers that
