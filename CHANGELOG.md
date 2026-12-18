@@ -455,6 +455,28 @@ The first release (v1). Everything below is new.
   resolved target. On NixOS the files in `/etc/nix/` link into
   `/etc/static`, and without this `nix` inside the sandbox runs without
   `nix.conf`. Files only some users can read, such as a `netrc`, stay out.
+- `allowNixDaemon` makes the tool an untrusted client of the Nix daemon,
+  also when you are in `trusted-users`. Each launch starts
+  `nix daemon --force-untrusted` from the entry's Nix package in a
+  bubblewrap sandbox of its own, without your user Nix configuration, and
+  binds its socket at `/nix/var/nix/daemon-socket/socket`. The launcher
+  kills it when the sandbox exits. The wrapper build checks that the Nix
+  package supports this (experimental feature `daemon-trust-override`);
+  without it the sandbox gets the host's socket and the build log says
+  so. A check that hangs, crashes or cannot run the Nix package on the
+  build machine fails the build. A proxy that does not start or does not
+  answer "not trusted" stops the launch. Restricted settings,
+  unsigned imports and other trusted-only operations then fail inside the
+  sandbox; `cli.<name>.nixDaemonTrust = "inherit"` restores the direct
+  socket with your own trust
+  ([security-tradeoffs.md 8.2](docs/security-tradeoffs.md#82-allownixdaemon)).
+- When a CLI sandbox uses the host's daemon socket directly, the launcher
+  asks the daemon at each launch whether you are trusted and warns if you
+  are. Home Manager no longer prints an unconditional trusted-user
+  warning. The NixOS module reads `extra-trusted-users` and the
+  `trusted-users`, `extra-trusted-users` and `sandbox` (also
+  `build-use-sandbox`, `build-use-chroot`) lines of `nix.extraOptions`,
+  and names the `include` lines it cannot read.
 - `/etc/hostname` is synthesised: the host name, as `uname -n` shows it.
 - The CLI sandboxes and their grants are a section of
   `system.build.flatnixReport` and `home.flatnixReport`.
@@ -922,6 +944,29 @@ Hardening against hostile packages:
   compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
   `~/.gnupg`, `~/.gitconfig` and further start-up locations. Whole
   `xdg-config` and `xdg-data` grants are reported as broad.
+- A package's own attributes no longer leave it unwrapped by themselves.
+  `flatnixWrapped` counts only for a wrapper that the same settings made
+  (same derivation and store path), or one of the module's CLI sandboxes;
+  any other element is wrapped, and both modules warn about it. A package
+  that names itself or a cycle as its `unwrapped` is wrapped instead of
+  stopping evaluation. Home Manager's `home-manager-path` and the
+  `system-path` in `services.dbus.packages` are recognised by store path,
+  and the library without the module takes only the exact name
+  `home-manager-path`. The report and the warnings show such a package
+  under its own name.
+- The builder still passes through a package with the shape of a flatnix
+  wrapper (its marker, and launch files that start a program named
+  `flatnix-run`), and it cannot tell a wrapper made elsewhere from a
+  package that ships such files. Every such package is now named in the
+  manifest and the report (`foreignWrappers`, a `CHECK`) and in the build
+  log, and `extraPackagesToWrap` wraps it, also inside another package.
+- `passthru.flatnixSkip` is still honoured, but both modules warn about
+  every package that sets it in a list their hooks wrap (with NixOS also
+  `services.dbus.packages` and `systemd.packages`), unless `exclude`
+  lists it or it is one of flatnix's own, and the report marks its row
+  `CHECK`. `extraPackagesToWrap` now overrides it. The report's
+  `Unsandboxed: desktop components` header starts with `CHECK`
+  ([security-tradeoffs.md §5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 - Spawn access is visible: the report marks every app with
   `apps.<name>.spawn = "all"` (`CHECK: Spawn access all`: it can relaunch
   itself with a `/usr` and `/app` of its choosing), and every app with

@@ -15,7 +15,7 @@ full reference with every option's description.
 | `apps.<name>` | `{ }` | Per-app overrides, see [Per-app overrides](#per-app-overrides). |
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |
-| `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics and the built-in excludes (but not `exclude`). |
+| `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics, the built-in excludes, `passthru.flatnixSkip` and the shape of a wrapper made elsewhere (but not `exclude`). |
 | `desktopComponents` | `"unsandboxed"` | Detected desktop components: `unsandboxed`, or `report-only` to sandbox them anyway. |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
@@ -400,6 +400,18 @@ and admin tools are left unsandboxed by default (`lib/data/excludes.json`).
 flatnix warns about installed editors, game launchers and admin tools that
 this list excludes. List such a package in `exclude` to acknowledge the
 warning, or in `extraPackagesToWrap` to sandbox it anyway.
+
+### Packages that opt themselves out
+
+A package with `passthru.flatnixSkip = true` is not wrapped. The package
+decides this, not your configuration, so flatnix warns about every
+installed package that sets it (flatnix's own helper packages excepted)
+and the report marks it `CHECK`. List it in `exclude` to acknowledge the
+warning, or in `extraPackagesToWrap` to sandbox it. The same holds for a
+package that says it is a flatnix wrapper (`flatnixWrapped`) that your
+configuration did not make, and the report marks every package that the
+build passes through as such a wrapper
+([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 
 [Security trade-offs §5](security-tradeoffs.md#5-what-stays-unsandboxed)
 covers everything that stays unsandboxed.

@@ -473,6 +473,10 @@ def _report_row(e, graph=None):
     row = {"package": e["name"], "pname": e.get("pname")}
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
+        # passthru.flatnixSkip of a package the configuration does not list
+        # in `exclude` (security-tradeoffs.md 5.6)
+        if e.get("selfOptOut"):
+            row["selfOptOut"] = True
         return row
     error = None
     try:
@@ -506,6 +510,9 @@ def _report_row(e, graph=None):
         chromiumSandbox=m.get("chromiumSandbox", []),
         desktopComponents=m.get("desktopComponents", {}).get("detected", []),
         desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
+        # flatnix wrappers left alone that this configuration did not make
+        # (security-tradeoffs.md 5.6)
+        foreignWrappers=m.get("foreignWrappers", []),
     )
     if error is not None:
         row.update(decision="error", reason=error, classified=m["decision"])
@@ -861,6 +868,25 @@ def _row_lines(r, spawn=None):
     availability and default access ({available, status, defaultAccess})
     or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
+    if r.get("selfOptOut"):
+        out.append(
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
+            " list it in exclude to acknowledge)"
+        )
+    foreign = r.get("foreignWrappers") or []
+    if r["package"] in foreign:
+        out.append(
+            "    (CHECK: passed through as a flatnix wrapper that this configuration did"
+            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " exclude acknowledges it)"
+        )
+    members = [x for x in foreign if x != r["package"]]
+    if members:
+        out.append(
+            "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
+            " make: {}; their own files decide their sandbox;"
+            " extraPackagesToWrap wraps them)".format(",".join(members))
+        )
     if r["reason"] == "home-manager-path":
         out.append(
             "    (Home Manager's packages are wrapped by its own module: see its user's"
@@ -1302,7 +1328,7 @@ def cmd_report(argv):
                 )
         if components:
             f.write(
-                "\nUnsandboxed: desktop components (package-declared signals; set"
+                "\nCHECK: Unsandboxed: desktop components (package-declared signals; set"
                 ' desktopComponents = "report-only" to sandbox them):\n'
             )
             for c in components:

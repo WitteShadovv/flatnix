@@ -18,6 +18,11 @@ import copy
 import json
 import os
 import re
+import select
+import struct
+import subprocess
+import tempfile
+import time
 
 from . import component as comp_mod
 from . import engine as engine_mod
@@ -207,7 +212,171 @@ def merged_context(spec, kind=None):
     return ctx, layers, extra_args
 
 
-def plan(spec, graph):
+# The client side of the Nix daemon handshake (launcher/src/run/nixdaemon.rs):
+# magic, protocol 1.37 (no feature negotiation), no CPU affinity, no
+# reserved space.
+NIX_HELLO = struct.pack("<QQQQ", 0x6E697863, (1 << 8) | 37, 0, 0)
+NIX_TRUST = ("untrusted", "inherit")
+
+
+def parse_hello(data):
+    """(version, trust word) of a Nix daemon's answer to NIX_HELLO; trust 0
+    when the protocol predates it. ValueError when it is no such answer."""
+
+    def word(off):
+        if len(data) < off + 8:
+            raise ValueError("short answer from the daemon")
+        return struct.unpack_from("<Q", data, off)[0]
+
+    if word(0) != 0x6478696F:
+        raise ValueError("not a Nix daemon answer")
+    proto = word(8)
+    if proto >> 8 != 1:
+        raise ValueError(f"unsupported daemon protocol {proto:#x}")
+    minor = min(proto & 0xFF, 37)
+    off, version = 16, ""
+    if minor >= 33:
+        n = word(off)
+        if n > 256 or len(data) < off + 8 + n:
+            raise ValueError("bad version string")
+        version = data[off + 8 : off + 8 + n].decode("utf-8", "replace")
+        off += 8 + (n + 7) // 8 * 8
+    trust = 0
+    if minor >= 35:
+        trust = word(off)
+        if trust not in (0, 1, 2):
+            raise ValueError(f"unknown trust word {trust}")
+    return version, trust
+
+
+def probe_force_untrusted(nix, timeout=120):
+    """Whether `nix` runs an untrusted daemon (`nix daemon --force-untrusted`,
+    experimental feature daemon-trust-override), as (ok, why): the handshake
+    against `nix daemon --stdio` on a dummy store, without configuration,
+    network or state, must answer "not trusted".
+
+    Not ok means that Nix refused the command (it exited with a status) or
+    answered something else. A Nix that cannot be started on the build
+    machine (a cross build, a foreign or missing binary), a probe that gets
+    no answer within `timeout` seconds or one that dies of a signal says
+    nothing about the feature (a loaded builder, a crash): BuildError, so
+    the build fails instead of keeping the direct socket in the profile."""
+    argv = [
+        nix,
+        "--extra-experimental-features",
+        "nix-command daemon-trust-override",
+        "daemon",
+        "--stdio",
+        "--force-untrusted",
+        "--store",
+        "dummy://",
+    ]
+    # stdin stays open until the answer is read: a daemon that sees its
+    # client hang up interrupts itself before it answers
+    out, err, code, hung = b"", "", None, False
+    with tempfile.TemporaryDirectory() as t, tempfile.TemporaryFile() as errf:
+        env = {
+            "HOME": t,
+            "NIX_CONF_DIR": t,
+            "NIX_USER_CONF_FILES": "",
+            "NIX_STATE_DIR": os.path.join(t, "state"),
+        }
+        try:
+            p = subprocess.Popen(
+                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, env=env
+            )
+        except OSError as e:
+            raise BuildError(
+                f"{nix} cannot run on the build machine ({e}), so it cannot be probed"
+                " for an untrusted daemon proxy; build with a Nix that runs here, or"
+                ' set nixDaemonTrust = "inherit" to keep the direct socket'
+            ) from None
+        try:
+            p.stdin.write(NIX_HELLO)
+            p.stdin.flush()
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    parse_hello(out)
+                    break
+                except ValueError:
+                    pass
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                    hung = p.poll() is None
+                    break
+                chunk = os.read(p.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                out += chunk
+        except OSError:
+            pass
+        finally:
+            for f in (p.stdin, p.stdout):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            if hung:
+                p.kill()
+            try:
+                code = p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                hung = True
+                p.kill()
+                code = p.wait()
+        errf.seek(0)
+        err = errf.read().decode("utf-8", "replace")
+    try:
+        version, trust = parse_hello(out)
+    except ValueError as e:
+        if hung:
+            raise BuildError(
+                f"{nix} daemon --force-untrusted did not answer within {timeout} s"
+                " (a busy builder?); build again"
+            ) from None
+        if code is not None and code < 0:
+            raise BuildError(
+                f"{nix} daemon --force-untrusted died of signal {-code}; build again"
+            ) from None
+        lines = err.strip().splitlines()
+        return False, f"{e} (exit {code}: {' '.join(lines[-3:])})"
+    if trust != 2:
+        return False, f"Nix {version} answered trust {trust}, not 2 (untrusted)"
+    return True, f"Nix {version}"
+
+
+def nix_daemon_fields(name, c, nix_probe):
+    """The profile's nixDaemonTrust and nixDaemonProxy of a cli entry."""
+    if not c.get("allowNixDaemon"):
+        return {}
+    trust = c.get("nixDaemonTrust") or "untrusted"
+    if trust not in NIX_TRUST:
+        raise BuildError(f"cli.{name}.nixDaemonTrust: {trust!r} is not untrusted or inherit")
+    out = {"nixDaemonTrust": trust}
+    nix = c.get("nixDaemonNix")
+    if trust != "untrusted":
+        return out
+    if not nix:
+        print(
+            f"cli.{name}: no Nix package to run an untrusted daemon proxy with"
+            " (nixPackage); the sandbox uses the daemon socket directly",
+            flush=True,
+        )
+        return out
+    ok, why = (nix_probe or probe_force_untrusted)(nix)
+    if ok:
+        out["nixDaemonProxy"] = nix
+    else:
+        print(
+            f"cli.{name}: {nix} cannot run an untrusted daemon proxy ({why});"
+            " the sandbox uses the daemon socket directly",
+            flush=True,
+        )
+    return out
+
+
+def plan(spec, graph, nix_probe=None):
     name = spec["name"]
     if not NAME_RE.match(name):
         raise BuildError(f"cli: invalid entry name {name!r} (^[A-Za-z_][A-Za-z0-9_-]{{0,63}}$)")
@@ -395,6 +564,7 @@ def plan(spec, graph):
             "sessionBus": portals,
             "nixStore": nix_store,
             "nixDaemon": nix_daemon,
+            **nix_daemon_fields(name, c, nix_probe),
             "userNamespaces": bool(spec.get("allowUserNamespaces")),
             "inheritPath": bool(c.get("inheritPath")),
             "shell": shell,
