@@ -18,7 +18,14 @@
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
 #     terminal (pty, TIOCSTI, terminfo), exit codes and signals, the
 #     synthesized /etc/hostname, every entry with its grants in
-#     system.build.flatnixReport.
+#     system.build.flatnixReport; C2 against a host that has the sockets
+#     (stand-in listeners for Wayland, X11, PipeWire, PulseAudio and the
+#     accessibility bus, and the document portal's mount): none is there
+#     or reachable; `portals` (the session module's document portal): the
+#     portal grants a document to org.flatnix.cli.<name>, and the
+#     filtered bus hides and refuses everything else (host names, also by
+#     unique name, systemd, flatpak-session-helper, BecomeMonitor,
+#     UpdateActivationEnvironment, names outside the entry's ID).
 #   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon (with the
 #     host's Nix configuration: nix.conf through /etc/static, a netrc only
 #     root can read left out), allowUserNamespaces (with a nested
@@ -41,6 +48,11 @@ let
         > $out/bin/${bin}
       chmod +x $out/bin/${bin}
     '';
+  # `portals = true`: the checker (D-Bus, Documents.Add) as the cli tool
+  portalsApp = common.mkTestApp {
+    pname = "flatnix-vmtest-clipt";
+    desktopId = "flatnix-vmtest-clipt";
+  };
 
   # A terminfo entry that only the system profile has (TERMINFO_DIRS check).
   terminfo = pkgs.runCommand "flatnix-vmtest-terminfo" { nativeBuildInputs = [ pkgs.ncurses ]; } ''
@@ -80,14 +92,12 @@ in
   nodes.machine =
     { pkgs, ... }:
     {
-      imports = [ flatnixModule ];
-      users.users.${common.user} = {
-        isNormalUser = true;
-        inherit (common) uid;
-        linger = true;
-      };
-      virtualisation.memorySize = 2048;
-      virtualisation.cores = 2;
+      # the user session (portals, flatpak-session-helper, a host-only bus
+      # name), for C2 and `portals`
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
       documentation.enable = false;
       environment = {
         systemPackages = [
@@ -133,7 +143,8 @@ in
             extraPackages = [ pkgs.git ];
             envPassthrough = [ "MY_PASSTHROUGH" ];
             env.FIXED_VAR = "fixed";
-            # what a user sets to work on git checkouts (README); the
+            # what a user sets to work on git checkouts (docs/cli-sandbox.md,
+            # "Using CLI sandboxes"); the
             # repository's configuration and hooks are read-only by default
             # (protectHostExecuted)
             projectRootMarkers = [ ".git" ];
@@ -153,6 +164,11 @@ in
           };
           # shell only (flatnix-shell -s dev)
           dev = { };
+          pt = {
+            package = portalsApp;
+            programs = [ "flatnix-vmtest-clipt-check" ];
+            portals = true;
+          };
           ssh = {
             package = mkAgent "agent-ssh";
             allowSshAgent = true;
@@ -211,6 +227,7 @@ in
       onPty = "${onPty}";
       fgCheck = "${fgCheck}";
       report = "${nodes.machine.system.build.flatnixReport}";
+      unixListen = "${./unixlisten.py}";
       inherit httpPort part;
     }
     + ''
@@ -491,10 +508,9 @@ in
               alice(f"rmdir {HOME}/.git")
               status, out = rc_of(f"cd {HOME}/.var && agent ops '[[\"id\"]]'")
               soft(status == 125, f"~/.var as project: {status} {out!r}")
-              # security review: a directory every user can write holds
-              # other programs' sockets (a terminal multiplexer's ran a
-              # command on the host from a sandbox started in /tmp), and so
-              # does a directory that holds one (/var holds /var/tmp)
+              # a directory every user can write holds other programs'
+              # sockets, some of which run commands on the host, and so does
+              # a directory that holds one (/var holds /var/tmp)
               for d in ("/tmp", "/var/tmp"):
                   status, out = rc_of(f"cd {d} && agent ops '[[\"id\"]]'")
                   soft(status == 125 and "every user can write" in out, f"{d} as project: {status} {out!r}")
@@ -506,7 +522,7 @@ in
               soft(status == 0, f"own directory below /tmp: {status} {out!r}")
 
           with subtest("a planted link cannot choose the next project"):
-              # security review: a link the tool plants in its project
+              # a link the tool plants in its project
               # (`notes -> ~/.ssh`) must not make ~/.ssh the project when the
               # user later works in `notes`
               alice(f"ln -s {HOME}/.ssh {P}/notes && ln -s sub {P}/sublink")
@@ -561,6 +577,77 @@ in
               (t,) = ops("agent", P, [["term"]], env="TERM=flatnix-vmterm")
               soft(t == "OK", f"terminfo entry of the system profile: {t}")
 
+          with subtest("C2: no display, sound, accessibility or document access"):
+              # stand-in listeners where a desktop session has its sockets,
+              # and the document portal's mount: the default entry reaches
+              # none of them, even when the environment names them
+              XS = "/tmp/.X11-unix/X0"
+              sh("mkdir -p -m 1777 /tmp/.X11-unix")
+              standins = [f"{RUNTIME}/wayland-1", f"{RUNTIME}/pipewire-0", f"{RUNTIME}/pulse/native", f"{RUNTIME}/at-spi/bus", XS]
+              alice(f"systemd-run --user --unit vmcli-standins {CFG['python']} -I {CFG['unixListen']} {' '.join(standins)}")
+              for q in standins:
+                  machine.wait_until_succeeds(as_alice(
+                      f"{CFG['python']} -I -c 'import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' {q}"
+                  ), timeout=30)
+              alice(
+                  f"{CFG['gdbus']} call --session --dest org.freedesktop.portal.Documents "
+                  "--object-path /org/freedesktop/portal/documents --method org.freedesktop.portal.Documents.GetMountPoint"
+              )
+              # the FUSE mount is alice's alone (no allow_other): root gets EACCES
+              machine.wait_until_succeeds(as_alice(f"test -d {RUNTIME}/doc/by-app"), timeout=30)
+              absent = ["/dev/dri", "/run/host/fonts", "/run/host/share/icons", "/run/flatpak/doc", f"{RUNTIME}/doc", "/run/flatpak/bus"]
+              cenv = (f"WAYLAND_DISPLAY=wayland-1 DISPLAY=:0 PULSE_SERVER=unix:{RUNTIME}/pulse/native "
+                      f"AT_SPI_BUS_ADDRESS=unix:path={RUNTIME}/at-spi/bus")
+              r = ops("agent", P, [["exists", q] for q in standins + absent] + [["unix", q] for q in standins] + [["env"]], env=cenv)
+              seen = dict(zip(standins + absent, r[: len(standins + absent)]))
+              soft(not any(seen.values()), f"C2: visible in the cli sandbox: {[q for q, v in seen.items() if v]}")
+              conn = dict(zip(standins, r[len(standins + absent): -1]))
+              soft(all(v != "OK" for v in conn.values()), f"C2: host sockets reachable: {conn}")
+              cenv_in = r[-1]
+              for k in ("AT_SPI_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "PULSE_SERVER"):
+                  soft(k not in cenv_in, f"C2: {k}={cenv_in.get(k)!r} inside")
+              alice("systemctl --user stop vmcli-standins.service")
+
+          with subtest("portals = true: the portals as org.flatnix.cli.pt, nothing else"):
+              CID = "org.flatnix.cli.pt"
+              GDC = f"{CFG['gdbus']} call --session --object-path"
+              alice("systemctl --user start vmtest-hostsecret.service")
+              # control: the host lists and reaches every name the tool must not
+              alice(f"{GDC} / --dest org.flatnix.HostSecret --method org.freedesktop.DBus.Peer.Ping")
+              alice(f"{GDC} /org/freedesktop/Flatpak/Development --dest org.freedesktop.Flatpak --method org.freedesktop.DBus.Peer.Ping")
+              alice(f"{GDC} /org/freedesktop/systemd1 --dest org.freedesktop.systemd1 --method org.freedesktop.DBus.Peer.Ping")
+              secret_unique = host_unique_name("org.flatnix.HostSecret")
+              out = alice(f"cd {P} && flatnix-vmtest-clipt-check --host-home {HOME} --doc-add --unique {secret_unique} 2>/tmp/vmcli-pt.err")
+              res = json.loads(out.strip().splitlines()[-1])
+              info = parse_keyfile(res["flatpak_info"]) if isinstance(res["flatpak_info"], str) else {}
+              soft(info.get("Application", {}).get("name") == CID, f"portals: /.flatpak-info {res['flatpak_info']}")
+              soft(res["env"].get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=/run/flatpak/bus",
+                   f"portals: DBUS_SESSION_BUS_ADDRESS={res['env'].get('DBUS_SESSION_BUS_ADDRESS')} ({res.get('dbus_error')})")
+              # the portal grants a document to exactly this entry's ID
+              da = res.get("doc_add") or {}
+              soft(da.get("ok") is True, f"portals: Documents.Add: {da}")
+              if da.get("ok"):
+                  dinfo = alice(
+                      f"{GDC} /org/freedesktop/portal/documents --dest org.freedesktop.portal.Documents "
+                      f"--method org.freedesktop.portal.Documents.Info {da['value']}"
+                  )
+                  soft(set(re.findall(r"'([^']+)':\s*\[", dinfo)) == {CID}, f"portals: document granted to {dinfo}")
+              names = res.get("list_names")
+              soft(isinstance(names, list), f"portals: ListNames {names} / {res.get('dbus_error')}")
+              names = names if isinstance(names, list) else []
+              outside = [n for n in names if not (n.startswith(":") or n == "org.freedesktop.DBus"
+                         or n.startswith("org.freedesktop.portal.") or may_own(n, CID, {}))]
+              soft(not outside, f"portals: ListNames shows {outside}")
+              for n in ("org.flatnix.HostSecret", "org.freedesktop.systemd1", "org.freedesktop.Flatpak"):
+                  pr = (res.get("ping") or {}).get(n, {})
+                  soft(n not in names and pr.get("ok") is False, f"portals: {n} listed or answers: {pr}")
+              soft((res.get("ping_unique") or {}).get("ok") is False, f"portals: host peer by unique name: {res.get('ping_unique')}")
+              for k in ("update_activation_env", "become_monitor"):
+                  soft((res.get(k) or {}).get("ok") is False, f"portals: {k} went through: {res.get(k)}")
+              for n, v in (res.get("request_name") or {}).items():
+                  soft(v.get("ok") is may_own(n, CID, {}), f"portals: RequestName {n}: {v}")
+              soft(bool(res.get("request_name")), "portals: RequestName not tried")
+
           with subtest("/etc/hostname"):
               # synthesized like /etc/passwd; the UTS namespace is shared,
               # so it agrees with uname
@@ -575,12 +662,13 @@ in
               soft("=== cli sandboxes (security.flatnix.cli) ===" in txt, "no cli section in the report")
               sec = txt.split("=== cli sandboxes (security.flatnix.cli) ===", 1)[-1]
               lines = {ln.split()[0]: ln for ln in sec.splitlines() if ln.startswith("org.flatnix.cli.")}
-              names = ["agent", "offline", "open", "dev", "ssh", "nixd", "userns", "pp", "inherit-path", "ro"]
+              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "userns", "pp", "inherit-path", "ro"]
               soft(sorted(lines) == sorted(f"org.flatnix.cli.{n}" for n in names), f"report entries: {sorted(lines)}")
               want = {
                   "agent": ["network", "bind ~/.gitconfig ro", "home ~/.var/cli/agent"],
                   "open": ["CHECK: host-executed paths writable: .git/config"],
                   "dev": ["(shell only)"],
+                  "pt": ["portals"],
                   "ssh": ["ssh-agent"],
                   "nixd": ["CHECK: nix-daemon", "CHECK: whole /nix/store"],
                   "userns": ["CHECK: user namespaces"],

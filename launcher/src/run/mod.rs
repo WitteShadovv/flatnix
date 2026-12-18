@@ -31,6 +31,9 @@ pub mod theming;
 pub mod wayland;
 pub mod x11;
 
+#[cfg(test)]
+mod refusal_tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -304,6 +307,34 @@ fn host_tzdir() -> Option<String> {
         .find_map(|d| util::realpath(&d).filter(|r| util::is_dir(r)))
 }
 
+/// [+] Open a seccomp filter of the profile's `seccomp.filtersDir`. A
+/// missing, unreadable, empty or truncated filter is a hard error: a launch
+/// never falls back to another filter or to none (bwrap would reject an
+/// empty program only at run time, and `--print-bwrap-args` not at all).
+pub(crate) fn open_seccomp_filter(path: &str) -> Result<OwnedFd> {
+    let fd = util::open_fd(path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
+        .map_err(|e| Error::setup(format!("seccomp filter {}: {}", path, e)))?;
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fd is open, st is a valid out-parameter.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(Error::setup(format!(
+            "seccomp filter {}: {}",
+            path,
+            std::io::Error::last_os_error()
+        )));
+    }
+    // a BPF program is a non-empty array of 8-byte `struct sock_filter`
+    let size = st.st_size;
+    if !util::is_type(&st, libc::S_IFREG) || size <= 0 || size % 8 != 0 {
+        return Err(Error::setup(format!(
+            "seccomp filter {}: not a BPF program (a regular file of a non-zero multiple of 8 bytes; {} bytes)",
+            path, size
+        )));
+    }
+    Ok(fd)
+}
+
 /// Resolve the command (profile-schema.md 2, acceptance rule).
 /// Returns the resolved executable and the remaining (raw) arguments.
 fn resolve_command(p: &Profile, argv: &[OsString], closure: &BTreeSet<String>) -> Result<(String, Vec<OsString>)> {
@@ -453,6 +484,86 @@ fn expand_bind_path(s: &str, h: &Host, sandbox: bool) -> String {
     }
 }
 
+/// Entries of the runtime directory an extraBinds source may not be at or
+/// under (`bindRules.runtimeSecret` and `runtimeSecretPrefixes` of
+/// modules/common-options.nix): instance data, other apps' data and the raw
+/// sockets the launcher only exposes filtered.
+const RUNTIME_SECRETS: &[&str] = &[
+    ".flatpak",
+    ".flatpak-helper",
+    ".dbus-proxy",
+    ".flatnix",
+    "bus",
+    "systemd",
+    "at-spi",
+    "doc",
+    "app",
+];
+const RUNTIME_SECRET_PREFIXES: &[&str] = &["wayland-"];
+/// Host paths an extraBinds source may not be at, under or above
+/// (`bindRules.sysSecret`).
+const SYSTEM_SECRETS: &[&str] = &[
+    "/run/dbus",
+    "/run/systemd",
+    "/run/flatpak",
+    "/proc",
+    "/nix/var",
+    "/tmp/.X11-unix",
+];
+
+/// [+] The launch-time half of the modules' extraBinds source rules
+/// (`bindRules`; the evaluation-time check is lexical and cannot see
+/// symbolic links or an absolute spelling of `$HOME` or
+/// `$XDG_RUNTIME_DIR`). `src_real` is the source's realpath. Returns the
+/// protected path it reaches: one of the paths above or `~/.var/app`, by
+/// being at or under it, or by being above it (a bind of a parent shows
+/// everything below).
+fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
+    // /var/run is /run (also where /var/run does not exist)
+    let src_real = &match src_real.strip_prefix("/var/run") {
+        Some(r) if r.is_empty() || r.starts_with('/') => format!("/run{}", r),
+        _ => src_real.to_string(),
+    };
+    let reaches = |p: &str| util::has_path_prefix(src_real, p) || util::has_path_prefix(p, src_real);
+    // the whole runtime directory, or above it
+    let rts: Vec<String> = [h.real_rt.clone(), h.runtime_dir.clone()]
+        .into_iter()
+        .chain(util::realpath(&h.runtime_dir))
+        .collect();
+    for rt in &rts {
+        if util::has_path_prefix(rt, src_real) {
+            return Some(rt.clone());
+        }
+        let Some(rest) = src_real.strip_prefix(rt.trim_end_matches('/')) else {
+            continue;
+        };
+        let Some(first) = rest
+            .strip_prefix('/')
+            .and_then(|r| r.split('/').find(|c| !c.is_empty()))
+        else {
+            continue;
+        };
+        if RUNTIME_SECRETS.contains(&first) || RUNTIME_SECRET_PREFIXES.iter().any(|p| first.starts_with(p)) {
+            return Some(format!("{}/{}", rt, first));
+        }
+    }
+    for s in SYSTEM_SECRETS {
+        for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
+            if reaches(&p) {
+                return Some(p);
+            }
+        }
+    }
+    // ~/.var/app (other apps' data): at or above ~/.var, or under ~/.var/app
+    for home in std::iter::once(h.home.clone()).chain(util::realpath(&h.home)) {
+        let var = format!("{}/.var", home.trim_end_matches('/'));
+        if util::has_path_prefix(&var, src_real) || util::has_path_prefix(src_real, &format!("{}/app", var)) {
+            return Some(format!("{}/app", var));
+        }
+    }
+    None
+}
+
 /// architecture.md 6.11: forbidden extraBinds destinations / sources.
 fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTreeSet<String>) -> Result<()> {
     let dest_c = util::canonicalize_filename(dest);
@@ -480,12 +591,14 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     if mode == "dev" && !util::has_path_prefix(&dest_c, "/dev") {
         return Err(Error::usage("extraBinds: mode dev is only allowed for /dev/*"));
     }
-    let src_real = util::realpath(src).unwrap_or_else(|| util::canonicalize_filename(src));
-    for g in [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"] {
-        let gp = format!("{}/{}", h.real_rt, g);
-        if util::has_path_prefix(&src_real, &gp) || util::has_path_prefix(&gp, &src_real) {
-            return Err(Error::usage(format!("extraBinds: source {} is forbidden", src)));
-        }
+    // A source that does not exist yet (`create`) is judged by where it
+    // would be created: through the links of its existing ancestors.
+    let src_real = realpath_existing_prefix(src);
+    if let Some(what) = secret_bind_source(&src_real, h) {
+        return Err(Error::usage(format!(
+            "extraBinds: source {} (resolved to {}) is at, under or above {}, which is never bound",
+            src, src_real, what
+        )));
     }
     if let Some(ov) = user_overrides_real(h) {
         if util::has_path_prefix(&src_real, &ov) {
@@ -524,10 +637,10 @@ fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
 }
 
-/// [+] The `--tmpfs` that keeps the runtime override directory masked
-/// below a bind of one of its parents (`src` at `dest`), as export_context
-/// masks it below a filesystem grant (security audit 2026-12-16): an
-/// extraBinds entry `~/.local/share` must not show it read-write.
+/// [+] The `--tmpfs` that keeps the runtime override directory masked below a
+/// bind of one of its parents (`src` at `dest`), as export_context masks it
+/// below a filesystem grant: an extraBinds entry `~/.local/share` must not
+/// show it read-write.
 fn overrides_mask_below(h: &Host, src: &str, dest: &str) -> Option<String> {
     let ov = user_overrides_real(h)?;
     let src_real = util::realpath(src)?;
@@ -587,7 +700,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
         )));
     }
     if let Some(n) = &project.notice {
-        eprintln!("flatnix-run: {}", n);
+        crate::error(n);
     }
     let home_rel = cli::private_home_rel(&c.name, c.home.per_project, &project.root);
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
@@ -601,7 +714,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     )
     .map_err(Error::usage)?;
     if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
-        eprintln!("flatnix-run: {}", n);
+        crate::error(&n);
     }
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
@@ -691,6 +804,7 @@ fn prepare_full(
     let dry = opts.print.is_some();
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
+    crate::set_app_id(&profile.app_id);
     if let Some(r) = &rl {
         sub::check_pid_mode(&profile, r.pid_mode)?;
     }
@@ -720,7 +834,7 @@ fn prepare_full(
     // [+] An app ID that only the package claims (no corroborated Flathub
     // match, no explicit appId) must not take over an installed Flatpak's
     // identity: ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and its portal
-    // permission-store entries (escape review D5).
+    // permission-store entries.
     if profile.match_.source != "flathub" && profile.match_.method != "override" {
         if let Some(dir) = installed_flatpak(&app_id, &flatpak_installations(&h.data_home)) {
             return Err(Error::setup(format!(
@@ -774,9 +888,8 @@ fn prepare_full(
     let mut session = portal::Session::default();
     // [+] The session proxy lets the app own `<appId>.*`. For an ID only
     // the package chose, nobody else may own a name there now: that would
-    // let the app talk to (or replace) a host service or another app
-    // (security audit 2026-12-16; reserved namespaces are refused when the
-    // profile is loaded).
+    // let the app talk to (or replace) a host service or another app.
+    // Reserved namespaces are refused when the profile is loaded.
     if !dry && profile.match_.source != "flathub" && profile.match_.method != "override" {
         if let Some(name) = portal::foreign_name_in_subtree(&mut session, &app_id) {
             return Err(Error::setup(format!(
@@ -831,7 +944,8 @@ fn prepare_full(
         .is_some_and(|pd| pd.x11_socket.is_some());
     let x11_allowed = sockets & SOCKET_X11 != 0;
     let network = shares & SHARED_NETWORK != 0;
-    let (landlock_plan, why) = landlock::decide(&landlock::Facts {
+    let release = landlock::kernel_release();
+    let landlock_facts = landlock::Facts {
         mode: &profile.options.landlock,
         abi: landlock::abi_version(),
         bwrap_setuid: !bwrap_unprivileged,
@@ -839,8 +953,9 @@ fn prepare_full(
         network,
         x11_deny: profile.options.x11 == "deny",
         debug: crate::debug_enabled(),
-    })
-    .map_err(Error::setup)?;
+        release: release.as_deref(),
+    };
+    let (landlock_plan, why) = landlock::decide(&landlock_facts).map_err(Error::setup)?;
     match &landlock_plan {
         Some(p) => crate::debug(&format!(
             "landlock: ABI {}, scoped {} ({})",
@@ -848,8 +963,11 @@ fn prepare_full(
             landlock::scope_names(p.scoped).join(","),
             why
         )),
-        None if !bwrap_unprivileged => crate::warn(&format!("not using Landlock: {}", why)),
-        None => crate::debug(&format!("landlock: not used ({})", why)),
+        // a warning on a 6.12+ kernel without it (or a setuid bwrap)
+        None => match landlock::unused_notice(&landlock_facts, &why) {
+            landlock::Notice::Warn(m) => crate::warn(&m),
+            landlock::Notice::Debug(m) => crate::debug(&m),
+        },
     }
     if landlock::x11_withheld_but_reachable(
         &profile.options.x11,
@@ -879,8 +997,7 @@ fn prepare_full(
         seccomp_filter_name_userns(features, profile.userns_seccomp_flag())
     );
     crate::debug(&format!("seccomp filter {}", seccomp_path));
-    let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
-        .map_err(|e| Error::setup(format!("seccomp filter {}: {}", seccomp_path, e)))?;
+    let seccomp_fd = open_seccomp_filter(&seccomp_path)?;
 
     let app_id_dir = match &cli_st {
         Some(c) => c.home.clone(),
@@ -927,7 +1044,7 @@ fn prepare_full(
     let mut theming_plan = HostThemingPlan::default();
     if host_theming {
         // The host's values (bw.env is the filtered host environment), only
-        // narrowed by the app's own (security review F2).
+        // narrowed by the app's own.
         let var = |k: &str| bw.env.get(k).map(String::as_str);
         let app = |k: &str| ctx.env.get(k).map(Option::as_deref);
         let sel = qttheme::Selection::from_host(
@@ -1225,7 +1342,7 @@ fn prepare_full(
     } else if bwrap_unprivileged {
         if userns {
             // [+] cli allowUserNamespaces (I4 exception, docs/cli-sandbox.md 5.10),
-            // or a GUI app's options.userNamespaces (README "Firefox-based browsers")
+            // or a GUI app's options.userNamespaces (docs/apps.md, "Firefox-based browsers")
             bw.add(&["--unshare-user"]);
         } else {
             bw.add(&["--unshare-user", "--disable-userns"]);
@@ -1668,6 +1785,15 @@ fn prepare_full(
     };
     if !home_access && !is_cli {
         for persist in &ctx.persistent {
+            // checked before the dry-run shortcut, so that a dry run shows
+            // what a launch binds (mkdir_open_beneath refuses the same)
+            if persist.split('/').any(|c| c == "..") {
+                crate::warn(&format!(
+                    "Failed to create persist path {}: '..' not supported in --persist paths",
+                    persist
+                ));
+                continue;
+            }
             let dest = util::build_filename(&h.home, persist);
             let src = match &app_dir_fd {
                 Some(dfd) => match mkdir_open_beneath(dfd.as_raw_fd(), persist, 0o755) {
@@ -1707,8 +1833,7 @@ fn prepare_full(
     // [+] Host paths the exports hide (export_context): the permission
     // override directory and Flatpak's user directory. The mirror binds
     // below show xdg-* subpaths a second time, at the app's own XDG
-    // directories, so they get the same refusal and mask there (security
-    // audit 2026-12-16).
+    // directories, so they get the same refusal and mask there.
     let hidden: Vec<String> = [
         format!("{}/flatnix/overrides", h.data_home),
         std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
@@ -2049,7 +2174,7 @@ fn prepare_full(
     if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
         // Bind sources are fds opened below the project root without
         // following a link, so a link swapped in after the check cannot
-        // redirect a bind (security review, low finding).
+        // redirect a bind.
         let root_fd = if dry { None } else { Some(&c.root_fd) };
         for (i, m) in c.mounts.iter().enumerate() {
             match m {
@@ -2214,6 +2339,26 @@ fn prepare_full(
     // ---- P ----
     let env_snapshot = bw.env.clone();
     bw.envp_to_args();
+
+    // [+] A host file named on the command line that the sandbox will not
+    // see (a terminal launch: the bin wrappers pass no --file-forwarding):
+    // say so and how to grant it. Never blocks the launch; not for cli
+    // profiles (the project directory decides) or relaunches.
+    if rl.is_none() && !opts.file_forwarding && !is_cli {
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "/".into());
+        let hidden = info::file_argument_hints(
+            opts.command.get(1..).unwrap_or_default(),
+            &cwd,
+            &h.home,
+            &|p| info::exposed_mode(&ex, &profile, &h, p),
+            &|p| ex.path_is_reserved(p) || util::store_root(p).is_some(),
+        );
+        for x in &hidden {
+            crate::error(&info::file_argument_hint_text(x));
+        }
+    }
 
     // command + file forwarding (add_rest_args). Arguments are kept as raw
     // bytes: filenames from `@@ %F @@` need not be UTF-8.
@@ -2723,12 +2868,12 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
     v
 }
 
-/// [+] Store paths that a toolkit configuration may not bring into a
-/// sandbox (security review F3): those of the host's Nix profiles (every
-/// generation link in the profile directories, the system's, the user's),
-/// of the running and booted system and of its /etc tree (`/etc/static`),
-/// and any store path that is a profile (has a profile manifest). Their
-/// closures list the host's packages and configuration.
+/// [+] Store paths that a toolkit configuration may not bring into a sandbox:
+/// those of the host's Nix profiles (every generation link in the profile
+/// directories, the system's, the user's), of the running and booted system and
+/// of its /etc tree (`/etc/static`), and any store path that is a profile (has
+/// a profile manifest). Their closures list the host's packages and
+/// configuration.
 fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
     let state_home = std::env::var("XDG_STATE_HOME")
         .ok()
@@ -3160,9 +3305,10 @@ pub fn flatpak_installations(data_home: &str) -> Vec<String> {
     v
 }
 
-/// The runtime-dir paths no export may reach (README "runtime-dir guard"),
-/// under both the real and the logical `$XDG_RUNTIME_DIR`. Shared with
-/// `--file-access` (run/info.rs).
+/// The runtime-directory paths no export may reach (the runtime-directory
+/// guard, docs/flatpak-comparison.md, "Different from Flatpak"), under both
+/// the real and the logical `$XDG_RUNTIME_DIR`. Shared with `--file-access`
+/// (run/info.rs).
 fn export_guard(h: &Host) -> Vec<String> {
     [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
         .iter()
@@ -3187,6 +3333,19 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
             crate::debug(&format!("applied override {}", f));
         }
     }
+    // [+] X11 policy before the Flatpak overrides as well: they may only
+    // narrow what a launch would get without them, which is the context
+    // after the policy. Applied only after them, a restriction could undo
+    // the policy: `!wayland` would leave the unconditional `x11` of a
+    // runtime override, which the policy makes `fallback-x11` while
+    // `wayland` is there (security-tradeoffs.md 4.6). A no-op without
+    // runtime overrides (the profile was checked against the policy).
+    if ctx.apply_x11_policy(&profile.options.x11) {
+        crate::debug(&format!(
+            "x11 policy {}: rewrote the X11 grant of the runtime overrides",
+            profile.options.x11
+        ));
+    }
     // [+] Restrictions the user made with `flatpak override` (or Flatseal)
     // apply to the same app ID here too; their grants never do. A broken
     // override file aborts the launch, as in Flatpak.
@@ -3205,7 +3364,9 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
     }
     // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
     // against it when it was loaded; runtime overrides (which can grant)
-    // must not bring X11 back either.
+    // must not bring X11 back either. Applied again after the Flatpak
+    // overrides, whose restrictions can leave a conditional `x11`; on a
+    // context the policy already made, that never widens X11.
     if ctx.apply_x11_policy(&profile.options.x11) {
         crate::debug(&format!(
             "x11 policy {}: rewrote the X11 grant of the permission overrides",
@@ -3276,7 +3437,7 @@ fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::
 /// app installs its icons, and not a directory the profile merged from
 /// several packages). Mounted under /run/host/profile-share, so that themes
 /// installed with Home Manager or `nix profile` apply in the sandbox without
-/// exposing the profile's package list (parity review D1 / probe F1).
+/// exposing the profile's package list (tests/probe/PARITY.md, F1).
 fn profile_icon_themes(d: &str) -> Vec<(String, String)> {
     theming::profile_entries(d, "icons", &theming::LinkPolicy::new(Vec::new()), |name, real| {
         name != "hicolor" && name != "locolor" && util::is_regular(&format!("{}/index.theme", real))
@@ -3376,14 +3537,11 @@ fn alsa_entries() -> Vec<(String, String)> {
 
 /// [+] Bind a directory of the user's that a sandboxed app may be allowed
 /// to write (the font directories, the fontconfig cache, the icon
-/// directory) read-only at `dest`. Flatpak binds these by path, so bwrap
-/// follows whatever symlink is there at launch: an app with `xdg-cache`
-/// could replace `~/.cache/fontconfig` with a link to the session bus
-/// socket or to `$HOME` and get it mounted in the next sandbox (security
-/// audit 2026-12-16). As host theming does (ThemeBinds), the path itself
-/// may be a symlink only into the store; the target is opened without
-/// following symlinks and bound by fd, must be a directory, and nothing
-/// in, below or above the runtime directory is mounted.
+/// directory) read-only at `dest`. As with host theming (ThemeBinds), the
+/// path itself may be a symlink only into the store; the target is opened
+/// without following symlinks and bound by fd, must be a directory, and
+/// nothing in, below or above the runtime directory is mounted. So a link
+/// an app planted there cannot choose what the next sandbox mounts.
 fn bind_user_dir(bw: &mut Bwrap, binds: &mut ThemeBinds, src: &str, dest: &str) -> bool {
     let (Some(st), Some(real)) = (util::lstat(src), util::realpath(src)) else {
         return false;
@@ -3721,10 +3879,9 @@ fn export_context(
 mod tests {
     use super::*;
 
-    /// Security review F1: a theme entry checked as a real directory and
-    /// swapped for a symlink (to the runtime directory) before the mount is
-    /// not mounted; the checked one is bound by fd, never by path.
-    /// Security audit 2026-12-16: the user font, font cache and icon
+    /// A theme entry checked as a real directory and swapped for a symlink (to
+    /// the runtime directory) before the mount is not mounted; the checked one
+    /// is bound by fd, never by path. The user font, font cache and icon
     /// directories are bound by fd, never through a link out of the store.
     #[test]
     fn user_dir_binds_refuse_planted_links() {
@@ -3756,8 +3913,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Security audit 2026-12-16: the mirror of an xdg-* subpath grant at
-    /// the app's own XDG directory follows the exports' rules.
+    /// The mirror of an xdg-* subpath grant at the app's own XDG directory
+    /// follows the exports' rules.
     #[test]
     fn xdg_mirror_refusals() {
         let base = "/home/u/.local/share";

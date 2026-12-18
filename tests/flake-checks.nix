@@ -18,6 +18,18 @@ let
   p = packages;
   root = ../.;
 
+  # compare.py, its tests and the captures (no Markdown: see `hygiene`)
+  probeCompareSrc = lib.fileset.toSource {
+    root = root + "/tests/probe";
+    fileset = lib.fileset.unions [
+      (root + "/tests/probe/compare.py")
+      (root + "/tests/probe/scrub.py")
+      (root + "/tests/probe/test_scrub.py")
+      (root + "/tests/probe/parity-allow.json")
+      (lib.fileset.fileFilter (f: f.hasExt "json") (root + "/tests/probe/reference"))
+    ];
+  };
+
   # Evaluation-only check: forces `value` (a string, typically a drvPath)
   # while evaluating the check and records it without depending on it.
   evalCheck =
@@ -215,6 +227,12 @@ in
         ];
       }
       ''
+        ${lib.optionalString (system == "x86_64-linux") ''
+          # the i386 ABI of the multiarch filters (seccomp/tests/probe32.nix)
+          export FLATNIX_SECCOMP_PROBE32=${
+            pkgs.pkgsi686Linux.callPackage (root + "/seccomp/tests/probe32.nix") { }
+          }/bin/flatnix-seccomp-probe32
+        ''}
         bash ${root + "/seccomp/tests"}/run.sh ${p.seccomp-filters} | tee $out
       '';
   # The generator under ASan and UBSan (seccomp/sanitizers.nix); built by
@@ -224,6 +242,20 @@ in
     flatnix-seccomp-filters = p.seccomp-filters;
   };
 
+  # --------------------------------------------------------------- probe
+  # compare.py's own tests, and every checked-in flatnix capture held to
+  # its Flatpak capture: nothing more permissive than what PARITY.md
+  # explains (parity-allow.json). vm-sandbox holds a fresh capture to the
+  # same rules.
+  probe-compare = pkgs.runCommand "flatnix-probe-compare" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    d=${probeCompareSrc}
+    python3 -I -B $d/test_scrub.py 2>&1 | tee $out
+    for app in org.gnome.Calculator org.gnome.TextEditor de.haeckerfelix.Fragments org.videolan.VLC; do
+      python3 -I -B $d/compare.py --host $d/reference/host.json --allow $d/parity-allow.json \
+        --fail-on-more-permissive $d/reference/flatpak-$app.json $d/reference/flatnix-$app.json | tee -a $out
+    done
+  '';
+
   # ------------------------------------------------------------------ db
   inherit (p) flathub-db;
   db-units =
@@ -232,19 +264,30 @@ in
       ''
         cp -r ${
           lib.fileset.toSource {
-            root = root + "/db";
+            inherit root;
             fileset = lib.fileset.unions [
               (root + "/db/scrape.py")
               (root + "/db/gvariant.py")
+              (root + "/db/check_aliases.py")
               (root + "/db/tests/test_units.py")
+              (root + "/db/tests/check_glib.py")
+              (root + "/db/tests/fixtures")
+              (root + "/db/tests/test_check_aliases.py")
+              # check_aliases.py --fix-renames checks IDs with these
+              (root + "/lib/mkprofile/flatnix_mkprofile/__init__.py")
+              (root + "/lib/mkprofile/flatnix_mkprofile/appid.py")
+              (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
+              (root + "/lib/mkprofile/flatnix_mkprofile/unichar.py")
             ];
           }
-        } db
-        # A synthetic, valid summary.idx (one NUL byte: an empty
-        # `(a{s(ayaaya{sv})}a{sv})`), so the tests run offline; the fuzz
-        # mutates that.
-        printf '\0' > summary.idx
-        python3 -I -B db/tests/test_units.py --summary-idx summary.idx --fuzz 300 | tee $out
+        }/. .
+        chmod -R u+w .
+        # GLib (PyGObject) is the oracle: the keyfile differential and the
+        # GVariant fuzz of the committed fixtures (offline).
+        python3 -I -B db/tests/test_units.py --require-glib | tee $out
+        # db/check_aliases.py (lib/data/aliases.json against Flathub and
+        # nixpkgs), with fixtures and no network
+        python3 -I -B db/tests/test_check_aliases.py 2>&1 | tee -a $out
       '';
   # Cross-file consistency of the vendored DB and the curated lib/data.
   db-consistency =
@@ -322,7 +365,65 @@ in
       database = p.flathub-db;
     }).all;
 
+  # The builder's (Python) and the launcher's (Rust) ports of Flatpak's
+  # permission parser agree with each other and with `flatpak override`
+  # (in a temporary home and installation) on every Flathub app's
+  # finish-args, the shared vectors and a mutated corpus
+  # (tests/context-parity.py).
+  context-parity =
+    pkgs.runCommand "flatnix-context-parity" { nativeBuildInputs = [ pkgs.python3 ]; }
+      ''
+        python3 -I -B ${root + "/tests/context-parity.py"} ${p.mkprofile}/lib/flatnix-mkprofile \
+          ${p.flatnix-run}/bin/flatnix-profile-tool ${pkgs.flatpak}/bin/flatpak \
+          ${p.flathub-db}/share/flatnix/flathub-permissions.json \
+          ${root + "/tests/fixtures/flatpak-vectors.json"} | tee $out
+      '';
+
+  # ------------------------------------------------------------------ dbus
+  # D-Bus proxy parity with Flatpak (tests/proxy_parity.py): for every app of
+  # the Flathub database, the launcher's xdg-dbus-proxy rules are Flatpak's
+  # but for the documented differences, and the real proxy answers a sample
+  # of apps' bus-name requests as it does under Flatpak's rules. The tray
+  # case: an app (com.protonvpn.www) whose tray item name lies outside its
+  # Flathub grants, from a real wrapper, without and with an --own-name
+  # grant for that name.
+  proxy-parity =
+    let
+      fl = self.lib.${system};
+      trayApp = pkgs.runCommand "flatnix-parity-tray-1" { } ''
+        mkdir -p $out/bin $out/share/applications
+        printf '#!/bin/sh\n' > $out/bin/parity-tray
+        chmod +x $out/bin/parity-tray
+        printf '[Desktop Entry]\nType=Application\nName=tray\nExec=parity-tray\n' \
+          > $out/share/applications/parity-tray.desktop
+      '';
+      wrapTray =
+        permissions:
+        fl.wrapPackage {
+          package = trayApp;
+          appId = "com.protonvpn.www";
+          inherit permissions;
+        };
+      profileOf = w: "${w}/share/flatnix/com.protonvpn.www.profile.json";
+      py = pkgs.python3.withPackages (ps: [
+        ps.dbus-python
+        ps.pygobject3
+      ]);
+    in
+    pkgs.runCommand "flatnix-proxy-parity" { nativeBuildInputs = [ py ]; } ''
+      python3 -I -B ${root + "/tests/proxy_parity.py"} \
+        --mkprofile ${p.mkprofile}/lib/flatnix-mkprofile \
+        --db ${p.flathub-db}/share/flatnix \
+        --launcher ${p.flatnix-run}/bin/flatnix-run \
+        --profile ${profileOf (wrapTray [ ])} \
+        --granted-profile ${
+          profileOf (wrapTray [ "--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*" ])
+        } \
+        --dbus-daemon ${pkgs.dbus}/bin/dbus-daemon | tee $out
+    '';
+
   # -------------------------------------------------------------- modules
+  override-precedence = import ./eval/precedence.nix { inherit pkgs mkSystem; };
   # Evaluation checks. Run `nix flake check --option allow-import-from-derivation false`
   # to also prove that evaluating them needs no IFD.
   eval-nixos =
@@ -523,6 +624,62 @@ in
       "eval-spawn-portal-version: the pinned flatpak fails: ${toString (map (a: a.message) pinned)}";
     evalCheck "eval-spawn-portal-version" (lib.getVersion pkgs.flatpak);
 
+  # flatnix refuses a host without unprivileged user namespaces (bwrap needs
+  # them). docs/security-tradeoffs.md 1.1 relies on this: on every flatnix
+  # host an unsandboxed process of the user already reaches that kernel
+  # surface, so apps.<name>.allowUserNamespaces only decides whether a
+  # sandboxed app gets it back.
+  eval-host-userns =
+    let
+      failedWith =
+        extra:
+        map (a: a.message) (
+          lib.filter (a: !a.assertion)
+            (mkSystem (
+              lib.recursiveUpdate {
+                security.flatnix.enable = true;
+              } extra
+            )).config.assertions
+        );
+      # the module's own message for that setting, not just any failure
+      refuses =
+        what: extra:
+        lib.assertMsg (lib.any (
+          m: lib.hasPrefix "security.flatnix: " m && lib.hasInfix (lib.head (lib.splitString " =" what)) m
+        ) (failedWith extra)) "eval-host-userns: ${what} is accepted";
+      noUserns = failedWith { security.allowUserNamespaces = false; };
+    in
+    assert refuses "security.allowUserNamespaces = false" { security.allowUserNamespaces = false; };
+    assert refuses "user.max_user_namespaces = 0" {
+      boot.kernel.sysctl."user.max_user_namespaces" = 0;
+    };
+    assert refuses "kernel.unprivileged_userns_clone = 0" {
+      boot.kernel.sysctl."kernel.unprivileged_userns_clone" = 0;
+    };
+    assert refuses "kernel.unprivileged_userns_clone = false" {
+      boot.kernel.sysctl."kernel.unprivileged_userns_clone" = false;
+    };
+    # legitimate hosts: the default, and explicit non-zero values
+    assert lib.assertMsg (
+      failedWith { } == [ ]
+    ) "eval-host-userns: the default host fails: ${toString (failedWith { })}";
+    assert lib.assertMsg (
+      failedWith {
+        boot.kernel.sysctl = {
+          "user.max_user_namespaces" = 31231;
+          "kernel.unprivileged_userns_clone" = 1;
+        };
+      } == [ ]
+    ) "eval-host-userns: non-zero sysctls are refused";
+    # without flatnix nothing is asserted
+    assert lib.assertMsg (lib.all (a: a.assertion || !(lib.hasInfix "security.flatnix" a.message))
+      (mkSystem {
+        security.flatnix.enable = false;
+        security.allowUserNamespaces = false;
+      }).config.assertions
+    ) "eval-host-userns: asserted with enable = false";
+    evalCheck "eval-host-userns" (builtins.head noUserns);
+
   # enable = false must not change the system at all.
   eval-nixos-disabled =
     assert lib.assertMsg (
@@ -580,6 +737,42 @@ in
       };
       hmNames = map lib.getName hmCli.config.home.packages;
       cliLabel = "cli sandboxes (security.flatnix.cli)";
+      # security.flatnix.cliShell.default must name an enabled entry
+      shellFailed =
+        cli: dflt:
+        map (a: a.message) (
+          lib.filter (a: !a.assertion)
+            (mkSystem {
+              security.flatnix = {
+                enable = true;
+                inherit cli;
+                cliShell.default = dflt;
+              };
+            }).config.assertions
+        );
+      shellMsg = n: "security.flatnix.cliShell.default = \"${n}\" names no enabled cli entry.";
+      # allowNixDaemon with Nix's build sandbox off or relaxed: a warning
+      sandboxWarnings =
+        v:
+        lib.filter (lib.hasInfix "nix.settings.sandbox is")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d.allowNixDaemon = true;
+            };
+            nix.settings.sandbox = v;
+          }).config.warnings;
+      # nixStore = "all" alone (no daemon) is flagged in the report
+      storeAllReport =
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            cli.s = {
+              package = tool;
+              nixStore = "all";
+            };
+          };
+        }).config.system.build.flatnixCliReport.text;
     in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
@@ -599,6 +792,34 @@ in
     assert lib.assertMsg (lib.any (lib.hasInfix "alice") cliWarnings)
       "eval-cli: trusted user not named";
     assert lib.assertMsg (bad { "bad name" = { }; } != [ ]) "eval-cli: an invalid name is accepted";
+    assert lib.assertMsg (builtins.elem (shellMsg "nope") (
+      shellFailed { t.package = tool; } "nope"
+    )) "eval-cli: cliShell.default naming no entry is accepted";
+    assert lib.assertMsg (builtins.elem (shellMsg "off") (
+      shellFailed {
+        t.package = tool;
+        off = {
+          package = tool;
+          enable = false;
+        };
+      } "off"
+    )) "eval-cli: cliShell.default naming a disabled entry is accepted";
+    assert lib.assertMsg (
+      shellFailed { t.package = tool; } "t" == [ ]
+    ) "eval-cli: cliShell.default naming an enabled entry fails";
+    assert lib.assertMsg (
+      builtins.length (sandboxWarnings false) == 1
+      && lib.hasInfix "nix.settings.sandbox is false" (builtins.head (sandboxWarnings false))
+    ) "eval-cli: allowNixDaemon with nix.settings.sandbox = false does not warn";
+    assert lib.assertMsg (
+      builtins.length (sandboxWarnings "relaxed") == 1
+      && lib.hasInfix ''nix.settings.sandbox is "relaxed"'' (builtins.head (sandboxWarnings "relaxed"))
+    ) "eval-cli: allowNixDaemon with nix.settings.sandbox = \"relaxed\" does not warn";
+    assert lib.assertMsg (
+      sandboxWarnings true == [ ]
+    ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
+    assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
+      "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (
       bad { x.programs = [ "a" ]; } != [ ]
     ) "eval-cli: programs without a package is accepted";
@@ -736,14 +957,26 @@ in
         && (hmActivation hm) ? flatnixSpawnHostPortal
       )
       "eval-home-manager-stub: realFlatpak without interceptFlatpakPortal is not ignored with a warning";
+    # spawn.defaultAccess = "all": the same warning as on NixOS, naming
+    # home.flatnixReport; nothing for "sandbox"
+    assert lib.assertMsg (
+      let
+        access =
+          v: (hmStub.extendModules { modules = [ { security.flatnix.spawn.defaultAccess = v; } ]; }).config;
+        w = c: lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"") c.warnings;
+      in
+      lib.length (w (access "all")) == 1
+      && lib.hasInfix "home.flatnixReport" (lib.concatStrings (w (access "all")))
+      && w (access "sandbox") == [ ]
+    ) "eval-home-manager-stub: spawn.defaultAccess = \"all\" does not warn once, or \"sandbox\" warns";
     evalCheck "eval-home-manager-stub" (toString (map (x: x.drvPath) hmPkgs));
 
-  # flatnix-migrate and the app index (README.md, "Moving existing app
-  # data"): installed with /etc/flatnix/apps.json on NixOS (system and
+  # flatnix-migrate and the app index (docs/configuration.md, "Moving existing
+  # app data"): installed with /etc/flatnix/apps.json on NixOS (system and
   # per-user sections, keyed by account name), with a baked index plus
   # /etc/flatnix/apps.json in standalone Home Manager, absent when disabled.
-  # The NixOS index is built and read by flatnix-migrate itself (--list, a
-  # dry run by package name).
+  # The NixOS index is built and read by flatnix-migrate itself (--list, a dry
+  # run by package name).
   inherit (p) flatnix-migrate;
   app-index =
     let
@@ -804,6 +1037,148 @@ in
         grep -F -- '-> ~/.var/app/org.gnome.Calculator/config/gnome-calculator' $out
         test ! -e $HOME/.var
       '';
+
+  # The `flatnix` command (flatnix list/info/report): on PATH with the app
+  # indexes and the reports, never wrapped itself (and reported as not
+  # wrapped); /etc/flatnix/report.{txt,json} linked on NixOS, the data
+  # directory in standalone Home Manager. The binary is run on the real
+  # index and report of a small system.
+  inspect-command =
+    let
+      sys = enabled;
+      commandOf = lib.findFirst (x: lib.getName x == "flatnix-command") null;
+      cmd = commandOf sys.config.environment.systemPackages;
+      hmCmd = commandOf hmPkgs;
+      etc = sys.config.environment.etc;
+      report = sys.config.system.build.flatnixReport;
+    in
+    assert lib.assertMsg (
+      cmd != null
+      && cmd.flatnixSkip
+      && !isWrapped cmd
+      && cmd.indexes == [ "/etc/flatnix/apps.json" ]
+      && cmd.reportDirs == [ "/etc/flatnix" ]
+      && cmd.meta.mainProgram == "flatnix"
+    ) "inspect-command: NixOS does not install the flatnix command (unwrapped, reading /etc/flatnix)";
+    assert lib.assertMsg (
+      etc."flatnix/report.txt".source == "${report}/report.txt"
+      && etc."flatnix/report.json".source == "${report}/report.json"
+    ) "inspect-command: the report is not linked into /etc/flatnix";
+    assert lib.assertMsg (
+      commandOf disabled.config.environment.systemPackages == null
+      && !(disabled.config.environment.etc ? "flatnix/report.txt")
+    ) "inspect-command: installed with security.flatnix.enable = false";
+    assert lib.assertMsg
+      (
+        hmCmd != null
+        && hmCmd.flatnixSkip
+        && !isWrapped hmCmd
+        && builtins.length hmCmd.indexes == 2
+        && lib.last hmCmd.indexes == "/etc/flatnix/apps.json"
+        &&
+          hmCmd.reportDirs == [
+            "/home/stub/.local/share/flatnix"
+            "/etc/flatnix"
+          ]
+        &&
+          hmStub.config.xdg.dataFile."flatnix/report.txt".source
+          == "${hmStub.config.home.flatnixReport}/report.txt"
+      )
+      "inspect-command: standalone Home Manager does not install the flatnix command with its index and report";
+    pkgs.runCommand "flatnix-inspect-command-test"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        cfg = builtins.toJSON {
+          schemaVersion = 1;
+          indexes = [ "${etc."flatnix/apps.json".source}" ];
+          reportDirs = [ "${report}" ];
+          inherit (builtins) storeDir;
+        };
+        passAsFile = [ "cfg" ];
+      }
+      ''
+        export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR/rt
+        mkdir -p $HOME $XDG_RUNTIME_DIR
+        # the command itself is in the report, not wrapped
+        python3 -I - ${report}/report.json <<'PY'
+        import json, sys
+        rows = [r for r in json.load(open(sys.argv[1]))["packages"] if r["pname"] == "flatnix-command"]
+        assert [r["decision"] for r in rows] == ["not-wrapped"], rows
+        PY
+        flatnix() { ${cmd}/bin/flatnix "$@"; }
+        raw() { ${sys.config.security.flatnix.package}/bin/flatnix --flatnix-config="$cfgPath" -- "$@"; }
+        flatnix --version | grep -E '^flatnix [0-9]'
+        raw list --columns=application | tee $out
+        grep -Fx org.gnome.Calculator $out
+        raw info org.gnome.Calculator | tee -a $out
+        grep -E '^ +ID: org.gnome.Calculator$' $out
+        raw info --show-permissions org.gnome.Calculator | tee -a $out
+        grep -Fx '[Context]' $out
+        raw info --file-access /etc/shadow org.gnome.Calculator | tee -a $out
+        raw report > report.txt
+        cmp report.txt ${report}/report.txt
+        raw report --json > report.json
+        cmp report.json ${report}/report.json
+        # an app that is not installed, and a bad command line
+        raw info --show-permissions org.example.Missing && exit 1
+        raw info --show-metadata org.gnome.Calculator && exit 1
+        true
+      '';
+
+  # Unmatched `exclude` strings (typos, app IDs) are warned about, with
+  # hints, as unmatched `apps.<name>` keys are; matching entries and
+  # packages are not.
+  eval-exclude-typos =
+    let
+      sys = mkSystem (
+        { pkgs, ... }:
+        {
+          security.flatnix = {
+            enable = true;
+            exclude = [
+              "htop"
+              "swayimgg"
+              "org.gnome.Calculator"
+              pkgs.hello
+            ];
+          };
+        }
+      );
+      excludeWarnings = w: lib.filter (lib.hasInfix "`exclude` entries match no") w;
+      hm = hmStub.extendModules {
+        modules = [ { security.flatnix.exclude = [ "ripgreb" ]; } ];
+      };
+      one = w: builtins.length (excludeWarnings w) == 1;
+      text = w: builtins.head (excludeWarnings w);
+    in
+    assert lib.assertMsg (
+      one sys.config.warnings
+      && lib.hasInfix ''"swayimgg" (did you mean "swayimg"'' (text sys.config.warnings)
+      && lib.hasInfix ''"org.gnome.Calculator" (an app ID?'' (text sys.config.warnings)
+      && !(lib.hasInfix ''"htop"'' (text sys.config.warnings))
+    ) "eval-exclude-typos: NixOS: ${toString sys.config.warnings}";
+    assert lib.assertMsg (
+      one hm.config.warnings
+      && lib.hasInfix ''"ripgreb" (did you mean "ripgrep"'' (text hm.config.warnings)
+    ) "eval-exclude-typos: Home Manager: ${toString hm.config.warnings}";
+    # the modules declare their class: the Home Manager module is refused
+    # in a NixOS evaluation (and accepted without a class, as hmStub is)
+    assert lib.assertMsg (
+      let
+        asNixOS = lib.evalModules {
+          class = "nixos";
+          specialArgs = { inherit pkgs; };
+          modules = [
+            self.homeManagerModules.default
+            hmStubOptions
+          ];
+        };
+      in
+      !(builtins.tryEval asNixOS.config.warnings).success
+    ) "eval-exclude-typos: the Home Manager module is accepted in a NixOS evaluation";
+    evalCheck "eval-exclude-typos" (
+      sys.config.system.build.toplevel.drvPath + hm.config.home.flatnixReport.drvPath
+    );
 
   # docs/spawn.md 6.4: the chromiumSandbox defaults and the zypak assertion
   # (evaluation only; Chromium is never built). `spec` is the wrapper's
@@ -912,11 +1287,11 @@ in
     ) "eval-chromium-sandbox: explicit browsers = disabled ${builtins.toJSON espec.chromiumSandbox}";
     evalCheck "eval-chromium-sandbox" (builtins.toJSON dflt.chromiumSandbox);
 
-  # apps.<name>.allowUserNamespaces (README "Firefox-based browsers"; opt-in
-  # only): the option reaches only that app's wrapper spec, every other
+  # apps.<name>.allowUserNamespaces (docs/apps.md, "Firefox-based browsers";
+  # opt-in only): the option reaches only that app's wrapper spec, every other
   # wrapper (also another Gecko browser, firefox next to librewolf) has it
-  # off, it is false by default, and the module adds no warning or
-  # assertion for it (evaluation only: nothing is built).
+  # off, it is false by default, and the module adds no warning or assertion
+  # for it (evaluation only: nothing is built).
   eval-allow-userns =
     let
       specOf = sys: p: (sys.config.security.flatnix.wrapPackage p).flatnixSpec;
@@ -998,8 +1373,8 @@ in
 
   # Spawn modes (docs/spawn.md 2.2, 2.4). Default: flatnix's own portal
   # unit, the system Flatpak's flatpak-portal.service gets no drop-in. With
-  # services.flatpak.enable and no choice (owner decision D2a, option B):
-  # no error, nothing wired, Spawn unavailable, one warning that names
+  # services.flatpak.enable and no choice (D2a, flatnix gives way): no
+  # error, nothing wired, Spawn unavailable, one warning that names
   # what it affects and both settings. An explicit spawn.enable = true
   # (mkDefault included) there is an evaluation error.
   # interceptFlatpakPortal: the drop-in, no own unit; without
@@ -1127,8 +1502,40 @@ in
       )
       "eval-spawn-modes: default with Flatpak: spawn.available/status ${builtins.toJSON (spawnOf fpDefault)}";
     assert lib.assertMsg (
-      fpDefault.config.system.build.flatnixReport.flatnix.spawn == spawnOf fpDefault
-    ) "eval-spawn-modes: the report does not get the Spawn status";
+      fpDefault.config.system.build.flatnixReport.flatnix.spawn
+      == spawnOf fpDefault // { defaultAccess = "none"; }
+    ) "eval-spawn-modes: the report does not get the Spawn status and default access";
+    # spawn.defaultAccess (security-tradeoffs.md 3.3, docs/spawn.md 5.1):
+    # exactly one warning for "all", none for "none" (the default) and
+    # "sandbox" (narrower than the caller by construction); the report's
+    # header gets the level either way
+    assert lib.assertMsg (
+      let
+        access =
+          v:
+          mkSystem {
+            security.flatnix = {
+              enable = true;
+              spawn.defaultAccess = v;
+            };
+          };
+        w = sys: lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"") sys.config.warnings;
+        all = access "all";
+        text = lib.concatStrings (w all);
+      in
+      lib.length (w all) == 1
+      && lib.all (t: lib.hasInfix t text) [
+        "every app without its own"
+        "relaunch itself through Spawn"
+        "unconfined copy"
+        "apps.<name>.spawn = \"all\""
+        "system.build.flatnixReport"
+      ]
+      && w enabled == [ ]
+      && w (access "none") == [ ]
+      && w (access "sandbox") == [ ]
+      && all.config.system.build.flatnixReport.flatnix.spawn.defaultAccess == "all"
+    ) "eval-spawn-modes: spawn.defaultAccess = \"all\" does not warn once, or another level warns";
     assert lib.assertMsg
       ((spawnOf enabled).available && (spawnOf fpIntercept).available && !(spawnOf fpOff).available)
       "eval-spawn-modes: spawn.available is wrong without Flatpak, with interception or with spawn.enable = false";
@@ -1207,6 +1614,9 @@ in
   # The report with Spawn given way to a system Flatpak (docs/spawn.md
   # 2.4): one top-level line, and a CHECK on each app whose profile asks
   # for Spawn (swayimg: apps.swayimg.spawn = "sandbox"), none on the others.
+  # With Spawn on (security-tradeoffs.md 3.3, docs/spawn.md 5.1): the
+  # default access on the top line, the `all` CHECK only on the app that
+  # sets it (swayimg), and the allowUserNamespaces CHECK on it as well.
   spawn-report =
     let
       sys = mkSystem {
@@ -1217,6 +1627,17 @@ in
         };
       };
       r = sys.config.system.build.flatnixReport;
+      on =
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            spawn.defaultAccess = "sandbox";
+            apps.swayimg = {
+              spawn = "all";
+              allowUserNamespaces = true;
+            };
+          };
+        }).config.system.build.flatnixReport;
     in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
@@ -1224,14 +1645,24 @@ in
       [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
+      ! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt
+
+      cat ${on}/report.txt
+      head -n 1 ${on}/report.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
+      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt | grep -q swayimg
+      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
+      ! grep -q 'but Spawn is' ${on}/report.txt
+      grep -q '"defaultAccess": "sandbox"' ${on}/report.json
       touch $out
     '';
 
   # A writable home grant from apps.<name>.permissions is a report CHECK
-  # (README.md, "Sharing data with unsandboxed programs"); a read-only one,
-  # one outside the home directory and Flathub's own grants are not. A
-  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
-  # too: connect() works through a read-only bind.
+  # (docs/configuration.md, "Sharing data with unsandboxed programs"); a
+  # read-only one, one outside the home directory and Flathub's own grants are
+  # not. A runtime-directory grant (host sockets) is a CHECK of its own,
+  # read-only too: connect() works through a read-only bind.
   report-user-home-grants =
     let
       sys = mkSystem {
@@ -1468,8 +1899,8 @@ in
       touch $out
     '';
 
-  # The `flatpak` shim (docs/architecture.md 6.15). Owner decision: on by
-  # default without a system Flatpak (no warning); with
+  # The `flatpak` shim (docs/architecture.md 6.15): on by default
+  # without a system Flatpak (no warning); with
   # services.flatpak.enable off unless chosen, with one warning that names
   # what it costs and both settings; `true` puts it in front of the
   # system's flatpak (meta.priority) with that flatpak as its real one;
@@ -1713,6 +2144,11 @@ in
   consumer = enabled.config.system.build.toplevel;
 }
 // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+  # The 16 Flatpak filters keep their golden hashes (seccomp/tests/golden.nix; x86_64: the arch Flatpak's were compared on).
+  seccomp-golden = pkgs.callPackage (root + "/seccomp/tests/golden.nix") {
+    filters = p.seccomp-filters;
+    golden = root + "/seccomp/tests/golden-x86_64.json";
+  };
   # GPU host closures (architecture.md 6.4): with hardware.graphics the
   # roots of /run/opengl-driver and, with enable32Bit, /run/opengl-driver-32
   # (graphics-drivers-32bit) are keys of /etc/flatnix/host.json, exactly the
@@ -1761,4 +2197,46 @@ in
       on.config.warnings == [ ]
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
+}
+// import ./eval/extra-binds.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/assertions.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/warnings.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/systemd-packages.nix { inherit pkgs mkSystem evalCheck; }
+// import ./eval/plumbing.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    evalCheck
+    ;
+}
+// import ./eval/spawn-portal.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
 }

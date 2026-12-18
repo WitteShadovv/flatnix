@@ -12,13 +12,13 @@
 
 import json
 import os
-import re
 import sys
 
 from . import fhs as fhs_mod
 from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
+    FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
     BuildError,
@@ -95,14 +95,18 @@ def cmd_wrap_cli(argv):
     return 0
 
 
-def classify_spec(spec):
-    plan = Plan(spec, outputs={}, graph=None, mode="classify")
+def classify_spec(spec, graph=None):
+    """The manifest of a classification. `graph`: the exported reference
+    graph (the report's), for the checks that need the references
+    (Plan.dependency_services)."""
+    plan = Plan(spec, outputs={}, graph=graph, mode="classify")
     plan.classify()
     if plan.decision == "wrapped":
         for g in plan.groups:
             if not g.passthrough:
                 g.profile_path = "<profile>"
                 src, layers, perms, _env, ctx = plan.build_permissions(g)
+                g.ctx = ctx
                 g.profile = {"match": {"source": src, "layers": layers}, "permissions": perms}
     return plan.manifest()
 
@@ -198,11 +202,20 @@ def check_profile(path, schema=None):
     fd = (prof.get("seccomp") or {}).get("filtersDir")
     if fd and not os.path.isfile(os.path.join(fd, "base.bpf")):
         errs.append(f"seccomp.filtersDir {fd} has no base.bpf")
+    from .context import parse_filesystem, refused_filesystem_reason
+
     fs = prof.get("permissions", {}).get("context", {}).get("filesystems", [])
     for f in fs:
-        if re.match(
-            r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
-        ):
+        # every spelling the launcher reads (architecture.md 5.3): xdg-run/
+        # and absolute paths into the runtime directory, with or without a
+        # :mode suffix or `!`, `//` or `/./`
+        negated = isinstance(f, str) and f.startswith("!")
+        try:
+            path, _mode = parse_filesystem(f[1:] if negated else f, negated)
+        except (ContextError, TypeError) as e:
+            errs.append(f"invalid filesystem {f!r}: {e}")
+            continue
+        if refused_filesystem_reason(path):
             errs.append(f"refused filesystem {f}")
     try:
         why = x11_policy_conflict(
@@ -314,15 +327,44 @@ def x11_flags(g):
     return out
 
 
+def multiarch_check(g):
+    """The CHECK for a group whose profile turns the multiarch seccomp
+    filter on, naming the layers that granted it (the group's `multiarch`;
+    architecture.md 5.10, seccomp/README.md): Flatpak's multiarch filter
+    allows the 32-bit syscall ABI, through whose socketcall the socket
+    families are no longer filtered. A Flathub entry's grant was written
+    for Flathub's build, not for the nixpkgs one; an FHS root's comes from
+    the root's metadata. None when the filter is off."""
+    ma = g.get("multiarch") or {}
+    src = ma.get("from") or []
+    if not src or g.get("passthrough"):
+        return None
+    head = (
+        "FHS multi-arch root; the multiarch seccomp filter is on"
+        if FHS_MULTIARCH_LAYER in src
+        else "the multiarch seccomp filter is on"
+    )
+    return (
+        f"CHECK: {head} (granted by: {', '.join(src)}; 32-bit syscalls allowed,"
+        " socket families NOT filtered: AF_ALG, AF_VSOCK, AF_PACKET, ... reach the"
+        ' kernel); remove it with apps.<name>.permissions = [ "--disallow=multiarch" ]'
+        " if no 32-bit program runs"
+    )
+
+
 GROUP_KEYS = (
     "appId",
     "method",
     "source",
     "desktopFiles",
     "heuristicCandidates",
+    "ownIdVariants",
+    "dependencyServices",
     "passthrough",
     "escapeGrantsDropped",
+    "escapeTrayNamesKept",
     "broadGrants",
+    "multiarch",
     "eol",
     "userHomeGrants",
     "runtimeDirGrants",
@@ -350,13 +392,13 @@ GROUP_KEYS = (
 )
 
 
-def _report_row(e):
+def _report_row(e, graph=None):
     row = {"package": e["name"], "pname": e.get("pname")}
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
         return row
     try:
-        m = classify_spec(e["spec"])
+        m = classify_spec(e["spec"], graph)
     except (BuildError, ContextError) as ex:
         row.update(decision="error", reason=str(ex), groups=[])
         return row
@@ -403,9 +445,48 @@ def spawn_off_check(g, spawn):
     )
 
 
+def spawn_access_checks(g, spawn):
+    """The CHECKs of a group whose Spawn access widens what its sandbox can
+    start (docs/spawn.md 5.1, security-tradeoffs.md 3.3), with Spawn on.
+    Nothing while Spawn is off: spawn_off_check covers that.
+
+    - `all` from apps.<name>.spawn: relaunches. Access `all` from
+      spawn.defaultAccess alone is not marked per app; the report's
+      `Spawn:` line and the module's warning name it once.
+    - `sandbox` or `all` with allowUserNamespaces: requests that join the
+      app's pid namespace are refused (docs/spawn.md 5.8)."""
+    if g.get("passthrough") or (spawn and not spawn.get("available", True)):
+        return []
+    access = g.get("spawn")
+    out = []
+    if access == "all" and g.get("spawnPerApp"):
+        out.append(
+            "CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch"
+            " itself with a /usr and /app of its choosing; a sub-process that"
+            " confined itself can start an unconfined copy"
+        )
+    if access in ("sandbox", "all") and g.get("userNamespaces"):
+        out.append(
+            "CHECK: Spawn with allowUserNamespaces: requests that join the app's"
+            " pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are"
+            " refused; requests with a new pid namespace still work"
+        )
+    return out
+
+
+def spawn_header(spawn):
+    """The report's `Spawn:` line (docs/spawn.md 2.4): the module's Spawn
+    status, and the default access when it is not `none` (5.1)."""
+    line = "Spawn: {}".format(spawn.get("status") or ("on" if spawn.get("available") else "off"))
+    access = spawn.get("defaultAccess")
+    if access and access != "none":
+        line += f", default access {access} (every app without apps.<name>.spawn)"
+    return line
+
+
 def eol_flags(g):
     """The report notes of a group whose Flathub entry is end-of-life or
-    was renamed (eol-rebase; docs/updates.md 3)."""
+    was rebased to another ID (eol-rebase; docs/updates.md 3)."""
     e = g.get("eol")
     if not e or g.get("passthrough"):
         return []
@@ -420,6 +501,12 @@ def eol_flags(g):
                 e["rebasedFrom"],
                 g["appId"],
             )
+        )
+    if e.get("rebasedTo"):
+        out.append(
+            "NOTE: Flathub moved {0} to {1} (end-of-life rebase); this package"
+            " still uses {0}, so it keeps {0}, that entry's permissions and"
+            " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
     if e.get("message"):
         out.append(
@@ -482,9 +569,9 @@ def database_json(db):
 
 def user_home_check(grants):
     """The CHECK of the writable home grants an apps.<name> entry added
-    (README.md, "Sharing data with unsandboxed programs"), or None. Which
-    unsandboxed program uses which path is not known at build time, so
-    every such grant is marked."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs"), or
+    None. Which unsandboxed program uses which path is not known at build
+    time, so every such grant is marked."""
     if not grants:
         return None
     by_option = {}
@@ -493,8 +580,8 @@ def user_home_check(grants):
     return (
         "CHECK: writable home grant added by {}: unsandboxed programs that use"
         " the same paths read what the sandboxed app writes there (configuration,"
-        " scripts, plugins: a way out of the sandbox); see README.md, Sharing data"
-        " with unsandboxed programs".format(
+        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
+        " Sharing data with unsandboxed programs".format(
             "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
         )
     )
@@ -502,9 +589,10 @@ def user_home_check(grants):
 
 def runtime_dir_check(grants):
     """The CHECK of the runtime-directory grants an apps.<name> entry added
-    (README.md, "Sharing data with unsandboxed programs"), or None. Which
-    socket there belongs to which host service, and what its protocol
-    allows, is not known at build time, so every such grant is marked."""
+    (docs/configuration.md, "Sharing data with unsandboxed programs"), or
+    None. Which socket there belongs to which host service, and what its
+    protocol allows, is not known at build time, so every such grant is
+    marked."""
     if not grants:
         return None
     by_option = {}
@@ -514,10 +602,32 @@ def runtime_dir_check(grants):
         "CHECK: runtime-directory grant added by {}: the app can connect to the"
         " host sockets there even read-only; a host service that starts programs"
         " on request (a compositor's IPC socket) is a way out of the sandbox; see"
-        " README.md, Sharing data with unsandboxed programs".format(
+        " docs/configuration.md, Sharing data with unsandboxed programs".format(
             "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
         )
     )
+
+
+def dependency_service_checks(g):
+    """The CHECKs of a group that links packages whose session D-Bus
+    services its profile hides (Plan.dependency_services), one per package,
+    with the grant that reaches the host's service."""
+    if g.get("passthrough"):
+        return []
+    by_pkg = {}
+    for s in g.get("dependencyServices") or []:
+        by_pkg.setdefault(s["package"], []).append(s["name"])
+    key = g.get("pname")
+    if not key or "." in key:
+        key = '"{}"'.format(g["appId"])
+    return [
+        "CHECK: links {}, whose session D-Bus services its profile hides: {}; Flathub"
+        " builds often bundle such a service under the app ID. If the app needs the"
+        " host's service: apps.{}.permissions = [ {} ] (docs/troubleshooting.md)".format(
+            pkg, " ".join(names), key, " ".join(f'"--talk-name={n}"' for n in names)
+        )
+        for pkg, names in sorted(by_pkg.items())
+    ]
 
 
 def zypak_hint(spawn):
@@ -533,7 +643,8 @@ def zypak_hint(spawn):
 
 def _row_lines(r, spawn=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
-    availability ({available, status}) or None."""
+    availability and default access ({available, status, defaultAccess})
+    or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
     if r["reason"] == "home-manager-path":
         out.append(
@@ -639,10 +750,24 @@ def _row_lines(r, spawn=None):
                     ",".join(g["heuristicCandidates"][:5])
                 )
             )
+        if g.get("ownIdVariants"):
+            flags.append(
+                "NOTE: may own its own ID {} (Flathub's ID differs only in case)".format(
+                    " ".join(g["ownIdVariants"])
+                )
+            )
+        flags += dependency_service_checks(g)
         if g.get("escapeGrantsDropped"):
             flags.append(
                 "CHECK: host-escape grants not applied: {}; grant them with"
                 " apps.<name>.permissions if intended".format(" ".join(g["escapeGrantsDropped"]))
+            )
+        if g.get("escapeTrayNamesKept"):
+            flags.append(
+                "CHECK: tray names kept from the dropped wildcards: {}; a tray item"
+                " under another name is refused: find it with FLATNIX_LOG_DBUS=session"
+                " and grant that exact name with apps.<name>.permissions"
+                ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
             )
         if g.get("broadGrants") and not g.get("passthrough"):
             flags.append(
@@ -678,7 +803,7 @@ def _row_lines(r, spawn=None):
                 "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
                 " active inside flatnix; its chroot and user/network/IPC"
                 " namespaces are unavailable (as on Flathub) unless"
-                " apps.<name>.allowUserNamespaces is set (README: Firefox-based browsers)"
+                " apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)"
             )
         if g.get("userNamespaces"):
             ident = g.get("userNamespacesIdentity") or []
@@ -689,8 +814,12 @@ def _row_lines(r, spawn=None):
                     "; with chroot it can also hide or forge its /.flatpak-info towards"
                     " services that identify a directly connected client by it (PipeWire"
                     " and its PulseAudio server, Wayland compositors without the security"
-                    " context), reached through: {} (README: Firefox-based browsers)".format(
-                        " ".join(ident)
+                    " context), reached through: {} (docs/apps.md: Firefox-based browsers)".format(
+                        " ".join(
+                            # report.json keeps the raw socket name
+                            "wayland (only without the security context)" if x == "wayland" else x
+                            for x in ident
+                        )
                     )
                     if ident
                     else ""
@@ -706,6 +835,7 @@ def _row_lines(r, spawn=None):
         off = spawn_off_check(g, spawn)
         if off:
             flags.append(off)
+        flags += spawn_access_checks(g, spawn)
         flags += x11_flags(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
@@ -715,17 +845,9 @@ def _row_lines(r, spawn=None):
                     "; ".join(fhs.get("dropped", []))
                 )
             )
-        if fhs.get("multiarchFilter"):
-            # architecture.md 5.10, seccomp/README.md: granted from the
-            # root's metadata; Flatpak's multiarch filter cannot filter
-            # socket families (i386 socketcall)
-            flags.append(
-                "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
-                " (32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
-                " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
-                ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
-                " 32-bit program runs"
-            )
+        check = multiarch_check(g)
+        if check:
+            flags.append(check)
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"
@@ -751,7 +873,9 @@ def cmd_report(argv):
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     out = attrs["outputs"]["out"]
-    rows = [_report_row(e) for e in entries]
+    # the exported reference graph, as Plan keeps it (path -> references)
+    graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
+    rows = [_report_row(e, graph) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
     # entry (informational: Flatpak grants the same).
     broad = [
@@ -826,11 +950,11 @@ def cmd_report(argv):
         and g.get("launcher")
         and g["passthrough"] != "launcher:already-wrapped"
     ]
-    # One app ID used by sandboxed groups of different packages (security
-    # audit 2026-12-16): they share ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id>
-    # and the portals' permissions. Two unmatched packages with the same
-    # pname get the same synthesized ID; a package can also claim another's
-    # own ID. Two builds of one Flathub app (both corroborated) are expected.
+    # One app ID used by sandboxed groups of different packages: they share
+    # ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and the portals' permissions.
+    # Two unmatched packages with the same pname get the same synthesized ID;
+    # a package can also claim another's own ID. Two builds of one Flathub app
+    # (both corroborated) are expected.
     by_id = {}
     for r in rows:
         if r["decision"] != "wrapped":
@@ -870,9 +994,7 @@ def cmd_report(argv):
         )
     with open(os.path.join(out, "report.txt"), "w") as f:
         if spawn is not None:
-            f.write(
-                "Spawn: {}\n".format(spawn.get("status") or ("on" if spawn["available"] else "off"))
-            )
+            f.write(spawn_header(spawn) + "\n")
         f.write("".join(x + "\n" for x in database_lines(database)))
         if spawn is not None or database:
             f.write("\n")
@@ -913,8 +1035,8 @@ def cmd_report(argv):
         if user_home:
             f.write(
                 "\nWritable home grants added by this configuration (CHECK: shared with"
-                " unsandboxed programs that use the same paths; README.md, Sharing data"
-                " with unsandboxed programs):\n"
+                " unsandboxed programs that use the same paths; docs/configuration.md,"
+                " Sharing data with unsandboxed programs):\n"
             )
             for u in user_home:
                 f.write(
@@ -927,8 +1049,8 @@ def cmd_report(argv):
         if runtime_dir:
             f.write(
                 "\nRuntime-directory grants added by this configuration (CHECK: host"
-                " sockets the app can connect to; README.md, Sharing data with"
-                " unsandboxed programs):\n"
+                " sockets the app can connect to; docs/configuration.md, Sharing data"
+                " with unsandboxed programs):\n"
             )
             for u in runtime_dir:
                 f.write(

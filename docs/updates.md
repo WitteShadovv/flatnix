@@ -26,7 +26,7 @@ Flathub database: generated 2026-12-14T07:41:51Z (4198 apps); 5 days newer than 
 ```
 
 Evaluation warns when the database was generated more than
-`security.flatnix.databaseMaxAgeDays` days (default **90**) before the
+`security.flatnix.databaseMaxAgeDays` days (default 90) before the
 reference date.
 
 **Reference date.** Pure evaluation (flakes) has no clock. The reference is
@@ -86,7 +86,7 @@ Every generation records the sandboxes it contains:
 `flatnix-permissions-diff --write-manifest` writes it at build time from the
 profiles of the generation's wrappers. It reads the wrappers of
 `environment.systemPackages`, `users.users.*.packages` and `home.packages`,
-GUI apps and cli sandboxes alike. Per app it records the merged
+GUI apps and CLI sandboxes alike. Per app it records the merged
 permissions and options that the launcher applies, the base layer
 (`flathub`, `strict`, `empty`) and the package name. For apps based on a
 Flathub entry it also records that entry's own permissions (`flathub`),
@@ -127,13 +127,13 @@ The rules:
   (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
   (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
   `hostTheming`, `a11yBus`, `documentPortal` and `userNamespaces`
-  (`apps.<name>.allowUserNamespaces`). For cli sandboxes, a bind added to
+  (`apps.<name>.allowUserNamespaces`). For CLI sandboxes, a bind added to
   `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
   `nixDaemon`, `userNamespaces` or `inheritPath` turned on widen; a path
   added to `project.readOnly` or `project.readOnlyIfPresent` narrows.
 - **Narrowed** is the opposite.
 - **Changed** means only environment variables, other options (such as
-  `systemdScope`), other cli sandbox settings (the shell, the project
+  `systemdScope`), other CLI sandbox settings (the shell, the project
   mode) or the base layer changed.
 
 Apps that were added or removed are listed as such. An app that Flathub
@@ -208,32 +208,53 @@ entry, a removed one, an unchanged one, a strict app that is not checked,
 and `error` mode. `permission-changes` builds two systems and diffs their
 manifests: one app widened, one narrowed, `--exit-code` and `--json`.
 `launcher/src/permdiff.rs` and `launcher/tests/permissions_diff_cli.rs`
-hold the unit tests (classification, store-path normalization,
+hold the unit tests (classification, store-path normalisation,
 `archOverrides`, renamed apps, activation mode).
 
 ## 3. End-of-life apps and renamed apps
 
 Flathub marks an app end-of-life (`eol`, with a message), and sometimes
-renames it: the old ID's entry then points to the new one (`eolRebase`).
-When a package matches the old ID, flatnix follows the rename once, so the
-app gets the new ID and the new entry's permissions. The profile records
-`match.eolRebasedFrom`.
+points the old ID's entry to another app (`eolRebase`). Flathub uses
+`eolRebase` for two different things: a rename of the same program, and
+an app that another program supersedes (an unmaintained app pointing to
+its successor). The database does not say which one it is, so flatnix
+decides from the package's own IDs: its metainfo ID, launchables,
+`<provides>` and `<replaces>` IDs, and desktop file IDs.
+
+- **The package matches the old ID.** It keeps the old ID, the old
+  entry's permissions (no longer updated) and `~/.var/app/<old>`. The
+  package is that program, and it may still use the old ID in its own
+  code (GApplication ID, MPRIS and other bus names). Under the new ID
+  those bus names would be refused, and a superseded app would run with
+  another program's permissions and data directory. The report notes the
+  ID that Flathub points to.
+- **The package matches the new ID and itself declares the old ID** (for
+  example `<replaces><id>org.example.Old</id></replaces>` in its
+  metainfo, or a desktop file under the old name). This is a rename: the
+  app gets the new ID, and the profile records `match.eolRebasedFrom`,
+  so its data moves (3.2).
+- **The package matches the new ID and does not declare the old one.**
+  No data moves: the old ID may belong to another program.
+
+An explicit `apps.<name>.appId` is used as it is, in every case.
 
 ### 3.1 Notices in the report
 
 ```
 org.example.New  method=desktop-id source=flathub  (NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>); data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch)
+org.example.Old  method=metainfo   source=flathub  (NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase); this package still uses org.example.Old, so it keeps org.example.Old, that entry's permissions and ~/.var/app/org.example.Old; NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
 org.example.Gone method=metainfo   source=flathub  (NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
 ```
 
 `report.json` has the same data in each group's `eol`
-(`{message, rebasedFrom, rebasedMessage}`).
+(`{message, rebasedFrom, rebasedMessage, rebasedTo}`).
 
 ### 3.2 Data migration
 
-Without migration, a database refresh that renames an app would make its
-data look lost: the app would start with an empty `~/.var/app/<new>`. At
-launch, `flatnix-run` therefore does what Flatpak does
+Without migration, a package update that moves an app to its new ID
+would make its data look lost: the app would start with an empty
+`~/.var/app/<new>`. So when the profile records `match.eolRebasedFrom`
+(a rename, section 3), at launch `flatnix-run` does what Flatpak does
 (`common/flatpak-run.c`, its `previous_ids` handling;
 `launcher/src/run/appdata.rs`):
 
@@ -260,21 +281,25 @@ link instead of a directory.
 
 **How to opt out for one app.** Pin the old ID:
 `security.flatnix.apps.<name>.appId = "<old ID>";`. An explicit app ID is
-not followed through `eolRebase`, so the app keeps its old ID and data, and
-gets the old entry's (frozen) permissions. To undo a migration, remove the
+used as it is, so the app keeps its old ID and data, and gets the old
+entry's (frozen) permissions. To undo a migration, remove the
 symlink and rename the directory back, then pin the old ID.
 
 **Caveat: two packages of one app.** The check for an installed Flatpak
 of the old ID does not cover other flatnix wrappers: the launcher cannot
-see which app IDs the other wrappers use. If you pin the old ID on one
-package and another package still resolves to the new ID, the unpinned one
-moves the pinned one's `~/.var/app/<old>` at its first launch (when
-`~/.var/app/<new>` does not exist yet) and is given access to it, so both
-share one data directory. Pin the old ID on every package that provides
-the app, or on none.
+see which app IDs the other wrappers use. If one package keeps the old ID
+(it ships the old ID, or you pinned it) and another package is a rename
+to the new ID, the second one moves the first one's `~/.var/app/<old>` at
+its first launch (when `~/.var/app/<new>` does not exist yet) and is given
+access to it, so both share one data directory. Give every package that
+provides the app the same ID.
 
 **Evidence.** The unit tests in `launcher/src/run/appdata.rs` cover moving
 the directory, the relative symlink, an existing new directory, a dangling
 symlink to the new name, the most recent of several previous IDs, an
 installed Flatpak of the old ID, dry runs and invalid IDs.
-`lib/tests/test_mkprofile.py` `UpdateTrust` covers the report notices.
+`lib/tests/test_mkprofile.py` `UpdateTrust` covers the report notices, and
+`EolRebaseIdentity` covers the rename-or-keep rule against real database
+entries: a superseded app and a renamed app whose package still ships the
+old ID keep it, a package that declares its old ID is a rename, and a
+successor that does not declare it moves no data.

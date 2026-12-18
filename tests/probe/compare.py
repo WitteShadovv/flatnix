@@ -4,7 +4,7 @@
 impact.
 
     compare.py [--host HOST.json] A.json B.json [--verbose] [--json] [--raw]
-               [--fail-on-more-permissive]
+               [--fail-on-more-permissive] [--allow RULES.json]
 
 The output answers "how is sandbox B different from sandbox A?":
 
@@ -39,6 +39,14 @@ bool+ fact ("ambient entries visible", "ambient sockets reachable", "ambient
 names visible", "non-loopback interfaces visible", "ambient host mounts: any
 writable"). Concrete access checks (exists/readable/writable of the fixed
 paths, connect() to well-known sockets, pings) are compared as before.
+
+--allow RULES.json moves MORE PERMISSIVE lines that a rule explains to their
+own section (EXPLAINED), which --fail-on-more-permissive does not count. A
+rule names a category and an item (a regular expression the whole item must
+match) and, for a set (`+ [a, b]`), the members it explains: a line is
+explained only when every added member is listed (a list cut short with
+`... (+N)` never is). parity-allow.json holds the differences PARITY.md
+explains.
 
 Missing data is never silently neutral:
   * when a fact is known in A but missing in B (section absent, /proc not
@@ -441,6 +449,46 @@ def fmt(v, limit=12):
     return json.dumps(v) if not isinstance(v, str) else v
 
 
+def load_allow(path):
+    with open(path, encoding="utf-8") as fh:
+        rules = json.load(fh)["rules"]
+    for r in rules:
+        if not (r.get("category") and r.get("item") and r.get("why")):
+            raise SystemExit(f"{path}: every rule needs category, item and why: {r}")
+        r["_item"] = re.compile(r["item"])
+    return rules
+
+
+def added_members(change):
+    """The members of a set+ change `+ [a, b]`; None if cut short or not one."""
+    if not (change.startswith("+ [") and change.endswith("]")) or "... (+" in change:
+        return None
+    inner = change[3:-1]
+    return inner.split(", ") if inner else []
+
+
+def explained(rule, cat, item, change):
+    if rule["category"] != cat or not rule["_item"].fullmatch(item):
+        return False
+    if "members" not in rule:
+        return True
+    got = added_members(change)
+    return got is not None and set(got) <= set(rule["members"])
+
+
+def apply_allow(d, rules):
+    """Move the MORE PERMISSIVE lines a rule explains to d["explained"]."""
+    keep, out = [], []
+    for c, i, x in d["more"]:
+        r = next((r for r in rules if explained(r, c, i, x)), None)
+        if r is None:
+            keep.append((c, i, x))
+        else:
+            out.append((c, i, f"{x}  ({r['why']})"))
+    d["more"], d["explained"] = keep, out
+    return d
+
+
 def host_devs(report):
     """Device numbers of every filesystem visible on the host. A masked host
     baseline (run-host.sh inside controlled-env.sh) has a throwaway tmpfs on
@@ -599,6 +647,12 @@ def main():
         action="store_true",
         help="exit 1 if B is more permissive anywhere",
     )
+    ap.add_argument(
+        "--allow",
+        metavar="RULES.json",
+        help="rules for MORE PERMISSIVE lines that are explained (parity-allow.json); "
+        "they are listed as EXPLAINED and do not fail --fail-on-more-permissive",
+    )
     args = ap.parse_args()
 
     def load(p):
@@ -610,6 +664,8 @@ def main():
         ra, rb = harmonise_scrubbing(ra, rb)
     hd = host_devs(load(args.host)) if args.host else None
     d = diff(facts(ra), facts(rb), hd, mount_fstypes(rb))
+    if args.allow:
+        d = apply_allow(d, load_allow(args.allow))
     if args.json:
         json.dump(
             {k: [dict(category=c, item=i, change=x) for c, i, x in v] for k, v in d.items()},
@@ -623,10 +679,13 @@ def main():
         print(f"A = {la}\nB = {lb}\n(changes read as: how B differs from A)\n")
         titles = {
             "more": "MORE PERMISSIVE in B",
+            "explained": "MORE PERMISSIVE in B, EXPLAINED (--allow)",
             "less": "LESS PERMISSIVE in B",
             "neutral": "NEUTRAL",
         }
-        for k in ("more", "less", "neutral"):
+        for k in ("more", "explained", "less", "neutral"):
+            if k not in d:
+                continue
             items = d[k]
             print(f"=== {titles[k]} ({len(items)})")
             if k == "neutral" and not args.verbose:

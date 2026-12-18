@@ -229,17 +229,28 @@ in
           machine.wait_until_succeeds(  # noqa: F821
               as_alice(f"{CFG['swaymsg']} -t get_tree -r | grep -q '\"name\": \"{title}\"'"), timeout=90
           )
-          machine.sleep(4)  # noqa: F821
-          v = find_view(title)
-          check(v is not None, f"no view {title}")
-          assert v is not None
-          r, w = v["rect"], v["window_rect"]
-          x0, y0, width = r["x"] + w["x"], r["y"] + w["y"], w["width"]
-          shot = f"/tmp/{label}.ppm"
-          alice(f"{CFG['grim']} -t ppm {shot}")
-          res = json.loads(
-              sh(f"{CFG['python']} -I {CFG['pixels']} {shot} {x0 + width // 12} {y0 + 6} {width // 4} 16")
-          )
+          # grab every 0.5 s until two grabs in a row agree on the band's
+          # colour and place (the window has settled), at most 30 s
+          import time
+
+          deadline = time.monotonic() + 30
+          prev = None
+          while True:
+              v = find_view(title)
+              check(v is not None, f"no view {title}")
+              assert v is not None
+              r, w = v["rect"], v["window_rect"]
+              x0, y0, width = r["x"] + w["x"], r["y"] + w["y"], w["width"]
+              shot = f"/tmp/{label}.ppm"
+              alice(f"{CFG['grim']} -t ppm {shot}")
+              res = json.loads(
+                  sh(f"{CFG['python']} -I {CFG['pixels']} {shot} {x0 + width // 12} {y0 + 6} {width // 4} 16")
+              )
+              key = (res["hex"], x0, y0, width)
+              if key == prev or time.monotonic() >= deadline:
+                  break
+              prev = key
+              time.sleep(0.5)
           res["view"] = {"rect": r, "window_rect": w, "focused": v.get("focused"), "app_id": v.get("app_id")}
           res["log"] = sh(f"cat /tmp/{label}.log")[-2000:]
           machine.copy_from_machine(shot, "")  # noqa: F821
@@ -338,7 +349,7 @@ in
 
           with subtest("no Qt configuration for an app without Qt, whatever QT_QPA_PLATFORMTHEME says"):
               # directories are named by the keys of the Qt plugins chosen for
-              # the app, never by a variable alone (security review F2)
+              # the app, never by a variable alone
               res = themecheck(f"QT_QPA_PLATFORMTHEME=qt5ct {CHECK_BIN}", "qt")
               qt = res["config"]["qt5ct"]
               check(not qt["exists"], f"qt5ct mounted for an app without Qt: {qt}")
@@ -379,7 +390,7 @@ in
                   f"gtk.css not bound from its final store target: {cfg4}",
               )
               check(not any(CFG["hmFiles"] in x for _, a in ops for x in a), "the home-manager-files tree is bound")
-              # security review F1: theme and configuration entries from the
+              # theme and configuration entries from the
               # home are bound by fd (opened without following links), never
               # by a path bwrap would resolve again
               def theming_dest(d: str) -> bool:

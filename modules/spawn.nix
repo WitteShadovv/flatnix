@@ -66,9 +66,9 @@ in
   # Default mode next to a system Flatpak (docs/spawn.md 2.2, 2.4): both
   # would own org.freedesktop.portal.Flatpak, the name every Spawn client
   # (zypak, pressure-vessel, flatpak-spawn) hard-codes and xdg-dbus-proxy
-  # cannot rename. Unless the user chose, flatnix gives way (owner decision
-  # D2a, option B): its own service is not installed, Flatpak is left
-  # untouched, and this warning says what that costs and how to change it.
+  # cannot rename. Unless the user chose, flatnix gives way (D2a): its own
+  # service is not installed, Flatpak is left untouched, and this warning
+  # says what that costs and how to change it.
   # `why`: what was found (ends the first sentence); `enable`: the lines
   # (settings indented by two) that turn interception on, and what it does;
   # `affects`: what this costs where the warning is given, one string per
@@ -158,6 +158,25 @@ in
       Set to "zypak" here: ${lib.concatStringsSep ", " requests}. To run
       them without Spawn, set security.flatnix.chromiumSandbox.browsers =
       "unsandboxed-app" and .electron = "disabled".'';
+
+  # `spawn.defaultAccess = "all"` (docs/spawn.md 5.1, security-tradeoffs.md
+  # 3.3): relaunches for every app without its own `apps.<name>.spawn`. The
+  # report marks only per-app `all`, so this warning is where the global
+  # value shows. "sandbox" does not warn: sub-sandboxes are strictly
+  # narrower than their caller. `report`: the option path of the report.
+  defaultAccessWarnings =
+    report:
+    lib.optional (cfg.spawn.defaultAccess == "all") ''
+      security.flatnix: `spawn.defaultAccess = "all"`: every app without its own
+      `apps.<name>.spawn` may relaunch itself through Spawn, with a /usr and /app
+      of its choosing and optionally inside its own pid namespace. A sub-process
+      that confined itself (a renderer, a helper with its own seccomp filter)
+      can then start an unconfined copy of the app. Grant Spawn per app instead:
+      keep `spawn.defaultAccess = "none"` and set `apps.<name>.spawn = "all"`
+      only for apps that relaunch themselves (Steam), or "sandbox" for apps
+      that start sub-sandboxes. The `Spawn:` line of `${report}` shows the
+      default access.
+    '';
 
   # The same situation with `spawn.enable = true` set explicitly: the user
   # asked for flatnix's own service, which cannot coexist, so it is an error.

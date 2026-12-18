@@ -1,0 +1,102 @@
+# Weekly: how often the VM tests of selected groups pass when they run again.
+# ci.yml runs a VM test only when its inputs change (its result is a store
+# path, cached locally and in Cachix), so a flaky test shows up only as a
+# rerun of a failed job. This runs each test of the groups RUNS times with
+# `nix build --rebuild` (scripts/ci-flake-rate) against the lock file's
+# nixpkgs, and writes the pass counts to the run's step summary. A test that
+# failed any run fails its job, so a flake is a red scheduled run.
+name: VM flake rate
+on:
+  schedule:
+    - cron: "41 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: VM test groups (tests/vm/ci-groups.json), space-separated
+        type: string
+        default: display fhs-gpu
+      runs:
+        description: runs per test
+        type: number
+        default: 5
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-flake-rate
+  cancel-in-progress: false
+
+jobs:
+  # One job per test of the selected groups.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tests: ${{ steps.plan.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          SELECTED: ${{ inputs.groups || 'display fhs-gpu' }}
+        run: |
+          read -ra names <<< "$SELECTED"
+          [ ${#names[@]} -gt 0 ] || { echo "::error::no groups given"; exit 1; }
+          tests=$(jq -c '[.groups[] | select(.name as $n | $ARGS.positional | index($n)) | .tests[]]' \
+            --args "${names[@]}" < tests/vm/ci-groups.json)
+          known=$(jq -r '.groups[].name' tests/vm/ci-groups.json)
+          for g in "${names[@]}"; do
+            grep -qxF "$g" <<< "$known" || { echo "::error::no VM test group '$g'"; exit 1; }
+          done
+          echo "tests=$tests"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+
+  flake-rate:
+    name: flake-rate (${{ matrix.test }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.plan.outputs.tests) }}
+    runs-on: ubuntu-24.04
+    # each run is up to the test's own globalTimeout (30 minutes)
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          else
+            echo "::error::no /dev/kvm on $RUNNER_ARCH: the VM tests cannot run"
+            exit 1
+          fi
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            fallback = true
+      # Read-only (no token): the priming build substitutes what ci.yml
+      # pushed. The cache never decides the result.
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: vars.CACHIX_NAME != ''
+        continue-on-error: true
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          skipPush: true
+      - name: Run the test repeatedly
+        env:
+          TEST: ${{ matrix.test }}
+          RUNS: ${{ inputs.runs || 5 }}
+        run: |
+          {
+            echo "### VM flake rate: \`$TEST\`"
+            echo "| test | passed | failed runs | run times (s) |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          scripts/ci-flake-rate "$TEST" "$RUNS"

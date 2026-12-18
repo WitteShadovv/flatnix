@@ -31,6 +31,11 @@ import os
 import sys
 import urllib.request
 
+# GKeyFile keeps the translations of the current locale: read in the C
+# locale, as scrape.parse_keyfile does.
+os.environ.pop("LANGUAGE", None)
+os.environ["LC_ALL"] = "C"
+
 from gi.repository import GLib  # noqa: E402  (PyGObject)
 
 REPO = "https://dl.flathub.org/repo/"
@@ -227,15 +232,21 @@ def main():
             if parts[0] != "app" or parts[2] != arch or parts[3] != args.branch:
                 continue
             rid = parts[1]
-            seen.setdefault(rid, []).append(arch)
             checked += 1
+            try:
+                exp = keyfile_entry(md["xa.data"][2])
+            except GLib.Error as e:
+                # GLib (Flatpak) cannot use it: the scraper leaves it out
+                print("REFUSED BUT IN DB" if rid in db else "refused (not in DB):", name, e.message)
+                bad += rid in db
+                continue
+            seen.setdefault(rid, []).append(arch)
             ent = db.get(rid)
             if ent is None:
                 print("MISSING", name)
                 bad += 1
                 continue
             csum = bytes(t.get_child_value(1).get_data_as_bytes().get_data()).hex()
-            exp = keyfile_entry(md["xa.data"][2])
             got = effective(ent, arch)
             diffs = [k for k in set(exp) | set(got) if exp.get(k) != got.get(k)]
             if arch == ent["arches"][0]:  # eol/eds are recorded for the primary arch
@@ -267,7 +278,12 @@ def main():
         if ref not in runtime_md:
             print("RUNTIME not on Flathub now:", ref)
             continue
-        e = keyfile_entry(runtime_md[ref])
+        try:
+            e = keyfile_entry(runtime_md[ref])
+        except GLib.Error as err:
+            rt_bad += 1
+            print("RUNTIME REFUSED BUT IN DB", ref, err.message)
+            continue
         want = {k: e[k] for k in ("context", "sessionBus", "systemBus", "environment") if e.get(k)}
         if want != slim:
             rt_bad += 1

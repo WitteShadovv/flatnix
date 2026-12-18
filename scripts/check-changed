@@ -38,6 +38,12 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# Run from pre-commit, PATH starts with pre-commit's own Python, which has
+# none of the packages the tests import: use the dev shell's again.
+if [ -n "${FLATNIX_PYTHON_BIN:-}" ]; then
+  PATH="$FLATNIX_PYTHON_BIN:$PATH"
+fi
 just=${JUST:-just}
 
 full() {

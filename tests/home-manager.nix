@@ -17,6 +17,9 @@
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
+#   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
+#   eval-home-manager-guards      injected module inherits from NixOS, the
+#                                 per-user setuid-bwrap guard and warnings.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -226,13 +229,33 @@ in
           ];
         };
         s = hmOnly.config.home-manager.users.alice.security.flatnix.spawn;
-        # security audit 2026-12-16: the silent unsandboxed-app fallback warns
+        # the silent unsandboxed-app fallback warns
         w = hmOnly.config.home-manager.users.alice.warnings;
       in
       !s.available
       && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
       && lib.any (lib.hasInfix "Chromium-family browsers are not wrapped") w
     ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM and warns";
+    # spawn.defaultAccess = "all" (security-tradeoffs.md 3.3): one warning
+    # from the NixOS module; Home Manager inherits the value and does not
+    # repeat it (HM's NixOS module forwards each user's warnings into the
+    # NixOS ones), but warns for a value of its own
+    assert lib.assertMsg (
+      let
+        w = lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"");
+        inherited = nixos.extendModules {
+          modules = [ { security.flatnix.spawn.defaultAccess = "all"; } ];
+        };
+        own = nixos.extendModules {
+          modules = [ { home-manager.users.alice.security.flatnix.spawn.defaultAccess = "all"; } ];
+        };
+      in
+      lib.length (w inherited.config.warnings) == 1
+      && w inherited.config.home-manager.users.alice.warnings == [ ]
+      && inherited.config.home-manager.users.alice.security.flatnix.spawn.defaultAccess == "all"
+      && lib.length (w own.config.home-manager.users.alice.warnings) == 1
+      && map (lib.hasPrefix "alice profile: ") (w own.config.warnings) == [ true ]
+    ) "eval-home-manager-nixos: the spawn.defaultAccess = \"all\" warning is missing or repeated";
     # The `flatpak` shim (docs/architecture.md 6.15): the NixOS module
     # installs it and indexes home.packages under the user's name; the HM
     # module adds none of its own and reports the NixOS state.
@@ -301,4 +324,13 @@ in
       grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool$" hm.txt
       touch $out
     '';
+}
+// import ./eval/home-manager.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
 }

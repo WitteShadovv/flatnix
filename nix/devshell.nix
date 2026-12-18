@@ -7,8 +7,20 @@
 #   nix develop            # or: direnv allow
 #   just                   # lists the tasks
 { pkgs }:
+let
+  # Python (lib/mkprofile, db, tests); jsonschema for the schema tests,
+  # PyGObject for the tests that check against GLib itself.
+  python = pkgs.python3.withPackages (ps: [
+    ps.jsonschema
+    ps.pygobject3
+  ]);
+in
 pkgs.mkShell {
   packages = with pkgs; [
+    # First, so that its python3 comes before the bare one pre-commit
+    # brings along.
+    python
+
     git
     just
     pre-commit
@@ -18,9 +30,7 @@ pkgs.mkShell {
     deadnix
     statix
 
-    # Python (lib/mkprofile, db, tests); jsonschema for the schema tests
     ruff
-    (python3.withPackages (ps: [ ps.jsonschema ]))
     check-jsonschema
 
     # Rust (launcher/)
@@ -30,6 +40,8 @@ pkgs.mkShell {
     rustfmt
     rust-analyzer
     pkg-config
+    # libglib: the fuzz crate's differential tests (launcher/fuzz, feature glib)
+    glib
 
     # C (seccomp/, tests/probe): clang-format
     clang-tools
@@ -44,6 +56,11 @@ pkgs.mkShell {
     bubblewrap
     xdg-dbus-proxy
   ];
+
+  # pre-commit's wrapper puts its own python3 first on PATH again for the
+  # hooks it runs: scripts/check-changed (the pre-push gate) puts this one
+  # back in front.
+  FLATNIX_PYTHON_BIN = "${python}/bin";
 
   # A fresh clone has no git hooks: install them on first entry. Not in CI
   # (GitHub Actions sets CI=true): installing them clones and pip-installs the

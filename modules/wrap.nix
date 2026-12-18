@@ -73,11 +73,10 @@ let
     }) a.extraBinds;
   };
 
-  # docs/spawn.md 6.4: the automatic chromiumSandbox values (owner
-  # decision). `zypakByDefault` was flipped to true once vm-zypak passed:
-  # with Spawn, browsers and Electron apps keep Chromium's sandbox through
-  # zypak; without Spawn, browsers are not wrapped and Electron apps run
-  # with their sandbox off.
+  # The automatic chromiumSandbox values (docs/spawn.md 6.4). With Spawn,
+  # browsers and Electron apps keep Chromium's sandbox through zypak
+  # (`vm-zypak` tests it); without Spawn, browsers are not wrapped and
+  # Electron apps run with their sandbox off.
   zypakByDefault = true;
   autoChromiumSandbox = {
     browsers = if zypakByDefault && cfg.spawn.available then "zypak" else "unsandboxed-app";
@@ -135,14 +134,14 @@ let
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
 
-  # Spawn availability for the report only (`spawn.available`/`status`,
-  # docs/spawn.md 2.4); not part of wrapCfg's profile inputs, so it never
-  # changes a wrapper.
+  # Spawn availability and default access for the report only
+  # (`spawn.available`/`status`/`defaultAccess`, docs/spawn.md 2.4, 5.1);
+  # not part of wrapCfg's profile inputs, so it never changes a wrapper.
   reportCfg =
     wrapCfg
     // lib.optionalAttrs (cfg.spawn ? available) {
       spawn = {
-        inherit (cfg.spawn) available status;
+        inherit (cfg.spawn) available status defaultAccess;
       };
     }
     // {
@@ -511,6 +510,36 @@ let
     "plasma-systemmonitor"
     "ksystemlog"
   ];
+
+  # The names among `keys` that match no `lib.getName` of `candidates`
+  # (originals) or `extraPackagesToWrap`, each with up to five installed
+  # names it may be a typo of. [ { key; hints = [names]; } ]
+  unmatchedNames =
+    keys: candidates:
+    let
+      names = lib.unique (
+        map lib.getName (lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap))
+      );
+    in
+    map (
+      k:
+      let
+        lk = lib.toLower k;
+      in
+      {
+        key = k;
+        # substrings ("clocks" -> "gnome-clocks") and typos ("vlcc" -> "vlc")
+        hints = lib.take 5 (
+          lib.filter (
+            n:
+            let
+              ln = lib.toLower n;
+            in
+            lib.hasInfix lk ln || lib.strings.levenshteinAtMost 2 lk ln
+          ) names
+        );
+      }
+    ) (lib.filter (k: !(builtins.elem k names)) keys);
 in
 {
   inherit
@@ -617,31 +646,11 @@ in
   # Non-dotted `apps` keys (package names) among `keys` that match no
   # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]
   unmatchedAppKeys =
-    keys: candidates:
-    let
-      names = lib.unique (
-        map lib.getName (lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap))
-      );
-    in
-    map (
-      k:
-      let
-        lk = lib.toLower k;
-      in
-      {
-        key = k;
-        # substrings ("clocks" -> "gnome-clocks") and typos ("vlcc" -> "vlc")
-        hints = lib.take 5 (
-          lib.filter (
-            n:
-            let
-              ln = lib.toLower n;
-            in
-            lib.hasInfix lk ln || lib.strings.levenshteinAtMost 2 lk ln
-          ) names
-        );
-      }
-    ) (lib.filter (k: !(lib.hasInfix "." k) && !(builtins.elem k names)) keys);
+    keys: candidates: unmatchedNames (lib.filter (k: !(lib.hasInfix "." k)) keys) candidates;
+
+  # The string entries of an `exclude` list that match no `lib.getName` of
+  # `candidates` (originals), as unmatchedAppKeys.
+  unmatchedExcludes = excl: unmatchedNames (lib.unique (lib.filter lib.isString excl));
 
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes.

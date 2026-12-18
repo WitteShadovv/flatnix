@@ -2,4 +2,4 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|argv: Vec<String>| flatnix_fuzz::shim_argv(argv));
+fuzz_target!(|data: &[u8]| flatnix_fuzz::shim_argv(data));

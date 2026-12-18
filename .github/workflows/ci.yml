@@ -4,7 +4,7 @@
 # variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
 #
 #   changes ─┬─ lint
-#            ├─ build-x86_64 (what the VM tests use) ─┬─ vm-tests (8 groups)
+#            ├─ build-x86_64 (what the VM tests use) ─┬─ vm-tests (9 groups)
 #            │                                        └─ checks-x86_64 (the rest)
 #            └─ build-aarch64 (everything but the VM tests)
 #   ci-result: the one required check, green only if all of the above are
@@ -178,9 +178,16 @@ jobs:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
             fallback = true
+      # The binary cache only saves time: it never decides a job's result.
+      # continue-on-error covers the action's post step too (the runner
+      # gives the post step the step's own continue-on-error), which is
+      # where the upload runs; a failed or timed-out push is a warning on
+      # an otherwise green job, and a substituter that fails falls back to
+      # a local build (fallback above).
       - &cachix
         uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
+        continue-on-error: true
         with:
           name: ${{ vars.CACHIX_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}

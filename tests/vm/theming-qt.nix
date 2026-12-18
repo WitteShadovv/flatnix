@@ -295,17 +295,28 @@ in
               as_alice(f"{CFG['swaymsg']} -t get_tree -r | grep -q '\"name\": \"{title}\"'"), timeout=120
           )
           machine.wait_until_succeeds(f"grep -q '^{{' /tmp/{label}.log", timeout=60)  # noqa: F821
-          machine.sleep(3)  # noqa: F821
-          v = find_view(title)
-          check(v is not None, f"no view {title}")
-          assert v is not None
-          r, w = v["rect"], v["window_rect"]
-          x0, y0, width, height = r["x"] + w["x"], r["y"] + w["y"], w["width"], w["height"]
-          shot = f"/tmp/{label}.ppm"
-          alice(f"{CFG['grim']} -t ppm {shot}")
-          res = json.loads(
-              sh(f"{CFG['python']} -I {CFG['pixels']} {shot} {x0 + width // 12} {y0 + (height * 3) // 4} {width // 3} 24")
-          )
+          # grab every 0.5 s until two grabs in a row agree on the band's
+          # colour and place (the window has settled), at most 30 s
+          import time
+
+          deadline = time.monotonic() + 30
+          prev = None
+          while True:
+              v = find_view(title)
+              check(v is not None, f"no view {title}")
+              assert v is not None
+              r, w = v["rect"], v["window_rect"]
+              x0, y0, width, height = r["x"] + w["x"], r["y"] + w["y"], w["width"], w["height"]
+              shot = f"/tmp/{label}.ppm"
+              alice(f"{CFG['grim']} -t ppm {shot}")
+              res = json.loads(
+                  sh(f"{CFG['python']} -I {CFG['pixels']} {shot} {x0 + width // 12} {y0 + (height * 3) // 4} {width // 3} 24")
+              )
+              key = (res["hex"], x0, y0, width, height)
+              if key == prev or time.monotonic() >= deadline:
+                  break
+              prev = key
+              time.sleep(0.5)
           res["app"] = json.loads(next(ln for ln in sh(f"cat /tmp/{label}.log").splitlines() if ln.startswith("{")))
           res["err"] = sh(f"cat /tmp/{label}.err")
           machine.copy_from_machine(shot, "")  # noqa: F821
@@ -415,7 +426,7 @@ in
                   f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
                   "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
               ).split())
-              # security review F3: paths in a plugin's configuration that lead
+              # paths in a plugin's configuration that lead
               # to the system, its profile or /etc tree bring none of them in
               alice(
                   f"printf '[Paths]\\nsystem=/run/current-system/nixos-version\\nsw=/run/current-system/sw/share\\n"
@@ -446,7 +457,7 @@ in
               check(system_root not in {store_root(b) for b in binds}, "the system toplevel is bound")
 
           with subtest("the app's own environment selects no plugin and no directory"):
-              # security review F2: keys only the app's [Environment] names
+              # keys only the app's [Environment] names
               # (its metadata) select nothing; only the host's selection counts
               alice(f"mkdir -p {CFGDIR}/flatnixsecret && echo token > {CFGDIR}/flatnixsecret/hosts.yml")
               envp = "/tmp/theming-appenv.profile.json"

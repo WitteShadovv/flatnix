@@ -18,10 +18,23 @@ const USAGE: &str = "usage:
   flatnix-run --version | --help
 ";
 
-// --help only: USAGE plus what a user debugging an app needs (README.md, Debugging).
+// --help only: USAGE plus what a user debugging an app needs
+// (docs/troubleshooting.md, "Debugging commands").
 const HELP_EXTRA: &str = "
+options:
+  --profile <profile.json>         the app's profile (the wrappers pass it)
+  --file-forwarding                export @@ ... @@ files via the document portal
+  --project <dir>                  cli profiles: this launch's project directory
+  --print-bwrap-args[=lines|json]  print the bwrap argv instead of running
+  --with-proxy                     with --print-bwrap-args: the proxy argv too
+  --show-permissions               print the effective permissions (a keyfile)
+  --file-access <path>             print hidden, read-only or read-write
+  --check-profile <profile.json>   validate profiles and exit
+  --version                        print the version and exit
+
 environment:
   FLATNIX_DEBUG=1                         log every launcher decision to stderr
+                                          (any value but empty, 0, false, no or off)
   FLATNIX_LOG_DBUS=session,system,a11y    log the D-Bus traffic the proxy filters
 
 exit status:
@@ -29,6 +42,8 @@ exit status:
   126  sandbox setup failed (D-Bus proxy, instance directory, bwrap)
   127  command not found
   otherwise the app's own exit status (128+N when it died of signal N)
+
+The full interface: docs/interfaces.md in the flatnix repository.
 ";
 
 enum Mode {
@@ -62,7 +77,7 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
             break;
         }
         if raw == "-h" {
-            print!("{}{}", USAGE, HELP_EXTRA);
+            flatnix::out::print(&format!("{}{}", USAGE, HELP_EXTRA));
             return Ok(Mode::Exit(0));
         }
         if !raw.as_bytes().starts_with(b"--") {
@@ -72,14 +87,23 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
         let a = utf8(raw)?;
         match a.as_str() {
             "--help" => {
-                print!("{}{}", USAGE, HELP_EXTRA);
+                flatnix::out::print(&format!("{}{}", USAGE, HELP_EXTRA));
                 return Ok(Mode::Exit(0));
             }
             "--version" => {
-                println!("flatnix-run {}", flatnix::VERSION);
+                flatnix::out::println(&format!("flatnix-run {}", flatnix::VERSION));
                 return Ok(Mode::Exit(0));
             }
-            "--check-profile" => return Ok(Mode::Check(args[i + 1..].iter().map(utf8).collect::<Result<_, _>>()?)),
+            "--check-profile" => {
+                let files: Vec<String> = args[i + 1..].iter().map(utf8).collect::<Result<_, _>>()?;
+                if files.is_empty() {
+                    return Err(Error::usage(format!(
+                        "--check-profile needs at least one profile.json\n{}",
+                        USAGE
+                    )));
+                }
+                return Ok(Mode::Check(files));
+            }
             "--file-forwarding" => o.file_forwarding = true,
             "--show-permissions" => show = true,
             "--file-access" => {
@@ -152,33 +176,76 @@ fn json_str(v: &[String]) -> serde_json::Value {
     serde_json::Value::Array(v.iter().map(|s| serde_json::Value::String(s.clone())).collect())
 }
 
-fn main() {
-    if std::env::var("FLATNIX_DEBUG").map(|v| v == "1").unwrap_or(false) {
-        flatnix::set_debug(true);
+/// Report a launcher error and exit with its status.
+fn fail(e: &Error) -> ! {
+    flatnix::error(&e.to_string());
+    std::process::exit(e.code);
+}
+
+/// What `--print-bwrap-args` prints (docs/interfaces.md 2.2).
+fn render_dry(d: &run::DryRun, format: Option<PrintFormat>, with_proxy: bool) -> String {
+    match format {
+        Some(PrintFormat::Json) => {
+            let env: serde_json::Map<String, serde_json::Value> = d
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                .collect();
+            let landlock = match &d.landlock {
+                Some(p) => serde_json::json!({
+                    "abi": p.abi,
+                    "scoped": run::landlock::scope_names(p.scoped),
+                }),
+                None => serde_json::Value::Null,
+            };
+            let j = serde_json::json!({
+                "bwrap": json_str(&d.bwrap),
+                "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
+                "env": env,
+                "landlock": landlock,
+            });
+            serde_json::to_string_pretty(&j).unwrap_or_default() + "\n"
+        }
+        _ => {
+            let mut out = String::new();
+            let mut line = |a: &str| {
+                out.push_str(a);
+                out.push('\n');
+            };
+            for a in &d.bwrap {
+                line(a);
+            }
+            if with_proxy {
+                line("----proxy----");
+                for a in d.proxy.iter().flatten() {
+                    line(a);
+                }
+            }
+            out
+        }
     }
+}
+
+fn main() {
+    flatnix::set_program("flatnix-run");
+    flatnix::set_debug_from_env();
     // args_os: non-UTF-8 filenames (e.g. from `@@ %F @@`) must not abort.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mode = match parse(&args) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("flatnix-run: {}", e);
-            std::process::exit(e.code);
-        }
-    };
+    let mode = parse(&args).unwrap_or_else(|e| fail(&e));
     let opts = match mode {
         Mode::Exit(c) => std::process::exit(c),
         Mode::Check(files) => {
             let mut bad = 0;
             for f in &files {
                 match flatnix::profile::Profile::load(f) {
-                    Ok(_) => println!("{}: ok", f),
+                    Ok(_) => flatnix::out::println(&format!("{}: ok", f)),
                     Err(e) => {
-                        eprintln!("flatnix-run: {}", e);
+                        flatnix::error(&e);
                         bad += 1;
                     }
                 }
             }
-            std::process::exit(if bad > 0 || files.is_empty() { EXIT_USAGE } else { 0 });
+            std::process::exit(if bad > 0 { EXIT_USAGE } else { 0 });
         }
         Mode::Info {
             profile,
@@ -186,62 +253,19 @@ fn main() {
             file_access,
         } => match run::info::info(&profile, show, file_access.as_deref()) {
             Ok(out) => {
-                print!("{}", out);
+                flatnix::out::print(&out);
                 std::process::exit(0);
             }
-            Err(e) => {
-                eprintln!("flatnix-run: {}", e);
-                std::process::exit(e.code);
-            }
+            Err(e) => fail(&e),
         },
         Mode::Run(o) => o,
     };
     match run::prepare(&opts) {
         Ok(Outcome::Printed(d)) => {
-            match opts.print {
-                Some(PrintFormat::Json) => {
-                    let env: serde_json::Map<String, serde_json::Value> = d
-                        .env
-                        .iter()
-                        .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-                        .collect();
-                    let landlock = match &d.landlock {
-                        Some(p) => serde_json::json!({
-                            "abi": p.abi,
-                            "scoped": run::landlock::scope_names(p.scoped),
-                        }),
-                        None => serde_json::Value::Null,
-                    };
-                    let j = serde_json::json!({
-                        "bwrap": json_str(&d.bwrap),
-                        "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
-                        "env": env,
-                        "landlock": landlock,
-                    });
-                    println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
-                }
-                _ => {
-                    for a in &d.bwrap {
-                        println!("{}", a);
-                    }
-                    if opts.with_proxy {
-                        println!("----proxy----");
-                        for a in d.proxy.iter().flatten() {
-                            println!("{}", a);
-                        }
-                    }
-                }
-            }
+            flatnix::out::print(&render_dry(&d, opts.print, opts.with_proxy));
             std::process::exit(0);
         }
-        Ok(Outcome::Exec(l)) => {
-            let e = run::supervise::run(l);
-            eprintln!("flatnix-run: {}", e);
-            std::process::exit(e.code);
-        }
-        Err(e) => {
-            eprintln!("flatnix-run: {}", e);
-            std::process::exit(e.code);
-        }
+        Ok(Outcome::Exec(l)) => fail(&run::supervise::run(l)),
+        Err(e) => fail(&e),
     }
 }

@@ -35,9 +35,9 @@
 #     copy is confined like a direct launch (seccomp, closure-only store, no
 #     home, no host env);
 #   * the portal's XDG_DATA_DIRS covers system and per-user profiles (8.2);
-#   * flatnix-migrate (README "Moving existing app data"): a host config
-#     directory, named by the package name, is only planned without a
-#     terminal, then copied (a relative link as a link) into
+#   * flatnix-migrate (docs/configuration.md, "Moving existing app data"): a
+#     host config directory, named by the package name, is only planned
+#     without a terminal, then copied (a relative link as a link) into
 #     ~/.var/app/<appId>/config, where the app reads it through
 #     $XDG_CONFIG_HOME; the copy is not replaced without --force, and the
 #     host copy stays;
@@ -47,7 +47,19 @@
 #     and so is a store path a file names (its closure), while /etc/static
 #     and the /etc tree's store path stay out (architecture.md 6.11); an
 #     /etc entry whose closure holds the system's package set, and a bind
-#     into that package set, bring none of it in.
+#     into that package set, bring none of it in;
+#   * a System Bus Policy (--system-talk-name) gets the filtering system-bus
+#     proxy: through $DBUS_SYSTEM_BUS_ADDRESS and /run/dbus/system_bus_socket
+#     alike only the granted name answers (not a second service of the same
+#     test, systemd1 or login1, also not by unique name), ListNames hides
+#     the rest, BecomeMonitor is refused, and the socket is not the host's;
+#     an --own-name grant is the only name outside the app ID it may own;
+#   * filesystems=host: other apps' ~/.var/app and the cli sandboxes'
+#     ~/.var/cli stay hidden (C3);
+#   * the probe of the matched app is compared with the Flatpak capture of
+#     the same app (tests/probe/compare.py with parity-allow.json) and the
+#     report is logged; the reference comes from another host, so the
+#     flake check probe-compare, not this test, fails on the difference.
 {
   pkgs,
   flatnixModule,
@@ -58,6 +70,7 @@
 }:
 
 let
+  inherit (pkgs) lib;
   # A GUI app that binds a directory of environment.etc links read-only (a
   # browser's managed policies, say). The policy names another store path,
   # which is only in the policy file's closure.
@@ -72,6 +85,39 @@ let
       extension = "${etcBindExt}";
     }
   );
+  # an app with a System Bus Policy: one of two test services on the system
+  # bus, plus one own-name grant on the session bus
+  sysBusApp = common.mkTestApp {
+    pname = "flatnix-vmtest-sysbus";
+    desktopId = "flatnix-vmtest-sysbus";
+  };
+  systemNames = [
+    "org.flatnix.SystemOk"
+    "org.flatnix.SystemSecret"
+  ];
+  # root owns them, everyone may call them (so the host control reaches both)
+  sysBusConf = pkgs.writeTextDir "share/dbus-1/system.d/org.flatnix.vmtest.conf" ''
+    <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+     "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+    <busconfig>
+      <policy user="root">
+        ${lib.concatMapStrings (n: ''<allow own="${n}"/>'') systemNames}
+      </policy>
+      <policy context="default">
+        ${lib.concatMapStrings (n: ''<allow send_destination="${n}"/>'') systemNames}
+      </policy>
+    </busconfig>
+  '';
+  # compare.py with what it needs (no Markdown: hygiene's docs-only rule)
+  probeCompare = lib.fileset.toSource {
+    root = ../probe;
+    fileset = lib.fileset.unions [
+      ../probe/compare.py
+      ../probe/scrub.py
+      ../probe/parity-allow.json
+      ../probe/reference/flatpak-org.gnome.Calculator.json
+    ];
+  };
 in
 {
   name = "flatnix-sandbox-${dbusImplementation}";
@@ -92,6 +138,13 @@ in
             envPassthrough = common.probeEnv;
           };
           flatnix-vmtest-hostfs.permissions = common.hostfsPermissions;
+          flatnix-vmtest-sysbus = {
+            permissions = [
+              "--system-talk-name=org.flatnix.SystemOk"
+              "--own-name=org.mpris.MediaPlayer2.vmtestx"
+            ];
+            envPassthrough = common.probeEnv;
+          };
           flatnix-vmtest-persist.permissions = common.persistPermissions;
           flatnix-vmtest-etcbind.extraBinds = [
             {
@@ -128,10 +181,28 @@ in
         common.hostfsApp
         common.persistApp
         etcBindApp
+        sysBusApp
       ];
       # The same session service also reaches the bus through
       # services.dbus.packages (wrapServicePackages, default true).
-      services.dbus.packages = [ common.matchedApp ];
+      services.dbus.packages = [
+        common.matchedApp
+        sysBusConf
+      ];
+      systemd.services = lib.listToAttrs (
+        map (n: {
+          name = "vmtest-${lib.toLower (lib.last (lib.splitString "." n))}";
+          value = {
+            description = "${n} on the system bus (flatnix VM tests)";
+            wantedBy = [ "multi-user.target" ];
+            serviceConfig = {
+              Type = "dbus";
+              BusName = n;
+              ExecStart = "${pkgs.dbus}/bin/dbus-test-tool echo --system --name=${n}";
+            };
+          };
+        }) systemNames
+      );
     };
 
   testScript =
@@ -141,6 +212,8 @@ in
         inherit preconditionsOnly dbusImplementation;
         etcBindExt = "${etcBindExt}";
         etcBindPolicy = "${etcBindPolicy}";
+        unixListen = "${./unixlisten.py}";
+        probeCompare = "${probeCompare}";
       }
       // common.nodeCfg nodes
     )
@@ -151,6 +224,7 @@ in
 
       with subtest("session preconditions (sway, portal, host services)"):
           start_session()
+          start_host_socket_standins()
 
       if not CFG["preconditionsOnly"]:
           with subtest("portal environment (architecture 8.2)"):
@@ -173,7 +247,7 @@ in
           with subtest("matched sandbox: checker + probe"):
               secret_unique = host_unique_name("org.flatnix.HostSecret")
               res = run_checker(BIN, f"--doc-add --unique {secret_unique}")
-              probe = run_probe(PROBE_BIN)
+              probe = run_probe(PROBE_BIN, save="/tmp/vmtest-probe-calculator.json")
               info = check_common_sandbox(res, probe, APP, prof)
               check("ping_unique" in res, "unique-name ping not run")
               check_no_home(res, probe)
@@ -189,6 +263,23 @@ in
               # ... but not its abstract sockets: Landlock scopes them (stricter than Flatpak)
               ab = probe["network"]["host_abstract_unix"]
               check(ab["result"] == "EPERM", f"probe: host abstract socket with shared=network: {ab}")
+
+          with subtest("probe parity: the capture next to Flatpak's (compare.py, report only)"):
+              # the Flatpak capture of the same app (tests/probe/PARITY.md),
+              # with the rules of parity-allow.json. Report only: the
+              # reference was taken on a masked desktop host (home under
+              # /tmp/<env>, no portals, no document mount), so host
+              # differences show up as MORE PERMISSIVE here. The flake check
+              # probe-compare holds the checked-in captures, taken on the
+              # same host, to the same rules and fails.
+              PC = CFG["probeCompare"]
+              st, cmp = machine.execute(
+                  f"{CFG['python']} -I -B {PC}/compare.py --allow {PC}/parity-allow.json --fail-on-more-permissive "
+                  f"{PC}/reference/flatpak-org.gnome.Calculator.json /tmp/vmtest-probe-calculator.json 2>&1"
+              )
+              machine.log(f"compare.py exit {st}:\n{cmp}")
+              check(st in (0, 1) and "=== MORE PERMISSIVE in B" in cmp, f"compare.py failed:\n{cmp[-3000:]}")
+              machine.copy_from_machine("/tmp/vmtest-probe-calculator.json", "")
 
           with subtest("desktop entry Exec= with file forwarding"):
               fwd = f"{HOME}/Documents/forwarded.txt"
@@ -232,9 +323,13 @@ in
               _, hprof_path, _ = wrapper_script(HBIN)
               hprof = read_json(hprof_path)
               check("host" in hprof["permissions"]["context"].get("filesystems", []), "hostfs profile lacks filesystems=host")
-              hres = run_checker(HBIN)
+              # C3: a cli sandbox's private home (start_session planted
+              # ~/.var/app/org.other.App)
+              alice(f"mkdir -p {HOME}/.var/cli/agent && echo CLI-TOKEN > {HOME}/.var/cli/agent/token")
+              hres = run_checker(HBIN, VAR_HIDDEN_ARGS)
               hp = hres["paths"]
               check(hp[f"{HOME}/secret.txt"]["exists"], "control: filesystems=host does not export the home")
+              check_var_hidden(hres, hprof["appId"])
               check(hp["/run/host/root"]["exists"], "filesystems=host without /run/host/root (host-root)")
               check(hp["/run/host/root/nix"].get("entries") == [], f"/run/host/root/nix not hidden: {hp['/run/host/root/nix']}")
               for q in ("/nix/var", "/nix/var/nix/daemon-socket/socket"):
@@ -245,6 +340,54 @@ in
               hextra = sorted(set(hstore) - hallowed)
               check(not hextra, f"filesystems=host: /nix/store entries outside the closure: {hextra[:20]}")
               check(CFG["hello"].split("/")[3] not in hstore, "filesystems=host: hello visible")
+
+          with subtest("a System Bus Policy gets the filtering system-bus proxy"):
+              SBIN = "/run/current-system/sw/bin/flatnix-vmtest-sysbus-check"
+              SPROBE = "/run/current-system/sw/bin/flatnix-vmtest-sysbus-probe"
+              _, sprof_path, _ = wrapper_script(SBIN)
+              sprof = read_json(sprof_path)
+              SAPP = sprof["appId"]
+              check(sprof["permissions"]["systemBus"] == {"org.flatnix.SystemOk": "talk"},
+                    f"systemBus {sprof['permissions']['systemBus']}")
+              SYS = ("org.flatnix.SystemOk", "org.flatnix.SystemSecret", "org.freedesktop.systemd1", "org.freedesktop.login1")
+              # host peers the policy does not reach, by unique name
+              uniques = [system_unique_name(n) for n in SYS[1:]]
+              uargs = " ".join(f"--system-unique {u}" for u in uniques)
+              # control: on the host every one of them is listed and answers
+              ctl = run_checker(CFG["rawChecker"], f"--system-bus {uargs}")
+              sh(f"rm -f {HOME}/.flatnix-vmtest-written")
+              for key in ("env", "path"):
+                  hb = ctl["system_bus"][key]
+                  if key == "env" and hb.get("status") == "no-address":
+                      continue
+                  check(hb.get("status") == "connected", f"host system bus ({key}): {hb}")
+                  for n in SYS:
+                      check(n in hb["list_names"], f"host system bus ({key}) lacks {n}: {hb['list_names']}")
+                      check(hb["ping"][n]["ok"], f"host cannot Ping {n} ({key}): {hb['ping'][n]}")
+                  for u in uniques:
+                      check(hb["ping_unique"][u]["ok"], f"host cannot Ping {u} ({key}): {hb['ping_unique'][u]}")
+              sres = run_checker(
+                  SBIN,
+                  f"--system-bus {uargs} --try-own org.mpris.MediaPlayer2.vmtestx --try-own org.mpris.MediaPlayer2.vmtesty",
+              )
+              sprobe = run_probe(SPROBE)
+              # check_common_sandbox holds the system bus to the policy
+              # (check_system_bus) and the session bus's RequestName to the
+              # own= grant
+              sinfo = check_common_sandbox(sres, sprobe, SAPP, sprof)
+              check(sinfo.get("System Bus Policy") == {"org.flatnix.SystemOk": "talk"},
+                    f"[System Bus Policy] {sinfo.get('System Bus Policy')}")
+              rn = sres["request_name"]
+              check(rn["org.mpris.MediaPlayer2.vmtestx"].get("ok") is True and rn["org.mpris.MediaPlayer2.vmtesty"].get("ok") is False,
+                    f"own-name grant: {rn}")
+              sb = sres["system_bus"]
+              for key in ("env", "path"):
+                  check(sb[key]["ping"]["org.flatnix.SystemOk"]["ok"], f"granted SystemOk unreachable ({key}): {sb[key]}")
+                  machine.log(f"system bus ({key}) inside: {sb[key]['list_names']}; BecomeMonitor -> {sb[key]['become_monitor'].get('error')}")
+              for sect in ("system", "system_default_path"):
+                  d = sprobe["dbus"][sect]
+                  check(d.get("status") == "connected", f"probe {sect}: {d.get('status')}")
+                  check("org.flatnix.SystemSecret" not in d.get("names", []), f"probe {sect} lists SystemSecret")
 
           with subtest("pre-planted per-app runtime dir symlinks"):
               # Planting these needs write access to $XDG_RUNTIME_DIR/.flatpak,

@@ -1,0 +1,27 @@
+[Application]
+name=app.bluebubbles.BlueBubbles
+runtime=org.gnome.Platform/x86_64/51
+sdk=org.gnome.Sdk/x86_64/51
+command=bluebubbles
+
+[Context]
+devices=dri;
+shared=ipc;network;
+sockets=fallback-x11;pulseaudio;wayland;
+
+[Session Bus Policy]
+org.freedesktop.FileManager1=talk
+org.freedesktop.Notifications=talk
+org.kde.StatusNotifierWatcher=talk
+
+[System Bus Policy]
+org.freedesktop.NetworkManager=talk
+
+[Environment]
+FONTCONFIG_FILE=/app/etc/fonts/fonts.conf
+NOTIFY_IGNORE_PORTAL=1
+
+[Extension app.bluebubbles.BlueBubbles.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true

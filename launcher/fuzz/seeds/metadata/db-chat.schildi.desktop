@@ -1,0 +1,22 @@
+[Application]
+name=chat.schildi.desktop
+runtime=org.freedesktop.Platform/x86_64/24.08
+sdk=org.freedesktop.Sdk/x86_64/24.08
+command=schildichat-desktop
+base=app/org.electronjs.Electron2.BaseApp/x86_64/24.08
+required-flatpak=1.7.0;
+
+[Context]
+devices=all;
+filesystems=xdg-run/pipewire-0;xdg-run/keyring;host;
+shared=network;ipc;
+sockets=x11;wayland;pulseaudio;
+
+[Session Bus Policy]
+org.freedesktop.ScreenSaver=talk
+org.kde.StatusNotifierWatcher=talk
+
+[Extension chat.schildi.desktop.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true

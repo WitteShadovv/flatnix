@@ -184,12 +184,12 @@ impl Cli {
 }
 
 /// [+] Bus-name namespaces of the D-Bus and freedesktop.org specifications,
-/// the accessibility bus, GLib/GTK's own services and flatnix itself
-/// (security audit 2026-12-16; mirrors `appid.RESERVED_ID_NAMESPACES` in
-/// lib/mkprofile). The session proxy lets every app own, and so talk to,
-/// `<appId>.*` and `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only
-/// the package chose must therefore not lie in a namespace that holds host
-/// services (org.freedesktop.systemd1, org.freedesktop.Flatpak,
+/// the accessibility bus, GLib/GTK's own services and flatnix itself (mirrors
+/// `appid.RESERVED_ID_NAMESPACES` in lib/mkprofile). The session proxy lets
+/// every app own, and so talk to, `<appId>.*` and
+/// `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only the package chose
+/// must therefore not lie in a namespace that holds host services
+/// (org.freedesktop.systemd1, org.freedesktop.Flatpak,
 /// org.freedesktop.secrets, org.a11y.Bus, ...). A Flathub match or an
 /// explicit `appId` is not checked here.
 pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix"];
@@ -453,7 +453,7 @@ pub struct Options {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_launcher: bool,
     /// [+] Allow user namespaces for a GUI app (`apps.<name>.allowUserNamespaces`,
-    /// README "Firefox-based browsers"): no `--disable-userns`, the
+    /// docs/apps.md, "Firefox-based browsers"): no `--disable-userns`, the
     /// flatnix-only `nsnomount` seccomp variant (namespaces and chroot, but
     /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -480,10 +480,12 @@ pub struct HostIndex {
     pub closures: BTreeMap<String, String>,
 }
 
-/// Is a store path with optional sub path (`storePath` in the schema).
+/// Is a store path with optional sub path (`storePath` in the schema). The
+/// sub path has no `.` or `..` component, so the path stays below its store
+/// root whatever resolves it.
 pub fn is_store_path(p: &str) -> bool {
     match util::store_root(p) {
-        Some(_) => !p.contains('\0') && !p.contains('\n'),
+        Some(r) => !p.contains('\0') && !p.contains('\n') && p[r.len()..].split('/').all(|c| c != "." && c != ".."),
         None => false,
     }
 }
@@ -495,15 +497,41 @@ fn is_abs(p: &str) -> bool {
 /// First component of `xdg-run/<sub>` that flatnix refuses (architecture.md 5.3).
 pub const REFUSED_XDG_RUN: &[&str] = &[".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix", "flatpak-info"];
 
-/// Lexical refusal check for one filesystem token (as stored in a profile).
+/// Directories of `/run/user/<uid>` that flatnix refuses (mkprofile's
+/// `REFUSED_RUNTIME_SUBDIRS`).
+pub const REFUSED_RUNTIME_SUBDIRS: &[&str] = &[".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"];
+
+/// Whether flatnix refuses one filesystem token (as stored in a profile;
+/// mkprofile's `refused_filesystem_reason`): `xdg-run/<sub>` with `<sub>` in
+/// `REFUSED_XDG_RUN`, and `/run`, `/run/user`, `/run/user/<uid>` and the
+/// `REFUSED_RUNTIME_SUBDIRS` below it (also as `/var/run/...`). The token
+/// is judged as Flatpak parses it (`\` escapes, `//` and `/./` collapsed),
+/// so no spelling of a refused location passes; one that does not parse
+/// (Context::from_profile refuses it) is judged as written.
 pub fn filesystem_is_refused(token: &str) -> bool {
-    let (t, _) = context::parse_negated(token);
-    let path = t.split(':').next().unwrap_or("");
+    let (t, negated) = context::parse_negated(token);
+    let path = match context::parse_filesystem(t, negated) {
+        Ok((p, _)) => p,
+        Err(_) => t.split(':').next().unwrap_or("").to_string(),
+    };
     if let Some(sub) = path.strip_prefix("xdg-run/") {
         let first = sub.trim_start_matches('/').split('/').next().unwrap_or("");
         return REFUSED_XDG_RUN.contains(&first);
     }
-    false
+    let Some(abs) = path.strip_prefix('/') else {
+        return false;
+    };
+    let mut comps: Vec<&str> = abs.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
+    if comps.len() >= 2 && comps[..2] == ["var", "run"] {
+        comps.remove(0);
+    }
+    let is_uid = |c: &str| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit());
+    match comps.as_slice() {
+        ["run"] | ["run", "user"] => true,
+        ["run", "user", uid] => is_uid(uid),
+        ["run", "user", uid, sub, ..] => is_uid(uid) && REFUSED_RUNTIME_SUBDIRS.contains(sub),
+        _ => false,
+    }
 }
 
 fn is_valid_env_name(s: &str) -> bool {
@@ -746,6 +774,10 @@ impl Profile {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "profile_validate_tests.rs"]
+mod validate_tests;
 
 #[cfg(test)]
 mod tests {

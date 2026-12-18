@@ -145,12 +145,12 @@ LOCALISED_KEYS = frozenset(
 # and other systemd-managed sessions use, skips entries that name a GNOME
 # session phase) hides the entry instead (Hidden=true). Other phase and
 # delay keys only change when an entry starts and are dropped.
-AUTOSTART_ENABLED_RE = re.compile(r"(?i)^X-[A-Za-z0-9]+-Autostart-enabled$")
+AUTOSTART_ENABLED_RE = re.compile(r"(?i)^X-[A-Za-z0-9]+-Autostart-enabled\Z")
 AUTOSTART_CONDITION_RE = re.compile(
-    r"(?i)^(?:AutostartCondition|X-[A-Za-z0-9]+-autostart-condition)$"
+    r"(?i)^(?:AutostartCondition|X-[A-Za-z0-9]+-autostart-condition)\Z"
 )
-AUTOSTART_HIDDEN_UNDER_SYSTEMD_RE = re.compile(r"(?i)^X-[A-Za-z0-9]+-HiddenUnderSystemd$")
-AUTOSTART_PHASE_RE = re.compile(r"^X-GNOME-Autostart-Phase$")
+AUTOSTART_HIDDEN_UNDER_SYSTEMD_RE = re.compile(r"(?i)^X-[A-Za-z0-9]+-HiddenUnderSystemd\Z")
+AUTOSTART_PHASE_RE = re.compile(r"^X-GNOME-Autostart-Phase\Z")
 # Exec-like keys never pass through untouched (intent groups are otherwise
 # kept as Flatpak keeps them).
 EXEC_LIKE_RE = re.compile(r"(?i)^(?:Try)?Exec")
@@ -167,8 +167,8 @@ MIME_GLOB_WEIGHT = "5"
 
 # GKeyFile: g_key_file_is_group_name / g_key_file_is_key_name
 _CTRL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
-_GROUP_LINE_RE = re.compile(r"^\[([^\[\]]*)\][ \t]*$")
-_KEY_RE = re.compile(r"^([^=\[\]]+)(\[[\w.@-]+\])?$")
+_GROUP_LINE_RE = re.compile(r"^\[([^\[\]]*)\][ \t]*\Z")
+_KEY_RE = re.compile(r"^([^=\[\]]+)(\[[\w.@-]+\])?\Z")
 _WS = " \t\n\r\v\f"
 
 

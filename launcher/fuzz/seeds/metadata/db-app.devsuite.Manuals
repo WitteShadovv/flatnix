@@ -1,0 +1,29 @@
+[Application]
+name=app.devsuite.Manuals
+runtime=org.gnome.Platform/x86_64/49
+sdk=org.gnome.Sdk/x86_64/49
+command=manuals
+
+[Context]
+devices=dri;
+features=devel;
+filesystems=/var/tmp;/var/lib/flatpak;host-os:ro;~/.local/share/flatpak;xdg-data/doc:ro;xdg-data/gtk-doc:ro;xdg-data/devhelp:ro;
+shared=network;ipc;
+sockets=x11;wayland;fallback-x11;
+
+[Session Bus Policy]
+org.freedesktop.Flatpak=talk
+
+[System Bus Policy]
+org.freedesktop.Flatpak.SystemHelper=talk
+org.freedesktop.PolicyKit1=talk
+
+[Extension app.devsuite.Manuals.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true
+
+[Extension app.devsuite.Manuals.Locale]
+autodelete=true
+directory=share/runtime/locale
+locale-subset=true

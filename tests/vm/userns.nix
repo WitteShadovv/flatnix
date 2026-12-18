@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# vm-userns: `apps.<name>.allowUserNamespaces` (README "Firefox-based
-# browsers"). firefox from the binary cache, wrapped by flatnix with the
-# Flathub profile of org.mozilla.firefox (features=devel) and
-# `apps.firefox.allowUserNamespaces = true`, run headless
+# vm-userns: `apps.<name>.allowUserNamespaces` (docs/apps.md,
+# "Firefox-based browsers"). firefox from the binary cache, wrapped by
+# flatnix with the Flathub profile of org.mozilla.firefox (features=devel)
+# and `apps.firefox.allowUserNamespaces = true`, run headless
 # (`firefox --headless`, MOZ_SANDBOX_LOGGING=1) in the headless sway
 # session:
 #
@@ -219,8 +219,7 @@
 
       def stop(unit: str, tag: str) -> None:
           alice(f"systemctl --user stop {unit}")
-          machine.sleep(3)
-          left = procs()
+          left = wait_gone(procs)
           soft(left == [], f"{tag}: processes left after stop:\n{table(left)}")
 
 
@@ -320,8 +319,8 @@
                       soft(t["ns"][n] != main["ns"][n], f"{tid}: in the main process's {n} namespace")
                   machine.log(f"{tid}: pid namespace {'own' if t['ns']['pid'] != main['ns']['pid'] else 'shared'}, NSpid {t['nspid']} (main {main['nspid']})")
                   soft(t["root"] is not None and t["root"] != main["root"], f"{tid}: root {t['root']} ({t['rootLink']}) is the main process's (no chroot)")
-                  # README "Firefox-based browsers": a chrooted process has no
-                  # /.flatpak-info under its /proc/<pid>/root
+                  # docs/apps.md, "Firefox-based browsers": a chrooted
+                  # process has no /.flatpak-info under its /proc/<pid>/root
                   soft(not t["flatpakInfo"], f"{tid}: /.flatpak-info visible under its root")
               stop("vmtest-ff-on", "on")
 

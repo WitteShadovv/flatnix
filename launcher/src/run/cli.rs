@@ -380,7 +380,7 @@ pub fn project_read_only(
                 // failure (EACCES below a directory the tool made
                 // unsearchable, ELOOP, EIO, ...) refuses the launch: for
                 // protectHostExecuted, "missing" would mean no protection
-                // at all (security audit 2026-12-16).
+                // at all.
                 Err(errno) => {
                     let parent = util::build_filename(root, &key[..key.len() - 1].join("/"));
                     let mode = util::lstat(&parent)
@@ -813,11 +813,39 @@ mod tests {
     use super::*;
     use crate::profile::{CliHome, CliProject};
 
-    fn tmp(tag: &str) -> String {
+    /// A temporary directory (its real path), removed when dropped.
+    struct Tmp(String);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Tmp {
+        type Target = String;
+        fn deref(&self) -> &String {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for Tmp {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl AsRef<std::path::Path> for Tmp {
+        fn as_ref(&self) -> &std::path::Path {
+            self.0.as_ref()
+        }
+    }
+
+    fn tmp(tag: &str) -> Tmp {
         let d = std::env::temp_dir().join(format!("flatnix-cli-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        util::realpath(d.to_str().unwrap()).unwrap()
+        Tmp(util::realpath(d.to_str().unwrap()).unwrap())
     }
 
     fn cli(mode: &str, path: Option<&str>, markers: &[&str]) -> Cli {
@@ -977,9 +1005,8 @@ mod tests {
 
     #[test]
     fn planted_links_cannot_choose_the_project() {
-        // security review: a link the tool plants in its project
-        // (`notes -> ~/.ssh`) must not make ~/.ssh the next project when
-        // the user later works in `notes`
+        // a link the tool plants in its project (`notes -> ~/.ssh`) must not
+        // make ~/.ssh the next project when the user later works in `notes`
         let d = tmp("link");
         std::fs::create_dir_all(format!("{}/secret", d)).unwrap();
         std::fs::create_dir_all(format!("{}/proj/real-docs", d)).unwrap();
@@ -1124,9 +1151,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Security audit 2026-12-16: a directory the tool made unsearchable
-    /// (chmod 000 .git) is not "missing": the launch is refused instead of
-    /// dropping the protection of everything below it.
+    /// A directory the tool made unsearchable (chmod 000 .git) is not
+    /// "missing": the launch is refused instead of dropping the protection of
+    /// everything below it.
     #[test]
     fn unsearchable_directory_refuses() {
         use std::os::unix::fs::PermissionsExt;
@@ -1315,7 +1342,7 @@ mod tests {
     fn bind_read_only_writable_elsewhere() {
         // readOnly = [ "hooks" ] protects the paths below the bind's
         // destination only: a writable mount of the same host directory
-        // elsewhere in the sandbox refuses the launch (review finding)
+        // elsewhere in the sandbox refuses the launch
         let p = vec!["/h/.config/tool/hooks".to_string()];
         let w = |v: &[&str]| -> Vec<(String, String)> { v.iter().map(|s| (s.to_string(), "x".into())).collect() };
         // the project is the source, or above it (bound read-write at its

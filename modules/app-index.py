@@ -3,8 +3,8 @@
 # Build the flatnix app index (/etc/flatnix/apps.json, Home Manager's own):
 # app id -> profile, from the share/flatnix/<appId>.profile.json files of
 # the installed packages, for every user ("apps") and per user ("users").
-# flatnix-migrate and the `flatpak` shim read it (README.md, "Moving existing
-# app data"; docs/architecture.md 6.15).
+# flatnix-migrate and the `flatpak` shim read it (docs/configuration.md,
+# "Moving existing app data"; docs/architecture.md 6.15).
 #
 #   python3 -I app-index.py <attrs.json> <out>
 #
@@ -22,7 +22,7 @@ import re
 import sys
 
 APP_ID_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*$"
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*\Z"
 )
 SUFFIX = ".profile.json"
 

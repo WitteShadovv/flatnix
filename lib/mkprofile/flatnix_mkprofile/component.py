@@ -103,7 +103,7 @@ SESSION_BUS_PREFIXES = ("org.freedesktop.impl.portal.",)  # portal backends
 # systemd user targets of the graphical session. A unit that is part of
 # (or wanted by) one of them is started with the session.
 GRAPHICAL_TARGET_RE = re.compile(
-    r"^(?:graphical-session(?:-pre)?\.target|wayland-session[A-Za-z0-9_.@-]*\.target)$"
+    r"^(?:graphical-session(?:-pre)?\.target|wayland-session[A-Za-z0-9_.@-]*\.target)\Z"
 )
 UNIT_BIND_KEYS = ("PartOf", "BindsTo", "Requisite", "Requires")
 UNIT_INSTALL_KEYS = ("WantedBy", "RequiredBy", "UpheldBy")
@@ -1062,17 +1062,32 @@ def chain_text(chain, own_roots):
     return " -> ".join(parts)
 
 
-def unit_session_binding(text):
-    """'Key=target' of the first graphical-session binding of a unit, or None."""
+def unit_entries(text):
+    """(section, key, value) of each assignment of a unit file, read with
+    systemd's own line rules (wrap.unit_lines: a backslash at the end of a
+    line continues it, comment lines are dropped, also inside a
+    continuation). A key split over lines is the key systemd sees."""
+    from .wrap import unit_lines  # wrap imports this module
+
     section = None
-    for raw in text.split("\n"):
-        line = raw.strip()
+    for raw in unit_lines(text):
+        line = raw.strip(UNIT_WS)
         if line.startswith("["):
             section = line
             continue
         if "=" not in line or line.startswith(("#", ";")):
             continue
-        k, v = (x.strip() for x in line.split("=", 1))
+        k, v = (x.strip(UNIT_WS) for x in line.split("=", 1))
+        yield section, k, v
+
+
+# systemd's WHITESPACE
+UNIT_WS = " \t\n\r"
+
+
+def unit_session_binding(text):
+    """'Key=target' of the first graphical-session binding of a unit, or None."""
+    for section, k, v in unit_entries(text):
         keys = UNIT_BIND_KEYS if section == "[Unit]" else UNIT_INSTALL_KEYS
         if section in ("[Unit]", "[Install]") and k in keys:
             for t in v.split():
@@ -1092,15 +1107,9 @@ def unit_socket_activated(fn, text, sockets):
     sock = fn[: -len(".service")] + ".socket"
     if sock in sockets:
         return True
-    section = None
-    for raw in text.split("\n"):
-        line = raw.strip()
-        if line.startswith("["):
-            section = line
+    for section, k, v in unit_entries(text):
+        if section != "[Unit]":
             continue
-        if section != "[Unit]" or "=" not in line or line.startswith(("#", ";")):
-            continue
-        k, v = (x.strip() for x in line.split("=", 1))
         if k in ("Requires", "BindsTo", "Requisite") and any(
             t in ("%N.socket", sock) for t in v.split()
         ):
@@ -1111,14 +1120,7 @@ def unit_socket_activated(fn, text, sockets):
 def unit_bus_name(text):
     """BusName= of a unit's [Service] section (a D-Bus activated service
     unit), or None."""
-    section = None
-    for raw in text.split("\n"):
-        line = raw.strip()
-        if line.startswith("["):
-            section = line
-            continue
-        if section == "[Service]" and "=" in line and not line.startswith(("#", ";")):
-            k, v = (x.strip() for x in line.split("=", 1))
-            if k == "BusName" and v:
-                return v
+    for section, k, v in unit_entries(text):
+        if section == "[Service]" and k == "BusName" and v:
+            return v
     return None
