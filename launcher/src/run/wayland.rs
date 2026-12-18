@@ -321,11 +321,10 @@ fn security_context(bw: &mut Bwrap, real_runtime_dir: &str, display: &str, app_i
 /// `flatpak_run_add_wayland_args`. `mode` is the profile's
 /// `options.waylandSecurityContext` (auto | require | off).
 /// Returns Err for `require` failures and, in any mode, when the
-/// security-context socket path would not fit in `sun_path`. `userns` is
-/// `Profile::user_namespaces()`: with it, the `auto` fallback to the raw
-/// socket is reported ([`userns_raw_socket_warning`]), as a warning in a
-/// launch and as a debug line in a Spawn sub-sandbox (`sub_sandbox`),
-/// whose app already warned when it started.
+/// security-context socket path would not fit in `sun_path`. `userns`
+/// says whether the sandbox being built has user namespaces of its own
+/// (`Profile::user_namespaces()` for a launch): with it, the `auto` fallback
+/// to the raw socket is reported ([`userns_raw_socket_warning`]).
 #[allow(clippy::too_many_arguments)]
 pub fn add_wayland_args(
     bw: &mut Bwrap,
@@ -336,7 +335,6 @@ pub fn add_wayland_args(
     inherit_wayland_socket: bool,
     mode: &str,
     userns: bool,
-    sub_sandbox: bool,
 ) -> Result<bool, String> {
     // [+] A compositor connection handed to us in WAYLAND_SOCKET reaches the
     // sandbox only where it is passed on below on purpose: on every other
@@ -388,11 +386,7 @@ pub fn add_wayland_args(
                     crate::warn(&w);
                 }
                 if let Some(w) = userns_raw_socket_warning(userns, mode) {
-                    if sub_sandbox {
-                        crate::debug(w);
-                    } else {
-                        crate::warn(w);
-                    }
+                    crate::warn(w);
                 }
             }
         }
@@ -490,33 +484,13 @@ mod tests {
         std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
         let (with, without) = with_test_display(|| {
             let mut with = Bwrap::new(false);
-            let r = add_wayland_args(
-                &mut with,
-                "/nonexistent",
-                "a.b.c",
-                "1",
-                true,
-                true,
-                "auto",
-                false,
-                false,
-            );
+            let r = add_wayland_args(&mut with, "/nonexistent", "a.b.c", "1", true, true, "auto", false);
             assert_eq!(r, Ok(false));
             assert!(!cloexec(fds[0]), "the inherited connection must survive exec");
 
             let mut without = Bwrap::new(false);
             without.set_env("WAYLAND_SOCKET", "99");
-            let r = add_wayland_args(
-                &mut without,
-                "/nonexistent",
-                "a.b.c",
-                "1",
-                true,
-                false,
-                "auto",
-                false,
-                false,
-            );
+            let r = add_wayland_args(&mut without, "/nonexistent", "a.b.c", "1", true, false, "auto", false);
             assert_eq!(r, Ok(false));
             (with, without)
         });
@@ -539,23 +513,12 @@ mod tests {
         let _g = env_lock();
         with_test_display(|| {
             let mut bw = Bwrap::new(true);
-            let e = add_wayland_args(
-                &mut bw,
-                "/nonexistent",
-                "a.b.c",
-                "1",
-                true,
-                false,
-                "require",
-                false,
-                false,
-            )
-            .unwrap_err();
+            let e = add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require", false).unwrap_err();
             assert!(e.contains("no Wayland socket"), "{}", e);
             for mode in ["auto", "off"] {
                 let mut bw = Bwrap::new(true);
                 assert_eq!(
-                    add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, mode, false, false),
+                    add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, mode, false),
                     Ok(false),
                     "{}",
                     mode
@@ -603,7 +566,7 @@ mod tests {
         std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
         let mut bw = Bwrap::new(true);
         assert_eq!(
-            add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", false, true, "auto", false, false),
+            add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", false, true, "auto", false),
             Ok(false)
         );
         std::env::remove_var("WAYLAND_SOCKET");
@@ -813,22 +776,11 @@ mod tests {
             let mut bw = Bwrap::new(true);
             // no socket at the path: `off` binds nothing and does not fail
             assert_eq!(
-                add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "off", false, false),
+                add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "off", false),
                 Ok(false)
             );
             let mut bw = Bwrap::new(true);
-            assert!(add_wayland_args(
-                &mut bw,
-                "/nonexistent",
-                "a.b.c",
-                "1",
-                true,
-                false,
-                "require",
-                false,
-                false
-            )
-            .is_err());
+            assert!(add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require", false).is_err());
         });
     }
 
@@ -860,7 +812,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let rt = d.to_str().unwrap();
         assert_eq!(
-            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto", false, false),
+            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto", false),
             Ok(false)
         );
         assert!(bw.is_empty(), "{:?}", bw.render_dry());
