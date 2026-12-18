@@ -111,6 +111,7 @@ SHARED_SERVICE_NAMES = (
 ALLOWED = {
     "escape-grant": "docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub",
     "escape-socket": "docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub",
+    "escape-tray": "docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub",
     "portal-call-rules": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
     "portal-grant-lowered": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
     "portal-app-id-refused": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
@@ -138,6 +139,14 @@ A11Y_FIXED = [
 WELL_KNOWN = re.compile(r"[A-Za-z_-][A-Za-z0-9_-]*(\.[A-Za-z_-][A-Za-z0-9_-]*)+")
 
 POLICY_RANK = {"none": 0, "see": 1, "talk": 2, "own": 3}
+
+# The tray names that flatnix keeps from a dropped escape wildcard which
+# covers them (security-tradeoffs.md 4.3): KDE's StatusNotifierItem names of
+# the app's PID (2 in its sandbox) and the watcher. A dropped wildcard must
+# leave exactly these rules, at most at its own policy, and nothing else.
+TRAY_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
+    f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
+}
 
 
 # --------------------------------------------------------------- reference
@@ -340,6 +349,18 @@ def escape_drops(dropped):
     return names, sockets
 
 
+def tray_rules(granted, policy):
+    """The rules of TRAY_NAMES that a dropped wildcard `granted` with
+    `policy` covers, at the tray name's policy."""
+    if not granted.endswith(".*"):
+        return []
+    return [
+        f"--{p}={n}"
+        for n, p in TRAY_NAMES.items()
+        if name_covers(granted, n) and POLICY_RANK[policy] >= POLICY_RANK[p]
+    ]
+
+
 def compare(app_id, ref, got, dropped):
     """Differences between Flatpak's argv `ref` and flatnix's `got` for one
     app, each (kind, bus, detail); kind is a key of ALLOWED or "UNEXPECTED".
@@ -377,6 +398,12 @@ def compare(app_id, ref, got, dropped):
             if fn[1] in dropped_names:
                 missing.remove(m)
                 out.append(("escape-grant", bus, m))
+                for t in tray_rules(fn[1], fn[0]):
+                    if t in extra:
+                        extra.remove(t)
+                        out.append(("escape-tray", bus, f"{m} -> {t}"))
+                    elif t not in g:
+                        out.append(("UNEXPECTED", bus, f"{m} dropped without its tray name {t}"))
             elif lowered in extra and shared_narrowed(fn[1]):
                 missing.remove(m)
                 extra.remove(lowered)

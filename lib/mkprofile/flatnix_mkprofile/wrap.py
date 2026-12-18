@@ -4091,6 +4091,14 @@ class Plan:
                     for d in g.dropped
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
+                "escapeTrayNamesKept": list(
+                    dict.fromkeys(
+                        k
+                        for d in g.dropped
+                        if d.get("reason", "").startswith("host-escape grant")
+                        for k in d.get("kept", [])
+                    )
+                ),
                 "broadGrants": list(g.broad_grants),
                 # the multiarch seccomp filter and the layers that granted
                 # it (seccomp/README.md; the report says CHECK); null: off

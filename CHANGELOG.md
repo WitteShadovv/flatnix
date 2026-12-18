@@ -36,6 +36,10 @@ The first release (v1). Everything below is new.
     compositor, GTK, dconf, git, ssh and gpg configuration, shell
     extensions, browser profiles and native-messaging manifests, and the
     user's Flatpak and Steam client trees.
+  A dropped bus-name wildcard such as `org.kde.*=own` leaves the tray
+  names it covers (`org.kde.StatusNotifierWatcher` and
+  `org.kde.StatusNotifierItem-2-1` to `-2-4`), so the app keeps its tray
+  icon.
 - Flatpak parity: `/.flatpak-info`, instance directories shared with real
   Flatpak (`flatpak ps` lists flatnix apps), `xdg-dbus-proxy` in its own
   `bwrap` with Flatpak's filtering, the accessibility bus, the document
