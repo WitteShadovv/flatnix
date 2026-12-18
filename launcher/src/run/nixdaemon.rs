@@ -572,13 +572,21 @@ mod tests {
         let mut p = [0 as libc::c_int; 2];
         // SAFETY: valid array of two ints.
         assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+        // the pipe by identity: the shell has fds of its own, whose
+        // numbers may be the same as ours
+        // SAFETY: zeroed stat is a valid out-parameter; our own fd.
+        let ino = unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            assert_eq!(libc::fstat(p[0], &mut st), 0);
+            st.st_ino
+        };
         let out = d.join("fds");
         let argv = vec![
             "/bin/sh".to_string(),
             "-c".to_string(),
             format!(
-                "{ls} /proc/$$/fd > {o}.tmp; {mv} {o}.tmp {o}; exec {sleep} 600",
-                ls = bin("ls"),
+                "for f in /proc/$$/fd/*; do {readlink} \"$f\"; done > {o}.tmp; {mv} {o}.tmp {o}; exec {sleep} 600",
+                readlink = bin("readlink"),
                 mv = bin("mv"),
                 sleep = bin("sleep"),
                 o = out.display()
@@ -591,13 +599,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let fds = std::fs::read_to_string(&out).unwrap();
+        let pipe = format!("pipe:[{}]", ino);
+        assert!(!fds.lines().any(|l| l == pipe), "{} reached the proxy: {:?}", pipe, fds);
         for fd in p {
-            assert!(
-                !fds.lines().any(|l| l == fd.to_string()),
-                "fd {} reached the proxy: {:?}",
-                fd,
-                fds
-            );
             // SAFETY: our own fds.
             unsafe { libc::close(fd) };
         }
