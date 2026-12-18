@@ -34,6 +34,17 @@
 #     mount and pid namespaces and chroot, but not mount (tmpfs), umount2
 #     or pivot_root in them (`nsnomount` filter); the strict app itself
 #     cannot create a user namespace at all.
+#   * the PipeWire socket (nix-userns:pipewire layer): PipeWire runs in
+#     alice's session; three generic test apps get their own entries in the
+#     test's database (Flathub-style profiles that grant PipeWire's
+#     sockets, `apps.<name>.appId`). With allowUserNamespaces the grants
+#     (`xdg-run/pipewire-0:ro`, `xdg-run/pipewire-0-manager`) are withheld:
+#     the profile has `!xdg-run/pipewire-0` and the layer, the manifest
+#     lists the sockets, and inside there is no $XDG_RUNTIME_DIR/pipewire-0
+#     and `pw-cli` reaches nothing. Without the option (control) the socket
+#     is there and `pw-cli info 0` works. With the option and the socket
+#     granted again in apps.<name>.permissions (read-only) it is there
+#     again and `pw-cli info 0` works through the read-only bind.
 {
   pkgs,
   flatnixModule,
@@ -42,6 +53,97 @@
   ...
 }:
 
+let
+  inherit (pkgs) lib;
+  # A generic GUI app whose one bin/ entry runs its arguments as a
+  # command, with pw-cli on PATH; one copy per pname (own profile)
+  mkPwApp =
+    pname:
+    pkgs.runCommand "${pname}-1" { } ''
+      mkdir -p $out/bin $out/share/applications
+      cat > $out/bin/${pname} <<EOF
+      #!${pkgs.bash}/bin/bash
+      export PATH=${
+        lib.makeBinPath [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.pipewire
+        ]
+      }
+      exec "\$@"
+      EOF
+      chmod 0755 $out/bin/${pname}
+      cat > $out/share/applications/${pname}.desktop <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=flatnix VM test (${pname})
+      Exec=${pname}
+      Terminal=false
+      Categories=AudioVideo;
+      EOF
+    '';
+  # Flathub-style profiles that grant PipeWire's sockets, as entries of
+  # the test's database (so that the test does not follow Flathub's data):
+  # read-only, as for many Flathub apps, plus the manager socket for the
+  # opted-in app
+  pwApps = {
+    on = {
+      pkg = mkPwApp "flatnix-vmtest-pw-on";
+      appId = "io.example.PwUsernsOn";
+      filesystems = [
+        "xdg-run/pipewire-0:ro"
+        "xdg-run/pipewire-0-manager"
+      ];
+    };
+    off = {
+      pkg = mkPwApp "flatnix-vmtest-pw-off";
+      appId = "io.example.PwUsernsOff";
+      filesystems = [ "xdg-run/pipewire-0" ];
+    };
+    regrant = {
+      pkg = mkPwApp "flatnix-vmtest-pw-regrant";
+      appId = "io.example.PwUsernsRegrant";
+      filesystems = [ "xdg-run/pipewire-0" ];
+    };
+  };
+  baseDb = pkgs.callPackage ../../db { };
+  pwEntries = lib.mapAttrs' (
+    _: a:
+    lib.nameValuePair a.appId {
+      arches = [
+        "x86_64"
+        "aarch64"
+      ];
+      context = {
+        devices = [ "dri" ];
+        inherit (a) filesystems;
+        shared = [ "ipc" ];
+        sockets = [ "wayland" ];
+      };
+    }
+  ) pwApps;
+  # the flake's database with those entries added
+  testDb =
+    pkgs.runCommand "flatnix-vmtest-db-pipewire"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        extra = builtins.toJSON pwEntries;
+        passAsFile = [ "extra" ];
+        passthru = {
+          inherit (baseDb) meta';
+          permissions = baseDb.permissions // pwEntries;
+        };
+      }
+      ''
+        mkdir -p $out/share/flatnix
+        for f in ${baseDb}/share/flatnix/*.json; do
+          [ "$(basename "$f")" = flathub-permissions.json ] || cp "$f" $out/share/flatnix/
+        done
+        jq --slurpfile extra "$extraPath" '. + $extra[0]' \
+          ${baseDb}/share/flatnix/flathub-permissions.json \
+          > $out/share/flatnix/flathub-permissions.json
+      '';
+in
 {
   name = "flatnix-userns";
 
@@ -56,15 +158,30 @@
       virtualisation.cores = lib.mkForce 2;
       security.flatnix = {
         enable = true;
-        apps.firefox = {
-          allowUserNamespaces = true;
-          environment.MOZ_SANDBOX_LOGGING = "1";
+        database = testDb;
+        apps = {
+          firefox = {
+            allowUserNamespaces = true;
+            environment.MOZ_SANDBOX_LOGGING = "1";
+          };
+          flatnix-vmtest-pw-on = {
+            inherit (pwApps.on) appId;
+            allowUserNamespaces = true;
+          };
+          flatnix-vmtest-pw-off = { inherit (pwApps.off) appId; };
+          flatnix-vmtest-pw-regrant = {
+            inherit (pwApps.regrant) appId;
+            allowUserNamespaces = true;
+            permissions = [ "--filesystem=xdg-run/pipewire-0:ro" ];
+          };
         };
       };
       environment.systemPackages = [
         pkgs.firefox
         common.strictApp
-      ];
+      ]
+      ++ map (a: a.pkg) (lib.attrValues pwApps);
+      services.pipewire.enable = true;
     };
 
   testScript =
@@ -336,6 +453,59 @@
                   soft(t["root"] == main["root"], f"{tid}: chrooted without the option")
                   soft(t["flatpakInfo"], f"{tid}: no /.flatpak-info")
               stop("vmtest-ff-off", "off")
+
+          with subtest("PipeWire socket: withheld with the option, granted again by the user"):
+              PW_SCRIPT = (
+                  'test -S "$XDG_RUNTIME_DIR/pipewire-0" && echo PW0=yes; '
+                  'test -e "$XDG_RUNTIME_DIR/pipewire-0-manager" && echo PWM=yes; '
+                  "timeout 20 pw-cli info 0; echo PW_RC=$?"
+              )
+              machine.wait_until_succeeds(as_alice('test -S "$XDG_RUNTIME_DIR/pipewire-0"'), timeout=60)
+              host_pw = alice_run(f"{PW_SCRIPT}", "/tmp/pw-host.err")
+              check("PipeWire:Interface:Core" in host_pw, f"host: pw-cli info 0 failed:\n{host_pw}")
+              pw = {}
+              for tag, app_id in (("on", "${pwApps.on.appId}"), ("off", "${pwApps.off.appId}"), ("regrant", "${pwApps.regrant.appId}")):
+                  pbin = f"/run/current-system/sw/bin/flatnix-vmtest-pw-{tag}"
+                  _r, ppath, _o = wrapper_script(pbin)
+                  pprof = read_json(ppath)
+                  pgrp = next(g for g in read_json(store_root(ppath) + "/nix-support/flatnix-manifest.json")["groups"] if g["appId"] == app_id)
+                  out = alice_run(f"{pbin} bash -c {shlex.quote(PW_SCRIPT)}", f"/tmp/pw-{tag}.err")
+                  machine.log(f"pw-{tag}: {pprof['appId']} layers={pprof['match']['layers']} "
+                              f"filesystems={pprof['permissions']['context'].get('filesystems')} "
+                              f"withheld={pgrp.get('userNamespacesWithheld')}\n{out}")
+                  check(pprof["appId"] == app_id and pprof["match"]["layers"][0] == f"flathub:{app_id}", f"pw-{tag}: {pprof['appId']} {pprof['match']['layers']}")
+                  pw[tag] = (pprof, pgrp, out)
+              # the control: the Flathub grant as it is, and PipeWire reachable
+              prof_off, grp_off, out_off = pw["off"]
+              fs_off = prof_off["permissions"]["context"].get("filesystems", [])
+              check("xdg-run/pipewire-0" in fs_off, f"control: Flathub profile lost its grant: {fs_off}")
+              check("nix-userns:pipewire" not in prof_off["match"]["layers"] and "userNamespacesWithheld" not in grp_off,
+                    f"control: {prof_off['match']['layers']} {grp_off}")
+              check("PW0=yes" in out_off and "PipeWire:Interface:Core" in out_off, f"control: no PipeWire inside:\n{out_off}")
+              # with the option: withheld (Flathub grants it read-only)
+              prof_on, grp_on, out_on = pw["on"]
+              fs_on = prof_on["permissions"]["context"].get("filesystems", [])
+              check(prof_on["options"].get("userNamespaces") is True, f"opted-in: options {prof_on['options']}")
+              check(prof_on["match"]["layers"][1:2] == ["nix-userns:pipewire"], f"opted-in: layers {prof_on['match']['layers']}")
+              check("!xdg-run/pipewire-0" in fs_on and "xdg-run/pipewire-0:ro" not in fs_on, f"opted-in: filesystems {fs_on}")
+              check("!xdg-run/pipewire-0-manager" in fs_on and "xdg-run/pipewire-0-manager" not in fs_on, f"opted-in: filesystems {fs_on}")
+              check(grp_on.get("userNamespacesWithheld") == ["xdg-run/pipewire-0", "xdg-run/pipewire-0-manager"], f"opted-in: manifest {grp_on}")
+              check(not any(f.startswith("xdg-run/pipewire-0") for f in grp_on.get("userNamespacesIdentity", [])), f"opted-in: identity grants {grp_on}")
+              check(any(d.get("value") == "xdg-run/pipewire-0" and "allowUserNamespaces" in d.get("reason", "") for d in prof_on["match"]["dropped"]),
+                    f"opted-in: dropped {prof_on['match']['dropped']}")
+              check("PW0=yes" not in out_on and "PWM=yes" not in out_on, f"opted-in: PipeWire socket inside:\n{out_on}")
+              check("PipeWire:Interface:Core" not in out_on, f"opted-in: reached PipeWire:\n{out_on}")
+              # with the option and the user's read-only grant: back, and a
+              # read-only bind does not stop connect()
+              prof_rg, grp_rg, out_rg = pw["regrant"]
+              fs_rg = prof_rg["permissions"]["context"].get("filesystems", [])
+              check(prof_rg["match"]["layers"][1:3] == ["nix-userns:pipewire", "module:apps.flatnix-vmtest-pw-regrant"],
+                    f"re-grant: layers {prof_rg['match']['layers']}")
+              check("xdg-run/pipewire-0:ro" in fs_rg, f"re-grant: filesystems {fs_rg}")
+              check("userNamespacesWithheld" not in grp_rg and "xdg-run/pipewire-0:ro" in grp_rg.get("userNamespacesIdentity", []),
+                    f"re-grant: manifest {grp_rg}")
+              check("PW0=yes" in out_rg and "PipeWire:Interface:Core" in out_rg, f"re-grant: no PipeWire inside:\n{out_rg}")
+              check("PWM=yes" not in out_off + out_rg, "pipewire-0-manager visible without a grant")
 
           if failures:
               raise Exception("vm-userns failures:\n  " + "\n  ".join(failures))

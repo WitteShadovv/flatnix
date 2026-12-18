@@ -56,7 +56,7 @@ Rules that hold for every profile:
 | `package` | the original `name`, `pname`, `version`, `outputs` and `owner` (the group owner's store path, which differs from `outputs.out` for aggregates) |
 | `desktopFiles` | the desktop files that share the profile, primary first |
 | `alias` | the name of the generated `<appId>.desktop`, or null |
-| `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, `module:apps.<name>` |
+| `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, generated layers such as `nix-fhs:multiarch` and `nix-userns:pipewire` (apps with `allowUserNamespaces`: the PipeWire sockets withheld, [apps.md](apps.md#the-pipewire-socket-is-withheld)), `module:apps.<name>` |
 | `dropped` | everything the filters removed, as `{kind, value, reason}` |
 
 The builder never produces the method `heuristic`; the value is reserved.
@@ -67,7 +67,8 @@ package's program names do not corroborate, are only listed in
 Examples of `dropped` entries: an `[Environment]` value pointing into
 `/app`, a refused `xdg-run/.flatpak` filesystem, a Flathub grant that lets
 the app run commands on the host (its reason starts with
-`host-escape grant`), a unit's `.wants` link, and host-loaded trees such as
+`host-escape grant`), a PipeWire socket grant withheld from an app with
+`allowUserNamespaces` (its reason starts with `withheld:`), a unit's `.wants` link, and host-loaded trees such as
 `share/fish`.
 
 ## 2. `command`

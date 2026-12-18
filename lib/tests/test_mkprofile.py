@@ -1638,7 +1638,7 @@ class EnvAndPaths(unittest.TestCase):
         )
         # host-root binds / under /run/host/root, runtime directory included
         self.assertEqual(f(prof([], ["host-root:ro", "host-os", "host-etc"])), ["host-root:ro"])
-        # --nofilesystem: not a grant
+        # --nofilesystem: not a grant (the nix-userns:pipewire layer)
         self.assertEqual(f(prof([], ["!xdg-run/pipewire-0"])), [])
         # only grants that are or contain a sound or compositor socket: other
         # paths in the runtime directory or under /run do not count
@@ -1732,6 +1732,13 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(f(prof(["wayland"]), "auto"), ["wayland"])
         # the profile's own options win over the passed-in value
         self.assertEqual(f(opts(prof(["wayland"]), "auto"), "require"), ["wayland"])
+        self.assertEqual(
+            f(prof(["pulseaudio"], ["!xdg-run/pipewire-0", "!xdg-run/pipewire-0-manager"])),
+            ["pulseaudio"],
+        )
+        self.assertEqual(
+            f(prof([], ["xdg-run/pipewire-0-manager:ro"])), ["xdg-run/pipewire-0-manager:ro"]
+        )
 
     def test_report_chromium_spawn_off(self):
         # docs/spawn.md 6.4: while Spawn is off, the report says that zypak
@@ -2910,6 +2917,226 @@ class MultiarchGrants(unittest.TestCase):
             out,
         )
         self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
+
+
+class UsernsPipewireLayer(unittest.TestCase):
+    """build_permissions: with apps.<name>.allowUserNamespaces, the
+    nix-userns:pipewire layer withholds the PipeWire sockets that the
+    Flathub and nix-overrides layers grant (docs/apps.md, "Firefox-based
+    browsers"); apps.<name>.permissions can grant them again."""
+
+    FLATHUB = {
+        "arches": ["x86_64", "aarch64"],
+        "context": {
+            "filesystems": ["xdg-download", "xdg-run/pipewire-0:ro"],
+            "sockets": ["pulseaudio", "wayland"],
+        },
+    }
+
+    def build(self, userns, overrides=None, entry=None, nix_ov=None):
+        from types import SimpleNamespace
+
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if entry is not None:
+            g.res = {"matched": True, "method": "flathub"}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        if nix_ov is not None:
+            p.nix_overrides = {g.app_id: nix_ov}
+        g.userns = userns
+        _source, layers, perms, _env, ctx = p.build_permissions(g)
+        return g, layers, perms["context"], ctx
+
+    def test_flathub_grant_withheld(self):
+        from flatnix_mkprofile.wrap import USERNS_PIPEWIRE_LAYER, Plan
+
+        g, layers, pctx, ctx = self.build(True, entry=self.FLATHUB)
+        # a read-only bind does not stop connect(): withheld as well
+        self.assertEqual(ctx.filesystems["xdg-run/pipewire-0"], C.MODE_NONE)
+        self.assertIn("!xdg-run/pipewire-0", pctx["filesystems"])
+        self.assertNotIn("!xdg-run/pipewire-0-manager", pctx["filesystems"])
+        self.assertEqual(layers, ["flathub:org.example.Fake", USERNS_PIPEWIRE_LAYER])
+        self.assertEqual(g.userns_withheld, ["xdg-run/pipewire-0"])
+        # what stays reachable is listed for the report's CHECK
+        self.assertEqual(
+            Plan.userns_identity_grants({"permissions": {"context": pctx}}),
+            ["pulseaudio", "wayland"],
+        )
+
+    def test_without_user_namespaces_unchanged(self):
+        g, layers, pctx, ctx = self.build(False, entry=self.FLATHUB)
+        self.assertEqual(ctx.filesystems["xdg-run/pipewire-0"], C.MODE_RO)
+        self.assertIn("xdg-run/pipewire-0:ro", pctx["filesystems"])
+        self.assertEqual(layers, ["flathub:org.example.Fake"])
+        self.assertEqual(g.userns_withheld, [])
+
+    def test_no_grant_no_layer(self):
+        # nothing grants a PipeWire socket: the profile stays as it was
+        for entry in (None, {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}):
+            g0, layers0, pctx0, _ = self.build(False, entry=entry)
+            g, layers, pctx, _ = self.build(True, entry=entry)
+            self.assertEqual(layers, layers0)
+            self.assertEqual(pctx, pctx0)
+            self.assertEqual(g.userns_withheld, [])
+
+    def test_nix_overrides_and_manager_socket(self):
+        from flatnix_mkprofile.wrap import USERNS_PIPEWIRE_LAYER
+
+        g, layers, pctx, ctx = self.build(
+            True,
+            nix_ov=[
+                "--filesystem=xdg-run/pipewire-0-manager",
+                "--filesystem=xdg-run/pipewire-0:create",
+            ],
+        )
+        self.assertEqual(
+            layers, ["strict", "nix-overrides:org.example.Fake", USERNS_PIPEWIRE_LAYER]
+        )
+        self.assertEqual(g.userns_withheld, ["xdg-run/pipewire-0", "xdg-run/pipewire-0-manager"])
+        for fs in g.userns_withheld:
+            self.assertEqual(ctx.filesystems[fs], C.MODE_NONE)
+            self.assertIn("!" + fs, pctx["filesystems"])
+
+    def test_user_regrant_wins(self):
+        from flatnix_mkprofile.wrap import USERNS_PIPEWIRE_LAYER, Plan
+
+        g, layers, pctx, ctx = self.build(
+            True,
+            entry=self.FLATHUB,
+            overrides={"fake": {"permissions": ["--filesystem=xdg-run/pipewire-0"]}},
+        )
+        # the user's layer merges after the withholding one
+        self.assertEqual(
+            layers,
+            ["flathub:org.example.Fake", USERNS_PIPEWIRE_LAYER, "module:apps.fake"],
+        )
+        self.assertEqual(ctx.filesystems["xdg-run/pipewire-0"], C.MODE_RW)
+        self.assertIn("xdg-run/pipewire-0", pctx["filesystems"])
+        # no NOTE, and the identity CHECK lists the socket again
+        self.assertEqual(g.userns_withheld, [])
+        self.assertEqual(
+            Plan.userns_identity_grants({"permissions": {"context": pctx}}),
+            ["pulseaudio", "wayland", "xdg-run/pipewire-0"],
+        )
+
+    def test_any_pipewire_socket_grant_withheld(self):
+        # generic path patterns: every PipeWire socket in the runtime
+        # directory, as xdg-run/... or /run/user/<uid>/..., in any mode
+        from flatnix_mkprofile.wrap import USERNS_PIPEWIRE_LAYER
+
+        for fs, key in (
+            ("xdg-run/pipewire-0", "xdg-run/pipewire-0"),
+            ("xdg-run/pipewire-0:ro", "xdg-run/pipewire-0"),
+            ("xdg-run/pipewire-0-manager", "xdg-run/pipewire-0-manager"),
+            ("xdg-run/pipewire-0-manager:ro", "xdg-run/pipewire-0-manager"),
+            ("xdg-run/pipewire-1:create", "xdg-run/pipewire-1"),
+            ("/run/user/1000/pipewire-0", "/run/user/1000/pipewire-0"),
+            ("/run/user/1000/pipewire-0-manager:ro", "/run/user/1000/pipewire-0-manager"),
+            ("/var/run/user/1000/pipewire-0", "/var/run/user/1000/pipewire-0"),
+        ):
+            with self.subTest(fs=fs):
+                entry = {"arches": ["x86_64"], "context": {"filesystems": [fs]}}
+                g, layers, pctx, ctx = self.build(True, entry=entry)
+                self.assertEqual(ctx.filesystems[key], C.MODE_NONE)
+                self.assertIn("!" + key, pctx["filesystems"])
+                self.assertEqual(layers, ["flathub:org.example.Fake", USERNS_PIPEWIRE_LAYER])
+                self.assertEqual(g.userns_withheld, [key])
+                self.assertIn(key, [d["value"] for d in g.dropped if d["kind"] == "filesystem"])
+
+    def test_other_runtime_paths_and_pulseaudio_kept(self):
+        # the PulseAudio socket (sound) and other paths stay: no layer
+        keep = [
+            "xdg-run/pulse/native",
+            "xdg-run/pulse:ro",
+            "xdg-run/pipewirex",
+            "xdg-run/speech-dispatcher:ro",
+            "xdg-run/pipewire-0/sub",
+            "/run/user/1000/pulse/native",
+            "/run/udev:ro",
+        ]
+        entry = {
+            "arches": ["x86_64"],
+            "context": {"filesystems": keep, "sockets": ["pulseaudio", "wayland"]},
+        }
+        g0, layers0, pctx0, _ = self.build(False, entry=entry)
+        g, layers, pctx, _ = self.build(True, entry=entry)
+        self.assertEqual(layers, layers0)
+        self.assertEqual(pctx, pctx0)
+        self.assertIn("pulseaudio", pctx["sockets"])
+        self.assertEqual(g.userns_withheld, [])
+
+    def test_dropped_records_withheld(self):
+        g, _layers, _pctx, _ctx = self.build(True, entry=self.FLATHUB)
+        withheld = [d for d in g.dropped if d["value"] == "xdg-run/pipewire-0"]
+        self.assertEqual(len(withheld), 1)
+        self.assertEqual(withheld[0]["kind"], "filesystem")
+        self.assertIn("allowUserNamespaces", withheld[0]["reason"])
+        # granted back: nothing withheld, nothing recorded
+        g, _layers, _pctx, _ctx = self.build(
+            True,
+            entry=self.FLATHUB,
+            overrides={"fake": {"permissions": ["--filesystem=xdg-run/pipewire-0:ro"]}},
+        )
+        self.assertEqual([d for d in g.dropped if "allowUserNamespaces" in d["reason"]], [])
+
+    def test_layer_after_engine_layers(self):
+        # after the zypak/electron layer, before the apps.<name> ones
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import USERNS_PIPEWIRE_LAYER
+
+        p, g = DisplayPolicyLayer.plan(
+            self, overrides={"fake": {"permissions": ["--socket=pulseaudio"]}}
+        )
+        g.res = {"matched": True, "method": "flathub"}
+        p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
+        g.inner = ("electron", "closure", None, "disabled")
+        g.userns = True
+        _source, layers, _perms, _env, _ctx = p.build_permissions(g)
+        self.assertEqual(
+            layers,
+            [
+                "flathub:org.example.Fake",
+                "nix-electron:closure",
+                USERNS_PIPEWIRE_LAYER,
+                "module:apps.fake",
+            ],
+        )
+
+    def test_passthrough_untouched(self):
+        from types import SimpleNamespace
+
+        p, g = DisplayPolicyLayer.plan(self)
+        g.res = {"matched": True, "method": "flathub"}
+        p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
+        g.userns = True
+        g.passthrough = "disabled"
+        _source, layers, perms, _env, ctx = p.build_permissions(g)
+        self.assertEqual(layers, ["flathub:org.example.Fake"])
+        self.assertEqual(ctx.filesystems["xdg-run/pipewire-0"], C.MODE_RO)
+        self.assertEqual(g.userns_withheld, [])
+
+    def test_report_note(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        def text(**g):
+            r = {
+                "package": "app-1",
+                "decision": "wrapped",
+                "reason": None,
+                "groups": [{"appId": "org.x.A", "method": "flathub", "source": "flathub", **g}],
+            }
+            return "\n".join(_row_lines(r, None))
+
+        note = (
+            "NOTE: direct PipeWire socket withheld because of allowUserNamespaces"
+            " (xdg-run/pipewire-0); re-grant in apps.<name>.permissions"
+        )
+        self.assertIn(
+            note,
+            text(userNamespaces=True, userNamespacesWithheld=["xdg-run/pipewire-0"]),
+        )
+        self.assertNotIn("withheld because", text(userNamespaces=True))
+        self.assertNotIn("withheld because", text(userNamespaces=True, userNamespacesWithheld=[]))
 
 
 class KeyFileAndExec(unittest.TestCase):
