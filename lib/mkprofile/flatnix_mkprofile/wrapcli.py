@@ -178,10 +178,11 @@ def probe_force_untrusted(nix, timeout=120):
     network or state, must answer "not trusted".
 
     Not ok means that Nix refused the command (it exited with a status) or
-    answered something else. A probe that gets no answer within `timeout`
-    seconds or dies of a signal says nothing about the feature (a loaded
-    builder, a crash): BuildError, so the build fails instead of keeping
-    the direct socket in the profile."""
+    answered something else. A Nix that cannot be started on the build
+    machine (a cross build, a foreign or missing binary), a probe that gets
+    no answer within `timeout` seconds or one that dies of a signal says
+    nothing about the feature (a loaded builder, a crash): BuildError, so
+    the build fails instead of keeping the direct socket in the profile."""
     argv = [
         nix,
         "--extra-experimental-features",
@@ -207,7 +208,11 @@ def probe_force_untrusted(nix, timeout=120):
                 argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, env=env
             )
         except OSError as e:
-            return False, str(e)
+            raise BuildError(
+                f"{nix} cannot run on the build machine ({e}), so it cannot be probed"
+                " for an untrusted daemon proxy; build with a Nix that runs here, or"
+                ' set nixDaemonTrust = "inherit" to keep the direct socket'
+            ) from None
         try:
             p.stdin.write(NIX_HELLO)
             p.stdin.flush()
@@ -272,16 +277,24 @@ def nix_daemon_fields(name, c, nix_probe):
         raise BuildError(f"cli.{name}.nixDaemonTrust: {trust!r} is not untrusted or inherit")
     out = {"nixDaemonTrust": trust}
     nix = c.get("nixDaemonNix")
-    if trust == "untrusted" and nix:
-        ok, why = (nix_probe or probe_force_untrusted)(nix)
-        if ok:
-            out["nixDaemonProxy"] = nix
-        else:
-            print(
-                f"cli.{name}: {nix} cannot run an untrusted daemon proxy ({why});"
-                " the sandbox uses the daemon socket directly",
-                flush=True,
-            )
+    if trust != "untrusted":
+        return out
+    if not nix:
+        print(
+            f"cli.{name}: no Nix package to run an untrusted daemon proxy with"
+            " (nixPackage); the sandbox uses the daemon socket directly",
+            flush=True,
+        )
+        return out
+    ok, why = (nix_probe or probe_force_untrusted)(nix)
+    if ok:
+        out["nixDaemonProxy"] = nix
+    else:
+        print(
+            f"cli.{name}: {nix} cannot run an untrusted daemon proxy ({why});"
+            " the sandbox uses the daemon socket directly",
+            flush=True,
+        )
     return out
 
 

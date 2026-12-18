@@ -3924,9 +3924,14 @@ class NixDaemonTrust(unittest.TestCase):
         self.assertNotIn("nixDaemonProxy", cli)
         self.assertNotIn("nixDaemonTrust", cli)
         # without a Nix package (lib.wrapCli without nixPackage)
-        cli, calls = self.plan_cli(True, allowNixDaemon=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli, calls = self.plan_cli(True, allowNixDaemon=True)
         self.assertEqual(calls, [])
         self.assertNotIn("nixDaemonProxy", cli)
+        # the build log says why the sandbox gets the direct socket
+        self.assertIn("no Nix package", out.getvalue())
+        self.assertIn("daemon socket directly", out.getvalue())
         with self.assertRaises(W.BuildError):
             self.plan_cli(True, allowNixDaemon=True, nixDaemonTrust="trusted")
 
@@ -3973,8 +3978,6 @@ class NixDaemonTrust(unittest.TestCase):
             for reply, code in ((self.reply(trust=1), 0), (b"error", 1), (b"", 1)):
                 ok, why = WC.probe_force_untrusted(self.fake_nix(d, reply, code))
                 self.assertFalse(ok, (reply, why))
-        ok, why = WC.probe_force_untrusted("/nonexistent/bin/nix")
-        self.assertFalse(ok)
 
     def test_a_probe_that_hangs_or_crashes_fails_the_build(self):
         # Only a Nix that refuses the command (an exit status) means the
@@ -3988,6 +3991,16 @@ class NixDaemonTrust(unittest.TestCase):
             crash = self.fake_nix(d, b"", then="os.kill(os.getpid(), signal.SIGSEGV)")
             with self.assertRaisesRegex(W.BuildError, "signal"):
                 WC.probe_force_untrusted(crash)
+            # a Nix that cannot run on the build machine (a cross build,
+            # a missing or foreign binary) says nothing about the feature
+            with self.assertRaisesRegex(W.BuildError, "cannot run"):
+                WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            foreign = os.path.join(d, "foreign")
+            with open(foreign, "wb") as f:
+                f.write(b"\x7fELF\x02\x01\x01" + b"\0" * 57)
+            os.chmod(foreign, 0o755)
+            with self.assertRaisesRegex(W.BuildError, "cannot run"):
+                WC.probe_force_untrusted(foreign)
             # through the planner as well: no profile, the error
             with self.assertRaises(W.BuildError):
                 spec, graph = CliWrapper().full_spec(allowNixDaemon=True, nixDaemonNix=crash)
