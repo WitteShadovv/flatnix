@@ -30,7 +30,6 @@
 }:
 let
   inherit (pkgs) lib;
-  inherit (pkgs.stdenv.hostPlatform) system;
 
   evalCheck =
     name: value:
@@ -84,10 +83,10 @@ let
 
   nixos = nixpkgs.lib.nixosSystem {
     modules = [
+      (import ./shared-pkgs.nix pkgs)
       self.nixosModules.default
       home-manager.nixosModules.home-manager
       {
-        nixpkgs.hostPlatform = system;
         boot.isContainer = true;
         networking.hostName = "flatnix-hm";
         system.stateVersion = "26.05";

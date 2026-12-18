@@ -52,6 +52,9 @@ pkgs.mkShell {
     zizmor
     jq
 
+    # GNU time: peak memory of an evaluation (scripts/eval-cost)
+    time
+
     # Runtime tools for the unit tests (seccomp/tests/run.sh) and manual runs
     bubblewrap
     xdg-dbus-proxy
