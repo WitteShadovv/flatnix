@@ -1537,9 +1537,16 @@ in
           the launcher warns then. On Linux 6.12 or later, where upstream
           Landlock has ABI 6, `auto` also warns at each launch without it and names the
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
-          older kernels it logs at debug level only. `off` is silent. To
-          check: `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`.
-          Per app: `apps.<name>.landlock`.
+          older kernels it logs at debug level only. `off` is silent at
+          launch; the report marks every app that shares the network and has
+          `off` with a CHECK. `require` refuses to start on an older or
+          rescue kernel too, including the old kernel that keeps running
+          after a switch until the reboot. On NixOS, evaluation warns when
+          the configured kernel is 6.12 or later and the last `lsm=` in
+          `boot.kernelParams` leaves out `landlock`; a configured kernel
+          older than 6.12 gets a CHECK in the report instead. To check:
+          `cat /sys/kernel/security/lsm`, and `FLATNIX_DEBUG=1 <app>` prints
+          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

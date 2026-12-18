@@ -351,8 +351,39 @@ Options are under `security.flatnix`.
   launch when the X11 policy withheld X11, the app has the network,
   `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
   with the network refuses to start without Landlock: `auto` acts as
-  `require` (exit 126). The report
-  marks `landlock = "off"` with a `CHECK`.
+  `require` (exit 126).
+
+  The report marks every app that shares the network and has
+  `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
+  withheld, that `CHECK` names the X server's abstract socket. An app
+  without the network gets no `CHECK`: it has its own network namespace,
+  so the host's abstract sockets are out of its reach with or without
+  Landlock.
+
+  The NixOS module also looks at the configured kernel
+  (`boot.kernelPackages`) and its kernel command line, as long as some
+  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere)
+  and the system is not a container (`boot.isContainer`, which runs the
+  host's kernel):
+  - Evaluation warns when the configured kernel is 6.12 or later and the
+    effective `lsm=` leaves out `landlock`. The effective `lsm=` is the
+    last one in `boot.kernelParams`, because the kernel keeps the last
+    value. NixOS renders `security.lsm` into one `lsm=` that comes after
+    the ones you add at the default priority, so such an `lsm=` of your
+    own is overridden while `security.lsm` is set; one added with
+    `lib.mkAfter` comes last and wins. The warning names the `lsm=` it
+    read. The fix is `landlock` in `security.lsm`, or in your own `lsm=`
+    when it comes last. With no `lsm=` at all (`security.lsm = [ ]`),
+    the kernel's built-in list decides, which the module cannot see, so
+    there is no warning.
+  - A configured kernel older than 6.12 gets no warning, because pinning
+    an LTS kernel is a normal choice and the only way to silence a
+    warning would be the weaker `landlock = "off"`. The report starts
+    with a `CHECK` line instead
+    (`CHECK: configured kernel <version> is older than 6.12: ...`).
+
+  Home Manager cannot see the kernel. There the launcher's warning at each
+  launch is the signal.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
@@ -361,14 +392,26 @@ Options are under `security.flatnix`.
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
-  Flatpak's behaviour. If you left Landlock out of `lsm=` on purpose, set
-  `landlock = "off"` to silence the warning; that accepts the risk above.
-- **How to verify.** `FLATNIX_DEBUG=1 <app>` prints
+  Flatpak's behaviour. `require` refuses to start any app (exit 126) on a
+  kernel without Landlock ABI 6, such as an older or rescue kernel or a
+  boot with Landlock left out of `lsm=`, and with a setuid `bwrap`. A
+  NixOS host keeps running its old kernel after `nixos-rebuild switch`
+  until the reboot, and you may boot an older generation, so this applies
+  to a new 6.12 kernel too until it runs. If you left Landlock out of
+  `lsm=` on purpose, set `landlock = "off"` to silence the warnings; that
+  accepts the risk above. Otherwise set `apps.<name>.landlock = "off"`
+  only for an app that needs the abstract sockets of the host or of its
+  own other instances. If it shares the network, the report then lists it
+  with a `CHECK`.
+- **How to verify.** `cat /sys/kernel/security/lsm` shows whether the
+  running kernel has Landlock enabled (`landlock` in the list), and
+  `uname -r` its version. `FLATNIX_DEBUG=1 <app>` prints
   `landlock: ABI N, scoped abstract-unix-socket,signal (...)` on stderr
-  when Landlock is in use. The dry run
+  when Landlock is in use, and `landlock: not used (<reason>)` when it is
+  not. The dry run
   (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
   shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
-  without it.
+  without it. `system.build.flatnixReport` lists the `CHECK` lines above.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
   `"require"` on hosts where you want a guarantee.
@@ -380,16 +423,24 @@ Options are under `security.flatnix`.
   scope, a second instance; no app warns), `vm-landlock-unavailable` (a
   6.12 or later kernel booted with `lsm=` without `landlock`: each launch
   warns and names `lsm=`, `landlock = "off"` does not, and the errors of
-  `require` and `x11 = "deny"` name it); the unit tests
-  `missing_cause_by_release_and_errno` and
-  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`.
+  `require` and `x11 = "deny"` name it); `eval-landlock-kernel` (the
+  evaluation warning for a 6.12 or later kernel whose last `lsm=` lacks
+  `landlock`, none for a user `lsm=` that the module's own `lsm=`
+  follows, none without any `lsm=`, none with `landlock = "off"`, and the
+  report flag instead of a warning for `linuxPackages_6_6`); the unit
+  tests `missing_cause_by_release_and_errno` and
+  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`;
+  the report lines in `lib/tests/test_mkprofile.py` (`test_report_lines`,
+  `test_landlock_off_network_report`, `test_landlock_kernel_report`).
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
 - **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
   x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
-  kernel. Four layers of an app's profile can turn this filter on:
+  kernel. The filter also allows `modify_ldt`, which every other filter
+  answers with `EPERM` (`seccomp/tests/run.sh` checks both cases). Four
+  layers of an app's profile can turn the filter on:
   - the matched Flathub entry (50 entries declare `multiarch`, mostly game
     launchers, Wine front-ends and emulators);
   - `lib/data/nix-overrides.json`;
@@ -401,12 +452,16 @@ Options are under `security.flatnix`.
   The nixpkgs package that receives it is a different binary and may be
   64-bit only. Filters for i386 hosts are not pre-generated.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
-  Flathub.
+  Flathub. Without it, seccomp kills a process at its first 32-bit system
+  call.
 - **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
   process in the sandbox can use it, a 64-bit-only one included, and so
   reach socket families that the default filter blocks, as a Flathub app
-  with `multiarch` does. For a package that runs no 32-bit code, the grant
-  only adds kernel attack surface. Together with `allowUserNamespaces`
+  with `multiarch` does. It can also call `modify_ldt` and edit its own
+  local descriptor table, a kernel interface that every other Flatpak
+  filter blocks. For a package that runs no 32-bit code, the grant only adds
+  kernel attack surface. The other way round, a 32-bit program that runs
+  without the filter crashes. Together with `allowUserNamespaces`
   (1.1, 8.3), `multiarch` also drops the flatnix-only rules that refuse
   netfilter configuration in the app's own network namespace.
 - **Default.** The filter is on when a layer above grants it and no later
@@ -415,6 +470,22 @@ Options are under `security.flatnix`.
   flathub:org.libretro.RetroArch` or `granted by:
   flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
   records the same list as the group's `multiarch.from`.
+
+  When the filter is off for a package that is not in FHS mode, the build
+  looks for dynamically linked 32-bit programs in what the app runs: its
+  programs, the programs their wrappers start, and every ELF file of those
+  programs' own packages, within the same file and depth bounds as the
+  other program scans. It counts 32-bit ELF programs (`ET_EXEC` or
+  `ET_DYN`) for the 32-bit half of the host architecture (i386 on x86_64,
+  32-bit Arm on aarch64) that have a program interpreter. Statically
+  linked 32-bit images, such as boot ROMs and boot loader images, and
+  relocatable objects, such as boot loader modules, do not count: the app
+  does not run them as programs. For each one found, up to eight, the
+  report says `CHECK: <path> is a 32-bit program; without multiarch
+  seccomp kills it (Bad system call)`, and the manifest lists them in
+  `compatPrograms`. The search never grants the filter and never removes
+  it. FHS packages are not searched: a multi-arch root always carries
+  32-bit glibc.
 - **Who is affected.**
   - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
     for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
@@ -424,6 +495,8 @@ Options are under `security.flatnix`.
   - FHS packages with 32-bit libraries. In nixpkgs these are `steam`,
     `steam-run` when you sandbox it with `extraPackagesToWrap`, `lutris`,
     `bottles`, `immersed` and `am2rlauncher`.
+  - Packages that ship 32-bit programs and get no multiarch grant. The
+    report names them.
   - i386-only systems are not supported.
 - **How to decide.** Ask whether the package runs 32-bit programs. Steam's
   client, Wine prefixes with 32-bit Windows programs and emulators with
@@ -431,19 +504,38 @@ Options are under `security.flatnix`.
   reader or an IDE does not, even if its Flathub entry declares
   `multiarch`. Launchers such as itch, Lutris and the Wine front-ends
   download 32-bit code at run time, so the package's files alone do not
-  answer the question for them. If nothing 32-bit runs, remove the filter.
+  answer the question for them, and the build gives no hint when it finds
+  no 32-bit program. If nothing 32-bit runs, remove the multiarch grant
+  with `--disallow=multiarch`. Trying this is safe, because a wrong guess
+  fails loudly: the 32-bit program dies with `Bad system call` (`SIGSYS`,
+  exit status 159), and you add the grant back. In FHS mode the root's
+  32-bit `ldconfig` then fails harmlessly and the 64-bit one builds the
+  library cache (`mkFhsInit` in `lib/wrapPackage.nix`), so 64-bit programs
+  keep working. For a package that the report flags with `CHECK: <path>
+  is a 32-bit program`, add `--allow=multiarch` only if that program must
+  run, because the grant also turns off socket-family filtering and
+  allows `modify_ldt`.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   for every package that runs no 32-bit code, FHS or not. The `CHECK`
-  then disappears. A 32-bit program in that sandbox dies of `SIGSYS`.
+  then disappears. `apps.<name>.permissions = [ "--allow=multiarch" ]`
+  only for a flagged package whose 32-bit programs you use.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
+  [32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode);
   [Status](../README.md#status) in the README;
   [`seccomp/README.md`](../seccomp/README.md);
   [architecture.md §5.10](architecture.md#510-fhs-mode-buildfhsenv-packages).
-  Checks: `seccomp-filters`, `seccomp-behaviour`, `vm-fhs-env` (runs a
-  32-bit program); the lib checks `multiarch-report` (a package matched to
-  a Flathub entry with `multiarch` gets the `CHECK` with `flathub:<id>`,
-  `--disallow=multiarch` removes it, single-arch packages get none) and
-  `fhs-report`; the `MultiarchGrants` unit tests in
+  Checks: `seccomp-filters`; `seccomp-behaviour` (`modify_ldt` returns
+  `EPERM` without `multiarch` and follows the baseline with it);
+  `vm-fhs-env`, which runs a 32-bit program and, with
+  `--disallow=multiarch`, sees it exit with status 159 while the 64-bit
+  `ldconfig` still builds the cache; the lib checks `multiarch-report` (a
+  package matched to a Flathub entry with `multiarch` gets the `CHECK`
+  with `flathub:<id>`, `--disallow=multiarch` removes it, single-arch
+  packages get none), `compat32-report` (the `CHECK` names a dynamically
+  linked 32-bit program and does not appear with `--allow=multiarch`, for
+  a Flathub app that declares multiarch, for a static 32-bit image or in
+  FHS mode, and the profile is unchanged) and `fhs-report`; the
+  `MultiarchGrants` and `CompatPrograms` unit tests in
   `lib/tests/test_mkprofile.py`.
 
 ### 1.4 Host requirement: unprivileged user namespaces

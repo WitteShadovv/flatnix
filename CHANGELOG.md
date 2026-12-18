@@ -192,6 +192,16 @@ The first release (v1). Everything below is new.
   be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes the filter and the `CHECK`
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+- The report flags non-FHS packages that ship dynamically linked 32-bit
+  programs while their profile has no multiarch grant (`CHECK: <path> is a
+  32-bit program; without multiarch seccomp kills it (Bad system call)`).
+  It counts 32-bit ELF programs with a program interpreter, for the 32-bit
+  machine the multiarch filter adds (i386 on x86_64, 32-bit Arm on
+  aarch64); static images and relocatable objects do not count. The
+  manifest lists them in `compatPrograms`. Nothing is granted or removed
+  automatically, and a missing `CHECK` proves nothing
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+  1.3 now also says that the multiarch filter allows `modify_ldt`.
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -878,6 +888,21 @@ Hardening against hostile packages:
   passes a raw compositor connection even where the context exists. Unit
   tests pin that inherited connection (kept open across exec only with
   the grant) and `"require"` without a Wayland socket.
+- The report marks every app that shares the network and has
+  `landlock = "off"` (`CHECK: landlock = off with the network`), not only
+  apps whose X11 the policy withheld. The manifest's `x11` object gains
+  `network`.
+- NixOS: evaluation warns when the configured kernel is 6.12 or later and
+  the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
+  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
+  system is not a container. Without any `lsm=` the kernel's built-in list
+  decides and nothing is said. A configured kernel older than 6.12 gets no
+  warning but a first report line,
+  `CHECK: configured kernel <version> is older than 6.12`, and `host` in
+  `report.json`; wrappers do not depend on it. Nothing switches to
+  `landlock = "require"` on its own. Home Manager cannot see the kernel;
+  the launcher's warning at each launch covers it
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
