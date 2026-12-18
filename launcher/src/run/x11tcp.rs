@@ -17,12 +17,15 @@
 // often on 6060), so a listener counts as an X server only when display n
 // also has a local socket /tmp/.X11-unix/X<n>, or $DISPLAY names display n
 // on this host over TCP (`ssh -X` sets localhost:10). Other listeners get a
-// softer "if it is an X server" warning.
+// softer "if it is an X server" warning. cli profiles warn once per login
+// session for the same listeners.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 
-/// Display n listens on 6000 + n; the X protocol allows 64 such ports.
+/// Display n listens on 6000 + n. Only the IANA-registered X11 range is
+/// scanned: sshd hands out displays up to 999 (ports up to 6999), but a
+/// wider range would mostly catch other services.
 pub const X11_TCP_PORTS: RangeInclusive<u16> = 6000..=6063;
 /// `TCP_LISTEN` in the `st` column (include/net/tcp_states.h).
 const TCP_LISTEN: &str = "0A";
@@ -147,6 +150,24 @@ pub fn assess(
         }
     }
     Some(e)
+}
+
+/// cli profiles run often (git, curl, ...), so they warn once per login
+/// session for the same text: whether `msg` is new, recorded under `dir`
+/// (`$XDG_RUNTIME_DIR/.flatnix/x11tcp`, cleared at logout). When nothing
+/// can be recorded there, every launch warns.
+pub fn first_in_session(dir: &str, msg: &str) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    msg.hash(&mut h);
+    if crate::util::mkdir_p(dir, 0o700).is_err() {
+        return true;
+    }
+    let mark = format!("{}/{:016x}", dir, h.finish());
+    !matches!(
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&mark),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists
+    )
 }
 
 /// "A, B (display :6) and C (display :40)": addresses grouped by display.
@@ -298,6 +319,30 @@ mod tests {
         assert_eq!(f("garbage"), None);
         assert_eq!(local_tcp_display(None, "myhost"), None);
         assert_eq!(local_tcp_display(Some(":0"), ""), None);
+        // uname failed (empty nodename): an empty host ("[]:0") is not this host
+        assert_eq!(local_tcp_display(Some("[]:0"), ""), None);
+        assert_eq!(local_tcp_display(Some("[]:0"), "myhost"), None);
+    }
+
+    /// cli profiles: one warning per login session for the same listeners.
+    #[test]
+    fn once_per_session() {
+        let d = std::env::temp_dir().join(format!("flatnix-x11tcp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dir = d.join("sub").to_string_lossy().into_owned();
+        assert!(first_in_session(&dir, "a"));
+        assert!(!first_in_session(&dir, "a"));
+        assert!(!first_in_session(&dir, "a"));
+        // other listeners or another policy: a new warning
+        assert!(first_in_session(&dir, "b"));
+        assert!(!first_in_session(&dir, "b"));
+        // nowhere to record it: warn every time
+        let file = d.join("file").to_string_lossy().into_owned();
+        std::fs::write(&file, "").unwrap();
+        let below = format!("{}/x", file);
+        assert!(first_in_session(&below, "a"));
+        assert!(first_in_session(&below, "a"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
