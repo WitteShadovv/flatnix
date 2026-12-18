@@ -1488,6 +1488,50 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(spawn_header({"available": False}), "Spawn: off")
         self.assertEqual(spawn_header({"available": True}), "Spawn: on")
 
+    def test_landlock_kernel_report(self):
+        """security-tradeoffs.md 1.2: the NixOS module passes a configured
+        kernel older than 6.12 (no Landlock ABI 6) to the report only; the
+        report then starts with one host-level CHECK and records it in
+        report.json. Without the flag there is no such line."""
+        from flatnix_mkprofile.cli import cmd_report
+
+        def run(host):
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "out")
+                attrs = os.path.join(d, "attrs.json")
+                flatnix = {"report": [], "spawn": None, "database": None, "sections": []}
+                if host is not None:
+                    flatnix["host"] = host
+                with open(attrs, "w", encoding="utf-8") as f:
+                    json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+                old = os.environ.get("NIX_ATTRS_JSON_FILE")
+                os.environ["NIX_ATTRS_JSON_FILE"] = attrs
+                try:
+                    cmd_report([])
+                finally:
+                    if old is None:
+                        del os.environ["NIX_ATTRS_JSON_FILE"]
+                    else:
+                        os.environ["NIX_ATTRS_JSON_FILE"] = old
+                with open(os.path.join(out, "report.txt"), encoding="utf-8") as f:
+                    txt = f.read()
+                with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                    rep = json.load(f)
+                return txt, rep
+
+        txt, rep = run({"landlockOldKernel": "6.6.164"})
+        lines = [ln for ln in txt.splitlines() if "configured kernel" in ln]
+        self.assertEqual(len(lines), 1, txt)
+        self.assertTrue(
+            lines[0].startswith("CHECK: configured kernel 6.6.164 is older than 6.12:"), lines[0]
+        )
+        self.assertIn("abstract unix sockets", lines[0])
+        self.assertEqual(txt.splitlines()[0], lines[0])
+        self.assertEqual(rep["host"], {"landlockOldKernel": "6.6.164"})
+        for host in (None, {}, {"landlockOldKernel": None}):
+            txt, rep = run(host)
+            self.assertNotIn("configured kernel", txt, host)
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;
