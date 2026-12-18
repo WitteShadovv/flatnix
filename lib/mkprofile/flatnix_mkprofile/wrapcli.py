@@ -23,10 +23,12 @@ from . import component as comp_mod
 from . import engine as engine_mod
 from .context import (
     LANDLOCK_MODES,
+    MODE_CREATE,
     MODE_RO,
     MODE_RW,
     Context,
     ContextError,
+    canonical_host_path,
     escape_filesystem_reason,
     parse_finish_args,
     runtime_dir_filesystem,
@@ -49,8 +51,27 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
 REL_RE = re.compile(r"^[^/\x00\n]+\Z")
-# a bind source in a home directory: yours (~/) or anyone's
-HOME_SRC_RE = re.compile(r"^(~/|/home/|/root(/|\Z))")
+# a path in a home directory, or one: yours (~/) or anyone's
+HOME_SRC_RE = re.compile(r"^(~/|/home(/|\Z)|/root(/|\Z))")
+# an absolute spelling of a path in a home directory, and the rest of it
+ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
+# bind sources refused (after canonical_host_path): the runtime directory,
+# a path in it or a directory above it; /nix, above Nix's state
+REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
+
+
+def home_spelling(p):
+    """`p` (canonical) in the ~/ spelling the GUI classifiers know when it
+    is an absolute path in a home directory, else `p`."""
+    m = ABS_HOME_RE.match(p)
+    return "~/" + m.group(1) if m else p
+
+
+def escape_reason(p, mode):
+    """escape_filesystem_reason for a path in any spelling of a home
+    directory."""
+    c = canonical_host_path(p) if p.startswith("/") else p
+    return escape_filesystem_reason(c, mode) or escape_filesystem_reason(home_spelling(c), mode)
 
 
 def closure_of(graph, roots):
@@ -223,6 +244,14 @@ def plan(spec, graph):
                 raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
         if mode not in ("ro", "rw"):
             raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")
+        # the runtime directory, in it or above it: every host socket there
+        # and flatnix's own state (as for filesystems,
+        # refused_filesystem_reason); /nix: Nix's state, the daemon socket
+        if src.startswith("/") and REFUSED_SRC_RE.match(canonical_host_path(src)):
+            raise BuildError(
+                f"cli.{name}.binds: source {src} is the runtime directory, in it or above"
+                " it, or /nix"
+            )
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:
@@ -397,18 +426,30 @@ def report_checks(spec):
         for k, m in writable_home_grants(ctx).items()
         if unparse_filesystem_flags(k, m) not in escape
     ]
+    # absolute spellings of a home directory (/home/<user>/..., /root/...,
+    # /home itself), which the GUI classifiers know only as ~/...
+    for k, m in ctx.filesystems.items():
+        if m not in (MODE_RW, MODE_CREATE) or not k.startswith("/"):
+            continue
+        if not HOME_SRC_RE.match(canonical_host_path(k)):
+            continue
+        shown = unparse_filesystem_flags(k, m)
+        if shown in escape or shown in home:
+            continue
+        (escape if escape_reason(k, m) else home).append(shown)
     bind_srcs = []
     for b in c.get("binds") or []:
         src, mode = b["src"], b.get("mode") or "ro"
         shown = f"bind {src} {mode}"
         bind_srcs.append(src)
-        is_escape = escape_filesystem_reason(src, MODE_RW if mode == "rw" else MODE_RO)
+        is_escape = escape_reason(src, MODE_RW if mode == "rw" else MODE_RO)
         if is_escape:
             escape.append(shown)
         if runtime_dir_filesystem(src):
             rundir.append(shown)
         # also with readOnly: the rest of the directory stays writable
-        if mode == "rw" and HOME_SRC_RE.match(src) and not is_escape:
+        canon = canonical_host_path(src) if src.startswith("/") else src
+        if mode == "rw" and HOME_SRC_RE.match(canon) and not is_escape:
             home.append(shown)
     out = []
     if escape:

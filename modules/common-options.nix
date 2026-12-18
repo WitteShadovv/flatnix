@@ -445,11 +445,37 @@ let
       description = "absolute or `~/…` path without `.`, `..` or empty components";
     };
 
+  # a bind source: not the runtime directory, in it or above it (/run,
+  # /run/user: every host socket there and flatnix's own state), and not
+  # /nix (above Nix's state); the launcher refuses them as well
+  cliSrcPathType =
+    types.addCheck cliPathType (
+      s:
+      let
+        p = parseBindPath s;
+      in
+      !(
+        p.base == "/"
+        && lib.elem p.comps [
+          [ "run" ]
+          [
+            "run"
+            "user"
+          ]
+          [ "nix" ]
+        ]
+      )
+    )
+    // {
+      name = "flatnixCliSrcPath";
+      description = "absolute or `~/…` path without `.`, `..` or empty components; not /run, /run/user, the runtime directory or /nix";
+    };
+
   cliBindType = types.submodule {
     options = {
       src = mkOption {
-        type = cliPathType;
-        description = "Host path: absolute or `~/…` (your real home).";
+        type = cliSrcPathType;
+        description = "Host path: absolute or `~/…` (your real home). Not `/run`, `/run/user`, the runtime directory or a path in it, and not `/nix`.";
       };
       dest = mkOption {
         type = types.nullOr cliPathType;
