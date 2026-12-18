@@ -368,7 +368,7 @@ in
               check("on PipeWire" not in out and "PipeWire:Interface:Core" not in out, f"reached a server:\n{out}")
 
           # ------------------------------- PulseAudio socket and app identity
-          # docs/security-tradeoffs.md 1.1, README "Firefox-based browsers":
+          # docs/security-tradeoffs.md 1.1, docs/apps.md "Firefox-based browsers":
           # pipewire-pulse identifies a client of the PulseAudio socket by
           # /proc/<pid>/root/.flatpak-info. With allowUserNamespaces an app
           # can connect from a root without the file (hidden) or with a

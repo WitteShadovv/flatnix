@@ -1246,18 +1246,20 @@ processes in the main process's namespaces and root, still `Seccomp_filters`
 2. Gecko does not create a pid namespace (logged).
 
 The PipeWire layer (`nix-userns:pipewire`), with PipeWire running in
-alice's session: three generic test apps take, through
-`apps.<name>.appId`, Flathub profiles that grant `xdg-run/pipewire-0`
-(`com.github.wwmm.easyeffects` read-only, `org.pipewire.Helvum`,
-`io.github.dimtpap.coppwr`). With `allowUserNamespaces` the profile has the
-layer and `!xdg-run/pipewire-0`, the manifest's `userNamespacesWithheld`
-lists the socket, and inside there is no `$XDG_RUNTIME_DIR/pipewire-0` and
+alice's session: the test adds three Flathub-style entries to its own copy
+of the database (`security.flatnix.database`), and three generic test
+apps take them through `apps.<name>.appId`. `io.example.PwUsernsOn`
+grants `xdg-run/pipewire-0:ro` and `xdg-run/pipewire-0-manager`, the
+other two `xdg-run/pipewire-0`. With `allowUserNamespaces` the profile has
+the layer, `!xdg-run/pipewire-0` and `!xdg-run/pipewire-0-manager`, and
+`match.dropped` entries for them, the manifest's `userNamespacesWithheld`
+lists both, and inside there is no `$XDG_RUNTIME_DIR/pipewire-0` and
 `pw-cli info 0` reaches nothing. Without the option the socket is there and
 `pw-cli info 0` works. With the option and
 `apps.<name>.permissions = [ "--filesystem=xdg-run/pipewire-0:ro" ]` the
-user's layer follows the generated one, the socket is back, the identity grants list it, and
-`pw-cli info 0` works through the read-only bind. `pipewire-0-manager` is
-never visible.
+user's layer follows the generated one, the socket is back, the identity
+grants list it, and `pw-cli info 0` works through the read-only bind.
+`pipewire-0-manager` is never visible.
 
 ### `vm-home-manager-nixos`
 
