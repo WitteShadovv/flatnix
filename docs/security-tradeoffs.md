@@ -319,8 +319,39 @@ Options are under `security.flatnix`.
   launch when the X11 policy withheld X11, the app has the network,
   `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
   with the network refuses to start without Landlock: `auto` acts as
-  `require` (exit 126). The report
-  marks `landlock = "off"` with a `CHECK`.
+  `require` (exit 126).
+
+  The report marks every app that shares the network and has
+  `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
+  withheld, that `CHECK` names the X server's abstract socket. An app
+  without the network gets no `CHECK`: it has its own network namespace,
+  so the host's abstract sockets are out of its reach with or without
+  Landlock.
+
+  The NixOS module also looks at the configured kernel
+  (`boot.kernelPackages`) and its kernel command line, as long as some
+  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere)
+  and the system is not a container (`boot.isContainer`, which runs the
+  host's kernel):
+  - Evaluation warns when the configured kernel is 6.12 or later and the
+    effective `lsm=` leaves out `landlock`. The effective `lsm=` is the
+    last one in `boot.kernelParams`, because the kernel keeps the last
+    value. NixOS renders `security.lsm` into one `lsm=` that comes after
+    the ones you add at the default priority, so such an `lsm=` of your
+    own is overridden while `security.lsm` is set; one added with
+    `lib.mkAfter` comes last and wins. The warning names the `lsm=` it
+    read. The fix is `landlock` in `security.lsm`, or in your own `lsm=`
+    when it comes last. With no `lsm=` at all (`security.lsm = [ ]`),
+    the kernel's built-in list decides, which the module cannot see, so
+    there is no warning.
+  - A configured kernel older than 6.12 gets no warning, because pinning
+    an LTS kernel is a normal choice and the only way to silence a
+    warning would be the weaker `landlock = "off"`. The report starts
+    with a `CHECK` line instead
+    (`CHECK: configured kernel <version> is older than 6.12: ...`).
+
+  Home Manager cannot see the kernel. There the launcher's warning at each
+  launch is the signal.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
@@ -329,14 +360,26 @@ Options are under `security.flatnix`.
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
-  Flatpak's behaviour. If you left Landlock out of `lsm=` on purpose, set
-  `landlock = "off"` to silence the warning; that accepts the risk above.
-- **How to verify.** `FLATNIX_DEBUG=1 <app>` prints
+  Flatpak's behaviour. `require` refuses to start any app (exit 126) on a
+  kernel without Landlock ABI 6, such as an older or rescue kernel or a
+  boot with Landlock left out of `lsm=`, and with a setuid `bwrap`. A
+  NixOS host keeps running its old kernel after `nixos-rebuild switch`
+  until the reboot, and you may boot an older generation, so this applies
+  to a new 6.12 kernel too until it runs. If you left Landlock out of
+  `lsm=` on purpose, set `landlock = "off"` to silence the warnings; that
+  accepts the risk above. Otherwise set `apps.<name>.landlock = "off"`
+  only for an app that needs the abstract sockets of the host or of its
+  own other instances. If it shares the network, the report then lists it
+  with a `CHECK`.
+- **How to verify.** `cat /sys/kernel/security/lsm` shows whether the
+  running kernel has Landlock enabled (`landlock` in the list), and
+  `uname -r` its version. `FLATNIX_DEBUG=1 <app>` prints
   `landlock: ABI N, scoped abstract-unix-socket,signal (...)` on stderr
-  when Landlock is in use. The dry run
+  when Landlock is in use, and `landlock: not used (<reason>)` when it is
+  not. The dry run
   (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
   shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
-  without it.
+  without it. `system.build.flatnixReport` lists the `CHECK` lines above.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
   `"require"` on hosts where you want a guarantee.
@@ -348,9 +391,15 @@ Options are under `security.flatnix`.
   scope, a second instance; no app warns), `vm-landlock-unavailable` (a
   6.12 or later kernel booted with `lsm=` without `landlock`: each launch
   warns and names `lsm=`, `landlock = "off"` does not, and the errors of
-  `require` and `x11 = "deny"` name it); the unit tests
-  `missing_cause_by_release_and_errno` and
-  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`.
+  `require` and `x11 = "deny"` name it); `eval-landlock-kernel` (the
+  evaluation warning for a 6.12 or later kernel whose last `lsm=` lacks
+  `landlock`, none for a user `lsm=` that the module's own `lsm=`
+  follows, none without any `lsm=`, none with `landlock = "off"`, and the
+  report flag instead of a warning for `linuxPackages_6_6`); the unit
+  tests `missing_cause_by_release_and_errno` and
+  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`;
+  the report lines in `lib/tests/test_mkprofile.py` (`test_report_lines`,
+  `test_landlock_off_network_report`, `test_landlock_kernel_report`).
 
 ### 1.3 Seccomp: the multiarch filter and i386
 

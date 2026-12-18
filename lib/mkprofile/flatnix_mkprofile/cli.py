@@ -318,6 +318,14 @@ def x11_flags(g):
             "CHECK: X11 withheld, but landlock = off with the network: the X"
             " server's abstract socket stays reachable"
         )
+    if g.get("landlock") == "off" and x.get("network") and not x.get("withheldWithNetwork"):
+        # every app with the network and no Landlock; the X11-withheld
+        # case has its own, more specific line above
+        out.append(
+            "CHECK: landlock = off with the network: no IPC scopes; the host's"
+            " abstract unix sockets (X server, other sandboxes, legacy D-Bus"
+            " or IBus) stay reachable, as under Flatpak"
+        )
     if x.get("tcpWithHome"):
         out.append(
             "CHECK: X11 withheld, but network + home access: an X server that"
@@ -473,6 +481,24 @@ def spawn_access_checks(g, spawn):
             " refused; requests with a new pid namespace still work"
         )
     return out
+
+
+def host_lines(host):
+    """The report's host-level lines from facts the NixOS module passes
+    (modules/nixos.nix, report only: no wrapper depends on them), or [].
+    `landlockOldKernel`: the version of the configured kernel when it is
+    older than 6.12 (no Landlock ABI 6) and some app or CLI sandbox uses
+    Landlock (security-tradeoffs.md 1.2)."""
+    old = (host or {}).get("landlockOldKernel")
+    if not old:
+        return []
+    return [
+        f"CHECK: configured kernel {old} is older than 6.12: no Landlock IPC scoping, so"
+        " every app with the network reaches the host's abstract unix sockets"
+        " (X server, other sandboxes, legacy D-Bus or IBus), as under Flatpak, and"
+        ' apps with landlock = "require" or with x11 = "deny" and the network'
+        " refuse to start"
+    ]
 
 
 def spawn_header(spawn):
@@ -879,6 +905,8 @@ def cmd_report(argv):
     sections = attrs["flatnix"].get("sections") or []
     # the module's Spawn availability (docs/spawn.md 2.4), or None
     spawn = attrs["flatnix"].get("spawn")
+    # host facts of the NixOS module (host_lines), or None
+    host = attrs["flatnix"].get("host")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     out = attrs["outputs"]["out"]
@@ -988,6 +1016,7 @@ def cmd_report(argv):
             {
                 "schemaVersion": 1,
                 "spawn": spawn,
+                "host": host,
                 "database": database_json(database),
                 "packages": rows,
                 "broadGrants": broad,
@@ -1002,10 +1031,12 @@ def cmd_report(argv):
             indent=2,
         )
     with open(os.path.join(out, "report.txt"), "w") as f:
+        hlines = host_lines(host)
+        f.write("".join(x + "\n" for x in hlines))
         if spawn is not None:
             f.write(spawn_header(spawn) + "\n")
         f.write("".join(x + "\n" for x in database_lines(database)))
-        if spawn is not None or database:
+        if spawn is not None or database or hlines:
             f.write("\n")
         for r in rows:
             f.write("".join(x + "\n" for x in _row_lines(r, spawn)))

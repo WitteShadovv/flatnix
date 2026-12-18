@@ -1488,6 +1488,50 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(spawn_header({"available": False}), "Spawn: off")
         self.assertEqual(spawn_header({"available": True}), "Spawn: on")
 
+    def test_landlock_kernel_report(self):
+        """security-tradeoffs.md 1.2: the NixOS module passes a configured
+        kernel older than 6.12 (no Landlock ABI 6) to the report only; the
+        report then starts with one host-level CHECK and records it in
+        report.json. Without the flag there is no such line."""
+        from flatnix_mkprofile.cli import cmd_report
+
+        def run(host):
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "out")
+                attrs = os.path.join(d, "attrs.json")
+                flatnix = {"report": [], "spawn": None, "database": None, "sections": []}
+                if host is not None:
+                    flatnix["host"] = host
+                with open(attrs, "w", encoding="utf-8") as f:
+                    json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+                old = os.environ.get("NIX_ATTRS_JSON_FILE")
+                os.environ["NIX_ATTRS_JSON_FILE"] = attrs
+                try:
+                    cmd_report([])
+                finally:
+                    if old is None:
+                        del os.environ["NIX_ATTRS_JSON_FILE"]
+                    else:
+                        os.environ["NIX_ATTRS_JSON_FILE"] = old
+                with open(os.path.join(out, "report.txt"), encoding="utf-8") as f:
+                    txt = f.read()
+                with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                    rep = json.load(f)
+                return txt, rep
+
+        txt, rep = run({"landlockOldKernel": "6.6.164"})
+        lines = [ln for ln in txt.splitlines() if "configured kernel" in ln]
+        self.assertEqual(len(lines), 1, txt)
+        self.assertTrue(
+            lines[0].startswith("CHECK: configured kernel 6.6.164 is older than 6.12:"), lines[0]
+        )
+        self.assertIn("abstract unix sockets", lines[0])
+        self.assertEqual(txt.splitlines()[0], lines[0])
+        self.assertEqual(rep["host"], {"landlockOldKernel": "6.6.164"})
+        for host in (None, {}, {"landlockOldKernel": None}):
+            txt, rep = run(host)
+            self.assertNotIn("configured kernel", txt, host)
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;
@@ -2487,6 +2531,7 @@ class DisplayPolicyLayer(unittest.TestCase):
             )
             self.assertEqual(g.x11["withheldWithNetwork"], withheld, mode)
             self.assertEqual(g.x11["withNetwork"], not withheld, mode)
+            self.assertIs(g.x11["network"], True, mode)
         # no network: nothing reachable
         g, _l, _p = self.build(
             overrides={
@@ -2494,6 +2539,38 @@ class DisplayPolicyLayer(unittest.TestCase):
             }
         )
         self.assertFalse(g.x11["withheldWithNetwork"])
+        self.assertIs(g.x11["network"], False)
+
+    def test_landlock_off_network_report(self):
+        """An app with the network and landlock = off is marked in the
+        report under every X11 policy, also without X11 (security-tradeoffs.md
+        1.2); without the network or with Landlock on it is not."""
+        from flatnix_mkprofile.cli import x11_flags
+
+        def lines(perms, landlock, x11=None):
+            ov = {"replacePermissions": True, "permissions": perms, "landlock": landlock}
+            if x11 is not None:
+                ov["x11"] = x11
+            g, _l, _p = self.build(overrides={"fake": ov})
+            gd = {"x11": g.x11, "landlock": g.landlock}
+            return [ln for ln in x11_flags(gd) if "landlock = off" in ln]
+
+        net = ["--socket=wayland", "--share=network"]
+        for x11, want in (
+            ("flatpak", "CHECK: landlock = off with the network"),
+            # the policy withholds X11: the more specific line, not both
+            ("wayland-preferred", "CHECK: X11 withheld, but landlock = off"),
+            ("deny", "CHECK: X11 withheld, but landlock = off"),
+        ):
+            got = lines(net, "off", x11)
+            self.assertEqual(len(got), 1, x11)
+            self.assertTrue(got[0].startswith(want), (x11, got))
+            for ll in ("auto", "require"):
+                self.assertEqual(lines(net, ll, x11), [], (x11, ll))
+        got = lines(net + ["--socket=x11"], "off", "flatpak")
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].startswith("CHECK: landlock = off with the network"))
+        self.assertEqual(lines(["--socket=wayland"], "off", "flatpak"), [])
 
     def test_no_toolkit_settings(self):
         """The policy adds no per-toolkit variables or arguments and no
@@ -2623,15 +2700,60 @@ class DisplayPolicyLayer(unittest.TestCase):
             g = {"x11": {"mode": "deny", "action": "denied", "tcpWithHome": True}, "landlock": ll}
             self.assertTrue(any(ln.startswith("CHECK:") and "TCP" in ln for ln in x11_flags(g)), ll)
         self.assertFalse(any("TCP" in ln for ln in flags("denied", "deny")))
+        # landlock = off with the network: a CHECK whatever the X11 policy,
+        # with X11 kept or without X11 at all (security-tradeoffs.md 1.2)
+        for x in (
+            {"mode": "flatpak", "action": "none", "withNetwork": True, "network": True},
+            {"mode": "flatpak", "action": "none", "network": True},
+            {"mode": "wayland-preferred", "action": "kept-x11-only", "network": True},
+        ):
+            lines = [ln for ln in x11_flags({"x11": x, "landlock": "off"}) if "landlock" in ln]
+            self.assertEqual(len(lines), 1, x)
+            self.assertTrue(lines[0].startswith("CHECK: landlock = off with the network"), x)
+            # the signal-only line is for a working Landlock, not for off
+            self.assertFalse(
+                any("signals only" in ln for ln in x11_flags({"x11": x, "landlock": "off"}))
+            )
+            for ll in ("auto", "require"):
+                self.assertFalse(
+                    any("landlock = off" in ln for ln in x11_flags({"x11": x, "landlock": ll})),
+                    (x, ll),
+                )
         self.assertEqual(
             x11_flags(
                 {
-                    "x11": {"mode": "flatpak", "action": "none", "withNetwork": True},
-                    "landlock": "off",
+                    "x11": {
+                        "mode": "flatpak",
+                        "action": "none",
+                        "withNetwork": True,
+                        "network": True,
+                    },
+                    "landlock": "auto",
                 }
             ),
-            [],
+            ["CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)"],
         )
+        # without the network the sandbox has its own network namespace:
+        # host abstract sockets are out of reach, no CHECK
+        for x in (
+            {"mode": "flatpak", "action": "none", "network": False},
+            {"mode": "flatpak", "action": "none"},
+        ):
+            self.assertEqual(x11_flags({"x11": x, "landlock": "off"}), [], x)
+        # X11 withheld: only the more specific line, not both
+        for mode, action in (("deny", "denied"), ("wayland-preferred", "fallback")):
+            g = {
+                "x11": {
+                    "mode": mode,
+                    "action": action,
+                    "withheldWithNetwork": True,
+                    "network": True,
+                },
+                "landlock": "off",
+            }
+            lines = [ln for ln in x11_flags(g) if "landlock = off" in ln]
+            self.assertEqual(len(lines), 1, mode)
+            self.assertTrue(lines[0].startswith("CHECK: X11 withheld, but landlock = off"), mode)
 
 
 class UserHomeGrants(unittest.TestCase):
