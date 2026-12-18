@@ -24,6 +24,7 @@
 #   *.nix                                nix-lint flake-eval
 #   .github/                             actions-lint
 #   zypak/                               flake-eval (patches read at eval)
+#   scripts/flake-eval                   sh-lint flake-eval
 #   flake.lock, nix/, justfile,
 #   .pre-commit-config.yaml, scripts/check-changed
 #                                        everything (they change the tools
@@ -134,6 +135,10 @@ while IFS= read -r f; do
         zypak/*)
             # zypak/package.nix reads its patches at evaluation time
             add flake-eval
+            known=1
+            ;;
+        scripts/flake-eval)
+            add sh-lint flake-eval
             known=1
             ;;
     esac

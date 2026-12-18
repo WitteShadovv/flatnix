@@ -346,6 +346,10 @@ zypak and FHS mode add.
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
       },
+      "compatPrograms": {              // non-FHS groups without a multiarch grant (security-tradeoffs.md 1.3);
+        "programs": [],                // null when not searched: dynamically linked 32-bit programs it runs
+        "cut": false                   // (at most 8; report CHECK); cut: there may be more
+      },
       "landlock": "auto",              // effective options.landlock
       "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)

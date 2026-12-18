@@ -38,17 +38,20 @@ let
       printf '%s\n' "$value" > $out
     '';
 
+  # The flake's package set for every test system (./shared-pkgs.nix).
+  sharedPkgs = import ./shared-pkgs.nix pkgs;
+
   # A minimal NixOS system (container: no kernel, no bootloader) that imports
   # the flake's module exactly as an external consumer would.
   mkSystem =
     extra:
     nixpkgs.lib.nixosSystem {
       modules = [
+        sharedPkgs
         self.nixosModules.default
         (
           { pkgs, ... }:
           {
-            nixpkgs.hostPlatform = system;
             boot.isContainer = true;
             networking.hostName = "flatnix-consumer";
             system.stateVersion = "26.05";
@@ -87,10 +90,10 @@ let
   disabled = mkSystem { security.flatnix.enable = false; };
   baseline = nixpkgs.lib.nixosSystem {
     modules = [
+      sharedPkgs
       (
         { pkgs, ... }:
         {
-          nixpkgs.hostPlatform = system;
           boot.isContainer = true;
           networking.hostName = "flatnix-consumer";
           system.stateVersion = "26.05";
