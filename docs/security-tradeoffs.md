@@ -300,8 +300,11 @@ Options are under `security.flatnix`.
     effective `lsm=` leaves out `landlock`. The effective `lsm=` is the
     last one in `boot.kernelParams`, because the kernel keeps the last
     value. NixOS renders `security.lsm` into one `lsm=` that comes after
-    the ones you add, so an `lsm=` of your own is overridden while
-    `security.lsm` is set. With no `lsm=` at all (`security.lsm = [ ]`),
+    the ones you add at the default priority, so such an `lsm=` of your
+    own is overridden while `security.lsm` is set; one added with
+    `lib.mkAfter` comes last and wins. The warning names the `lsm=` it
+    read. The fix is `landlock` in `security.lsm`, or in your own `lsm=`
+    when it comes last. With no `lsm=` at all (`security.lsm = [ ]`),
     the kernel's built-in list decides, which the module cannot see, so
     there is no warning.
   - A configured kernel older than 6.12 gets no warning, because pinning

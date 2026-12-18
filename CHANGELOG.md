@@ -846,6 +846,17 @@ Hardening against hostile packages:
   `landlock = "off"` (`CHECK: landlock = off with the network`), not only
   apps whose X11 the policy withheld. The manifest's `x11` object gains
   `network`.
+- NixOS: evaluation warns when the configured kernel is 6.12 or later and
+  the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
+  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
+  system is not a container. Without any `lsm=` the kernel's built-in list
+  decides and nothing is said. A configured kernel older than 6.12 gets no
+  warning but a first report line,
+  `CHECK: configured kernel <version> is older than 6.12`, and `host` in
+  `report.json`; wrappers do not depend on it. Nothing switches to
+  `landlock = "require"` on its own. Home Manager cannot see the kernel;
+  the launcher's warning at each launch covers it
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
