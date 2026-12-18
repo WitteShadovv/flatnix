@@ -9,6 +9,11 @@ wait MARK     print READY, then sleep; a SIGTERM/SIGHUP/SIGINT handler
 ignore MARK   like wait, but SIGINT is ignored (a TUI that handles ^C)
 tty           report the terminal state as JSON, then read one line from
               stdin and print it as "READ:<line>"
+killgrp MARK  print its instance id, then kill(-1, SIGTERM) and
+              kill(0, SIGTERM) (both ignored by itself) and
+              killpg(own group, SIGKILL): every process it may signal and
+              everything in its process group dies, and that must be the
+              sandbox only
 """
 
 import json
@@ -49,6 +54,25 @@ def _tty() -> None:
     print(f"READ:{line}", flush=True)
 
 
+def _killgrp() -> None:
+    iid = ""
+    with open("/.flatpak-info") as f:
+        for line in f:
+            if line.startswith("instance-id="):
+                iid = line.split("=", 1)[1].strip()
+    print(f"IID {iid}", flush=True)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        # ESRCH: nothing else is in the sandbox's pid namespace
+        os.kill(-1, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    os.kill(0, signal.SIGTERM)
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+    time.sleep(5)
+    sys.exit(99)
+
+
 def main() -> None:
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "exit":
@@ -63,6 +87,8 @@ def main() -> None:
         _wait(cmd == "ignore")
     elif cmd == "tty":
         _tty()
+    elif cmd == "killgrp":
+        _killgrp()
     else:
         sys.exit(f"unknown command {cmd!r}")
 
