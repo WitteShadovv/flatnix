@@ -51,7 +51,7 @@ Rules that hold for every profile:
 | `source` | the base layer: `flathub` (Flathub database entry), `strict` (the strict profile's context), `empty` (`replacePermissions = true`) or `cli` (§10) |
 | `method` | the resolution step: `override`, `metainfo`, `launchable`, `desktop-id`, `alias`, `heuristic`, `own-id`, `synthesized` or `cli` (§10) |
 | `dbRef`, `dbCommit`, `dbGenerated` | identify the Flathub database record |
-| `eolRebasedFrom` | optional: the ID that Flathub renamed the app from (`eolRebase`). The one `match` field the launcher acts on: it moves `~/.var/app/<eolRebasedFrom>` to `~/.var/app/<appId>` (`docs/updates.md` §3) |
+| `eolRebasedFrom` | optional: the ID that Flathub renamed the app from (`eolRebase`), set only when the package itself declares that ID (`docs/updates.md` §3). The one `match` field the launcher acts on: it moves `~/.var/app/<eolRebasedFrom>` to `~/.var/app/<appId>` (`docs/updates.md` §3) |
 | `heuristicCandidates` | optional: app IDs that were found but not adopted (see below) |
 | `package` | the original `name`, `pname`, `version`, `outputs` and `owner` (the group owner's store path, which differs from `outputs.out` for aggregates) |
 | `desktopFiles` | the desktop files that share the profile, primary first |

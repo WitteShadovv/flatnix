@@ -130,4 +130,105 @@ mod tests {
             libc::close(p[1]);
         }
     }
+
+    #[test]
+    fn size_boundary() {
+        // exactly MAX_BYTES: one entry filling the block
+        let mut exact = b"A=".to_vec();
+        exact.resize(MAX_BYTES - 1, b'v');
+        exact.push(0);
+        assert_eq!(exact.len(), MAX_BYTES);
+        let v = parse_block(&exact).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].1.len(), MAX_BYTES - 3);
+        let mut over = exact.clone();
+        over.insert(2, b'v');
+        assert_eq!(over.len(), MAX_BYTES + 1);
+        assert_eq!(parse_block(&over).unwrap_err().msg, "--env-fd: more than 1 MiB");
+        // MAX_ENTRIES entries are fine, one more is not
+        let block = |n: usize| {
+            (0..n)
+                .flat_map(|i| format!("V{}=\0", i).into_bytes())
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(parse_block(&block(MAX_ENTRIES)).unwrap().len(), MAX_ENTRIES);
+        assert_eq!(
+            parse_block(&block(MAX_ENTRIES + 1)).unwrap_err().msg,
+            "--env-fd: too many entries"
+        );
+    }
+
+    /// Random blocks of valid entries round-trip; a block is refused if and
+    /// only if it has an invalid name, an entry without '=' or no final NUL
+    /// (and each refusal says which).
+    #[test]
+    fn roundtrip_and_refusal_property() {
+        let mut s: u64 = 0x243f6a8885a308d3;
+        let mut rnd = move |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        for _ in 0..2000 {
+            let count = rnd(8) as usize;
+            let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            for _ in 0..count {
+                // names: any bytes but NUL and '=', 1..=12 long
+                let name: Vec<u8> = (0..1 + rnd(12))
+                    .map(|_| match rnd(256) as u8 {
+                        0 | b'=' => b'N',
+                        c => c,
+                    })
+                    .collect();
+                // values: any bytes but NUL, '=' included
+                let value: Vec<u8> = (0..rnd(16))
+                    .map(|_| match rnd(256) as u8 {
+                        0 => b'=',
+                        c => c,
+                    })
+                    .collect();
+                entries.push((name, value));
+            }
+            let mut data = Vec::new();
+            for (n, v) in &entries {
+                data.extend_from_slice(n);
+                data.push(b'=');
+                data.extend_from_slice(v);
+                data.push(0);
+            }
+            assert_eq!(parse_block(&data).unwrap(), entries);
+            if entries.is_empty() {
+                continue;
+            }
+            // break one entry in one way
+            let k = rnd(entries.len() as u64) as usize;
+            let mut bad = entries.clone();
+            let (want, no_eq) = match rnd(3) {
+                0 => {
+                    bad[k].0.clear();
+                    ("--env-fd: invalid variable name", None)
+                }
+                1 => {
+                    // drop the '=' (the value must not contain one then)
+                    bad[k].1.retain(|b| *b != b'=');
+                    ("--env-fd: entry without '='", Some(k))
+                }
+                _ => ("--env-fd: last entry is not NUL-terminated", None),
+            };
+            let mut data = Vec::new();
+            for (i, (n, v)) in bad.iter().enumerate() {
+                data.extend_from_slice(n);
+                if no_eq != Some(i) {
+                    data.push(b'=');
+                }
+                data.extend_from_slice(v);
+                data.push(0);
+            }
+            if no_eq.is_none() && !bad[k].0.is_empty() {
+                data.pop();
+            }
+            assert_eq!(parse_block(&data).unwrap_err().msg, want, "{:?}", data);
+        }
+    }
 }

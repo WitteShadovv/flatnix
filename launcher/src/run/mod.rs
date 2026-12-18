@@ -944,7 +944,8 @@ fn prepare_full(
         .is_some_and(|pd| pd.x11_socket.is_some());
     let x11_allowed = sockets & SOCKET_X11 != 0;
     let network = shares & SHARED_NETWORK != 0;
-    let (landlock_plan, why) = landlock::decide(&landlock::Facts {
+    let release = landlock::kernel_release();
+    let landlock_facts = landlock::Facts {
         mode: &profile.options.landlock,
         abi: landlock::abi_version(),
         bwrap_setuid: !bwrap_unprivileged,
@@ -952,8 +953,9 @@ fn prepare_full(
         network,
         x11_deny: profile.options.x11 == "deny",
         debug: crate::debug_enabled(),
-    })
-    .map_err(Error::setup)?;
+        release: release.as_deref(),
+    };
+    let (landlock_plan, why) = landlock::decide(&landlock_facts).map_err(Error::setup)?;
     match &landlock_plan {
         Some(p) => crate::debug(&format!(
             "landlock: ABI {}, scoped {} ({})",
@@ -961,8 +963,11 @@ fn prepare_full(
             landlock::scope_names(p.scoped).join(","),
             why
         )),
-        None if !bwrap_unprivileged => crate::warn(&format!("not using Landlock: {}", why)),
-        None => crate::debug(&format!("landlock: not used ({})", why)),
+        // a warning on a 6.12+ kernel without it (or a setuid bwrap)
+        None => match landlock::unused_notice(&landlock_facts, &why) {
+            landlock::Notice::Warn(m) => crate::warn(&m),
+            landlock::Notice::Debug(m) => crate::debug(&m),
+        },
     }
     if landlock::x11_withheld_but_reachable(
         &profile.options.x11,

@@ -191,6 +191,9 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         network: shares & SHARED_NETWORK != 0,
         x11_deny: profile.options.x11 == "deny",
         debug: crate::debug_enabled(),
+        // the cause in a refusal; a missing Landlock is reported by the
+        // app's own launch, so this stays at debug level below
+        release: landlock::kernel_release().as_deref(),
     })
     .map_err(Error::setup)?;
     match &landlock_plan {
