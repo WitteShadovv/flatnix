@@ -276,6 +276,7 @@ let
   # NixOS `exclude` entries also apply to every Home Manager user.
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
+  fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
@@ -536,6 +537,9 @@ in
           need the system bus or devices and do not work sandboxed); add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
         ''
+        ++ lib.optional (fhsDisabledApps != [ ]) (
+          glue.fhsDisabledWarning "`environment.systemPackages` and `users.users.*.packages`" fhsDisabledApps
+        )
         ++ lib.optional (broadGrantApps != [ ]) ''
           security.flatnix (informational): these sandboxed apps keep a
           home/host filesystem grant of their Flathub entry:

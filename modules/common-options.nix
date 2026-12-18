@@ -1426,9 +1426,14 @@ in
           Flatpak, does not filter socket families (report `CHECK`; remove it
           with `apps.<name>.permissions = [ "--disallow=multiarch" ]`).
 
-          With `false`, such packages are passed through unsandboxed (reason
-          `fhs-disabled`), Steam included. The built-in excludes (Lutris,
-          steam-run and others) apply either way.
+          The package's `unshare*`, `privateTmp`, `dieWithParent` and
+          `chdirToPwd` settings are not read; flatnix's own namespaces apply.
+
+          With `false`, every such package is passed through UNSANDBOXED
+          (reason `fhs-disabled`), Steam included, and an evaluation warning
+          names each one. To take a single package that does not work in
+          FHS mode out of the sandbox, add it to `exclude` instead. The
+          built-in excludes (Lutris, steam-run and others) apply either way.
         '';
       }
       // dflt [ "fhs" "enable" ] true null
