@@ -39,7 +39,9 @@ The first release (v1). Everything below is new.
   A dropped bus-name wildcard such as `org.kde.*=own` leaves the tray
   names it covers (`org.kde.StatusNotifierWatcher` and
   `org.kde.StatusNotifierItem-2-1` to `-2-4`), so the app keeps its tray
-  icon.
+  icon. The wildcard's `match.dropped` entry in the profile lists them as
+  `kept`, and `flatnix-run` reads that field (profiles with it were
+  refused, so such an app could not start).
 - A package whose own ID differs from its Flathub ID only in case (meld:
   `org.gnome.Meld` and `org.gnome.meld`) may also own `<its ID>.*`, so its
   single-instance name works (layer `nix-own-id:<ID>`, report `NOTE`).

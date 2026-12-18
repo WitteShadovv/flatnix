@@ -1749,7 +1749,7 @@ let
           # the real database directory (flathub-permissions.json and the
           # desktop-ID index next to it) and the curated aliases
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
-            ${../../db}/flathub-permissions.json ${../data/aliases.json} 2>&1 | tee $out
+            ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} 2>&1 | tee $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
@@ -3814,6 +3814,47 @@ let
           jq -e '.permissions.sessionBus["org.freedesktop.Flatpak"] == null' ${plain}/${prof}
           jq -e '[.match.dropped[].value] | index("org.freedesktop.Flatpak=talk") != null' ${plain}/${prof}
           jq -e '.permissions.sessionBus["org.freedesktop.Flatpak"] == "talk"' ${regranted}/${prof}
+          touch $out
+        '';
+
+    # A dropped bus-name wildcard that covers the tray names (Flathub's
+    # org.kde.*=own, about fifteen apps) leaves them, and its match.dropped
+    # entry lists them in `kept`: the profile passes the schema and the
+    # launcher's own check (check_wrapper.py), and the names are granted.
+    escape-tray-names =
+      let
+        app = pkgs.runCommand "fake-tray-1.0" { } (
+          script "tray"
+          + desktop {
+            id = "tray";
+            exec = "tray";
+          }
+        );
+        appId = "me.timschneeberger.GalaxyBudsClient";
+        wrapped = fl.wrapPackage {
+          package = app;
+          inherit appId;
+        };
+        prof = "share/flatnix/${appId}.profile.json";
+      in
+      pkgs.runCommand "flatnix-lib-escape-tray-names"
+        {
+          nativeBuildInputs = [ pkgs.jq ];
+          checks = [
+            (check "escape-tray-names" wrapped app {
+              decision = "wrapped";
+              groups.${appId} = {
+                method = "override";
+                source = "flathub";
+              };
+            })
+          ];
+        }
+        ''
+          jq -e '.permissions.sessionBus["org.kde.*"] == null' ${wrapped}/${prof}
+          jq -e '.permissions.sessionBus["org.kde.StatusNotifierItem-2-1"] == "own"' ${wrapped}/${prof}
+          jq -e '[.match.dropped[] | select(.value == "org.kde.*=own") | .kept[]]
+            | index("org.kde.StatusNotifierWatcher=talk") != null' ${wrapped}/${prof}
           touch $out
         '';
 

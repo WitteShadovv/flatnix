@@ -9,6 +9,7 @@
 
 import json
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, sys.argv[1])
@@ -157,6 +158,15 @@ else:
             err(f"{app_id}: schema: {e.json_path}: {e.message}")
         for e in check_profile(ppath):
             err(f"{app_id}: check-profile: {e}")
+        # the launcher's own reader: what the app's start runs through
+        r = subprocess.run(
+            [launcher, "--check-profile", ppath],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if r.returncode != 0:
+            err(f"{app_id}: flatnix-run --check-profile: {r.stdout.strip()}")
         if prof["appId"] != app_id:
             err("profile appId mismatch")
         if not prof["storeClosure"].startswith(out + "/"):

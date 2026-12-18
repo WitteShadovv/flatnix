@@ -57,7 +57,7 @@ Rules that hold for every profile:
 | `desktopFiles` | the desktop files that share the profile, primary first |
 | `alias` | the name of the generated `<appId>.desktop`, or null |
 | `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, generated layers such as `nix-fhs:multiarch` and `nix-userns:pipewire` (apps with `allowUserNamespaces`: the PipeWire sockets withheld, [apps.md](apps.md#the-pipewire-socket-is-withheld)), `module:apps.<name>` |
-| `dropped` | everything the filters removed, as `{kind, value, reason}` |
+| `dropped` | everything the filters removed, as `{kind, value, reason}`; the entry of a dropped bus-name wildcard adds `kept`, the tray names it covered that stay granted, as `name=policy` |
 
 The builder never produces the method `heuristic`; the value is reserved.
 Heuristic and prefix matches, and desktop or metainfo ID hits that the
@@ -67,7 +67,10 @@ package's program names and homepage do not corroborate, are only listed in
 Examples of `dropped` entries: an `[Environment]` value pointing into
 `/app`, a refused `xdg-run/.flatpak` filesystem, a Flathub grant that lets
 the app run commands on the host (its reason starts with
-`host-escape grant`), a PipeWire socket grant withheld from an app with
+`host-escape grant`; a wildcard such as `org.kde.*=own` lists the tray
+names it leaves in `kept`, for example
+`["org.kde.StatusNotifierWatcher=talk", "org.kde.StatusNotifierItem-2-1=own", ...]`),
+a PipeWire socket grant withheld from an app with
 `allowUserNamespaces` (its reason starts with `withheld:`), a unit's `.wants` link, and host-loaded trees such as
 `share/fish`.
 

@@ -45,6 +45,14 @@ ALIASES = (
     else os.path.join(os.path.dirname(__file__), "..", "data", "aliases.json")
 )
 
+# the launcher's profile schema (launcher/profile.schema.json): what the
+# launcher's reader accepts
+SCHEMA = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "..", "launcher", "profile.schema.json")
+)
+
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
@@ -753,6 +761,47 @@ class DbLayer(unittest.TestCase):
         # none of the kept names is itself an escape name
         for n in items:
             self.assertFalse(any(C._bus_name_covers(n, e) for e in C.ESCAPE_BUS_NAMES))
+
+    def test_dropped_entries_fit_the_profile_schema(self):
+        # every match.dropped entry the Flathub layer gives, for every app of
+        # the database, is one the launcher reads: the schema's item is a
+        # closed object (additionalProperties false, like the launcher's
+        # deny_unknown_fields), so a key the builder adds there and the
+        # reader does not know makes the profile unusable (`kept` of a
+        # dropped tray wildcard did, for every app with org.kde.*=own)
+        if not os.path.exists(FULLDB):
+            self.skipTest(f"no database at {FULLDB}")
+        with open(SCHEMA) as f:
+            item = json.load(f)["$defs"]["match"]["properties"]["dropped"]["items"]
+        self.assertIs(item.get("additionalProperties"), False)
+        props = item["properties"]
+        with open(FULLDB) as f:
+            db = json.load(f)
+        bad = {}
+        seen = set()
+        for app, entry in db.items():
+            for a in ("x86_64", "aarch64"):
+                dropped = []
+                C.flathub_base_context(C.entry_for_arch(entry, a), dropped)
+                for d in dropped:
+                    seen.update(d)
+                    errs = [f"unknown key {k}" for k in d if k not in props]
+                    errs += [f"no {k}" for k in item["required"] if k not in d]
+                    if d.get("kind") not in props["kind"]["enum"]:
+                        errs.append(f"kind {d.get('kind')!r}")
+                    for k, v in d.items():
+                        t = props.get(k, {}).get("type")
+                        if t == "string" and not isinstance(v, str):
+                            errs.append(f"{k} not a string")
+                        if t == "array" and not (
+                            isinstance(v, list) and all(isinstance(x, str) for x in v)
+                        ):
+                            errs.append(f"{k} not an array of strings")
+                    if errs:
+                        bad.setdefault(app, set()).update(errs)
+        self.assertEqual(bad, {})
+        # the snapshot has apps whose dropped tray wildcard keeps names
+        self.assertIn("kept", seen)
 
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")
