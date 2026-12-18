@@ -305,11 +305,14 @@ zypak and FHS mode add.
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
+      "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
+                                       // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
-      "runtimeDirGrants": [],          // runtime-directory grants the configuration added: [{ grant, option }]
+      "runtimeDirGrants": [],          // runtime-directory grants the configuration added, host and host-root
+                                       // included: [{ grant, option }]
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "hostTheming": true,             // options.hostTheming of the profile (null for passthrough groups)
       "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
@@ -687,7 +690,7 @@ Top-level keys of `report.json`:
 | `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `packages` | one entry per candidate package, with its groups | one block per package |
-| `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | the groups are marked `NOTE`; the list is repeated at the end |
+| `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | `CHECK` |

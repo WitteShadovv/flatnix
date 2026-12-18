@@ -1127,6 +1127,12 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
+# compositor IPC sockets in the runtime directory: Hyprland's (`dispatch
+# exec`, in $XDG_RUNTIME_DIR/hypr/<signature>/), sway's (`exec`,
+# sway-ipc.<uid>.<pid>.sock), niri's (`spawn`, niri.<display>.<pid>.sock)
+# and i3's (`exec`, i3/ipc-socket.<pid>) start host programs on request.
+# connect() works through a read-only bind, so every mode counts.
+_COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sway-ipc\.|niri\.)")
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant
@@ -1301,13 +1307,25 @@ def _bus_name_covers(granted, name):
     return pre == name or pre.startswith(name + ".")
 
 
+def compositor_ipc_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling, any mode) is a
+    compositor's IPC socket or the directory that holds it."""
+    if fs.startswith("/"):
+        fs = canonical_host_path(fs)
+    return bool(_COMPOSITOR_IPC_RE.match(fs))
+
+
 def escape_filesystem_reason(fs, mode):
     """Reason if filesystem grant `fs` (with `mode`) lets the app run code on
     the host, else None."""
     if mode == MODE_NONE:
         return None
+    if fs.startswith("/"):
+        fs = canonical_host_path(fs)
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
+    if compositor_ipc_filesystem(fs):
+        return "compositor IPC socket: runs programs outside any sandbox"
     if mode != MODE_RO:
         loc = persist_location(fs)
         if loc:
@@ -1413,13 +1431,22 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 # host program reads which path is not known at build time, so every writable
 # one an apps.<name> entry adds is listed (`userHomeGrants`) and the report
 # says CHECK. xdg-run (the runtime directory) and the host-os/host-etc trees
-# are not the home directory.
+# are not the home directory. An absolute path under /home or /root is in
+# some user's home directory: the build does not know whose, and a grant
+# into another user's home is no safer.
 HOME_FILESYSTEMS = ("home", "host", "host-root")
+ABSOLUTE_HOME_ROOTS = ("home", "root")
+# Grants that bind the host's / at /run/host/root, the runtime directory
+# with its sockets included (security-tradeoffs.md 6.2)
+HOST_ROOT_FILESYSTEMS = ("host", "host-root")
 
 
 def home_filesystem(fs):
-    """True if filesystem `fs` (parse_filesystem's spelling) is, or contains,
-    a location in the home directory."""
+    """True if filesystem `fs` (parse_filesystem's spelling, or an
+    extraBinds source) is, or contains, a location in the home
+    directory."""
+    if fs.startswith("/"):
+        return canonical_host_path(fs).split("/")[1] in ABSOLUTE_HOME_ROOTS
     prefix = fs.split("/", 1)[0]
     return (
         fs in HOME_FILESYSTEMS
@@ -1439,9 +1466,13 @@ def writable_home_grants(ctx):
 
 
 def runtime_dir_filesystem(fs):
-    """True if filesystem `fs` (parse_filesystem's spelling) is, or lies in,
-    the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...` or an absolute
-    /run/user/<uid>/... path."""
+    """True if filesystem `fs` (parse_filesystem's spelling) is, lies in or
+    carries the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...`, an
+    absolute /run/user/<uid>/... path, or host and host-root, whose bind of
+    / under /run/host/root carries the runtime directory along (as in
+    Plan.userns_identity_grants)."""
+    if fs in HOST_ROOT_FILESYSTEMS:
+        return True
     if fs == "xdg-run" or fs.startswith("xdg-run/"):
         return True
     return fs.startswith("/") and bool(_RUN_USER_SUB_RE.match(canonical_host_path(fs)))

@@ -874,6 +874,49 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).is_ok());
     }
 
+    /// The access the instance record and the session-bus proxy both use
+    /// (spawn::record::Access::of_profile, run::proxy::PortalAccess::of_profile):
+    /// absent is `none`.
+    #[test]
+    fn spawn_access_absent_is_none() {
+        use crate::run::proxy::PortalAccess;
+        use crate::spawn::record::Access;
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"].as_object_mut().unwrap().remove("spawn");
+        for dl in [false, true] {
+            v["options"]["dynamicLauncher"] = serde_json::json!(dl);
+            let p = Profile::from_json(&v.to_string()).unwrap();
+            assert_eq!(Access::of_profile(&p), Access::None);
+            assert_eq!(
+                PortalAccess::of_profile(&p),
+                PortalAccess {
+                    dynamic_launcher: dl,
+                    spawn: false
+                }
+            );
+        }
+        for (s, a) in [
+            ("none", Access::None),
+            ("sandbox", Access::Sandbox),
+            ("all", Access::All),
+        ] {
+            v["options"]["spawn"] = serde_json::json!(s);
+            let p = Profile::from_json(&v.to_string()).unwrap();
+            assert_eq!(Access::of_profile(&p), a, "{}", s);
+            assert_eq!(
+                PortalAccess::of_profile(&p),
+                PortalAccess {
+                    dynamic_launcher: true,
+                    spawn: a != Access::None
+                },
+                "{}",
+                s
+            );
+        }
+        v["options"]["spawn"] = serde_json::json!("host");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
     #[test]
     fn extra_args_are_long_options() {
         for ok in ["--no-sandbox", "--ozone-platform=wayland", "--a", "--x_y=", "--k=a b=c"] {

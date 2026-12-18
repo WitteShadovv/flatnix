@@ -1066,7 +1066,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
-  names does not start (exit 126).
+  names does not start (exit 126). The rule composes with the Spawn rule
+  of 3.3: the option opens the DynamicLauncher interface only, so an app
+  with `dynamicLauncher = true` and Spawn access `none` reaches
+  DynamicLauncher but still gets `AccessDenied` for `Spawn` and
+  `SpawnSignal`.
 - **Why.** Defence in depth: with the portal, an app can add menu entries
   that start it again later.
 - **Risk.** With the option, the app can add menu entries that run
@@ -1088,8 +1092,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
   "an installed launcher starts the app sandboxed"); `proxy-parity` (the
-  portal rules are the only other difference from Flatpak's proxy rules
-  across the database).
+  portal rules, with the Spawn rule of 3.3, are the only other difference
+  from Flatpak's proxy rules across the database).
 
 ### 3.2 Spawn: on by default, and what happens next to Flatpak
 
@@ -1115,11 +1119,18 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   not break its build or activation, so flatnix gives way unless you choose
   otherwise. The interception is opt-in so that real Flatpak apps' Spawn
   calls never pass through `flatnix-spawn` unless you ask for it.
-- **Risk.** Spawn is new attack surface. Every flatnix app can send a
-  request, and `flatnix-spawn` parses it and identifies the caller before
-  it checks the app's Spawn access (3.3), so that code is reachable from
-  every sandbox. With `interceptFlatpakPortal`, a bug in the caller check
-  of `flatnix-spawn` would also affect real Flatpak apps' Spawn calls. When
+- **Risk.** Spawn is new attack surface: flatpak-portal's Spawn handler,
+  `flatnix-spawn`'s request parser and its caller check run on the host
+  for every request. Only apps with Spawn access `sandbox` or `all` (3.3)
+  can send one. For an app with `none`, the default, the D-Bus proxy
+  answers `Spawn` and `SpawnSignal` with `AccessDenied`, so none of that
+  code sees the request. `flatnix-spawn` checks the access again, as a
+  second layer. An app with `--socket=session-bus` has no proxy and can
+  reach Spawn whatever its access; there only `flatnix-spawn`'s check
+  applies, after it has parsed the request. flatnix never takes that grant
+  from Flathub (4.3). With `interceptFlatpakPortal`, a bug in the caller
+  check of `flatnix-spawn` would also affect real Flatpak apps' Spawn
+  calls. When
   flatnix gives way, flatnix apps that need Spawn lose it: zypak apps
   cannot start their renderers, Steam cannot start games, and the Chromium
   defaults change (3.4).
@@ -1148,7 +1159,16 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 ### 3.3 Spawn access: `none` by default, `all` for relaunches (Steam)
 
 - **What.** flatnix gives each app a Spawn access level:
-  - `none`: requests are refused (exit 125).
+  - `none`: the app cannot call Spawn. The D-Bus proxy answers `Spawn` and
+    `SpawnSignal` with `org.freedesktop.DBus.Error.AccessDenied`. The rest
+    of the Flatpak portal stays reachable: its `version` and `supports`
+    properties, which zypak and pressure-vessel read before they try
+    Spawn, and `CreateUpdateMonitor`. A session-bus `talk` or
+    `own` grant that covers `org.freedesktop.portal.Flatpak` (exactly or
+    through a wildcard such as `org.freedesktop.portal.*`) is lowered to
+    `see` with a warning at launch, and an app ID that covers the name
+    does not start (exit 126). No app in the Flathub database has such a
+    grant.
   - `sandbox`: sub-sandboxes, each strictly narrower than the caller: no
     home, no app data, no D-Bus, and only the display, sound and devices
     the caller has and asks for.
@@ -1166,9 +1186,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   and reaches more new code. It also lets a process that confined itself
   (a renderer, a sub-process with its own seccomp filter) start an
   unconfined copy of the app. `sandbox` is safe by construction but
-  exposes the sub-sandbox code.
-- **Default.** `spawn.defaultAccess = "none"`. Every widening shows up
-  where you look for it:
+  exposes the sub-sandbox code, and with `sandbox` or `all` the request
+  reaches flatpak-portal and `flatnix-spawn` before the access check.
+  With `none` the request stops at the D-Bus proxy.
+- **Default.** `spawn.defaultAccess = "none"`: an app without
+  `apps.<name>.spawn` cannot reach Spawn or SpawnSignal through its D-Bus
+  proxy. Every widening shows up where you look for it:
   - The report marks each app whose `apps.<name>.spawn` is `all` with
     `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch
     itself with a /usr and /app of its choosing; a sub-process that
@@ -1193,12 +1216,14 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - Access that `apps.<name>.spawn` sets while Spawn is off gets its own
     `CHECK` (3.2); the two lines above appear only while Spawn is on.
 - **Who is affected.** Steam needs `all`: the Steam Linux Runtime,
-  pressure-vessel and Steam's start-up check relaunch Steam. A refused
-  relaunch exits 125 with an error that names `apps.<name>.spawn = "all"`.
-  With the recommended configuration Steam's report line has the `all`
-  `CHECK`; that is expected. Apps that call `flatpak-spawn --sandbox` need
-  `sandbox`. Nothing changes at run time: these are report lines and one
-  warning.
+  pressure-vessel and Steam's start-up check relaunch Steam. With
+  `sandbox`, a refused relaunch exits 125 with an error that names
+  `apps.<name>.spawn = "all"`. With `none` there is no such hint: the app
+  reports a D-Bus error, `org.freedesktop.DBus.Error.AccessDenied` on
+  `org.freedesktop.portal.Flatpak.Spawn`. That error means the app needs
+  `apps.<name>.spawn`. With the recommended configuration Steam's report
+  line has the `all` `CHECK`; that is expected. Apps that call
+  `flatpak-spawn --sandbox` need `sandbox`.
 - **How to decide.** Grant per app the lowest level that works.
   `defaultAccess = "sandbox"` or `"all"` moves every app towards Flatpak's
   behaviour. Read every `all` `CHECK` in the report as a list of the apps
@@ -1207,13 +1232,23 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   needs `SHARE_PIDS` relaunches (Steam): those relaunches are refused.
 - **Recommended.** `security.flatnix.apps.steam.spawn = "all";` and nothing
   else unless an app asks for it. Keep `spawn.defaultAccess = "none"`.
-- **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what),
-  [§5.8](spawn.md#58-process-and-pid-namespaces).
-  Checks: `vm-spawn` ("spawn = none: refused with 125; spawn = sandbox
-  cannot relaunch", "sandbox mode: narrower than the caller", "a
-  sub-sandbox record has spawn = none"), `vm-steam-fhs`. Unit tests in
-  `launcher/src/spawn/policy.rs` and, for the pid-namespace refusal,
-  `userns_apps_refuse_joined_sub_instances` in `launcher/src/run/sub.rs`.
+- **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what);
+  [architecture.md §6.7](architecture.md#67-d-bus-proxy). Checks:
+  `vm-spawn` ("spawn = none: the proxy refuses Spawn and SpawnSignal;
+  spawn = sandbox cannot relaunch", "sandbox mode: narrower than the
+  caller", "a sub-sandbox record has spawn = none"), `vm-steam-fhs`. Unit
+  tests in `launcher/src/spawn/policy.rs`, in `launcher/src/run/proxy.rs`
+  (`spawn_none_denies_spawn_at_the_proxy`,
+  `spawn_none_lowers_grants_covering_the_flatpak_portal`,
+  `app_id_covering_the_flatpak_portal_is_refused_without_spawn`,
+  `portal_grant_warning_names_every_option`) and in
+  `launcher/src/profile.rs` (`spawn_access_absent_is_none`), and the
+  dry-run launches of `launcher/tests/run_refusals_cli.rs`
+  (`spawn_access_reaches_the_proxy`, `portal_grant_warning_names_every_option`).
+  `proxy-parity` lists the Spawn rule as an intended difference from
+  Flatpak's proxy rules for every app in the database; the
+  pid-namespace refusal: `userns_apps_refuse_joined_sub_instances` in
+  `launcher/src/run/sub.rs`.
   `test_report_spawn_access` and `test_report_spawn_header` in
   `lib/tests/test_mkprofile.py` check the report lines: the `all` `CHECK`
   only for `apps.<name>.spawn`, none for zypak apps, for `sandbox`, for
@@ -1397,20 +1432,25 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** Such an app can read and write your home directory, including
   shell start-up files, and so leave the sandbox, as under Flatpak. Its
   sandbox is no stronger than those grants.
-- **Default.** Applied. The report marks each such app with a `NOTE` and
-  lists it under `broadGrants`. `warnBroadGrants = false`: no evaluation
-  warning.
+- **Default.** Applied. The report lists each such app under
+  `broadGrants`. It marks `host` and `host-root`, in any mode, with
+  `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
+  `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`
+  with `NOTE: write access to your home ... can run code outside the
+  sandbox (as under Flatpak)`, and the other broad grants (read-only ones,
+  `host-os`) with `NOTE: broad Flathub filesystem grant`.
+  `warnBroadGrants = false`: no evaluation warning.
 - **Who is affected.** Users of those apps.
-- **How to decide.** Read the report's `NOTE` lines and `broadGrants` list,
-  and narrow the apps you do not trust.
+- **How to decide.** Read the report's `CHECK` and `NOTE` lines and the
+  `broadGrants` list, and narrow the apps you do not trust.
 - **Recommended.** `warnBroadGrants = true` to see them at every
   evaluation. It only knows app IDs fixed at evaluation time: an
   `apps.<name>.appId` or a curated alias. Narrow an app with, for example,
   `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
 - **Evidence.** [Threat model](flatpak-comparison.md#threat-model);
   [Reading the report](troubleshooting.md#reading-the-report). Check:
-  `eval-broad-grants`. Unit test in `lib/tests/test_mkprofile.py`
-  (`test_broad_filesystem_grants`).
+  `eval-broad-grants`. Unit tests in `lib/tests/test_mkprofile.py`
+  (`test_broad_filesystem_grants`, `HostGrants`).
 
 ### 4.3 Host-escape grants are not taken from Flathub
 
@@ -1421,6 +1461,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - desktop-shell and compositor services;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - container and VM engine sockets;
+  - compositor IPC sockets in any mode, read-only included, because
+    `connect()` works on a read-only bind: Hyprland's
+    (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+    (`xdg-run/niri.*`) and i3's (`xdg-run/i3`), also spelled
+    `/run/user/<uid>/...`. Each starts host programs on request;
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
@@ -1466,7 +1511,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   the main list of writable locations, and 60 more to the second list
   (native-messaging manifests, browser profiles, Steam's tree and others).
   This comes on top of the older Flatpak, container-socket and autostart,
-  systemd and shell cases.
+  systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
+  (`xdg-run/hypr`, one read-only), none sway's, niri's or i3's. The loss
+  matters only on Hyprland.
   [architecture.md §5.3](architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
@@ -1481,6 +1528,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
+  `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
   `test_escape_grants_whole_database`,
   `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
@@ -1989,20 +2037,56 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 6.2 `filesystems=host` and `host-root`
 
-- **What.** As in Flatpak, these grants expose the raw session bus and
-  Wayland sockets in your runtime directory, through `/run/host/root`.
-  flatnix masks only its own and Flatpak's bookkeeping directories there.
-- **Why.** flatnix applies Flathub's grants as Flatpak does (4.2).
-- **Risk.** An app with these permissions is not meaningfully sandboxed.
-- **Default.** Applied as Flathub declares them, and reported as broad
-  grants (4.2).
-- **Who is affected.** Apps with `filesystems=host` or `host-root`; the
-  report lists them under `broadGrants`.
-- **How to decide.** Narrow every such app you do not trust completely.
-- **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" ]`,
-  plus the directories the app needs.
+- **What.** As in Flatpak, `host` and `host-root` bind the host's `/` at
+  `/run/host/root`, and `host` implies `host-root`. Your runtime directory
+  is part of that tree, with every socket in it: the raw session bus (and
+  through it `org.freedesktop.Flatpak`, which runs host commands, and
+  `org.freedesktop.systemd1`), the compositor's Wayland socket without the
+  security context, the compositor's IPC socket (`$SWAYSOCK`,
+  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. flatnix masks
+  only its own and Flatpak's bookkeeping directories there, and `/nix`.
+  `:ro` does not help: `connect()` works on a read-only bind, so
+  `host:ro` reaches the same sockets. A writable `host` also covers your
+  home directory with its shell start-up files.
+- **Why.** flatnix applies Flathub's grants as Flatpak does (4.2), and
+  dropping these would break the file managers, IDEs and other tools that
+  use them. It does not mask the sockets under `/run/host/root` either.
+  A mask is a list of known socket names and misses the next service.
+  A writable `host` can change `~/.bashrc` anyway. What is left is to
+  say so.
+- **Risk.** An app with one of these grants, read-only included, is not
+  meaningfully sandboxed: it can run commands on the host through the
+  session bus or a compositor's IPC socket.
+- **Default.** Applied as Flathub declares them. The report marks every
+  group that keeps `host` or `host-root` in any mode, from Flathub, from
+  `nix-overrides` or from `apps.<name>.permissions`, with
+  `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus
+  and the compositor, PipeWire and PulseAudio sockets in your runtime
+  directory, even read-only`, and tells you to remove a grant you added
+  or to revoke Flathub's with `--nofilesystem=`. The manifest and
+  `report.json` list them as `hostGrants`. Flathub's grants are also in
+  `broadGrants` (4.2), and grants you add are also listed as
+  runtime-directory grants (6.3); their row shows this one `CHECK` for
+  them, not three.
+- **Who is affected.** In the database snapshot, 434 apps have `host` on
+  x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
+  `host:ro`. None has `host-root` directly. Find
+  yours with the report's `CHECK: not meaningfully sandboxed` lines or
+  `hostGrants` in `report.json`.
+- **How to decide.** Ask whether you would run the app unsandboxed. If
+  not, replace the grant with the directories it needs. `host:ro` is no
+  safer narrowing for this purpose.
+- **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`,
+  with the directories the app needs in place of `xdg-documents`. Use
+  `--nofilesystem=host-root` the same way for `host-root`.
 - **Evidence.** [`filesystems=host` and `host-root`](flatpak-comparison.md#filesystemshost-and-host-root);
   [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different).
+  The bind and its masks: `launcher/src/run/exports.rs` (`host_root`,
+  unit test `host_root_masks_guarded_runtime_dirs`). Unit tests in
+  `lib/tests/test_mkprofile.py` (`HostGrants`,
+  `RuntimeDirGrants.test_host_grants`). Checks: `lib-tests` (the report of
+  `gnome-text-editor`, whose Flathub entry has `host`) and
+  `report-user-home-grants` (`host-root:ro` added by the configuration).
 
 ### 6.3 Grants you add: writable home and runtime-directory grants
 
@@ -2018,16 +2102,33 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** Applied. The report marks with a `CHECK` every writable home
   grant and every runtime-directory grant that your
   `apps.<name>.permissions` or `extraBinds` add (`userHomeGrants` and
-  `runtimeDirGrants` in `report.json`). Absolute `/home/...` spellings are
-  not recognised.
+  `runtimeDirGrants` in `report.json`). Absolute paths under `/home` and
+  `/root` count as home grants, whoever's home they are in; `/homework`
+  does not. `host` and `host-root` count as runtime-directory grants in
+  any mode, because they carry the runtime directory under
+  `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
+  sandboxed` of 6.2 in place of the home and runtime-directory lines.
+  `extraBinds` refuses the sources `/`, `/run` and `/run/user`: they hold
+  the runtime directory with the bookkeeping directories that `host`
+  masks and a bind does not. A compositor IPC socket (4.3) gets its own
+  `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  Flathub's own grants of compositor IPC sockets are dropped (4.3); its
+  other narrow runtime-directory grants, such as `xdg-run/pipewire-0`, are
+  applied without a mark.
 - **Who is affected.** Configurations that add such grants.
 - **How to decide.** Prefer read-only grants or the file chooser, and grant
-  the narrowest directory.
+  the narrowest directory. For the runtime directory, `:ro` changes
+  nothing, and `host:ro` is no safe narrowing of `host` (6.2).
 - **Recommended.** Never grant a directory an unsandboxed program loads
   code or settings from, or one on your `PATH`. Never grant a compositor
   IPC socket.
 - **Evidence.** [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs);
-  [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`.
+  [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`
+  (absolute home paths, an `extraBinds` source under `/home`,
+  `host-root:ro`, `xdg-run/hypr`). Unit tests in
+  `lib/tests/test_mkprofile.py` (`UserHomeGrants`, `RuntimeDirGrants`,
+  `HostGrants.test_report_user_added`; the refused `extraBinds` sources in
+  `test_bind_and_fs_canonicalization`).
 
 ### 6.4 The document portal asks the installed Flatpak
 
@@ -2098,7 +2199,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `/usr`. `x11 = "flatpak"` gives it X11, with the input of the other X11
   clients.
 - **Default.** Sandboxed, without the two settings. Steam's start-up check
-  then fails.
+  then fails. With the default Spawn access `none`, its Spawn calls get
+  `org.freedesktop.DBus.Error.AccessDenied` from the D-Bus proxy (3.3).
 - **Who is affected.** Steam users.
 - **How to decide.** If you use Steam, set both. Without Spawn (next to
   Flatpak without `interceptFlatpakPortal`), Steam stays sandboxed but
@@ -2126,39 +2228,102 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 ### 8.1 The project is writable: `protectHostExecuted`
 
 - **What.** The project directory is read-write. Some host programs run or
-  obey project files by themselves: git's repository configuration and
-  hooks, direnv's `.envrc` and `.direnv`. `protectHostExecuted` makes the
-  well-known ones read-only at the project root when they exist at launch.
+  obey project files by themselves: git's repository configuration,
+  hooks and `commondir`, direnv's `.envrc` and `.direnv`.
+  `protectHostExecuted` makes the well-known ones read-only when they exist
+  at launch, at the project root and in up to 32 directories directly
+  below it. When the sandbox exits, the launcher reports the ones that
+  were missing at launch and appeared while the tool ran.
 - **Why.** flatnix contains no knowledge of specific tools, and this
   built-in list is the one exception. It is allowed because these files
   are conventions of security-critical programs on the host, which the
   sandbox exists to protect, not configuration of the sandboxed tool.
-- **Risk.** It is defence in depth, not a boundary. It does not cover:
-  - files the tool adds (a `commondir` or `config.worktree`, a nested
-    repository recorded as a submodule, a repository in a subdirectory, a
-    half-finished rebase);
-  - repositories below the project root;
-  - missing paths;
+  Missing paths are not masked: a mask leaves a mount point in the project
+  on the host (an empty `.git` or `.envrc`), which changes how git and
+  direnv see it.
+- **Risk.** It is defence in depth, not a boundary. It does not protect:
+  - paths missing at launch: the tool can create `.envrc`, a whole new
+    `.git`, or `.git/commondir`, which makes git load the configuration
+    and hooks of a directory the tool made. They are reported at exit, but
+    a host program can run them before (a git-aware prompt in another
+    terminal), and a launcher killed with `SIGKILL` reports nothing;
+  - other files the tool adds: a nested repository recorded as a gitlink
+    in the index (a plain `git status` then runs git in it, with its
+    configuration), a `config.worktree` (when `extensions.worktreeConfig`
+    is on), a half-finished rebase with `exec` lines;
+  - the existing `commondir` of a linked worktree,
+    `.git/worktrees/<name>/commondir`: a worktree outside the project then
+    runs the configuration of a directory the tool made;
+  - submodules' git directories (`.git/modules/*`) and their `.git` files
+    inside a superproject;
+  - repositories two or more levels below the root, and all of them when
+    more than 32 directories below the root have something to protect
+    (then the launcher prints a notice);
   - git directories inside the project that a `.git` file points to.
 
   The tool can read every project file, including untracked secrets, and
   with `network` send it anywhere. Commands that change the repository's
-  configuration fail inside the sandbox, and setting an upstream fails
-  quietly.
+  configuration fail inside the sandbox, at the root and in the
+  repositories directly below it, and setting an upstream fails quietly.
+  The covered directories directly below the root are mount points: the
+  tool cannot rename or delete them, and renaming a file between two of
+  them, or between one of them and the rest of the project, fails with
+  `EXDEV`. `git mv web/x api/x` fails inside the sandbox; `mv` copies
+  instead. A symbolic link at one of the paths refuses the launch, at the
+  root and one level down (`svc/.envrc -> ../.envrc`). A tool can create
+  more than 32 directories with `.git` or `.envrc` below the root, so that
+  later sessions cover none of them; the launcher then names them at every
+  launch.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
-  `.envrc`, `.direnv`. Mercurial is not on the list.
-- **Who is affected.** Every CLI sandbox.
+  `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
+  directories directly below it that have `.git`, `.envrc` or `.direnv`.
+  The check at exit is always on while the list is not empty. Mercurial is
+  not on the list.
+- **Who is affected.** Every CLI sandbox. Tools started in a directory of
+  checkouts cannot change those checkouts' git configuration. Tools
+  started in a monorepo whose top-level directories have `.git`, `.envrc`
+  or `.direnv` cannot move files between those directories with `git mv`,
+  and a monorepo whose top-level directories link their `.envrc` to the
+  root's does not start.
 - **How to decide.** Add every file your host runs or loads from your
-  projects to `projectReadOnly`, which also masks missing paths. Start the
-  tool inside the repository you work on, not in a directory of checkouts.
+  projects to `projectReadOnly`. A missing `projectReadOnly` path is
+  masked: bubblewrap leaves an empty directory at that path in the project
+  on the host, so list only paths whose projects you want to carry it.
+  Start the tool inside the repository you work on, not in a directory of
+  checkouts. If `git mv` across top-level directories or `.envrc` links
+  in them matter more than their protection, start the tool in the
+  directory you work on, or set `protectHostExecuted = [ ]` for that entry
+  and list the root's paths in `projectReadOnly`. If direnv's whitelist
+  (`prefix` or `exact` in `direnv.toml`) covers a directory, a new
+  `.envrc` there runs on the next `cd` without `direnv allow`: do not
+  whitelist directories where sandboxed tools run.
 - **Recommended.** Keep the default list and add `projectReadOnly` entries
-  for your own hooks and tools. After a session, run git on the project
-  inside `flatnix-shell`, or inspect `.git` before you run git on the host.
+  for your own hooks and tools. Read the lines the launcher prints at exit.
+  Before you run git on the host after a session, run it inside a
+  separate review entry without network, whose home is per project, so
+  that code planted in one project cannot persist in that entry's home:
+
+  ```nix
+  security.flatnix.cli.review = {
+    extraPackages = [ pkgs.git ];
+    homePerProject = true;
+  };
+  ```
+
+  Then run `flatnix-shell -s review -- git status` in the project. Do
+  not use the tool's own entry for this: it usually has network and
+  shares the tool's home.
 - **Evidence.** [Files your host runs by itself](cli-sandbox.md#files-your-host-runs-by-itself-protecthostexecuted);
-  [cli-sandbox.md §4, §9](cli-sandbox.md); the list and its reasons in
-  `lib/cli-host-executed.nix`. Check: `vm-cli` ("protectHostExecuted:
-  worktree and submodule in the project, missing paths, turned off",
-  "projectReadOnly", "a planted link cannot choose the next project").
+  [cli-sandbox.md §4.3, §5.4, §9](cli-sandbox.md); the list and its
+  reasons in `lib/cli-host-executed.nix`. Checks: `launcher` unit tests
+  `below_root_protection`, `below_root_cap`,
+  `below_root_cap_root_has_all`, `below_root_non_utf8_root_repository`,
+  `unprotected_below_notice`, `notices_escape_names`, `session_watch`,
+  `session_watch_fails_closed` (`launcher/src/run/cli.rs`); `vm-cli`
+  ("protectHostExecuted: worktree and submodule in the project, missing
+  paths, turned off", "protectHostExecuted: paths that appear while the
+  tool runs are reported at exit", "projectReadOnly", "a planted link
+  cannot choose the next project").
 
 ### 8.2 `allowNixDaemon`
 

@@ -399,12 +399,15 @@ The first release (v1). Everything below is new.
     format);
   - files that host programs run by themselves read-only when present
     (`protectHostExecuted`). The default list is a repository's
-    `.git/config`, `.git/config.worktree` and `.git/hooks`, and `.envrc`
-    and `.direnv` at the project root. It is the one built-in list, a
-    documented exception to the rule that flatnix has no per-tool
-    knowledge. The launcher says when the root is a directory of
-    repositories it does not cover, and refuses to start when a link was
-    planted at one of the paths;
+    `.git/config`, `.git/config.worktree`, `.git/hooks` and
+    `.git/commondir`, and `.envrc` and `.direnv`, at the project root and
+    in up to 32 directories directly below it (a directory of checkouts).
+    It is the one built-in list, a documented exception to the rule that
+    flatnix has no per-tool knowledge. The launcher says when the root
+    holds more repositories than it covers, refuses to start when a link
+    was planted at one of the paths, and reports at exit the paths that
+    were missing at launch and appeared while the tool ran (a new `.envrc`,
+    `git init`, a `commondir`);
   - the paths you list in `projectReadOnly` read-only;
   - no session bus, display, network, SSH agent or Nix daemon unless
     granted.
@@ -644,8 +647,9 @@ The first release (v1). Everything below is new.
     interfaces without `org.freedesktop.portal.DynamicLauncher`, plus the
     standard `Properties`, `Introspectable` and `Peer` interfaces so that
     version discovery keeps working. It keeps `*` for the other portal
-    services (documents, Flatpak, input methods, search). Calls to the
-    DynamicLauncher interface get `AccessDenied`.
+    services (documents, input methods, search, and the Flatpak portal for
+    apps with Spawn access). Calls to the DynamicLauncher interface get
+    `AccessDenied`.
   - Without the option, a session-bus `talk` or `own` grant that covers a
     name of the portal's connection (`org.freedesktop.portal.Desktop`,
     `org.freedesktop.background.Monitor`, or a wildcard over them) is
@@ -879,6 +883,18 @@ Hardening against hostile packages:
 - CLI sandboxes: a path of `projectReadOnly` or `protectHostExecuted` that
   cannot be checked (`EACCES`) refuses the launch instead of counting as
   missing.
+- CLI sandboxes: `protectHostExecuted` also covers the repositories
+  directly below the project root (up to 32), so a tool started in a
+  directory of checkouts cannot change their git configuration and hooks.
+  Above that, none is covered and the launcher names every one of them,
+  whatever the root has. `.git/commondir` is on the default list. When the
+  sandbox exits, the launcher prints one line for each protected path that
+  was missing at launch and appeared while the tool ran, or that it can no
+  longer check, and for each new repository or `.envrc` directly below the
+  root. Names in these lines have their control characters escaped. Each
+  covered directory is a mount point, so `git mv` between two of them
+  fails with `EXDEV`
+  ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - Font, font-cache and icon directories are bound by file descriptor,
   never through a link out of the store.
 - More host-escape grants are not taken from Flathub: desktop-shell and
@@ -985,6 +1001,18 @@ Hardening against hostile packages:
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
+- Apps with Spawn access `none` (the default) cannot reach Spawn at all:
+  the session-bus proxy answers `org.freedesktop.portal.Flatpak.Spawn` and
+  `SpawnSignal` with `AccessDenied`, so neither flatpak-portal's Spawn
+  handler nor `flatnix-spawn` sees their requests. The portal's `version`
+  and `supports` properties and `CreateUpdateMonitor` stay reachable. A
+  session-bus `talk` or `own` grant that covers the Flatpak portal's name
+  is lowered to `see` for these apps, and an app ID that covers it is
+  refused. Such an app now reports a D-Bus `AccessDenied` error instead of
+  exit status 125 from `flatnix-spawn`; the fix is still
+  `apps.<name>.spawn`. A grant or app ID that covers both the desktop
+  portal and the Flatpak portal gets a warning or error that names both
+  `dynamicLauncher` and `spawn`.
 - TCP X displays: at start the launcher reads the host's TCP tables and
   warns when something listens on an X11 port (6000 to 6063) and the app
   shares the network but is not granted X11, under every `x11` mode. It
@@ -1003,3 +1031,32 @@ Hardening against hostile packages:
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+- Compositor IPC sockets are host-escape grants: a Flathub grant of
+  Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+  (`xdg-run/niri.*`) or i3's (`xdg-run/i3`) socket, read-only ones
+  included, is dropped and
+  reported with the other `escapeGrantsDropped`; `apps.<name>.permissions`
+  can grant it again. Two Flathub apps grant Hyprland's. A grant you add
+  gets `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  An absolute `/var/run/user/<uid>/systemd` grant is now dropped as
+  `xdg-run/systemd` is
+  ([security-tradeoffs.md 4.3](docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+- `host` and `host-root`, in any mode and from any layer, are marked
+  `CHECK: not meaningfully sandboxed` in the report instead of the broad
+  grant `NOTE`: they reach the raw session bus and the compositor,
+  PipeWire and PulseAudio sockets under `/run/host/root`, read-only too.
+  The manifest and `report.json` list them as `hostGrants`. A writable
+  `home`, `xdg-config` or `xdg-data` gets `NOTE: write access to your
+  home` ([security-tradeoffs.md 6.2](docs/security-tradeoffs.md#62-filesystemshost-and-host-root)).
+- Grants you add: `host` and `host-root` in any mode count as
+  runtime-directory grants, and absolute paths under `/home` and `/root`
+  (`--filesystem=/home/alice/.local/bin`, an `rw` `extraBinds` source) as
+  home grants, so the report marks them `CHECK`. A `host` grant you add
+  gets the one `not meaningfully sandboxed` line, not the home and
+  runtime-directory lines as well
+  ([security-tradeoffs.md 6.3](docs/security-tradeoffs.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+- `extraBinds` refuses the sources `/`, `/run` and `/run/user` (any
+  spelling): they hold the runtime directory's `.flatpak` and
+  `.dbus-proxy` directories, which `--filesystem=host` masks and a bind
+  does not. The documentation already listed `/` as refused
+  ([configuration.md, Extra binds](docs/configuration.md#extra-binds)).

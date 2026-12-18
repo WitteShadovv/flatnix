@@ -1115,11 +1115,19 @@ in
     assert lib.assertMsg (builtins.length cliWarnings == 3)
       "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
     # protectHostExecuted: the documented default, not a warning
-    assert lib.assertMsg (
-      c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
-      && builtins.elem ".git/hooks" c.security.flatnix.cli.tool.protectHostExecuted
-      && builtins.elem ".envrc" c.security.flatnix.cli.tool.protectHostExecuted
-    ) "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix";
+    assert lib.assertMsg
+      (
+        c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
+        && lib.all (p: builtins.elem p c.security.flatnix.cli.tool.protectHostExecuted) [
+          ".git/config"
+          ".git/config.worktree"
+          ".git/hooks"
+          ".git/commondir"
+          ".envrc"
+          ".direnv"
+        ]
+      )
+      "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix with its documented entries";
     assert lib.assertMsg (
       c.security.flatnix.cli.open.protectHostExecuted == [ ]
     ) "eval-cli: protectHostExecuted = [ ] is not honoured";
@@ -1993,21 +2001,42 @@ in
     '';
 
   # A writable home grant from apps.<name>.permissions is a report CHECK
-  # (docs/configuration.md, "Sharing data with unsandboxed programs"); a
-  # read-only one, one outside the home directory and Flathub's own grants are
-  # not. A runtime-directory grant (host sockets) is a CHECK of its own,
-  # read-only too: connect() works through a read-only bind.
+  # (docs/configuration.md, "Sharing data with unsandboxed programs"),
+  # absolute /home/... spellings and rw extraBinds included; a read-only one,
+  # one outside the home directory and Flathub's own grants are not. A
+  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
+  # too: connect() works through a read-only bind. host-root:ro carries the
+  # runtime directory under /run/host/root (security-tradeoffs.md 6.2, 6.3):
+  # it is listed as one, and its row gets the host CHECK in place of the
+  # runtime-directory line. A compositor IPC socket gets its own CHECK.
   report-user-home-grants =
     let
       sys = mkSystem {
         security.flatnix = {
           enable = true;
-          apps.swayimg.permissions = [
-            "--filesystem=~/.local/share/example:create"
-            "--filesystem=xdg-pictures:ro"
-            "--filesystem=/srv/example"
-            "--filesystem=xdg-run/example:ro"
-          ];
+          apps.swayimg = {
+            permissions = [
+              "--filesystem=~/.local/share/example:create"
+              "--filesystem=xdg-pictures:ro"
+              "--filesystem=/srv/example"
+              "--filesystem=xdg-run/example:ro"
+              "--filesystem=/home/alice/.local/bin"
+              "--filesystem=/homework"
+              "--filesystem=/home/alice/notes:ro"
+              "--filesystem=host-root:ro"
+              "--filesystem=xdg-run/hypr"
+            ];
+            extraBinds = [
+              {
+                src = "/home/alice/x";
+                mode = "rw";
+              }
+              {
+                src = "/home/alice/y";
+                mode = "ro";
+              }
+            ];
+          };
         };
       };
       r = sys.config.system.build.flatnixReport;
@@ -2015,24 +2044,39 @@ in
     pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       cat ${r}/report.txt
       [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: writable home grant added by apps.swayimg.permissions (~/.local/share/example:create)' \
+      grep 'CHECK: writable home grant added by apps.swayimg.extraBinds (/home/alice/x); apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
       grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by apps.swayimg.permissions (xdg-run/hypr)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: not meaningfully sandboxed' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
       python3 -I - ${r}/report.json <<'PY'
       import json, sys
       rep = json.load(open(sys.argv[1]))
+      opt = "apps.swayimg.permissions"
       u = rep["userHomeGrants"]
       assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
       assert u[0]["grants"] == [
-          {"grant": "~/.local/share/example:create", "option": "apps.swayimg.permissions"}
+          {"grant": "~/.local/share/example:create", "option": opt},
+          {"grant": "/home/alice/.local/bin", "option": opt},
+          {"grant": "/home/alice/x", "option": "apps.swayimg.extraBinds"},
       ], u
       d = rep["runtimeDirGrants"]
       assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
       assert d[0]["grants"] == [
-          {"grant": "xdg-run/example:ro", "option": "apps.swayimg.permissions"}
+          {"grant": "xdg-run/example:ro", "option": opt},
+          {"grant": "host-root:ro", "option": opt},
+          {"grant": "xdg-run/hypr", "option": opt},
       ], d
+      g = [g for p in rep["packages"] for g in p.get("groups") or []]
+      assert [x.get("hostGrants") for x in g if x.get("appId") == "org.flatnix.swayimg"] == [
+          ["host-root:ro"]
+      ], g
       PY
       touch $out
     '';

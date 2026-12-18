@@ -131,8 +131,8 @@ model and its invariants.
   from `WAYLAND_SOCKET` into the sandbox, as in Flatpak
   ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - Broad grants. `filesystems=host` and `host-root` expose the raw session
-  bus and Wayland sockets, as in Flatpak
-  ([below](#filesystemshost-and-host-root)).
+  bus and the compositor, PipeWire and PulseAudio sockets, read-only too,
+  as in Flatpak ([below](#filesystemshost-and-host-root)).
 
 ## Stricter than Flatpak
 
@@ -341,10 +341,12 @@ has the entry.
 
 ### `filesystems=host` and `host-root`
 
-These grants expose the raw session bus and Wayland sockets in your
-runtime directory, as in Flatpak. An app with these permissions is not
-meaningfully sandboxed. flatnix masks only its own and Flatpak's
-bookkeeping directories there.
+These grants expose your runtime directory under `/run/host/root`, as in
+Flatpak: the raw session bus and the compositor's Wayland and IPC, PipeWire
+and PulseAudio sockets. `:ro` does not help, because `connect()` works on
+a read-only bind. An app with these permissions is not meaningfully
+sandboxed, and the report says so with a `CHECK`. flatnix masks only its
+own and Flatpak's bookkeeping directories there.
 [Trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root)
 has the entry.
 
@@ -362,6 +364,7 @@ flatnix limits what a package can get by declaring it:
     `org.freedesktop.systemd1` on the session bus;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - docker, podman and libvirt sockets;
+  - Hyprland's, sway's, niri's and i3's IPC sockets, read-only ones too;
   - write access to autostart, systemd, D-Bus service, `~/.local/bin` or
     shell and session start-up locations, or to a directory between one of
     them and its base directory (such as `xdg-config/systemd`).
@@ -675,7 +678,7 @@ Abbreviations in the Evidence column:
 | Background portal (autostart) | writes `Exec=flatpak run ...` | HAVE | Through the `flatpak` shim; next to a system Flatpak only with `flatpakShim.enable = true`. | arch §6.15; `vm-background` |
 | background monitor | instance list | HAVE | `BackgroundApps`, `SetStatus`, kill without permission. | `vm-background` |
 | DynamicLauncher portal | `Exec=flatpak run` | HAVE (opt-in) | Through the shim; no `TryExec`. Not reachable unless `apps.<name>.dynamicLauncher = true`: the proxy refuses it, and every other portal stays reachable. | arch §6.7, §6.15; `vm-background` |
-| Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | HAVE (per app) | flatnix's own flatpak-portal (`flatnix-flatpak-portal.service`) runs `flatnix-spawn`: sub-sandboxes, relaunches with `usr-fd` and `app-fd` (only for `spawn = "all"`), per-app access (default `none`). The portal version that carries the CVE-2026-133845 fix is asserted. Next to a system Flatpak only with `spawn.interceptFlatpakPortal = true`. | [spawn.md](spawn.md); `launcher/src/spawn/`; `vm-spawn`, `vm-spawn-intercept`, `eval-spawn-portal-version`; `FP:portal/flatpak-portal.c:650` |
+| Spawn portal (`org.freedesktop.portal.Flatpak`) | `flatpak-portal` | HAVE (per app) | flatnix's own flatpak-portal (`flatnix-flatpak-portal.service`) runs `flatnix-spawn`: sub-sandboxes, relaunches with `usr-fd` and `app-fd` (only for `spawn = "all"`), per-app access (default `none`; with `none` the D-Bus proxy refuses `Spawn` and `SpawnSignal`, [trade-off 3.3](security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)). The portal version that carries the CVE-2026-133845 fix is asserted. Next to a system Flatpak only with `spawn.interceptFlatpakPortal = true`. | [spawn.md](spawn.md); `launcher/src/spawn/`; `vm-spawn`, `vm-spawn-intercept`, `eval-spawn-portal-version`; `FP:portal/flatpak-portal.c:650` |
 | `flatpak-spawn --host` | session helper HostCommand | PARTIAL | `flatpak-spawn` is on the sandbox `PATH` (from `flatpak-xdg-utils`). The talk-name is never taken from Flathub. Only the blocked-by-default case is tested. | `lib/wrapPackage.nix:44,236`; `mkp/context.py:963-964`; `helpers.py:649-653,1013` |
 | Chromium and Electron inner sandbox (zypak) | zypak via Spawn | HAVE (needs Spawn) | `chromiumSandbox = "zypak"` is the default where Spawn is available. Without Spawn, browsers stay unwrapped and Electron apps run with the sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`; browsers set to `disabled` get `--no-sandbox`), reported as `CHECK` ([trade-off 3.4](security-tradeoffs.md#34-chromium-and-electron-chromiumsandbox)). | [Chromium and Electron apps](apps.md#chromium-and-electron-apps); spawn.md §6; `vm-zypak`, `vm-zypak-off`, `vm-electron-inner-sandbox` |
 | Steam and pressure-vessel | Spawn sub-sandboxes | HAVE (offline bootstrap tested) | Steam runs sandboxed in FHS mode with Spawn relaunches. It needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`. The client update, login, games and Proton are untested. | [Steam](apps.md#steam); `vm-steam-fhs` |
