@@ -835,10 +835,11 @@ Hardening against hostile packages:
   has no `wp_security_context_v1`, now starts with a warning: with
   `chroot` it can hide or forge its app ID towards compositors that
   identify clients by `/.flatpak-info`. The app still starts. `"require"`
-  (refuse to start) and `"off"` (an explicit choice) print nothing, and a
-  Spawn sub-sandbox logs the line at debug level only. The documentation
-  now says that `"auto"` protects only where the compositor supports the
-  protocol and that `"require"`, which guarantees it, applies to every app
+  (refuse to start) and `"off"` (an explicit choice) print nothing, and so
+  does a Spawn sub-sandbox, which has no user namespaces of its own. The
+  documentation now says that `"auto"` protects only where the compositor
+  supports the protocol and that `"require"`, which guarantees it, applies
+  to every app
   ([security-tradeoffs.md 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces),
   2.3; a launcher unit test and `vm-wayland` on headless cage).
 - The file descriptor in `WAYLAND_SOCKET` is closed on exec on every path

@@ -1981,7 +1981,6 @@ fn prepare_full(
         sockets & SOCKET_INHERIT_WAYLAND_SOCKET != 0,
         &opts_p.wayland_security_context,
         userns,
-        false,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {
