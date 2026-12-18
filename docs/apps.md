@@ -157,7 +157,7 @@ When an app with `allowUserNamespaces` falls back to the raw socket under
 `"auto"`, the launcher prints, to stderr or the journal:
 
 ```
-flatnix-run: warning: allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info; set wayland.securityContext = "require" to refuse
+flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info; set wayland.securityContext = "require" to refuse
 ```
 
 The app still starts. Many compositors without the protocol do not read

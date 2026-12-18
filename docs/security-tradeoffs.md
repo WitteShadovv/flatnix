@@ -180,7 +180,7 @@ Options are under `security.flatnix`.
   empty, so a PipeWire grant there is your own and is not withheld.
   For an app you opt in, a start on a compositor without
   `wp_security_context_v1` under `wayland.securityContext = "auto"`
-  prints, to stderr or the journal: `flatnix-run: warning:
+  prints, to stderr or the journal: `flatnix-run[<app ID>]: warning:
   allowUserNamespaces: the compositor has no Wayland security context; a
   compromised app can hide or forge its app ID towards compositors that
   identify clients by /.flatpak-info; set wayland.securityContext =
@@ -667,7 +667,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   journal for apps started from the desktop:
 
   ```
-  flatnix-run: warning: compositor has no wp_security_context_v1: <app ID>
+  flatnix-run[<app ID>]: warning: compositor has no wp_security_context_v1: <app ID>
   gets the raw Wayland socket, with zwlr_screencopy_manager_v1, ...
   (see docs/security-tradeoffs.md 2.3)
   ```
@@ -688,9 +688,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   prints a second warning, whatever globals the compositor offers:
 
   ```
-  flatnix-run: warning: allowUserNamespaces: the compositor has no Wayland
-  security context; a compromised app can hide or forge its app ID towards
-  compositors that identify clients by /.flatpak-info; set
+  flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has
+  no Wayland security context; a compromised app can hide or forge its app
+  ID towards compositors that identify clients by /.flatpak-info; set
   wayland.securityContext = "require" to refuse
   ```
 
