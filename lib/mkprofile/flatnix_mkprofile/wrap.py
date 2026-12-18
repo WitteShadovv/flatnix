@@ -2571,7 +2571,9 @@ class Plan:
         if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
         _wayland, x11, fallback = x11_grants(ctx)
-        network = ctx.shares.allows_unconditionally("network")
+        # the network at some launch: a `--share-if=network:<cond>` whose
+        # condition can hold counts too (report only, never a grant)
+        network = ctx.shares.may_allow("network")
         x11_kept = x11 == "always" and not fallback
         withheld_net = policy != "flatpak" and network and not x11_kept
         g.x11 = {

@@ -1495,11 +1495,11 @@ class EnvAndPaths(unittest.TestCase):
         report.json. Without the flag there is no such line."""
         from flatnix_mkprofile.cli import cmd_report
 
-        def run(host):
+        def run(host, spawn=None):
             with tempfile.TemporaryDirectory() as d:
                 out = os.path.join(d, "out")
                 attrs = os.path.join(d, "attrs.json")
-                flatnix = {"report": [], "spawn": None, "database": None, "sections": []}
+                flatnix = {"report": [], "spawn": spawn, "database": None, "sections": []}
                 if host is not None:
                     flatnix["host"] = host
                 with open(attrs, "w", encoding="utf-8") as f:
@@ -1531,6 +1531,16 @@ class EnvAndPaths(unittest.TestCase):
         for host in (None, {}, {"landlockOldKernel": None}):
             txt, rep = run(host)
             self.assertNotIn("configured kernel", txt, host)
+        # with Spawn: the host CHECK first, then the `Spawn:` line
+        # (interfaces.md 5.4), then one blank line before the apps
+        txt, _rep = run({"landlockOldKernel": "6.6.164"}, spawn={"status": "on"})
+        head = txt.splitlines()
+        self.assertTrue(head[0].startswith("CHECK: configured kernel 6.6.164"), head)
+        self.assertTrue(head[1].startswith("Spawn: "), head)
+        self.assertEqual(head[2], "", head)
+        # without Spawn and without a database, the blank line still follows
+        txt, _rep = run({"landlockOldKernel": "6.6.164"})
+        self.assertEqual(txt.splitlines()[1:2], [""], txt)
 
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
@@ -2830,6 +2840,43 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertTrue(got[0].startswith("CHECK: landlock = off with the network"))
         self.assertEqual(lines(["--socket=wayland"], "off", "flatpak"), [])
+
+    def test_conditional_network_report(self):
+        """A conditional network grant counts as the network for the report
+        whenever its condition can hold at launch (the launcher's
+        compute_allowed): `true`, `has-wayland`, `!has-wayland`, `!false`.
+        One that never holds (`false`, `!true`) does not."""
+        from flatnix_mkprofile.cli import x11_flags
+
+        def build(cond, x11):
+            perms = ["--socket=wayland", "--socket=x11", f"--share-if=network:{cond}"]
+            ov = {"replacePermissions": True, "permissions": perms, "landlock": "off", "x11": x11}
+            g, _l, _p = self.build(overrides={"fake": ov})
+            return g
+
+        def lines(g):
+            gd = {"x11": g.x11, "landlock": g.landlock}
+            return [ln for ln in x11_flags(gd) if "landlock = off" in ln]
+
+        for cond in ("true", "has-wayland", "!has-wayland", "!false"):
+            g = build(cond, "flatpak")
+            self.assertIs(g.x11["network"], True, cond)
+            self.assertIs(g.x11["withNetwork"], True, cond)
+            got = lines(g)
+            self.assertEqual(len(got), 1, (cond, got))
+            self.assertTrue(got[0].startswith("CHECK: landlock = off with the network"), got)
+            g = build(cond, "deny")
+            self.assertIs(g.x11["withheldWithNetwork"], True, cond)
+            got = lines(g)
+            self.assertEqual(len(got), 1, (cond, got))
+            self.assertTrue(got[0].startswith("CHECK: X11 withheld, but landlock = off"), got)
+        for cond in ("false", "!true"):
+            for x11 in ("flatpak", "deny"):
+                g = build(cond, x11)
+                self.assertIs(g.x11["network"], False, (cond, x11))
+                self.assertFalse(g.x11["withNetwork"], (cond, x11))
+                self.assertFalse(g.x11["withheldWithNetwork"], (cond, x11))
+                self.assertEqual(lines(g), [], (cond, x11))
 
     def test_no_toolkit_settings(self):
         """The policy adds no per-toolkit variables or arguments and no
