@@ -449,6 +449,7 @@ let
   selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
   claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
   fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
+  fhsSpawnNoneApps = glue.fhsSpawnNoneApps hookedPackages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
@@ -894,6 +895,7 @@ in
           32-bit programs get no GPU driver (/run/opengl-driver-32):
             ${lib.concatStringsSep ", " fhs32Apps}
         ''
+        ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
         ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
           a Flathub entry or an `apps.*` override run without any sandbox. See

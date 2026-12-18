@@ -116,6 +116,7 @@ explains the signals.
 |---|---|---|
 | `CHECK: X11 app: can read input of other X11 apps` | An app without Wayland keeps X11. | Consider a Wayland-capable alternative, or `x11 = "deny"`. |
 | `CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code` | The app declares Wayland and X11, and keeps X11 because it is an X11-only client. | If it has a Wayland backend, set `apps.<name>.x11 = "wayland-preferred"`. |
+| `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has` | The app declares Wayland and X11, and its wrapper, desktop entry or own environment selects the toolkit's X11 backend. | If the app works on Wayland without that setting, set `apps.<name>.x11 = "wayland-preferred"`; a value in its own environment can be unset with `apps.<name>.environment.<NAME> = null`. |
 | `CHECK: x11 -> fallback-x11 (<mode>)` | The X11 policy rewrote the app's X11 grant: no X11 while Wayland is available. | If the app shows no window, set `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)). |
 | `CHECK: X11 removed (<mode>)` | The same, and the build found neither Wayland window code nor X11-only evidence (or its search was incomplete), so the app may need X11. | The same. |
 | `CHECK: fallback-x11 without wayland: no display on a Wayland session` | The app declares `fallback-x11` but not Wayland, so it has no display on a Wayland session. Flatpak behaves the same. | If the app supports Wayland, grant it with `apps.<name>.permissions = [ "--socket=wayland" ]`. |
@@ -170,6 +171,7 @@ Common symptoms and the grant that usually fixes them:
 | `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up. On an X11 session started with `startx` while a second Wayland compositor runs, set `XDG_SESSION_TYPE=x11` in that session instead ([trade-off 2.1](security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
 | `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs.md#11-appsnameallowusernamespaces)). |
 | `org.freedesktop.DBus.Error.AccessDenied` for `org.freedesktop.portal.Flatpak.Spawn`, or a message that the Flatpak portal refused to spawn | The app has Spawn access `none`, the default. Set `apps.<name>.spawn = "sandbox"` for sub-sandboxes (`flatpak-spawn --sandbox`), or `"all"` if it relaunches itself, as Steam does ([The Spawn portal](configuration.md#the-spawn-portal)). |
+| The app stops at its first start with its own error that it needs "a working D-Bus session bus and flatpak-portal service" (Steam), or that `flatpak-spawn` does not work | The same cause: the app checks Spawn at start-up and gets Spawn access `none`. For Steam set `apps.steam.spawn = "all"` ([Steam](apps.md#steam)). The evaluation warning about multi-arch FHS environments with Spawn access `none` names such apps before the first start. If Spawn is off (`spawn.available = false`), turn it on first ([spawn.md §2.4](spawn.md#24-mode-a-next-to-a-system-flatpak)). |
 
 If none of this helps, open an issue with the
 [bug report template](../.github/ISSUE_TEMPLATE/bug_report.md).
@@ -397,7 +399,10 @@ are built in this order:
 
 The command uses the launcher's own code, so a broken override file fails
 here as it fails a launch, and restrictions taken from Flatpak's files are
-listed on stderr.
+listed on stderr. Grants in those files are not applied; the command lists
+them after the permissions, as comments under `# Not applied: grants in
+Flatpak override files`, and a launch names them in one warning
+([security-tradeoffs.md 4.6](security-tradeoffs.md#46-flatpak-override-files-restrictions-only-fail-closed)).
 
 `flatnix-run --file-access <path> <appId>` answers like
 `flatpak info --file-access`: `hidden`, `read-only` or `read-write` for a

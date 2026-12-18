@@ -217,7 +217,7 @@
     },
     "com.epicgames.launcher": {
       "attr": "epic-games-launcher",
-      "mapping": "curated",
+      "mapping": "alias",
       "unfree": true,
       "why": "nixpkgs runs the Windows launcher with GE-Proton, as the Flathub app does with Wine"
     },

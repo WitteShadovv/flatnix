@@ -85,6 +85,41 @@ def _norm_prog(name):
     return n
 
 
+def _compact(name):
+    """A program name without word separators: orca-slicer and OrcaSlicer,
+    epic-games-launcher and EpicGamesLauncher are the same name."""
+    return re.sub(r"[-_.]", "", name)
+
+
+def _prog_forms(name):
+    n = _norm_prog(name)
+    base = (name or "").rsplit("/", 1)[-1].lower().lstrip(".")
+    return {n, _compact(n), _compact(base)} - {""}
+
+
+_RELEASE_LINE = re.compile(r"[0-9](?:[0-9A-Za-z.+~_-]*[0-9])?[-_.+~]?([A-Za-z]+)")
+
+
+def release_line(version):
+    """The release line a version string ends with (153.9.0esr -> esr,
+    1.0-beta -> beta), lower case, or None."""
+    m = _RELEASE_LINE.fullmatch(version or "")
+    return m.group(1).lower() if m else None
+
+
+def alias_keys(pname, version, desktop_ids, programs):
+    """The curated alias lookups of a group, in order (architecture.md 5.2
+    step 4): `<pname>@<release line>` (thunderbird-esr has the pname of
+    thunderbird and version 153.9.0esr; '@' is in no derivation name), the
+    pname, the desktop IDs, the programs."""
+    tag = release_line(version)
+    keys = [("byPname", f"{pname}@{tag}")] if pname and tag else []
+    keys += [("byPname", pname)]
+    keys += [("byDesktopId", d) for d in desktop_ids]
+    keys += [("byBinary", n) for n in programs]
+    return list(dict.fromkeys(keys))
+
+
 def normalize_homepage(url):
     if not url or not isinstance(url, str):
         return None
@@ -232,24 +267,33 @@ class Database:
                 return True
         return False
 
-    def corroborated(self, app_id, names):
+    def corroborated(self, app_id, names, homepage=None):
         """A Flathub match by desktop/metainfo ID is only adopted when the
-        package's own program names agree with the Flathub app (its command,
-        the binaries the index lists for it, or the last ID component). The
-        IDs alone are chosen by the package: without this, any package that
+        package agrees with the Flathub app in a second signal: one of its
+        program names is the app's command, a binary the index lists for
+        it, or the last ID component (word separators aside: orca-slicer
+        is OrcaSlicer), or its meta.homepage is the app's homepage. The IDs
+        alone are chosen by the package: without this, any package that
         ships e.g. com.visualstudio.code.desktop would get that app's
         identity and grants."""
-        want = {_norm_prog(n) for n in names if n}
-        want.discard("")
+        home = normalize_homepage(homepage)
+        if home and home == normalize_homepage(
+            ((self.index.get("apps") or {}).get(app_id) or {}).get("homepage")
+        ):
+            return True
+        want = set()
+        for n in names:
+            if n:
+                want |= _prog_forms(n)
         if not want:
             return False
         e = self.perms.get(app_id) or {}
-        have = {_norm_prog(app_id.rsplit(".", 1)[-1]), _norm_prog(app_id)}
+        have = _prog_forms(app_id.rsplit(".", 1)[-1]) | {_norm_prog(app_id)}
         if e.get("command"):
-            have.add(_norm_prog(e["command"]))
+            have |= _prog_forms(e["command"])
         for b, apps in (self.index.get("byBinary") or {}).items():
             if app_id in (apps or []):
-                have.add(_norm_prog(b))
+                have |= _prog_forms(b)
         return bool(want & have)
 
     # -- heuristic indices ---------------------------------------------------
@@ -440,8 +484,8 @@ def _resolve(
     def ok(found, original=None):
         if program_names is None:
             return True
-        if db.corroborated(found, program_names) or (
-            original and db.corroborated(original, program_names)
+        if db.corroborated(found, program_names, homepage) or (
+            original and db.corroborated(original, program_names, homepage)
         ):
             return True
         uncorroborated.add(found)

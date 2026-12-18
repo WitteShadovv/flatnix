@@ -292,15 +292,27 @@ def x11_flags(g):
     elif action == "kept-x11-client":
         # wayland-only.md 2.6: positive X11-only evidence
         x11 = (x.get("detection") or {}).get("x11") or {}
-        out.append(
-            "CHECK: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
-            " code: the app declared X11 next to Wayland and keeps X11"
-            ' (its profile gets x11 = "flatpak" instead of {}),'
-            " which can read input of other X11 apps; if it has a Wayland"
-            ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
-                x11.get("program") or "a program", x11.get("symbol") or "?", mode
+        if x11.get("setting"):
+            # a wrapper forces an X11 backend
+            out.append(
+                "CHECK: X11 kept: {} sets {}, which selects X11 whatever Wayland"
+                " code the app has: the app declared X11 next to Wayland and keeps"
+                ' X11 (its profile gets x11 = "flatpak" instead of {}), which can'
+                " read input of other X11 apps; if it works on Wayland without that"
+                ' setting, set apps.<name>.x11 = "wayland-preferred"'.format(
+                    x11.get("program") or "the app's environment", x11["setting"], mode
+                )
             )
-        )
+        else:
+            out.append(
+                "CHECK: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
+                " code: the app declared X11 next to Wayland and keeps X11"
+                ' (its profile gets x11 = "flatpak" instead of {}),'
+                " which can read input of other X11 apps; if it has a Wayland"
+                ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
+                    x11.get("program") or "a program", x11.get("symbol") or "?", mode
+                )
+            )
     elif action == "fallback":
         # The app declared X11 next to Wayland, which in Flatpak terms means
         # it needs X11 even on Wayland; a toolkit without a Wayland backend
@@ -442,6 +454,7 @@ GROUP_KEYS = (
     "eol",
     "userHomeGrants",
     "runtimeDirGrants",
+    "overrideDirGrants",
     "innerSandboxDisabled",
     "innerSandbox",
     "chromiumKind",
@@ -596,6 +609,37 @@ def host_lines(host):
         ' apps with landlock = "require" or with x11 = "deny" and the network'
         " refuse to start"
     ]
+
+
+def runtime_override_lines(on, rows):
+    """The report's lines for `runtimeOverrides` (security-tradeoffs.md
+    4.7), a global option: none while it is off. On: a NOTE that files
+    read at launch can grant past what the report shows, and the wrapped
+    apps whose writable grants reach the user's override directory, which
+    could plant such a file."""
+    if not on:
+        return []
+    lines = [
+        "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
+        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " at launch, including grants flatnix never takes from Flathub"
+        " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
+        " check an app's effective ones with flatnix-run --show-permissions <appId>"
+    ]
+    planters = [
+        (r["pname"] or r["package"], g["appId"], g["overrideDirGrants"])
+        for r in rows
+        if r["decision"] == "wrapped"
+        for g in r["groups"]
+        if g.get("overrideDirGrants") and not g.get("passthrough")
+    ]
+    if planters:
+        lines.append(
+            "CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides (or a directory"
+            " above it) and so plant a file there that grants them more at their next launch:"
+        )
+        lines += ["    {!s:<40} {!s:<40} {}".format(p, a, " ".join(gr)) for p, a, gr in planters]
+    return lines
 
 
 def spawn_header(spawn):
@@ -1155,6 +1199,8 @@ def cmd_report(argv):
     shim = attrs["flatnix"].get("flatpakShim")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
+    # options.runtimeOverrides of the configuration (security-tradeoffs.md 4.7)
+    runtime_overrides = bool(attrs["flatnix"].get("runtimeOverrides"))
     out = attrs["outputs"]["out"]
     # the exported reference graph, as Plan keeps it (path -> references)
     graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
@@ -1265,6 +1311,7 @@ def cmd_report(argv):
                 "host": host,
                 "flatpakShim": shim,
                 "database": database_json(database),
+                "runtimeOverrides": runtime_overrides,
                 "packages": rows,
                 "broadGrants": broad,
                 "userHomeGrants": user_home,
@@ -1283,7 +1330,9 @@ def cmd_report(argv):
         if spawn is not None:
             f.write(spawn_header(spawn) + "\n")
         f.write("".join(x + "\n" for x in database_lines(database)))
-        if spawn is not None or database or hlines:
+        rlines = runtime_override_lines(runtime_overrides, rows)
+        f.write("".join(x + "\n" for x in rlines))
+        if spawn is not None or database or hlines or rlines:
             f.write("\n")
         for r in rows:
             f.write("".join(x + "\n" for x in _row_lines(r, spawn, shim)))

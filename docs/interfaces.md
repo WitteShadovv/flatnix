@@ -315,6 +315,8 @@ zypak and FHS mode add.
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added, host and host-root
                                        // included: [{ grant, option }]
+      "overrideDirGrants": [],         // read-write grants and extraBinds that reach $XDG_DATA_HOME/flatnix/overrides
+                                       // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "hostTheming": true,             // options.hostTheming of the profile (null for passthrough groups)
       "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
@@ -341,9 +343,12 @@ zypak and FHS mode add.
           "evidence": "gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped -> gtk4-4.24.1/lib/libgtk-4.so.1.2400.1",
           "programs": ["bin/gnome-text-editor"],  // what was searched
           "complete": true,            // false: a bound of the Wayland search left something out (X11 removed)
-          "x11": null                  // X11-only evidence (action kept-x11-client), searched only after a complete
-                                       // search found no Wayland window code: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
-                                       //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication"}
+          "x11": null                  // X11-only evidence (action kept-x11-client): a wrapper that forces an X11
+                                       // backend, whatever the search found: {"evidence": "bin/ppsspp -> ppsspp-sdl-1.20.4/share/ppsspp/bin/PPSSPPSDL",
+                                       //  "program": "bin/ppsspp", "symbol": null, "setting": "SDL_VIDEODRIVER=x11"};
+                                       // else, only after a complete search found no Wayland window code, an X11
+                                       // connection call: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
+                                       //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication", "setting": null}
         },
         "userGranted": false,          // the rewritten or denied X11 came from apps.<name>.permissions
         "network": false,              // shared=network unconditionally; with landlock = off the report marks it (CHECK)
@@ -719,6 +724,7 @@ Top-level keys of `report.json`:
 | `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
 | `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
+| `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the `Spawn:` and database lines, then a `CHECK` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |

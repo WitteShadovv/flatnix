@@ -674,6 +674,26 @@ let
         > $out/share/applications/io.example.FakeFhsPlain.desktop
     '';
   };
+  # A launcher named by its absolute path (`$out/bin/<name>`, the package's
+  # own bubblewrap script) in its desktop entry, D-Bus service and user
+  # unit, as nixpkgs packages write it in extraInstallCommands: each must
+  # run the launcher's init script, not the bubblewrap script, which is
+  # not in the sandbox.
+  fakeFhsAbs = pkgs.buildFHSEnv {
+    name = "fake-fhs-abs";
+    runScript = pkgs.writeShellScript "fake-fhs-abs-run" ''exec "$@"'';
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications $out/share/dbus-1/services $out/share/systemd/user
+      printf '[Desktop Entry]\nType=Application\nName=abs\nExec=%s %%U\nActions=new;\n[Desktop Action new]\nName=new\nExec=env A=1 %s --new\n' \
+        "$out/bin/fake-fhs-abs" "$out/bin/fake-fhs-abs" \
+        > $out/share/applications/io.example.FakeFhsAbs.desktop
+      printf '[D-BUS Service]\nName=io.example.FakeFhsAbs\nExec=%s --gapplication-service\n' \
+        "$out/bin/fake-fhs-abs" > $out/share/dbus-1/services/io.example.FakeFhsAbs.service
+      printf '[Service]\nType=simple\nExecStart=%s --daemon\n' \
+        "$out/bin/fake-fhs-abs" > $out/share/systemd/user/io.example.FakeFhsAbs.service
+    '';
+  };
+  fakeFhsAbsSpec = (w fakeFhsAbs).flatnixSpec.fhsEnv;
   # Two launchers (bubblewrap scripts) that share one FHS root but run
   # different programs (runScripts): each must run its own.
   fakeFhsTwoB = pkgs.buildFHSEnv {
@@ -1022,6 +1042,49 @@ let
         + desktop {
           id = "io.example.X11BinNamed";
           exec = "fake-x11binnamed";
+        }
+      );
+  # Wrappers around fakeXdgWin's program (Wayland window code) that select
+  # a toolkit's display backend: one that sets SDL_VIDEODRIVER=x11 (a
+  # script, as nixpkgs' ppsspp does) and one that sets QT_QPA_PLATFORM=xcb
+  # (a binary wrapper) force X11 whatever Wayland code the program has;
+  # an X11 default the environment can override (--set-default) and a list
+  # that names Wayland too do not
+  x11BackendWrap =
+    name: id: wrapper: args:
+    pkgs.runCommand "${name}-1.0" { nativeBuildInputs = [ wrapper ]; } (
+      ''
+        mkdir -p $out/bin
+        makeWrapper ${fakeXdgWin}/libexec/fake-xdgwin $out/bin/${name} ${args}
+      ''
+      + desktop {
+        inherit id;
+        exec = name;
+      }
+    );
+  fakeX11Forced =
+    x11BackendWrap "fake-x11forced" "io.example.X11Forced" pkgs.makeWrapper
+      "--set SDL_VIDEODRIVER x11";
+  fakeX11ForcedBin =
+    x11BackendWrap "fake-x11forcedbin" "io.example.X11ForcedBin" pkgs.makeBinaryWrapper
+      "--set QT_QPA_PLATFORM xcb";
+  fakeX11DefaultOnly =
+    x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
+      "--set-default GDK_BACKEND x11";
+  fakeX11OrWayland =
+    x11BackendWrap "fake-x11orwayland" "io.example.X11OrWayland" pkgs.makeWrapper
+      "--set SDL_VIDEODRIVER wayland,x11";
+  # ... and a desktop entry whose Exec line sets it with `env`
+  fakeX11ExecEnv =
+    pkgs.runCommand "fake-x11execenv-1.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+      (
+        ''
+          mkdir -p $out/bin
+          makeWrapper ${fakeXdgWin}/libexec/fake-xdgwin $out/bin/fake-x11execenv
+        ''
+        + desktop {
+          id = "io.example.X11ExecEnv";
+          exec = "env SDL_VIDEODRIVER=x11 fake-x11execenv";
         }
       );
   fakeDlopenWin = smallProg {
@@ -1683,8 +1746,10 @@ let
       pkgs.runCommand "flatnix-mkprofile-unit"
         { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ]; }
         ''
+          # the real database directory (flathub-permissions.json and the
+          # desktop-ID index next to it) and the curated aliases
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
-            ${../../db/flathub-permissions.json} 2>&1 | tee $out
+            ${../../db}/flathub-permissions.json ${../data/aliases.json} 2>&1 | tee $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
@@ -2123,6 +2188,38 @@ let
         jq -e '.errors == []' ${l}/launchers.json
         touch $out
       '';
+
+    # A launcher named by its absolute path ($out/bin/<name>) in the
+    # package's desktop entry, D-Bus service and user unit: the default
+    # command and every rewritten Exec run the launcher's init script; the
+    # package's own bubblewrap script is outside the sandbox.
+    fhs-absolute-exec =
+      let
+        l = fakeFhsAbsSpec.launchers;
+        own = "${fakeFhsAbs}/bin/fake-fhs-abs";
+      in
+      check "fhs-absolute-exec" (w fakeFhsAbs) fakeFhsAbs {
+        decision = "wrapped";
+        groups."io.example.FakeFhsAbs" = {
+          method = "own-id";
+          defaultCommand = [ "${l}/bin/fake-fhs-abs" ];
+          closureExcludes = [ "${pkgs.bubblewrap}" ];
+        };
+        fileContains = {
+          "share/applications/io.example.FakeFhsAbs.desktop" = [
+            "-- ${l}/bin/fake-fhs-abs @@u %U @@"
+            "-- env A=1 ${l}/bin/fake-fhs-abs --new"
+          ];
+          "share/dbus-1/services/io.example.FakeFhsAbs.service" =
+            "-- ${l}/bin/fake-fhs-abs --gapplication-service";
+          "share/systemd/user/io.example.FakeFhsAbs.service" = "-- ${l}/bin/fake-fhs-abs --daemon";
+        };
+        fileLacks = {
+          "share/applications/io.example.FakeFhsAbs.desktop" = own;
+          "share/dbus-1/services/io.example.FakeFhsAbs.service" = own;
+          "share/systemd/user/io.example.FakeFhsAbs.service" = own;
+        };
+      };
 
     # F4: a launcher whose program cannot be found fails the build, naming
     # the package, the launcher and what to do
@@ -2790,6 +2887,167 @@ let
             };
           };
         };
+    # A wrapper that forces an X11 backend (SDL_VIDEODRIVER=x11): X11 kept
+    # although the program it runs has Wayland window code
+    x11-detect-forced = check "x11-detect-forced" (wxWrap fakeX11Forced { }) fakeX11Forced {
+      decision = "wrapped";
+      groups."io.example.X11Forced" = {
+        context.sockets = [
+          "wayland"
+          "x11"
+        ];
+        options.x11 = "flatpak";
+        x11 = {
+          mode = "wayland-preferred";
+          effective = "flatpak";
+          action = "kept-x11-client";
+          detection = {
+            found = true;
+            x11 = {
+              evidence = "bin/fake-x11forced -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+              program = "bin/fake-x11forced";
+              setting = "SDL_VIDEODRIVER=x11";
+            };
+          };
+        };
+      };
+    };
+    # ... also set by a binary wrapper (QT_QPA_PLATFORM=xcb)
+    x11-detect-forced-binwrapper =
+      check "x11-detect-forced-binwrapper" (wxWrap fakeX11ForcedBin { }) fakeX11ForcedBin
+        {
+          decision = "wrapped";
+          groups."io.example.X11ForcedBin" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11forcedbin -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = "bin/fake-x11forcedbin";
+                setting = "QT_QPA_PLATFORM=xcb";
+              };
+            };
+          };
+        };
+    # ... but not an X11 default (--set-default: the session's environment
+    # decides) or a list that names Wayland as well
+    x11-detect-forced-default =
+      check "x11-detect-forced-default" (wxWrap fakeX11DefaultOnly { }) fakeX11DefaultOnly
+        {
+          decision = "wrapped";
+          groups."io.example.X11Default" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
+    x11-detect-forced-list =
+      check "x11-detect-forced-list" (wxWrap fakeX11OrWayland { }) fakeX11OrWayland
+        {
+          decision = "wrapped";
+          groups."io.example.X11OrWayland" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
+    # The app's own environment (Flathub's `--env`, apps.<name>.permissions)
+    # forces it as well; a wrapper's default leaves that value in place
+    x11-detect-forced-env =
+      check "x11-detect-forced-env"
+        (wxWrap fakeXdgWin {
+          permissions = [
+            "--socket=wayland"
+            "--socket=x11"
+            "--env=GDK_BACKEND=x11"
+          ];
+        })
+        fakeXdgWin
+        {
+          decision = "wrapped";
+          groups."org.flatnix.fake-xdgwin" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection = {
+                found = true;
+                x11 = {
+                  evidence = "bin/fake-xdgwin -> libexec/fake-xdgwin";
+                  program = null;
+                  setting = "GDK_BACKEND=x11";
+                };
+              };
+            };
+          };
+        };
+    x11-detect-forced-env-default =
+      check "x11-detect-forced-env-default"
+        (wxWrap fakeX11DefaultOnly {
+          permissions = [
+            "--socket=wayland"
+            "--socket=x11"
+            "--env=GDK_BACKEND=x11"
+          ];
+        })
+        fakeX11DefaultOnly
+        {
+          decision = "wrapped";
+          groups."io.example.X11Default" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11default -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = null;
+                setting = "GDK_BACKEND=x11";
+              };
+            };
+          };
+        };
+    x11-detect-forced-exec-env =
+      check "x11-detect-forced-exec-env" (wxWrap fakeX11ExecEnv { }) fakeX11ExecEnv
+        {
+          decision = "wrapped";
+          groups."io.example.X11ExecEnv" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11execenv -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = "share/applications/io.example.X11ExecEnv.desktop";
+                setting = "SDL_VIDEODRIVER=x11";
+              };
+            };
+          };
+        };
     x11-detect-incomplete = check "x11-detect-incomplete" (wxWrap fakeX11Deep { }) fakeX11Deep {
       decision = "wrapped";
       groups."io.example.X11Deep" = {
@@ -2868,12 +3126,14 @@ let
             {
               overrides = {
                 fake-x11client = wx;
+                fake-x11forced = wx;
                 fake-x11linked = wx;
                 fake-xdgwin = wx;
               };
             }
             [
               fakeX11Client
+              fakeX11Forced
               fakeX11Linked
               fakeXdgWin
             ];
@@ -2881,6 +3141,7 @@ let
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
         grep "io.example.X11Client" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Forced" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
         grep "io.example.X11Linked" ${r}/report.txt | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi

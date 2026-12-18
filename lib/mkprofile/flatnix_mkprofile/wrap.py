@@ -36,6 +36,7 @@ from .context import (
     parse_finish_args,
     refused_filesystem_reason,
     runtime_dir_grants,
+    runtime_override_dir_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -536,6 +537,37 @@ def env_prog_index(argv):
     return i if i < len(argv) else None
 
 
+def env_assignments(argv):
+    """What an `env [OPTION]... [NAME=VALUE]... PROG` argv does for PROG:
+    (it starts from an empty environment (`-i`), {name: value, or None for
+    `-u NAME`}); (False, {}) when argv[0] is not env or the program cannot
+    be determined (env_prog_index)."""
+    end = env_prog_index(argv)
+    if not end:
+        return False, {}
+    out = {}
+    clear = False
+    i = 1
+    while i < end:
+        a = argv[i]
+        if a in ("-i", "--ignore-environment", "-"):
+            clear = True
+        if a in ("-u", "--unset") and i + 1 < end:
+            out[argv[i + 1]] = None
+            i += 2
+            continue
+        if a.startswith("--unset="):
+            out[a[len("--unset=") :]] = None
+        elif a in ("-C", "--chdir"):
+            i += 2
+            continue
+        elif not a.startswith("-") and "=" in a:
+            k, _sep, v = a.partition("=")
+            out[k] = v
+        i += 1
+    return clear, out
+
+
 def field_codes(arg):
     """The field code letters in one Exec argument ("%" for "%%"). Desktops
     expand a code anywhere in an argument, not only as a whole one."""
@@ -740,6 +772,9 @@ class Item:
         self.exec_owner = None
         self.exec_prog = None
         self.exec_path = None  # resolved Exec program (store path), if any
+        # what an `env` in front of the Exec program does: (clears the
+        # environment, {name: value, None for -u}) (env_assignments)
+        self.exec_env = (False, {})
         self.kf = None
         self.qualifies = False
         self.desktop_id = None
@@ -773,6 +808,9 @@ class Group:
         self.multiarch_from = []
         self.user_home_grants = []
         self.runtime_dir_grants = []
+        # writable grants that reach the runtimeOverrides user directory
+        # (report, with runtimeOverrides on)
+        self.override_dir_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -1321,6 +1359,7 @@ class Plan:
                     argv = parse_exec(ex)
                     it.exec_prog, tgt = self.exec_target(argv)
                     it.exec_path = tgt
+                    it.exec_env = env_assignments(argv)
                     if tgt:
                         it.exec_owner = (
                             self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -2302,6 +2341,12 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
 
+    def group_version(self, g):
+        if SELF in g.owners:
+            return self.pkg.get("version") or parse_drv_name(self.pkg["name"])[1]
+        owner = sorted(o for o in g.owners if o != SELF)[0]
+        return parse_drv_name(store_name(owner))[1]
+
     def spawn_access_per_app(self, g):
         """Whether an apps.<key>.spawn of the group is set (the report marks
         only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
@@ -2394,10 +2439,11 @@ class Plan:
             exec_names = [
                 os.path.basename(it.exec_prog) for it in g.desktops + g.autostart if it.exec_prog
             ]
-            alias_keys = (
-                [("byPname", pname)]
-                + [("byDesktopId", d) for d in desktop_ids]
-                + [("byBinary", n) for n in exec_names + [b.name for b in g.bins]]
+            alias_keys = appid_mod.alias_keys(
+                pname,
+                self.group_version(g),
+                desktop_ids,
+                exec_names + [b.name for b in g.bins],
             )
             names = (
                 [appid_mod.strip_desktop(d) for d in desktop_ids]
@@ -2747,6 +2793,11 @@ class Plan:
             for fs, opt in runtime_dir.items()
             if fs in still
         ] + [{"grant": src, "option": opt} for src, opt in runtime_dir_binds]
+        # ... and the writable grants with which the app could plant a
+        # runtime override file (security-tradeoffs.md 4.7)
+        g.override_dir_grants = runtime_override_dir_grants(
+            ctx, [b["src"] for b in extra_binds if b["mode"] == "rw"]
+        )
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
     def check_broad_grants(self, g, entries):
@@ -2826,18 +2877,40 @@ class Plan:
             raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
         return val
 
-    def wayland_client(self, g):
+    def wayland_client(self, g, env=None):
         """docs/wayland-only.md 2.6: whether a program of the group can open
         a Wayland window (component.ExecScanner.wayland_window over its bins
-        and the Exec targets of its entries), and, only when that search
-        found none and was complete, whether one of them is an X11 client
-        (ExecScanner.x11_client), with the evidence."""
+        and the Exec targets of its entries), and the X11-only evidence:
+        an X11 backend that the app's environment `env` (the context's) or
+        a wrapper forces (ExecScanner.x11_forced), whatever that search
+        found; else, only when it found none and was
+        complete, whether one of them is an X11 client
+        (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
         chain, complete = self.scanner.wayland_window(progs)
         name = self.program_name
 
         x11 = None
-        if chain is None and complete:
+        forced = self.scanner.x11_forced(progs, env)
+        # ... or an `env NAME=value` in front of an entry's Exec program
+        for it in g.desktops + g.autostart:
+            if forced is not None:
+                break
+            clear, assigns = it.exec_env
+            if it.exec_path and assigns:
+                base = {} if clear else (env or {})
+                forced = self.scanner.x11_forced(
+                    [it.exec_path], {**base, **assigns}, source=it.path
+                )
+        if forced is not None:
+            path, setter, var, value = forced
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                # None: the app's own environment
+                "program": name(setter) if setter else None,
+                "setting": f"{var}={value}",
+            }
+        elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
             if hit is not None:
                 x11 = {
@@ -2911,8 +2984,9 @@ class Plan:
         no `apps.<name>.x11` sets, an app keeps its X11 only on positive
         evidence (2.6): no program of it can open a Wayland window (a
         complete search) and one of them is an X11 client; its profile then
-        gets `flatpak`. Every other case loses X11 as without the
-        detection (fail-closed)."""
+        gets `flatpak`. So does an app whose wrapper forces an X11 backend
+        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. Every
+        other case loses X11 as without the detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -2930,7 +3004,7 @@ class Plan:
             and not any(ent.get("x11") is not None for _k, ent in entries)
             and x11_fallback_applies(ctx)
         ):
-            client = self.wayland_client(g)
+            client = self.wayland_client(g, ctx.env)
             if client["x11"] is not None:
                 policy = "flatpak"  # X11 as declared, also at launch
         action = apply_x11_policy(ctx, policy)
@@ -3543,7 +3617,7 @@ class Plan:
 
     def resolve_prog(self, prog, g, path):
         if prog.startswith("/"):
-            return prog
+            return self.own_program(g, prog)
         if "/" in prog:
             return None
         if prog in getattr(g, "binaries", {}):
@@ -3642,7 +3716,11 @@ class Plan:
                     self.add_remove(it.output, it.rel)
                     g.removed_services.append(it.name)
                     continue
-                kf.set_raw("D-BUS Service", "Exec", f"{launcher} --profile {P} -- {raw}")
+                kf.set_raw(
+                    "D-BUS Service",
+                    "Exec",
+                    f"{launcher} --profile {P} -- {self.own_exec_line(g, raw)}",
+                )
                 sd = kf.get("D-BUS Service", "SystemdService")
                 if sd and sd not in g.rewritten_units:
                     kf.remove("D-BUS Service", "SystemdService")
@@ -3693,14 +3771,48 @@ class Plan:
             roots |= self.self_roots
         return roots
 
+    def own_program(self, g, prog):
+        """The program the sandbox runs for `prog`, the program word of an
+        Exec line: a bare name of one of the group's bins is its original
+        executable (`command.binaries`). In FHS mode a path whose target is
+        one of the package's bubblewrap scripts (`$out/bin/<name>`, as
+        packages write it into their own desktop entries) is that
+        launcher's init script: the bubblewrap script is not in the
+        sandbox. Anything else is left as it is."""
+        if "/" not in prog:
+            return g.binaries.get(prog, prog)
+        if prog.startswith("/") and self.is_fhs_group(g):
+            return self.fhs_inits.get(os.path.realpath(prog), prog)
+        return prog
+
+    def own_exec_line(self, g, line):
+        """An unparsed command line (D-Bus service Exec=, unit Exec*=) with
+        its program word, also behind an `env` prefix, replaced as
+        own_program() does, in FHS mode only: there the package's bin/
+        directory is not on command.path and its bubblewrap scripts are
+        not in the sandbox. Quoted or escaped program words are left as
+        they are."""
+        if not self.is_fhs_group(g):
+            return line
+        parts = re.split(r"(\s+)", line)
+        words = parts[::2]
+        i0 = env_prog_index(words)
+        if i0 is None or i0 >= len(words) or not words[i0]:
+            return line
+        new = self.own_program(g, words[i0])
+        if new == words[i0] or not STORE_PATH_RE.match(store_root(new) or ""):
+            return line
+        parts[2 * i0] = new
+        return "".join(parts)
+
     def launcher_argv(self, g, argv, file_forwarding=True):
         """argv of an Exec line routed through the launcher; the program
         (also behind an `env` prefix) is resolved to the group's original
-        executable when it names one of its bins."""
+        executable when it names one of its bins (own_program)."""
         argv = list(argv)
         i0 = env_prog_index(argv) or 0
-        if i0 < len(argv) and "/" not in argv[i0] and argv[i0] in g.binaries:
-            argv[i0] = g.binaries[argv[i0]]
+        if i0 < len(argv):
+            argv[i0] = self.own_program(g, argv[i0])
         new = [self.launcher, "--profile", g.profile_path]
         if file_forwarding:
             new.append("--file-forwarding")
@@ -4274,6 +4386,7 @@ class Plan:
                             parts = rest.split(None, 2)
                             rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
                             prefix = prefix.replace("@", "")
+                        rest = self.own_exec_line(g, rest)
                         v = f"{prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
                         changed = True
                 out.append(f"{k}={v}")
@@ -4787,6 +4900,9 @@ class Plan:
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
+                # writable grants that reach $XDG_DATA_HOME/flatnix/overrides
+                # (the report lists them while runtimeOverrides is on)
+                "overrideDirGrants": [] if g.passthrough else list(g.override_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),

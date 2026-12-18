@@ -60,6 +60,7 @@ running as your user are trusted.
   - [4.8 Permission changes on update: shown, not prompted](#48-permission-changes-on-update-shown-not-prompted)
   - [4.9 Grants of names that share a desktop shell's connection are narrowed](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)
   - [4.10 Apps that Flathub rebased: the package's ID wins](#410-apps-that-flathub-rebased-the-packages-id-wins)
+  - [4.11 A Flathub ID the package ships: what corroborates it](#411-a-flathub-id-the-package-ships-what-corroborates-it)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -106,6 +107,7 @@ Options are under `security.flatnix`.
 | permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | app ID of an app that Flathub rebased | the ID the package ships | `apps.<name>.appId` | [4.10](#410-apps-that-flathub-rebased-the-packages-id-wins) |
+| a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
@@ -780,16 +782,22 @@ Options are under `security.flatnix`.
 - **What.** With the default `x11 = "wayland-preferred"`, an app that
   declares Wayland gets no X11 while the session has a Wayland display:
   its `x11` grant becomes `fallback-x11`. It keeps its declared X11 only
-  when the build shows that it is an X11-only client: a complete search of
-  what it runs finds no Wayland window code, and finds an imported X11
-  connection call. Every unclear case loses X11. The policy never adds a
-  grant, and apps that declare only X11 keep it.
+  when the build shows that it needs X11: either a complete search of
+  what it runs finds no Wayland window code and finds an imported X11
+  connection call, or its own environment, its desktop entry's `Exec`
+  line or a wrapper it runs sets a toolkit's backend variable to X11 only
+  (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+  `ELECTRON_OZONE_PLATFORM_HINT=x11`). Every unclear case loses X11. The
+  policy never adds a grant, and apps that declare only X11 keep it.
 - **Why.** X11 gives an app the input and windows of every other X11
   client on the same server, including every app that runs on Xwayland.
   It can log their keystrokes, read their windows and inject input.
 - **Risk.** Security: keeping X11 for an X11-only client is not a
   boundary. A package that declares X11 and ships an X11-only program keeps
-  the X11 it declared, as under Flatpak. For an app that shares the
+  the X11 it declared, as under Flatpak. The same holds for a package or
+  a Flathub manifest that sets a backend variable to X11: the app keeps
+  the X11 it declared even if it carries Wayland code, and even if the
+  variable belongs to a toolkit it does not use. For an app that shares the
   network, withholding X11 holds only while Landlock's abstract-socket
   scope applies (1.2): Linux 6.12 or later, Landlock in `lsm=`, and a
   `bwrap` that is not setuid. Without it the X server's abstract socket
@@ -803,8 +811,9 @@ Options are under `security.flatnix`.
   `x11` that the build shows to be X11-only clients. Breakage: an app that
   declares Wayland but needs X11 has no window on a Wayland session.
   Examples are Java apps, Python apps with Tk, the Steam client, apps that
-  select X11 in their own environment, and toolkits or native libraries
-  downloaded at run time. Launch environment: "the session has a Wayland
+  select X11 in their own code or only as a default that the session's
+  environment can override, and toolkits or native libraries downloaded at
+  run time. Launch environment: "the session has a Wayland
   display" is Flatpak's test of `$WAYLAND_DISPLAY` (`wayland-0` when
   unset). An app started from an environment without the session's
   `WAYLAND_DISPLAY`, such as a D-Bus or systemd activation environment
@@ -815,7 +824,11 @@ Options are under `security.flatnix`.
   apps get X11 on a Wayland session under Flatpak. Under this policy the
   908 X11-only apps still do, plus those of the 233 apps with `wayland` and
   `x11` (without `fallback-x11`) that the build shows to be X11-only
-  clients. With `x11 = "deny"` none do; apps with the network then need
+  clients or forced to X11. Two of the 233 force X11 in their Flathub
+  `environment` (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`);
+  in nixpkgs a349d4b, the wrappers of ppsspp (`SDL_VIDEODRIVER=x11`) and
+  viber (`QT_QPA_PLATFORM=xcb`) and the launch script of cura-appimage
+  force it for three more. With `x11 = "deny"` none do; apps with the network then need
   Landlock (1.2). When X11 came only from `fallback-x11` while a
   `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a connection, the app
   keeps X11 and the launcher warns, naming the socket and how to import
@@ -823,7 +836,9 @@ Options are under `security.flatnix`.
   only logs this with `FLATNIX_DEBUG=1`.
 - **Who is affected.** The report marks every app whose X11 grant was
   rewritten with `CHECK: x11 -> fallback-x11` or `CHECK: X11 removed`. Apps
-  that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`.
+  that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`; the
+  `CHECK: X11 kept` line names the X11 connection call or the backend
+  setting and where it is set.
   Apps started from an activation environment without `WAYLAND_DISPLAY`
   on sway, Hyprland or another compositor that listens on `wayland-1`
   print `warning: a Wayland compositor is running (wayland-1) but
@@ -834,7 +849,12 @@ Options are under `security.flatnix`.
 - **How to decide.** Read the report. Give X11 back to an app that shows no
   window with `apps.<name>.x11 = "flatpak"`. Take it from an X11-only
   client you do not trust with `apps.<name>.x11 = "deny"`, or with
-  `"wayland-preferred"`, which overrides the detection. Set `x11 = "deny"`
+  `"wayland-preferred"`, which overrides the detection. An app kept on X11
+  by a setting in its own environment may work on Wayland without it:
+  `apps.<name>.environment.<NAME> = null` unsets it, and the detection
+  then decides as for any other app. A wrapper's value cannot be unset
+  this way: with `"wayland-preferred"` such an app has no window on a
+  Wayland session. Set `x11 = "deny"`
   globally if you run no X11 app at all.
 - **Recommended.** The default, plus `apps.<name>.x11 = "flatpak"` only for
   apps that need it (Steam, see 7.2). For apps with the network the policy
@@ -856,7 +876,10 @@ Options are under `security.flatnix`.
   Flatpak comparison; [Apps that need X11](apps.md#apps-that-need-x11);
   [wayland-only.md §2.6](wayland-only.md#26-x11-client-detection);
   [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping).
-  Checks: `vm-x11-policy`, `lib/tests/test_mkprofile.py`; `vm-landlock`
+  Checks: `vm-x11-policy`, `lib/tests/test_mkprofile.py`; `lib-tests`
+  (`x11-detect-forced*`: a wrapper script, a binary wrapper, the app's
+  environment and an `Exec` line that force an X11 backend keep X11, a
+  default or a list that names Wayland does not); `vm-landlock`
   (a network app without X11 gets `EPERM` on the X server's abstract
   socket, and the same app with `landlock = "off"` reaches it; an app
   granted X11 with the network gets only the signal scope, and X11 works;
@@ -1370,13 +1393,26 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     error next to `allowUserNamespaces`.
   - Access that `apps.<name>.spawn` sets while Spawn is off gets its own
     `CHECK` (3.2); the two lines above appear only while Spawn is on.
+  - The default can also be too narrow. A sandboxed multi-arch FHS
+    environment (`buildFHSEnv` with 32-bit libraries, the shape of Steam,
+    Lutris and Heroic in nixpkgs) whose access is `none` only
+    because neither `apps.<name>.spawn` nor `spawn.defaultAccess` set
+    another gets an evaluation warning that names it. Such game launchers
+    start their container runtime through Spawn, and Steam stops at its
+    first start without it. The warning grants nothing; setting
+    `apps.<name>.spawn` to any value, `"none"` included, silences it.
 - **Who is affected.** Steam needs `all`: the Steam Linux Runtime,
   pressure-vessel and Steam's start-up check relaunch Steam. With
   `sandbox`, a refused relaunch exits 125 with an error that names
-  `apps.<name>.spawn = "all"`. With `none` there is no such hint: the app
-  reports a D-Bus error, `org.freedesktop.DBus.Error.AccessDenied` on
-  `org.freedesktop.portal.Flatpak.Spawn`. That error means the app needs
-  `apps.<name>.spawn`. With the recommended configuration Steam's report
+  `apps.<name>.spawn = "all"`. With `none` the request stops at the
+  proxy, so the launcher cannot add a hint at run time. The app reports
+  the refusal in its own words: a D-Bus error,
+  `org.freedesktop.DBus.Error.AccessDenied` on
+  `org.freedesktop.portal.Flatpak.Spawn`, or, for Steam, a dialog that it
+  needs "a working D-Bus session bus and flatpak-portal service". Either
+  means the app needs `apps.<name>.spawn`. The evaluation warning about
+  multi-arch FHS environments (above) names Steam before its first start.
+  With the recommended configuration Steam's report
   line has the `all` `CHECK`; that is expected. Apps that call
   `flatpak-spawn --sandbox` need `sandbox`.
 - **How to decide.** Grant per app the lowest level that works.
@@ -1416,7 +1452,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `spawn.defaultAccess = "all"` gives exactly one warning and that
   `"none"` and `"sandbox"` give none. `eval-home-manager-nixos` checks that
   Home Manager inside NixOS does not repeat the NixOS warning for an
-  inherited value.
+  inherited value. `eval-warnings` checks the multi-arch FHS warning:
+  exactly one for a multi-arch FHS environment and for Steam (NixOS and
+  Home Manager), none once `apps.<name>.spawn` is set (under the pname or
+  the app ID), `spawn.defaultAccess` is not `none` or Spawn is off.
 
 ### 3.4 Chromium and Electron: `chromiumSandbox`
 
@@ -1619,7 +1658,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     nixpkgs build that flatnix sandboxes with them.
   - Flatpak binds an app ID to the remote that signed the app. flatnix
     cannot, so it adopts an ID from metainfo and desktop IDs only when the
-    package's own program names corroborate it (4.4).
+    package's own program names or homepage corroborate it (4.4, 4.11).
   - Only Flathub's stable branch is covered, not flathub-beta.
 - **Default.** The vendored snapshot of the flatnix revision you use
   (`security.flatnix.database`).
@@ -1833,8 +1872,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 ### 4.4 App IDs that only the package chose
 
 - **What.** A package names its own desktop and metainfo IDs. flatnix
-  adopts a Flathub entry only when the package's program names corroborate
-  it, and never takes a Flathub app's ID as a package's own ID. It never
+  adopts a Flathub entry only when the package's program names or homepage
+  corroborate it (4.11), and never takes a Flathub app's ID as a package's own ID. It never
   takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
   `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
   does it take one whose subtree covers a desktop shell's or compositor's
@@ -1967,19 +2006,56 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   and grant itself more.
 - **Risk.** A launch can be refused because of a file you cannot fix
   without `flatpak override --reset` or root. Grants you made in Flatseal
-  have no effect on flatnix apps.
-- **Default.** As described; no switch.
-- **Who is affected.** Users with Flatpak override files.
+  have no effect on flatnix apps. A file with grants, such as a global
+  Flatseal theme grant (`filesystems=xdg-config/gtk-3.0:ro;`), adds one
+  warning line to every launch of the apps it covers.
+- **Default.** As described; no switch. Grants are not dropped silently:
+  when the files ask for more than the launch gets, the launch prints one
+  warning, `Flatpak overrides for <appId> grant <list>; flatnix applies
+  only restrictions from these files, which an app that can write them may
+  have changed: to grant on purpose, use apps.<name>.permissions`. The list
+  names each permission, filesystem, persistent directory, bus name, USB
+  query, generic policy value (`[Policy <subsystem>]`), `[X-DConf]` key and
+  environment variable the files add, with at most ten entries and the
+  number of the others. Environment and `[X-DConf]` values are not shown.
+  Control characters, format characters such as bidirectional overrides,
+  and other characters that are not graphic are escaped (`\u{202e}`), so
+  the list shows what the file says. A filesystem grant that a broader grant
+  of the launch already gives is not named: `home` and `~/` paths under
+  `host`, `~/` paths under `home`, each at the broader grant's mode. An
+  `xdg-*` grant is named even then, because where it points is only known
+  at launch. `flatnix-run --show-permissions` lists them all after the
+  permissions, as keyfile comments under
+  `# Not applied: grants in Flatpak override files`, so that its output
+  stays a keyfile.
+- **Who is affected.** Users with Flatpak override files. Users with
+  Flatseal grants see the warning on each launch until they move the grant
+  into Nix or remove it from the file.
 - **How to decide.** Keep override files readable, and make grants in Nix.
+  A grant that the warning names and that you did not make came from an
+  app that can write the file; do not copy it into Nix.
 - **Recommended.** Check a restriction with
   `flatnix-run --show-permissions <appId>`, and make grants in
-  `apps.<name>.permissions`.
+  `apps.<name>.permissions`. To silence the warning for a grant you want
+  in Flatpak only, make it app-specific in Flatseal rather than global.
+  That helps only when the Flatpak app has a different app ID from the
+  flatnix app: when the same ID is installed both ways, its app-specific
+  file applies to the flatnix app as well, and the warning stays.
 - **Evidence.** [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-).
   Tests in `launcher/tests/run_info_cli.rs`
   (`malformed_flatpak_override_fails_closed`,
   `flatpak_override_cannot_grant_through_a_conditional`,
-  `flatpak_override_restriction_cannot_undo_the_x11_policy`) and
-  `launcher/src/context/tests.rs` (`restrict_to_never_grants_*`: no
+  `flatpak_override_restriction_cannot_undo_the_x11_policy`,
+  `flatpak_override_grants_are_named_not_applied`: the warning and the
+  list for filesystem, bus-name, permission and environment grants, none
+  for a file with restrictions only, exit 125 for a broken one;
+  `flatpak_override_grants_warning_is_capped`: ten names and the number of
+  the others in the warning, all of them in the list) and
+  `launcher/src/context/tests.rs` (`ignored_grants_names_what_restrict_to_drops`,
+  `ignored_grants_names_usb_a11y_policy_and_dconf`,
+  `ignored_grants_escapes_format_characters`,
+  `ignored_grants_skips_filesystems_a_broader_grant_gives`;
+  `restrict_to_never_grants_*`: no
   permission bit is gained for any profile, override and outcome of the
   host conditions; `restrict_to_cannot_undo_the_x11_policy`: the same with
   runtime overrides and every X11 policy). Check: `vm-strict` ("Flatpak
@@ -1995,15 +2071,52 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `flatpak override` does. It is off by default because of the risk below.
 - **Risk.** The user directory is hidden from every sandbox. But an app
   with read-write `home` or `xdg-data` can replace a parent directory and
-  plant a file there that grants itself more at its next launch.
-- **Default.** Off.
+  plant a file there that grants itself more at its next launch. This is
+  no larger than the broad grant itself: with it the app can already write
+  locations the host runs code from (4.2), such as shell start-up files
+  under `home`, or `dbus-1/services`, `systemd/user` and `applications`
+  under `xdg-data`.
+  But grants from these files are made at launch, after the build, so they
+  bypass the host-escape filter (4.3), the report and `warnBroadGrants`: a
+  file can make grants that flatnix never takes from Flathub, such as
+  write access to `xdg-config/autostart`, and nothing at build time shows
+  them.
+- **Default.** Off. When it is on, the report starts with
+  `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
+  including grants flatnix never takes from Flathub, the report shows the
+  build-time permissions, and `flatnix-run --show-permissions <appId>`
+  shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
+  apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
+  (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
+  `xdg-data/flatnix` or its `overrides`, the same directories spelled as
+  absolute paths in `/home/<user>`, `/var/home/<user>` or `/root`, the
+  directories above them (`/home`, `/var/home`, `/var`), or a read-write
+  `extraBinds` of one of them), since they can plant a file there.
+  `report.json` has `runtimeOverrides` at the top level and
+  `overrideDirGrants` per group. The `CHECK` cannot see a home directory
+  outside these places, an `$XDG_DATA_HOME` other than
+  `~/.local/share`, or a symlink that leads into the directory: these are
+  only known on the running system. It covers sandboxed GUI apps. A CLI
+  sandbox (`security.flatnix.cli`) with a read-write `binds` entry of one
+  of these directories, or started with one of them as its project, can
+  plant a file as well: the report's CLI section lists each `bind ... rw`.
 - **Who is affected.** Only users who turn it on.
 - **How to decide.** Turn it on only if no sandboxed app you distrust has
-  read-write `home` or `xdg-data`.
-- **Recommended.** Leave it off.
+  read-write `home` or `xdg-data`. With it on, the report's `CHECK` lists
+  those apps.
+- **Recommended.** Leave it off. If you turn it on, narrow every app the
+  `CHECK` lists that you do not trust (`apps.<name>.permissions = [
+  "--nofilesystem=host" "--filesystem=home:ro" ]`, plus
+  `--nofilesystem=host-root` for an app with `host-root`, or a narrower
+  grant), do not give CLI sandboxes read-write binds of these
+  directories, and check an app's effective permissions with
+  `flatnix-run --show-permissions <appId>`.
 - **Evidence.** [roadmap-v2.md §5](roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
-  "runtime overrides: a home app cannot see or write the directory").
+  "runtime overrides: a home app cannot see or write the directory");
+  `report-runtime-overrides` (the NOTE and the `CHECK` with it on, neither
+  with it off). Unit tests in `lib/tests/test_mkprofile.py`
+  (`RuntimeOverridePlanters`).
 
 ### 4.8 Permission changes on update: shown, not prompted
 
@@ -2175,6 +2288,51 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   ID, a declared rename, and a successor that declares nothing).
   `launcher/src/run/appdata.rs` holds the migration tests. No VM test
   launches a rebased app.
+
+### 4.11 A Flathub ID the package ships: what corroborates it
+
+- **What.** A package that ships a Flathub app's desktop or metainfo ID
+  gets that app's identity and Flathub permissions only when a second
+  signal agrees (architecture.md §5.2, *Corroboration*). Either one of its
+  program names is the app's command, a binary the desktop-ID index lists
+  for it, or the last component of the ID, or its `meta.homepage` is the
+  homepage Flathub lists for the app. Program names are compared without
+  case, a leading `.`, wrapper and launcher suffixes, and word separators
+  (`-`, `_`, `.`): `orca-slicer` is `OrcaSlicer`, `epic-games-launcher` is
+  `EpicGamesLauncher`. A homepage alone, without the app's ID in the
+  package, adopts nothing; it stays a candidate in the report.
+- **Why.** The ID is the package's own claim. A program name that
+  differs from the app's only in spelling, or a homepage that is the
+  app's, shows that the package is that app. Without these, apps such as
+  ProtonUp-Qt (`protonup-qt`, which ships `net.davidotek.pupgui2`) and
+  OrcaSlicer got a synthesised ID and the strict profile instead of their
+  Flathub permissions and `~/.var/app/<id>`.
+- **Risk.** Both signals come from the package: its files and its Nix
+  expression. A package can ship another app's desktop file and copy that
+  app's homepage, and then gets its identity and Flathub permissions, as
+  it already could by naming a program after the app's command.
+  Corroboration only stops accidental matches: a plugin, a launcher or a
+  fork that ships another app's desktop file under its own name and its
+  own homepage. The grants that let an app run code on the host are never
+  taken from Flathub (4.3), whatever the match.
+- **Default.** As described; no switch.
+- **Who is affected.** Packages that ship their Flathub ID while their
+  programs are named after the project rather than the ID. They now get
+  the Flathub entry, its permissions and its `~/.var/app/<id>`, where
+  before they got `org.flatnix.<pname>` and the strict profile. Data in
+  `~/.var/app/org.flatnix.<pname>` is not moved; copy it over if you
+  used the app before.
+- **How to decide.** Is the matched ID the app you installed? The report
+  shows the ID and `method` for every group. Pin another ID, or the
+  strict profile's synthesised one, with `apps.<name>.appId`.
+- **Recommended.** The default.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/appid.py`
+  `Database.corroborated`; `lib/tests/test_mkprofile.py`
+  `test_corroboration_homepage_and_spelling` (another homepage, a
+  homepage without the ID, near-miss names) and `RealPackageIdentity`
+  (ProtonUp-Qt and OrcaSlicer with the real database). The app matrix
+  (docs/app-matrix.md) checks the app IDs of the 100 most installed
+  Flathub apps.
 
 ## 5. What stays unsandboxed
 
@@ -2636,9 +2794,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** Applied. The report marks with a `CHECK` every writable home
   grant and every runtime-directory grant that your
   `apps.<name>.permissions` or `extraBinds` add (`userHomeGrants` and
-  `runtimeDirGrants` in `report.json`). Absolute paths under `/home` and
-  `/root` count as home grants, whoever's home they are in; `/homework`
-  does not. `host` and `host-root` count as runtime-directory grants in
+  `runtimeDirGrants` in `report.json`). Absolute paths under `/home`,
+  `/root` and `/var/home`, and `/var` itself, count as home grants,
+  whoever's home they are in; `/homework` does not. `host` and `host-root` count as runtime-directory grants in
   any mode, because they carry the runtime directory under
   `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
   sandboxed` of 6.2 in place of the home and runtime-directory lines.
