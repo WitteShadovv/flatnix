@@ -712,15 +712,17 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     // refuses the launch
     // protectHostExecuted also below the root, one level (cli.rs below_root)
     let host_executed = &c.project.read_only_if_present;
-    let (below, notice) = cli::below_root(&project.root, host_executed);
-    let if_present: Vec<String> = host_executed.iter().cloned().chain(below).collect();
+    let below = cli::below_root(&project.root, host_executed);
+    let if_present: Vec<String> = host_executed.iter().cloned().chain(below.entries).collect();
     let ro = cli::project_read_only(&project.root, &c.project.read_only, &if_present, "projectReadOnly")
         .map_err(Error::usage)?;
-    if let Some(n) = notice {
+    if let Some(n) = below.notice {
         crate::error(&n);
     }
-    // what was missing, checked again when the sandbox has exited
-    let watch = (!host_executed.is_empty()).then(|| cli::SessionWatch::new(&project.root, host_executed, ro.missing));
+    // what was missing, checked again when the sandbox has exited; the
+    // paths below the root from the scan that chose what to protect
+    let watch = (!host_executed.is_empty())
+        .then(|| cli::SessionWatch::new(&project.root, host_executed, ro.missing, below.present));
     let mounts = ro.mounts;
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
@@ -2572,7 +2574,8 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
-                watch: None,
+                // a relaunched cli profile is checked at exit as well
+                watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             }),
             Some(rec),
         ));

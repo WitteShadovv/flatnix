@@ -118,7 +118,15 @@ fn run_cleanup() {
         }
     }
     if let Some(w) = WATCH.lock().ok().and_then(|mut w| w.take()) {
-        for n in w.notices() {
+        let notices = w.notices();
+        // SAFETY: isatty has no preconditions.
+        if !notices.is_empty() && unsafe { libc::isatty(2) } == 1 {
+            // the tool may have left the terminal concealing text (SGR 8)
+            // or in another colour: reset the attributes first
+            use std::io::Write;
+            let _ = std::io::stderr().lock().write_all(b"\x1b[0m");
+        }
+        for n in notices {
             crate::error(&n);
         }
     }
