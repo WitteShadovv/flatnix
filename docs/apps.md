@@ -31,7 +31,8 @@ some host services.
   identify their clients.
 
 If you turn it on, make sure your Wayland compositor supports the
-security context ([Recommended configuration](#recommended-configuration)).
+security context ([Recommended configuration](#recommended-configuration));
+if it does not, the launcher warns at every start of the app.
 flatnix takes the direct PipeWire socket away by itself
 ([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)).
 
@@ -141,15 +142,31 @@ any client of it can play, record and ask for full access, with or without
 the option, as under Flatpak. If the app needs neither sound nor the
 microphone, add `"--nosocket=pulseaudio"`.
 
-Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
-`"require"` so that apps refuse to start without the security context.
-With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`. Sway, Hyprland, KWin, niri, labwc, river, COSMIC and
-phoc support the context; Mutter (GNOME), Weston, Wayfire, Cage and
-gamescope do not. Set `"require"` only if every session you use supports
-it. On a compositor without the protocol, `"auto"` prints a warning at
-launch that names the privileged globals (screen capture, clipboard, input
-injection and similar) the app gets on the raw socket
+**Wayland.** With the security context, the compositor gets the app ID
+from the launcher, not from `/.flatpak-info`. Sway, Hyprland, KWin, niri,
+labwc, river, COSMIC and phoc support the context; Mutter (GNOME), Weston,
+Wayfire, Cage and gamescope do not. `"auto"`, the default of
+`security.flatnix.wayland.securityContext`, uses the context only where
+the compositor offers `wp_security_context_v1` and otherwise binds the raw
+socket. `"require"` gives the guarantee: apps refuse to start without the
+security context. The setting applies to every app, so `"require"` on a
+compositor without the protocol stops every Wayland app, not only the
+browser. Set `"require"` only if every session you use supports it.
+
+When an app with `allowUserNamespaces` falls back to the raw socket under
+`"auto"`, the launcher prints, to stderr or the journal:
+
+```
+flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info; set wayland.securityContext = "require" to refuse
+```
+
+The app still starts. Many compositors without the protocol do not read
+`/.flatpak-info` at all, so the warning names a possibility, not a
+measured weakness of your compositor. Under `"off"` there is no such
+warning: that setting already says that no app gets the security context.
+On a compositor that offers privileged globals (screen capture,
+clipboard, input injection and similar) on the raw socket, `"auto"` also
+prints a warning that names them, for every app
 ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Gecko's content sandbox

@@ -2193,7 +2193,12 @@ context once more, after runtime and Flatpak overrides, so that no override
 grants X11 against it. Under `wayland-preferred` an app with `wayland` (also
 a conditional grant) only has `fallback-x11`, so it gets X11 exactly when `$WAYLAND_DISPLAY` names no
 socket (Flatpak's `has-wayland`). `FLATNIX_DEBUG=1` logs
-`x11: policy=<mode> has-wayland=<b> allowed=<b>`.
+`x11: policy=<mode> has-wayland=<b> allowed=<b> live-wayland=<sockets>`.
+When X11 came from `fallback-x11` but a `wayland-N` socket in
+`$XDG_RUNTIME_DIR` accepts a connection, the launch environment did not
+name the session's socket: the launcher keeps X11 and warns under
+`wayland-preferred` (`run/fallback_x11.rs`, docs/security-tradeoffs.md
+§2.1).
 
 [+] **Landlock IPC scoping** (docs/wayland-only.md §3). The supervising
 launcher creates a Landlock ruleset without filesystem or network access
