@@ -933,7 +933,11 @@ def main():
             if changed == 0 or caught < changed:
                 fails.append(f"self-test: mutation {mname} caught in {caught}/{changed} apps")
 
-        if not args.no_live:
+        if not args.no_live and not proton:
+            fails.append(
+                "live: com.protonvpn.www has unexpected argv differences; live tiers skipped"
+            )
+        elif not args.no_live:
             fails += run_live(args, launcher, ctxmod, db, pairs, proton[0], proxy_bin, work, log)
     finally:
         shutil.rmtree(work, ignore_errors=True)
