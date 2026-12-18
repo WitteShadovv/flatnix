@@ -193,13 +193,17 @@ The first release (v1). Everything below is new.
   be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes the filter and the `CHECK`
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
-- The report flags non-FHS packages that ship dynamically linked 32-bit
-  programs while their profile has no multiarch grant (`CHECK: <path> is a
-  32-bit program; without multiarch seccomp kills it (Bad system call)`).
-  It counts 32-bit ELF programs with a program interpreter, for the 32-bit
-  machine the multiarch filter adds (i386 on x86_64, 32-bit Arm on
-  aarch64); static images and relocatable objects do not count. The
-  manifest lists them in `compatPrograms`. Nothing is granted or removed
+- The report flags packages (except multi-arch FHS roots) that ship
+  dynamically linked 32-bit programs while their profile has no multiarch
+  grant (`CHECK: <path> is a 32-bit program; without multiarch seccomp
+  kills it (Bad system call)`), or only a conditional one
+  (`--allow-if=multiarch:<condition>`; the `CHECK` names the condition).
+  It counts 32-bit ELF programs whose program interpreter is in the Nix
+  store, for the 32-bit machine the multiarch filter adds (i386 on x86_64,
+  32-bit Arm on aarch64); static images, relocatable objects and programs
+  that expect a loader such as `/lib/ld-linux.so.2`, which cannot start
+  outside FHS mode, do not count. The manifest lists them in
+  `compatPrograms`. Nothing is granted or removed
   automatically, and a missing `CHECK` proves nothing
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.

@@ -2206,7 +2206,10 @@ def _elf_with_interp(cls, interp):
     return hdr + ph + data
 
 
-def _elf32(e_type=3, machine=3, interp="/lib/ld-linux.so.2"):
+LD32 = "/nix/store/" + "l" * 32 + "-glibc-2.40-i686/lib/ld-linux.so.2"
+
+
+def _elf32(e_type=3, machine=3, interp=LD32):
     """A minimal little-endian 32-bit ELF of `e_type` and `machine` (EM_386
     = 3, EM_ARM = 40); with `interp` None, its one program header is a
     PT_LOAD instead of the PT_INTERP (a statically linked image)."""
@@ -2240,6 +2243,13 @@ class CompatPrograms(unittest.TestCase):
         os.chmod(p, mode)
         return p
 
+    def elf32(self, e_type=3, machine=3, interp=""):
+        """_elf32 whose interpreter is the 32-bit loader of a package in
+        the fake store (a nixpkgs i686 or armv7l program), by default."""
+        if interp == "":
+            interp = self.store + "l-glibc-i686/lib/ld-linux.so.2"
+        return _elf32(e_type, machine, interp)
+
     @contextlib.contextmanager
     def store_paths(self):
         """Wrapper exec targets name paths under the fake store (the
@@ -2261,32 +2271,46 @@ class CompatPrograms(unittest.TestCase):
         n = iter(range(100))
 
         def f(data, m=D.EM_386):
-            return D.compat_program(self.put(f"x-t/f{next(n)}", data), m)
+            return D.compat_program(self.put(f"x-t/f{next(n)}", data), m, self.store)
 
-        self.assertTrue(f(_elf32()))  # i386 ET_DYN (PIE) with ld-linux.so.2
-        self.assertTrue(f(_elf32(e_type=2)))  # ET_EXEC
-        self.assertTrue(f(_elf32(machine=D.EM_ARM), D.EM_ARM))  # arm on aarch64
+        self.assertTrue(f(self.elf32()))  # i386 ET_DYN (PIE) with ld-linux.so.2
+        self.assertTrue(f(self.elf32(e_type=2)))  # ET_EXEC
+        self.assertTrue(f(self.elf32(machine=D.EM_ARM), D.EM_ARM))  # arm on aarch64
+        # the loader of the real store by default
+        self.assertTrue(D.compat_program(self.put("x-t/store", _elf32()), D.EM_386))
+        # a loader outside the store: outside FHS mode the sandbox has no
+        # /lib, so execve() fails (ENOENT) before any 32-bit system call;
+        # multiarch would not make it run
+        self.assertFalse(f(self.elf32(interp="/lib/ld-linux.so.2")))
+        self.assertFalse(
+            f(self.elf32(machine=D.EM_ARM, interp="/lib/ld-linux-armhf.so.3"), D.EM_ARM)
+        )
+        self.assertFalse(f(self.elf32(machine=D.EM_ARM, interp="/system/bin/linker"), D.EM_ARM))
+        self.assertFalse(f(self.elf32(interp="lib/ld-linux.so.2")))
+        self.assertFalse(D.compat_program(self.put("x-t/fake", self.elf32()), D.EM_386))
         # a statically linked image (an iPXE boot ROM): no program the app runs
-        self.assertFalse(f(_elf32(interp=None)))
+        self.assertFalse(f(self.elf32(interp=None)))
         # a relocatable object (a GRUB module with the executable bit)
-        self.assertFalse(f(_elf32(e_type=1)))
+        self.assertFalse(f(self.elf32(e_type=1)))
         # another 32-bit machine than the filter's extra arch
-        self.assertFalse(f(_elf32(machine=D.EM_ARM)))
-        self.assertFalse(f(_elf32(), D.EM_ARM))
+        self.assertFalse(f(self.elf32(machine=D.EM_ARM)))
+        self.assertFalse(f(self.elf32(), D.EM_ARM))
         # 64-bit, not ELF, truncated, missing
         self.assertFalse(f(_elf_with_interp(2, "/lib64/ld-linux-x86-64.so.2")))
         self.assertFalse(f(b"#!/bin/sh\nexec true\n"))
-        self.assertFalse(f(_elf32()[:19]))
-        self.assertFalse(f(_elf32()[:60]))  # header, program headers cut off
+        self.assertFalse(f(self.elf32()[:19]))
+        self.assertFalse(f(self.elf32()[:60]))  # header, program headers cut off
         self.assertFalse(D.compat_program(self.store + "x-t/missing", D.EM_386))
         self.assertEqual(D.COMPAT_MACHINE, {"x86_64": D.EM_386, "aarch64": D.EM_ARM})
 
     def test_own_package(self):
         prog = self.put("a-app/bin/app", _elf_with_interp(2, "/lib64/ld-linux-x86-64.so.2"))
-        helper = self.put("a-app/lib/app/helper32", _elf32())
-        self.put("a-app/lib/app/rom.bin", _elf32(interp=None))  # static image
-        self.put("a-app/lib/app/mod.module", _elf32(e_type=1))  # relocatable
-        self.put("a-app/lib/app/libarm.so", _elf32(machine=D.EM_ARM), 0o444)
+        helper = self.put("a-app/lib/app/helper32", self.elf32())
+        self.put("a-app/lib/app/rom.bin", self.elf32(interp=None))  # static image
+        self.put("a-app/lib/app/mod.module", self.elf32(e_type=1))  # relocatable
+        self.put("a-app/lib/app/libarm.so", self.elf32(machine=D.EM_ARM), 0o444)
+        # a prebuilt program for another distribution: cannot start here
+        self.put("a-app/lib/app/host32", self.elf32(interp="/lib/ld-linux.so.2"))
         s = D.ExecScanner(store=self.store)
         self.assertEqual(s.compat_programs([prog], D.EM_386), ([helper], False))
         # the program itself
@@ -2298,17 +2322,17 @@ class CompatPrograms(unittest.TestCase):
         # outside the store
         out = os.path.join(self.tmp.name, "helper32")
         with open(out, "wb") as fh:
-            fh.write(_elf32())
+            fh.write(self.elf32())
         self.assertEqual(s.compat_programs([out], D.EM_386), ([], False))
 
     def test_other_packages(self):
         """A package the app only links against or names is not searched;
         the package of a program a wrapper execs is."""
         h1, h2, h3 = "a" * 32, "b" * 32, "c" * 32
-        self.put(h3 + "-lib/lib/libfoo.so", _elf32(), 0o444)
-        self.put(h3 + "-lib/bin/tool32", _elf32())
+        self.put(h3 + "-lib/lib/libfoo.so", self.elf32(), 0o444)
+        self.put(h3 + "-lib/bin/tool32", self.elf32())
         real = self.put(h2 + "-real/bin/real", _elf_with_interp(2, "/lib64/ld.so"))
-        helper = self.put(h2 + "-real/libexec/real/helper32", _elf32())
+        helper = self.put(h2 + "-real/libexec/real/helper32", self.elf32())
         with self.store_paths():
             # LD_LIBRARY_PATH names the library package, the exec line the
             # real program
@@ -2329,14 +2353,14 @@ class CompatPrograms(unittest.TestCase):
 
     def test_limit_and_cut(self):
         prog = self.put("a-app/bin/app", _elf_with_interp(2, "/lib64/ld.so"))
-        many = [self.put(f"a-app/lib/h{i}", _elf32()) for i in range(3)]
+        many = [self.put(f"a-app/lib/h{i}", self.elf32()) for i in range(3)]
         s = D.ExecScanner(store=self.store)
         self.assertEqual(s.compat_programs([prog], D.EM_386, limit=2), (many[:2], True))
         self.assertEqual(s.compat_programs([prog], D.EM_386, limit=3), (many, False))
         self.assertEqual(s.compat_programs([prog], D.EM_386), (many, False))
         # a bound of the package walk (too deep) says there may be more
         self.put("d-app/bin/app", b"#!/bin/sh\n")
-        self.put("d-app/" + "d/" * (D.OWN_DEPTH + 1) + "deep32", _elf32())
+        self.put("d-app/" + "d/" * (D.OWN_DEPTH + 1) + "deep32", self.elf32())
         s = D.ExecScanner(store=self.store)
         self.assertEqual(s.compat_programs([self.store + "d-app/bin/app"], D.EM_386), ([], True))
 
@@ -2347,7 +2371,7 @@ class CompatPrograms(unittest.TestCase):
         prog = self.put("a-app/bin/app", _elf_with_interp(2, "/lib64/ld.so"))
         for i in range(6):
             self.put(f"a-app/lib/x{i}.so", _elf_with_interp(2, "/lib64/ld.so"), 0o444)
-        last = self.put("a-app/lib/zz/helper32", _elf32())
+        last = self.put("a-app/lib/zz/helper32", self.elf32())
         for name, value in (("MAX_WINDOW_FILES", 3), ("MAX_PLUGINS", 3)):
             old = getattr(D, name)
             setattr(D, name, value)
@@ -2360,6 +2384,69 @@ class CompatPrograms(unittest.TestCase):
             self.assertNotIn(last, found, name)
         s = D.ExecScanner(store=self.store)
         self.assertEqual(s.compat_programs([prog], D.EM_386), ([last], False))
+        # the bound also holds for the programs and the wrapper chain
+        progs = [self.put(f"p{i}-app/bin/app", b"#!/bin/sh\n") for i in range(4)]
+        progs.append(self.put("p9-app/bin/app32", self.elf32()))
+        old = D.MAX_WINDOW_FILES
+        D.MAX_WINDOW_FILES = 3
+        try:
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs(progs, D.EM_386), ([], True))
+        finally:
+            D.MAX_WINDOW_FILES = old
+
+    def test_wrapper_bounds(self):
+        """Wrapper chains: at most MAX_CHAIN hops, at most FOLLOW_MAX store
+        paths out of one wrapper (both set `cut`); a script over SCRIPT_MAX
+        or an ELF file over SMALL_ELF is no wrapper and is not read whole."""
+
+        def h(i, name):  # a store path name the scanner's patterns match
+            return f"{i:032d}-{name}"
+
+        real = self.put(h(1, "real") + "/bin/real", _elf_with_interp(2, "/lib64/ld.so"))
+        helper = self.put(h(1, "real") + "/libexec/helper32", self.elf32())
+        with self.store_paths():
+            nxt = real
+            chain = []
+            for i in range(D.MAX_CHAIN + 1):
+                nxt = self.put(
+                    h(10 + i, "wrap") + "/bin/app", f'#!/bin/sh\nexec {nxt} "$@"\n'.encode()
+                )
+                chain.insert(0, nxt)
+            # MAX_CHAIN hops reach the program; one more is cut
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([chain[1]], D.EM_386), ([helper], False))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([chain[0]], D.EM_386), ([], True))
+            # more store programs than FOLLOW_MAX: the list is cut
+            n = D.FOLLOW_MAX + 8
+            tools = [
+                self.put(h(100 + i, "tool") + "/bin/tool", b"#!/bin/sh\n") for i in range(n - 1)
+            ]
+            tools.append(real)
+            many = self.put(
+                h(2, "many") + "/bin/app",
+                b"#!/bin/sh\n" + b"".join(f"{t} || true\n".encode() for t in tools),
+            )
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([many], D.EM_386), ([], True))
+            # a script over SCRIPT_MAX: not followed (a positive control at
+            # the bound)
+            line = f'#!/bin/sh\nexec {real} "$@"\n'.encode()
+            at = self.put(h(3, "at") + "/bin/app", line + b"#" * (D.SCRIPT_MAX - len(line)))
+            big = self.put(h(4, "big") + "/bin/app", line + b"#" * (D.SCRIPT_MAX - len(line) + 1))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([at], D.EM_386), ([helper], False))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([big], D.EM_386), ([], False))
+            # an ELF file over SMALL_ELF: no binary wrapper
+            elf = _elf_with_interp(2, "/lib64/ld.so") + b"\0" + real.encode() + b"\0"
+            at = self.put(h(5, "at") + "/bin/app", elf + b"\0" * (D.SMALL_ELF - len(elf)))
+            big = self.put(h(6, "big") + "/bin/app", elf + b"\0" * (D.SMALL_ELF - len(elf) + 1))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([at], D.EM_386), ([helper], False))
+            s = D.ExecScanner(store=self.store)
+            self.assertEqual(s.compat_programs([big], D.EM_386), ([], False))
 
     def test_report_check(self):
         """One CHECK per program named, one more when the search was cut,
@@ -2387,6 +2474,19 @@ class CompatPrograms(unittest.TestCase):
         self.assertIn("CHECK: lib/a32 is a 32-bit program;", two)
         self.assertIn("CHECK: libexec/b32 is a 32-bit program;", two)
         self.assertIn("CHECK: the search for 32-bit programs stopped at a bound", two)
+        # multiarch granted only under a condition
+        cond = text(
+            compatPrograms={"programs": ["lib/a32"], "cut": False, "onlyIf": ["has-wayland"]}
+        )
+        self.assertIn(
+            "CHECK: lib/a32 is a 32-bit program; multiarch is granted only if has-wayland,"
+            " and where it is not, seccomp kills it (Bad system call); add"
+            " --allow=multiarch if it must always run"
+            ' (apps.<name>.permissions = [ "--allow=multiarch" ]), which also turns'
+            " off socket-family filtering and allows modify_ldt"
+            " (docs/security-tradeoffs.md 1.3)",
+            cond,
+        )
         # no positive evidence: no CHECK and no "likely safe" hint
         for kw in (
             {},
@@ -2406,7 +2506,7 @@ class CompatPrograms(unittest.TestCase):
         """Plan.compat_programs: searched for non-FHS groups whose final
         features have no multiarch grant; never changes the context."""
         prog = self.put("a-app/bin/app", _elf_with_interp(2, "/lib64/ld.so"))
-        self.put("a-app/lib/app/helper32", _elf32())
+        self.put("a-app/lib/app/helper32", self.elf32())
         old = W.STORE
         W.STORE = self.store.rstrip("/")
         self.addCleanup(setattr, W, "STORE", old)
@@ -2434,16 +2534,46 @@ class CompatPrograms(unittest.TestCase):
             self.assertEqual(c.features.profile_list(), before)
         self.assertIn("io.example.App: 32-bit programs without multiarch", err.getvalue())
         self.assertIn("Bad system call", err.getvalue())
-        # multiarch granted, also conditionally: not searched
+        # multiarch granted: not searched
         self.assertIsNone(p.compat_programs(g, ctx("--allow=multiarch")))
         c = ctx("--allow=multiarch")
         c.merge(C.parse_finish_args(["--disallow=multiarch"]))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(p.compat_programs(g, c)["programs"], ["lib/app/helper32"])
-        # FHS groups (a multi-arch root always carries 32-bit glibc) and
-        # arches without a 32-bit companion: not searched
-        p.fhs_env = {"rootfs": "/nix/store/r"}
+        # granted only under a condition: searched, and the conditions named
+        # (where a condition is false at run time, the filter is off)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(
+                p.compat_programs(
+                    g,
+                    ctx("--allow-if=multiarch:has-wayland", "--allow-if=multiarch:!has-usb-device"),
+                ),
+                {
+                    "programs": ["lib/app/helper32"],
+                    "cut": False,
+                    "onlyIf": ["!has-usb-device", "has-wayland"],
+                },
+            )
+        self.assertIn("multiarch only if !has-usb-device, has-wayland", err.getvalue())
+        # the scanner's cut reaches the report
+        real = D.ExecScanner.compat_programs
+        D.ExecScanner.compat_programs = lambda s, progs, m: real(s, progs, m, limit=0)
+        self.addCleanup(setattr, D.ExecScanner, "compat_programs", real)
+        p.scanner = D.ExecScanner(store=self.store)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(p.compat_programs(g, ctx()), {"programs": [], "cut": True})
+        D.ExecScanner.compat_programs = real
+        p.scanner = D.ExecScanner(store=self.store)
+        # a multi-arch FHS root gets multiarch with the root; a single-arch
+        # one has no 32-bit loader in /lib, but a program whose loader is a
+        # store path still starts there: searched
+        p.fhs_env = {"rootfs": "/nix/store/r", "multiArch": True}
         self.assertIsNone(p.compat_programs(g, ctx()))
+        p.fhs_env = {"rootfs": "/nix/store/r", "multiArch": False}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(p.compat_programs(g, ctx())["programs"], ["lib/app/helper32"])
+        # arches without a 32-bit companion: not searched
         p.fhs_env, p.arch = None, "riscv64"
         self.assertIsNone(p.compat_programs(g, ctx()))
 
@@ -2453,7 +2583,10 @@ class CompatPrograms(unittest.TestCase):
         for perms, want in (
             ([], {"programs": [], "cut": False}),
             (["--allow=multiarch"], None),
-            (["--allow-if=multiarch:has-wayland"], None),
+            (
+                ["--allow-if=multiarch:has-wayland"],
+                {"programs": [], "cut": False, "onlyIf": ["has-wayland"]},
+            ),
             (["--allow=multiarch", "--disallow=multiarch"], {"programs": [], "cut": False}),
         ):
             p, g = DisplayPolicyLayer.plan(self, overrides={"fake": {"permissions": perms}})

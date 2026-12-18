@@ -645,8 +645,11 @@ let
   # Packages (never run) with a minimal 32-bit ELF header written by Python
   # (no i686 toolchain) for the machine the multiarch filter adds on this
   # host (x86_64: EM_386, aarch64: EM_ARM): a dynamically linked helper
-  # (PT_INTERP) next to the program, or only a statically linked image
-  # (no PT_INTERP, as a boot ROM) that the app never runs.
+  # whose interpreter is a loader in the store (fakeLd32, as a nixpkgs i686
+  # build), one whose interpreter is /lib/ld-linux.so.2 (a program built
+  # for another distribution, which cannot start outside FHS mode), or
+  # only a statically linked image (no PT_INTERP, as a boot ROM) that the
+  # app never runs.
   fakeCompat32 =
     name: id: interp:
     pkgs.runCommand "${name}-1.0" { nativeBuildInputs = [ pkgs.python3 ]; } (
@@ -672,7 +675,9 @@ let
         chmod 555 $out/lib/${name}/helper32
       ''
     );
-  fakeDyn32 = fakeCompat32 "fake-dyn32" "io.example.Dyn32" "/lib/ld-linux.so.2";
+  fakeLd32 = pkgs.writeTextDir "lib/ld-linux.so.2" "";
+  fakeDyn32 = fakeCompat32 "fake-dyn32" "io.example.Dyn32" "${fakeLd32}/lib/ld-linux.so.2";
+  fakeHostLd32 = fakeCompat32 "fake-hostld32" "io.example.HostLd32" "/lib/ld-linux.so.2";
   fakeStatic32 = fakeCompat32 "fake-static32" "io.example.Static32" "-";
   # --- desktop components (architecture.md 5.1.1) -------------------------
   # Minimal Wayland clients (never run) with the client code of the given
@@ -1858,15 +1863,21 @@ let
     # linked one without multiarch gets the report's CHECK and nothing else
     # changes; with multiarch (the user's, or a Flathub app's) the package
     # is not searched and no other hint appears; a static image is no
-    # program; FHS packages are not searched (a single-arch root here).
+    # program, nor is one whose loader is outside the store; a single-arch
+    # FHS root is searched.
     compat32-report =
       let
         r = fl.report { } [
           fakeDyn32
           fakeStatic32
           fakeFhsPlain
+          fakeHostLd32
         ];
         rAllow = fl.report { overrides.fake-dyn32.permissions = [ "--allow=multiarch" ]; } [ fakeDyn32 ];
+        # granted only under a condition: searched, the condition named
+        rCond = fl.report {
+          overrides.fake-dyn32.permissions = [ "--allow-if=multiarch:has-wayland" ];
+        } [ fakeDyn32 ];
         # an app ID whose Flathub entry declares multiarch, on a package
         # without a 32-bit program (as launchers that download theirs)
         rFlathub = fl.report { overrides.fake-static32.appId = flathubMultiarch; } [ fakeStatic32 ];
@@ -1874,16 +1885,19 @@ let
         check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.<name>.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
       in
       pkgs.runCommand "flatnix-lib-compat32-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        cat ${r}/report.txt ${rAllow}/report.txt ${rFlathub}/report.txt
-        jq -e '[.packages[] | .decision] == ["wrapped","wrapped","wrapped"]' ${r}/report.json
+        cat ${r}/report.txt ${rAllow}/report.txt ${rCond}/report.txt ${rFlathub}/report.txt
+        jq -e '[.packages[] | .decision] == ["wrapped","wrapped","wrapped","wrapped"]' ${r}/report.json
         jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false}' ${r}/report.json
         grep "io.example.Dyn32" ${r}/report.txt | grep -qF '${check32}'
         jq -e '.packages[1].groups[0].compatPrograms == {"programs": [], "cut": false}' ${r}/report.json
-        jq -e '.packages[2].groups[0].compatPrograms == null and .packages[2].groups[0].fhs != null' ${r}/report.json
+        jq -e '.packages[2].groups[0].compatPrograms.programs == [] and .packages[2].groups[0].fhs != null' ${r}/report.json
+        jq -e '.packages[3].groups[0].compatPrograms == {"programs": [], "cut": false}' ${r}/report.json
         if grep -v "io.example.Dyn32" ${r}/report.txt | grep -qF "is a 32-bit program"; then
           echo "32-bit CHECK without a dynamically linked 32-bit program" >&2; exit 1
         fi
         jq -e '.packages[0].groups[0].compatPrograms == null' ${rAllow}/report.json
+        jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false, "onlyIf": ["has-wayland"]}' ${rCond}/report.json
+        grep -qF 'CHECK: lib/fake-dyn32/helper32 is a 32-bit program; multiarch is granted only if has-wayland, and where it is not, seccomp kills it' ${rCond}/report.txt
         # the wrapper (wrap mode) records the same, and its profile gets no
         # multiarch from it
         m=${w fakeDyn32}/nix-support/flatnix-manifest.json

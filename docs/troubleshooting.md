@@ -133,7 +133,8 @@ explains the signals.
 |---|---|---|
 | `CHECK: the multiarch seccomp filter is on (granted by: <layers>; ...)` | A layer of the profile, such as the matched Flathub entry, turned on the filter for 32-bit code. It also stops socket-family filtering and allows `modify_ldt`. | If no 32-bit program runs, remove the multiarch grant with `apps.<name>.permissions = [ "--disallow=multiarch" ]`. A wrong guess shows up as `Bad system call` in the 32-bit program ([security-tradeoffs.md 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)). |
 | `CHECK: <path> is a 32-bit program; without multiarch seccomp kills it (Bad system call)` | The package ships a dynamically linked 32-bit program, and the profile has no multiarch grant. | Add `apps.<name>.permissions = [ "--allow=multiarch" ]` only if that program must run ([32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode)). |
-| `CHECK: the search for 32-bit programs stopped at a bound` | The package has more files than the search reads, so there may be more 32-bit programs than the ones named. | The same. |
+| `CHECK: <path> is a 32-bit program; multiarch is granted only if <conditions>, ...` | The same, but a `--allow-if=multiarch:<condition>` grant turns the filter on only where the condition holds at run time. | Add `--allow=multiarch` if the program must also run where the condition is false. |
+| `CHECK: the search for 32-bit programs stopped at a bound` | The search found 32-bit programs and then stopped at one of its bounds, so there may be more than the ones named. It stops after eight programs, at the per-package file and depth limits, after four wrapper hops, or at a wrapper that names more store programs than it follows. It is only shown together with a named program. | The same. |
 
 ### Other sections
 
