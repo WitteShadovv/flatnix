@@ -34,6 +34,7 @@ from .context import (
     parse_finish_args,
     refused_filesystem_reason,
     runtime_dir_grants,
+    runtime_override_dir_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -591,6 +592,9 @@ class Group:
         self.multiarch_from = []
         self.user_home_grants = []
         self.runtime_dir_grants = []
+        # writable grants that reach the runtimeOverrides user directory
+        # (report, with runtimeOverrides on)
+        self.override_dir_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -2452,6 +2456,11 @@ class Plan:
             for fs, opt in runtime_dir.items()
             if fs in still
         ] + [{"grant": src, "option": opt} for src, opt in runtime_dir_binds]
+        # ... and the writable grants with which the app could plant a
+        # runtime override file (security-tradeoffs.md 4.7)
+        g.override_dir_grants = runtime_override_dir_grants(
+            ctx, [b["src"] for b in extra_binds if b["mode"] == "rw"]
+        )
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
     def app_option(self, entries, key, allowed, default):
@@ -4261,6 +4270,9 @@ class Plan:
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
+                # writable grants that reach $XDG_DATA_HOME/flatnix/overrides
+                # (the report lists them while runtimeOverrides is on)
+                "overrideDirGrants": [] if g.passthrough else list(g.override_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),

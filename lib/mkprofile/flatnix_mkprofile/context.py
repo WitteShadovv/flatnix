@@ -1413,6 +1413,35 @@ def writable_home_grants(ctx):
     }
 
 
+def reaches_runtime_override_dir(fs):
+    """True if a writable grant of filesystem `fs` (parse_filesystem's
+    spelling, or an extraBinds `~/...` source) is, or contains,
+    $XDG_DATA_HOME/flatnix/overrides, where `runtimeOverrides` reads its
+    user files (security-tradeoffs.md 4.7). The launcher hides that
+    directory in every sandbox, but an app that can write it or a parent
+    can replace a parent and plant a file there."""
+    if fs in ("host", "host-root"):
+        return True
+    hr = _home_relative(fs)
+    if hr is None:
+        return fs == "~"
+    base, rel = hr
+    if base == "home":
+        return rel == ""
+    return base == "xdg-data" and rel in ("", "flatnix", "flatnix/overrides")
+
+
+def runtime_override_dir_grants(ctx, binds=()):
+    """The writable grants of `ctx` (finish-args spelling) and the
+    read-write extraBinds sources in `binds` that reach the runtime
+    override directory (reaches_runtime_override_dir)."""
+    return [
+        unparse_filesystem_flags(k, m)
+        for k, m in ctx.filesystems.items()
+        if m in (MODE_RW, MODE_CREATE) and reaches_runtime_override_dir(k)
+    ] + [src for src in binds if reaches_runtime_override_dir(src)]
+
+
 def runtime_dir_filesystem(fs):
     """True if filesystem `fs` (parse_filesystem's spelling) is, or lies in,
     the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...` or an absolute

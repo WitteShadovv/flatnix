@@ -18,6 +18,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(
     0,
@@ -3100,6 +3101,130 @@ class UserHomeGrants(unittest.TestCase):
         # an unwrapped group has no sandbox to share from
         r["groups"] = [g | {"passthrough": "excluded"}]
         self.assertNotIn("writable home grant", "\n".join(_row_lines(r)))
+
+
+class RuntimeOverridePlanters(unittest.TestCase):
+    """security-tradeoffs.md 4.7: with runtimeOverrides on, the report says
+    that launch-time files can grant past it, and lists the wrapped apps
+    whose writable grants reach $XDG_DATA_HOME/flatnix/overrides (they can
+    plant such a file)."""
+
+    NOTE = (
+        "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
+        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " at launch, including grants flatnix never takes from Flathub"
+        " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
+        " check an app's effective ones with flatnix-run --show-permissions <appId>"
+    )
+
+    def build(self, overrides):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.build_permissions(g)
+        return g.override_dir_grants
+
+    def test_grants_that_reach_the_directory(self):
+        for fs in (
+            "home",
+            "host",
+            "host-root",
+            "xdg-data",
+            "~/.local",
+            "~/.local/share",
+            "xdg-data/flatnix",
+            "~/.local/share/flatnix/overrides",
+            "home:create",
+        ):
+            got = self.build({"fake": {"permissions": [f"--filesystem={fs}"]}})
+            self.assertEqual(got, [fs], fs)
+        for fs in (
+            "home:ro",
+            "xdg-data:ro",
+            "xdg-data/foo",
+            "xdg-data/flatnix-other",
+            "xdg-data/flatnix/overrides/x",
+            "xdg-config",
+            "xdg-documents",
+            "~/.local/bin",
+            "host-os",
+            "/srv/data",
+        ):
+            self.assertEqual(self.build({"fake": {"permissions": [f"--filesystem={fs}"]}}), [], fs)
+        binds = [
+            {"src": "~/.local/share", "mode": "rw"},
+            {"src": "~/.local", "mode": "ro"},
+            {"src": "~/Documents", "mode": "rw"},
+        ]
+        self.assertEqual(self.build({"fake": {"extraBinds": binds}}), ["~/.local/share"])
+        # revoked again by a later entry
+        self.assertEqual(
+            self.build(
+                {
+                    "org.example.Fake": {"permissions": ["--filesystem=xdg-data"]},
+                    "fake": {"permissions": ["--filesystem=xdg-data:ro"]},
+                }
+            ),
+            [],
+        )
+
+    def test_report_lines(self):
+        from flatnix_mkprofile.cli import runtime_override_lines
+
+        def row(pkg, decision="wrapped", **g):
+            return {
+                "package": pkg,
+                "pname": pkg.split("-")[0],
+                "decision": decision,
+                "groups": [{"appId": "org.example." + pkg.split("-")[0], **g}],
+            }
+
+        rows = [
+            row("planter-1", overrideDirGrants=["home", "~/.local/share"]),
+            row("narrow-1", overrideDirGrants=[]),
+            row("excluded-1", overrideDirGrants=["home"], passthrough="excluded"),
+            row("plain-1", decision="not-wrapped"),
+        ]
+        self.assertEqual(runtime_override_lines(False, rows), [])
+        self.assertEqual(runtime_override_lines(None, rows), [])
+        lines = runtime_override_lines(True, rows)
+        self.assertEqual(lines[0], self.NOTE)
+        self.assertIn(
+            "    {:<40} {:<40} {}".format("planter", "org.example.planter", "home ~/.local/share"),
+            lines,
+        )
+        text = "\n".join(lines)
+        self.assertIn("can write $XDG_DATA_HOME/flatnix/overrides", text)
+        for other in ("narrow", "excluded", "plain"):
+            self.assertNotIn(other, text)
+        # on, and no app can plant a file: the NOTE alone
+        self.assertEqual(runtime_override_lines(True, rows[1:]), [self.NOTE])
+
+    def test_report(self):
+        from flatnix_mkprofile.cli import cmd_report
+
+        def run(flag):
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "out")
+                attrs = os.path.join(d, "attrs.json")
+                flatnix = {"report": [], "spawn": None, "database": None, "sections": []}
+                if flag is not None:
+                    flatnix["runtimeOverrides"] = flag
+                with open(attrs, "w", encoding="utf-8") as f:
+                    json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+                with mock.patch.dict(os.environ, {"NIX_ATTRS_JSON_FILE": attrs}):
+                    cmd_report([])
+                with open(os.path.join(out, "report.txt"), encoding="utf-8") as f:
+                    txt = f.read()
+                with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                    rep = json.load(f)
+                return txt, rep
+
+        txt, rep = run(True)
+        self.assertEqual(txt.splitlines()[0], self.NOTE)
+        self.assertIs(rep["runtimeOverrides"], True)
+        for flag in (False, None):
+            txt, rep = run(flag)
+            self.assertNotIn("runtimeOverrides", txt, flag)
+            self.assertIs(rep["runtimeOverrides"], False, flag)
 
 
 class RuntimeDirGrants(unittest.TestCase):

@@ -1835,6 +1835,32 @@ in
       touch $out
     '';
 
+  # runtimeOverrides on (security-tradeoffs.md 4.7): the report starts with
+  # a NOTE and lists the apps whose writable grants reach the user override
+  # directory; off, neither (report-user-home-grants has it off).
+  report-runtime-overrides =
+    let
+      sys = mkSystem {
+        security.flatnix = {
+          enable = true;
+          runtimeOverrides = true;
+          apps.swayimg.permissions = [ "--filesystem=xdg-data" ];
+        };
+      };
+      r = sys.config.system.build.flatnixReport;
+      off = (mkSystem { security.flatnix.enable = true; }).config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-runtime-overrides-test" { } ''
+      cat ${r}/report.txt
+      [ "$(grep -c '^NOTE: runtimeOverrides is on:' ${r}/report.txt)" = 1 ]
+      grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' ${r}/report.txt \
+        | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
+      grep -q '"runtimeOverrides": true' ${r}/report.json
+      ! grep -q 'runtimeOverrides is on' ${off}/report.txt
+      grep -q '"runtimeOverrides": false' ${off}/report.json
+      touch $out
+    '';
+
   # Default Spawn mode on NixOS, a Flatpak portal from a package without
   # services.flatpak.enable (docs/spawn.md 2.2, 12): the system's build-time
   # check fails with the choices, for a user's packages (built for real:
