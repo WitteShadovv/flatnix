@@ -425,6 +425,9 @@ The first release (v1). Everything below is new.
   - Standalone Home Manager does the same when activation finds a host
     Flatpak's portal: it prints the warning, succeeds, removes flatnix's
     D-Bus service file and stops flatnix's portal if it is running.
+    `spawn.available` and the report still say on there: apps are built
+    in zypak mode, stay wrapped, and fail to start their sandboxed child
+    processes.
   - An explicit `spawn.enable = true` there is an error.
 - `interceptFlatpakPortal` without `services.flatpak.enable` (standalone
   Home Manager: without `spawn.realFlatpak`), and `spawn.realFlatpak`
@@ -468,6 +471,13 @@ The first release (v1). Everything below is new.
   - Without Spawn, browsers are not wrapped and Electron apps run with
     `ELECTRON_DISABLE_SANDBOX=1`. The report and the Spawn-off warning say
     so.
+  - The standalone Home Manager activation warning about a host Flatpak's
+    portal suggests `chromiumSandbox.browsers = "disabled"` and
+    `.electron = "disabled"` first, which keep the apps wrapped. It names
+    `unsandboxed-app` only as the alternative that unwraps browsers on a
+    signal the package controls, and says that `spawn.enable = false`
+    makes browsers left automatic `unsandboxed-app` on the next build
+    ([security-tradeoffs.md §3.4](docs/security-tradeoffs.md#34-chromium-and-electron-chromiumsandbox)).
 - The CLI sandboxes (`security.flatnix.cli`) detect Electron and Chromium
   runtimes by the same engine signatures instead of store names.
 - `packages.<system>.zypak`: zypak with two patches (glibc 2.33 symbols,

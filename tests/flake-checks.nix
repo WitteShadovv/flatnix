@@ -1619,6 +1619,30 @@ in
       !(lib.hasInfix "Chromium-family browsers are not wrapped" w)
       && lib.hasInfix "Electron apps run with Chromium's own sandbox off" w
     ) "eval-spawn-modes: the browser bullet appears for an explicit chromiumSandbox.browsers";
+    # standalone Home Manager (docs/spawn.md 2.4, 6.4): the activation
+    # warning about a host portal suggests "disabled" for both kinds first
+    # (the apps stay wrapped), names "unsandboxed-app" only as the choice
+    # that unwraps browsers, and says that spawn.enable = false makes
+    # automatic browsers "unsandboxed-app"
+    assert lib.assertMsg
+      (
+        let
+          w = (hmActivation hmStub).flatnixSpawnHostPortal.data or "";
+          idx = t: lib.stringLength (lib.head (lib.splitString t w));
+        in
+        lib.all (t: lib.hasInfix t w) [
+          ''security.flatnix.chromiumSandbox.browsers = "disabled";''
+          ''security.flatnix.chromiumSandbox.electron = "disabled";''
+          "keep them wrapped"
+          "leaves them unwrapped"
+          "any package can forge"
+          "With security.flatnix.spawn.enable = false"
+        ]
+        && idx ''browsers = "disabled"'' < idx ''"unsandboxed-app"''
+      )
+      "eval-spawn-modes: the Home Manager host-portal warning does not put \"disabled\" first:\n${
+        (hmActivation hmStub).flatnixSpawnHostPortal.data or ""
+      }";
     assert lib.assertMsg (
       !(lib.hasInfix "will not start" fpWarning)
     ) "eval-spawn-modes: the Spawn warning names effects Spawn off does not have:\n${fpWarning}";

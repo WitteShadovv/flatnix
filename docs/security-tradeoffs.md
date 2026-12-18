@@ -846,9 +846,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   configuration whose launchers do not work. It does not close the route:
   a compromised flatnix app reaches a same-ID Flatpak through the shared
   data directory anyway (4.5) and, while the shim is off, through the
-  Background portal, which needs no flatnix option (3.5). An app with `--socket=session-bus`
-  reaches the portal either way. flatnix never takes that grant from
-  Flathub (4.3).
+  Background portal, which needs no flatnix option (3.5). An app with
+  `--socket=session-bus` reaches the portal either way. flatnix never takes
+  that grant from Flathub (4.3).
 - **Default.** Off for every app. No Flathub app in the database has a
   grant that the rule above lowers.
 - **Who is affected.** Apps that add their own menu entries (a browser's
@@ -884,8 +884,13 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - With `services.flatpak.enable` and no explicit choice, flatnix gives
     way. Its service is not installed, Spawn for flatnix apps is off
     (`spawn.available = false`), and a warning says what that affects.
-    Standalone Home Manager does the same when activation finds a host
-    Flatpak's portal.
+  - Standalone Home Manager cannot see a host Flatpak when the
+    configuration is evaluated. When activation finds a host Flatpak's
+    portal, it warns and takes flatnix's service file out again, so Spawn
+    calls of flatnix apps reach the host's portal and fail. `spawn.available`
+    and the report still say on, because the configuration was built with
+    Spawn: apps are built in zypak mode, and their sandboxed child
+    processes fail to start. Nothing is unwrapped automatically.
   - `spawn.interceptFlatpakPortal = true` makes the system Flatpak's portal
     start `flatnix-spawn`. It serves flatnix callers and `execv`s the real
     `flatpak` unchanged for everyone else.
@@ -899,10 +904,17 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** Spawn is new attack surface. Every flatnix app can send a
   request, and `flatnix-spawn` parses it and identifies the caller before
   it checks the app's Spawn access (3.3), so that code is reachable from
-  every sandbox. With `interceptFlatpakPortal`, a bug in the caller check
-  of `flatnix-spawn` would also affect real Flatpak apps' Spawn calls. When
-  flatnix gives way, flatnix apps that need Spawn lose it: zypak apps
-  cannot start their renderers, Steam cannot start games, and the Chromium
+  every sandbox. With `interceptFlatpakPortal`, real Flatpak apps' Spawn
+  calls pass through `flatnix-spawn` too, but they depend only on its
+  argument parsing, its configuration load and its routing: a call without
+  either flatnix marker is passed to the real `flatpak` with argv,
+  environment and file descriptors unchanged, before any request parsing or
+  caller check. A routing error refuses rather than widens: a call with only
+  one of the two markers exits 125, and a real Flatpak app's call routed to
+  flatnix's side is refused by the caller check, which accepts only a
+  running flatnix instance of that app with flatnix's runtime. When flatnix
+  gives way, flatnix apps that need Spawn lose it: zypak apps cannot start
+  their renderers, Steam cannot start games, and on NixOS the Chromium
   defaults change (3.4).
 - **Default.** On, with flatnix's own portal (mode A in
   [spawn.md](spawn.md)). Off with a warning next to
@@ -914,7 +926,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `interceptFlatpakPortal = true` if flatnix apps need Spawn (zypak
   browsers and Electron apps, Steam) and you accept that real Flatpak
   apps' Spawn calls pass through `flatnix-spawn`. Set `spawn.enable =
-  false` if they do not, to silence the warning.
+  false` if they do not, to silence the warning. With `spawn.enable =
+  false`, set `chromiumSandbox.browsers = "disabled"` too, or browsers left
+  automatic are not wrapped (3.4).
 - **Recommended.** The default. Next to Flatpak, with zypak or Steam in
   use, `spawn.interceptFlatpakPortal = true`. After a switch that changes
   the Spawn wiring, restart the portal unit once
@@ -988,6 +1002,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   needs `SHARE_PIDS` relaunches (Steam): those relaunches are refused.
 - **Recommended.** `security.flatnix.apps.steam.spawn = "all";` and nothing
   else unless an app asks for it. Keep `spawn.defaultAccess = "none"`.
+  Access needs Spawn (3.2: `interceptFlatpakPortal` next to Flatpak); see
+  7.2 for Steam's full settings.
 - **Evidence.** [spawn.md §5.1, §5.2](spawn.md#51-who-may-spawn-what),
   [§5.8](spawn.md#58-process-and-pid-namespaces).
   Checks: `vm-spawn` ("spawn = none: refused with 125; spawn = sandbox
@@ -1038,7 +1054,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** With Spawn available (`spawn.available`): `zypak` for both.
   Without Spawn (for example next to `services.flatpak.enable` without
   `interceptFlatpakPortal`): browsers `unsandboxed-app`, Electron
-  `disabled`.
+  `disabled`. Standalone Home Manager decides at activation (3.2): the apps
+  are built in `zypak` mode and fail to start their child processes when a
+  host Flatpak's portal is found. They stay wrapped, and the activation
+  warning suggests `disabled` for both kinds. An explicit `spawn.enable =
+  false` there makes `spawn.available` false, so browsers left automatic
+  become `unsandboxed-app` on the next build.
 - **Who is affected.** Chromium-family browsers and Electron apps. The
   report marks `disabled` with `CHECK: Chromium's own sandbox is DISABLED`
   and `unsandboxed-app` with `CHECK`. Qt WebEngine and Gecko apps are not
@@ -1049,12 +1070,19 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   unwrapped with Chromium's sandbox (`unsandboxed-app`).
 - **Recommended.** Make Spawn available (3.2) and keep the default. If you
   cannot, set `chromiumSandbox.browsers = "disabled"` so that no package can
-  stay unwrapped by claiming to be a browser.
+  stay unwrapped by claiming to be a browser. The Spawn-off warnings (the
+  NixOS evaluation warning and the standalone Home Manager activation
+  warning) suggest `"disabled"` first and name `"unsandboxed-app"` only as
+  the alternative that unwraps browsers on a signal the package controls.
 - **Evidence.** [Chromium and Electron apps](apps.md#chromium-and-electron-apps);
   [spawn.md §6](spawn.md);
   [architecture.md §1, §8 item 3, §9.2](architecture.md#92-chromium-and-electron-zypak).
   Checks: `vm-zypak`, `vm-zypak-off`, `vm-electron`,
-  `vm-electron-inner-sandbox`, `eval-chromium-sandbox`.
+  `vm-electron-inner-sandbox`, `eval-chromium-sandbox`. `eval-spawn-modes`
+  checks the warning texts: the NixOS one names `browsers = "disabled"`,
+  and the standalone Home Manager activation warning names
+  `browsers = "disabled"` and `electron = "disabled"` before
+  `"unsandboxed-app"` and says what `spawn.enable = false` does.
 
 ### 3.5 The `flatpak` shim
 
