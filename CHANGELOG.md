@@ -259,6 +259,25 @@ The first release (v1). Everything below is new.
     `allowUserNamespaces = true` alone
     ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
     lib tests `userns-pipewire-*`).
+  - The flatnix-only `nsnomount` and `userns` seccomp variants (GUI apps
+    and CLI sandboxes with `allowUserNamespaces`) refuse netfilter
+    configuration in the app's own network namespace:
+    `socket(AF_NETLINK, *, NETLINK_NETFILTER)` fails with `EAFNOSUPPORT`,
+    and `setsockopt` of the x_tables replace and add-counters options
+    (iptables, ip6tables, arptables, ebtables) with `EPERM`. Arguments are
+    compared on their low 32 bits. `NETLINK_ROUTE`, other socket options,
+    Gecko's content-process namespaces and a nested
+    `bwrap --unshare-net` keep working. A tool that sets up a firewall in
+    a network namespace of its own fails at that step. With `multiarch`
+    the rules are left out, like Flatpak's socket family rules. seccomp
+    does not see requests submitted through an io_uring ring, so these
+    variants also refuse `io_uring_setup`, `io_uring_enter` and
+    `io_uring_register` with `ENOSYS`, also with `multiarch`; programs
+    fall back to ordinary system calls, and one that requires io_uring
+    fails. The 16
+    Flatpak filters are unchanged ([security trade-offs](docs/security-tradeoffs.md)
+    1.1 and 8.3, [seccomp/README.md](seccomp/README.md);
+    `seccomp-behaviour`, `seccomp-golden`, `vm-userns`, `vm-cli-grants`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
@@ -795,6 +814,33 @@ Hardening against hostile packages:
   `monitor` directory and `pkcs11-flatpak-<pid>` socket.
 - Key files merge repeated groups as GKeyFile does. Rewritten desktop
   files are read back and must start the launcher in every `Exec`.
+- The other launch points of a sandboxed package fail closed: KDE service
+  menus, file-manager actions, contractor files and, newly covered,
+  kglobalaccel components (`share/kglobalaccel`). Only actions whose `Exec`
+  starts the app stay, rewritten through the launcher; other actions are
+  removed and listed in `match.dropped`, and a file with no action left is
+  not exported. Each format keeps only its display and match keys, so
+  `X-KDE-ShowIfDBusCall`, `X-KDE-SubstituteUID`, `ShowIfTrue`, `ExecuteAs`
+  and kglobalaccel's default shortcuts are dropped. Every launch file of
+  the package is checked: links into other store paths, any case of the
+  suffix (`upper.DESKTOP`) and service menus at the top of
+  `share/kservices5` (`ServiceTypes=KonqPopupMenu/Plugin`). A kglobalaccel
+  component must be named after the app ID or one of its desktop IDs
+  ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
+- Links out of the store in a sandboxed package's `bin/`, `sbin/`, `etc/`,
+  `lib/` and `share/` are removed from the wrapper: host programs would
+  read whatever is there after the build, for example a service-menu or
+  autostart directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
+- Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
+  `etc/xdg/vulkan`), OpenXR API layers (`share/openxr/1/api_layers`,
+  `etc/xdg/openxr`), KWin scripts and effects (`share/kwin`,
+  `share/kwin-wayland`, `share/kwin-x11`), Plasma packages
+  (`share/plasma`), Nemo actions, search helpers and extensions
+  (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
+  desklets and extensions (`share/cinnamon`) of a sandboxed package are
+  not exported: host programs load them from every profile
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
   type-wide drop-ins, no in-package links naming another unit's drop-in

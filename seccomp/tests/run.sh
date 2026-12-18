@@ -12,6 +12,7 @@
 # tests/probe.py inside
 #   bwrap --ro-bind / / --dev /dev --proc /proc --seccomp 3 3<FILTER
 # and compares every probe against the result expected from Flatpak's rules
+# and the flatnix-only variants' additions (netfilter configuration refused)
 # (allowed probes must match an unfiltered bwrap baseline run).
 #
 # Optional (x86_64): FLATNIX_SECCOMP_PROBE32=<static i386 probe, probe32.nix>
@@ -73,9 +74,29 @@ nsnomount_allowed=(clone_CLONE_NEWUSER unshare_NEWUSER chroot)
 # (the unfiltered baseline) or blocked with EPERM.
 ns_probes=(ns_mount ns_umount2 ns_pivot_root ns_chroot)
 nsnomount_ns_allowed=(ns_chroot)
+# Probes in a new user+network namespace (probe.py in_new_netns), where the
+# process holds CAP_NET_ADMIN: the flatnix-only variants refuse the
+# netfilter configuration interfaces (netlink protocol NETLINK_NETFILTER,
+# the x_tables replace and add-counters socket options; also with the high
+# bits of the int arguments set) and keep what a nested sandbox uses there.
+declare -A netns_refused=(
+  [netns_nl_netfilter]=EAFNOSUPPORT [netns_nl_netfilter_hibits]=EAFNOSUPPORT
+  [netns_ipt_replace]=EPERM [netns_ipt_add_counters]=EPERM
+  [netns_arpt_replace]=EPERM [netns_arpt_add_counters]=EPERM
+  [netns_ebt_entries]=EPERM [netns_ebt_counters]=EPERM
+  [netns_ip6t_replace]=EPERM [netns_ip6t_add_counters]=EPERM
+  [netns_ipt_replace_hibits]=EPERM [netns_ip6t_replace_hibits]=EPERM)
+netns_kept=(netns_nl_route netns_lo_up netns_ip_tos netns_ipv6_v6only netns_udp_opt64)
+# io_uring: seccomp does not see the requests submitted through a ring, so
+# the flatnix-only variants refuse io_uring itself with ENOSYS, multiarch
+# included (plain system calls, no socketcall). netns_uring_nl_netfilter
+# opens a NETLINK_NETFILTER socket through a ring in a new user+network
+# namespace; that fails at io_uring_setup.
+uring_probes=(io_uring_setup io_uring_enter io_uring_register netns_uring_nl_netfilter)
 # What probe32.c probes through the i386 ABI, and the x86_64 results of the
 # same probes per filter ("<filter>:<probe>").
-probe32_names=(ns_mount ns_umount2 ns_pivot_root unshare_NEWUSER clone3 ioctl_TIOCSTI ioctl_TIOCLINUX)
+probe32_names=(ns_mount ns_umount2 ns_pivot_root unshare_NEWUSER clone3 ioctl_TIOCSTI ioctl_TIOCLINUX
+               io_uring_setup io_uring_enter io_uring_register)
 declare -A x64=()
 
 for f in "$filters"/*.bpf; do
@@ -109,6 +130,38 @@ for f in "$filters"/*.bpf; do
       check "$name" "$p" "${got[$p]}" EPERM
     else
       check "$name" "$p" "${got[$p]}" unshare_EPERM
+    fi
+  done
+
+  # netfilter configuration: refused by the flatnix-only variants. Their
+  # socket and setsockopt rules are added like Flatpak's family rules
+  # (seccomp_rule_add_exact), so with multiarch they are left out the same
+  # way (see the socket families below).
+  nf_refused() { { has userns || has nsnomount; } && ! has multiarch; }
+  if nf_refused; then
+    check "$name" sock_NETLINK_NETFILTER "${got[sock_NETLINK_NETFILTER]}" EAFNOSUPPORT
+  else
+    check "$name" sock_NETLINK_NETFILTER "${got[sock_NETLINK_NETFILTER]}" "${base[sock_NETLINK_NETFILTER]}"
+  fi
+  for p in "${!netns_refused[@]}" "${netns_kept[@]}"; do
+    [[ ${base[$p]} == unshare_* ]] && continue # noted below
+    if ! has userns && ! has nsnomount; then
+      check "$name" "$p" "${got[$p]}" unshare_EPERM
+    elif nf_refused && [[ -n ${netns_refused[$p]:-} ]]; then
+      check "$name" "$p" "${got[$p]}" "${netns_refused[$p]}"
+    else
+      check "$name" "$p" "${got[$p]}" "${base[$p]}"
+    fi
+  done
+
+  for p in "${uring_probes[@]}"; do
+    [[ ${base[$p]} == unshare_* ]] && continue # noted below
+    if has userns || has nsnomount; then
+      check "$name" "$p" "${got[$p]}" ENOSYS
+    elif [[ $p == netns_* ]]; then
+      check "$name" "$p" "${got[$p]}" unshare_EPERM
+    else
+      check "$name" "$p" "${got[$p]}" "${base[$p]}"
     fi
   done
 
@@ -156,6 +209,13 @@ if [[ -n ${FLATNIX_SECCOMP_PROBE32:-} ]]; then
     else
       check "i386 $name" unshare_NEWUSER "${got[unshare_NEWUSER]:-}" EPERM
     fi
+    for p in io_uring_setup io_uring_enter io_uring_register; do
+      if has userns || has nsnomount; then
+        check "i386 $name" "$p" "${got[$p]:-}" ENOSYS
+      else
+        check "i386 $name" "$p" "${got[$p]:-}" "${base32[$p]:-}"
+      fi
+    done
     for p in ns_mount ns_umount2 ns_pivot_root; do
       [[ ${base32[$p]:-} == unshare_* ]] && continue # noted for the x86_64 probe
       if has userns; then
@@ -185,6 +245,28 @@ for p in "${ns_probes[@]}"; do
     notes=$((notes + 1)); echo "note: $p: no nested user namespace without seccomp on this host (${base[$p]}; not probed)"
   fi
 done
+for p in "${!netns_refused[@]}"; do
+  if [[ ${base[$p]} == unshare_* ]]; then
+    notes=$((notes + 1)); echo "note: $p: no nested user+network namespace without seccomp on this host (${base[$p]}; not probed)"
+  elif [[ ${base[$p]} == "${netns_refused[$p]}" ]]; then
+    notes=$((notes + 1)); echo "note: $p is already ${base[$p]} without seccomp on this host (inconclusive)"
+  fi
+done
+for p in "${uring_probes[@]}"; do
+  if [[ ${base[$p]} == unshare_* ]]; then
+    notes=$((notes + 1)); echo "note: $p: no nested user+network namespace without seccomp on this host (not probed)"
+  elif [[ ${base[$p]} == ENOSYS ]]; then
+    notes=$((notes + 1)); echo "note: $p is already ENOSYS without seccomp on this host (inconclusive)"
+  fi
+done
+if [[ ${base[netns_uring_nl_netfilter]} != ok && ${base[netns_uring_nl_netfilter]} != unshare_* ]]; then
+  notes=$((notes + 1)); echo "note: netns_uring_nl_netfilter is ${base[netns_uring_nl_netfilter]} without seccomp on this host (io_uring socket requests need Linux 5.19)"
+fi
+for p in "${netns_kept[@]}"; do
+  if [[ ${base[$p]} == unshare_* ]]; then
+    notes=$((notes + 1)); echo "note: $p: no nested user+network namespace without seccomp on this host (not probed)"
+  fi
+done
 for p in syslog_dmesg acct sock_AF_CAN sock_AF_KEY; do
   if [[ ${base[$p]} == EPERM || ${base[$p]} == EAFNOSUPPORT ]]; then
     notes=$((notes + 1)); echo "note: $p is already ${base[$p]} without seccomp on this host (inconclusive)"
@@ -210,6 +292,11 @@ else passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under devel-nsn
 if "${BWRAP[@]}" --seccomp 3 unshare -Urm mount -t tmpfs none /tmp 3<"$filters/userns.bpf"; then
   passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under userns.bpf: works"
 else fails=$((fails + 1)); echo "FAIL unshare -Urm mount -t tmpfs under userns.bpf"; fi
+# a nested bubblewrap with its own network namespace (loopback brought up
+# through NETLINK_ROUTE) still starts under the netfilter rules
+if "${BWRAP[@]}" --seccomp 3 bwrap --ro-bind / / --dev /dev --unshare-net true 3<"$filters/userns.bpf"; then
+  passes=$((passes + 1)); echo "  bwrap --unshare-net under userns.bpf: works"
+else fails=$((fails + 1)); echo "FAIL bwrap --unshare-net under userns.bpf"; fi
 if out=$("${BWRAP[@]}" --seccomp 3 sh -c 'ls / >/dev/null && echo hello' 3<"$filters/base.bpf") && [[ $out == hello ]]; then
   passes=$((passes + 1)); echo "  sh/ls: works ($out)"
 else fails=$((fails + 1)); echo "FAIL normal program under filter"; fi
