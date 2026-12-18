@@ -1693,11 +1693,11 @@ package's script.
   into the package's own desktop entry: both become the launcher's script
   under `launchers`, also behind an `env` prefix. The bubblewrap script is
   not in the sandbox, so the path as written would fail with
-  `execvp: No such file or directory`. The group closure is that of the package's outputs, the root, the init and
-  `launchers` (each launcher's `/init` and `runScript`), never following
-  a reference into a bubblewrap script (bubblewrap and `container-init`
-  stay out). `command.path` starts with
-  the root's `usr/bin` and `usr/sbin`. A multi-arch root adds the layer
+  `execvp: No such file or directory`. The group closure is that of the
+  package's outputs, the root, the init and `launchers` (each launcher's
+  `/init` and `runScript`), never following a reference into a
+  bubblewrap script (bubblewrap and `container-init` stay out).
+  `command.path` starts with the root's `usr/bin` and `usr/sbin`. A multi-arch root adds the layer
   `nix-fhs:multiarch` (`--allow=multiarch`) after nix-overrides, so user
   overrides can take it away again. This is the one grant FHS mode takes
   from the package's metadata (`fhsenv.isMultiBuild`,
