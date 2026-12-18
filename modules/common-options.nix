@@ -192,7 +192,10 @@ let
   ];
   isRuntimeSecret = c: builtins.elem c runtimeSecret || lib.hasPrefix "wayland-" c;
 
-  # Absolute source paths that are refused (prefix match on components).
+  # Absolute source paths that are refused, together with everything below
+  # them and every directory above them (`/tmp` holds `/tmp/.X11-unix`).
+  # The runtime directory's ancestors (`/`, `/run`, `/run/user`,
+  # `/run/user/<n>`) and `~/`, `~/.var` are refused by rules of their own.
   #   /run/dbus        raw system bus
   #   /run/systemd     systemd's private/notify sockets
   #   /run/flatpak     Flatpak's own runtime state
@@ -225,6 +228,8 @@ let
   ];
 
   under = prefix: comps: lib.take (builtins.length prefix) comps == prefix;
+  # `comps` names a strict ancestor of `p` (binding it would expose `p` too).
+  above = p: comps: comps != p && under comps p;
 
   # List of error strings for one extraBinds entry (dest already defaulted).
   bindErrors =
@@ -259,6 +264,11 @@ let
           lib.optional (
             sys src && under p src.comps
           ) "src at or under `/${lib.concatStringsSep "/" p}` is not allowed"
+          # An ancestor (`/tmp`, `/nix`) exposes the refused path below it.
+          # `/` itself has its own message above.
+          ++
+            lib.optional (sys src && src.comps != [ ] && above p src.comps)
+              "src `/${lib.concatStringsSep "/" src.comps}` contains `/${lib.concatStringsSep "/" p}`, which is not allowed"
         ) sysSecret
         ++ lib.optional (
           src.base == "~" && (src.comps == [ ".var" ] || under [ ".var" "app" ] src.comps)
@@ -933,7 +943,11 @@ let
 
             What it costs: (1) more kernel attack surface: the app reaches
             the kernel's user-namespace code, as the browser does without
-            any sandbox. (2) With `chroot` a compromised app can hide or
+            any sandbox. flatnix needs unprivileged user namespaces on the
+            host, so unsandboxed processes of your user reach that code
+            already; leave the option off if you treat the flatnix sandbox
+            as your kernel-surface boundary (hardened kernel, shared
+            machine). (2) With `chroot` a compromised app can hide or
             forge its `/.flatpak-info` towards services that identify a
             directly connected client by `/proc/<pid>/root/.flatpak-info`:
             PipeWire (`xdg-run/pipewire-0`, `host`, `host-root`: a hidden
@@ -1060,7 +1074,8 @@ in
     };
 
   # Machine-readable form of the extraBinds refusal rules, for the launcher's
-  # realpath() re-check (see the comment above parseBindPath).
+  # realpath() re-check (see the comment above parseBindPath). A sysSecret
+  # entry refuses the path itself, everything below it and every ancestor.
   bindRules = {
     inherit runtimeSecret sysSecret;
     runtimeSecretPrefixes = [ "wayland-" ];
@@ -1426,12 +1441,14 @@ in
         description = ''
           Wayland security-context-v1 (engine `org.flatpak`): `auto` uses it
           when the compositor supports it, else binds the raw socket (as
-          Flatpak does); `require` refuses to start without it; `off` always
-          binds the raw socket. `require` stops every app with Wayland
+          Flatpak does) and prints a warning naming the privileged globals
+          (screen capture, clipboard, input injection, ...) that socket
+          gives the app, if it offers any (docs/security-tradeoffs.md 2.3);
+          `require` refuses to start without it; `off` always binds the raw
+          socket, without a warning. `require` stops every app with Wayland
           access on compositors without the protocol (Mutter/GNOME, Weston,
           Wayfire, Cage, gamescope) and in X11 sessions; set it only when
-          every session you use supports the protocol. See
-          docs/security-tradeoffs.md 2.3.
+          every session you use supports the protocol.
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null
@@ -1492,7 +1509,12 @@ in
           gets the signal scope (libxcb cannot fall back from a refused
           abstract X11 socket). Without Landlock a network app can reach the
           X server's abstract socket even when the X11 policy withholds X11;
-          the launcher warns then. Per app: `apps.<name>.landlock`.
+          the launcher warns then. On Linux 6.12 or later, where upstream
+          Landlock has ABI 6, `auto` also warns at each launch without it and names the
+          cause (not in `lsm=`, not built in, or blocked by seccomp); on
+          older kernels it logs at debug level only. `off` is silent. To
+          check: `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`.
+          Per app: `apps.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null
@@ -1735,7 +1757,8 @@ in
       };
       realFlatpak = mkOption (
         {
-          type = types.nullOr types.str;
+          # absolute: flatnix-spawn execs it as given, never through PATH
+          type = types.nullOr (types.strMatching "/.*");
           description = ''
             The real `flatpak` for Spawn calls from non-flatnix callers, used
             only with `spawn.interceptFlatpakPortal` (`null`: such calls are

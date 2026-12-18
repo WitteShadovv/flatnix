@@ -30,10 +30,10 @@ from .wrap import (
     store_root,
 )
 
-NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
-ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*$")
-REL_RE = re.compile(r"^[^/\x00\n]+$")
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
+REL_RE = re.compile(r"^[^/\x00\n]+\Z")
 
 
 def closure_of(graph, roots):
@@ -202,7 +202,7 @@ def plan(spec, graph):
         dest = b.get("dest")
         mode = b.get("mode") or "ro"
         for v in (src, dest):
-            if v is not None and not (isinstance(v, str) and re.match(r"^(/|~/)[^\x00\n]*$", v)):
+            if v is not None and not (isinstance(v, str) and re.match(r"^(/|~/)[^\x00\n]*\Z", v)):
                 raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
         if mode not in ("ro", "rw"):
             raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")

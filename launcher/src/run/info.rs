@@ -170,6 +170,13 @@ pub(super) fn exposed_mode(ex: &Exports, profile: &Profile, h: &Host, target: &s
         };
         mode = if src == dest { m } else { mode.max(m) };
     }
+    // the runtime override directory stays masked below every export
+    // (export_context) and every bind of a parent (overrides_mask_below)
+    if let Some(ov) = user_overrides_real(h) {
+        if util::has_path_prefix(&realpath_existing_prefix(target), &ov) {
+            mode = FsMode::None;
+        }
+    }
     mode
 }
 

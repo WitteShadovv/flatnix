@@ -170,8 +170,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     }
     let seccomp_name = crate::spawn::policy::sub_seccomp(&g);
     let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_name);
-    let seccomp_fd = util::open_fd(&seccomp_path, libc::O_RDONLY | libc::O_CLOEXEC, 0)
-        .map_err(|e| Error::setup(format!("seccomp filter {}: {}", seccomp_path, e)))?;
+    let seccomp_fd = open_seccomp_filter(&seccomp_path)?;
     let base = instance::instances_dir(&h.real_rt);
     let run_dir = format!("/run/user/{}", h.uid);
 
@@ -192,6 +191,9 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         network: shares & SHARED_NETWORK != 0,
         x11_deny: profile.options.x11 == "deny",
         debug: crate::debug_enabled(),
+        // the cause in a refusal; a missing Landlock is reported by the
+        // app's own launch, so this stays at debug level below
+        release: landlock::kernel_release().as_deref(),
     })
     .map_err(Error::setup)?;
     match &landlock_plan {

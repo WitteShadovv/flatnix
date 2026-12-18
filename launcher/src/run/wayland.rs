@@ -87,11 +87,83 @@ pub fn has_wayland(real_runtime_dir: &str) -> bool {
     util::is_socket(&p) || socket_fd_env().is_some()
 }
 
+/// Globals that a compositor with `wp_security_context_v1` hides from
+/// sandboxed clients and that give a client a capability over the rest of
+/// the session: capturing the screen or other windows, reading or setting
+/// the clipboard, injecting input, drawing over other windows, listing or
+/// controlling other windows and outputs, locking the session. Protocol
+/// interface names only, never programs. The base is sway's
+/// `is_privileged()` (tests/vm/wayland.nix PRIVILEGED; a unit test keeps
+/// that file's MUST_HIDE set inside this table), plus the KDE and Hyprland
+/// equivalents. Left out because they grant no such capability:
+/// `zxdg_output_manager_v1` (output geometry, offered everywhere),
+/// keyboard-shortcuts inhibit, transient seats, workspaces and DRM leases.
+const PRIVILEGED_GLOBALS: &[&str] = &[
+    // screen and window capture
+    "zwlr_screencopy_manager_v1",
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "zwlr_export_dmabuf_manager_v1",
+    "hyprland_toplevel_export_manager_v1",
+    "zkde_screencast_unstable_v1",
+    // clipboard without focus
+    "zwlr_data_control_manager_v1",
+    "ext_data_control_manager_v1",
+    // input injection
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "org_kde_kwin_fake_input",
+    "zwp_input_method_manager_v2",
+    // surfaces above other windows, session lock
+    "zwlr_layer_shell_v1",
+    "ext_session_lock_manager_v1",
+    // other windows: list and control
+    "zwlr_foreign_toplevel_manager_v1",
+    "ext_foreign_toplevel_list_v1",
+    "org_kde_plasma_window_management",
+    // outputs: configure, power, colour
+    "zwlr_output_manager_v1",
+    "zwlr_output_power_manager_v1",
+    "zwlr_gamma_control_manager_v1",
+    "hyprland_ctm_control_manager_v1",
+];
+
+/// The globals of `offered` that are in [`PRIVILEGED_GLOBALS`], sorted and
+/// without duplicates (a compositor may offer one global per output).
+fn privileged_globals<'a>(offered: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut v: Vec<String> = offered
+        .into_iter()
+        .filter(|i| PRIVILEGED_GLOBALS.contains(i))
+        .map(String::from)
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// The warning for an app that gets the raw socket of a compositor without
+/// `wp_security_context_v1`, or None when that socket offers none of
+/// [`PRIVILEGED_GLOBALS`] (GNOME's mutter, Weston): then the raw socket
+/// gives the app nothing a security context would have hidden.
+fn raw_socket_warning(app_id: &str, privileged: &[String]) -> Option<String> {
+    if privileged.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "compositor has no wp_security_context_v1: {} gets the raw Wayland socket, with {} \
+         (see docs/security-tradeoffs.md 2.3)",
+        app_id,
+        privileged.join(", ")
+    ))
+}
+
 enum SecCtx {
     /// Socket path of the new listener.
     Created(String),
-    /// Compositor has no wp_security_context_manager_v1.
-    Unavailable,
+    /// Compositor has no wp_security_context_manager_v1; carries the
+    /// [`PRIVILEGED_GLOBALS`] it offers on the raw socket.
+    Unavailable(Vec<String>),
     /// Available but setting it up failed.
     Failed(String),
     /// Available, but the listener path would not fit in `sun_path`.
@@ -179,7 +251,12 @@ fn security_context(bw: &mut Bwrap, real_runtime_dir: &str, display: &str, app_i
     let qh = queue.handle();
     let mgr: WpSecurityContextManagerV1 = match globals.bind(&qh, 1..=1, ()) {
         Ok(m) => m,
-        Err(_) => return SecCtx::Unavailable,
+        Err(_) => {
+            let offered = globals
+                .contents()
+                .with_list(|l| privileged_globals(l.iter().map(|g| g.interface.as_str())));
+            return SecCtx::Unavailable(offered);
+        }
     };
     if let Err(e) = check_wl_socket_path(real_runtime_dir) {
         mgr.destroy();
@@ -272,7 +349,7 @@ pub fn add_wayland_args(
             // An environment error, not a compositor one: report it in every
             // mode instead of silently running without Wayland.
             SecCtx::PathTooLong(e) => return Err(e),
-            SecCtx::Unavailable => {
+            SecCtx::Unavailable(privileged) => {
                 if mode == "require" {
                     return Err(
                         "compositor does not support wp_security_context_manager_v1 (waylandSecurityContext = require)"
@@ -280,6 +357,13 @@ pub fn add_wayland_args(
                     );
                 }
                 crate::debug("Wayland display does not support security_context_manager_v1");
+                // `auto` falls back to the raw socket, as Flatpak does; say
+                // so when that socket hands the app privileged globals.
+                // (`off` is never asked: no extra connection for a choice
+                // the user made explicitly.)
+                if let Some(w) = raw_socket_warning(app_id, &privileged) {
+                    crate::warn(&w);
+                }
             }
         }
     } else if mode == "require" {
@@ -448,6 +532,212 @@ mod tests {
         }
     }
 
+    /// A global list modelled on what headless sway 1.12 offers an
+    /// unsandboxed client (sway/server.c; vm-wayland "host client sees the
+    /// privileged globals"), minus wp_security_context_manager_v1: what a
+    /// wlroots compositor without the protocol offers. Some globals appear
+    /// twice, as with one per output.
+    const SWAY_RAW: &[&str] = &[
+        "wl_compositor",
+        "wl_subcompositor",
+        "wl_shm",
+        "wl_seat",
+        "wl_output",
+        "wl_output",
+        "wl_data_device_manager",
+        "xdg_wm_base",
+        "zxdg_output_manager_v1",
+        "wp_viewporter",
+        "zwp_linux_dmabuf_v1",
+        "xdg_activation_v1",
+        "zwp_primary_selection_device_manager_v1",
+        "zwlr_screencopy_manager_v1",
+        "ext_image_copy_capture_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+        "zwlr_export_dmabuf_manager_v1",
+        "zwlr_data_control_manager_v1",
+        "ext_data_control_manager_v1",
+        "zwp_virtual_keyboard_manager_v1",
+        "zwlr_virtual_pointer_manager_v1",
+        "zwp_input_method_manager_v2",
+        "zwlr_layer_shell_v1",
+        "zwlr_foreign_toplevel_manager_v1",
+        "ext_foreign_toplevel_list_v1",
+        "zwlr_output_manager_v1",
+        "zwlr_output_power_manager_v1",
+        "zwlr_gamma_control_manager_v1",
+        "zwlr_gamma_control_manager_v1",
+        "ext_session_lock_manager_v1",
+        "zwp_keyboard_shortcuts_inhibit_manager_v1",
+        "ext_transient_seat_manager_v1",
+        "ext_workspace_manager_v1",
+        "wp_drm_lease_device_v1",
+        "zwlr_screencopy_manager_v1",
+    ];
+
+    #[test]
+    fn raw_socket_warning_names_privileged_globals() {
+        let p = privileged_globals(SWAY_RAW.iter().copied());
+        let mut want: Vec<String> = [
+            "ext_data_control_manager_v1",
+            "ext_foreign_toplevel_list_v1",
+            "ext_image_copy_capture_manager_v1",
+            "ext_output_image_capture_source_manager_v1",
+            "ext_session_lock_manager_v1",
+            "zwlr_data_control_manager_v1",
+            "zwlr_export_dmabuf_manager_v1",
+            "zwlr_foreign_toplevel_manager_v1",
+            "zwlr_gamma_control_manager_v1",
+            "zwlr_layer_shell_v1",
+            "zwlr_output_manager_v1",
+            "zwlr_output_power_manager_v1",
+            "zwlr_screencopy_manager_v1",
+            "zwp_input_method_manager_v2",
+            "zwp_virtual_keyboard_manager_v1",
+            "zwlr_virtual_pointer_manager_v1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        want.sort();
+        assert_eq!(p, want);
+        let w = raw_socket_warning("org.example.App", &p).unwrap();
+        assert!(
+            w.starts_with(
+                "compositor has no wp_security_context_v1: org.example.App gets the raw Wayland socket, with "
+            ),
+            "{}",
+            w
+        );
+        assert!(w.contains("zwlr_screencopy_manager_v1, "), "{}", w);
+        assert!(w.contains("zwp_virtual_keyboard_manager_v1"), "{}", w);
+        assert!(w.ends_with("(see docs/security-tradeoffs.md 2.3)"), "{}", w);
+    }
+
+    /// Compositors whose raw socket offers nothing privileged: no warning.
+    #[test]
+    fn raw_socket_warning_silent_without_privileged_globals() {
+        // GNOME (mutter): none of the table, only its own shell protocols.
+        let mutter = [
+            "wl_compositor",
+            "wl_shm",
+            "wl_seat",
+            "wl_output",
+            "xdg_wm_base",
+            "gtk_shell1",
+            "zwp_text_input_manager_v3",
+            "zxdg_output_manager_v1",
+            "zwp_linux_dmabuf_v1",
+            "wp_viewporter",
+            "xdg_activation_v1",
+            "zwp_pointer_constraints_v1",
+            "zwp_relative_pointer_manager_v1",
+            "zwp_idle_inhibit_manager_v1",
+            "zwp_keyboard_shortcuts_inhibit_manager_v1",
+            "zxdg_importer_v2",
+            "zxdg_exporter_v2",
+            "wp_fractional_scale_manager_v1",
+        ];
+        assert_eq!(privileged_globals(mutter.iter().copied()), Vec::<String>::new());
+        assert_eq!(
+            raw_socket_warning("a.b.c", &privileged_globals(mutter.iter().copied())),
+            None
+        );
+        // Weston 16: its capture and debug globals are off unless enabled.
+        let weston = [
+            "wl_compositor",
+            "wl_subcompositor",
+            "wl_shm",
+            "wl_seat",
+            "wl_output",
+            "xdg_wm_base",
+            "wl_data_device_manager",
+            "zwp_linux_dmabuf_v1",
+            "wp_presentation",
+            "wp_viewporter",
+            "zwp_text_input_manager_v1",
+            "zwp_input_timestamps_manager_v1",
+            "weston_desktop_shell",
+        ];
+        assert_eq!(
+            raw_socket_warning("a.b.c", &privileged_globals(weston.iter().copied())),
+            None
+        );
+        assert_eq!(raw_socket_warning("a.b.c", &[]), None);
+    }
+
+    /// No false positives: ordinary globals and the harmless ones that sway
+    /// also hides are never flagged; every table entry is a protocol name.
+    #[test]
+    fn privileged_table_has_no_ordinary_globals() {
+        for g in [
+            "zxdg_output_manager_v1",
+            "zwp_keyboard_shortcuts_inhibit_manager_v1",
+            "ext_transient_seat_manager_v1",
+            "ext_workspace_manager_v1",
+            "wp_drm_lease_device_v1",
+            "wp_security_context_manager_v1",
+        ] {
+            assert!(!PRIVILEGED_GLOBALS.contains(&g), "{}", g);
+        }
+        for g in PRIVILEGED_GLOBALS {
+            assert!(!g.starts_with("wl_") && !g.starts_with("xdg_"), "{}", g);
+            assert!(
+                g.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "{}",
+                g
+            );
+        }
+        let mut sorted = PRIVILEGED_GLOBALS.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), PRIVILEGED_GLOBALS.len(), "duplicate entry");
+    }
+
+    /// The table covers every global vm-wayland requires sway to hide
+    /// (MUST_HIDE in tests/vm/wayland.nix) except the security-context
+    /// manager itself, so the two lists cannot drift apart. Read at run time:
+    /// the Nix build's source has no tests/vm, `just unit` (CI) has.
+    #[test]
+    fn privileged_table_covers_vm_wayland_must_hide() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/vm/wayland.nix");
+        let Ok(nix) = std::fs::read_to_string(path) else {
+            eprintln!("{} not in this source tree; skipped", path);
+            return;
+        };
+        let start = nix.find("MUST_HIDE = {").expect("MUST_HIDE in tests/vm/wayland.nix");
+        let body = &nix[start..start + nix[start..].find('}').expect("end of MUST_HIDE")];
+        let names: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+        assert!(names.len() >= 5, "MUST_HIDE parse: {:?}", names);
+        for n in names {
+            if n != "wp_security_context_manager_v1" {
+                assert!(
+                    PRIVILEGED_GLOBALS.contains(&n),
+                    "{} (MUST_HIDE) missing from PRIVILEGED_GLOBALS",
+                    n
+                );
+            }
+        }
+    }
+
+    /// `off` never asks the compositor and never warns; `require` refuses
+    /// without a compositor socket. Both are decided before any connection.
+    #[test]
+    fn off_and_require_without_socket() {
+        let _g = env_lock();
+        with_test_display(|| {
+            let mut bw = Bwrap::new(true);
+            // no socket at the path: `off` binds nothing and does not fail
+            assert_eq!(
+                add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "off"),
+                Ok(false)
+            );
+            let mut bw = Bwrap::new(true);
+            assert!(add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require").is_err());
+        });
+    }
+
     #[test]
     fn wl_socket_path_limit() {
         let fixed = "/.flatpak/wl/wayland-XXXXXX".len();
@@ -459,5 +749,42 @@ mod tests {
         assert!(e.contains(&wl_socket_template(&long)), "{}", e);
         assert!(e.starts_with("Wayland security-context socket path "), "{}", e);
         assert!(create_wl_socket(&long).is_err());
+    }
+
+    /// Without a Wayland grant nothing is bound and the variables that name
+    /// a compositor connection are dropped; a WAYLAND_SOCKET that is not a
+    /// file descriptor number is ignored. Takes the variable only while the
+    /// other tests of it cannot run: they serialise on ENV.
+    #[test]
+    fn no_wayland_grant_binds_nothing() {
+        let _g = env_lock();
+        let mut bw = Bwrap::new(true);
+        bw.set_env("WAYLAND_DISPLAY", "wayland-1");
+        bw.set_env("WAYLAND_SOCKET", "3");
+        bw.set_env("OTHER", "x");
+        let d = std::env::temp_dir().join(format!("flatnix-wl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let rt = d.to_str().unwrap();
+        assert_eq!(
+            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto"),
+            Ok(false)
+        );
+        assert!(bw.is_empty(), "{:?}", bw.render_dry());
+        assert!(bw.runtime_dir_members.is_empty());
+        assert_eq!(bw.env.keys().collect::<Vec<_>>(), vec!["OTHER"]);
+        for (v, want) in [
+            ("2147483648", None),
+            ("2147483647", Some(i32::MAX)),
+            ("-1", None),
+            ("3x", None),
+            ("", None),
+            ("7", Some(7)),
+        ] {
+            std::env::set_var("WAYLAND_SOCKET", v);
+            assert_eq!(socket_fd_env(), want, "{:?}", v);
+        }
+        std::env::remove_var("WAYLAND_SOCKET");
+        assert_eq!(socket_fd_env(), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -41,7 +41,7 @@ import stat
 import sys
 
 APP_ID_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*$"
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*\Z"
 )
 DEFAULT_CONFIG = {"indexes": ["/etc/flatnix/apps.json"], "storeDir": "/nix/store"}
 
@@ -245,7 +245,7 @@ def source_path(arg):
     if not arg or any(p == ".." for p in arg.split("/")):
         raise MigrateError(f"{arg!r}: give the path without '..'")
     a = os.path.abspath(arg)
-    if a == "/":
+    if a.strip("/") == "":  # also "//", which POSIX abspath keeps
         raise MigrateError("refusing to copy /")
     parent = os.path.realpath(os.path.dirname(a))
     return os.path.join(parent, os.path.basename(a))
@@ -499,9 +499,15 @@ class Copier:
             self.skipped.append(f"{disp_src} (not a file, directory or symbolic link)")
 
     def copy_file(self, src_fd, name, dst_fd, dst_name, st):
-        sfd = os.open(
-            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=src_fd
-        )
+        try:
+            sfd = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=src_fd
+            )
+        except OSError as e:
+            # a symbolic link (O_NOFOLLOW) or nothing where the file was
+            if e.errno in (errno.ELOOP, errno.ENOENT):
+                raise MigrateError(f"{name} changed while copying; stopped") from e
+            raise
         try:
             now = os.fstat(sfd)
             if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):

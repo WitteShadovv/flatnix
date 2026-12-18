@@ -409,6 +409,121 @@ class Copy(Env):
         self.assertIn("does not exist", err)
 
 
+class Races(Env):
+    """What the copy does when the source or the destination changes
+    between the plan and the copy (or during it): it stops with an error
+    and writes nothing through what was swapped in. The swaps happen
+    through hooks at the exact step (no timing)."""
+
+    APP = "org.example.Editor"
+
+    def setUp(self):
+        super().setUp()
+        self.mk(".config/editor/a", "host a")
+        self.mk("victim/file", "victim data")
+        os.makedirs(self.h("victim/dir"))
+
+    def job(self, rel=".config/editor", dest="config/editor"):
+        return M.Job(M.source_path(self.h(rel)), dest)
+
+    def run_hooked(self, job, before_copy_file=None, before_open=None, target=None):
+        """job.run (not dry) with a Copier whose copy_file first calls
+        before_copy_file(src_fd, name, dst_fd, dst_name), and whose
+        open_dir of `target` calls before_open(parent_fd, name) right after
+        its lstat check."""
+
+        class Hooked(M.Copier):
+            def copy_file(self, src_fd, name, dst_fd, dst_name, st):
+                if before_copy_file:
+                    before_copy_file(src_fd, name, dst_fd, dst_name)
+                return super().copy_file(src_fd, name, dst_fd, dst_name, st)
+
+            def open_dir(self, parent_fd, name, mode, disp, infra=False):
+                if before_open is None or name != target or self.dry:
+                    return super().open_dir(parent_fd, name, mode, disp, infra)
+                real = M.lstat_at
+
+                def lstat_then_swap(fd, n):
+                    st = real(fd, n)
+                    if n == target:
+                        before_open(fd, n)
+                    return st
+
+                with mock.patch.object(M, "lstat_at", lstat_then_swap):
+                    return super().open_dir(parent_fd, name, mode, disp, infra)
+
+        with mock.patch.object(M, "Copier", Hooked):
+            return job.run(self.home, self.APP, False, False)
+
+    def test_source_swapped_for_a_link(self):
+        def swap(src_fd, name, _dst_fd, _dst_name):
+            os.unlink(name, dir_fd=src_fd)
+            os.symlink(self.h("victim/file"), name, dir_fd=src_fd)
+
+        with self.assertRaises(M.MigrateError) as cm:
+            self.run_hooked(self.job(), before_copy_file=swap)
+        self.assertIn("changed while copying", str(cm.exception))
+        self.assertFalse(os.path.lexists(self.app_dir() + "/config/editor/a"))
+
+    def test_source_swapped_for_another_file(self):
+        self.mk("other", "other data")
+
+        def swap(src_fd, name, _dst_fd, _dst_name):
+            os.rename(self.h("other"), name, dst_dir_fd=src_fd)
+
+        with self.assertRaises(M.MigrateError) as cm:
+            self.run_hooked(self.job(), before_copy_file=swap)
+        self.assertIn("changed while copying", str(cm.exception))
+        self.assertFalse(os.path.lexists(self.app_dir() + "/config/editor/a"))
+
+    def test_source_removed(self):
+        def gone(src_fd, name, _dst_fd, _dst_name):
+            os.unlink(name, dir_fd=src_fd)
+
+        with self.assertRaises(M.MigrateError) as cm:
+            self.run_hooked(self.job(), before_copy_file=gone)
+        self.assertIn("changed while copying", str(cm.exception))
+
+    def test_destination_appears_after_the_plan(self):
+        job = self.job()
+        plan = job.run(self.home, self.APP, False, True)
+        self.assertEqual((plan.conflicts, plan.blocked), ([], []))
+        self.mk(".var/app/org.example.Editor/config/editor/a", "app data")
+        with self.assertRaises(M.MigrateError) as cm:
+            job.run(self.home, self.APP, False, False)
+        self.assertIn("appeared while copying", str(cm.exception))
+        self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/a"), "app data")
+
+    def test_destination_link_planted_during_the_copy(self):
+        # between the check and the create: O_EXCL | O_NOFOLLOW refuses it
+        def plant(_src_fd, _name, dst_fd, dst_name):
+            os.symlink(self.h("victim/file"), dst_name, dir_fd=dst_fd)
+
+        with self.assertRaises(FileExistsError):
+            self.run_hooked(self.job(), before_copy_file=plant)
+        self.assertEqual(self.read("victim/file"), "victim data")
+
+    def test_destination_dir_turned_into_a_link(self):
+        os.makedirs(self.app_dir() + "/config/editor")
+
+        def swap(parent_fd, name):
+            os.rename(name, "moved", src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            os.symlink(self.h("victim/dir"), name, dir_fd=parent_fd)
+
+        with self.assertRaises(M.MigrateError) as cm:
+            self.run_hooked(self.job(), before_open=swap, target="editor")
+        self.assertIn("changed into a non-directory", str(cm.exception))
+        self.assertEqual(os.listdir(self.h("victim/dir")), [])
+
+    def test_source_path_refuses_the_root(self):
+        for arg in ("/", "//", "///", "/.", "//./", ""):
+            with self.subTest(arg=arg):
+                with self.assertRaises(M.MigrateError):
+                    M.source_path(arg)
+        with self.assertRaises(M.MigrateError):
+            M.source_path(self.h("a/../b"))
+
+
 class Cli(Env):
     """The script as a program: without a terminal it only prints the plan."""
 
