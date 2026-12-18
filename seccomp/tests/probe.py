@@ -48,6 +48,9 @@ NR = {
         acct=163,
         set_mempolicy=238,
         mount_setattr=442,
+        io_uring_setup=425,
+        io_uring_enter=426,
+        io_uring_register=427,
     ),
     "aarch64": dict(
         syslog=116,
@@ -71,6 +74,9 @@ NR = {
         acct=89,
         set_mempolicy=237,
         mount_setattr=442,
+        io_uring_setup=425,
+        io_uring_enter=426,
+        io_uring_register=427,
     ),
 }[ARCH]
 
@@ -216,6 +222,12 @@ probes = {
     "perf_event_open": lambda: sc("perf_event_open", 0, 0, -1, -1, 0),
     "personality_PER_BSD": lambda: sc("personality", 0x0006),
     "modify_ldt_read": lambda: sc("modify_ldt", 0, 0, 0),
+    # --- not in Flatpak's filter; ENOSYS under the stacked
+    # stacked/no-io-uring.bpf (hardening.ioUring = "deny"). NULL params and
+    # fd -1: EFAULT or EBADF when let through, so no ring is ever set up.
+    "io_uring_setup": lambda: sc("io_uring_setup", 1, 0),
+    "io_uring_enter": lambda: sc("io_uring_enter", -1, 0, 0, 0, 0, 0),
+    "io_uring_register": lambda: sc("io_uring_register", -1, 0, 0, 0),
 }
 
 only = sys.argv[1:]
