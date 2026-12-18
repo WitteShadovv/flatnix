@@ -609,6 +609,32 @@ fn control_characters_in_permission_names() {
     assert_eq!(c.sockets.0["x11"].conditionals, vec!["\x01"]);
 }
 
+#[test]
+fn non_graphical_path_characters_are_refused() {
+    // --filesystem and --persist, as `flatpak run` and `flatpak override`
+    for c in crate::util::tests::NOT_GRAPH {
+        for opt in ["--filesystem", "--nofilesystem", "--persist"] {
+            let a = format!("{}=~/a{}b", opt, c);
+            let e = parse_finish_args(&[a.as_str()]).unwrap_err();
+            assert!(e.msg.contains("Non-graphical character"), "{:?}: {}", a, e.msg);
+        }
+        // a metadata or override file fails to load, as in Flatpak
+        for key in ["filesystems", "persistent"] {
+            let data = format!("[Context]\n{}=xdg-download/a{}b;\n", key, c);
+            let mut ctx = Context::new();
+            let mut dropped = Vec::new();
+            let r = ctx.load_metadata(&crate::keyfile::KeyFile::parse(&data), &mut dropped);
+            assert!(
+                matches!(&r, Err(e) if e.contains("Non-graphical character")),
+                "{:?}: {:?} {:?}",
+                data,
+                r,
+                dropped
+            );
+        }
+    }
+}
+
 /// The profile with an override layered over it, as apply_flatpak_overrides
 /// builds it (same loader).
 fn profile_with_override(profile: &str, over: &str) -> (Context, Context) {

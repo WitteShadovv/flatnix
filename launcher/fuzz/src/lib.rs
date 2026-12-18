@@ -9,8 +9,10 @@ use flatnix::context::{self, parse_filesystem, unparse_filesystem_flags, Context
 use flatnix::dbus::{self, Value};
 use flatnix::keyfile::{self, KeyFile};
 use flatnix::profile::Profile;
-use flatnix::shim::{self, ParseError};
+use flatnix::shim::{self, Invocation};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 pub mod glib;
 #[cfg(feature = "glib")]
@@ -606,20 +608,193 @@ pub fn profile(data: &[u8]) {
 
 // ---------------------------------------------------------------- shim
 
-/// `flatpak run` argv: no panic, a valid app id, the app's arguments are
-/// the argv's tail, and flatnix-run gets them after `--` only.
-pub fn shim_argv(argv: Vec<String>) {
-    match shim::parse_run(&argv) {
-        Err(ParseError::NotRun) => assert_ne!(argv.first().map(String::as_str), Some("run")),
-        Err(_) => {}
-        Ok(r) => {
-            assert_eq!(argv[0], "run");
+/// A profile for `parse_run_options` and `flatnix_run_argv` (an example
+/// profile, with the a11y bus and the document portal as `options` says).
+fn shim_profile(options: u8) -> flatnix::profile::Profile {
+    static BASE: std::sync::OnceLock<flatnix::profile::Profile> = std::sync::OnceLock::new();
+    let mut p = BASE
+        .get_or_init(|| {
+            flatnix::profile::Profile::from_json(include_str!(
+                "../../../docs/examples/org.gnome.TextEditor.profile.json"
+            ))
+            .expect("example profile")
+        })
+        .clone();
+    p.options.a11y_bus = options & 1 != 0;
+    p.options.document_portal = options & 2 != 0;
+    p
+}
+
+/// A `flatpak` argv (without argv[0]; the input's NUL-separated words,
+/// any bytes): `shim::classify` must not panic; a `run` it accepts names a
+/// valid app id right before the app's arguments, which are the argv's
+/// tail, and every option before it starts with `-`. What
+/// `parse_run_options` accepts gives a flatnix-run argv of `--profile P
+/// --` then the command, then the app's arguments, untouched: nothing the
+/// caller passes can become an option of flatnix-run.
+pub fn shim_argv(data: &[u8]) {
+    let Some((&options, rest)) = data.split_first() else {
+        return;
+    };
+    let argv: Vec<OsString> = rest
+        .split(|b| *b == 0)
+        .map(|w| OsString::from_vec(w.to_vec()))
+        .collect();
+    match shim::classify(&argv) {
+        Invocation::Run(r) => {
             assert!(context::is_valid_app_id(&r.app_id), "{:?}", r.app_id);
             assert!(argv.ends_with(&r.args), "{:?} {:?}", argv, r.args);
-            let out = shim::flatnix_run_argv(&r, "/p.json", &["/nix/store/x/bin/x".to_string()]);
-            let dd = out.iter().position(|a| a == "--").expect("no --");
-            assert!(dd <= 3, "{:?}", out);
+            let app_ref = &argv[argv.len() - r.args.len() - 1];
+            let id = app_ref.as_bytes().split(|b| *b == b'/').next().unwrap();
+            assert_eq!(id, r.app_id.as_bytes(), "{:?}", argv);
+            assert!(argv.iter().any(|a| a == "run"), "{:?}", argv);
+            assert!(
+                r.options.iter().all(|o| o.as_bytes().starts_with(b"-")),
+                "{:?}",
+                r.options
+            );
+            let profile = shim_profile(options);
+            let Ok(opts) = shim::parse_run_options(&r, &profile) else {
+                return;
+            };
+            if let Some(c) = &opts.command {
+                assert!(shim::check_command(c).is_ok() && !c.starts_with('-'), "{:?}", c);
+            }
+            let out = shim::flatnix_run_argv("/p.json", &opts, &r.args, &profile);
+            assert_eq!(out[..3], ["--profile", "/p.json", "--"], "{:?}", out);
             assert!(out.ends_with(&r.args), "{:?}", out);
+            let program: Vec<OsString> = match &opts.command {
+                Some(c) => vec![c.into()],
+                None if r.args.is_empty() => vec![],
+                None => profile.command.default.iter().map(OsString::from).collect(),
+            };
+            assert_eq!(out[3..out.len() - r.args.len()], program[..], "{:?}", out);
+        }
+        Invocation::Ps(rest) | Invocation::Kill(rest) | Invocation::List(rest) | Invocation::Info(rest) => {
+            assert!(argv.ends_with(&rest), "{:?} {:?}", argv, rest)
+        }
+        Invocation::Other => {}
+    }
+}
+
+// ---------------------------------------------------------------- gshell
+
+/// An application id for `gshell_glib`'s `Exec` lines, and ids that must not
+/// match it (a prefix, an extension, another app).
+const EXEC_APP: &str = "org.example.App";
+const OTHER_APPS: &[&str] = &["org.example.Ap", "org.example.App.x", "org.example.Other"];
+
+/// [feature glib] The input's first NUL-separated part is a command line:
+/// `gshell::parse_argv` gives what `g_shell_parse_argv` gives, failures
+/// included (an empty line apart from other errors). The other parts are
+/// words: quoted with `g_shell_quote` and joined, they parse back to
+/// themselves. A portal-style `Exec` line made of them (`flatpak run
+/// [OPTIONS] APP [WORDS]`, with a field code inserted) matches the argv of
+/// its words for APP only (`shim::exec_matches`), and stops matching when
+/// the field code is filled in with a file.
+#[cfg(feature = "glib")]
+pub fn gshell_glib(data: &[u8]) {
+    let mut parts = data.split(|b| *b == 0);
+    let line = parts.next().unwrap_or_default();
+    if let Ok(s) = std::str::from_utf8(line) {
+        match (flatnix::gshell::parse_argv(s), glib_ffi::shell_parse_argv(line)) {
+            (Ok(mine), Ok(theirs)) => {
+                let mine: Vec<&[u8]> = mine.iter().map(|w| w.as_bytes()).collect();
+                assert_eq!(mine, theirs, "{:?}", s);
+            }
+            (Err(e), Err(code)) => assert_eq!(
+                e.starts_with("text was empty"),
+                code == glib_ffi::SHELL_ERROR_EMPTY_STRING,
+                "{:?}: {} / GShellError {}",
+                s,
+                e,
+                code
+            ),
+            (mine, theirs) => panic!("{:?}: {:?} / GLib {:?}", s, mine, theirs),
+        }
+    }
+    let words: Vec<String> = parts.filter_map(|w| String::from_utf8(w.to_vec()).ok()).collect();
+    if words.is_empty() {
+        return;
+    }
+    let quoted = |ws: &[String]| {
+        ws.iter()
+            .map(|w| glib_ffi::shell_quote(w))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        flatnix::gshell::parse_argv(&quoted(&words)),
+        Ok(words.clone()),
+        "{:?}",
+        words
+    );
+
+    // the Exec line: options are the leading words that look like ones
+    if words.iter().any(|w| w.contains('\x01')) {
+        return;
+    }
+    let n_opts = words
+        .iter()
+        .take_while(|w| w.starts_with('-') && !w.contains('%'))
+        .count();
+    let (opts, app_words) = words.split_at(n_opts);
+    let code_at = data.len() % (app_words.len() + 1);
+    let code = ["%u", "%f", "%U", "%F"][data.len() % 4];
+    let mut tail: Vec<String> = app_words.to_vec();
+    tail.insert(code_at, code.to_string());
+    let exec_for = |app: &str| {
+        let mut w: Vec<String> = vec!["flatpak".into(), "run".into()];
+        w.extend(opts.iter().cloned());
+        w.push(app.into());
+        w.extend(tail.iter().cloned());
+        quoted(&w)
+    };
+    let argv_for = |app: &str, tail: &[String]| -> Vec<OsString> {
+        let mut a: Vec<OsString> = vec!["run".into()];
+        a.extend(opts.iter().map(OsString::from));
+        a.push(app.into());
+        a.extend(tail.iter().map(OsString::from));
+        a
+    };
+    let exec = exec_for(EXEC_APP);
+    // the words themselves; the field code as nothing, or as an empty word
+    let mut dropped = tail.clone();
+    dropped.remove(code_at);
+    let mut empty = tail.clone();
+    empty[code_at] = String::new();
+    for t in [&tail, &dropped, &empty] {
+        assert!(
+            shim::exec_matches(&exec, EXEC_APP, &argv_for(EXEC_APP, t)),
+            "{:?} {:?}",
+            exec,
+            t
+        );
+    }
+    let mut filled = tail.clone();
+    filled[code_at] = "/tmp/\x01filled".into();
+    assert!(
+        !shim::exec_matches(&exec, EXEC_APP, &argv_for(EXEC_APP, &filled)),
+        "{:?} {:?}",
+        exec,
+        filled
+    );
+    let argv_app = argv_for(EXEC_APP, &tail);
+    for other in OTHER_APPS {
+        let argv_other = argv_for(other, &tail);
+        for (line, app, argv) in [
+            (&exec, *other, &argv_other),
+            (&exec, *other, &argv_app),
+            (&exec, EXEC_APP, &argv_other),
+            (&exec_for(other), EXEC_APP, &argv_app),
+        ] {
+            assert!(
+                !shim::exec_matches(line, app, argv),
+                "{:?} for {} with {:?}",
+                line,
+                app,
+                argv
+            );
         }
     }
 }

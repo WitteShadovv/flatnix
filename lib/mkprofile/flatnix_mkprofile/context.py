@@ -130,10 +130,15 @@ def verify_dbus_name(name):
 
 
 def validate_path_characters(path):
-    """flatpak_validate_path_characters: UTF-8 and printable only."""
+    """flatpak_validate_path_characters: only characters for which
+    g_unichar_isgraph() is true, or spaces (unichar.py, from GLib's tables):
+    no controls, format characters (soft hyphen, zero-width and bidirectional
+    controls), other space separators, surrogates (not UTF-8) or unassigned
+    code points."""
+    from .unichar import is_graph
+
     for ch in path:
-        o = ord(ch)
-        if o < 0x20 or o == 0x7F or (0x80 <= o < 0xA0) or 0xD800 <= o <= 0xDFFF:
+        if ch != " " and not is_graph(ch):
             raise ContextError(f"Non-graphical character {ch!r} in path {path!r}")
 
 

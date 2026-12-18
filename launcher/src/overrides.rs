@@ -362,6 +362,20 @@ mod tests {
     }
 
     #[test]
+    fn non_graphical_path_fails_the_override() {
+        // Flatpak fails `flatpak run` on such an override file; so does flatnix
+        for c in ['\u{202e}', '\u{200b}', '\u{a0}', '\u{3000}', '\u{feff}'] {
+            for key in ["filesystems", "persistent"] {
+                let d = tmp("nongraph");
+                put(&d, "global", &format!("[Context]\n{}=a{}b;\n", key, c), 0o644);
+                let mut ctx = Context::new();
+                let e = apply(&mut ctx, "org.example.App", std::slice::from_ref(&d), uid()).unwrap_err();
+                assert!(e.contains("Non-graphical character"), "{:?} {}: {}", c, key, e);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_path_traversal_app_id() {
         let mut c = Context::new();
         assert!(apply(&mut c, "../../etc/passwd", &["/etc".to_string()], uid()).is_err());

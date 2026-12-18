@@ -270,21 +270,21 @@ in
               (root + "/db/gvariant.py")
               (root + "/db/check_aliases.py")
               (root + "/db/tests/test_units.py")
+              (root + "/db/tests/check_glib.py")
+              (root + "/db/tests/fixtures")
               (root + "/db/tests/test_check_aliases.py")
-              (root + "/db/tests/fixtures/aliascheck.json")
               # check_aliases.py --fix-renames checks IDs with these
               (root + "/lib/mkprofile/flatnix_mkprofile/__init__.py")
               (root + "/lib/mkprofile/flatnix_mkprofile/appid.py")
               (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
+              (root + "/lib/mkprofile/flatnix_mkprofile/unichar.py")
             ];
           }
         }/. .
         chmod -R u+w .
-        # A synthetic, valid summary.idx (one NUL byte: an empty
-        # `(a{s(ayaaya{sv})}a{sv})`), so the tests run offline; the fuzz
-        # mutates that.
-        printf '\0' > summary.idx
-        python3 -I -B db/tests/test_units.py --summary-idx summary.idx --fuzz 300 | tee $out
+        # GLib (PyGObject) is the oracle: the keyfile differential and the
+        # GVariant fuzz of the committed fixtures (offline).
+        python3 -I -B db/tests/test_units.py --require-glib | tee $out
         # db/check_aliases.py (lib/data/aliases.json against Flathub and
         # nixpkgs), with fixtures and no network
         python3 -I -B db/tests/test_check_aliases.py 2>&1 | tee -a $out

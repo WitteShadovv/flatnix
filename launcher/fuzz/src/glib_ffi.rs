@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // libglib-2.0 itself as the oracle (feature `glib`): GKeyFile loading,
-// reading and writing, called through its C API. Used by the targets
-// keyfile_glib, keyfile_write_glib and overrides_glib (README.md).
+// reading and writing, `g_shell_parse_argv` and `g_shell_quote`, and
+// `g_unichar_isgraph`, called through its C API. Used by the targets
+// keyfile_glib, keyfile_write_glib, overrides_glib and gshell_glib, and by
+// tests/replay.rs (README.md).
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
@@ -57,6 +59,14 @@ extern "C" {
         n: usize,
     );
     fn g_key_file_to_data(k: *mut c_void, len: *mut usize, err: *mut *mut GError) -> *mut c_char;
+    fn g_shell_parse_argv(
+        line: *const c_char,
+        argc: *mut c_int,
+        argv: *mut *mut *mut c_char,
+        err: *mut *mut GError,
+    ) -> c_int;
+    fn g_shell_quote(s: *const c_char) -> *mut c_char;
+    fn g_unichar_isgraph(c: u32) -> c_int;
 }
 
 /// GLib logs a critical for a name `g_key_file_set_*` refuses: silence it
@@ -189,4 +199,45 @@ pub fn write(entries: &[(&str, &str, Value)]) -> String {
         g_key_file_free(k);
         d.unwrap_or_default()
     }
+}
+
+/// `G_SHELL_ERROR_EMPTY_STRING`: `g_shell_parse_argv` found no words.
+pub const SHELL_ERROR_EMPTY_STRING: c_int = 1;
+
+/// `g_shell_parse_argv`: the words (as bytes), or the `GShellError` code.
+/// `line` must not contain NUL.
+pub fn shell_parse_argv(line: &[u8]) -> Result<Vec<Vec<u8>>, c_int> {
+    init();
+    let c = CString::new(line).expect("no NUL");
+    // SAFETY: valid pointers for the call; the result is freed here.
+    unsafe {
+        let mut argc = 0;
+        let mut argv = ptr::null_mut();
+        let mut e: *mut GError = ptr::null_mut();
+        if g_shell_parse_argv(c.as_ptr(), &mut argc, &mut argv, &mut e) == 0 {
+            let code = if e.is_null() { -1 } else { (*e).code };
+            failed(&mut e);
+            return Err(code);
+        }
+        let mut out = Vec::new();
+        for i in 0..argc as usize {
+            out.push(CStr::from_ptr(*argv.add(i)).to_bytes().to_vec());
+        }
+        g_strfreev(argv);
+        Ok(out)
+    }
+}
+
+/// `g_shell_quote` (what xdg-desktop-portal quotes the words of an `Exec`
+/// line with). `s` must not contain NUL.
+pub fn shell_quote(s: &str) -> String {
+    let c = CString::new(s).expect("no NUL");
+    // SAFETY: a valid C string; the result is freed by `take`.
+    unsafe { take(g_shell_quote(c.as_ptr())).expect("g_shell_quote") }
+}
+
+/// `g_unichar_isgraph`.
+pub fn unichar_isgraph(c: u32) -> bool {
+    // SAFETY: a plain function of an integer.
+    unsafe { g_unichar_isgraph(c) != 0 }
 }

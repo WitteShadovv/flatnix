@@ -1,0 +1,4 @@
+[Application]
+name=a.b.C
+[Environment]
+FOO=x[Context]filesystems=host;

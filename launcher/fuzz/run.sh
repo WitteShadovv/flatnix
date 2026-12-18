@@ -7,9 +7,10 @@
 #   launcher/fuzz/run.sh SECONDS [TARGET...]    default: every target
 #
 # One libFuzzer process per target, one at a time, at most 1 GiB each. The
-# corpus grows in launcher/fuzz/corpus/<target> (not tracked), crashes land
-# in launcher/fuzz/artifacts/<target>/ and are printed base64-encoded; the
-# exit status is non-zero if any target crashed.
+# corpus grows in launcher/fuzz/corpus/<target> (not tracked; the weekly
+# workflow caches it), crashes land in launcher/fuzz/artifacts/<target>/
+# (the workflow uploads them) and are printed base64-encoded; the exit
+# status is non-zero if any target crashed.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,8 +28,10 @@ targets=("$@")
 cargo fuzz build -s none --features glib
 bin=target/$(rustc -vV | sed -n 's/^host: //p')/release
 
-# Seeds beyond what libFuzzer makes up: the example profiles.
+# Seeds beyond what libFuzzer makes up: the committed seeds/<target> (also
+# replayed by tests/replay.rs), and the example profiles.
 seeds() {
+    [ ! -d "seeds/$1" ] || echo "seeds/$1"
     case $1 in
         profile) echo ../../docs/examples ;;
     esac
