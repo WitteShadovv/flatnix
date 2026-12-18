@@ -2545,7 +2545,22 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   the override files as well as after them, so the files narrow the
   context a launch would get without them: `!wayland` does not undo the
   `fallback-x11` the policy made of a runtime override's `x11`. Each
-  applied restriction is reported on stderr.
+  applied restriction is reported on stderr. The grants are named too,
+  and not applied: `Context::ignored_grants`, the inverse of
+  `restrict_to`, lists what the merged files add over the context before
+  the restrictions (permissions where Flatpak's `adds_permissions` says
+  so, with the conditions they add; filesystems with a higher mode than
+  the launch keeps for them, counting `host` for `home` and `~/` paths
+  and `home` for `~/` paths; persistent directories; bus names with a
+  higher policy; USB queries; generic policy values; `[X-DConf]` keys;
+  environment variables set or unset). A launch prints them in one
+  warning (at most ten, then a count) that says flatnix applies only the
+  restrictions and points to `apps.<name>.permissions`, without telling
+  the user to copy them: an app may have written them. Names from the
+  files are escaped for the terminal (every character but a space for
+  which `g_unichar_isgraph` is false) and cut at 100 characters, and
+  environment and `[X-DConf]` values are left out
+  (security-tradeoffs.md 4.6).
 
   **A broken override file aborts the launch** (exit 125, naming the file
   and the line), so that a restriction in it (`shared=!network;`) is never
@@ -3081,7 +3096,12 @@ the Nix options at build time), then the runtime overrides when
 override files, then the X11 policy. It runs the same function as a launch
 (`run/mod.rs` `apply_overrides`), so a broken override file fails here as
 it fails a launch, and the restrictions are reported on stderr. A profile
-with `[X-DConf]` keys prints that group too.
+with `[X-DConf]` keys prints that group too. The grants of Flatpak's
+override files that were not applied (§6.11) follow the permissions as
+keyfile comments, under `# Not applied: grants in Flatpak override files
+(flatnix applies only their restrictions)`, one `#   <grant>` line each;
+the output is still a keyfile, and without such grants it is exactly
+`flatpak info --show-permissions`'s format.
 
 `flatnix-run --file-access <path>` answers like `flatpak info
 --file-access`: `hidden`, `read-only` or `read-write`, from the exports of

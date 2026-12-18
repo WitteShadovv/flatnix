@@ -311,7 +311,13 @@ The first release (v1). Everything below is new.
   exit status 125 and names the file and line, as in Flatpak, so a
   restriction such as `!network` is never silently lost. A file that exists
   but cannot be read stops the launch too, where Flatpak ignores it. The
-  same applies to `runtimeOverrides` files.
+  same applies to `runtimeOverrides` files. The grants such a file asks for
+  are named, not applied: each launch prints one warning that lists them
+  (environment and `[X-DConf]` values left out, characters that are not
+  graphic escaped, filesystems that a broader grant of the launch already
+  gives left out), and
+  `flatnix-run --show-permissions` lists them after the permissions as
+  keyfile comments (`# Not applied: ...`).
 - Read-only `extraBinds` and CLI sandbox `binds` of a directory whose
   entries are symlinks into the store (a NixOS `environment.etc` directory
   such as a browser's managed policies) show the app working links. The
@@ -378,7 +384,13 @@ The first release (v1). Everything below is new.
   their `NOTE` and `CHECK` lines.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
-  `$XDG_DATA_HOME/flatnix/overrides` at launch.
+  `$XDG_DATA_HOME/flatnix/overrides` at launch. While it is on, the report
+  starts with a `NOTE` that these files can grant past what the report
+  shows, and a `CHECK` lists the wrapped apps whose read-write grants reach
+  the user directory, spelled with `~/`, `xdg-data` or an absolute path
+  under `/home`, `/var/home` or `/root`, and so could plant such a file
+  (`report.json`:
+  `runtimeOverrides`, manifest `overrideDirGrants`).
 - `hostTheming` (on by default; per app `apps.<name>.hostTheming`):
   sandboxed apps follow the host's theme. This is more permissive than
   Flatpak; `false` gives Flatpak's behaviour.

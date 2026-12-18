@@ -969,6 +969,8 @@ let
         # { landlockOldKernel; } of the NixOS module (modules/nixos.nix,
         # security-tradeoffs.md 1.2), or null
         host = cfg.host or null;
+        # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
+        inherit (defaultOptions // (cfg.options or { })) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
         # its age against the nixpkgs date (modules/wrap.nix databaseAge)
         database = {

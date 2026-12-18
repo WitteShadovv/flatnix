@@ -398,7 +398,10 @@ are built in this order:
 
 The command uses the launcher's own code, so a broken override file fails
 here as it fails a launch, and restrictions taken from Flatpak's files are
-listed on stderr.
+listed on stderr. Grants in those files are not applied; the command lists
+them after the permissions, as comments under `# Not applied: grants in
+Flatpak override files`, and a launch names them in one warning
+([security-tradeoffs.md 4.6](security-tradeoffs.md#46-flatpak-override-files-restrictions-only-fail-closed)).
 
 `flatnix-run --file-access <path> <appId>` answers like
 `flatpak info --file-access`: `hidden`, `read-only` or `read-write` for a
