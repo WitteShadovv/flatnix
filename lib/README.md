@@ -163,14 +163,22 @@ This deviates from architecture.md 5.2:
   `wrap.py`) is removed from the wrapper for sandboxed groups: shell
   start-up and completion scripts, Qt, GTK, GIO, GStreamer and audio
   plugins, file-manager and shell extensions, PKCS#11 modules, IBus
-  components and systemd generators. Files of excluded members of an
-  aggregate stay.
+  components, systemd generators, Vulkan and OpenXR layers and drivers,
+  KWin scripts and effects, Plasma packages, Nemo actions and extensions
+  and Cinnamon applets. Files of excluded members of an aggregate stay.
+- Links in `bin/`, `sbin/`, `etc/`, `lib/` and `share/` that leave the
+  store are removed from the wrapper for sandboxed groups
+  (`plan_outside_links`): what they point at is decided after the build.
 - D-Bus services a group cannot own are removed with a build-log warning
   and listed in the report (`CHECK`). Desktop services such as
   evolution-data-server, GNOME Online Accounts, gcr and Rygel are on the
   exclude list for this reason.
-- KDE service menus, file-manager actions and contractor files are
-  rewritten through the launcher.
+- KDE service menus, file-manager actions, contractor files and
+  kglobalaccel components keep the keys of their format and only the
+  actions that start the app, rewritten through the launcher. A file with
+  no such action left is removed, and so is a kglobalaccel component not
+  named after the app ID or one of its desktop IDs. Every such file of the
+  package is checked, links into store paths no group claims included.
 - A final fail-closed sweep goes over small text files in `share/`, `etc/`
   and `lib/**/native-messaging-hosts`. It removes anything with an
   `Exec*=` or `TryExec=` line naming a sandboxed group's store path, such as

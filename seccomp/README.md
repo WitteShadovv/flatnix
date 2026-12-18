@@ -77,7 +77,42 @@ other two flags are flatnix additions:
 | `nsnomount` | `unshare`, `chroot`, `clone(CLONE_NEWUSER)` | apps with `apps.<name>.allowUserNamespaces` ([Firefox-based browsers](../docs/apps.md#firefox-based-browsers)) |
 
 Both keep every other rule: `setns`, `clone3`, the new mount API,
-`TIOCSTI`, `TIOCLINUX` and the socket families. With `nsnomount`, a
+`TIOCSTI`, `TIOCLINUX` and the socket families. Both also add rules that
+Flatpak's filters do not have, which refuse the packet filter
+configuration interfaces and io_uring:
+
+| Call | Errno |
+|---|---|
+| `socket(AF_NETLINK, *, NETLINK_NETFILTER)` (nf_tables and the other nfnetlink subsystems) | `EAFNOSUPPORT` |
+| `setsockopt` at `SOL_IP` with `IPT_SO_SET_REPLACE`, `IPT_SO_SET_ADD_COUNTERS`, `ARPT_SO_SET_REPLACE`, `ARPT_SO_SET_ADD_COUNTERS`, `EBT_SO_SET_ENTRIES`, `EBT_SO_SET_COUNTERS` (64, 65, 96, 97, 128, 129) | `EPERM` |
+| `setsockopt` at `SOL_IPV6` with `IP6T_SO_SET_REPLACE`, `IP6T_SO_SET_ADD_COUNTERS` (64, 65) | `EPERM` |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | `ENOSYS` |
+
+Every operation behind these interfaces needs `CAP_NET_ADMIN`. A sandboxed
+process holds it only in a network namespace of its own, which only these
+two variants let it create. Nested bubblewrap (`--unshare-net`) and the
+browsers' sandboxes set up their network namespace through `NETLINK_ROUTE`,
+which stays allowed, as do all other netlink protocols and socket options:
+the IPVS options, the read-only x_tables options, xfrm and traffic control
+are not refused.
+The arguments are compared on their low 32 bits (`SCMP_CMP_MASKED_EQ`, as
+for `TIOCSTI`), because the kernel ignores the upper half of an `int`
+argument. The socket and `setsockopt` rules are added with
+`seccomp_rule_add_exact` and the result is ignored, like the socket family
+rules: with a 32-bit arch in the filter (`multiarch`: i386 on x86_64, arm
+on aarch64) libseccomp cannot express them for `socketcall()`, and the
+multiarch `userns` and `nsnomount` files do not have them (see
+[Limits](#limits-and-upstream-behaviour-kept-as-is)). `-v` reports that.
+
+seccomp does not see the requests submitted through an io_uring ring:
+`IORING_OP_SOCKET` opens a socket and `IORING_OP_URING_CMD` sets socket
+options without a `socket` or `setsockopt` system call. The two variants
+therefore refuse io_uring itself, with `ENOSYS` as for `clone3`, so that
+libraries fall back to ordinary system calls. These are plain system calls
+on every arch, so the multiarch `userns` and `nsnomount` files have them
+too; a failure to add them is an error.
+
+With `nsnomount`, a
 process can create namespaces and `chroot`, but `mount`, `umount`,
 `umount2` and `pivot_root` stay blocked. That is what a browser's own
 sandbox needs: Gecko's content processes call
@@ -169,6 +204,8 @@ The directory also builds on its own:
 | `seccomp_export_bpf` to an anonymous temporary file, then `--seccomp fd` | `-o FILE` or stdout, or a prebuilt store file | n/a |
 | (no equivalent) | `--pfc` for a human-readable dump | n/a |
 | (no equivalent) | `--no-native-arch` (cross generation: drop the generating machine's arch) | n/a |
+| (no equivalent) | `--userns`, `--nsnomount`: `socket(AF_NETLINK, *, NETLINK_NETFILTER)` and the x_tables replace and add-counters `setsockopt` options, via `seccomp_rule_add_exact`, return value ignored | EAFNOSUPPORT, EPERM |
+| (no equivalent) | `--userns`, `--nsnomount`: `io_uring_setup`, `io_uring_enter`, `io_uring_register`, via `seccomp_rule_add`, any failure is an error | ENOSYS |
 
 Each generator flag matches a Flatpak run flag, and each also comes from
 the context feature of the same name (metadata `features=`, overrides, or
@@ -189,7 +226,12 @@ the context feature of the same name (metadata `features=`, overrides, or
   ignores that failure, so every `multiarch*.bpf` allows all socket
   families, and `bluetooth` and `canbus` make no difference there: the
   `multiarch` files with and without those flags are byte-identical. Real
-  Flatpak behaves the same way, as the comparison test confirms.
+  Flatpak behaves the same way, as the comparison test confirms. On
+  aarch64 the 32-bit `arm` arch has the same effect. The flatnix-only
+  `NETLINK_NETFILTER` and x_tables rules of `userns` and `nsnomount` are
+  left out in the same way, so the multiarch `userns` and `nsnomount`
+  files allow netfilter configuration in a network namespace of the app's
+  own; their io_uring rules stay.
 - The output depends on the libseccomp version, as Flatpak's does. Byte
   equality was observed with nixpkgs' libseccomp and Flatpak 1.18.6; other
   version pairs could differ.
