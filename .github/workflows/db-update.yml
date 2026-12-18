@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       validate:
-        description: cross-check a sample of apps with flatpak remote-info
+        description: cross-check every changed app and a sample with flatpak remote-info
         type: boolean
         default: true
 
@@ -135,44 +135,14 @@ jobs:
           ALIASES: ${{ needs.propose.outputs.aliases }}
         run: |
           set -euo pipefail
-          git show "$SHA^:db/flathub-permissions.json" > "$RUNNER_TEMP/old.json"
-          # Apps added, removed, and those whose sandbox permissions changed
-          # (finish-args: context, buses, environment, usb, policy), which is
-          # what a reviewer has to look at.
-          git show "$SHA^:db/desktop-id-index.json" > "$RUNNER_TEMP/old-index.json"
-          python3 -I - "$RUNNER_TEMP/old.json" db/flathub-permissions.json \
-            "$RUNNER_TEMP/old-index.json" db/desktop-id-index.json > "$RUNNER_TEMP/changes" <<'PY'
-          import json, sys
-          old, new, oldi, newi = (json.load(open(f)) for f in sys.argv[1:5])
-          # archOverrides: per-arch permissions (an aarch64-only widening);
-          # dconf: [X-DConf] defaults the sandbox gets
-          keys = ("context", "sessionBus", "systemBus", "environment", "usb", "policy",
-                  "archOverrides", "dconf")
-          def perms(e):
-              return {k: e.get(k) for k in keys}
-          added = sorted(set(new) - set(old))
-          removed = sorted(set(old) - set(new))
-          changed = sorted(a for a in set(old) & set(new) if perms(old[a]) != perms(new[a]))
-          def section(title, apps, limit=300):
-              print(f"### {title}: {len(apps)}\n")
-              for a in apps[:limit]:
-                  print(f"- `{a}`")
-              if len(apps) > limit:
-                  print(f"- ... and {len(apps) - limit} more")
-              print()
-          section("Permissions changed", changed)
-          section("Added", added)
-          section("Removed", removed)
-          # A desktop/metainfo ID or binary that now maps to another app gives
-          # the Nix package that ships it another app's permissions.
-          remapped = []
-          for table in ("byDesktopId", "byMetainfoId", "byBinary"):
-              o, n = oldi.get(table) or {}, newi.get(table) or {}
-              for k in sorted(set(o) | set(n)):
-                  if o.get(k) != n.get(k):
-                      remapped.append(f"{table} {k}: {o.get(k)} -> {n.get(k)}")
-          section("Desktop/metainfo ID and binary mappings changed", remapped)
-          PY
+          # Apps added, removed, and those whose sandbox permissions changed,
+          # which is what a reviewer has to look at (db/changes.py; update.sh
+          # --validate checked each added or changed app with flatpak).
+          mkdir "$RUNNER_TEMP/old"
+          for f in flathub-permissions.json desktop-id-index.json; do
+            git show "$SHA^:db/$f" > "$RUNNER_TEMP/old/$f"
+          done
+          python3 -I db/changes.py summary "$RUNNER_TEMP/old" db > "$RUNNER_TEMP/changes"
           if [ "$RESULT" = success ]; then
             verdict="All of CI passed on this commit."
           else

@@ -16,6 +16,14 @@ This is the same data `flatpak remote-info --show-metadata` prints (flatpak
 reads it from the very same xa.data cache), fetched with ~3 HTTP requests
 per architecture instead of one request per app.
 
+summary.idx is the root of that chain: every subsummary is checked against
+the sha256 it lists. It is verified first, as OSTree does, against its
+signature file (summary.idx.sig, an a{sv} whose "ostree.gpgsigs" holds the
+OpenPGP signatures) with gpgv and Flathub's key pinned in flathub.gpg
+(FLATHUB_KEY_FINGERPRINT). Without a valid signature by that key, or with a
+signature older than the previous database's, nothing is written. The
+legacy summary is verified the same way (summary.sig).
+
 Desktop-file / metainfo IDs come from the appstream2/<arch> OSTree branch
 (one commit object, one dirtree object, one ~12 MB compressed appstream.xml).
 
@@ -25,11 +33,12 @@ pure-python deserializer in gvariant.py (no ostree CLI / PyGObject needed).
 Usage:
   scrape.py [--out-dir DIR] [--prev-dir DIR] [--arch x86_64 --arch aarch64]
             [--cache-dir DIR] [--no-appstream] [--no-subsets] [--legacy-summary]
-            [--min-apps N] [--indent N]
+            [--min-apps N] [--indent N] [--keyring FILE --key-fingerprint FPR]
 
-Exit status is non-zero (and nothing is written) if a requested arch is not
-available, fewer than --min-apps apps are found, or any download/decoding
-step fails.  All output files are staged as *.tmp and renamed together.
+Exit status is non-zero (and nothing is written) if the summary's signature
+does not verify, a requested arch is not available, fewer than --min-apps
+apps are found, or any download/decoding step fails.  All output files are
+staged as *.tmp and renamed together.
 """
 
 import argparse
@@ -38,8 +47,11 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -58,6 +70,15 @@ DIRTREE_T = "(a(say)a(sayay))"
 FILEHDR_T = "(tuuuusa(ayay))"
 
 SCHEMA_VERSION = 2
+
+# Flathub's repository signing key, from GPGKey= in
+# https://dl.flathub.org/repo/flathub.flatpakrepo (base64-decoded: a binary
+# OpenPGP keyring, as gpgv reads it). A signature counts only if gpgv finds
+# it valid and made by this primary key or one of its subkeys. When Flathub
+# changes its key, both change together (db/README.md, "The signing key").
+FLATHUB_KEYRING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flathub.gpg")
+FLATHUB_KEY_FINGERPRINT = "6E5C05D979C76DAF93C081354184DD4D907A7CAE"  # pragma: allowlist secret
+SIG_T = "a{sv}"
 
 # --------------------------------------------------------------------------
 # HTTP with optional on-disk cache
@@ -339,9 +360,136 @@ def metadata_to_entry(text):
 # Summary handling
 
 
-def load_summary_index(f):
-    idx, meta = gvariant.decode(SUMMARY_IDX_T, f.get("summary.idx", cacheable=False))
+class ScrapeError(RuntimeError):
+    pass
+
+
+class SignatureError(ScrapeError):
+    """The summary's signature is missing, does not verify, or is not by the
+    pinned key."""
+
+
+# gpgv status keywords that make a signature unusable
+_SIG_FAILURES = ("BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY")
+
+
+def verify_signature(data, sig_file, keyring, fingerprint, gpgv="gpgv"):
+    """Verify `data` against an OSTree signature file (a{sv}, "ostree.gpgsigs"
+    = aay of detached OpenPGP signatures), as OSTree does for a summary.
+
+    Every signature is checked with gpgv against `keyring` alone. A
+    signature that does not match the data (BADSIG) fails the whole check;
+    others by unknown keys are ignored. At least one must be good (GOODSIG:
+    a key neither expired nor revoked) and made by the primary key
+    `fingerprint` or a subkey of it (VALIDSIG). Returns {"primaryKey",
+    "signingKey", "signed"} of the newest such signature; raises
+    SignatureError otherwise."""
+    fingerprint = fingerprint.replace(" ", "").upper()
+    try:
+        meta = gvariant.decode(SIG_T, sig_file)
+    except gvariant.GVariantError as e:
+        raise SignatureError(f"the signature file is no OSTree signature file: {e}") from e
+    sigs = meta.get("ostree.gpgsigs")
+    if sigs is None or sigs[0] != "aay" or not sigs[1]:
+        raise SignatureError("the signature file holds no ostree.gpgsigs signature")
+    if not os.path.isfile(keyring):
+        raise SignatureError(f"no keyring at {keyring}")
+    exe = shutil.which(gpgv)
+    if exe is None:
+        raise SignatureError(f"{gpgv} not found: install GnuPG (db/README.md)")
+    good, problems = [], []
+    with tempfile.TemporaryDirectory(prefix="flatnix-gpgv-") as tmp:
+        # its own home: no user configuration, trust database or other keys
+        home = os.path.join(tmp, "home")
+        os.mkdir(home, 0o700)
+        data_path = os.path.join(tmp, "data")
+        with open(data_path, "wb") as fh:
+            fh.write(data)
+        for i, sig in enumerate(sigs[1]):
+            sig_path = os.path.join(tmp, f"sig{i:d}")
+            with open(sig_path, "wb") as fh:
+                fh.write(sig)
+            p = subprocess.run(
+                [
+                    exe,
+                    "--homedir",
+                    home,
+                    "--status-fd",
+                    "1",
+                    "--keyring",
+                    os.path.abspath(keyring),
+                    sig_path,
+                    data_path,
+                ],
+                capture_output=True,
+                check=False,
+            )
+            status = [
+                line.split()[1:]
+                for line in p.stdout.decode("utf-8", "replace").splitlines()
+                if line.startswith("[GNUPG:] ") and len(line.split()) > 1
+            ]
+            words = {st[0] for st in status}
+            failed = sorted(words & set(_SIG_FAILURES))
+            if "BADSIG" in words:
+                raise SignatureError(f"signature {i:d}: BADSIG: it does not match the data")
+            valid = [st[1:] for st in status if st[0] == "VALIDSIG" and len(st) >= 11]
+            if p.returncode != 0 or failed or "GOODSIG" not in words or not valid:
+                why = " ".join(failed) or "not valid"
+                problems.append(f"signature {i:d}: {why} (gpgv exit {p.returncode:d})")
+                continue
+            signing, ts, primary = valid[0][0], valid[0][2], valid[0][9]
+            if primary.upper() != fingerprint:
+                problems.append(f"signature {i:d}: by {primary}, not the pinned key {fingerprint}")
+                continue
+            good.append((int(ts), signing.upper(), primary.upper()))
+    if not good:
+        raise SignatureError("no valid signature by the pinned key: " + "; ".join(problems))
+    ts, signing, primary = max(good)
+    signed = datetime.datetime.fromtimestamp(ts, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"primaryKey": primary, "signingKey": signing, "signed": signed}
+
+
+def fetch_verified(f, path, log, keyring=None, fingerprint=None):
+    """Download `path` and `path`.sig and verify it with Flathub's pinned
+    key, or the one given (verify_signature). Returns (data, signature info
+    for the meta)."""
+    data = f.get(path, cacheable=False)
+    try:
+        sig = f.get(path + ".sig", cacheable=False)
+    except RuntimeError as e:
+        raise SignatureError(f"no signature for {path}: {e}") from e
+    info = verify_signature(
+        data, sig, keyring or FLATHUB_KEYRING, fingerprint or FLATHUB_KEY_FINGERPRINT
+    )
+    log(f"{path}: signed {info['signed']} by {info['signingKey']} (key {info['primaryKey']})")
+    return data, {"file": path + ".sig", **info}
+
+
+def parse_summary_index(data):
+    idx, meta = gvariant.decode(SUMMARY_IDX_T, data)
     return {name: digest.hex() for name, (digest, _hist, _md) in idx.items()}, meta
+
+
+def load_summary_index(f):
+    """summary.idx without its signature (db/check_aliases.py, which only
+    reads app IDs and end-of-life data from it, not permissions)."""
+    return parse_summary_index(f.get("summary.idx", cacheable=False))
+
+
+def check_not_older(signature, prev_dir):
+    """Refuse a summary signed before the one the previous database came
+    from: an old, validly signed summary would roll permissions back."""
+    try:
+        with open(os.path.join(prev_dir, "flathub-permissions.meta.json")) as fh:
+            prev = (json.load(fh).get("signature") or {}).get("signed")
+    except (OSError, ValueError):
+        return
+    if prev and signature["signed"] < prev:
+        raise SignatureError(
+            f"the summary was signed {signature['signed']}, older than the previous "
+            f"database's ({prev}): refusing to roll back"
+        )
 
 
 def load_subsummary(f, digest):
@@ -542,10 +690,6 @@ def normalize_for_compare(entry, arch):
     return e
 
 
-class ScrapeError(RuntimeError):
-    pass
-
-
 def scrape(args, log):
     """Download + convert.  Returns {filename: object} plus the meta dict;
     raises ScrapeError on anything that would yield an incomplete DB."""
@@ -571,12 +715,16 @@ def scrape(args, log):
                 "--legacy-summary only provides x86_64 (got --arch {})".format(",".join(arches))
             )
         log("fetching legacy summary ...")
-        refs, smeta = gvariant.decode(SUMMARY_T, f.get("summary", cacheable=False))
+        data, signature = fetch_verified(f, "summary", log, args.keyring, args.key_fingerprint)
+        check_not_older(signature, args.prev_dir or args.out_dir)
+        refs, smeta = gvariant.decode(SUMMARY_T, data)
         ref_sets = {"x86_64": (refs, smeta)}
         sources["summary"] = args.repo + "summary"
         missing_fields += ["verified", "floss"]  # subset summaries exist only via summary.idx
     else:
-        sub_digests, _idx_meta = load_summary_index(f)
+        data, signature = fetch_verified(f, "summary.idx", log, args.keyring, args.key_fingerprint)
+        check_not_older(signature, args.prev_dir or args.out_dir)
+        sub_digests, _idx_meta = parse_summary_index(data)
         sources["summary.idx"] = args.repo + "summary.idx"
         missing = [a for a in arches if a not in sub_digests]
         if missing:
@@ -716,6 +864,7 @@ def scrape(args, log):
         "arches": arches,
         "missingFields": missing_fields,
         "sources": sources,
+        "signature": signature,
         "counts": {
             "apps": len(out),
             **{"apps_" + a: len(v) for a, v in per_arch.items()},
@@ -752,6 +901,18 @@ def main():
     ap.add_argument("--branch", default="stable")
     ap.add_argument("--cache-dir", default=None, help="cache downloaded objects here")
     ap.add_argument("--repo", default=REPO)
+    ap.add_argument(
+        "--keyring",
+        default=None,
+        help="binary OpenPGP keyring the summary's signature is checked against "
+        "(default: flathub.gpg next to this script, Flathub's pinned key)",
+    )
+    ap.add_argument(
+        "--key-fingerprint",
+        default=None,
+        help="primary key fingerprint a valid signature must be made by "
+        f"(default: {FLATHUB_KEY_FINGERPRINT})",
+    )
     ap.add_argument(
         "--no-appstream",
         action="store_true",

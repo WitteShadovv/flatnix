@@ -670,9 +670,23 @@ The first release (v1). Everything below is new.
   data in `~/.var/app/<old ID>` moves to the new ID at its first launch,
   with a symlink left behind, as Flatpak does.
   Data of an installed Flatpak with the old ID is left alone.
+- The database refresh verifies Flathub's signature: `db/scrape.py` checks
+  `summary.idx` against `summary.idx.sig` with `gpgv` and Flathub's key,
+  pinned in `db/flathub.gpg`, and writes nothing unless a good signature by
+  that key matches. A summary signed before the checked-in database's is
+  refused. The subsummaries, which carry every app's permissions, are
+  checked against their sha256 in the signed `summary.idx`. When Flathub
+  extends or changes its key, the refresh fails until the pin is updated
+  (`db/README.md`, "The signing key").
+- `db/update.sh --validate` cross-checks every app that was added, or whose
+  permissions or commit changed, with `flatpak remote-info`, on top of the
+  fixed and random sample, in a throwaway Flatpak installation that adds
+  Flathub with the pinned key. More than `--validate-max` (default 2000)
+  changed app refs fail the refresh. The refresh pull request and the
+  validation take their list of changes from the same `db/changes.py`.
 - `db/README.md` states what is verified about the downloaded Flathub
-  data: `summary.idx` is not signature-checked and the AppStream objects
-  are not checksummed.
+  data. The AppStream objects behind the desktop-ID index are not
+  checksummed yet.
 - `just check-aliases` (`db/check_aliases.py`) checks the alias table
   `lib/data/aliases.json` against Flathub (targets that are gone, end of
   life or renamed) and the locked nixpkgs (pnames, desktop files and
