@@ -51,8 +51,8 @@ Start with the [README](../README.md) for installation and a quick start.
 - [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
   Flathub's most installed apps start and run under flatnix: its checks,
   verdicts, data formats, CI and what a PASS means.
-- [`app-matrix-results.md`](app-matrix-results.md): the first full run of
-  the app matrix, with the cause of each failure.
+- [`app-matrix-results.md`](app-matrix-results.md): the latest full run
+  of the app matrix, with the cause of each failure.
 - [`examples/`](examples/): example profiles, which the `profile-schema`
   check validates against the schema, and an example `host.json`.
 
