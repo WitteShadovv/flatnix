@@ -491,6 +491,14 @@
         "sessionBus": { "type": "boolean" },
         "nixStore": { "enum": ["closure", "all"] },
         "nixDaemon": { "type": "boolean" },
+        "nixDaemonTrust": {
+          "description": "With nixDaemon: untrusted (through an untrusted proxy when nixDaemonProxy is set) or inherit (the daemon socket itself, with the user's trust). Absent: inherit (docs/cli-sandbox.md 5.9).",
+          "enum": ["untrusted", "inherit"]
+        },
+        "nixDaemonProxy": {
+          "description": "With nixDaemon and nixDaemonTrust untrusted: the nix that runs the per-instance proxy `nix daemon --force-untrusted`, checked at build time. Absent: the daemon socket itself.",
+          "$ref": "#/$defs/storePath"
+        },
         "userNamespaces": { "type": "boolean" },
         "inheritPath": { "type": "boolean" },
         "shell": { "$ref": "#/$defs/storePath" },

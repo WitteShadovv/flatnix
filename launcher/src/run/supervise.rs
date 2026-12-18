@@ -104,11 +104,19 @@ impl Tty {
 
 /// Files to remove before the launcher exits (the instance record).
 static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The untrusted Nix daemon proxy, killed before the launcher exits
+/// (`std::process::exit` runs no destructors).
+static NIX_PROXY: std::sync::Mutex<Option<super::nixdaemon::Proxy>> = std::sync::Mutex::new(None);
 
 fn run_cleanup() {
     if let Ok(mut v) = CLEANUP.lock() {
         for p in v.drain(..) {
             let _ = std::fs::remove_file(&p);
+        }
+    }
+    if let Ok(mut p) = NIX_PROXY.lock() {
+        if let Some(mut p) = p.take() {
+            p.stop();
         }
     }
 }
@@ -304,6 +312,9 @@ pub fn run(l: Launch) -> Error {
     }
     if let Ok(mut c) = CLEANUP.lock() {
         c.extend(std::mem::take(&mut l.cleanup));
+    }
+    if let Ok(mut p) = NIX_PROXY.lock() {
+        *p = l.nix_proxy.take();
     }
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.

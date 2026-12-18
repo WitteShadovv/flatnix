@@ -653,6 +653,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
             cleanup: Vec::new(),
             spare_outer: true,
             landlock,
+            nix_proxy: None,
         }),
         Some(rec),
     ))
