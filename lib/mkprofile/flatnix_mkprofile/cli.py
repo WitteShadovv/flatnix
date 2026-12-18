@@ -382,6 +382,7 @@ GROUP_KEYS = (
     "gecko",
     "userNamespaces",
     "userNamespacesIdentity",
+    "userNamespacesWithheld",
     "engine",
     "fhs",
     "hostTheming",
@@ -831,6 +832,14 @@ def _row_lines(r, spawn=None):
                     )
                     if ident
                     else ""
+                )
+            )
+        if g.get("userNamespaces") and g.get("userNamespacesWithheld"):
+            # the nix-userns:pipewire layer (docs/apps.md: Firefox-based browsers)
+            flags.append(
+                "NOTE: direct PipeWire socket withheld because of allowUserNamespaces"
+                " ({}); re-grant in apps.<name>.permissions".format(
+                    " ".join(g["userNamespacesWithheld"])
                 )
             )
         flags += eol_flags(g)

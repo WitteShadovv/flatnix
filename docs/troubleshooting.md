@@ -85,6 +85,7 @@ explains the signals.
 | `NOTE: Chromium's own sandbox kept through zypak` | Renderers run in Spawn sub-sandboxes. | Nothing. |
 | `NOTE: Gecko app: ...` | Gecko's own sandbox works partly or fully. | See [Firefox-based browsers](apps.md#firefox-based-browsers). |
 | `CHECK: user namespaces allowed (allowUserNamespaces)` | The app can create user namespaces and `chroot`. | See [Report lines for Gecko apps](apps.md#report-lines-for-gecko-apps). |
+| `NOTE: direct PipeWire socket withheld because of allowUserNamespaces (...)` | The app's profile granted PipeWire's socket, and flatnix took it away because the app can `chroot`. | Nothing for Gecko browsers. If the app needs a direct connection, see [The PipeWire socket is withheld](apps.md#the-pipewire-socket-is-withheld). |
 
 ### Portals and Spawn
 

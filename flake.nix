@@ -76,6 +76,20 @@
         p // { default = p.flatnix-run; }
       );
 
+      # The app matrix (docs/app-matrix.md): its test driver and driver
+      # script. Not a check, so `nix flake check` never evaluates it.
+      legacyPackages = forAllSystems (
+        system: pkgs: {
+          inherit
+            (import ./tests/apps/vm.nix {
+              inherit pkgs self;
+              packages = self.packages.${system};
+            })
+            appMatrix
+            ;
+        }
+      );
+
       # flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.foo; ... }
       #   wraps one package with your `pkgs` (the other arguments are those of
       #   lib/default.nix's wrapPackage, docs/interfaces.md 4).

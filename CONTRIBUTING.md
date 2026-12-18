@@ -29,7 +29,7 @@ inside it, or with direnv active.
 |---|---|
 | `just fmt` | format Nix, Python, Rust and C in place |
 | `just lint` | run every linter without rewriting files (CI runs this) |
-| `just unit` | launcher, wrapper builder, database, seccomp and `flatnix-migrate` unit tests (no VM) |
+| `just unit` | launcher, wrapper builder, database, seccomp, `flatnix-migrate` and app matrix unit tests (no VM) |
 | `just check` | `lint`, `unit`, then `nix flake check --no-build` (`just flake-eval`) |
 | `just check-changed` | the parts of `just check` that your changes need (the pre-push hook) |
 | `just build` | build the launcher, the seccomp filters, the Flathub database and the probe |
@@ -82,6 +82,7 @@ If that branch does not exist it uses `origin/main`, and
 | `db/` | `unit-db` |
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
+| `tests/apps/` | `unit-apps`, `json-lint` |
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |

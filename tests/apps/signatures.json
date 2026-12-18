@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "comment": "Generic stderr patterns of toolkits and runtimes (never of one app). A match is a WARN; `context` lines are also quoted in a FAIL reason when no window appeared. tests/apps/README.md explains how to add one.",
+  "signatures": [
+    {"id": "python-traceback", "pattern": "^Traceback \\(most recent call last\\):"},
+    {"id": "gtk-critical", "pattern": "Gtk-CRITICAL \\*\\*"},
+    {"id": "glib-critical", "pattern": "GLib-CRITICAL \\*\\*"},
+    {"id": "gobject-critical", "pattern": "GLib-GObject-CRITICAL \\*\\*"},
+    {"id": "gio-critical", "pattern": "GLib-GIO-CRITICAL \\*\\*"},
+    {"id": "qt-platform-plugin", "pattern": "qt\\.qpa\\.plugin: Could not"},
+    {"id": "qt-failed-to-start", "pattern": "This application failed to start because"},
+    {"id": "qt-fatal", "pattern": "\\bQFATAL\\b|^qt\\.[\\w.]+: .*\\b[Ff]atal\\b"},
+    {"id": "segfault", "pattern": "Segmentation fault"},
+    {"id": "core-dumped", "pattern": "core dumped"},
+    {"id": "cxx-terminate", "pattern": "terminate called (after throwing|without an active exception)"},
+    {"id": "rust-panic", "pattern": "panicked at "},
+    {"id": "java-exception", "pattern": "^Exception in thread \""},
+    {"id": "chromium-fatal", "pattern": ":FATAL:[\\w./-]+\\(\\d+\\)\\]"},
+    {"id": "chromium-gpu-unusable", "pattern": "GPU process isn't usable"},
+    {"id": "missing-library", "pattern": "error while loading shared libraries"},
+    {"id": "no-display", "pattern": "(?i)(cannot|can't|unable to) (open|connect to) (the )?(x )?display", "context": true},
+    {"id": "wayland-protocol-error", "pattern": "(?i)wayland.*protocol error|wl_display@\\d+: error"},
+    {"id": "bwrap", "pattern": "^bwrap: ", "context": true},
+    {"id": "flatnix-run", "pattern": "^flatnix-run: ", "context": true}
+  ]
+}

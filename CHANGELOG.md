@@ -212,6 +212,13 @@ The first release (v1). Everything below is new.
     default names are named; other paths under `/run` or the runtime
     directory, such as `/run/udev`, are not. The `wayland` socket is left
     out with `wayland.securityContext = "require"`.
+  - On the PulseAudio socket this gains nothing (`vm-sockets`, for apps
+    with `devices=all` and `devices=dri`). `pipewire-pulse` believes a
+    hidden or forged identity, but any client of the socket can declare
+    itself a sound manager and get full access, and every client can play
+    and record. The recommended configuration names the socket:
+    `--nosocket=pulseaudio` for apps that need neither sound nor the
+    microphone.
   - Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`,
     `SHARE_PIDS`) are refused, and setting it together with
     `chromiumSandbox = "zypak"` is a build error.
@@ -223,6 +230,20 @@ The first release (v1). Everything below is new.
     choice is the app's own content-process isolation against more kernel
     surface for the whole app. The `eval-host-userns` check pins those
     assertions.
+  - Every direct PipeWire socket grant that the Flathub profile,
+    nix-overrides or another generated layer makes (`xdg-run/pipewire-*`
+    or `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
+    `pipewire-0-manager`, in any mode) is withheld from such an app,
+    because a chrooted process could otherwise hide or forge its identity
+    towards PipeWire. The profile gets the layer `nix-userns:pipewire` and
+    a `match.dropped` entry per socket, the manifest
+    `userNamespacesWithheld`, and the report a `NOTE`.
+    `apps.<name>.permissions` merge later and can grant the socket back;
+    the identity `CHECK` then names it. The PulseAudio socket, `host` and
+    `host-root` are not withheld. The recommended configuration is
+    `allowUserNamespaces = true` alone
+    ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
+    lib tests `userns-pipewire-*`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
@@ -700,6 +721,14 @@ The first release (v1). Everything below is new.
   (PipeWire and its pulse server), X11 under Xwayland, the accessibility
   bus, apps installed through Home Manager, and Electron and Chromium
   apps.
+- The app matrix's harness ([`docs/app-matrix.md`](docs/app-matrix.md)):
+  a NixOS VM image with no app installed, a driver script that starts
+  wrapped apps one by one and checks the window, liveness, a non-blank
+  screenshot and the sandbox from `/proc`, with a control run without
+  flatnix and a retry in a fresh boot, and its self-test
+  (`vm-app-matrix`, nine fixture apps, one per verdict). The build gate,
+  shard packing, the proxy log parser and the comparison with a previous
+  run have unit tests on recorded inputs (`just unit-apps`).
 - Supported on `x86_64-linux` and `aarch64-linux`. The VM tests run on
   x86_64 only.
 - cargo-fuzz targets for the launcher's parsers (key files, metadata and

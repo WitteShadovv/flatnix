@@ -1,0 +1,124 @@
+C1: -> org.freedesktop.DBus call org.freedesktop.DBus.Hello at /org/freedesktop/DBus
+C-65536: -> org.freedesktop.DBus fake wildcarded AddMatch for org.freedesktop.portal
+C-65535: -> org.freedesktop.DBus fake AddMatch for org.freedesktop.portal.Flatpak
+C-65534: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Flatpak
+C-65533: -> org.freedesktop.DBus fake AddMatch for org.freedesktop.portal.Fcitx
+C-65532: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Fcitx
+C-65531: -> org.freedesktop.DBus fake wildcarded AddMatch for org.mpris.MediaPlayer2.org.gnome.Calculator
+C-65530: -> org.freedesktop.DBus fake wildcarded AddMatch for org.gnome.Calculator
+C-65529: -> org.freedesktop.DBus fake AddMatch for org.freedesktop.portal.IBus
+C-65528: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.IBus
+C-65527: -> org.freedesktop.DBus fake AddMatch for org.freedesktop.portal.Documents
+C-65526: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Documents
+C-65525: -> org.freedesktop.DBus fake AddMatch for org.freedesktop.portal.Tracker
+C-65524: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Tracker
+C-65523: -> org.freedesktop.DBus fake ListNames
+B-1: <- org.freedesktop.DBus return from C1
+B-1: <- org.freedesktop.DBus signal org.freedesktop.DBus.NameAcquired at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C-65536
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65535
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65534
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65533
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return error org.freedesktop.DBus.Error.NameHasNoOwner from C-65532
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65531
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65530
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65529
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return error org.freedesktop.DBus.Error.NameHasNoOwner from C-65528
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65527
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65526
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65525
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return error org.freedesktop.DBus.Error.NameHasNoOwner from C-65524
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65523
+C-65522: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.DBus
+C-65521: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Desktop
+C-65520: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Documents
+C-65519: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.portal.Flatpak
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65522
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65521
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65520
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65519
+*SKIPPED*
+C2: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+C3: -> org.freedesktop.DBus call org.freedesktop.DBus.GetNameOwner at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C2
+B-1: <- org.freedesktop.DBus return from C3
+C4: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+C5: -> org.freedesktop.DBus call org.freedesktop.DBus.GetNameOwner at /org/freedesktop/DBus
+C6: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C4
+B-1: <- org.freedesktop.DBus return from C5
+B-1: <- org.freedesktop.DBus return from C6
+C7: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+C8: -> org.freedesktop.DBus call org.freedesktop.DBus.StartServiceByName at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C7
+B-1: <- org.freedesktop.DBus return from C8
+C9: -> org.freedesktop.DBus call org.freedesktop.DBus.GetNameOwner at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C9
+C10: -> :1.8 call org.freedesktop.DBus.Properties.GetAll at /org/freedesktop/portal/desktop
+B125: <- :1.8 return from C10
+C11: -> :1.8 call org.freedesktop.portal.Settings.ReadAll at /org/freedesktop/portal/desktop
+B128: <- :1.8 return from C11
+C1: -> org.freedesktop.DBus call org.freedesktop.DBus.Hello at /org/freedesktop/DBus
+C-65536: -> org.freedesktop.DBus fake wildcarded AddMatch for org.gnome.Calculator.Sandboxed
+C-65535: -> org.freedesktop.DBus fake AddMatch for org.a11y.atspi.Registry
+C-65534: -> org.freedesktop.DBus fake GetNameOwner for org.a11y.atspi.Registry
+C-65533: -> org.freedesktop.DBus fake ListNames
+B-1: <- org.freedesktop.DBus return from C1
+B-1: <- org.freedesktop.DBus signal org.freedesktop.DBus.NameAcquired at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C-65536
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65535
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65534
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65533
+C-65532: -> org.freedesktop.DBus fake GetNameOwner for org.freedesktop.DBus
+C-65531: -> org.freedesktop.DBus fake GetNameOwner for org.a11y.atspi.Registry
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65532
+*SKIPPED*
+B-1: <- org.freedesktop.DBus return from C-65531
+*SKIPPED*
+C2: -> all signal org.a11y.atspi.Event.Object.StateChanged at /org/gtk/application/unknown/a11y/f013ca5a_18e1_4992_8288_607f5a12185f
+C3: -> all signal org.a11y.atspi.Event.Object.StateChanged at /org/gtk/application/unknown/a11y/f013ca5a_18e1_4992_8288_607f5a12185f
+C4: -> all signal org.a11y.atspi.Event.Object.BoundsChanged at /org/gtk/application/unknown/a11y/f013ca5a_18e1_4992_8288_607f5a12185f
+C5: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed at /org/a11y/atspi/accessible/root
+C12: -> org.flatnix.HostSecret call org.freedesktop.DBus.Peer.Ping at /
+*HIDDEN* (ping)
+B44: <- :1.2 call org.freedesktop.DBus.Properties.Set at /org/a11y/atspi/accessible/root
+B45: <- :1.2 return from C5
+B-1: <- org.freedesktop.DBus return from C12
+*REWRITTEN*
+C6: -> :1.2 return from B44
+C7: -> all signal org.a11y.atspi.Cache.Ready at /org/a11y/atspi/cache
+C13: -> org.freedesktop.portal.Flatpak call org.freedesktop.DBus.Properties.Get at /org/freedesktop/portal/Flatpak
+C8: -> all signal org.a11y.atspi.Cache.AddAccessible at /org/a11y/atspi/cache
+B13: <- :1.25 return from C13
+C9: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+C10: -> org.freedesktop.DBus call org.freedesktop.DBus.GetNameOwner at /org/freedesktop/DBus
+C11: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+B-1: <- org.freedesktop.DBus return from C9
+B-1: <- org.freedesktop.DBus return from C10
+B-1: <- org.freedesktop.DBus return from C11
+C12: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /org/freedesktop/DBus
+C13: -> org.a11y.atspi.Registry call org.a11y.atspi.Registry.GetRegisteredEvents at /org/a11y/atspi/registry
+B-1: <- org.freedesktop.DBus return from C12
+B46: <- :1.2 return from C13
+C14: -> all signal org.a11y.atspi.Event.Object.ChildrenChanged at /org/a11y/atspi/accessible/root

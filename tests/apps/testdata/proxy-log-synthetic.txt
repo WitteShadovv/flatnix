@@ -1,0 +1,12 @@
+C1: -> org.freedesktop.DBus call org.freedesktop.DBus.Hello at /org/freedesktop/DBus
+B1: <- org.freedesktop.DBus return from C1
+C2: -> org.flatnix.HostSecret call org.freedesktop.DBus.Peer.Ping at /
+*HIDDEN* (ping)
+C3: -> org.freedesktop.Notifications call org.freedesktop.Notifications.Notify at /org/freedesktop/Notifications
+*DENIED* (ping)
+C4: -> org.flatnix.HostSecret call org.freedesktop.DBus.Peer.Ping at /
+*HIDDEN* (ping)
+C5: -> org.freedesktop.portal.Desktop call org.freedesktop.portal.Settings.ReadAll at /org/freedesktop/portal/desktop
+B5: <- org.freedesktop.portal.Desktop return from C5
+C6: -> (no dest) signal org.example.Signal.Changed at /x
+*DENIED*

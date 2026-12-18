@@ -861,11 +861,15 @@ All are optional; `schemaVersion` stays 1.
   `apps.<name>.allowUserNamespaces`, report `CHECK`) with
   `userNamespacesIdentity`, the grants through which the app reaches host
   services that may identify it by `/proc/<pid>/root/.flatpak-info`;
+  `userNamespacesWithheld` (the PipeWire socket grants that the
+  `nix-userns:pipewire` layer withheld and no later layer granted again,
+  or absent; report `NOTE`; also in the profile's `match.dropped`);
   `engine` (the evidence
   of the engine detection, spawn.md §6.5, or absent); `fhs` (§3).
 - The passthrough reason `chromium-own-sandbox` (policy `unsandboxed-app`).
 - Layer names in `match.layers`: `nix-zypak:<base|program>` (and
-  `nix-electron:`/`nix-chromium:` with the same reasons), `nix-fhs:multiarch`.
+  `nix-electron:`/`nix-chromium:` with the same reasons), `nix-fhs:multiarch`,
+  `nix-userns:pipewire`.
 
 ### 6.5 Module options for Spawn and Chromium sandboxing
 
