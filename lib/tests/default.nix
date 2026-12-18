@@ -3537,7 +3537,7 @@ let
     # stops and names the app and both fixes; acknowledged by app ID,
     # narrowed, or passed through unwrapped, it builds. The report lists
     # the app as an error with the same message and keeps its groups, so
-    # its NOTE line and broadGrants entry stay.
+    # its CHECK line and broadGrants entry stay.
     broad-grants-check =
       let
         te = pkgs.gnome-text-editor;
@@ -3569,7 +3569,7 @@ let
         jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
         jq -e '.packages[0].classified == "wrapped" and .packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
         jq -e '.broadGrants == [{"package": "${te.name}", "pname": "gnome-text-editor", "appId": "org.gnome.TextEditor", "filesystems": ["host"]}]' ${r}/report.json
-        grep -qF "NOTE: broad Flathub filesystem grant: host;" ${r}/report.txt
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches" ${r}/report.txt
         touch $out
       '';
 
@@ -4306,10 +4306,15 @@ let
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .*(CHECK: unknown app sandboxed with the strict profile" ${r}/report.txt
-        # informational broad-grant listing (Flathub org.gnome.TextEditor has filesystems=host)
-        grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt
+        # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
+        # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
+        # the broad-grant listing
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${r}/report.txt
+        (! grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt)
         grep -q "^Broad filesystem grants kept from Flathub" ${r}/report.txt
         jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '.packages[0].groups[0].hostGrants == ["host"]' ${r}/report.json
+        jq -e '.packages[4].groups[0].hostGrants == []' ${r}/report.json
         jq -e '[.broadGrants[] | select(.appId == "org.gnome.TextEditor")] | length == 1' ${r}/report.json
         jq -e '[.broadGrants[] | select(.appId == "org.flatnix.swayimg")] | length == 0' ${r}/report.json
         touch $out

@@ -279,7 +279,10 @@ describes the trade-off.
 `extraBinds` refuses destinations and sources that would break the
 sandbox, such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi`
 and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
-`~/.var`.
+`~/.var`. It refuses the sources `/`, `/run` and `/run/user` at any
+destination: they hold the runtime directory's `.flatpak` and `.dbus-proxy`
+directories, which a bind does not mask. Use `--filesystem=host`, which
+masks them, or bind the directories the app needs.
 
 ### Narrowing broad grants
 
@@ -292,14 +295,21 @@ on your `PATH`, and the whole `xdg-config`, `xdg-data` or `~/.local` lets
 it add autostart entries, systemd user units, `.desktop` files and
 programs in `~/.local/bin`
 ([Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)).
-The report marks each such app with
-`NOTE: broad Flathub filesystem grant: <grants>`.
+The report lists them under `broadGrants` and marks each app with one of
+these lines:
 
-To narrow an app, revoke each grant that its `NOTE` line lists, by name,
-then add back the directories the app needs:
+- `CHECK: not meaningfully sandboxed: <grants> reach ...` for `host` and
+  `host-root`, read-only ones too
+  ([security-tradeoffs.md 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+- `NOTE: write access to your home (<grants>) ...` for a writable `home`,
+  `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`;
+- `NOTE: broad Flathub filesystem grant: <grants>` for the others.
+
+To narrow an app, revoke each grant that its line lists, by name, then add
+back the directories the app needs:
 
 ```nix
-# the NOTE line says: home
+# the line says: home
 security.flatnix.apps.someapp.permissions = [
   "--nofilesystem=home"
   "--filesystem=xdg-documents"
@@ -307,8 +317,8 @@ security.flatnix.apps.someapp.permissions = [
 ```
 
 Each grant is revoked on its own: `--nofilesystem=host` removes a `host`
-grant and leaves a separate `home` grant in place. Use the name the `NOTE`
-line gives: `xdg-config` and `~/.config` name the same directory but are
+grant and leaves a separate `home` grant in place. Use the name the line
+gives: `xdg-config` and `~/.config` name the same directory but are
 separate grants, as in Flatpak, so `--nofilesystem=~/.config` leaves an
 `xdg-config` grant in place. `--nofilesystem=host:reset`
 revokes every filesystem grant of the Flathub entry, the narrow ones
@@ -331,7 +341,7 @@ security.flatnix.apps.someapp.acknowledgedBroadGrants = [ "home" ];
 
 `"home"` accepts the grant in any mode. `"home:ro"` accepts only the
 read-only grant, so an update that makes it writable fails the build
-again. An acknowledgement names the grant as the `NOTE` line does:
+again. An acknowledgement names the grant as the report's line does:
 `"~/.config"` does not accept an `xdg-config` grant. A grant you add with
 `permissions` is not checked, and an app that is not wrapped never fails.
 Without the option, an update of the database that adds a broad grant to
@@ -596,14 +606,18 @@ is a way out of the sandbox, under Flatpak as under flatnix.
 
 flatnix leaves out of the Flathub permissions the grants of well-known
 locations that the host runs code from by itself: autostart, systemd user
-units and shell start-up files (see
-[Host-escape grants](flatpak-comparison.md#what-a-package-can-claim)).
+units, shell start-up files, a compositor's configuration and its IPC
+socket (Hyprland's, sway's, niri's, i3's), and the others in
+[trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub).
 Flathub's other grants are applied, including narrow ones that a
-particular host program may load code or commands from, such as a desktop
-shell's extension directory or a compositor's configuration or IPC socket.
-The report lists only the broad ones (`home`, `host` and others) as `NOTE`.
-Check the Flathub permissions of an app before you trust it, and narrow
-them with `apps.<name>.permissions` (`--nofilesystem=...`).
+particular host program may load code or commands from, such as a
+directory a tool reads plugins from. The report marks the broad ones:
+`host` and `host-root` with `CHECK: not meaningfully sandboxed`, even
+read-only ([trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+a writable `home`, `xdg-config` or `xdg-data` with
+`NOTE: write access to your home`; the others with `NOTE`. Check the
+Flathub permissions of an app before you trust it, and narrow them with
+`apps.<name>.permissions` (`--nofilesystem=...`).
 
 flatnix also applies every grant you add yourself. Which unsandboxed
 program uses which path is not known when the configuration is built, so
@@ -612,16 +626,18 @@ the report marks the grants you add.
 ### Writable grants into your home directory
 
 The report marks every writable grant into your home directory (`home`,
-`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
+paths under `/home` or `/root`) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
 `CHECK: writable home grant added by apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
 Not marked: read-only grants, grants revoked by a later entry, and grants
-outside the home directory. An absolute path into the home directory
-(`--filesystem=/home/...`, an `extraBinds` source `/home/...`) is not
-recognised as one, so spell home paths with `~/`.
+outside the home directory. An absolute path counts when its first
+component is `home` or `root` (`--filesystem=/home/alice/.local/bin`, an
+`rw` `extraBinds` source `/home/alice/x`), whichever user's home it is in;
+`/homework` does not.
 
 ### Grants into the runtime directory
 
@@ -629,14 +645,22 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by apps.<name>...`. It lists them
-under "Runtime-directory grants added by this configuration"
-(`runtimeDirGrants` in `report.json`).
+`CHECK: runtime-directory grant added by apps.<name>...`. `host` and
+`host-root` count too, in any mode: they bind the host's `/`, your runtime
+directory included, at `/run/host/root`. Their row shows
+`CHECK: not meaningfully sandboxed` for them in place of this line and the
+writable home line. The report lists them under
+"Runtime-directory grants added by this configuration" (`runtimeDirGrants`
+in `report.json`).
 
 Read-only grants are marked here because the sockets there belong to host
 services, and a read-only bind does not keep the app from connecting to
-them. A service that starts programs on request, such as a compositor's IPC
-socket, is a way out of the sandbox.
+them. A service that starts programs on request is a way out of the
+sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
+sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
+(`xdg-run/i3`) get
+`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+of the generic line.
 
 ### What to do with a marked grant
 
