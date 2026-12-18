@@ -122,17 +122,43 @@ Options are under `security.flatnix`.
   `--disable-userns`, and the app's seccomp filter is the flatnix-only
   `nsnomount` variant. It allows `clone(CLONE_NEWUSER)`, `unshare` and
   `chroot`, and keeps `mount`, `umount`, `umount2`, `pivot_root`, `setns`,
-  `clone3` and the new mount API blocked. A direct PipeWire socket grant
-  is withheld (see Default); nothing else in the sandbox changes.
+  `clone3` and the new mount API blocked. It also refuses the packet
+  filter configuration interfaces, which Flatpak's filter does not: a
+  socket of netlink protocol `NETLINK_NETFILTER` (nf_tables and the other
+  nfnetlink subsystems) fails with `EAFNOSUPPORT`, and `setsockopt` of
+  the x_tables replace and add-counters options (iptables, ip6tables,
+  arptables, ebtables) fails with `EPERM`. seccomp does not see requests
+  submitted through an io_uring ring, which can open the same socket and
+  set the same options, so the variant also refuses io_uring:
+  `io_uring_setup`, `io_uring_enter` and `io_uring_register` fail with
+  `ENOSYS`, as `clone3` does, and callers fall back to ordinary system
+  calls. A direct PipeWire socket grant is withheld (see Default);
+  nothing else in the sandbox changes.
 - **Why.** Flatpak blocks nested user namespaces for every app. flatnix
   keeps that default and never turns the option on by itself, because no
-  package signal can decide it.
+  package signal can decide it. The netfilter and io_uring rules narrow
+  what the option opens to what the sandboxes it is meant for use: none
+  of them configures packet filtering inside its namespaces or needs
+  io_uring.
 - **Risk.**
   1. More kernel attack surface. Inside its own namespaces the app holds
-     capabilities and reaches kernel code (network configuration,
-     netfilter and others) that has been a frequent source of local
-     privilege escalation bugs. The surface belongs to the whole app, not
-     only to its content processes.
+     capabilities and reaches kernel code that has been a frequent source
+     of local privilege escalation bugs. The surface belongs to the whole
+     app, not only to its content processes. The app's seccomp filter
+     refuses nfnetlink and the x_tables replace and add-counters options
+     (see What), directly and through io_uring. Every operation behind
+     those interfaces needs `CAP_NET_ADMIN`, which the app holds only in a
+     network namespace of its own, and the sandboxes the option is for
+     (Gecko's, a nested bubblewrap) set up their network namespace
+     through `NETLINK_ROUTE` alone. Other network configuration stays
+     reachable: routes, addresses, links, traffic control, xfrm, the IPVS
+     socket options and the read-only x_tables options, as does the rest
+     of the namespaced kernel code. With `multiarch` the `NETLINK_NETFILTER`
+     and x_tables rules are not in the filter: they are added like
+     Flatpak's socket family rules, which libseccomp cannot express for
+     the `socketcall()` ABI of the 32-bit architecture in the filter
+     (i386 on x86_64, 32-bit Arm on aarch64) and so leaves out for every
+     architecture (see 1.3). The io_uring rules stay.
   2. App identity. With `chroot`, a compromised app can hide or forge its
      `/.flatpak-info` towards host services that identify a directly
      connected client by `/proc/<pid>/root/.flatpak-info`. Measured for
@@ -158,10 +184,11 @@ Options are under `security.flatnix`.
   3. Spawn requests that would join the app's namespaces (`EXPOSE_PIDS`
      for zypak, `SHARE_PIDS` for relaunches such as Steam's) are refused.
      The option together with `chromiumSandbox = "zypak"` is a build error.
-- **Default.** Off for every app. When you turn it on, flatnix withholds
-  the direct PipeWire socket automatically: every grant of a PipeWire
-  socket in the runtime directory (`xdg-run/pipewire-*` or
-  `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
+- **Default.** Off for every app. The netfilter and io_uring rules come
+  with the option (GUI and CLI) and cannot be turned off on their own.
+  When you turn it on, flatnix withholds the direct PipeWire socket
+  automatically: every grant of a PipeWire socket in the runtime
+  directory (`xdg-run/pipewire-*` or `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
   `pipewire-0-manager`) that the Flathub profile, flatnix's nix-overrides
   or another generated layer makes, in any mode. A read-only grant counts
   too, because a read-only bind does not stop `connect()`. This is the
@@ -198,7 +225,15 @@ Options are under `security.flatnix`.
   compositors without `wp_security_context_v1` see the Wayland warning
   above at every start of an opted-in app. Many of these compositors do
   not read `/.flatpak-info` at all, so the warning names a possibility, not
-  a measured weakness of your compositor.
+  a measured weakness of your compositor. An opted-in app (or CLI tool,
+  8.3) that sets up packet filtering in a network namespace of its own,
+  such as a nested container runtime with its own firewall, fails at that
+  step; nothing turns the netfilter rules off. An opted-in program that
+  uses io_uring where the kernel offers it (through liburing or libuv,
+  for example) gets `ENOSYS`, the answer of a kernel without io_uring,
+  and uses ordinary system calls instead; one that cannot work without
+  io_uring, or is configured to require it, fails. Without the option
+  io_uring stays available, as in Flatpak.
 - **How to decide.** flatnix requires unprivileged user namespaces on the
   host (bubblewrap needs them, and the NixOS module refuses to build
   without them), so any unsandboxed process of your user, including an
@@ -209,12 +244,14 @@ Options are under `security.flatnix`.
   Gecko browser or mail client when you want the inner isolation, with a
   compositor that supports the security context. Leave it off if you treat
   the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a
-  shared machine). Also leave it off for Chromium and Electron apps, apps
-  that relaunch through Spawn, and any app that does not build its own
-  namespace sandbox. The option withholds a direct PipeWire socket grant
-  by itself. Granting it back in `apps.<name>.permissions` is your
-  explicit choice, and it gives a compromised app unrestricted PipeWire
-  access.
+  shared machine). A tool that must configure netfilter in a network
+  namespace of its own, or that needs io_uring, does not work with the
+  option; run it outside flatnix or without that step. Also leave it off
+  for Chromium and Electron apps, apps that relaunch through Spawn, and
+  any app that does not build its own namespace sandbox. The option
+  withholds a direct PipeWire socket grant by itself. Granting it back in
+  `apps.<name>.permissions` is your explicit choice, and it gives a
+  compromised app unrestricted PipeWire access.
   The report's `CHECK` for the option lists the grants through which the
   app reaches such a service: the `pulseaudio` socket, the `wayland`
   socket unless `wayland.securityContext = "require"`, and filesystem
@@ -247,7 +284,9 @@ Options are under `security.flatnix`.
 
   Also remove `host` or `host-root` grants from such an app. They carry
   the runtime directory along and are not withheld; the report's `CHECK`
-  lists them.
+  lists them. Keep `multiarch` off for an opted-in app that runs no 32-bit
+  code (`--disallow=multiarch`, 1.3): with it, the `NETLINK_NETFILTER`
+  and x_tables rules are not in the filter.
 
 - **Evidence.** [Firefox-based browsers](apps.md#firefox-based-browsers)
   has all of the above, with measurements; the PulseAudio socket is in its
@@ -258,7 +297,17 @@ Options are under `security.flatnix`.
   verdict on a PulseAudio client and whether it may mute a sink and record,
   for a genuine, self-declared manager, hidden and forged identity, with
   `devices=all` and `devices=dri`), `seccomp-behaviour` (probes
-  against every filter), `eval-allow-userns`. Unit tests in
+  against every filter; in a new user and network namespace the
+  `userns` and `nsnomount` variants refuse `NETLINK_NETFILTER` and the
+  x_tables options, also with the high bits of the int arguments set,
+  while `NETLINK_ROUTE`, bringing up loopback, other socket options and a
+  nested `bwrap --unshare-net` still work; they refuse the three io_uring
+  calls with `ENOSYS`, multiarch included and also through the i386 ABI,
+  so a `NETLINK_NETFILTER` socket requested through an io_uring ring
+  fails at `io_uring_setup`; the Flatpak variants are unchanged),
+  `seccomp-golden` (the 16 Flatpak filters keep their hashes),
+  `eval-allow-userns`. `vm-userns` also runs the netfilter and io_uring
+  probes in an opted-in app's sandbox. Unit tests in
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
   `test_userns_identity_grants`, `UsernsPipewireLayer`). The build error
   and `USERNS_PIPEWIRE_LAYER` are in
@@ -441,7 +490,10 @@ Options are under `security.flatnix`.
   local descriptor table, a kernel interface that every other Flatpak
   filter blocks. For a package that runs no 32-bit code, the grant only adds
   kernel attack surface. The other way round, a 32-bit program that runs
-  without the filter crashes.
+  without the filter crashes. Together with `allowUserNamespaces`
+  (1.1, 8.3), `multiarch` also drops the flatnix-only `NETLINK_NETFILTER`
+  and x_tables rules for the app's own network namespace; the io_uring
+  rules stay.
 - **Default.** The filter is on when a layer above grants it and no later
   layer removes it. Whenever it is on, the report says `CHECK` once for the
   app and names the layers that granted it, for example `granted by:
@@ -2090,11 +2142,15 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 | `network` | off | the host network namespace: anything reachable, loopback services included; abstract sockets only where Landlock is not used |
 | `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs |
 | `portals` | off | a session bus filtered to the desktop portals |
-| `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Prefer turning the tool's own sandbox off |
+| `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Packet filter configuration stays refused (`NETLINK_NETFILTER`, the x_tables socket options; not with `multiarch`), and so does io_uring (`ENOSYS`), so a tool that sets up a firewall in its own network namespace fails at that step and one that needs io_uring fails. Prefer turning the tool's own sandbox off |
 | `binds`, `inheritPath`, `permissions` | none | what you grant; a bound configuration file is readable with any token in it |
 
 Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes). Checks:
-`vm-cli-grants`, `eval-cli`.
+`vm-cli-grants` (with `allowUserNamespaces`: a nested bubblewrap, also
+with `--unshare-net`, runs; `NETLINK_NETFILTER` and
+`IPT_SO_SET_REPLACE` are refused in the tool's own network namespace, and
+`io_uring_setup` fails with `ENOSYS`),
+`seccomp-behaviour`, `eval-cli`.
 
 ### 8.4 An unsandboxed copy earlier on `PATH`
 
