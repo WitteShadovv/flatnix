@@ -56,6 +56,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.plan.outputs.docs_only }}
       vm_groups: ${{ steps.plan.outputs.vm_groups }}
+      vm_nixpkgs: ${{ steps.plan.outputs.vm_nixpkgs }}
       pin_branch: ${{ steps.pin.outputs.branch }}
       pin_nixpkgs: ${{ steps.pin.outputs.nixpkgs }}
       pin_home_manager: ${{ steps.pin.outputs.home_manager }}
@@ -86,11 +87,24 @@ jobs:
             fi
           fi
           vm_groups=$(jq -c '[.groups[].name]' tests/vm/ci-groups.json)
+          # The nixpkgs branches the VM tests run on. A pull request into
+          # development runs them on unstable only; GitHub runs at most 20
+          # jobs at a time per account, and the second branch doubles the
+          # VM jobs. Everything else (pull requests into main, so every
+          # release; pushes to main; the daily run; workflow_call and
+          # workflow_dispatch) runs them on both. The builds and checks run
+          # on both branches in every run.
+          vm_nixpkgs='["unstable","26.11"]'
+          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && [ "$BASE" != main ]; then
+            vm_nixpkgs='["unstable"]'
+          fi
           echo "docs_only=$docs_only"
           echo "vm_groups=$vm_groups"
+          echo "vm_nixpkgs=$vm_nixpkgs"
           {
             echo "docs_only=$docs_only"
             echo "vm_groups=$vm_groups"
+            echo "vm_nixpkgs=$vm_nixpkgs"
           } >> "$GITHUB_OUTPUT"
       # The commits of nixos-26.11 and Home Manager's release-26.11, resolved
       # once, so that every job of this run builds the same ones
@@ -245,8 +259,10 @@ jobs:
           scripts/ci-build all
 
   # The VM tests in groups (tests/vm/ci-groups.json, balanced by measured
-  # run time), each group a job per nixpkgs branch. A failed test is named in
-  # the job's annotations and step summary; the rest of its group still runs.
+  # run time), each group a job per nixpkgs branch (unstable only for a
+  # pull request into development: see vm_nixpkgs in changes). A failed test
+  # is named in the job's annotations and step summary; the rest of its
+  # group still runs.
   vm-tests:
     name: vm-tests (${{ matrix.nixpkgs }}, ${{ matrix.group }})
     needs: [changes, build-x86_64]
@@ -254,7 +270,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nixpkgs: [unstable, "26.11"]
+        nixpkgs: ${{ fromJSON(needs.changes.outputs.vm_nixpkgs) }}
         group: ${{ fromJSON(needs.changes.outputs.vm_groups) }}
     runs-on: ubuntu-24.04
     # the VM tests' own globalTimeout is 30 minutes each

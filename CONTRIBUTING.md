@@ -241,8 +241,15 @@ other job succeeded.
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
-The `build-*`, `checks-*` and `vm-tests` jobs each run against
-nixos-unstable (the lock file) and nixos-26.11. `changes` resolves the
+The `build-*` and `checks-*` jobs each run against nixos-unstable (the
+lock file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull
+request into `development`, where they run against nixos-unstable only:
+GitHub runs at most 20 jobs at a time per account, and the second branch
+doubles the VM jobs. A pull request into `main`, and so every release,
+runs the VM tests on both, as do pushes to `main`, the daily run and a
+manual run (`workflow_dispatch`). A change that breaks only on nixos-26.11
+is therefore caught by the release pull request at the latest; to test
+it earlier, run the workflow by hand on the branch. `changes` resolves the
 commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
 of the run builds those. A branch that moves during a run therefore neither
 mixes revisions nor makes the VM jobs rebuild what `build-x86_64` built.
