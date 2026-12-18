@@ -14,6 +14,11 @@
 #                         given with --test-script
 #                script   the driver script that runs one job of the
 #                         matrix (matrix_main() in ./matrix.py)
+#                wrap     per Flathub ID of ./apps.json: the app wrapped
+#                         with the image's security.flatnix.wrapPackage
+#                plan     per Flathub ID: what scripts/app-matrix plan reads
+#                         (derivations, licence, platforms, evaluation errors)
+#                flathubDb  the Flathub database the wrappers are built with
 #                info     revisions, database date, flatnix's own packages
 {
   pkgs,
@@ -30,6 +35,15 @@ let
   };
 
   database = "${packages.flathub-db}/share/flatnix/flathub-permissions.json";
+
+  # The apps under test come from this package set: the same nixpkgs with
+  # unfree packages allowed. scripts/app-matrix plan tests an unfree app
+  # only when its row in ./apps.json says `unfree: true`. The VM image is
+  # built from `pkgs` and contains nothing unfree.
+  appPkgs = import pkgs.path {
+    inherit (pkgs.stdenv.hostPlatform) system;
+    config.allowUnfree = true;
+  };
 
   # the appmatrix Python package (./appmatrix), for the driver
   pyLib = pkgs.runCommand "flatnix-app-matrix-py" { } ''
@@ -108,6 +122,15 @@ let
       status = "fail";
       category = "blank";
       cause = "environment";
+    };
+    # its only window is a message box (app_id zenity): no window of its own
+    dialog = {
+      hints.windowTimeout = 10;
+      expect = {
+        status = "fail";
+        category = "window";
+        cause = "environment";
+      };
     };
     x11only.expect = {
       status = "fail";
@@ -223,11 +246,68 @@ let
         selftest(json.loads(r"""${builtins.toJSON specs}"""))
       '';
   };
+
+  # ---- the apps of ./apps.json (rows with an attribute, not dropped)
+  rows = lib.filterAttrs (_: r: r ? attr && !(r.dropped or false)) (lib.importJSON ./apps.json).apps;
+  inherit (lib.importJSON ../../lib/data/excludes.json) excludes;
+  pkgOf = r: lib.attrByPath (lib.splitString "." r.attr) null appPkgs;
+  wrapFn = check.nodes.machine.security.flatnix.wrapPackage;
+  wrap = lib.mapAttrs (_: r: wrapFn (pkgOf r)) rows;
+  planOf =
+    id: r:
+    let
+      p = pkgOf r;
+      meta = p.meta or { };
+      licenses = lib.toList (meta.license or [ ]);
+      # a throw (broken, insecure, unsupported, a wrapper that does not
+      # evaluate) becomes the planner's SKIP attr-error
+      ev = builtins.tryEval (
+        builtins.deepSeq [
+          p.drvPath
+          p.outPath
+          wrap.${id}.drvPath
+        ] true
+      );
+    in
+    if p == null then
+      { error = "nixpkgs has no attribute ${r.attr}"; }
+    else if !(lib.isDerivation p) then
+      { error = "${r.attr} is not a package"; }
+    else
+      {
+        pname = p.pname or (lib.getName p);
+        version = p.version or (lib.getVersion p);
+        mainProgram = meta.mainProgram or null;
+        free = lib.all (l: !(builtins.isAttrs l) || (l.free or true)) licenses;
+        broken = meta.broken or false;
+        available = lib.meta.availableOn appPkgs.stdenv.hostPlatform p;
+        outputs = meta.outputsToInstall or [ (builtins.head (p.outputs or [ "out" ])) ];
+        # false: the wrap function returned the package unchanged (flatnix's
+        # builtin excludes): the app is not sandboxed, nothing to test
+        wrapped = wrap.${id}.flatnixWrapped or false;
+        excludedBecause = excludes.${lib.getName p} or null;
+      }
+      // (
+        if ev.success then
+          {
+            inherit (p) drvPath;
+            # not `outPath`: builtins.toJSON would print the whole entry as it
+            appOutPath = p.outPath;
+            wrapperDrv = wrap.${id}.drvPath;
+          }
+        else
+          {
+            error = "does not evaluate (broken, insecure, or not supported on ${pkgs.stdenv.hostPlatform.system})";
+          }
+      );
 in
 {
   inherit check;
   appMatrix = {
     inherit (check) driver;
+    inherit wrap;
+    plan = lib.mapAttrs planOf rows;
+    flathubDb = packages.flathub-db;
     script = pkgs.writeText "app-matrix-driver.py" (
       scriptHead check.nodes
       + ''

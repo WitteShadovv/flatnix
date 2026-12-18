@@ -21,6 +21,9 @@
     {"id": "no-display", "pattern": "(?i)(cannot|can't|unable to) (open|connect to) (the )?(x )?display", "context": true},
     {"id": "wayland-protocol-error", "pattern": "(?i)wayland.*protocol error|wl_display@\\d+: error"},
     {"id": "bwrap", "pattern": "^bwrap: ", "context": true},
-    {"id": "flatnix-run", "pattern": "^flatnix-run: ", "context": true}
-  ]
+    {"id": "flatnix-run", "pattern": "^flatnix-run: ", "context": true},
+    {"id": "sdl-init", "pattern": "(?i)unable to initiali[sz]e SDL|^SDL.*\\bnot available\\b", "context": true}
+  ],
+  "dialogComment": "Generic programs that scripts call to show a message box. A window of one of these (by Wayland app_id, its last dotted part, or X11 class) is never taken for the app's own window: an error dialog is no proof that the app runs.",
+  "dialogPrograms": ["zenity", "yad", "kdialog", "xmessage", "gxmessage", "xdialog"]
 }

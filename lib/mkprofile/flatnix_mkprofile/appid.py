@@ -7,7 +7,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from .context import is_valid_app_id
+from .context import ESCAPE_BUS_NAMES, _bus_name_covers, is_valid_app_id
 
 APP_COMPONENT_TYPES = ("desktop-application", "desktop")
 
@@ -40,6 +40,20 @@ def reserved_namespace(app_id):
     for ns in RESERVED_ID_NAMESPACES:
         if app_id == ns or app_id.startswith(ns + "."):
             return ns
+    return None
+
+
+def escape_bus_name(app_id):
+    """The ESCAPE_BUS_NAMES entry (a desktop shell's or compositor's
+    service, lib/data/escape-bus-names.json) that the subtree
+    `<app_id>.*` covers or that `app_id` lies below, or None. The proxy
+    lets the app own, and so talk to, `<appId>.*`, and a shell serves all
+    its names on one connection: either way the app would reach it. The
+    launcher refuses such a profile when it is loaded
+    (launcher/src/profile.rs escape_bus_name)."""
+    for n in ESCAPE_BUS_NAMES:
+        if _bus_name_covers(app_id + ".*", n):
+            return n
     return None
 
 
@@ -343,7 +357,8 @@ def own_id_variants(db, app_id, own_ids):
     are case-sensitive, so the implicit --own=<appId>.* does not cover it.
     The variant is the same identity in another spelling; it is refused
     when it is (or was) a Flathub app's ID, lies above one, names a
-    reserved namespace or is no valid app ID. Other IDs the package
+    reserved namespace or a desktop shell's bus name (escape_bus_name), or
+    is no valid app ID. Other IDs the package
     declares are never granted: they may name another program."""
     out = []
     low = app_id.lower()
@@ -353,7 +368,7 @@ def own_id_variants(db, app_id, own_ids):
             continue
         if not is_valid_app_id(c) or db.known_flathub_id(c) or db.covers_flathub_id(c):
             continue
-        if reserved_namespace(c):
+        if reserved_namespace(c) or escape_bus_name(c):
             continue
         out.append(c)
     return out
@@ -488,12 +503,14 @@ def _resolve(
     # permission store and ID-keyed overrides, so a package must not take over
     # another app's identity (the launcher also refuses IDs of installed
     # Flatpaks, which the build cannot see). Nor may it name a reserved
-    # bus-name namespace or lie above a Flathub ID: the app may own
-    # <id>.* on the session bus.
+    # bus-name namespace, lie above a Flathub ID, or cover or lie below a
+    # desktop shell's bus name (escape_bus_name): the app may own <id>.*
+    # on the session bus. The launch-time check (launcher run/mod.rs) only
+    # sees a shell that runs at that moment.
     def own_id_ok(c):
         if not is_valid_app_id(c) or db.known_flathub_id(c):
             return False
-        if reserved_namespace(c) or db.covers_flathub_id(c):
+        if reserved_namespace(c) or escape_bus_name(c) or db.covers_flathub_id(c):
             res.setdefault("refusedOwnIds", []).append(c)
             return False
         return True
