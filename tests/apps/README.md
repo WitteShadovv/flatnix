@@ -26,7 +26,7 @@ request's merge commit; remove the label and add it again for another
 run. The label has to exist in the repository's labels. Its 8 VM jobs
 share the account's concurrent jobs with `ci.yml`, so add it once the pull
 request's CI is green. The results of
-the first full run are in
+the latest full run, with the cause of each failure, are in
 [`docs/app-matrix-results.md`](../../docs/app-matrix-results.md).
 
 ## Running

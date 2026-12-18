@@ -1095,6 +1095,17 @@ class ResultTest(unittest.TestCase):
         m = R.merge_retry(failed("flatnix"), failed("flatnix"))
         self.assertEqual(m["cause"], "flatnix")
 
+    def test_control_run_cause(self):
+        # the app's command without flatnix passed: the sandbox is the
+        # difference; it failed too: the app or the environment
+        self.assertEqual(R.control_cause(True, None), "flatnix")
+        self.assertEqual(R.control_cause(False, "1"), "environment")
+        self.assertEqual(R.control_cause(False, None), "environment")
+        # the command could not be found or run at all outside flatnix (an
+        # FHS app's inner script needs its FHS root): no verdict
+        self.assertEqual(R.control_cause(False, "127"), "unknown")
+        self.assertEqual(R.control_cause(False, "126"), "unknown")
+
     def test_which_are_retried(self):
         def r(status, cat=None, reasons=()):
             x = R.new({"appId": "a"})

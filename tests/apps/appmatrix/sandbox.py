@@ -162,6 +162,8 @@ def evaluate(
     if not bus:
         unverified.append("dbus")
     found["dbus"] = {"address": bus.get("address"), "proxy": bool(proxies), "pid": bus.get("pid")}
+    if bus.get("guessed"):
+        found["dbus"]["guessed"] = True
     if bus.get("address"):
         real = report.get("hostBus")
         found["dbus"]["realBusHidden"] = bus.get("inside") != real

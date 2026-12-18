@@ -151,6 +151,7 @@ class Run:
         self.t0 = time.monotonic()
         self.window: dict[str, Any] | None = None
         self.exit: str | None = None
+        self.exit_status: str | None = None
         # new views another program drew (a keyring prompt, a portal
         # dialog): never taken for the app's window
         self.foreign: dict[int, dict[str, Any]] = {}
@@ -195,6 +196,7 @@ class Run:
                 return
             if st.get("ActiveState") in ("failed", "inactive"):
                 self.exit = exit_text(st)
+                self.exit_status = st.get("ExecMainStatus")
                 return
             time.sleep(0.5)
 
@@ -382,27 +384,30 @@ def diagnostics(res: dict[str, Any], texts: dict[str, str], since: int) -> None:
         R.warn(res, "oom", sample=out.strip().splitlines()[-1][:300])
 
 
-def control_run(app: dict[str, Any], n: int, rel: str, out: str) -> str:
+def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, Any]) -> str:
     """Step C: the same launch, window, alive and screenshot steps with the
-    app's own command, without flatnix. -> "flatnix" when it passes them
-    (the sandbox is the difference), "environment" when it fails too."""
+    app's own command, without flatnix (result.control_cause)."""
     if not app.get("control"):
         return "unknown"
     clean(app)
     run = Run(f"{n}-control", app["control"], f"{AM}/{n}-control", {})
-    verdict = "environment"
+    passed = False
     try:
         run.wait_window(app["windowTimeout"])
         if run.window:
             time.sleep(app["aliveSeconds"])
             ok, _ = run.alive()
-            if ok and not run.screenshot(rel, out, "-control").get("blank", True):
-                verdict = "flatnix"
+            passed = ok and not run.screenshot(rel, out, "-control").get("blank", True)
     finally:
         run.stop()
         run.logs(rel, out, "control-")
         clean(app)
-    return verdict
+    cause = R.control_cause(passed, run.exit_status if run.window is None else None)
+    if cause == "unknown":
+        res["reasons"].append(
+            f"the control run could not start the command without flatnix ({run.exit})"
+        )
+    return cause
 
 
 def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
@@ -489,7 +494,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
                 res["reasons"].append(("; ".join(ctx) or last)[-600:])
     if res["category"] in C.CONTROL_CATEGORIES:
         try:
-            res["cause"] = control_run(app, n, rel, out)
+            res["cause"] = control_run(app, n, rel, out, res)
         except Exception as e:  # noqa: BLE001
             res["cause"] = "unknown"
             res["reasons"].append(f"control run failed: {e}")

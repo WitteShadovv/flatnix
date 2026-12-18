@@ -77,6 +77,23 @@ def finalize(res: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+# exit statuses of a command that could not be found (127) or run (126)
+NOT_RUN = ("126", "127")
+
+
+def control_cause(passed: bool, exit_status: str | None) -> str:
+    """`cause` from the control run without flatnix: `flatnix` when it
+    passed the steps the sandboxed run failed, `environment` when the app
+    failed there too, `unknown` when its command could not even be found
+    or run outside flatnix (an FHS app's inner script needs its FHS root),
+    which says nothing about the app."""
+    if passed:
+        return "flatnix"
+    if exit_status in NOT_RUN:
+        return "unknown"
+    return "environment"
+
+
 # an ERROR that says so is not retried: the shard ran out of time
 BUDGET_ERROR = "shard-time-budget"
 
