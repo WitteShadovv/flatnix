@@ -216,7 +216,9 @@ in
               hang_prof = proxy_variant("hang", CFG["hangProxy"])
               sh("rm -f /tmp/vmtest-phang.rc /tmp/vmtest-proxy-hang.started")
               hcmd = as_alice(checker_cmd(f"{run} --profile {hang_prof} -- {orig}") + " 2>/tmp/vmtest-phang.err")
-              sh(f"({hcmd} >/tmp/vmtest-phang.out; echo $? >/tmp/vmtest-phang.rc) </dev/null >/dev/null 2>&1 &")
+              # set +e: sh() runs under `set -e`, which the subshell inherits; the
+              # launch is expected to fail, and its status must still be recorded
+              sh(f"(set +e; {hcmd} >/tmp/vmtest-phang.out; echo $? >/tmp/vmtest-phang.rc) </dev/null >/dev/null 2>&1 &")
               machine.wait_until_succeeds("test -e /tmp/vmtest-proxy-hang.started || test -e /tmp/vmtest-phang.rc", timeout=60)
               check(
                   machine.execute("test -e /tmp/vmtest-phang.rc")[0] != 0,
@@ -246,8 +248,16 @@ in
               finally:
                   alice(f"rm -f {RUNTIME}/.dbus-proxy; if [ -e {saved} ]; then mv {saved} {RUNTIME}/.dbus-proxy; fi")
               check("DBUS_SESSION_BUS_ADDRESS" not in nres["env"], f"DBUS_SESSION_BUS_ADDRESS={nres['env'].get('DBUS_SESSION_BUS_ADDRESS')}")
-              for q in (f"{RUNTIME}/bus", "/run/flatpak/bus"):
-                  check(not nres["paths"][q]["exists"], f"{q} inside without a proxy: {nres['paths'][q]}")
+              check(not nres["paths"]["/run/flatpak/bus"]["exists"], f"/run/flatpak/bus inside without a proxy: {nres['paths']['/run/flatpak/bus']}")
+              # the per-app xdg-run is shared by the app's instances and keeps
+              # the earlier launches' member links (as Flatpak 1.18 does): a
+              # `bus` link may be there, but it leads only to the absent
+              # /run/flatpak/bus
+              rb = nres["paths"][f"{RUNTIME}/bus"]
+              check(
+                  not rb["exists"] or (rb.get("realpath") == "/run/flatpak/bus" and rb.get("error") == "ENOENT"),
+                  f"{RUNTIME}/bus inside without a proxy: {rb}",
+              )
               check("list_names" not in nres and "dbus_error" in nres, f"a session bus answered: {nres.get('list_names')}")
               for sect in ("session", "session_uid_path"):
                   d = nprobe["dbus"][sect]
@@ -397,8 +407,13 @@ in
 
               def reload_bus(name: str, present: bool) -> None:
                   alice(f"{GD}.ReloadConfig")
-                  grep = "grep -q" if present else "! grep -q"
-                  machine.wait_until_succeeds(as_alice(f"{GD}.ListActivatableNames | {grep} \"'{name}'\""), timeout=30)
+                  # `!` negates a whole pipeline, not a command after `|`; a
+                  # failed call must not pass for an absent name
+                  neg = "" if present else "! "
+                  machine.wait_until_succeeds(
+                      as_alice(f"out=$({GD}.ListActivatableNames) && {neg}printf '%s' \"$out\" | grep -q \"'{name}'\""),
+                      timeout=30,
+                  )
 
               # (a) a host program owns a name below the app ID
               SQ = f"{OID}.Helper"

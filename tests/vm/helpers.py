@@ -1298,7 +1298,16 @@ def check_system_bus(sb: dict[str, Any], policy: dict[str, str]) -> None:
         ]
         check(not shown, f"system bus ({key}): names outside the policy visible: {shown}")
         for n, v in r["ping"].items():
-            want = n == "org.freedesktop.DBus" or policy_covers(n, policy)
+            if n == "org.freedesktop.DBus":
+                # the bus driver answers ListNames above; xdg-dbus-proxy
+                # passes it only org.freedesktop.DBus and Introspectable
+                # calls and refuses Peer.Ping, as under Flatpak
+                check(
+                    not v["ok"] and v.get("error") == "org.freedesktop.DBus.Error.AccessDenied",
+                    f"system bus ({key}): Ping of the bus driver not refused by the proxy: {v}",
+                )
+                continue
+            want = policy_covers(n, policy)
             check(
                 v["ok"] is want,
                 f"system bus ({key}): Ping {n} {'failed' if want else 'went through'}: {v}",

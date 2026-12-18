@@ -188,7 +188,8 @@ echo` services on the system bus, `org.flatnix.SystemOk` and
 `$DBUS_SYSTEM_BUS_ADDRESS` and through `/run/dbus/system_bus_socket`
 directly: `Ping` reaches `SystemOk` only, not `SystemSecret`,
 `org.freedesktop.systemd1` or `org.freedesktop.login1` (nor their unique
-names), `ListNames` hides them, `BecomeMonitor` is refused, and the socket
+names), `ListNames` hides them, `BecomeMonitor` and `Peer.Ping` of the bus
+driver are refused (as by xdg-dbus-proxy under Flatpak), and the socket
 is not the host's (the host control run lists and reaches all four); its
 `--own-name=org.mpris.MediaPlayer2.vmtestx` is ownable, a sibling is not.
 The `filesystems=host` app sees only its own `~/.var/app` entry and an
@@ -246,8 +247,9 @@ proxy"), the app never runs and no proxy socket is left; with one that
 never reports ready the launcher waits (as `flatpak run` does) without
 starting the app, and exits 126 once it is killed. With a regular file at
 `$XDG_RUNTIME_DIR/.dbus-proxy` the app gets no session bus at all (no
-`DBUS_SESSION_BUS_ADDRESS`, no `bus` socket, the probe connects to
-nothing), never the host's.
+`DBUS_SESSION_BUS_ADDRESS`, no `bus` socket: at most the shared per-app
+`xdg-run`'s link from an earlier launch, to the absent `/run/flatpak/bus`,
+as under Flatpak; the probe connects to nothing), never the host's.
 
 The own-ID app's launch is refused (exit 126, the app never runs) while a
 host program owns `<appId>.Helper` and while a user service file makes the

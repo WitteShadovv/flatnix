@@ -225,6 +225,10 @@ def bus_call(Gio, GLib, bus, dest, path, iface, method, params, reply, flags):
         return {"ok": False, "error": Gio.DBusError.get_remote_error(e), "message": e.message}
 
 
+# objects that must live as long as the process (dbus_checks)
+KEEP = []
+
+
 def request_name(Gio, GLib, bus, name, release=True):
     # flags 4: DBUS_NAME_FLAG_DO_NOT_QUEUE
     r = bus_call(
@@ -489,6 +493,11 @@ def dbus_checks(res, unique=None, doc_add=False, try_own=(), own=()):
         n: request_name(Gio, GLib, bus, n) for n in request_names(app_id) + list(try_own)
     }
     res["own"] = {n: request_name(Gio, GLib, bus, n, release=False) for n in own}
+    if own:
+        # GLib holds the shared bus connection only weakly: it closes (and
+        # the bus drops the names) once the last reference goes, so keep it
+        # for the rest of the process (--hold-file)
+        KEEP.append(bus)
     # BecomeMonitor on a separate connection (it turns the connection into
     # a monitor), last
     try:
