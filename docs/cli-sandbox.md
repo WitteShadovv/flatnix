@@ -121,7 +121,7 @@ do.
 | `portals` | a session bus filtered to the desktop portals |
 | `binds` | further host paths, such as `{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }`. In `src`, `~` is your home; in `dest`, it is the private home |
 | `inheritPath` | the programs a `nix shell` or `nix develop` put on `PATH` |
-| `allowNixDaemon` | the Nix daemon, the whole store and the host's Nix configuration, so `nix` inside uses your substituters and experimental features |
+| `allowNixDaemon` | the Nix daemon (as an untrusted client, even if you are in `trusted-users`; `nixDaemonTrust = "inherit"` keeps your own trust), the whole store and the host's Nix configuration, so `nix` inside uses your substituters and experimental features |
 | `allowUserNamespaces` | user namespaces, for tools that start their own sandbox (§5.10) |
 | `permissions` | Flatpak finish-args |
 
