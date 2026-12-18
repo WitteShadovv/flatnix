@@ -921,6 +921,43 @@ in
           };
         }
       );
+      # global off, one cli entry still uses Landlock
+      oneCli = host (
+        { lib, pkgs, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.landlock = "off";
+            flatnix.cli.tool = {
+              package = pkgs.writeShellScriptBin "flatnix-lsm-tool" "echo tool";
+              network = true;
+              landlock = "require";
+            };
+          };
+        }
+      );
+      # cli sandboxes only, every one with landlock = off: the global
+      # `auto` reaches no sandbox
+      cliAllOff = host (
+        { lib, pkgs, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix = {
+              enable = lib.mkForce false;
+              cli.tool = {
+                package = pkgs.writeShellScriptBin "flatnix-lsm-tool" "echo tool";
+                landlock = "off";
+              };
+              # a disabled entry does not count
+              cli.unused = {
+                enable = false;
+                package = pkgs.writeShellScriptBin "flatnix-lsm-unused" "echo unused";
+              };
+            };
+          };
+        }
+      );
       # the kernel strips quotes around a parameter's value
       quoted =
         list:
@@ -987,6 +1024,8 @@ in
     assert warns "one app with landlock = require" oneApp;
     assert quiet "landlock = off and apps.swayimg.landlock = off" appOff;
     assert warns "cli sandboxes only" cliOnly;
+    assert warns "global landlock = off, one cli entry with landlock = require" oneCli;
+    assert quiet "cli sandboxes only, each with landlock = off" cliAllOff;
     assert warns "a quoted lsm= without landlock" (quoted "yama,bpf");
     assert quiet "a quoted lsm= with landlock" (quoted "yama,landlock");
     assert lib.assertMsg (lib.versionOlder ltsVersion "6.12")
@@ -1147,6 +1186,11 @@ in
                 package = tool;
                 landlock = "off";
               };
+              userns = {
+                package = tool;
+                allowUserNamespaces = true;
+                permissions = [ "--socket=pulseaudio" ];
+              };
             };
           };
         };
@@ -1158,6 +1202,25 @@ in
       llOff = llSys "off";
       specOf = s: n: (lib.findFirst (x: x.name == n) null (reportEntries s)).spec;
       offCheck = "CHECK: landlock = off with the network";
+      # a bind source the module refuses: the runtime directory, in it or
+      # above it, and /nix (above Nix's state)
+      srcRefused =
+        src:
+        !(builtins.tryEval (
+          builtins.deepSeq
+            (mkSystem {
+              security.flatnix.cli.x = {
+                package = tool;
+                binds = [
+                  {
+                    inherit src;
+                    dest = "/hostrun";
+                  }
+                ];
+              };
+            }).config.security.flatnix.cli.x.binds
+            true
+        )).success;
       hasCheck =
         s: n: pre:
         lib.any (lib.hasPrefix pre) (grantsIn s n);
@@ -1243,6 +1306,25 @@ in
         ];
       }
     ) "eval-cli: the report builder does not get the entry's permissions and binds";
+    assert lib.assertMsg (specOf llAuto "userns").allowUserNamespaces
+      "eval-cli: the report builder does not get allowUserNamespaces";
+    assert lib.assertMsg (lib.all srcRefused [
+      "/run"
+      "/run/user"
+      "/var/run"
+      "/var/run/user"
+      "/run/user/1000"
+      "/run/user/1000/bus"
+      "$XDG_RUNTIME_DIR/bus"
+      "/nix"
+    ]) "eval-cli: a bind of the runtime directory, above it or of /nix is accepted";
+    assert lib.assertMsg (
+      !(lib.any srcRefused [
+        "/run/media"
+        "/srv/run"
+        "/nix/store"
+      ])
+    ) "eval-cli: a bind source next to the runtime directory is refused";
     assert lib.assertMsg (
       bad { x.programs = [ "a" ]; } != [ ]
     ) "eval-cli: programs without a package is accepted";

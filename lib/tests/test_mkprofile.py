@@ -3824,6 +3824,31 @@ class CliWrapper(unittest.TestCase):
         with self.assertRaises(W.BuildError):
             WC.plan(spec, closures)
 
+    def test_bind_source_above_runtime_dir(self):
+        # a bind of the runtime directory or a directory above it (/run,
+        # /run/user, any spelling) shows every host socket there and
+        # flatnix's own state: refused at build time, as the GUI refuses
+        # the same paths as filesystems; /nix likewise (Nix's state, the
+        # daemon socket)
+        for src in (
+            "/run",
+            "/run/user",
+            "/run/user/1000",
+            "/var/run",
+            "/var/run/user",
+            "//run/user",
+            "/run/./user",
+            "/run/user/1000/.flatpak",
+            "/nix",
+            "/nix/",
+        ):
+            spec, closures = self.full_spec(binds=[{"src": src, "dest": "/hostrun"}])
+            with self.assertRaises(W.BuildError, msg=src):
+                WC.plan(spec, closures)
+        for src in ("/run/media", "/srv/run/user", "/runx", "/nix/store", "/nixos"):
+            spec, closures = self.full_spec(binds=[{"src": src, "dest": "/x"}])
+            WC.plan(spec, closures)
+
     def test_report_checks(self):
         # the cli report's CHECKs come from the GUI report's generic
         # classifiers (context.py, Plan.userns_identity_grants), never
@@ -3903,6 +3928,41 @@ class CliWrapper(unittest.TestCase):
                 permissions=["--filesystem=xdg-run/pipewire-0"],
             ),
         )
+        # bind sources count for the identity check too
+        self.assertIn(
+            "/run/user/1000/pulse",
+            one(
+                "CHECK: user namespaces with",
+                allowUserNamespaces=True,
+                binds=[{"src": "/run/user/1000/pulse"}],
+            ),
+        )
+        # a read-write bind that is a host escape is not listed again as a
+        # writable home path
+        got = checks(binds=[{"src": "~/.bashrc", "mode": "rw"}])
+        self.assertIn(
+            "bind ~/.bashrc rw",
+            one("CHECK: host-escape grant", binds=[{"src": "~/.bashrc", "mode": "rw"}]),
+        )
+        self.assertFalse(any(c.startswith("CHECK: writable home path") for c in got), got)
+        # absolute spellings of a home directory, in permissions and binds:
+        # the same CHECKs as the ~/ spelling
+        for perm, prefix in (
+            ("--filesystem=/home/me/.config/autostart", "CHECK: host-escape grant"),
+            ("--filesystem=/home/me/.config/systemd/user:create", "CHECK: host-escape grant"),
+            ("--filesystem=/root/.bashrc", "CHECK: host-escape grant"),
+            ("--filesystem=/home/me/x", "CHECK: writable home path"),
+            ("--filesystem=/root//x", "CHECK: writable home path"),
+            ("--filesystem=/home", "CHECK: writable home path"),
+        ):
+            got = checks(permissions=[perm])
+            self.assertEqual(len(got), 1, (perm, got))
+            self.assertTrue(got[0].startswith(prefix), (perm, got))
+        for perm in ("--filesystem=/home/me/x:ro", "--filesystem=/homes/x", "--filesystem=/rootfs"):
+            self.assertEqual(checks(permissions=[perm]), [], perm)
+        got = checks(binds=[{"src": "/home/me/.config/autostart", "mode": "rw"}])
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0].startswith("CHECK: host-escape grant"), got)
         with self.assertRaises(W.BuildError):
             checks(permissions=["--filesystem=xdg-run/.flatpak"])
 
