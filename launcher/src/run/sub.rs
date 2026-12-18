@@ -151,8 +151,13 @@ pub fn check_pid_mode(profile: &Profile, mode: PidMode) -> Result<()> {
 /// record of the new instance (written by the caller of this function
 /// after a real build).
 pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
-    let dry = s.dry;
     check_pid_mode(s.profile, s.pid_mode)?;
+    build_sandbox(s, host_info()?)
+}
+
+/// `prepare_sandbox` for the host `h`.
+fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
+    let dry = s.dry;
     let profile = s.profile;
     let app_id = profile.app_id.clone();
     let g = s.grants;
@@ -161,7 +166,6 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         "sub-sandbox of {} ({}): shares={:#x} sockets={:#x} devices={:#x} features={:#x}",
         s.caller_id, app_id, shares, sockets, devices, features
     ));
-    let h = host_info()?;
     let closure = read_store_closure(profile)?;
     let bwrap_path = profile.tools.bwrap.clone();
     let bwrap_st = util::stat(&bwrap_path).ok_or_else(|| Error::setup(format!("bwrap {} not found", bwrap_path)))?;
@@ -817,24 +821,118 @@ mod tests {
         assert!(crate::spawn::policy::seccomp_subset("devel", &r.seccomp));
     }
 
-    /// A sub-sandbox is built from its caller's profile, so it gets the
-    /// caller's stacked io_uring filter on top of its own Flatpak filter.
+    /// A sub-sandbox is built from its caller's profile, so a caller with
+    /// `options.ioUring = "deny"` gives it the stacked io_uring filter on
+    /// top of its own Flatpak filter: both through `--add-seccomp-fd`, and
+    /// no `--seccomp` (docs/security-tradeoffs.md 1.5). A missing stacked
+    /// filter stops it; the default keeps Flatpak's filter alone. Checked
+    /// on the argv of a dry `build_sandbox`, which needs a store path with
+    /// a program (from PATH) for the profile's closure.
     #[test]
     fn sub_sandboxes_inherit_io_uring_deny() {
-        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
-        v["options"]["ioUring"] = serde_json::json!("deny");
-        let p = Profile::from_json(&v.to_string()).unwrap();
-        let g = Grants::default();
-        let name = crate::spawn::policy::sub_seccomp(&g);
-        let (flatpak, stacked) = seccomp_filter_paths(&p, &name);
-        assert_eq!(flatpak, format!("{}/{}.bpf", p.seccomp.filters_dir, name));
-        assert_eq!(
-            stacked,
-            Some(format!("{}/stacked/no-io-uring.bpf", p.seccomp.filters_dir))
+        let path = std::env::var("PATH").unwrap_or_default();
+        let exe = std::iter::once("/bin/sh".to_string())
+            .chain(
+                path.split(':')
+                    .flat_map(|d| ["sh", "env"].map(|n| format!("{}/{}", d, n))),
+            )
+            .filter_map(|f| std::fs::canonicalize(f).ok()?.to_str().map(String::from))
+            .find(|f| util::store_root(f).is_some() && util::is_regular(f));
+        let Some(exe) = exe else {
+            eprintln!("no sh or env in the Nix store on PATH; skipped");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("flatnix-sub-io-uring-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["filters/stacked", "home", "rt"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        let b = |rel: &str| base.join(rel).to_str().unwrap().to_string();
+        // one sock_filter each: open_seccomp_filter checks the size only
+        std::fs::write(b("filters/base.bpf"), [0u8; 8]).unwrap();
+        std::fs::write(b("filters/stacked/no-io-uring.bpf"), [0u8; 8]).unwrap();
+        std::fs::write(b("closure"), format!("{}\n", util::store_root(&exe).unwrap())).unwrap();
+
+        let profile = |io_uring: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+            v["options"]["ioUring"] = serde_json::json!(io_uring);
+            v["storeClosure"] = serde_json::json!(b("closure"));
+            v["hostClosures"] = serde_json::json!({ "index": [], "fallback": "none" });
+            v["tools"]["bwrap"] = serde_json::json!(exe);
+            v["fhs"]["binSh"] = serde_json::json!(exe);
+            v["fhs"]["usrBinEnv"] = serde_json::json!(exe);
+            let mut p = Profile::from_json(&v.to_string()).unwrap();
+            // a store path in the profile; a test directory here
+            p.seccomp.filters_dir = b("filters");
+            p
+        };
+        let root = dir_fd(&base);
+        let pidfd = dir_fd(&base);
+        // SAFETY: trivial syscalls.
+        let (uid, gid, pid) = unsafe { (libc::getuid(), libc::getgid(), libc::getpid()) };
+        let build = |p: &Profile| {
+            let h = Host {
+                uid,
+                gid,
+                user: "user".into(),
+                real_name: String::new(),
+                home: b("home"),
+                runtime_dir: b("rt"),
+                real_rt: b("rt"),
+                config_home: b("home/.config"),
+                cache_home: b("home/.cache"),
+                data_home: b("home/.local/share"),
+            };
+            let s = SubSandbox {
+                dry: true,
+                profile: p,
+                caller_id: "1",
+                caller_root_id: "1",
+                caller_proc_root: &root,
+                caller_pid: pid,
+                caller_pidfd: &pidfd,
+                grants: Grants::default(),
+                clear_env: true,
+                env: Vec::new(),
+                unset_env: Vec::new(),
+                exposes: Vec::new(),
+                pid_mode: PidMode::New,
+                cwd: None,
+                command: b"/bin/sh".to_vec(),
+                args: Vec::new(),
+                notify_fd: None,
+            };
+            build_sandbox(s, h).map(|(o, _)| match o {
+                Outcome::Printed(d) => d
+                    .bwrap
+                    .windows(2)
+                    .filter(|w| w[0] == "--seccomp" || w[0] == "--add-seccomp-fd")
+                    .map(|w| format!("{} {}", w[0], w[1]))
+                    .collect::<Vec<_>>(),
+                Outcome::Exec(_) => panic!("a dry run started a sandbox"),
+            })
+        };
+        let flatpak = vec!["--seccomp {fd:seccomp}".to_string()];
+        let stacked = vec![
+            "--add-seccomp-fd {fd:seccomp}".to_string(),
+            "--add-seccomp-fd {fd:seccomp-no-io-uring}".to_string(),
+        ];
+        let (allow, deny) = (profile("allow"), profile("deny"));
+        assert_eq!(build(&allow).map_err(|e| e.msg).unwrap(), flatpak);
+        assert_eq!(build(&deny).map_err(|e| e.msg).unwrap(), stacked);
+        // without the stacked filter: deny is refused, allow still starts
+        std::fs::remove_file(b("filters/stacked/no-io-uring.bpf")).unwrap();
+        let e = build(&deny).unwrap_err();
+        assert_eq!(e.code, crate::util::EXIT_SETUP);
+        assert!(
+            e.msg
+                .contains(&format!("seccomp filter {}", b("filters/stacked/no-io-uring.bpf"))),
+            "{}",
+            e.msg
         );
-        // and none when the caller allows io_uring
-        let p = Profile::from_json(EX1).unwrap();
-        assert_eq!(seccomp_filter_paths(&p, &name).1, None);
+        assert_eq!(build(&allow).map_err(|e| e.msg).unwrap(), flatpak);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn dir_fd(p: &std::path::Path) -> OwnedFd {

@@ -4028,6 +4028,42 @@ mod tests {
         );
     }
 
+    /// A filters directory without stacked/no-io-uring.bpf (an older or
+    /// user-supplied `security.flatnix.seccompFilters`): a deny profile is
+    /// refused with the missing file named, never launched with Flatpak's
+    /// filter alone; an allow profile does not need the file.
+    #[test]
+    fn missing_stacked_filter_fails_closed() {
+        const EX1: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+        let dir = std::env::temp_dir().join(format!("flatnix-stacked-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("base.bpf"), [0u8; 8]).unwrap();
+        let d = dir.to_str().unwrap().to_string();
+        let profile = |io_uring: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+            v["options"]["ioUring"] = serde_json::json!(io_uring);
+            let mut p = Profile::from_json(&v.to_string()).unwrap();
+            p.seccomp.filters_dir = d.clone();
+            p
+        };
+        let e = open_seccomp_filters(&profile("deny"), "base")
+            .err()
+            .expect("launched without the stacked filter");
+        assert_eq!(e.code, crate::util::EXIT_SETUP);
+        assert!(
+            e.msg
+                .starts_with(&format!("seccomp filter {}/stacked/no-io-uring.bpf: ", d)),
+            "{}",
+            e.msg
+        );
+        let f = open_seccomp_filters(&profile("allow"), "base")
+            .map_err(|e| e.msg)
+            .unwrap();
+        assert!(f.stacked.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A theme entry checked as a real directory and swapped for a symlink (to
     /// the runtime directory) before the mount is not mounted; the checked one
     /// is bound by fd, never by path. The user font, font cache and icon
