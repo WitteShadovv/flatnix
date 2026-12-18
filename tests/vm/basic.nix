@@ -174,7 +174,7 @@ in
                   f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
                   "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
               ).split())
-              check_bwrap_argv(out[1:], "org.gnome.TextEditor", allowed_store_paths(prof), file_roots, forbidden_store_roots(), prof["permissions"]["context"])
+              check_bwrap_argv(out[1:], "org.gnome.TextEditor", allowed_store_paths(prof), file_roots, forbidden_store_roots(), prof["permissions"]["context"], io_uring=prof["options"].get("ioUring"))
               ops, _ = parse_bwrap_argv(out[1:])
               # filesystems=host implies host-root: / at /run/host/root with /nix hidden
               check(any(o in ("--bind", "--ro-bind") and a == ["/", "/run/host/root"] for o, a in ops), "filesystems=host without host-root")

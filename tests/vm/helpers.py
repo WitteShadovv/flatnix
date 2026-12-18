@@ -468,6 +468,7 @@ def check_bwrap_argv(
     farm_roots: set[str],
     context: dict[str, Any],
     fhs: dict[str, Any] | None = None,
+    io_uring: str | None = None,
 ) -> None:
     """Invariants I3-I6 on a --print-bwrap-args argv (without argv[0]).
     `allowed`: store paths that may be identity-bound; `file_roots`: roots of
@@ -477,7 +478,8 @@ def check_bwrap_argv(
     the profile's `fhs` section. In FHS mode (architecture.md 6.14) the root's
     top-level entries are bound read-only at /usr, /lib*, ... and each
     fhs.glibcEtc directory gets a read-only tmpfs with the two ld.so links:
-    the only mounts onto store subpaths."""
+    the only mounts onto store subpaths. `io_uring`: the profile's
+    options.ioUring."""
     rootfs = (fhs or {}).get("rootfs")
     glibc_etc = set((fhs or {}).get("glibcEtc") or []) if rootfs else set()
     fhs_links = {f"{g}/ld.so.conf": "/etc/ld.so.conf" for g in glibc_etc} | {
@@ -489,14 +491,12 @@ def check_bwrap_argv(
     ops, cmd = parse_bwrap_argv(argv)
     check(cmd != [], "no command after --")
     names = [o for o, _ in ops]
-    # Flatpak's filter through --seccomp, or with hardening.ioUring = "deny"
+    # Flatpak's filter through --seccomp; only with options.ioUring = "deny"
     # (docs/security-tradeoffs.md 1.5) it and the stacked filter through two
     # --add-seccomp-fd (bwrap refuses the two options together)
     sec = [o for o in names if o in ("--seccomp", "--add-seccomp-fd")]
-    check(
-        sec in (["--seccomp"], ["--add-seccomp-fd", "--add-seccomp-fd"]),
-        f"seccomp options {sec}: not Flatpak's filter (I4)",
-    )
+    want = ["--add-seccomp-fd", "--add-seccomp-fd"] if io_uring == "deny" else ["--seccomp"]
+    check(sec == want, f"seccomp options {sec}, expected {want} for ioUring {io_uring} (I4)")
     check(
         "--unshare-user" in names and "--disable-userns" in names,
         "no --unshare-user --disable-userns (I4)",
