@@ -320,8 +320,8 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
   depends on Spawn reads `available`, not `spawn.enable`: the zypak
   defaults are chosen from it (§6.4). Steam's wrapping does not depend on
   it (§7.8).
-* The report (`system.build.flatnixReport`, `home.flatnixReport`) starts
-  with `Spawn: <status>`. It marks every app whose `apps.<name>.spawn` asks
+* The report (`system.build.flatnixReport`, `home.flatnixReport`) has
+  a `Spawn: <status>` line before the apps. It marks every app whose `apps.<name>.spawn` asks
   for Spawn (`sandbox` or `all`, for example Steam's `all`) with
   `CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
   Access that comes only from `spawn.defaultAccess`, which applies to every
@@ -628,12 +628,12 @@ flatnix's policy:
 
   | where | when | text |
   |---|---|---|
-  | first line | `spawn.defaultAccess` is not `none` | `Spawn: <status>, default access <level> (every app without apps.<name>.spawn)` |
+  | the `Spawn:` line | `spawn.defaultAccess` is not `none` | `Spawn: <status>, default access <level> (every app without apps.<name>.spawn)` |
   | the app's line | `apps.<name>.spawn = "all"` | `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing; a sub-process that confined itself can start an unconfined copy` |
   | the app's line | access `sandbox` or `all` (from either option) and `allowUserNamespaces` | `CHECK: Spawn with allowUserNamespaces: requests that join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a new pid namespace still work` |
 
   Access `all` that comes only from `spawn.defaultAccess` is not marked on
-  each app: the first line and an evaluation warning name it once. The
+  each app: the `Spawn:` line and an evaluation warning name it once. The
   NixOS and Home Manager modules warn when `spawn.defaultAccess = "all"`;
   the warning says that every app without its own `apps.<name>.spawn` may
   relaunch itself with a `/usr` and `/app` of its choosing and recommends
