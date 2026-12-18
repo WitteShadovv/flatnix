@@ -406,19 +406,56 @@ the fields of each entry.
   and grant itself more.
 - **Risk.** A launch can be refused because of a file you cannot fix
   without `flatpak override --reset` or root. Grants you made in Flatseal
-  have no effect on flatnix apps.
-- **Default.** As described; no switch.
-- **Who is affected.** Users with Flatpak override files.
+  have no effect on flatnix apps. A file with grants, such as a global
+  Flatseal theme grant (`filesystems=xdg-config/gtk-3.0:ro;`), adds one
+  warning line to every launch of the apps it covers.
+- **Default.** As described; no switch. Grants are not dropped silently:
+  when the files ask for more than the launch gets, the launch prints one
+  warning, `Flatpak overrides for <appId> grant <list>; flatnix applies
+  only restrictions from these files, which an app that can write them may
+  have changed: to grant on purpose, use apps.<name>.permissions`. The list
+  names each permission, filesystem, persistent directory, bus name, USB
+  query, generic policy value (`[Policy <subsystem>]`), `[X-DConf]` key and
+  environment variable the files add, with at most ten entries and the
+  number of the others. Environment and `[X-DConf]` values are not shown.
+  Control characters, format characters such as bidirectional overrides,
+  and other characters that are not graphic are escaped (`\u{202e}`), so
+  the list shows what the file says. A filesystem grant that a broader grant
+  of the launch already gives is not named: `home` and `~/` paths under
+  `host`, `~/` paths under `home`, each at the broader grant's mode. An
+  `xdg-*` grant is named even then, because where it points is only known
+  at launch. `flatnix-run --show-permissions` lists them all after the
+  permissions, as keyfile comments under
+  `# Not applied: grants in Flatpak override files`, so that its output
+  stays a keyfile.
+- **Who is affected.** Users with Flatpak override files. Users with
+  Flatseal grants see the warning on each launch until they move the grant
+  into Nix or remove it from the file.
 - **How to decide.** Keep override files readable, and make grants in Nix.
+  A grant that the warning names and that you did not make came from an
+  app that can write the file; do not copy it into Nix.
 - **Recommended.** Check a restriction with
   `flatnix-run --show-permissions <appId>`, and make grants in
-  `apps.<name>.permissions`.
+  `apps.<name>.permissions`. To silence the warning for a grant you want
+  in Flatpak only, make it app-specific in Flatseal rather than global.
+  That helps only when the Flatpak app has a different app ID from the
+  flatnix app: when the same ID is installed both ways, its app-specific
+  file applies to the flatnix app as well, and the warning stays.
 - **Evidence.** [architecture.md §6.11](../architecture.md#611-hardening-beyond-flatpak-all-).
   Tests in `launcher/tests/run_info_cli.rs`
   (`malformed_flatpak_override_fails_closed`,
   `flatpak_override_cannot_grant_through_a_conditional`,
-  `flatpak_override_restriction_cannot_undo_the_x11_policy`) and
-  `launcher/src/context/tests.rs` (`restrict_to_never_grants_*`: no
+  `flatpak_override_restriction_cannot_undo_the_x11_policy`,
+  `flatpak_override_grants_are_named_not_applied`: the warning and the
+  list for filesystem, bus-name, permission and environment grants, none
+  for a file with restrictions only, exit 125 for a broken one;
+  `flatpak_override_grants_warning_is_capped`: ten names and the number of
+  the others in the warning, all of them in the list) and
+  `launcher/src/context/tests.rs` (`ignored_grants_names_what_restrict_to_drops`,
+  `ignored_grants_names_usb_a11y_policy_and_dconf`,
+  `ignored_grants_escapes_format_characters`,
+  `ignored_grants_skips_filesystems_a_broader_grant_gives`;
+  `restrict_to_never_grants_*`: no
   permission bit is gained for any profile, override and outcome of the
   host conditions; `restrict_to_cannot_undo_the_x11_policy`: the same with
   runtime overrides and every X11 policy). Check: `vm-strict` ("Flatpak
@@ -434,15 +471,52 @@ the fields of each entry.
   `flatpak override` does. It is off by default because of the risk below.
 - **Risk.** The user directory is hidden from every sandbox. But an app
   with read-write `home` or `xdg-data` can replace a parent directory and
-  plant a file there that grants itself more at its next launch.
-- **Default.** Off.
+  plant a file there that grants itself more at its next launch. This is
+  no larger than the broad grant itself: with it the app can already write
+  locations the host runs code from (4.2), such as shell start-up files
+  under `home`, or `dbus-1/services`, `systemd/user` and `applications`
+  under `xdg-data`.
+  But grants from these files are made at launch, after the build, so they
+  bypass the host-escape filter (4.3), the report and `warnBroadGrants`: a
+  file can make grants that flatnix never takes from Flathub, such as
+  write access to `xdg-config/autostart`, and nothing at build time shows
+  them.
+- **Default.** Off. When it is on, the report starts with
+  `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
+  including grants flatnix never takes from Flathub, the report shows the
+  build-time permissions, and `flatnix-run --show-permissions <appId>`
+  shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
+  apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
+  (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
+  `xdg-data/flatnix` or its `overrides`, the same directories spelled as
+  absolute paths in `/home/<user>`, `/var/home/<user>` or `/root`, the
+  directories above them (`/home`, `/var/home`, `/var`), or a read-write
+  `extraBinds` of one of them), since they can plant a file there.
+  `report.json` has `runtimeOverrides` at the top level and
+  `overrideDirGrants` per group. The `CHECK` cannot see a home directory
+  outside these places, an `$XDG_DATA_HOME` other than
+  `~/.local/share`, or a symlink that leads into the directory: these are
+  only known on the running system. It covers sandboxed GUI apps. A CLI
+  sandbox (`security.flatnix.cli`) with a read-write `binds` entry of one
+  of these directories, or started with one of them as its project, can
+  plant a file as well: the report's CLI section lists each `bind ... rw`.
 - **Who is affected.** Only users who turn it on.
 - **How to decide.** Turn it on only if no sandboxed app you distrust has
-  read-write `home` or `xdg-data`.
-- **Recommended.** Leave it off.
+  read-write `home` or `xdg-data`. With it on, the report's `CHECK` lists
+  those apps.
+- **Recommended.** Leave it off. If you turn it on, narrow every app the
+  `CHECK` lists that you do not trust (`apps.<name>.permissions = [
+  "--nofilesystem=host" "--filesystem=home:ro" ]`, plus
+  `--nofilesystem=host-root` for an app with `host-root`, or a narrower
+  grant), do not give CLI sandboxes read-write binds of these
+  directories, and check an app's effective permissions with
+  `flatnix-run --show-permissions <appId>`.
 - **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
-  "runtime overrides: a home app cannot see or write the directory").
+  "runtime overrides: a home app cannot see or write the directory");
+  `report-runtime-overrides` (the NOTE and the `CHECK` with it on, neither
+  with it off). Unit tests in `lib/tests/test_mkprofile.py`
+  (`RuntimeOverridePlanters`).
 
 ## 4.8 Permission changes on update: shown, not prompted
 

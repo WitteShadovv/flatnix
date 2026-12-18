@@ -266,7 +266,10 @@ built:
 
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID, or globally, also apply to the flatnix app at launch. Grants in those
-files do not.
+files do not: each launch names them in one warning, and
+`flatnix-run --show-permissions <appId>` lists them after the permissions.
+Make the grants you want in `apps.<name>.permissions`; a grant you did not
+make may come from an app that can write the file.
 
 If such a file is broken (GLib cannot parse it, or it holds an invalid
 value), the launch stops with exit status 125 and names the file and line,
@@ -678,7 +681,7 @@ the report marks the grants you add.
 
 The report marks every writable grant into your home directory (`home`,
 `host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
-paths under `/home` or `/root`) that
+paths under `/home`, `/root` or `/var/home`, or `/var` itself) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
 `CHECK: writable home grant added by apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
@@ -687,8 +690,11 @@ paths under `/home` or `/root`) that
 Not marked: read-only grants, grants revoked by a later entry, and grants
 outside the home directory. An absolute path counts when its first
 component is `home` or `root` (`--filesystem=/home/alice/.local/bin`, an
-`rw` `extraBinds` source `/home/alice/x`), whichever user's home it is in;
-`/homework` does not.
+`rw` `extraBinds` source `/home/alice/x`), whichever user's home it is in,
+and when it is `/var`, `/var/home` or a path under `/var/home` (systems
+where `/home` links to `/var/home`); `/homework` does not. An absolute path
+into a home directory elsewhere (`users.users.<name>.home` outside these)
+is not recognised as one, so spell home paths with `~/`.
 
 ### Grants into the runtime directory
 

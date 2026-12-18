@@ -113,9 +113,9 @@ the fields of each entry.
 - **Default.** Applied. The report marks with a `CHECK` every writable home
   grant and every runtime-directory grant that your
   `apps.<name>.permissions` or `extraBinds` add (`userHomeGrants` and
-  `runtimeDirGrants` in `report.json`). Absolute paths under `/home` and
-  `/root` count as home grants, whoever's home they are in; `/homework`
-  does not. `host` and `host-root` count as runtime-directory grants in
+  `runtimeDirGrants` in `report.json`). Absolute paths under `/home`,
+  `/root` and `/var/home`, and `/var` itself, count as home grants,
+  whoever's home they are in; `/homework` does not. `host` and `host-root` count as runtime-directory grants in
   any mode, because they carry the runtime directory under
   `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
   sandboxed` of 6.2 in place of the home and runtime-directory lines.
