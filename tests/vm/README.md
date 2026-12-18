@@ -1227,6 +1227,20 @@ The control run (the same firefox with the control profile): content
 processes in the main process's namespaces and root, still `Seccomp_filters`
 2. Gecko does not create a pid namespace (logged).
 
+The PipeWire layer (`nix-userns:pipewire`), with PipeWire running in
+alice's session: three generic test apps take, through
+`apps.<name>.appId`, Flathub profiles that grant `xdg-run/pipewire-0`
+(`com.github.wwmm.easyeffects` read-only, `org.pipewire.Helvum`,
+`io.github.dimtpap.coppwr`). With `allowUserNamespaces` the profile has the
+layer and `!xdg-run/pipewire-0`, the manifest's `userNamespacesWithheld`
+lists the socket, and inside there is no `$XDG_RUNTIME_DIR/pipewire-0` and
+`pw-cli info 0` reaches nothing. Without the option the socket is there and
+`pw-cli info 0` works. With the option and
+`apps.<name>.permissions = [ "--filesystem=xdg-run/pipewire-0:ro" ]` the
+user's layer follows the generated one, the socket is back, the identity grants list it, and
+`pw-cli info 0` works through the read-only bind. `pipewire-0-manager` is
+never visible.
+
 ### `vm-home-manager-nixos`
 
 File: `home-manager.nix` (`mode = "nixos"`).

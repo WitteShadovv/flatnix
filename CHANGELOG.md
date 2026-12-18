@@ -223,6 +223,15 @@ The first release (v1). Everything below is new.
     choice is the app's own content-process isolation against more kernel
     surface for the whole app. The `eval-host-userns` check pins those
     assertions.
+  - The direct PipeWire sockets that the Flathub profile or nix-overrides
+    grant (`xdg-run/pipewire-0` in any mode, `xdg-run/pipewire-0-manager`)
+    are withheld from such an app, because a chrooted process could
+    otherwise hide or forge its identity towards PipeWire. The profile
+    gets the layer `nix-userns:pipewire`, the manifest
+    `userNamespacesWithheld`, and the report a `NOTE`.
+    `apps.<name>.permissions` merge later and can grant the socket back
+    ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
+    lib tests `userns-pipewire-*`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with

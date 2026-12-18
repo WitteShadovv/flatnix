@@ -961,14 +961,20 @@ let
             namespace (zypak, `--share-pids`) are refused, and together
             with `chromiumSandbox = "zypak"` it is a build error.
 
-            flatnix never sets this automatically. Recommended with
-            `permissions = [ "--nofilesystem=xdg-run/pipewire-0" ]`:
-            camera and screen sharing go through the portals, which hand
-            the app a PipeWire connection of their own (not tested end to
-            end), and sound goes through the PulseAudio socket. The
-            report marks the app with a `CHECK`. See docs/apps.md,
-            "Firefox-based browsers", for the evidence, a decision table and
-            how to read the `CHECK`.
+            flatnix never sets this automatically. With it, flatnix
+            withholds the direct PipeWire sockets (`xdg-run/pipewire-0`,
+            read-only too, and `xdg-run/pipewire-0-manager`) that the
+            Flathub profile or nix-overrides grant (profile layer
+            `nix-userns:pipewire`, a report `NOTE`). Camera and screen
+            sharing go through the portals, which hand the app a PipeWire
+            connection of their own (not tested end to end), and sound goes
+            through the PulseAudio socket. An app that needs a direct
+            connection gets it back with
+            `permissions = [ "--filesystem=xdg-run/pipewire-0" ]`, which
+            merges later and wins. `host` and `host-root` still reach the
+            socket and are not withheld. The report marks the app with a
+            `CHECK`. See docs/apps.md, "Firefox-based browsers", for the
+            evidence, a decision table and how to read the `CHECK`.
           '';
         };
       };

@@ -240,6 +240,17 @@ derivation, `multiArch`, and the package's bwrap options.
   bubblewrap command) fails the build (`BuildError`).
 - `fhs.enable = false` gives the passthrough reason `fhs-disabled`.
 
+### Apps with user namespaces
+
+For a group with `apps.<name>.allowUserNamespaces`
+([Firefox-based browsers](../docs/apps.md#firefox-based-browsers)), a
+layer `nix-userns:pipewire` after nix-overrides (and `nix-fhs:multiarch`)
+withholds `xdg-run/pipewire-0` and `xdg-run/pipewire-0-manager` when the
+layers below grant them, in any mode. User `permissions` merge after it
+and can grant them again. The manifest's `userNamespacesWithheld` and a
+report `NOTE` list what stays withheld. Without such a grant the layer is
+not added and the profile is unchanged.
+
 ## Tests
 
 ```sh

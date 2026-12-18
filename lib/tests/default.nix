@@ -27,6 +27,29 @@ let
       database
       ;
   };
+  # The database with one more entry, a Gecko-style app whose Flathub
+  # profile grants PipeWire's socket (read-only: connect() works anyway),
+  # as Flathub's net.waterfox.waterfox and com.ghostery.browser do. Its
+  # own entry, so that the tests do not follow Flathub's data.
+  pwDatabase = pkgs.runCommand "flatnix-test-db-pipewire" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    mkdir -p $out/share/flatnix
+    for f in ${database}/share/flatnix/*.json; do
+      [ "$(basename "$f")" = flathub-permissions.json ] || cp "$f" $out/share/flatnix/
+    done
+    jq '. + {"io.example.PwGecko": {
+      arches: ["x86_64", "aarch64"],
+      context: {
+        filesystems: ["xdg-download", "xdg-run/pipewire-0:ro"],
+        shared: ["ipc", "network"],
+        sockets: ["pulseaudio", "wayland"]
+      }
+    }}' ${database}/share/flatnix/flathub-permissions.json \
+      > $out/share/flatnix/flathub-permissions.json
+  '';
+  flPw = import ../. {
+    inherit pkgs flatnix-run seccomp-filters;
+    database = pwDatabase;
+  };
   schema = ../../launcher/profile.schema.json;
   examples = ../../docs/examples;
   # The swayimg store path the docs example was generated with (another
@@ -2624,6 +2647,118 @@ let
             permissions.environment.ELECTRON_DISABLE_SANDBOX = "1";
           };
         };
+    # docs/apps.md, "Firefox-based browsers": with user namespaces, the PipeWire
+    # socket that a lower layer grants is withheld (nix-userns:pipewire,
+    # after flathub and nix-overrides, before apps.<name>)
+    userns-pipewire-withheld =
+      check "userns-pipewire-withheld"
+        (flPw.wrapPackage {
+          package = fakeGecko;
+          appId = "io.example.PwGecko";
+          allowUserNamespaces = true;
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.PwGecko" = {
+            layers = [
+              "flathub:io.example.PwGecko"
+              "nix-userns:pipewire"
+            ];
+            context.filesystems = [
+              "xdg-download"
+              "!xdg-run/pipewire-0"
+            ];
+            context.sockets = [
+              "pulseaudio"
+              "wayland"
+            ];
+            options.userNamespaces = true;
+            userNamespaces = true;
+            userNamespacesWithheld = [ "xdg-run/pipewire-0" ];
+          };
+        };
+    # ... the same app without the option keeps its grant
+    userns-pipewire-control =
+      check "userns-pipewire-control"
+        (flPw.wrapPackage {
+          package = fakeGecko;
+          appId = "io.example.PwGecko";
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.PwGecko" = {
+            layers = [ "flathub:io.example.PwGecko" ];
+            context.filesystems = [
+              "xdg-download"
+              "xdg-run/pipewire-0:ro"
+            ];
+            options.userNamespaces = null;
+            userNamespaces = null;
+            userNamespacesWithheld = null;
+          };
+        };
+    # ... and an explicit apps.<name>.permissions grant wins
+    userns-pipewire-regrant =
+      check "userns-pipewire-regrant"
+        (flPw.wrapPackage {
+          package = fakeGecko;
+          appId = "io.example.PwGecko";
+          allowUserNamespaces = true;
+          permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+        })
+        fakeGecko
+        {
+          decision = "wrapped";
+          groups."io.example.PwGecko" = {
+            layers = [
+              "flathub:io.example.PwGecko"
+              "nix-userns:pipewire"
+              "module:apps.fake-gecko"
+            ];
+            context.filesystems = [
+              "xdg-download"
+              "xdg-run/pipewire-0"
+            ];
+            options.userNamespaces = true;
+            userNamespaces = true;
+            userNamespacesWithheld = null;
+          };
+        };
+    # the report: a NOTE while the layer withholds the socket; the
+    # identity CHECK names it again once the user grants it back
+    userns-pipewire-report =
+      let
+        rWithheld = flPw.report {
+          overrides.fake-gecko = {
+            appId = "io.example.PwGecko";
+            allowUserNamespaces = true;
+          };
+        } [ fakeGecko ];
+        rRegrant = flPw.report {
+          overrides.fake-gecko = {
+            appId = "io.example.PwGecko";
+            allowUserNamespaces = true;
+            permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+          };
+        } [ fakeGecko ];
+      in
+      pkgs.runCommand "flatnix-lib-userns-pipewire-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        set -x
+        cat ${rWithheld}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesWithheld == ["xdg-run/pipewire-0"]' ${rWithheld}/report.json
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland"]' ${rWithheld}/report.json
+        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions" ${rWithheld}/report.txt
+        grep -qF "reached through: pulseaudio wayland (docs/apps.md" ${rWithheld}/report.txt
+        cat ${rRegrant}/report.txt
+        jq -e '.packages[0].groups[0].userNamespacesWithheld == null' ${rRegrant}/report.json
+        jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland", "xdg-run/pipewire-0"]' ${rRegrant}/report.json
+        grep -qF "reached through: pulseaudio wayland xdg-run/pipewire-0 (docs/apps.md" ${rRegrant}/report.txt
+        if grep -qF "withheld because of allowUserNamespaces" ${rRegrant}/report.txt; then exit 1; fi
+        set +x
+        touch $out
+      '';
     # zypak's sub-sandboxes join the app's namespaces: with user namespaces
     # allowed there, a build error that names both settings
     userns-zypak-conflict =
