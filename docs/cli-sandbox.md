@@ -273,9 +273,10 @@ full list.
   input (`TIOCSTI`) is blocked.
 - **Use the Nix daemon**, with `allowNixDaemon`: build and realise
   arbitrary derivations, see the whole `/nix/store` and download through
-  the daemon even without `network`. If your user is in
+  the daemon even without `network`. The tool is an untrusted client by
+  default. With `nixDaemonTrust = "inherit"` and your user in
   `nix.settings.trusted-users`, this grant is equivalent to root. The
-  module warns.
+  module and the launcher warn.
 
 `protectHostExecuted` and `projectReadOnly` are defence in depth, not a
 boundary. After a session, review the diff before you run anything the
@@ -580,7 +581,7 @@ project root or another writable mount refuses the launch (§5.5).
 
 | Grant | What the tool can then do |
 |---|---|
-| `allowNixDaemon` | Build and realise arbitrary derivations through the host's daemon. Nix sandboxes builds only when the host's `nix.settings.sandbox` is `true`; with `"relaxed"` any client may opt out with `__noChroot`, and the NixOS module warns. Fixed-output derivations and substituters fetch from the network even with `network = false`, so the daemon is an exfiltration channel. Fixed-output builds also run in the host's network namespace, so the tool can talk to services on the host's loopback (`127.0.0.1`) and abstract sockets and read their answers through the build log, even with `network = false` and outside Landlock's scope (§5.9). It can fill the disk and read the whole `/nix/store`. If your user is in `nix.settings.trusted-users`, this grant is equivalent to root (a trusted client can disable the build sandbox and add substituters), and the module warns (§5.9). |
+| `allowNixDaemon` | Build and realise arbitrary derivations through the host's daemon. Nix sandboxes builds only when the host's `nix.settings.sandbox` is `true`; with `"relaxed"` any client may opt out with `__noChroot`, and the NixOS module warns. Fixed-output derivations and substituters fetch from the network even with `network = false`, so the daemon is an exfiltration channel. Fixed-output builds also run in the host's network namespace, so the tool can talk to services on the host's loopback (`127.0.0.1`) and abstract sockets and read their answers through the build log, even with `network = false` and outside Landlock's scope (§5.9). It can fill the disk and read the whole `/nix/store`. The tool reaches the daemon as an untrusted client through a per-launch proxy. With `nixDaemonTrust = "inherit"`, or a Nix without the proxy's feature, and your user in `nix.settings.trusted-users`, this grant is equivalent to root (a trusted client can disable the build sandbox and add substituters), and the module and the launcher warn (§5.9). |
 | `allowSshAgent` | Use (not read) every key in your agent, for any host, for as long as it runs. Prefer an agent with only a deploy key, or confirm-on-use keys (`ssh-add -c`). |
 | `allowUserNamespaces` | Create user, mount, pid and network namespaces: the kernel's user-namespace attack surface (historically a frequent source of local privilege escalations), and a flatnix-only seccomp variant instead of Flatpak's filter. It cannot undo the outer sandbox's mounts: they are locked in a nested namespace. |
 | `portals` | Call xdg-desktop-portal interfaces as app `org.flatnix.cli.<name>` (open URLs, notifications, the file chooser). Each portal applies its own consent. |
@@ -595,7 +596,7 @@ changes:
   `--disable-userns` is omitted and the seccomp file is the flatnix-only
   `userns` variant (§5.10)".
 * **I5** gains: "unless the profile has `cli.nixStore = "all"`; then
-  `/nix/store` is bound read-only as a whole (never `/nix/var` except the
+  `/nix/store` is bound read-only as a whole (never `/nix/var` except a
   daemon socket with `cli.nixDaemon`)".
 
 New invariants for cli profiles (profiles with a `cli` object):
@@ -1002,13 +1003,82 @@ Off by default. When on:
 
 * `nixStore` is forced to `"all"`: anything the daemon builds lands in
   `/nix/store` and must be visible.
-* `/nix/var/nix/daemon-socket/socket` is bound read-only (a socket on a
-  read-only mount still accepts `connect`, as Wayland and PulseAudio
-  sockets do in Flatpak), `NIX_REMOTE=daemon` is set, the host's Nix
-  configuration is bound (below), and the module adds `config.nix.package`
-  to `extraPackages`.
+* A daemon socket is bound read-only at
+  `/nix/var/nix/daemon-socket/socket` (a socket on a read-only mount still
+  accepts `connect`, as Wayland and PulseAudio sockets do in Flatpak):
+  by default that of an untrusted proxy (below), with
+  `nixDaemonTrust = "inherit"` the host daemon's own.
+  `NIX_REMOTE=daemon` is set, the host's Nix configuration is bound
+  (below), and the module adds `config.nix.package` to `extraPackages`.
 * `nix develop`, `nix build` and `nix-shell` then work from inside, and
   the devshell's `shellHook` runs inside the sandbox.
+
+#### Trust (`nixDaemonTrust`)
+
+The daemon gives a trusted client (a user in `trusted-users`) what root
+has: it accepts the client's restricted settings (`sandbox`,
+`substituters`, `builders` and others), imports paths without a trusted
+signature, and builds input-addressed derivations sent directly. A tool
+that connects with that trust is equivalent to root. Many users are
+trusted (for remote deployment or extra caches), so the default makes the
+tool an untrusted client whoever runs it:
+
+* `"untrusted"` (default): at each launch the launcher starts
+  `nix daemon --force-untrusted` from the entry's Nix package (Nix's
+  experimental feature `daemon-trust-override`), listening on a socket in
+  the instance's private directory (`$XDG_RUNTIME_DIR/.flatpak/<instance>-private/nix-daemon`).
+  The sandbox gets that socket. Nix applies every trusted-only check in
+  the proxy and then forwards the connection to the host's daemon, so a
+  restricted setting is ignored with a warning, an unsigned import is
+  refused, and `nix store info --json` inside reports `"trusted": false`.
+  Normal use works as before: evaluating, building from derivation files,
+  substituting from the daemon's own substituters, adding files to the
+  store, `nix path-info`.
+* `"inherit"`: the host daemon's socket itself, with your own trust.
+
+The proxy runs in a bubblewrap sandbox of its own: every namespace
+unshared, the store and the host daemon's socket directory read-only, its
+socket directory, a private `/tmp` and a clean environment. Its Nix
+configuration is the host's only: the files of `/etc/nix` that the tool's
+sandbox gets (below), never yours (`NIX_USER_CONF_FILES` is empty, and
+`NIX_CONFIG` is not set). The proxy forwards its own settings to the
+daemon as a trusted client, so a user setting such as `sandbox = false`
+must not reach it. The host's settings are the daemon's own, and they
+decide which of the tool's substituters the proxy accepts, as the daemon
+would for an untrusted client. It is in a
+process group of its own, so a signal to your terminal's group does not
+end it under the tool. The launcher kills it when the sandbox exits, and
+it dies with the launcher (`--die-with-parent` and the parent-death
+signal), together with the per-connection workers in its pid namespace.
+
+The wrapper build checks the entry's Nix: it runs the handshake against
+`nix daemon --stdio --force-untrusted` on a dummy store and expects the
+answer "not trusted". A Nix that fails the check (an older version, an
+implementation without the feature) gets the host's socket directly, and
+the build log says so. At launch, the launcher waits for the proxy's
+socket and does the same handshake there. If the proxy does not start
+within 20 seconds, or answers anything other than "not trusted", the
+launch stops with an error that names `nixDaemonTrust = "inherit"`. It
+never falls back to the host's socket.
+
+When the sandbox gets the host's socket directly (`"inherit"`, a Nix
+without the feature, or `lib.wrapCli` without `nixPackage`), the launcher
+asks the daemon whether you are trusted before the sandbox starts: the
+protocol's handshake (magic, protocol version, client version 1.37, no
+CPU affinity, no reserved space, then the daemon's version string and its
+trust word). If the daemon says "trusted", each launch prints:
+
+```
+allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon
+```
+
+A daemon that does not answer only gets a `FLATNIX_DEBUG` line.
+
+What the proxy does not change: with `nix.settings.sandbox = "relaxed"`
+the daemon honours `__noChroot` for untrusted clients too, and
+fixed-output builds still reach the host's loopback (below). The
+trade-off is in
+[security-tradeoffs.md 8.2](security-tradeoffs.md#82-allownixdaemon).
 
 #### The host's Nix configuration
 
@@ -1078,13 +1148,23 @@ warns unless the setting is `true`.
 * Always: one line naming the entry and the risk (§4.4).
 * With `network = false`: that the daemon still fetches and reaches the
   host's loopback.
-* On NixOS, when `nix.settings.sandbox` is not `true`: that builds may run
-  unsandboxed.
-* On NixOS, when `nix.settings.trusted-users` has an entry other than
-  `root`: that a trusted user with this grant is root-equivalent. The
-  module cannot know which user will run the tool, so it names the
-  setting. Home Manager cannot see that setting and always prints the
-  generic warning.
+* On NixOS, when the Nix sandbox setting is not `true`: that builds may
+  run unsandboxed.
+* On NixOS, for entries with `nixDaemonTrust = "inherit"`, when the
+  trusted users have an entry other than `root`: that a trusted user with
+  this grant is root-equivalent. The module cannot know which user will
+  run the tool, so it names the users.
+* On NixOS, when `nix.extraOptions` has `include` or `!include` lines:
+  that the files they name are not inspected.
+
+The NixOS module reads the trusted users from
+`nix.settings.trusted-users`, `nix.settings.extra-trusted-users` and the
+`trusted-users` and `extra-trusted-users` lines of `nix.extraOptions`
+(written after `nix.settings`, so a `trusted-users` line there replaces
+the list). The sandbox setting is the last `sandbox` line of
+`nix.extraOptions`, else `nix.settings.sandbox`. Home Manager cannot see
+the daemon's settings and prints no trusted-user warning: the launcher's
+handshake reports the real state at each launch.
 
 ### 5.10 Nested sandboxes (`allowUserNamespaces`)
 
@@ -1221,6 +1301,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `inheritPath` | bool | `false` | §5.8 |
 | `nixStore` | enum `"closure"` `"all"` | `"closure"` | §5.8 |
 | `allowNixDaemon` | bool | `false` | §5.9, with warnings |
+| `nixDaemonTrust` | enum `"untrusted"` `"inherit"` | `"untrusted"` | §5.9: through an untrusted proxy, or with your own trust |
 | `allowSshAgent` | bool | `false` | `--socket=ssh-auth` |
 | `allowUserNamespaces` | bool | `false` | §5.10 |
 | `permissions` | listOf (Flatpak finish-arg string) | `[ ]` | applied last (interfaces.md §5.3) |
@@ -1261,7 +1342,9 @@ The report has a section `cli sandboxes (security.flatnix.cli)` in
 Manager, the configuration's own entries), in `report.txt` and
 `report.json`. It lists every entry with its grants:
 
-* `CHECK: nix-daemon` for `allowNixDaemon`;
+* `CHECK: nix-daemon (untrusted client)` for `allowNixDaemon`, and
+  `CHECK: nix-daemon with your own Nix trust` with
+  `nixDaemonTrust = "inherit"`;
 * `CHECK: user namespaces` for `allowUserNamespaces`;
 * `CHECK: whole /nix/store` for `nixStore = "all"` or `allowNixDaemon`;
 * `CHECK: host-executed paths writable: …` for default
@@ -1287,6 +1370,8 @@ file.
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,
+  "nixDaemonTrust": "untrusted",              // with nixDaemon only: untrusted | inherit
+  "nixDaemonProxy": "/nix/store/…-nix-…/bin/nix",  // when the build check passed
   "userNamespaces": false,
   "inheritPath": false,
   "shell": "/nix/store/…-bash-interactive-…/bin/bash",
@@ -1416,7 +1501,8 @@ rewritten `TERMINFO_DIRS`.
 | Entry | Check |
 |---|---|
 | `allowSshAgent` | `ssh-add -l` lists the VM agent's key; `~/.ssh` is still invisible |
-| `allowNixDaemon` | `nix-store --add` of a file succeeds and the path is visible; building a trivial derivation whose builder is a store path in the VM succeeds; the whole store is listed; the module warning is in the evaluation output (eval check); `/etc/nix/nix.conf` (a link into `/etc/static` on the host) is the host's file and not a link; `nix config show` reports the host's `experimental-features` and substituters; a `/etc/nix/netrc` of mode 0600 and `/etc/static` are not visible |
+| `allowNixDaemon` (alice is in `trusted-users`) | `nix store info --json` reports `"trusted": false` (the untrusted proxy) and no trusted-user warning is printed; `nix path-info` of a store path works; no proxy process is left after the launch; `nix-store --add` of a file succeeds and the path is visible; building a trivial derivation whose builder is a store path in the VM succeeds; the whole store is listed; the module warning is in the evaluation output (eval check); `/etc/nix/nix.conf` (a link into `/etc/static` on the host) is the host's file and not a link; `nix config show` reports the host's `experimental-features` and substituters; a `/etc/nix/netrc` of mode 0600 and `/etc/static` are not visible |
+| `allowNixDaemon`, `nixDaemonTrust = "inherit"` | `nix store info --json` reports `"trusted": true`, and the launch prints the trusted-user warning |
 | `allowUserNamespaces` | `unshare -U true` works; a nested `bwrap --ro-bind / / --dev /dev true` (bwrap from the closure) succeeds, and so does the same with `--proc /proc` (§3.3); `clone3` is still `ENOSYS`, `setns` still `EPERM`; the outer mounts cannot be made writable from the nested namespace |
 | `homePerProject` | two projects get two homes; state written in one is not visible in the other |
 | `inheritPath` | from a `nix shell`-style `PATH` with a VM store path, that program runs inside; a `/run/current-system/sw/bin` entry is dropped |
@@ -1433,8 +1519,12 @@ rewritten `TERMINFO_DIRS`.
   the root bound from its fd, the `projectReadOnly` walk (ancestors,
   masks, links refused) and the if-present walk of `protectHostExecuted`
   (missing paths get no mount, links refused), the environment build,
-  terminfo farm walking, `--project` refused for GUI profiles, and that
-  removed options are unknown profile keys.
+  terminfo farm walking, `--project` refused for GUI profiles, that
+  removed options are unknown profile keys, the Nix daemon handshake
+  against a fake daemon (trusted, untrusted, unknown, malformed answers),
+  and the untrusted proxy's lifecycle (started in its own process group,
+  refused unless it answers "not trusted", killed on stop and when its
+  handle is dropped).
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are
   unchanged byte for byte. Each `userns` variant allows exactly the listed
   syscalls and keeps every other rule. Each `nsnomount` variant allows
@@ -1444,11 +1534,17 @@ rewritten `TERMINFO_DIRS`.
   `programs` selection; completions not exported; no `lib/data` or
   Flathub database file is read (the spec has no such paths); the builder
   adds no path of its own (no `git` in a profile built without
-  `protectHostExecuted`), and the module's default list reaches
-  `readOnlyIfPresent` unchanged.
+  `protectHostExecuted`), the module's default list reaches
+  `readOnlyIfPresent` unchanged, and the pinned Nix passes the build check
+  of the untrusted daemon proxy (`nixDaemonProxy` in the profile; none
+  with `nixDaemonTrust = "inherit"`). `unit-lib` tests the check itself
+  against fake `nix` programs.
 * `eval-cli`: option types, the name regex, the warnings (daemon, daemon
-  without network, trusted users; none for `protectHostExecuted` at its
-  default or `[ ]`), the `protectHostExecuted` default, `hiPrio`, the Home
+  without network, trusted users for `nixDaemonTrust = "inherit"` only,
+  read from `trusted-users` and `extra-trusted-users` in `nix.settings` and
+  `nix.extraOptions`, the sandbox setting of `nix.extraOptions`, its
+  `include` lines; none for the default trust, none in Home Manager, none
+  for `protectHostExecuted` at its default or `[ ]`), the `protectHostExecuted` default, `hiPrio`, the Home
   Manager module equivalent, and that the GUI hook leaves the wrappers
   alone.
 
@@ -1462,6 +1558,8 @@ builds the profile, rather than `wrap` with a `cli` spec, so the GUI
 builder's classification and app-ID code is never involved.
 `lib.wrapCli` and `lib.mkCliShell` (`lib/wrapCli.nix`) build the wrapper
 and `flatnix-shell`. `modules/cli.nix` connects them to the options.
+The untrusted Nix daemon proxy and the daemon handshake are in
+`launcher/src/run/nixdaemon.rs`.
 
 Each entry has an `enable` option (default `true`). The NixOS module adds
 `system.build.flatnixCliReport`; Home Manager has no separate CLI report,

@@ -129,8 +129,10 @@ The rules:
   `hostTheming`, `a11yBus`, `documentPortal` and `userNamespaces`
   (`apps.<name>.allowUserNamespaces`). For CLI sandboxes, a bind added to
   `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
-  `nixDaemon`, `userNamespaces` or `inheritPath` turned on widen; a path
-  added to `project.readOnly` or `project.readOnlyIfPresent` narrows.
+  `nixDaemon`, `userNamespaces` or `inheritPath` turned on, and
+  `nixDaemonTrust` going from `untrusted` to `inherit` or `nixDaemonProxy`
+  removed widen; a path added to `project.readOnly` or
+  `project.readOnlyIfPresent` narrows.
 - **Narrowed** is the opposite.
 - **Changed** means only environment variables, other options (such as
   `systemdScope`), other CLI sandbox settings (the shell, the project

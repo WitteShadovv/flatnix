@@ -416,6 +416,8 @@ Example:
 | `sessionBus` | bool | start the session-bus proxy (portals); `false` means no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (exception to invariant I5) |
 | `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), set `NIX_REMOTE=daemon`; needs `nixStore = "all"` (cli-sandbox.md §5.9) |
+| `nixDaemonTrust` | `untrusted`, `inherit`, optional | with `nixDaemon`: how the tool reaches the daemon; absent means `inherit` (cli-sandbox.md §5.9) |
+| `nixDaemonProxy` | store path, optional | with `nixDaemon` and `nixDaemonTrust = "untrusted"`: the `nix` that runs the per-launch proxy `nix daemon --force-untrusted`, whose socket is bound at `/nix/var/nix/daemon-socket/socket` instead of the host's; set by the build only when that `nix` passed its check. Absent: the host's socket directory |
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (exception to invariant I4) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside the sandbox |
