@@ -39,6 +39,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-userns`](#vm-userns) | `userns.nix` | `apps.<name>.allowUserNamespaces` with Firefox |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
+| [`vm-app-matrix`](#vm-app-matrix) | `../apps/vm.nix` | the app matrix's harness on fixture apps, one per verdict |
 
 [Not covered](#not-covered) lists what no VM test exercises.
 
@@ -1490,6 +1491,24 @@ What the tests established beyond their assertions:
   sub-sandbox check fails with "requires a working D-Bus session bus and
   flatpak-portal service". The [Steam checklist](#steam-manual-checklist)
   lists what the test cannot cover.
+
+### `vm-app-matrix`
+
+File: `tests/apps/vm.nix`.
+
+The self-test of the app matrix ([`docs/app-matrix.md`](../../docs/app-matrix.md)),
+which tests Flathub's most installed apps one after another in this VM.
+Nine fixture apps, wrapped with `security.flatnix.wrapPackage` and matched
+to a Flathub entry by their metainfo, go through the matrix's own steps
+(`tests/apps/matrix.py`), and each must get the verdict it was built for:
+PASS on Wayland and through Xwayland, WARN for stderr signatures and for a
+D-Bus call the proxy hides, FAIL for a crash (also on its retry in a
+freshly booted VM), an exit before a window, no window, a blank window,
+and an app that needs X11 its profile does not grant (the control run
+without flatnix passes, so the cause is `flatnix`). Every app's sandbox is
+checked from `/proc` on the way: `/.flatpak-info`, seccomp,
+`no_new_privs`, capabilities, namespaces, home canaries, the proxied
+session bus and the security-context Wayland socket.
 
 ## Not covered
 

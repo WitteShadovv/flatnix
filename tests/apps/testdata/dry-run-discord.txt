@@ -1,0 +1,33 @@
+these 29 derivations will be built:
+  /nix/store/09wnzqqkzl67m636x8rk4q4s1c7bymjc-discord-1.0.171-flatnix-fhs-init.drv
+  /nix/store/1yzx106akv039a9azs30ka25wrg895zf-full.distro.drv
+  /nix/store/2jqhgwp2xlvd5yn7jgaq8xna71pwk2an-full.distro.drv
+  /nix/store/3h0fmbznhpxzbf0p800cl8k40g8mdjyj-full.distro.drv
+  /nix/store/59h8w28v0av1hcfrdvzacr7crxrf8gqn-full.distro.drv
+  /nix/store/8017i7pj3s300lz16ndxjpwsr8jdyrwa-disable-breaking-updates.py.drv
+  /nix/store/9gfpry7yfhm2klqhl9l97arpmw596m8a-full.distro.drv
+  /nix/store/acp29zr1ivj4fy3k6dldvjjgv9j6czzf-full.distro.drv
+  /nix/store/cxfgdc29ca27jwpbfpls0cw8wblhxzmx-full.distro.drv
+  /nix/store/jrbzn27d7vh0jcywpbn9f4m30qaw6hyv-discord-stage-modules.drv
+  /nix/store/kwx8dzd06mkx61pnf5l3qdlqz51qrh9w-full.distro.drv
+  /nix/store/l858g9dkl1w966mabb5ssa7sji765r8q-full.distro.drv
+  /nix/store/msbfkqbipy3z1p5k86pl48fix4mfs4w7-full.distro.drv
+  /nix/store/n24izchzagaqrln4kingkapd1ka0xj90-full.distro.drv
+  /nix/store/par8lf2rk4czb0splgj02dbhavppa8gm-discord.desktop.drv
+  /nix/store/sznqzngpyvylmbb3s00a7wkaa7znzpvj-full.distro.drv
+  /nix/store/vzgskswd4hnxqj3cxbgld1ghrk9kf6j6-full.distro.drv
+  /nix/store/wy8s1rl5llkcahcxjrc6dkvmssj113bx-full.distro.drv
+  /nix/store/xvnvbr8sz26s2rw08rqspc4hgm4s9yhi-full.distro.drv
+  /nix/store/6mqm71n14mxkqcn39qaddfy9r6i55xsp-discord-unwrapped-1.0.171.drv
+  /nix/store/4xkh9x11kb7g11k20p7h7ddyhlbsi4ka-discord-1.0.171-init.drv
+  /nix/store/wkakazfbdrhfpia7l1gqpc9w8j1gbm18-discord-1.0.171-fhsenv-profile.drv
+  /nix/store/9kp1waid0c34gw2sh10hg3a7xrccqyjn-discord-1.0.171-fhsenv-rootfs.drv
+  /nix/store/pgm7r6gqyxnd31izdjd396wsx877jnw9-discord-1.0.171-bwrap.drv
+  /nix/store/6f887rrfq53glskzmd39iah6g6yij1gy-discord-1.0.171.drv
+  /nix/store/jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv
+  /nix/store/xdffzs5mkav5b1ya1waxbrff3fcyabh8-discord-1.0.171-flatnix-fhs-launchers.drv
+  /nix/store/yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv
+  /nix/store/kid8syaddm50g1r1j0g9via02lkz2cmm-discord-1.0.171.drv
+these 2 paths will be fetched (872.8 KiB download, 7.1 MiB unpacked):
+  /nix/store/1bgq90r832nsg4y16gjwz489fwbwbhwm-libcxx-21.1.8
+  /nix/store/jmga3hcxmcp34vc1mci8j1cd4l1pj7b7-libdbusmenu-glib-16.04.0

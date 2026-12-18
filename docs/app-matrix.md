@@ -1,0 +1,761 @@
+# The app matrix
+
+The app matrix tests whether the 100 most installed Flathub apps start and
+run under flatnix. It runs weekly on GitHub Actions and on demand locally.
+This document is its design and reference: what it checks, the data it
+reads and writes, how it runs in CI and locally, and what a PASS means.
+[`tests/apps/README.md`](../tests/apps/README.md) lists the files and how
+to run the parts that exist.
+
+## 1. How it works
+
+Each shard of the matrix boots one NixOS VM with the flatnix module and the
+headless sway session of the VM tests (`tests/vm/common.nix`). The test
+driver runs outside the Nix build sandbox. It builds each app's wrapper on
+the host, and the guest sees the wrapper at once through the shared
+`/nix/store`. Apps run one at a time in that VM.
+
+- Results are data, never a failed derivation. Each app gets one of the
+  verdicts PASS, WARN, FAIL with a category, SKIP or ERROR (section 5.4).
+- Every FAIL whose cause can change between runs, and every ERROR, runs
+  once more in a freshly booted VM. An app that passes on retry is WARN
+  `flaky`.
+- A FAIL in launch, window, alive or screenshot gets a control run of the
+  same app without flatnix. The control run tells a failure flatnix caused
+  apart from one the test environment caused.
+- Everything the host side builds or runs is held by a GC root until the
+  run ends.
+- The harness tests itself in normal CI with fixture apps built to get
+  each verdict (`vm-app-matrix`, section 3.6).
+
+### Why one VM per shard
+
+Two other designs were measured against this one.
+
+- **One VM per app** builds and boots a NixOS system for every app (20 to
+  50 s of evaluation and build per VM on the runner, then the boot). The
+  app list must be fixed at evaluation time, so a skip decided at run time
+  needs a different set of derivations. Its advantage, cached results,
+  rarely helps: a weekly run almost always has a new flatnix or nixpkgs
+  revision, and a cached FAIL can hide a flaky app. The retry in a fresh
+  boot keeps the isolation of one VM per app where it matters.
+- **No VM** (a headless session on the runner) is the fastest for one app,
+  but it tests a different system: the runner's Ubuntu kernel with
+  AppArmor, no user systemd manager, no NixOS module, and
+  `/run/opengl-driver`, `/etc/fonts` and `/etc/flatnix/host.json` made by
+  hand. On a developer's machine flatnix-run created a systemd scope in the
+  developer's own user manager. Making that safe needed an outer bwrap with
+  six separate workarounds. The saving over one VM per shard is the 25 s
+  boot, which does not justify a second session stack to maintain.
+
+| | one VM per app | no VM | one VM per shard |
+|---|---|---|---|
+| CI cost | 110–140 runner-minutes per run, about 45 s of VM overhead per app | 100–200 min, and disk must be freed on the runner | about 100 min, 10–15 GiB per shard of 89 GiB free |
+| one app locally | evaluation and VM build per app, then boot | sway ready in under 1 s, evaluation about 28 s | evaluation, then a 25 s boot (48–66 s on a busy machine) |
+| fidelity | the app in `systemPackages`, the real module, NixOS kernel | Ubuntu kernel, no module, no user systemd | the real module and wrap function, NixOS kernel; the app is not in the system profile |
+| robustness | nothing shared between apps | shared host session, runner-kernel quirks | shared VM, handled by teardown checks, health checks, reboots and the retry in a fresh boot |
+| maintenance | 100 generated NixOS tests | a second session stack beside `common.nix` | one fixed image, one Python script, plain data files |
+
+There is no mode without a VM, locally or in CI.
+
+## 2. What a PASS means
+
+The app, sandboxed with the profile a NixOS user would get, starts, shows
+a window that is not blank, and stays up for 10 s without leaving the
+sandbox's guarantees, on a NixOS system without a GPU and without network
+access. Section 10 lists where the test system differs from a user's.
+
+## 3. Components
+
+```
+popular.json (generated) + apps.json (curated)
+        │
+        ▼  scripts/app-matrix plan        (one evaluation, cache queries, build gate)
+   plan.json: per app test or skip(reason); shards
+        │
+        ▼  scripts/app-matrix run --shard K   (per shard, or --apps locally)
+   nixos-test-driver of checks.<system>.vm-app-matrix
+     --test-script (legacyPackages.<system>.appMatrix.script)
+       boot once, start the session
+       for each app: realise on the host (the next app prefetched),
+                     checks in the guest, out/<appId>/
+       retry FAILs and ERRORs in a fresh boot
+        │
+        ▼  scripts/app-matrix report
+   results.json, matrix.md, matrix.html, regressions against the baseline
+```
+
+### 3.1 The VM image: `tests/apps/vm.nix`
+
+- The flatnix module (`security.flatnix.enable = true`, defaults otherwise,
+  the X11 policy included, so X11 apps get what users get) and the session
+  of `tests/vm/common.nix`.
+- Added to the session: PipeWire and WirePlumber with a null sink,
+  gnome-keyring (the Secret portal answers instead of timing out), the
+  accessibility bus (without it every GTK app asks for `org.a11y.Bus` on
+  the session bus, which its proxy hides), `grim` and `swaymsg` on the
+  system path, the default fonts, the Adwaita and hicolor icon themes, and
+  `hardware.graphics.enable` (Mesa llvmpipe and lavapipe). sway starts
+  Xwayland when an X11 client connects.
+- 4096 MiB of memory and 4 cores (over the session module's 2048 MiB and
+  2 cores); `virtualisation.graphics = false`, so QEMU never opens a window
+  on the host.
+- No app in `environment.systemPackages`. The image does not depend on the
+  app list, so it changes only when flatnix or nixpkgs does.
+- `checks.<system>.vm-app-matrix` is the image with the harness's
+  self-test as its test script (3.6). It is in the `background` group of
+  `tests/vm/ci-groups.json`, so normal CI builds it and pushes the image
+  and driver to the `flatnix` Cachix cache, from which the matrix
+  substitutes them.
+- `legacyPackages.<system>.appMatrix` has the driver (`driver`), the
+  driver script that runs one job of the matrix (`script`), and the
+  revisions, database date and names of flatnix's own packages (`info`).
+  The matrix adds per app the wrapped package (`wrap.<flathubId>`: the
+  module's `security.flatnix.wrapPackage` of the image's configuration)
+  and what the planner reads (`plan`: the wrapper's `drvPath`, the app's
+  `outPath`, `pname`, `meta.mainProgram`, whether its licence is free,
+  `meta.broken`, platform support; each app evaluated under
+  `builtins.tryEval`, an error is SKIP `attr-error`). It is
+  `legacyPackages`, not `checks`, so that `nix flake check` and normal CI
+  never evaluate 100 apps. The test's own package set allows unfree
+  packages so that the matrix can wrap fetchable unfree apps; the image
+  contains nothing unfree and no module or library code changes.
+
+### 3.2 The host command: `scripts/app-matrix`
+
+Python with the standard library only, in the style of `scripts/bench`
+(its memory wait, `--vm-lock` and `--min-free-gib`). Subcommands:
+
+- `update [--count 100]` fetches the Flathub ranking, writes
+  `tests/apps/popular.json`, and adds rows for new apps to
+  `tests/apps/apps.json` with a proposed attribute (3.4). It runs by hand
+  or through `just app-matrix-update`, and the result goes through a pull
+  request. CI never tests an unreviewed list.
+- `plan [--apps ID|attr,...] [--shards N] [--allow-build none|repack|all]`
+  writes `plan.json` (5.3).
+- `run (--shard K --plan plan.json | --apps ...) [--out DIR] [--keep]`
+  builds the driver with `--out-link` and starts it with the matrix's
+  driver script and `-o DIR`. The job (the apps with their commands and
+  limits) is a JSON file named in `APP_MATRIX_JOB`.
+- `report --results DIR... [--baseline results.json] [--out DIR]` merges
+  and renders the results (section 8).
+
+Every store path the host side runs or hands to the guest (driver,
+wrappers, app closures) is held by an `--out-link` under the run directory
+until the run ends: a concurrent `nix store gc` would otherwise delete
+paths in use.
+
+### 3.3 The driver script: `tests/apps/matrix.py`
+
+It runs in the driver's Python with `tests/vm/helpers.py` loaded the same
+way the VM tests load it, and imports the `appmatrix` package
+(`tests/apps/appmatrix/`, standard library only, unit-tested). One app at
+a time runs in the guest. The per-app steps are in section 6. The guest
+side of the sandbox check is `tests/apps/appcheck.py`, which runs as root
+in the guest and reads `/proc` of the app's processes.
+
+The host-side checks of a wrapper (P1 to P4) read only the wrapper's files
+and run flatnix's own tools on them (`flatnix-run --check-profile`,
+`flatnix-permissions-diff`), so they need no VM.
+
+### 3.4 App list and mapping
+
+Each Flathub ID is resolved in this order:
+
+1. its curated row in `apps.json`;
+2. the reverse of `lib/data/aliases.json` `byPname` (57 of the 100);
+3. candidate names from the ID's last component (lower case, CamelCase to
+   kebab case, `_` to `-`), accepted if `nix eval` finds a derivation of
+   that name.
+
+An unresolved ID gets a curated row: an attribute under another name
+(`gnome-calculator`, `kdePackages.kdenlive`, `vscodium`, `protonup-qt`,
+`gnome-extension-manager`, `orca-slicer`) or a skip with a reason. A
+guessed attribute is only a proposal. Check P3 (section 6) compares the
+app ID the built wrapper got with the Flathub ID, so a wrong guess
+(Minecraft matched `minecraft-server`) is FAIL `mapping`, never a wrong
+PASS.
+
+The matched app ID is not known at evaluation time. flatnix-mkprofile
+decides it while building the wrapper, from the package's metainfo,
+desktop IDs, program names and the alias table (`lib/mkprofile`
+`appid.py`). Only an `apps.<name>.appId` override is in the wrapper's
+`passthru.flatnixSpec.appIdOverride` before the build. P3 therefore runs
+after the wrapper is built. The planner can predict the match of an alias
+row from `lib/data/aliases.json`, but the built profile decides.
+
+### 3.5 Product code
+
+The matrix changes no product code, and no product code names an app.
+Every per-app fact is in `tests/apps/apps.json`, a curated data table.
+Electron and Chromium apps get a longer window timeout from a generic
+signal (the wrapper uses zypak), not from their names.
+
+### 3.6 The self-test: `vm-app-matrix`
+
+The image's test script runs the matrix's own functions on fixture apps
+(`tests/apps/fixtures/amfixture.py`, a small Python GTK 4 app), each
+wrapped with the module's wrap function and expected to get one verdict.
+The fixtures are matched to a Flathub entry as real packages are: each
+ships `<id>.metainfo.xml` and `<id>.desktop`, and its program has the
+entry's command name, which corroborates the ID.
+
+| fixture | Flathub entry | expected |
+|---|---|---|
+| `good`: a GTK 4 window with content | `org.gnome.Calculator` (Wayland) | PASS, `shell: xdg_shell`, no warning |
+| `x11`: the same | `com.daidouji.oneko` (X11 only) | PASS, `shell: xwayland`; the sandbox is found through the app's scope, not the window's PID |
+| `noisy`: prints `Gtk-CRITICAL` and a Python traceback, works | Calculator | WARN `stderr` (`gtk-critical`, `python-traceback`) |
+| `dbus`: calls a session bus name its proxy hides | Calculator | WARN `dbus-denials` naming `org.flatnix.HostSecret` |
+| `crash`: maps a window, then SIGSEGV after 3 s | Calculator | FAIL `crashed`, cause `environment`, also on its retry in a fresh boot (2 attempts) |
+| `exit`: exits 1 before mapping | Calculator | FAIL `launch`, cause `environment` |
+| `nowindow`: runs, never maps a window | Calculator | FAIL `window`, cause `environment` |
+| `blank`: maps a single-colour window | Calculator | FAIL `blank`, cause `environment` |
+| `x11only`: insists on X11, which a Wayland app's profile does not grant | Calculator | FAIL `launch`, cause `flatnix` |
+
+The pure parts (signatures, the proxy log parser, the Flathub comparison,
+the build gate, shard packing, verdicts, the comparison with a baseline,
+the JSON schemas) have unit tests in `tests/apps/test_appmatrix.py`
+(`just unit-apps`), on recorded inputs: real `nix build --dry-run` output
+for the wrappers of spotify, steam, discord, thunderbird and bambu-studio,
+a real xdg-dbus-proxy log and a real `flatnix-permissions-diff --json`
+output.
+
+## 4. Files
+
+```
+tests/apps/
+  README.md            the files, how to run the self-test and the unit tests
+  popular.json         generated Flathub snapshot (source, date, ranks, installs)
+  apps.json            curated: attribute, mapping, skip and why, hints and why
+  *.schema.json        JSON Schemas of popular.json, apps.json, plan.json, result.json
+  signatures.json      generic stderr patterns (toolkit level, never one app's)
+  vm.nix               the image, checks.*.vm-app-matrix, legacyPackages.*.appMatrix
+  matrix.py            driver script: per-app steps, retries, self-test
+  appcheck.py          guest side of the sandbox check
+  appmatrix/           the host-side and pure parts (standard library only)
+  fixtures/            the self-test's fixture app
+  testdata/            recorded inputs of the unit tests, schema examples
+  test_appmatrix.py    unit tests
+scripts/app-matrix     update | plan | run | report
+.github/workflows/app-matrix.yml
+justfile               unit-apps, app-test, app-matrix, app-matrix-update
+```
+
+## 5. Data formats
+
+All four files have a JSON Schema in `tests/apps/` (`just json-lint`
+checks the schemas and the examples in `tests/apps/testdata/examples/`).
+
+### 5.1 `popular.json` (generated)
+
+```json
+{
+  "schemaVersion": 1,
+  "source": "https://flathub.org/api/v2/collection/popular",
+  "docs": "https://flathub.org/api/v2/openapi.json",
+  "sortedBy": "installs_last_month (installs in the previous 30 days)",
+  "fetchedAt": "2026-12-17T14:14:00Z",
+  "totalHits": 3410,
+  "count": 100,
+  "apps": [
+    {"rank": 1, "appId": "org.mozilla.firefox", "name": "Firefox",
+     "installsLastMonth": 203335, "isFreeLicense": true,
+     "type": "desktop-application", "runtime": "org.freedesktop.Platform/x86_64/25.08"}
+  ]
+}
+```
+
+Fetched as `?page=1&per_page=100` (more pages for a `--count` over 100).
+The list is Flathub's top 100 as it is, console apps included: Wine is
+skipped with a reason, not replaced, so "the 100 most popular" stays
+literal. `/api/v2/popular/last-month` returns 404 and is not used.
+`/api/v2/stats/{app_id}` can cross-check a single app.
+
+### 5.2 `apps.json` (curated)
+
+Keyed by Flathub ID, one row per app in `popular.json`. Rows for apps that
+left the top 100 stay for one update with `"dropped": true`, so the
+comparison stays readable.
+
+```json
+{
+  "schemaVersion": 1,
+  "apps": {
+    "org.mozilla.firefox":   {"attr": "firefox", "mapping": "alias"},
+    "org.gnome.Calculator":  {"attr": "gnome-calculator", "mapping": "curated",
+                              "why": "the nixpkgs name differs from the ID's last component"},
+    "com.spotify.Client":    {"attr": "spotify", "mapping": "alias", "unfree": true},
+    "org.vinegarhq.Sober":   {"skip": "not-in-nixpkgs", "why": "no nixpkgs package"},
+    "org.winehq.Wine":       {"skip": "no-window", "why": "a console application on Flathub"},
+    "com.valvesoftware.Steam": {"attr": "steam", "mapping": "alias", "unfree": true,
+                              "hints": {"windowTimeout": 120},
+                              "why": "its bootstrap unpacks a runtime before the first window"}
+  }
+}
+```
+
+- `mapping`: `curated`, `alias` or `guess`. The report lists `guess` rows
+  until a person changes them to `curated`.
+- `unfree: true` lets the test wrap this unfree attribute. Without it an
+  unfree attribute is SKIP `unfree-policy`.
+- `skip`: `not-in-nixpkgs`, `unfree-not-fetchable`, `needs-hardware`,
+  `needs-account`, `needs-network`, `no-window`, `not-on-platform`.
+- `hints` (all optional): `windowTimeout` (seconds, at most 180),
+  `aliveSeconds`, `args` (appended to `Exec=`), `desktopId` (which
+  exported entry to launch), `memoryMiB` (the VM's memory for this app's
+  retry boot).
+- `why` is required with `skip`, with `hints` and with `mapping:
+  curated`. There are no unknown keys or skip reasons, and every row's key
+  is in `popular.json` or the row is `dropped` (`scripts/app-matrix plan
+  --check` checks what the schema cannot).
+
+The planner decides these skips itself; nobody writes them by hand:
+`attr-error`, `broken`, `unfree-policy`, `not-in-binary-cache`,
+`build-budget-exceeded` (7.3).
+
+### 5.3 `plan.json` (one per run)
+
+```json
+{
+  "schemaVersion": 1,
+  "flatnix": "33b1cd5", "nixpkgs": "a349d4b3…",
+  "allowBuild": "repack",
+  "apps": [
+    {"appId": "com.spotify.Client", "rank": 9, "attr": "spotify", "action": "test",
+     "wrapperDrv": "/nix/store/…-spotify-1.2.95.453.g0eeebbed.drv", "outPath": "/nix/store/…",
+     "downloadBytes": 12478054, "toBuild": ["spotify-1.2.95.453.g0eeebbed"],
+     "runtime": "org.freedesktop.Platform", "estimateS": 45},
+    {"appId": "com.bambulab.BambuStudio", "rank": 40, "attr": "bambu-studio", "action": "skip",
+     "skip": "not-in-binary-cache", "reason": "would build wxwidgets-3.1.7"}
+  ],
+  "shards": [{"index": 1, "apps": ["com.spotify.Client", "…"]}]
+}
+```
+
+### 5.4 `result.json` (one per app, `out/<appId>/result.json`)
+
+```json
+{
+  "schemaVersion": 1,
+  "appId": "org.gnome.Loupe", "attr": "loupe", "rank": 31, "installsLastMonth": 41000,
+  "mapping": "alias", "version": "51.0",
+  "status": "pass", "category": null, "reasons": [], "cause": null,
+  "attempts": 1, "flaky": false,
+  "times": {"realiseS": 1.2, "wrapS": 4.1, "launchToWindowMs": 2600, "guestS": 24.0, "totalS": 29.3},
+  "window": {"shell": "xdg_shell", "appId": "org.gnome.Loupe", "class": null, "title": "Image Viewer"},
+  "aliveS": 10,
+  "screenshot": "shot.png", "thumbnail": "thumb.jpg",
+  "pixels": {"distinctColours": 1830, "dominantShare": 0.62, "blank": false},
+  "profile": {"appId": "org.gnome.Loupe", "source": "flathub", "method": "metainfo",
+              "checkProfile": "ok",
+              "diffVsFlathub": {"wider": [], "narrower": ["- sockets=x11 (now sockets=fallback-x11)"], "other": []}},
+  "sandbox": {"flatpakInfo": "ok", "seccomp": "2", "seccompFilters": "1", "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "namespaces": {"user": "own", "mnt": "own", "pid": "own", "net": "shared"},
+              "home": {"canariesVisible": []},
+              "dbus": {"address": "unix:path=/run/flatpak/bus", "proxy": true, "realBusHidden": true}},
+  "warnings": [],
+  "dbusDenials": [],
+  "coredumps": [],
+  "logs": {"stdout": "stdout.log", "stderr": "stderr.log"},
+  "env": {"flatnix": "33b1cd5", "nixpkgs": "a349d4b3", "flathubDb": "2026-12-14", "shard": 3}
+}
+```
+
+- `status`: `pass`, `warn`, `fail`, `skip` or `error`.
+- `category` with `fail`: the first step that failed, one of `mapping`,
+  `profile`, `build`, `launch`, `window`, `crashed`, `blank`, `security`.
+  With `skip`: the skip reason. With `error`: `infra`.
+- `cause` with `fail`, from the control run: `flatnix` (the app without
+  flatnix passes the same steps), `environment` (it fails too) or
+  `unknown` (no control run possible).
+- `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
+  `wider-than-flathub`, `broad-grant`, `outside-sandbox`, `flaky`,
+  `unclean-teardown`.
+- Logs are capped at 256 KiB each (head and tail kept). The merged
+  `results.json` is `{schemaVersion, run: {the plan's header, the
+  popular.json source and fetchedAt, start and end, counts per status},
+  apps: [result, ...]}`.
+
+## 6. Per-app checks
+
+The steps run in this order. The first FAIL stops the steps that need a
+running app, but the diagnostics are still collected. The status is
+`fail` if any step failed, else `warn` if any step warned, else `pass`.
+
+**Host side**
+
+- **G gate** (the plan job, 7.3): SKIP `not-in-binary-cache`,
+  `unfree-policy`, `attr-error` or `broken`.
+- **B1 realise** the app's closure (`nix build --out-link`, 10 min,
+  `fallback = false`). A substitution error is ERROR `infra` and is
+  retried.
+- **B2 wrap**: build `appMatrix.wrap.<id>`. The wrapper always builds
+  locally (`allowSubstitutes = false`). A failure is FAIL `build`. Local
+  builds that the gate allowed (repacks) that take over 5 min are SKIP
+  `build-budget-exceeded`.
+- **P1 profile present**: the wrapper has `nix-support/flatnix-manifest.json`
+  with a wrapped group and that group's profile. Missing: FAIL `profile`.
+  The group is the one with the row's app ID, else the first.
+- **P2 check-profile**: `flatnix-run --check-profile` on the profile. A
+  failure is FAIL `profile`.
+- **P3 mapping**: the profile's app ID is the row's Flathub ID and
+  `match.source` is `flathub`. Otherwise FAIL `mapping`, with the reason
+  `matched <id> via <method> (source <source>)`: either a wrong row in
+  `apps.json` or a missing alias in flatnix. The report marks rows that
+  are guesses.
+- **P4 Flathub comparison**, by flatnix's own tool.
+  `flatnix-permissions-diff --write-manifest` writes the manifest a NixOS
+  system would get for the wrapper: the merged permissions and, for an
+  app matched on Flathub, its raw Flathub permissions with the entry's
+  arch overrides applied. `flatnix-permissions-diff --json OLD NEW` then
+  compares an entry whose permissions are the Flathub ones (OLD) with the
+  wrapper's entry (NEW) and labels each change `widen`, `narrow` or
+  `other`. The result is recorded as `wider`, `narrower` and `other`. Any
+  wider permission is WARN `wider-than-flathub`; narrower ones are
+  information. The tool compares sets, so the X11 policy's change of `x11`
+  into `fallback-x11` would read as one socket added and one taken away;
+  the harness counts that pair as narrower.
+
+**Guest side** (user `alice`, the session of `start_session()`)
+
+- **L launch**: plant the home canaries `~/.ssh/id_canary`,
+  `~/Documents/canary.txt` and `~/canary-top`. The command is the `Exec=`
+  of the wrapper's desktop entry named after the app ID, else of
+  `hints.desktopId`, else of the group's first entry with `Exec=`
+  (field codes, `@@` markers and `--file-forwarding` removed), else
+  `bin/<meta.mainProgram>`, plus `hints.args`. It starts with
+  `systemd-run --user --unit=am-<n> --property=Type=exec`, stdout and
+  stderr to files, and `FLATNIX_LOG_DBUS=session,system,a11y`. The clock
+  starts here. The unit exiting before a window is FAIL `launch`, with the
+  last lines of stderr.
+- **W window**: `get_tree` over sway's IPC every 0.5 s. The first view
+  that was not there before the launch counts (one app at a time, no other
+  views in the session). The timeout is 60 s, 90 s when the wrapper uses
+  zypak, or `hints.windowTimeout`. Recorded: `shell` (`xdg_shell` or
+  `xwayland`), the `app_id` or X11 `class`, the title and
+  `launchToWindowMs`. No view: FAIL `window`.
+- **A alive**: after `aliveSeconds` (default 10) the unit still runs and
+  one of its views is still mapped. Otherwise FAIL `crashed`, with the
+  exit status.
+- **X sandbox**, read from outside through `/proc/<pid>` of every process
+  in the unit's cgroup and in the app's flatnix scopes
+  (`app-flatnix-<appId>-*.scope`). The scope, not the window's PID,
+  identifies the app: an X11 window reports a PID from inside the
+  sandbox's PID namespace, and apps re-exec or fork. Any violation is FAIL
+  `security`:
+  - X1 `/.flatpak-info` `[Application] name=` is the profile's app ID in
+    every sandboxed process;
+  - X2 `/proc/<pid>/status` of every sandboxed process: `Seccomp: 2`,
+    `Seccomp_filters` at least 1, `NoNewPrivs: 1`, `CapEff` zero;
+  - X3 the user, mount and PID namespaces differ from sway's, and the
+    network namespace differs whenever the profile lacks
+    `--share=network`;
+  - X4 each canary is visible under `/proc/<pid>/root/home/alice` only if
+    a filesystem grant of the profile covers it (`home`, `host`,
+    `xdg-documents`, a matching path). Visible without a grant: FAIL.
+    Visible through a grant: WARN `broad-grant`;
+  - X5 the session bus address in the process's environment names a
+    socket that is not the inode of the real `/run/user/1000/bus`, and an
+    `xdg-dbus-proxy` runs in the app's cgroup;
+  - X6 the Wayland socket inside the sandbox is a security-context socket
+    of flatnix, not sway's own socket;
+  - a process of the app's own package running outside the sandbox is a
+    FAIL; any other unsandboxed process in the cgroup but flatnix-run and
+    bwrap is WARN `outside-sandbox`.
+- **S screenshot**: `grim -g <view rect>` gives the pixel statistics of
+  the view's content: blank when one colour covers more than 99 % or there
+  are fewer than 8 colours. Up to 3 tries 2 s apart. Still blank: FAIL
+  `blank`. `grim` also saves the output as PNG and a quarter-size JPEG
+  thumbnail, so the report job needs no image tools.
+- **D diagnostics** (WARN, never FAIL):
+  - D1 stdout and stderr against `signatures.json`: Python tracebacks,
+    `Gtk-CRITICAL`, `GLib-CRITICAL`, `GLib-GObject-CRITICAL`,
+    `GLib-GIO-CRITICAL`, Qt platform plugin and fatal errors, segmentation
+    faults and core dumps, C++ `terminate called`, Rust panics, Java
+    exceptions, Chromium `FATAL:` and `GPU process isn't usable`, missing
+    shared libraries, no display, Wayland protocol errors, and lines
+    starting `bwrap:` or `flatnix-run:`. The context signatures (no
+    display, `bwrap:`, `flatnix-run:`) are also quoted in the FAIL reason
+    when no window appeared;
+  - D2 `coredumpctl --json=short` since the launch;
+  - D3 the proxy log: the app's messages the proxy's filter dropped,
+    grouped by destination, member and verdict, with counts (section 11
+    has the log's format);
+  - D4 the kernel log's out-of-memory kills.
+- **T teardown**: `swaymsg kill` on the app's views, then stop the unit
+  and the flatnix scopes (SIGTERM, SIGKILL after 5 s). Remove
+  `~/.var/app/<appId>`, the canaries and alice's files in `/tmp`. The
+  health check wants no window left, no process with a `/.flatpak-info`
+  left, sway answering and the user manager running. A failed health check
+  is WARN `unclean-teardown` and reboots the VM (`machine.crash()`, boot,
+  session, about 25 s on the runner) before the next app. Every 20 apps
+  the VM reboots regardless.
+- **C control run** (only after a FAIL in `launch`, `window`, `crashed` or
+  `blank`): the same L, W, A and S steps with the app's own command from
+  after flatnix-run's `--`, in the same session. Sets `cause`.
+
+**Retries.** At the end of a shard, every FAIL except `mapping`, `profile`
+and `build` (deterministic for a given build), and every ERROR except an
+exhausted shard time budget, runs once more in a freshly booted VM. Passing
+on retry is WARN `flaky`, and the first attempt is kept in `firstAttempt`.
+`hints.memoryMiB` applies to the retry boot (QEMU takes the last `-m`, so
+`QEMU_OPTS` raises the memory of that boot only).
+
+## 7. CI
+
+### 7.1 Workflow: `.github/workflows/app-matrix.yml`
+
+```yaml
+on:
+  schedule:
+    - cron: "17 2 * * 0"        # Sunday; away from ci.yml (daily 04:23) and db-update (Mon 05:37)
+  workflow_dispatch:
+    inputs:
+      apps:        {description: "Flathub IDs or attrs, comma-separated; empty = all", default: ""}
+      shards:      {default: "8"}
+      allow-build: {type: choice, options: [repack, none, all], default: repack}
+      fail-on:     {type: choice, options: [regression, never], default: regression}
+  pull_request:
+    types: [labeled]             # adding the app-matrix label runs it once; add it again to rerun
+permissions: {contents: read, actions: read}
+concurrency: {group: "app-matrix-${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  plan:    # if: not a pull request, or the label is app-matrix
+  shard:   # needs: plan; matrix from the plan's output; fail-fast: false; timeout-minutes: 45
+  report:  # needs: [plan, shard]; if: always()
+```
+
+Actions are pinned by SHA as in `ci.yml`, and actionlint and zizmor check
+the file. There are no secrets: Cachix is read-only (a public cache, no
+token), so nothing built here is pushed, which also keeps unfree repacks
+out of Cachix. The trigger is `pull_request`, not `pull_request_target`.
+
+- **plan** (ubuntu-24.04, 20 min): checkout, Nix as in `ci.yml`, Cachix
+  read-only, `scripts/app-matrix plan --shards $SHARDS --allow-build
+  $ALLOW`, upload `plan.json`, output the shard matrix. It downloads the
+  baseline results (7.4) first, for the timing-based packing and the build
+  budget memo.
+- **shard** (ubuntu-24.04, 45 min): checkout; the "Enable KVM" step of
+  `ci.yml`; `df -h /`, `nproc`, `free -g` and `uname -r` to the log; Nix
+  with `system-features = kvm nixos-test` and `fallback = false`; Cachix
+  read-only; `scripts/app-matrix run --shard $K --plan plan.json --out
+  out/` with a budget of 35 min. Past it no new app starts and the rest
+  are ERROR `shard-time-budget`, so the artifact is always uploaded.
+  `out/` is uploaded as `app-matrix-shard-$K` (30 days). If free disk
+  drops under 10 GiB, the run collects garbage outside its own
+  `--out-link` roots before the next app.
+- **report** (ubuntu-24.04, 10 min): downloads the plan, the shard
+  artifacts and the baseline, runs `scripts/app-matrix report`, writes
+  `matrix.md` to `$GITHUB_STEP_SUMMARY` (cut to the 1 MiB limit, with a
+  pointer to the HTML), adds `::error` annotations for regressions and
+  security FAILs, and uploads `app-matrix-results` (results.json,
+  matrix.md, matrix.html; 90 days). It fails when there is a FAIL
+  `security` that is not in the baseline; with `fail-on: regression`, any
+  regression (8.2); or when more than 10 % of the tested apps ended in
+  ERROR (an infrastructure problem). App FAILs alone do not fail the run:
+  the pass rate starts below 100 % and the matrix is the record.
+
+### 7.2 Sharding
+
+8 shards by default. Greedy packing, longest first, by the baseline's
+`times.totalS` per app (45 s without history), with a cap of 14 GiB of
+unpacked closure per shard (from the narinfo data the plan already
+fetched). Apps on the same Flathub runtime family (GNOME, KDE,
+freedesktop) go into the same shard where the time balance allows, so a
+shard downloads GTK or Qt once. Skipped apps take no shard time. `--apps`
+makes a single shard.
+
+### 7.3 Build gate
+
+In the plan job, after one `nix eval` of `appMatrix.plan` (which also
+instantiates the `.drv` files), each tested app's wrapper gets a `nix build
+--dry-run` of its `drvPath^out` (8 in parallel, no evaluation). The gate
+reads the text Nix prints on stderr: `--json` names only the target, not
+what it would build. `nix derivation show` gives the facts of each
+derivation it would build. Not counted:
+
+- fixed-output derivations (downloads);
+- trivial builds: `preferLocalBuild` or `allowSubstitutes = false`
+  (wrappers, desktop items), and derivations built with a stdenv that has
+  no C compiler (`stdenvNoCC`: `runCommand`, `writeText`, symlink trees,
+  `buildFHSEnv`'s root file system and launchers), which compile nothing;
+- flatnix's own packages (served by Cachix).
+
+What is left decides:
+
+| `--allow-build` | rule |
+|---|---|
+| `none` | anything left is SKIP `not-in-binary-cache (would build: <drvs>)` |
+| `repack` (default) | SKIP if anything left needs `big-parallel` or is not named after the app's `pname` (a library would be compiled). The rest is allowed. |
+| `all` | build everything (for a warm self-hosted runner) |
+
+On recorded dry runs of the locked nixpkgs (`tests/apps/testdata/`):
+spotify, steam and discord run as repacks (`spotify-…`,
+`steam-unwrapped-…`, `discord-unwrapped-…` from the vendors' downloads);
+thunderbird needs only its wrappers; bambu-studio is skipped
+(`wxwidgets-3.1.7` would be compiled). A free app whose own compile slips
+through (a derivation named after the app, not `big-parallel`, such as
+rustdesk) is stopped by the 5-min build budget: SKIP
+`build-budget-exceeded`, and the result records its `drvPath`. The next
+run skips the same `drvPath` at once from the baseline, so the budget is
+paid once per nixpkgs change.
+
+### 7.4 Baseline and caching
+
+- The baseline is `app-matrix-results` of the last successful scheduled
+  run on `development` (`gh run list --workflow app-matrix.yml --branch
+  development --event schedule --status success -L 1`, then `gh run
+  download`; `actions: read`). Pull request runs compare against it too.
+- The VM image and driver are built and pushed by normal CI
+  (`vm-app-matrix`); the matrix only substitutes them. flatnix-run, the
+  seccomp filters, flatnix-mkprofile and the database come from Cachix as
+  well.
+- App closures come from cache.nixos.org (measured on the runner: 278 MiB
+  in 1.8 s, 691 MiB in 33 s). The Actions cache (10 GB per repository) is
+  not used for the store.
+- Wrappers always build locally (seconds each).
+- Results are not cached: every run tests again.
+
+### 7.5 Time and cost
+
+| | typical | worst |
+|---|---|---|
+| per app (realise overlapping the previous app, wrap, launch, 10 s alive, checks, teardown) | 25–45 s | about 2.5 min (window timeout plus control run) |
+| shard of 12–13 apps: setup 1 min, evaluation 0.5–1 min, image 0.5 min, boot 0.5 min, apps 8 min, retries 0–3 min | 10–14 min | about 25 min |
+| run: 8 shards, plan (5 min) and report (2 min) | about 110 runner-minutes, 15–20 min wall clock | |
+
+Weekly that is about 480 runner-minutes a month, free on standard runners
+for a public repository. Disk: 10–15 GiB per shard. Network: about 3–5 GiB
+of downloads per shard. Artifacts: 20–50 MB per run.
+
+## 8. Report
+
+### 8.1 Content
+
+`matrix.md` (the job summary) and `matrix.html` (self-contained,
+thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
+
+1. Header: flatnix and nixpkgs revisions, the Flathub snapshot (`source`,
+   `fetchedAt`), the database date, `allow-build`, the shard count, and
+   the counts per status.
+2. Regressions (8.2), then security FAILs, then improvements.
+3. The main table, by Flathub rank: rank, app (name and ID), attribute
+   (`guess` marked), status, category and reason, cause, launch to window
+   (s), shell (Wayland or X11), warnings (kinds with counts), thumbnail
+   (HTML only; a link to the full screenshot in the artifact).
+4. SKIPs grouped by reason, with the `why`.
+5. Apps in the live Flathub top 100 that are not in `popular.json` (the
+   report job fetches page 1 once; information only).
+
+### 8.2 Comparison with the baseline
+
+Per app ID:
+
+- regression: `pass` or `warn` to `fail`; any new `security` FAIL; a skip
+  `not-in-binary-cache` to `fail` (an app that came back broken). An
+  ERROR or a pass on retry (WARN `flaky`) is not a regression;
+- new warning kinds: a new signature or a new denied destination, counts
+  ignored;
+- slower: `launchToWindowMs` more than twice and more than 5 s over the
+  baseline (information, not a regression);
+- improvements, new apps, removed apps.
+
+Each regression names both runs' flatnix and nixpkgs revisions, so a
+regression with flatnix unchanged points at nixpkgs.
+
+## 9. Local use
+
+- `just app-test <name>...` runs `scripts/app-matrix run --apps <names>
+  --out app-matrix-out/<timestamp> --vm-lock "${FLATNIX_VM_LOCK:-}"
+  --min-free-gib 4 --max-jobs 2`, then `report` on the result. Names are
+  attributes or Flathub IDs. The plan and the gate run for just those
+  apps. Keep local runs to a few apps; the full matrix runs in CI.
+- `just app-matrix [--shard K/N]` runs all apps, shard after shard. That
+  takes hours on a laptop.
+- `just app-matrix-update` refreshes `popular.json` and proposes rows.
+- `just test vm-app-matrix` runs the self-test, `just unit-apps` the unit
+  tests.
+- Everything graphical runs in the QEMU guest: its own kernel, headless
+  sway, user, home, runtime directory and session bus. The host runs only
+  `nix` and the driver, and QEMU has no display. The host's Wayland or X11
+  socket, session bus, `/run/user`, `~/.var/app` and Flatpak installation
+  are never used. Without `/dev/kvm` the command stops with an error;
+  there is no fallback to the host.
+- `--keep` leaves the VM running after the last app (the driver's
+  `--interactive`, still without a display) for debugging; screenshots
+  and logs are in the output folder.
+
+## 10. Fidelity
+
+The same as on a NixOS user's machine: the module and its configuration,
+the wrap function the module applies, flatnix-run, bwrap, the seccomp
+filters, Landlock, xdg-dbus-proxy, the portals and the document portal,
+dbus-broker, systemd user scopes, the NixOS kernel, Wayland with
+`wp_security_context_v1` and Xwayland, and the locked nixpkgs.
+
+Different:
+
+- No GPU: llvmpipe and lavapipe. First frames are slower, and apps that
+  need hardware GL, Vulkan features or VA-API may fail here and work on
+  real hardware.
+- sway, not GNOME or Plasma: no StatusNotifier host and only the GTK
+  portal backend. Apps that start to the tray need a skip or a hint.
+- No network: login, update and store screens show errors. The test
+  checks that the app starts and stays up, not that it is usable.
+- The app is not in the system profile, so what the system builds from
+  its package list (the app index, the report, the `flatpak` shim's list)
+  does not include it. The VM tests cover those.
+- A fresh home on every run, so first-run dialogs appear; they count as
+  windows.
+- The store is read over virtiofs. Launch times compare only with earlier
+  runs of the matrix.
+
+## 11. Flakiness
+
+| risk | handling |
+|---|---|
+| slow first frame (llvmpipe, virtiofs) | 60 or 90 s window timeout, hints with a reason, 3 screenshot tries, the retry in a fresh boot; launch time is never a pass criterion |
+| state leaking between apps in one VM | per-app teardown with a health check, a reboot when it fails, a reboot every 20 apps, the retry of every FAIL in a fresh boot |
+| a new host path not visible in the guest | the guest never looks up a path before the host realised it |
+| re-exec, single-instance hand-over, launchers | the app is found by its unit and flatnix scope, not by a PID |
+| splash or update windows | any view counts; hints with a reason; a skip if it never settles |
+| out of memory with heavy apps | a 4 GiB guest, the OOM line reported, a `memoryMiB` hint for the retry |
+| cache.nixos.org or Cachix errors | ERROR `infra`, retried, never a regression |
+| an unfree repack's vendor URL gone | SKIP `unfree-not-fetchable` with the URL from the build log |
+| timing-dependent warnings | warnings never fail; the comparison looks at new kinds only |
+
+### The xdg-dbus-proxy log
+
+`FLATNIX_LOG_DBUS=session,system,a11y` makes flatnix-run pass `--log` to
+the proxy for those buses (`launcher/src/run/mod.rs`). The proxy writes the
+log with `g_print`, so to its standard output, which is flatnix-run's and
+so the app unit's `stdout.log`. All buses of an instance go through one
+proxy process, and the log does not say which bus a line belongs to. The
+lines (`flatpak-proxy.c` of xdg-dbus-proxy 0.1.x):
+
+- `C<serial>: -> <dest> call <interface>.<member> at <path>` and
+  `... signal ...` for a message from the app (`(no dest)` for a
+  broadcast);
+- directly after it, `*DENIED*` (the name is visible, the call is not
+  allowed) or `*HIDDEN*` (the name is not visible at all), with ` (ping)`
+  when the proxy answers the app with an error;
+- `B<serial>: <- ...` for messages from the bus, `C<serial>: -> ... fake
+  ...` for calls the proxy makes itself, and `*SKIPPED*`, `*REWRITTEN*`
+  and `*FILTERED IN*` for messages it let through or rewrote. None of
+  these is a denial.
+
+`tests/apps/testdata/proxy-log-recorded.txt` is a real capture from the
+`dbus` fixture.
+
+## 12. Calibration
+
+The timeouts, the shard cap and the time estimates come from the design
+measurements. The first dispatched runs record disk, kernel, the guest's
+memory use and per-app times, and tune them: a run with gnome-calculator,
+firefox, kicad and spotify, then the full list. Blender and FreeCAD under
+llvmpipe in a 4-core guest are the apps most likely to need a longer
+window timeout.
+
+Every flatnix bug the matrix finds gets a reproducing VM test (a fixture
+or a small `tests/vm` case) that fails before its fix.
