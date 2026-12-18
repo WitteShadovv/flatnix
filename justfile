@@ -218,10 +218,12 @@ unit-migrate:
 
 # The scraper's GKeyFile handling and the GVariant decoder, against GLib
 # (PyGObject), offline: generated metadata and the fixtures in db/tests;
-# and the alias checker (offline, with fixtures).
+# the alias checker (offline, with fixtures); the summary signature check,
+# the change set and update.sh --validate (offline; needs GnuPG).
 unit-db:
     python3 -I -B db/tests/test_units.py --require-glib
     python3 -I -B db/tests/test_check_aliases.py
+    python3 -I -B db/tests/test_provenance.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:

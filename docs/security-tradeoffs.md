@@ -1496,23 +1496,61 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **What.** Permissions come from `db/*.json`, a vendored snapshot of
   Flathub's built app metadata. It is scraped over HTTPS from
   `dl.flathub.org`: the OSTree summary (`summary.idx`, the per-arch
-  subsummaries) and the AppStream catalogue. A scheduled workflow
-  refreshes it weekly and opens a pull request against `development`, which
-  a person reviews and merges. Wrappers read the database at build time.
+  subsummaries) and the AppStream catalogue. The scraper verifies the
+  summary's OpenPGP signature against Flathub's key, pinned in the
+  repository (`db/flathub.gpg`). A scheduled workflow refreshes the
+  database weekly, cross-checks every added or changed app with Flatpak,
+  and opens a pull request against `development`, which a person reviews
+  and merges. Wrappers read the database at build time.
 - **Why.** Nix builds the wrappers, so the permissions must be in the
   flake at build time. Flathub publishes them in bulk in its OSTree
   repository summary, and the scraper reads them from there
   ([`db/README.md`](../db/README.md)).
 - **Risk.**
-  - Provenance. The scraper checks each subsummary against the sha256 in
-    `summary.idx`. It does not verify the signature of `summary.idx`, and
-    does not checksum the AppStream objects it fetches. Trust rests on
-    HTTPS to `dl.flathub.org`, on the cross-check below and on review of
-    the refresh pull request. Flatpak itself verifies the signatures of
-    what it installs.
-  - The scheduled refresh cross-checks only a sample (15 fixed and 20
-    random apps) with `flatpak remote-info`, in a throwaway Flatpak
-    installation that adds Flathub from its `.flatpakrepo` file.
+  - Provenance of the permissions. The scraper verifies `summary.idx`
+    against `summary.idx.sig` with `gpgv` and the pinned key, as OSTree
+    does: it needs a good signature by that primary key or one of its
+    subkeys, and stops on any signature that does not match (after
+    downloading the pair again once). It refuses a summary signed earlier
+    than the one the checked-in database came from, so an old signed
+    summary cannot roll permissions back; for a database whose meta file
+    predates the recorded signature, the bound is its generation time less
+    three days. Each
+    subsummary, which carries the per-app metadata, is checked against
+    the sha256 in `summary.idx`. Every permission is therefore covered by
+    Flathub's signature. A refresh that fails any of this writes nothing.
+  - What the signature does not cover. The AppStream objects are not
+    checksummed. They only feed the desktop-ID index, which maps a
+    package's desktop and metainfo IDs to Flathub app IDs; a wrong mapping
+    gives a package another app's entry. These rest on HTTPS to
+    `dl.flathub.org` and on review: the refresh pull request lists every
+    changed mapping.
+  - Withheld updates. The rollback check cannot tell the newest summary
+    from a later one that is not the newest: OSTree summaries carry no
+    expiry. A server or network attacker can keep serving a validly
+    signed summary from after the last refresh, and so hold back a
+    narrowed permission or an end-of-life notice. The database stays at
+    that state; it does not go back.
+  - Trust in Flathub's key. A signature proves that Flathub published the
+    data, not that the data is right. A compromised Flathub key or build
+    infrastructure would sign whatever it publishes. The pin lives in the
+    repository, so changing it is a reviewed change like any other.
+  - The pinned copy of the key expires on 2027-06-14. From then on the
+    weekly refresh fails and keeps the old database until a person
+    updates the pin with Flathub's extended key; a new primary key or
+    signing subkey fails it at once. The weekly workflow's `pinned-key`
+    job fails from 60 days before the expiry, so the pin can be updated
+    in time ([`db/README.md`](../db/README.md#the-signing-key)).
+  - The refresh reads every app that was added, or whose entry changed
+    (any field, or the commit), a second time with `flatpak remote-info`
+    (plus 15 fixed
+    and 20 random apps), in a throwaway Flatpak installation that adds
+    Flathub with the pinned key. Flatpak reads each app's commit object,
+    not the summary's copy of its metadata, so this catches parser errors
+    and a summary that differs from the commits; it relies on the same key.
+    An app that Flathub updates between the scrape and the
+    check cannot be compared and is reported, not failed. More than 2000
+    changed app refs fail the refresh (`--validate-max`).
   - Flathub's permissions were written for the Flathub build, not for the
     nixpkgs build that flatnix sandboxes with them.
   - Flatpak binds an app ID to the remote that signed the app. flatnix
@@ -1525,15 +1563,37 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   every matched app.
 - **How to decide.** Review database changes like code, because they
   change permissions (4.8). Pin flatnix to a revision you have reviewed.
+  The signature check tells you the data came from Flathub; only review
+  tells you an app should get it. Treat a change of `db/flathub.gpg` as a
+  change of trust: check the new key against a source other than
+  `dl.flathub.org`.
 - **Recommended.** Use the database of a flatnix revision you have
   reviewed. Refresh it yourself only with
-  `nix run .#flathub-db-update -- db --validate`, and review the diff.
-- **Evidence.** [`db/README.md`](../db/README.md);
-  [`db/scrape.py`](../db/scrape.py) (`load_subsummary`, `fetch_appstream`);
-  `.github/workflows/db-update.yml`. Checks: `db-units`, `db-consistency`.
+  `nix run .#flathub-db-update -- db --validate`, which verifies the
+  signature and cross-checks every changed app, and review the diff.
+- **Evidence.** [`db/README.md`](../db/README.md) (what is verified, the
+  signing key and how to update the pin);
+  [`db/scrape.py`](../db/scrape.py) (`verify_signature`, `fetch_verified`,
+  `check_not_older`, `key_expiry`, `load_subsummary`, `fetch_appstream`);
+  [`db/changes.py`](../db/changes.py) (the change set the pull request
+  lists and `update.sh --validate` checks); `db/update.sh`;
+  `db/tests/validate.py`; `.github/workflows/db-update.yml`.
+  `db/tests/test_provenance.py` in the `db-units` check: with throwaway
+  keys, a valid signature passes and a changed `summary.idx` (`BADSIG`,
+  also after the second download), a missing signature, another key, an
+  expired key, an older summary (also in `update.sh`'s `--prev-dir`, and
+  against the generation time of a meta file without a signature) and a
+  subsummary the signed index does not list write nothing; Flathub's real
+  key verifies a real `summary.idx`; a key that expires within the
+  warning period fails `--check-key-expiry`; the change set holds every
+  added app and every app with a changed field or commit;
+  `update.sh --validate` checks all of them in batches and refuses more
+  than `--validate-max`; `validate.py` adds Flathub with the pinned key
+  and fails a run with too many `STALE` apps. Checks: `db-units`,
+  `db-consistency`.
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison. Open item in [`TODO.md`](../TODO.md): "Verify
-  Flathub DB provenance".
+  the AppStream objects".
 
 ### 4.2 Flathub's broad grants and `warnBroadGrants`
 
