@@ -80,6 +80,14 @@ def bus_path(address: str | None) -> str | None:
     return None
 
 
+def gone(status: str, exe: str | None, info_text: str | None) -> bool:
+    """The process exited while it was read: a zombie, or neither its
+    executable nor its root readable any more (root reads both of a live
+    process). Nothing to judge, and never a process outside the sandbox."""
+    state = next((ln for ln in status.splitlines() if ln.startswith("State:")), "")
+    return state.split(":", 1)[-1].strip().startswith("Z") or (exe is None and info_text is None)
+
+
 def inspect(pid: int, args: argparse.Namespace, wl_ids: set[str]) -> dict[str, Any] | None:
     status = read(f"/proc/{pid}/status")
     if status is None:
@@ -103,6 +111,8 @@ def inspect(pid: int, args: argparse.Namespace, wl_ids: set[str]) -> dict[str, A
         exe = os.readlink(f"/proc/{pid}/exe")
     except OSError:
         exe = None
+    if gone(status, exe, info_text):
+        return None
     cmdline = (read(f"/proc/{pid}/cmdline", "rb") or b"").split(b"\0")
     env = environ(pid)
     p: dict[str, Any] = {

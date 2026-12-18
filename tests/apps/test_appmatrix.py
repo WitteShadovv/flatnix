@@ -502,6 +502,23 @@ class DialogTest(unittest.TestCase):
         self.assertIsNone(diag.dialog_program({}, p))
 
 
+class ExitedProcessTest(unittest.TestCase):
+    """A process that exits while appcheck.py reads it: nothing to judge,
+    never a process outside the sandbox."""
+
+    def test_gone(self):
+        import appcheck
+
+        zombie = "Name:\tfile-tga\nState:\tZ (zombie)\nSeccomp:\t2\n"
+        running = "Name:\tgimp\nState:\tS (sleeping)\nSeccomp:\t0\n"
+        self.assertTrue(appcheck.gone(zombie, "/nix/store/x/bin/file-tga", "[Application]"))
+        # exited between /proc/<pid>/status and its root and exe
+        self.assertTrue(appcheck.gone(running, None, None))
+        # a live process outside the sandbox is judged
+        self.assertFalse(appcheck.gone(running, "/nix/store/x/bin/gimp", None))
+        self.assertFalse(appcheck.gone(running, None, "[Application]"))
+
+
 class PixelTest(unittest.TestCase):
     def test_pixels(self):
         blank = diag.pixel_stats(ppm(40, 30, lambda x, y: (0x33, 0x66, 0x99)))
