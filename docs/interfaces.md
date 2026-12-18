@@ -346,9 +346,11 @@ zypak and FHS mode add.
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
       },
-      "compatPrograms": {              // non-FHS groups without a multiarch grant (security-tradeoffs.md 1.3);
-        "programs": [],                // null when not searched: dynamically linked 32-bit programs it runs
-        "cut": false                   // (at most 8; report CHECK); cut: there may be more
+      "compatPrograms": {              // groups without an unconditional multiarch grant, except multi-arch
+        "programs": [],                // FHS roots (security-tradeoffs.md 1.3); null when not searched:
+        "cut": false                   // dynamically linked 32-bit programs it runs whose loader is in the store
+                                       // (at most 8; report CHECK); cut: there may be more
+        // "onlyIf": ["has-wayland"]   // multiarch granted only under these conditions (--allow-if)
       },
       "landlock": "auto",              // effective options.landlock
       "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
@@ -591,6 +593,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
+| `warnHostX11Exposure` | bool | `true` | NixOS only: one warning when `services.openssh.settings.X11Forwarding = true` (with `services.openssh.enable`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp` not followed by `-nolisten tcp`, with `services.xserver.enable`), and flatnix wraps GUI apps, Home Manager users' apps or cli sandboxes: X11 over TCP is reachable from sandboxed apps with the network (security-tradeoffs.md §2.2) |
 | `homeManager.enable` | bool | `true` | NixOS only: add the Home Manager module to `home-manager.sharedModules` when Home Manager's NixOS module is present |
 | `flatpakShim.enable` | nullOr bool | `null` | the `flatpak` shim (architecture.md §6.15); `null`: on, except next to `services.flatpak.enable` on NixOS, where it is off, and next to a host `flatpak` under standalone Home Manager, where it passes every call to that `flatpak`; in both cases a warning says what that costs. Home Manager inside NixOS follows the NixOS setting |
 | `flatpakShim.active` | bool, read-only | computed | whether the shim serves flatnix apps |

@@ -32,8 +32,9 @@ on x86_64. On aarch64 the flake evaluates and the seccomp filters are
 generated natively, but flatnix has not been tested on aarch64 hardware.
 There are no seccomp filters for i386: only the x86_64 and aarch64 filters
 and their multiarch variants are pre-generated. Outside FHS mode an app gets
-the multiarch filter only from its Flathub entry or your `permissions`;
-without it, seccomp kills 32-bit programs (`Bad system call`). The report
+the multiarch filter only from its Flathub entry, flatnix's own overrides
+(`lib/data/nix-overrides.json`) or your `permissions`; without it, seccomp
+kills 32-bit programs (`Bad system call`). The report
 names the 32-bit programs it finds in a package without the grant, but not
 32-bit code that a launcher downloads at run time
 ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
