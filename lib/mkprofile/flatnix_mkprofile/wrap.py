@@ -2523,27 +2523,38 @@ class Plan:
 
     def compat_programs(self, g, ctx):
         """docs/security-tradeoffs.md 1.3: the dynamically linked 32-bit
-        programs among what a non-FHS group runs (ExecScanner.compat_programs)
-        when its final features (after the user's overrides) have no
-        multiarch grant, for the report's CHECK: without the multiarch
-        seccomp filter, seccomp kills them. {"programs": [names], "cut":
-        bool}, or None when not searched (FHS groups: their multi-arch roots
-        always carry 32-bit glibc; multiarch granted; no 32-bit machine for
-        the profile's arch). Report only: permissions never change."""
+        programs among what a group runs (ExecScanner.compat_programs) when
+        its final features (after the user's overrides) have no
+        unconditional multiarch grant, for the report's CHECK: without the
+        multiarch seccomp filter, seccomp kills them. {"programs": [names],
+        "cut": bool}, plus "onlyIf": [conditions] when multiarch is granted
+        only under conditions (`--allow-if`; where they are false at run
+        time, the filter is off), or None when not searched (multiarch
+        granted; groups of a multi-arch FHS root, which get the filter with
+        the root; no 32-bit machine for the profile's arch). A single-arch
+        FHS root has no 32-bit loader in /lib, but a program whose loader
+        is a store path starts there too, so it is searched. Report only:
+        permissions never change."""
         machine = comp_mod.COMPAT_MACHINE.get(self.arch)
-        if machine is None or self.is_fhs_group(g):
+        if machine is None or (self.is_fhs_group(g) and self.fhs_env.get("multiArch")):
             return None
         feats = ctx.features.profile_list()
-        if any(f == "multiarch" or f.startswith("if:multiarch:") for f in feats):
+        if "multiarch" in feats:
             return None
+        conds = sorted(f[len("if:multiarch:") :] for f in feats if f.startswith("if:multiarch:"))
         found, cut = self.scanner.compat_programs(self.group_programs(g), machine)
         names = [self.program_name(p) for p in found]
         if names:
+            what = f"with multiarch only if {', '.join(conds)}" if conds else "without multiarch"
             log(
-                f"note: {g.app_id}: 32-bit programs without multiarch: {', '.join(names)}"
+                f"note: {g.app_id}: 32-bit programs {what}: {', '.join(names)}"
                 f"{', ...' if cut else ''}; seccomp kills them (Bad system call)"
+                f"{' where multiarch is off' if conds else ''}"
             )
-        return {"programs": names, "cut": cut}
+        out = {"programs": names, "cut": cut}
+        if conds:
+            out["onlyIf"] = conds
+        return out
 
     def apply_display_policy(self, g, ctx, entries, layers):
         """docs/wayland-only.md 2: the X11 policy layer. It only rewrites
@@ -2580,7 +2591,9 @@ class Plan:
         if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
         _wayland, x11, fallback = x11_grants(ctx)
-        network = ctx.shares.allows_unconditionally("network")
+        # the network at some launch: a `--share-if=network:<cond>` whose
+        # condition can hold counts too (report only, never a grant)
+        network = ctx.shares.may_allow("network")
         x11_kept = x11 == "always" and not fallback
         withheld_net = policy != "flatpak" and network and not x11_kept
         g.x11 = {
