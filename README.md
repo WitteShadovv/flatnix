@@ -40,8 +40,17 @@ names the 32-bit programs it finds in a package without the grant, but not
 ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 flatnix has one author and has had no outside security review.
 
-[`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover and
-what they do not.
+### Known gaps
+
+- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
+  but the dconf binds are not implemented: apps that rely on
+  `migrate-path` do not migrate their settings
+  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
+  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
+  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
+  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
+  tests cover and what they do not.
 
 ## How it works
 

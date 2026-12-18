@@ -1499,7 +1499,8 @@ nix build -L --impure --expr '
 
 Every test above runs against the module and launcher in this tree, with
 no instrumented copies. CI (`.github/workflows/ci.yml`) runs them in the
-groups of `ci-groups.json` against nixos-unstable and nixos-26.11, and
+groups of `ci-groups.json` against nixos-unstable and nixos-26.11
+(nixos-unstable only in pull requests into `development`), and
 `just hygiene` checks that every `vm-*` check is in exactly one group
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#ci)).
 

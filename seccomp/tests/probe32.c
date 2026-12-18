@@ -169,8 +169,9 @@ _start (void)
   // refuse TIOCSTI)
   report ("ioctl_TIOCSTI", sys (NR_ioctl, -1, TIOCSTI, 0, 0, 0));
   report ("ioctl_TIOCLINUX", sys (NR_ioctl, -1, TIOCLINUX, 0, 0, 0));
-  // not in Flatpak's filter; ENOSYS under the stacked no-io-uring.bpf.
-  // NULL params and fd -1, so no ring is ever set up (probe.py)
+  // NULL parameters and fd -1, so no ring is ever set up: the kernel's own
+  // error when permitted, ENOSYS from the flatnix-only userns variants and
+  // under the stacked no-io-uring.bpf
   report ("io_uring_setup", sys (NR_io_uring_setup, 1, 0, 0, 0, 0));
   report ("io_uring_enter", sys (NR_io_uring_enter, -1, 0, 0, 0, 0));
   report ("io_uring_register", sys (NR_io_uring_register, -1, 0, 0, 0, 0));
