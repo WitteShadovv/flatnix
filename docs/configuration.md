@@ -284,8 +284,11 @@ and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
 flatnix wraps the declarative package lists: `environment.systemPackages`,
 `users.users.<name>.packages`, Home Manager's `home.packages`, and on NixOS
 `services.dbus.packages` and `systemd.packages`. Packages set through other
-options, such as `programs.<x>.package` or `services.<x>.package`, are not
-seen by the hook and run unsandboxed. Wrap them yourself. In Home Manager
+options, such as `services.<x>.package`, are not seen by the hook and run
+unsandboxed. Many `programs.<x>` modules add their package to
+`environment.systemPackages`, which is wrapped; their other uses of the
+package's store path (a unit, a generated script or configuration file)
+are not. Wrap them yourself. In Home Manager
 (`services.flameshot` is a Home Manager option):
 
 ```nix
@@ -302,17 +305,43 @@ systemd.user.services.myapp.serviceConfig.ExecStart =
 ### Raw store paths
 
 Starting a program by its store path bypasses the wrapper. This includes a
-systemd service with `ExecStart=${pkgs.foo}/bin/foo` and an autostart entry
-that points into the unwrapped package. flatnix warns about the cases it
-can see at evaluation time. Use `config.security.flatnix.wrapPackage pkgs.foo`
-in such places.
+systemd service with `ExecStart=${pkgs.foo}/bin/foo`, an autostart entry
+that points into the unwrapped package, a compositor key binding
+`exec ${pkgs.foo}/bin/foo` and a session variable such as `BROWSER`. Use
+`config.security.flatnix.wrapPackage pkgs.foo` in such places:
+
+```nix
+xdg.configFile."sway/config".text = ''
+  bindsym $mod+b exec ${config.security.flatnix.wrapPackage pkgs.firefox}/bin/firefox
+'';
+```
+
+flatnix warns about the cases it can see at evaluation time: user units,
+every `environment.etc` and `home.file` entry (`xdg.configFile` included),
+and the session variables. Outside unit `ExecStart`s and autostart entries
+only a path into the package's `bin`, `sbin` or `libexec` counts, so an
+icon or a wallpaper does not warn. It names packages that are installed
+sandboxed, and graphical apps from the curated alias table that are
+installed nowhere. To keep a program unsandboxed on purpose, list it in
+`exclude`.
+[security-tradeoffs.md 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
+has the full list.
 
 ### Imperative installs
 
 Apps installed or started with `nix profile install`, `nix-env -i`,
 `nix run` or `nix shell` run unsandboxed. A copy in a profile that comes
-first on `PATH` wins over the wrapped one. Install GUI apps through the
-package lists, or wrap them with `config.security.flatnix.wrapPackage`.
+first wins over the wrapped one: on `PATH`, and through its desktop
+entries and D-Bus services in `XDG_DATA_DIRS`. Install GUI apps through
+the package lists, or wrap them with `config.security.flatnix.wrapPackage`.
+`flatnix check` lists the copies that come first for your user:
+
+```console
+$ flatnix check
+program firefox: /home/alice/.nix-profile/bin/firefox comes first on PATH and does not start through flatnix-run (sandboxed: /run/current-system/sw/bin/firefox)
+```
+
+It only reads files and exits with 1 when it finds such a copy.
 
 ### Built-in excludes
 

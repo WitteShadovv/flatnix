@@ -323,6 +323,7 @@ flatnix info org.gnome.TextEditor                    # ref, package, profile pat
 flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-permissions prints them
 flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
 flatnix report                                       # the report of the installed configuration
+flatnix check                                        # unsandboxed copies that come first for you
 ```
 
 The launcher, `flatnix-run`, is the program named on the `exec` line. It is

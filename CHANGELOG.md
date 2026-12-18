@@ -365,8 +365,8 @@ The first release (v1). Everything below is new.
   `runtimeDirGrants`. A host service's socket there, such as a
   compositor's IPC socket, can start programs outside the sandbox.
 - Warnings for a missing xdg-desktop-portal, for excluded editors,
-  launchers and admin tools, and for units that start a package by its raw
-  store path.
+  launchers and admin tools, and for programs started by their raw store
+  path (see Security).
 
 #### CLI sandboxes
 
@@ -714,8 +714,8 @@ The first release (v1). Everything below is new.
   command line is not visible in the sandbox, with the permission that
   would grant it.
 - The `flatnix` command, installed by the modules: `flatnix list`,
-  `flatnix info <appId> [--show-permissions] [--file-access <path>]` and
-  `flatnix report`. The report is linked to `/etc/flatnix/report.txt` and
+  `flatnix info <appId> [--show-permissions] [--file-access <path>]`,
+  `flatnix report` and `flatnix check`. The report is linked to `/etc/flatnix/report.txt` and
   `report.json` (standalone Home Manager: `~/.local/share/flatnix`). The
   `flatpak` shim answers `flatpak info` for flatnix apps, and `flatpak list`
   when there is no real flatpak.
@@ -958,3 +958,27 @@ Hardening against hostile packages:
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+- Raw store-path launches: the evaluation warning now covers every user
+  unit `Exec*` key, `preStart`, `postStart` and `environment` (with the
+  `PATH` of `path`), every `environment.etc` file and the session
+  variables on NixOS, and every user unit `Service.Exec*` key,
+  `Service.Environment`, `home.file` entry (`xdg.configFile`, the text of a
+  `writeTextFile` source, `xdg.autostart.entries`) and
+  `home.sessionVariables` in Home Manager. Outside unit `ExecStart`s and
+  autostart entries only a path to a program (`bin`, `sbin`, `libexec`)
+  counts. A second warning names graphical apps from the curated alias
+  table that are started by store path and installed nowhere. Home Manager
+  inside NixOS counts the system packages as installed
+  ([security-tradeoffs.md 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+- Unsandboxed copies of cli tools: the NixOS module warns when
+  `users.users.<name>.packages` or a Home Manager user's `home.packages`
+  holds a copy of a cli entry's package, which comes first on `PATH`, and,
+  with `useUserPackages`, when `users.users.<name>.packages` holds a copy
+  of a Home Manager cli entry's package
+  ([security-tradeoffs.md 8.4](docs/security-tradeoffs.md#84-an-unsandboxed-copy-earlier-on-path)).
+- `flatnix check`: a read-only command that lists, for the current user,
+  the programs earlier on `PATH` and the desktop entries and session D-Bus
+  services earlier in `XDG_DATA_HOME` and `XDG_DATA_DIRS` that share a name
+  with a sandboxed app or cli tool but do not start through `flatnix-run`,
+  such as an imperative install in `~/.nix-profile`. It exits with 1 when
+  it finds one.
