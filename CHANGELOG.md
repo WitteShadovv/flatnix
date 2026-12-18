@@ -722,6 +722,14 @@ The first release (v1). Everything below is new.
   (PipeWire and its pulse server), X11 under Xwayland, the accessibility
   bus, apps installed through Home Manager, and Electron and Chromium
   apps.
+- The app matrix's harness ([`docs/app-matrix.md`](docs/app-matrix.md)):
+  a NixOS VM image with no app installed, a driver script that starts
+  wrapped apps one by one and checks the window, liveness, a non-blank
+  screenshot and the sandbox from `/proc`, with a control run without
+  flatnix and a retry in a fresh boot, and its self-test
+  (`vm-app-matrix`, nine fixture apps, one per verdict). The build gate,
+  shard packing, the proxy log parser and the comparison with a previous
+  run have unit tests on recorded inputs (`just unit-apps`).
 - Supported on `x86_64-linux` and `aarch64-linux`. The VM tests run on
   x86_64 only.
 - cargo-fuzz targets for the launcher's parsers (key files, metadata and

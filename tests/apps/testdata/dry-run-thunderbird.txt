@@ -1,0 +1,9 @@
+these 5 derivations will be built:
+  /nix/store/7nyhaan3xla54lrwb6wf99jnyfd2rmpb-thunderbird.desktop.drv
+  /nix/store/908xy0nazqmkv74f0x34zw9sqs2a0612-thunderbird-162.0.drv
+  /nix/store/jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv
+  /nix/store/yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv
+  /nix/store/dhqbyz6glb2dhjd7bczlbcxqs3w7zfd4-thunderbird-162.0.drv
+these 2 paths will be fetched (97.3 MiB download, 382.3 MiB unpacked):
+  /nix/store/3qklk11n6xdapv0mbxamygf61r1b6d3f-nss-3.134
+  /nix/store/p6mdn5k6q9vj9dz7zm0y68fgdzpyy6rv-thunderbird-unwrapped-162.0

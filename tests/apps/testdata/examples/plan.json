@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "flatnix": "33b1cd5",
+  "nixpkgs": "a349d4b3ce421fa2a68b233bf13609665ebf0884",
+  "flathubDb": "2026-12-15",
+  "allowBuild": "repack",
+  "popular": {"source": "https://flathub.org/api/v2/collection/popular", "fetchedAt": "2026-12-17T14:14:00Z", "count": 100},
+  "apps": [
+    {"appId": "com.spotify.Client", "rank": 9, "attr": "spotify", "mapping": "alias", "action": "test",
+     "wrapperDrv": "/nix/store/c44liwpgf0xa2z7i214bzfa5qfgadky7-spotify-1.2.95.453.g0eeebbed.drv",
+     "outPath": "/nix/store/dvwv26mfwp3w9yirc5rj24flqhd79h9a-spotify-1.2.95.453.g0eeebbed",
+     "downloadBytes": 12478054, "unpackedBytes": 35756442, "toBuild": ["spotify-1.2.95.453.g0eeebbed"],
+     "runtime": "org.freedesktop.Platform", "estimateS": 45},
+    {"appId": "com.bambulab.BambuStudio", "rank": 40, "attr": "bambu-studio", "mapping": "alias", "action": "skip",
+     "skip": "not-in-binary-cache", "reason": "would build wxwidgets-3.1.7"}
+  ],
+  "shards": [{"index": 1, "estimateS": 45, "unpackedBytes": 35756442, "apps": ["com.spotify.Client"]}]
+}

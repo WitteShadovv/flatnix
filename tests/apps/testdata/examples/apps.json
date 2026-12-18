@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "apps": {
+    "org.mozilla.firefox": {"attr": "firefox", "mapping": "alias"},
+    "org.gnome.Calculator": {"attr": "gnome-calculator", "mapping": "curated",
+                             "why": "the nixpkgs name differs from the ID's last component"},
+    "com.spotify.Client": {"attr": "spotify", "mapping": "alias", "unfree": true},
+    "org.vinegarhq.Sober": {"skip": "not-in-nixpkgs", "why": "no nixpkgs package"},
+    "org.winehq.Wine": {"skip": "no-window", "why": "a console application on Flathub"},
+    "com.valvesoftware.Steam": {"attr": "steam", "mapping": "alias", "unfree": true,
+                                "hints": {"windowTimeout": 120},
+                                "why": "its bootstrap unpacks a runtime before the first window"}
+  }
+}

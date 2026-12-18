@@ -1,0 +1,64 @@
+{
+ "derivations": {
+  "7nyhaan3xla54lrwb6wf99jnyfd2rmpb-thunderbird.desktop.drv": {
+   "name": "thunderbird.desktop",
+   "outputs": {
+    "out": {
+     "path": "2c4f4srmdnv5d7x5jvgv6q7r90lxqazn-thunderbird.desktop"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "908xy0nazqmkv74f0x34zw9sqs2a0612-thunderbird-162.0.drv": {
+   "name": "thunderbird-162.0",
+   "outputs": {
+    "out": {
+     "path": "nm9k98lv30s5lqyqxhqc0n9cs093k0ij-thunderbird-162.0"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   }
+  },
+  "dhqbyz6glb2dhjd7bczlbcxqs3w7zfd4-thunderbird-162.0.drv": {
+   "name": "thunderbird-162.0",
+   "outputs": {
+    "out": {
+     "path": "y8llv1ibwwml21q05wvv5p0a8v1s37lr-thunderbird-162.0"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true
+   }
+  },
+  "jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "flatnix-mkprofile-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "a3ipqinawk7df2crjfcp3b40inc69ajp-flatnix-mkprofile-0.1.0"
+    }
+   }
+  },
+  "yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "flatnix-run-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "g7xc3v1fjy73jgcdc1hlw3w5xd0707c3-flatnix-run-0.1.0"
+    }
+   }
+  }
+ },
+ "version": 4
+}

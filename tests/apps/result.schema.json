@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WitteShadovv/flatnix/tests/apps/result.schema.json",
+  "title": "flatnix app matrix: one app's result (result.json)",
+  "description": "Written per app by the host steps (scripts/app-matrix run) and the guest steps (tests/apps/matrix.py); merged into results.json by scripts/app-matrix report. docs/app-matrix.md 5.4 and 6 explain every field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "appId", "status", "category", "reasons", "cause", "attempts", "warnings"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "appId": {"type": "string"},
+    "name": {"type": ["string", "null"]},
+    "attr": {"type": ["string", "null"]},
+    "mapping": {"enum": ["curated", "alias", "guess", null]},
+    "rank": {"type": ["integer", "null"]},
+    "installsLastMonth": {"type": ["integer", "null"]},
+    "version": {"type": ["string", "null"]},
+    "status": {"enum": ["pass", "warn", "fail", "skip", "error"]},
+    "category": {
+      "description": "fail: the first step that failed; skip: the skip reason; error: infra; null otherwise",
+      "enum": [null, "mapping", "profile", "build", "launch", "window", "crashed", "blank", "security", "infra",
+               "not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform",
+               "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded"]
+    },
+    "reasons": {"type": "array", "items": {"type": "string"}},
+    "cause": {
+      "description": "with fail, from the control run without flatnix: flatnix (the unwrapped app passes), environment (it fails too), unknown (no control run possible)",
+      "enum": [null, "flatnix", "environment", "unknown"]
+    },
+    "attempts": {"type": "integer", "minimum": 0},
+    "flaky": {"type": "boolean"},
+    "firstAttempt": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["pass", "warn", "fail", "skip", "error"]},
+        "category": {"type": ["string", "null"]},
+        "reasons": {"type": "array", "items": {"type": "string"}},
+        "cause": {"enum": [null, "flatnix", "environment", "unknown"]},
+        "times": {"type": "object"}
+      }
+    },
+    "budgetDrv": {"type": "string"},
+    "times": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "realiseS": {"type": "number"},
+        "wrapS": {"type": "number"},
+        "hostS": {"type": "number"},
+        "guestS": {"type": "number"},
+        "totalS": {"type": "number"},
+        "launchToWindowMs": {"type": "integer"}
+      }
+    },
+    "window": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "shell": {"enum": ["xdg_shell", "xwayland", null]},
+        "appId": {"type": ["string", "null"]},
+        "class": {"type": ["string", "null"]},
+        "title": {"type": ["string", "null"]}
+      }
+    },
+    "aliveS": {"type": ["integer", "null"]},
+    "screenshot": {"type": ["string", "null"]},
+    "thumbnail": {"type": ["string", "null"]},
+    "pixels": {
+      "type": ["object", "null"],
+      "properties": {
+        "size": {"type": "array", "items": {"type": "integer"}},
+        "distinctColours": {"type": "integer"},
+        "dominantShare": {"type": "number"},
+        "dominant": {"type": "string"},
+        "blank": {"type": "boolean"},
+        "error": {"type": "string"}
+      }
+    },
+    "profile": {
+      "type": ["object", "null"],
+      "properties": {
+        "appId": {"type": ["string", "null"]},
+        "source": {"type": ["string", "null"]},
+        "method": {"type": ["string", "null"]},
+        "checkProfile": {"type": "string"},
+        "diffVsFlathub": {
+          "type": "object",
+          "required": ["wider", "narrower", "other"],
+          "properties": {
+            "wider": {"type": "array", "items": {"type": "string"}},
+            "narrower": {"type": "array", "items": {"type": "string"}},
+            "other": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "sandbox": {"type": ["object", "null"]},
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "kind": {"enum": ["stderr", "dbus-denials", "coredump", "oom", "wider-than-flathub", "broad-grant", "outside-sandbox", "flaky", "unclean-teardown"]},
+          "signature": {"type": "string"},
+          "count": {"type": "integer", "minimum": 1},
+          "sample": {"type": "string"},
+          "context": {"type": "boolean"}
+        }
+      }
+    },
+    "dbusDenials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dest", "member", "verdict", "count"],
+        "properties": {
+          "dest": {"type": "string"},
+          "member": {"type": "string"},
+          "verdict": {"enum": ["denied", "hidden"]},
+          "count": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "coredumps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "exe": {"type": ["string", "null"]},
+          "signal": {"type": ["integer", "string", "null"]},
+          "pid": {"type": ["integer", "string", "null"]}
+        }
+      }
+    },
+    "logs": {"type": "object", "additionalProperties": {"type": "string"}},
+    "env": {"type": "object"}
+  }
+}

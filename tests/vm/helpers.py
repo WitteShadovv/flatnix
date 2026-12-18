@@ -707,8 +707,12 @@ def check_bwrap_argv(
 # ---------------------------------------------------------------- session
 
 
-def start_session() -> None:
-    """Boot, user manager, fixtures, headless sway, portal, host-side services."""
+def start_session(control: bool = True) -> None:
+    """Boot, user manager, fixtures, headless sway, portal, host-side services.
+
+    control=False leaves out the unsandboxed control run of the checker. The
+    app matrix's driver runs outside the build sandbox, so its guest sees
+    the host's whole store, too much for the checker's store listing."""
     machine.wait_for_unit("multi-user.target")  # noqa: F821
     machine.wait_for_unit(f"user@{UID}.service")  # noqa: F821
     # fixtures that no sandbox may see
@@ -768,6 +772,8 @@ def start_session() -> None:
         "--object-path /org/freedesktop/portal/documents "
         "--method org.freedesktop.portal.Documents.GetMountPoint"
     )
+    if not control:
+        return
     # Control run: the *unwrapped* checker on the host must see everything the
     # sandboxed runs must not (so a passing sandbox check is not a checker bug).
     ctl = run_checker(CFG["rawChecker"])

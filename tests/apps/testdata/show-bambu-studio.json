@@ -1,0 +1,111 @@
+{
+ "derivations": {
+  "59hb9k9dcngicds22mx4n2pflvcz5irj-bambu-studio-02.08.00.50.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "bambu-studio-02.08.00.50",
+   "outputs": {
+    "debug": {
+     "path": "1xggnx63fsmdw516m37nhsrrmbjmv2xr-bambu-studio-02.08.00.50-debug"
+    },
+    "out": {
+     "path": "08hcxg24cja3fh37yq73yq0gb3vpwmpy-bambu-studio-02.08.00.50"
+    }
+   }
+  },
+  "ba8hr3bxsn78zpq4148rkr5hizlw1m49-wxwidgets-3.1.7.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "wxwidgets-3.1.7",
+   "outputs": {
+    "out": {
+     "path": "b37avwj4az6ab7ijs2pkizrdl727m7wi-wxwidgets-3.1.7"
+    }
+   }
+  },
+  "g81nfs1hpmihpvmh2l3y6ipsmm4dqnz0-bambu-studio-device-page-02.08.00.50.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "bambu-studio-device-page-02.08.00.50",
+   "outputs": {
+    "out": {
+     "path": "vn0cvkxhk1dgdm6vb1g6ggmpi9538p0p-bambu-studio-device-page-02.08.00.50"
+    }
+   }
+  },
+  "jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "flatnix-mkprofile-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "a3ipqinawk7df2crjfcp3b40inc69ajp-flatnix-mkprofile-0.1.0"
+    }
+   }
+  },
+  "q773h5awbq76zvh0sb9kyanfac3979hw-source.drv": {
+   "name": "source",
+   "outputs": {
+    "out": {
+     "hash": "sha256-zIizozfZkaXo5wymuBFBCUu/lu+FyYTpa4+3SoC2x7k=",
+     "method": "nar"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "rm6fg9p7bmnmyniqy4nhlknz5i8pma1b-fonts.conf.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "fonts.conf",
+   "outputs": {
+    "out": {
+     "path": "idns6bsm9sk9mird40pmb01kl7cx9clr-fonts.conf"
+    }
+   }
+  },
+  "sdd29zip1gbjwii3ch0d9h3diwazw197-bambu-studio-device-page-pnpm-deps.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "bambu-studio-device-page-pnpm-deps",
+   "outputs": {
+    "out": {
+     "hash": "sha256-zV88mxayrMvkfa7eGXEaCWlRvhsbfWyQXVN3CZXddhI=",
+     "method": "nar"
+    }
+   }
+  },
+  "yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "flatnix-run-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "g7xc3v1fjy73jgcdc1hlw3w5xd0707c3-flatnix-run-0.1.0"
+    }
+   }
+  },
+  "z9062d7sp529228lqckc20j7k426i1ka-bambu-studio-02.08.00.50.drv": {
+   "name": "bambu-studio-02.08.00.50",
+   "outputs": {
+    "out": {
+     "path": "qdlvmnnwad6dz27w1sjyzg7l4xsp1gg5-bambu-studio-02.08.00.50"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true
+   }
+  }
+ },
+ "version": 4
+}
