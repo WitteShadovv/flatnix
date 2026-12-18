@@ -240,6 +240,7 @@ let
 
   # ---- the apps of ./apps.json (rows with an attribute, not dropped)
   rows = lib.filterAttrs (_: r: r ? attr && !(r.dropped or false)) (lib.importJSON ./apps.json).apps;
+  inherit (lib.importJSON ../../lib/data/excludes.json) excludes;
   pkgOf = r: lib.attrByPath (lib.splitString "." r.attr) null appPkgs;
   wrapFn = check.nodes.machine.security.flatnix.wrapPackage;
   wrap = lib.mapAttrs (_: r: wrapFn (pkgOf r)) rows;
@@ -272,6 +273,10 @@ let
         broken = meta.broken or false;
         available = lib.meta.availableOn appPkgs.stdenv.hostPlatform p;
         outputs = meta.outputsToInstall or [ (builtins.head (p.outputs or [ "out" ])) ];
+        # false: the wrap function returned the package unchanged (flatnix's
+        # builtin excludes): the app is not sandboxed, nothing to test
+        wrapped = wrap.${id}.flatnixWrapped or false;
+        excludedBecause = excludes.${lib.getName p} or null;
       }
       // (
         if ev.success then

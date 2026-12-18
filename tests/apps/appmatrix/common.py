@@ -51,6 +51,9 @@ PLAN_SKIPS = (
     "unfree-policy",
     "not-in-binary-cache",
     "build-budget-exceeded",
+    # flatnix leaves the app unsandboxed: its builtin excludes, or the
+    # wrapper build passed it through (nothing of flatnix to test)
+    "not-sandboxed",
 )
 SKIP_REASONS = CURATED_SKIPS + PLAN_SKIPS
 

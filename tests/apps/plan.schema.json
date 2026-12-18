@@ -56,7 +56,7 @@
         "action": {"enum": ["test", "skip"]},
         "skip": {
           "enum": ["not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform",
-                   "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded"]
+                   "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded", "not-sandboxed"]
         },
         "reason": {"type": "string"},
         "pname": {"type": ["string", "null"]},

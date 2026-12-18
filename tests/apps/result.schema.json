@@ -20,7 +20,7 @@
       "description": "fail: the first step that failed; skip: the skip reason; error: infra; null otherwise",
       "enum": [null, "mapping", "profile", "build", "launch", "window", "crashed", "blank", "security", "infra",
                "not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform",
-               "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded"]
+               "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded", "not-sandboxed"]
     },
     "reasons": {"type": "array", "items": {"type": "string"}},
     "cause": {

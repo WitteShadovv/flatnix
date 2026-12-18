@@ -817,6 +817,25 @@ class SandboxTest(unittest.TestCase):
         _, fails, _ = sandbox.evaluate(self.report(), "org.example.App", [], True, None, None)
         self.assertEqual(fails, ["no process of the app runs in a sandbox"])
 
+    def test_flatnix_spawn_is_part_of_the_launcher(self):
+        # Spawn's host side (docs/spawn.md) runs outside the sandbox by design
+        spawn = {
+            "pid": 13,
+            "comm": "flatnix-spawn",
+            "sandboxed": False,
+            "exe": "/nix/store/r-flatnix-run-0.1.0/bin/flatnix-spawn",
+        }
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), spawn), "org.example.App", [], True, "/nix/store/x-app-1", None
+        )
+        self.assertEqual((fails, warns), ([], []))
+        # a program of the app's own package is never excused by its name
+        fake = {**spawn, "exe": "/nix/store/x-app-1/bin/flatnix-spawn"}
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), fake), "org.example.App", [], True, "/nix/store/x-app-1", None
+        )
+        self.assertTrue(any("outside the sandbox" in f for f in fails))
+
 
 # ---------------------------------------------------------------- verdicts
 
@@ -1171,6 +1190,9 @@ class FakeNix:
     def eval_info(self, flake):
         return self.info
 
+    def log(self, drv):
+        return getattr(self, "logs", {}).get(drv, "")
+
     def dry_run(self, drv):
         if drv not in self.dry:
             raise cli.N.NixError(f"error: cannot dry-run {drv}")
@@ -1214,7 +1236,7 @@ PLAN_POPULAR = {
     "sortedBy": "installs_last_month",
     "fetchedAt": "2026-12-17T00:00:00Z",
     "totalHits": 3000,
-    "count": 8,
+    "count": 9,
     "apps": [
         {"rank": i + 1, "appId": a, "name": a, "installsLastMonth": 1000 - i, "runtime": rt}
         for i, (a, rt) in enumerate(
@@ -1227,6 +1249,7 @@ PLAN_POPULAR = {
                 ("com.example.Broken", None),
                 ("com.example.Missing", None),
                 ("com.valvesoftware.Steam", None),
+                ("com.visualstudio.code", None),
             ]
         )
     ],
@@ -1248,6 +1271,7 @@ PLAN_APPS = {
             "hints": {"windowTimeout": 120},
             "why": "slow first window",
         },
+        "com.visualstudio.code": {"attr": "vscode", "mapping": "curated", "why": "by hand"},
     },
 }
 
@@ -1262,6 +1286,10 @@ def plan_nix():
             "com.example.Broken": app_eval("broken-app", broken=True),
             "com.example.Missing": {"error": "nixpkgs has no attribute missing-app"},
             "com.valvesoftware.Steam": app_eval("steam", free=False),
+            # the module's wrap function returns it unchanged (lib/data/excludes.json)
+            "com.visualstudio.code": app_eval(
+                "vscode", wrapped=False, excludedBecause="editor/IDE used as a CLI"
+            ),
         }
     )
 
@@ -1304,7 +1332,13 @@ class PlanTest(unittest.TestCase):
                 "com.example.Unfree": "unfree-policy",
                 "com.example.Broken": "broken",
                 "com.example.Missing": "attr-error",
+                "com.visualstudio.code": "not-sandboxed",
             },
+        )
+        self.assertEqual(
+            by["com.visualstudio.code"]["reason"],
+            "flatnix does not sandbox it by default (lib/data/excludes.json): "
+            "editor/IDE used as a CLI",
         )
         self.assertEqual(by["com.bambulab.BambuStudio"]["reason"], "would build wxwidgets-3.1.7")
         self.assertEqual(by["org.vinegarhq.Sober"]["reason"], "no nixpkgs package")
@@ -1469,6 +1503,23 @@ class RealiseTest(unittest.TestCase):
         r, _ = self.realise({"cccc-app": (1, [], "error: mkprofile failed", 3.0)})
         self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "build"))
         self.assertIn("wrapper", r["final"]["reasons"][0])
+
+    def test_passed_through_by_the_wrapper_build(self):
+        # flatnix-mkprofile decided not to sandbox it: the wrapper's output
+        # is a link to the package, without a manifest
+        link = os.path.join(self.tmp.name, "passthrough")
+        os.symlink(self.tmp.name, link)
+        nx = FakeNix(builds={"cccc-app": (0, [link], "", 1.0)})
+        nx.logs = {
+            "/nix/store/cccc-app-1.drv": "flatnix-mkprofile: app-1: passthrough (no-gui-entry)\n"
+        }
+        r = quiet(cli.realise, self.APP, self.roots, nx, "/db.json", None, "repack")
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("skip", "not-sandboxed"))
+        self.assertEqual(
+            r["final"]["reasons"],
+            ["the wrapper build passed it through unsandboxed: no-gui-entry"],
+        )
+        self.assertEqual(minischema.errors(r["final"], schema("result")), [])
 
     def test_profile_failure_is_final(self):
         w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")

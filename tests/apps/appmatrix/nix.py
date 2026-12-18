@@ -105,6 +105,11 @@ class Nix:
             raise NixError(err[-2000:])
         return json.loads(out)
 
+    def log(self, drv: str) -> str:
+        """The build log of a derivation built here (empty if there is none)."""
+        st, out, _, _ = run(nix("log", drv), 120)
+        return out if st == 0 else ""
+
     def dry_run(self, drv: str, timeout: float = 600) -> str:
         """What building drv^out would build and fetch (Nix prints it on
         stderr; --json lists only the target)."""

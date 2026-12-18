@@ -8,7 +8,9 @@ from typing import Any
 from . import diag
 
 HELPERS = ("bwrap", "xdg-dbus-proxy")
-LAUNCHER = ("flatnix-run", "bwrap")
+# flatnix's own processes outside the sandbox: the launcher, bwrap, and
+# the host side of the Spawn portal (docs/spawn.md)
+LAUNCHER = ("flatnix-run", "bwrap", "flatnix-spawn")
 
 
 def _hex0(v: str | None) -> bool:
@@ -32,7 +34,14 @@ def evaluate(
     warns: list[dict[str, Any]] = []
     app_procs = [p for p in procs if p["sandboxed"] and p["comm"] not in HELPERS]
     proxies = [p for p in procs if p["sandboxed"] and p["comm"] == "xdg-dbus-proxy"]
-    outside = [p for p in procs if not p["sandboxed"] and p["comm"] not in LAUNCHER]
+
+    def own(p: dict[str, Any]) -> bool:
+        """A program of the app's own package (never excused by its name)."""
+        return bool(app_root) and any(
+            (p.get(k) or "").startswith(f"{app_root}/") for k in ("exe", "argv0")
+        )
+
+    outside = [p for p in procs if not p["sandboxed"] and (p["comm"] not in LAUNCHER or own(p))]
     found: dict[str, Any] = {
         "processes": len(app_procs),
         "proxies": len(proxies),
@@ -40,9 +49,7 @@ def evaluate(
     }
     for p in outside:
         exe = p.get("exe") or p.get("argv0") or ""
-        if app_root and (
-            exe.startswith(app_root + "/") or (p.get("argv0") or "").startswith(app_root + "/")
-        ):
+        if own(p):
             fails.append(f"the app's own program runs outside the sandbox: {p['comm']} {exe}")
         else:
             warns.append({"kind": "outside-sandbox", "sample": f"{p['comm']} {exe}"})

@@ -143,6 +143,12 @@ def _plan_skip(
     """The planner's own skips (docs/app-matrix.md 5.2), before the gate."""
     if p.get("error"):
         return "attr-error", p["error"]
+    if p.get("wrapped") is False:
+        why = p.get("excludedBecause") or "the wrap function returns the package unchanged"
+        return (
+            "not-sandboxed",
+            f"flatnix does not sandbox it by default (lib/data/excludes.json): {why}",
+        )
     if p.get("broken"):
         return "broken", "meta.broken in nixpkgs"
     if p.get("available") is False:
@@ -363,6 +369,19 @@ def realise(
     if st != 0 or not paths:
         R.fail(res, "build", f"wrapper: {err[-400:]}")
         return {"final": R.finalize(res)}
+    if os.path.islink(paths[0]) and not os.path.exists(
+        os.path.join(paths[0], "nix-support", "flatnix-manifest.json")
+    ):
+        # flatnix-mkprofile passed it through: its log says why
+        m = re.search(
+            r"^flatnix-mkprofile: \S+: passthrough \((.*)\)$", nx.log(app["wrapperDrv"]), re.M
+        )
+        why = m.group(1) if m else "see the wrapper's build log"
+        return {
+            "final": R.skip(
+                res, "not-sandboxed", f"the wrapper build passed it through unsandboxed: {why}"
+            )
+        }
     kw = {"run": run} if run else {}
     job = prepare.job_app(app, paths[0], db_path, res, **kw)
     res["times"]["hostS"] = round(time.monotonic() - t0, 1)
