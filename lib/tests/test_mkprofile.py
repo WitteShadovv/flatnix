@@ -910,6 +910,43 @@ class Resolution(unittest.TestCase):
         ):
             self.assertEqual(A.release_line(version), tag, version)
 
+    def test_plan_alias_keys_from_the_group_version(self):
+        # the build looks up <pname>@<release line> with the version of the
+        # group's owner: the package itself, or the dependency it came from
+        seen = []
+
+        def resolve(_db, **kw):
+            seen.append(kw["alias_keys"][:2])
+            return {"appId": "org.example.Good"}
+
+        p = W.Plan.__new__(W.Plan)
+        p.pkg = {"name": "tb-153.9.0esr", "pname": "tb", "version": "153.9.0esr"}
+        p.spec = {}
+        p.overrides = {}
+        p.db = self.db
+        dep = "/nix/store/" + "0" * 32 + "-dep-2.0esr"
+        orig = W.appid_mod.resolve
+        W.appid_mod.resolve = resolve
+        try:
+            for owners in ({W.SELF}, {dep}):
+                g = W.Group("tb")
+                g.owners = set(owners)
+                p.resolve_group(g)
+            # no version attribute: the one in the derivation name
+            p.pkg = {"name": "tb-153.9.0esr", "pname": "tb", "version": None}
+            g.owners = {W.SELF}
+            p.resolve_group(g)
+        finally:
+            W.appid_mod.resolve = orig
+        self.assertEqual(
+            seen,
+            [
+                [("byPname", "tb@esr"), ("byPname", "tb")],
+                [("byPname", "dep@esr"), ("byPname", "dep")],
+                [("byPname", "tb@esr"), ("byPname", "tb")],
+            ],
+        )
+
     def test_provenance(self):
         p = self.db.provenance("org.example.Good")
         self.assertEqual(p["dbRef"], "app/org.example.Good/x86_64/stable")
