@@ -40,6 +40,14 @@ The first release (v1). Everything below is new.
   names it covers (`org.kde.StatusNotifierWatcher` and
   `org.kde.StatusNotifierItem-2-1` to `-2-4`), so the app keeps its tray
   icon.
+- A package whose own ID differs from its Flathub ID only in case (meld:
+  `org.gnome.Meld` and `org.gnome.meld`) may also own `<its ID>.*`, so its
+  single-instance name works (layer `nix-own-id:<ID>`, report `NOTE`).
+- The report marks an app with `CHECK` when it links a package whose
+  session D-Bus services its profile hides (Evolution and
+  evolution-data-server), with the grant that reaches the host's service
+  ([troubleshooting.md](docs/troubleshooting.md#an-app-cannot-reach-a-service-it-links)).
+  Nothing is granted.
 - Flatpak parity: `/.flatpak-info`, instance directories shared with real
   Flatpak (`flatpak ps` lists flatnix apps), `xdg-dbus-proxy` in its own
   `bwrap` with Flatpak's filtering, the accessibility bus, the document
