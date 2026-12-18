@@ -4240,12 +4240,8 @@ class Plan:
                     tops.append(rel)
             for top in tops:
                 p = os.path.join(base, top)
-                files = []
                 if os.path.isdir(p):
-                    for dirpath, dirnames, filenames in os.walk(p, followlinks=True):
-                        if os.path.relpath(dirpath, p).count("/") > 8:
-                            dirnames[:] = []
-                        files += [os.path.join(dirpath, f) for f in filenames]
+                    files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
                 else:
                     files = [p]
                 owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}

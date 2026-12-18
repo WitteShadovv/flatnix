@@ -1208,8 +1208,9 @@ symlink is replaced by the file).
   of excluded or passthrough members of an aggregate stay. A file linked
   from a store path that no group claims (the `symlinkJoin` layout of an
   app joined with a plugin package) counts as the package's own and is
-  removed too: a Vulkan layer of such a plugin is not exported. Each
-  removed tree is listed in `swept` and `match.dropped`.
+  removed too: a Vulkan layer of such a plugin is not exported. A tree
+  shared with excluded or passthrough members is removed file by file, at
+  any depth. Each removed tree is listed in `swept` and `match.dropped`.
 * **Links out of the store** are removed for sandboxed groups. In `bin/`,
   `sbin/`, `etc/`, `lib/` and `share/` (and these directories
   themselves), at any depth, every symlink that leaves the store on any
