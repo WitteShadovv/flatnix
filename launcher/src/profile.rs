@@ -49,6 +49,16 @@ pub struct Cli {
     pub nix_store: String,
     /// Bind the Nix daemon socket (requires `nixStore = "all"`).
     pub nix_daemon: bool,
+    /// With `nixDaemon`: `untrusted` (the default: through an untrusted
+    /// proxy when the Nix package supports one) or `inherit` (the daemon
+    /// socket itself, with the user's trust). Absent: `inherit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nix_daemon_trust: Option<String>,
+    /// With `nixDaemon` and `nixDaemonTrust = "untrusted"`: the `nix` that
+    /// runs the untrusted proxy (`nix daemon --force-untrusted`), checked at
+    /// build time. Absent: the daemon socket itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nix_daemon_proxy: Option<String>,
     /// Allow user namespaces (no `--disable-userns`, `userns` seccomp variant).
     pub user_namespaces: bool,
     /// Keep the caller's `PATH` entries that are store directories.
@@ -160,6 +170,18 @@ impl Cli {
         }
         if self.nix_daemon && self.nix_store != "all" {
             return Err("cli.nixDaemon needs cli.nixStore = \"all\"".into());
+        }
+        match self.nix_daemon_trust.as_deref() {
+            None | Some("untrusted") | Some("inherit") => {}
+            Some(t) => return Err(format!("invalid cli.nixDaemonTrust {:?}", t)),
+        }
+        if let Some(nix) = &self.nix_daemon_proxy {
+            if !self.nix_daemon || self.nix_daemon_trust.as_deref() != Some("untrusted") {
+                return Err("cli.nixDaemonProxy needs cli.nixDaemon and cli.nixDaemonTrust = \"untrusted\"".into());
+            }
+            if !is_store_path(nix) {
+                return Err("cli.nixDaemonProxy must be a store path".into());
+            }
         }
         if !is_store_path(&self.shell) {
             return Err("cli.shell must be a store path".into());
@@ -458,6 +480,23 @@ pub struct Options {
     /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_namespaces: bool,
+    /// [+] io_uring (`hardening.ioUring`, docs/security-tradeoffs.md 1.5):
+    /// `allow` (Flatpak's filter alone) or `deny` (the flatnix-only
+    /// `stacked/no-io-uring.bpf` stacked on it: io_uring_setup,
+    /// io_uring_enter and io_uring_register return ENOSYS). Absent = allow.
+    #[serde(default = "default_io_uring", skip_serializing_if = "is_default_io_uring")]
+    pub io_uring: String,
+}
+
+/// `options.ioUring` values (the first is the default).
+pub const IO_URING_MODES: [&str; 2] = ["allow", "deny"];
+
+fn default_io_uring() -> String {
+    IO_URING_MODES[0].into()
+}
+
+fn is_default_io_uring(s: &str) -> bool {
+    s == IO_URING_MODES[0]
 }
 
 fn default_x11() -> String {
@@ -574,6 +613,13 @@ impl Profile {
         } else {
             None
         }
+    }
+
+    /// [+] Whether io_uring is denied (`options.ioUring = "deny"`): the
+    /// launch, and every Spawn sub-sandbox of it, stacks
+    /// `stacked/no-io-uring.bpf` on top of Flatpak's filter.
+    pub fn io_uring_denied(&self) -> bool {
+        self.options.io_uring == "deny"
     }
 
     /// Schema-level and semantic checks that do not touch the filesystem.
@@ -720,6 +766,9 @@ impl Profile {
         if !matches!(o.landlock.as_str(), "auto" | "require" | "off") {
             return Err(format!("invalid options.landlock {:?}", o.landlock));
         }
+        if !IO_URING_MODES.contains(&o.io_uring.as_str()) {
+            return Err(format!("invalid options.ioUring {:?} (allow or deny)", o.io_uring));
+        }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
             return Err(format!(
                 "{} (permissions.context.sockets {:?})",
@@ -830,6 +879,49 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).is_ok());
     }
 
+    /// The access the instance record and the session-bus proxy both use
+    /// (spawn::record::Access::of_profile, run::proxy::PortalAccess::of_profile):
+    /// absent is `none`.
+    #[test]
+    fn spawn_access_absent_is_none() {
+        use crate::run::proxy::PortalAccess;
+        use crate::spawn::record::Access;
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"].as_object_mut().unwrap().remove("spawn");
+        for dl in [false, true] {
+            v["options"]["dynamicLauncher"] = serde_json::json!(dl);
+            let p = Profile::from_json(&v.to_string()).unwrap();
+            assert_eq!(Access::of_profile(&p), Access::None);
+            assert_eq!(
+                PortalAccess::of_profile(&p),
+                PortalAccess {
+                    dynamic_launcher: dl,
+                    spawn: false
+                }
+            );
+        }
+        for (s, a) in [
+            ("none", Access::None),
+            ("sandbox", Access::Sandbox),
+            ("all", Access::All),
+        ] {
+            v["options"]["spawn"] = serde_json::json!(s);
+            let p = Profile::from_json(&v.to_string()).unwrap();
+            assert_eq!(Access::of_profile(&p), a, "{}", s);
+            assert_eq!(
+                PortalAccess::of_profile(&p),
+                PortalAccess {
+                    dynamic_launcher: true,
+                    spawn: a != Access::None
+                },
+                "{}",
+                s
+            );
+        }
+        v["options"]["spawn"] = serde_json::json!("host");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
     #[test]
     fn extra_args_are_long_options() {
         for ok in ["--no-sandbox", "--ozone-platform=wayland", "--a", "--x_y=", "--k=a b=c"] {
@@ -859,6 +951,35 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn io_uring_option_round_trip() {
+        // absent (every profile built before the option, and every "allow"):
+        // allow, and not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(p.options.io_uring, "allow");
+        assert!(!p.io_uring_denied());
+        assert!(!serde_json::to_string(&p).unwrap().contains("ioUring"));
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["ioUring"] = serde_json::json!("allow");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(!p.io_uring_denied());
+        assert!(!serde_json::to_string(&p).unwrap().contains("ioUring"));
+        v["options"]["ioUring"] = serde_json::json!("deny");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.io_uring_denied());
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(back.contains("\"ioUring\":\"deny\""), "{}", back);
+        assert_eq!(Profile::from_json(&back).unwrap(), p);
+        for bad in [
+            serde_json::json!("off"),
+            serde_json::json!("Deny"),
+            serde_json::json!(true),
+        ] {
+            v["options"]["ioUring"] = bad.clone();
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{}", bad);
+        }
     }
 
     #[test]
@@ -1054,6 +1175,35 @@ mod tests {
             &|v| v["cli"]["project"]["repositoryMetadata"] = serde_json::json!("protect")
         ));
         assert!(bad(&|v| v["cli"]["nixDaemon"] = serde_json::json!(true)));
+        // the untrusted proxy: a store path, only with the daemon and
+        // nixDaemonTrust = "untrusted"
+        let nix = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix/bin/nix"; // pragma: allowlist secret
+        let daemon = |v: &mut serde_json::Value| {
+            v["cli"]["nixStore"] = serde_json::json!("all");
+            v["cli"]["nixDaemon"] = serde_json::json!(true);
+        };
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("trusted");
+        }));
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("inherit");
+            v["cli"]["nixDaemonProxy"] = serde_json::json!(nix);
+        }));
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonProxy"] = serde_json::json!(nix);
+        }));
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("untrusted");
+            v["cli"]["nixDaemonProxy"] = serde_json::json!("/usr/bin/nix");
+        }));
+        assert!(bad(&|v| {
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("untrusted");
+            v["cli"]["nixDaemonProxy"] = serde_json::json!(nix);
+        }));
         assert!(bad(&|v| v["cli"]["shell"] = serde_json::json!("/bin/sh")));
         assert!(bad(
             &|v| v["cli"]["binds"] = serde_json::json!([{"src": "rel", "mode": "ro"}])
@@ -1086,6 +1236,14 @@ mod tests {
                                                 {"src": "~/.config/tool", "mode": "rw", "readOnly": ["hooks", "a/settings.json"]}]);
         let p = Profile::from_json(&v.to_string()).unwrap();
         assert_eq!(p.cli.unwrap().binds[1].read_only, vec!["hooks", "a/settings.json"]);
+        v["cli"]["nixDaemonTrust"] = serde_json::json!("untrusted");
+        v["cli"]["nixDaemonProxy"] = serde_json::json!("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix/bin/nix"); // pragma: allowlist secret
+        let p = Profile::from_json(&v.to_string()).unwrap().cli.unwrap();
+        assert_eq!(p.nix_daemon_trust.as_deref(), Some("untrusted"));
+        assert!(p.nix_daemon_proxy.is_some());
+        v["cli"]["nixDaemonTrust"] = serde_json::json!("inherit");
+        v["cli"].as_object_mut().unwrap().remove("nixDaemonProxy");
+        Profile::from_json(&v.to_string()).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
         v["cli"]["project"]["rootMarkers"] = serde_json::json!([".git", "flake.nix"]);
         Profile::from_json(&v.to_string()).unwrap();

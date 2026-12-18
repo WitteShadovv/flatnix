@@ -40,8 +40,22 @@ names the 32-bit programs it finds in a package without the grant, but not
 ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 flatnix has one author and has had no outside security review.
 
-[`tests/vm/README.md`](tests/vm/README.md) lists what the VM tests cover and
-what they do not.
+### Known gaps
+
+- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
+  but the dconf binds are not implemented: apps that rely on
+  `migrate-path` do not migrate their settings
+  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- Imperative installs (`nix profile install`, `nix-env -i`) cannot be
+  seen at evaluation time. Their desktop entries, D-Bus services and
+  programs come first and shadow the sandboxed ones; `flatnix check` lists
+  them for your user
+  ([security-tradeoffs 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
+  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
+  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
+  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
+  tests cover and what they do not.
 
 ## How it works
 
@@ -286,7 +300,10 @@ security.flatnix.apps = {
 
 To leave a package unsandboxed, use any of these:
 
-- `passthru.flatnixSkip = true` on the package (always respected).
+- `passthru.flatnixSkip = true` on the package. The package decides this,
+  so flatnix warns about every installed package that sets it until you
+  list it in `exclude`
+  ([security-tradeoffs.md 5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 - `security.flatnix.exclude`, which takes package names or packages.
 - `apps.<name>.enable = false`, for one app.
 
@@ -313,7 +330,8 @@ It does not protect against:
 
 - kernel exploits: the sandbox shares the host kernel, as Flatpak does;
 - apps that keep a `home` or `host` grant: they can change your files,
-  including shell start-up files;
+  including shell start-up files, and `host`, even read-only, reaches the
+  raw session bus (the report marks it `CHECK`);
 - X11 apps reading each other's input and windows;
 - malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
   it does not review it;
@@ -332,8 +350,12 @@ Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, as it can under Flatpak.
 Some apps keep such a `home` or `host` grant from Flathub:
 `gnome-text-editor`, for example, has `filesystems=host` and can write
-`~/.ssh`. Set `security.flatnix.warnBroadGrants = true` to list them, and
-narrow one as in the [per-app override example](docs/configuration.md#per-app-overrides).
+`~/.ssh`. A writable grant like that, or one of the whole `~/.config`
+or `~/.local`, equals running code outside the sandbox. Set `security.flatnix.warnBroadGrants = true` to list them, or
+`security.flatnix.broadGrantsCheck = "error"` to make each one a build
+error until you narrow or acknowledge it, and narrow one as in the
+[per-app override example](docs/configuration.md#per-app-overrides)
+([security-tradeoffs 4.2](docs/security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 An app without a Flathub match gets the strict profile:
 `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is a
@@ -376,15 +398,23 @@ configuration.
 - Built-in excludes: terminal emulators, desktop shells, file managers,
   editors and IDEs, FHS game launchers other than Steam, and admin tools
   (`lib/data/excludes.json`).
+- With `fhs.enable = false`: every `buildFHSEnv` package, Steam included.
+  The modules warn and name each one in the system's, the users' and Home
+  Manager's package lists. To take a single FHS package out of
+  the sandbox, add it to `exclude` instead
+  ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)).
 - Desktop and system components: bars, shells, notification daemons,
   portal backends and other packages that are part of the session. The
   report lists each one with its evidence.
 - Apps installed or started imperatively: `nix profile install`,
-  `nix-env -i`, `nix run`, `nix shell`.
+  `nix-env -i`, `nix run`, `nix shell`. `flatnix check` lists the copies
+  that shadow a sandboxed app or cli tool for your user.
 - Programs started by their raw store path, such as
-  `ExecStart=${pkgs.foo}/bin/foo`.
-- Packages set through other options, such as `programs.<x>.package` and
-  `services.<x>.package`, unless you wrap them yourself.
+  `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
+  `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see.
+- Packages set through other options, such as `services.<x>.package`,
+  unless you wrap them yourself, and the store-path uses of a
+  `programs.<x>.package` beyond the installed copy.
 - Chromium-family browsers when Spawn is not available, for example next
   to `services.flatpak.enable`, unless you set
   `chromiumSandbox.browsers = "disabled"`.
@@ -405,7 +435,11 @@ Using flatnix:
 - [Desktop integration](docs/desktop-integration.md): background apps,
   autostart, launchers, the `flatpak` shim and theming.
 - [CLI sandboxes](docs/cli-sandbox.md#using-cli-sandboxes): sandboxes for
-  command-line tools and coding agents.
+  command-line tools and coding agents. The project stays writable: files
+  the host runs by itself are read-only when present, and the launcher
+  reports at exit the ones that appeared during the session. Review them
+  before you run git on the host
+  ([trade-offs](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - [Troubleshooting](docs/troubleshooting.md): the report, debugging
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes

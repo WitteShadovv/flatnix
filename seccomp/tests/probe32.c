@@ -20,6 +20,9 @@
 #define NR_pivot_root 217
 #define NR_exit_group 252
 #define NR_unshare 310
+#define NR_io_uring_setup 425
+#define NR_io_uring_enter 426
+#define NR_io_uring_register 427
 #define NR_clone3 435
 
 #define CLONE_NEWUSER 0x10000000
@@ -166,6 +169,12 @@ _start (void)
   // refuse TIOCSTI)
   report ("ioctl_TIOCSTI", sys (NR_ioctl, -1, TIOCSTI, 0, 0, 0));
   report ("ioctl_TIOCLINUX", sys (NR_ioctl, -1, TIOCLINUX, 0, 0, 0));
+  // NULL parameters and fd -1, so no ring is ever set up: the kernel's own
+  // error when permitted, ENOSYS from the flatnix-only userns variants and
+  // under the stacked no-io-uring.bpf
+  report ("io_uring_setup", sys (NR_io_uring_setup, 1, 0, 0, 0, 0));
+  report ("io_uring_enter", sys (NR_io_uring_enter, -1, 0, 0, 0, 0));
+  report ("io_uring_register", sys (NR_io_uring_register, -1, 0, 0, 0, 0));
   sys (NR_exit_group, 0, 0, 0, 0, 0);
   for (;;)
     ;

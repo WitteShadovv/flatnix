@@ -14,10 +14,12 @@
 # and the path is not ordinary project content that tools are expected to
 # edit.
 #
-# Each path is made read-only inside the sandbox when it exists at launch. A
+# Each path is made read-only inside the sandbox when it exists at launch, at
+# the project root and in up to 32 directories directly below it (§5.4). A
 # missing one is not created or masked (that would leave a mount point in
-# the user's project on the host), so the tool can create it (§4.3). Only
-# paths at the project root are covered, not repositories below it (§5.4).
+# the user's project on the host), so the tool can create it (§4.3); when
+# one appears while the tool runs, the launcher reports it after the
+# sandbox has exited.
 #
 # Not on the list: Mercurial. `hg init` creates no `.hg/hgrc`, and hg also
 # reads `.hg/hgrc-not-shared` and follows `.hg/sharedpath`, all files the
@@ -32,6 +34,10 @@
   ".git/config"
   ".git/config.worktree"
   ".git/hooks"
+  # A main repository has no commondir; git takes its configuration and
+  # hooks from the directory a commondir names. Read-only when present (a
+  # linked worktree's git directory has one), reported when it appears.
+  ".git/commondir"
   # direnv: runs .envrc on `cd` (once allowed, or at once under a
   # whitelisted prefix); .direnv holds environments that direnv extensions
   # load from cache without a new `direnv allow`, and the bin directories

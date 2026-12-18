@@ -127,7 +127,7 @@ Before pushing a change that cuts across components, run
 | `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
 | `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; `fhs.enable = false` names the FHS packages it leaves unsandboxed; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
@@ -242,8 +242,17 @@ other job succeeded.
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
-The `build-*`, `checks-*` and `vm-tests` jobs each run against
-nixos-unstable (the lock file) and nixos-26.11. `changes` resolves the
+The `build-*` and `checks-*` jobs each run against nixos-unstable (the
+lock file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull
+request into `development`, where they run against nixos-unstable only:
+GitHub runs at most 20 jobs at a time per account, and the second branch
+doubles the VM jobs. A pull request into `main`, and so every release,
+runs the VM tests on both, as do a pull request into any other branch,
+pushes to `main`, the daily run, the database update's run
+(`workflow_call`) and a manual run (`workflow_dispatch`). A change that
+breaks only on nixos-26.11 is therefore caught by the release pull request
+at the latest; to test it earlier, run CI by hand on the branch, or one
+group with `NIXPKGS_BRANCH=26.11 just ci-vm <group>`. `changes` resolves the
 commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
 of the run builds those. A branch that moves during a run therefore neither
 mixes revisions nor makes the VM jobs rebuild what `build-x86_64` built.

@@ -30,7 +30,7 @@ the offline tests cannot reach, and §11 lists the open items.
 | D3 | A Rust D-Bus service `flatnix-portal`? | Rejected (§2.3). Its role is split between flatpak-portal (D-Bus, caller lookup, fd validation, signals) and `flatnix-spawn` (policy and sandbox construction). |
 | D4 | Caller identity | flatpak-portal's lookup (from the proxy's pid to `/.flatpak-info`, the I2 model) plus flatnix's own checks: instance record, `.ref` lock, bwrapinfo child pid, pidfd and that process's `/.flatpak-info` (§3). |
 | D5 | Sub-sandbox construction | In-process library entry `flatnix::spawn` of the launcher crate, the same code as `flatnix-run`. No new user-facing `flatnix-run` flag and no re-serialisation of caller data into a command line (§5). |
-| D6 | Who may call Spawn | Per profile: `spawn = "none" \| "sandbox" \| "all"`, default `none`. zypak apps get at least `sandbox`. Anything else comes only from `apps.<name>.spawn` (or `spawn.defaultAccess`), never from the app ID. Steam needs `all` (relaunches), which you set (§5.1). |
+| D6 | Who may call Spawn | Per profile: `spawn = "none" \| "sandbox" \| "all"`, default `none`; for `none` the D-Bus proxy already refuses `Spawn` and `SpawnSignal`. zypak apps get at least `sandbox`. Anything else comes only from `apps.<name>.spawn` (or `spawn.defaultAccess`), never from the app ID. Steam needs `all` (relaunches), which you set (§5.1). |
 | D7 | Chromium and Electron | zypak, packaged by flatnix (BSD-3-Clause). Option `security.flatnix.chromiumSandbox.{browsers,electron}` = `"zypak" \| "disabled" \| "unsandboxed-app"` (§6). |
 | D8 | Chromium defaults | `zypak` for both kinds where Spawn is available. Without Spawn: browsers `unsandboxed-app` (not wrapped), Electron `disabled` (wrapped, `ELECTRON_DISABLE_SANDBOX=1`). Firefox stays wrapped (§6.4). |
 | D9 | buildFHSEnv apps (Steam) | FHS mode: flatnix builds the FHS root itself inside its one bwrap, from the package's `passthru.fhsenv`. The package's own bwrap script never runs (§7). |
@@ -572,8 +572,8 @@ Profile option `options.spawn` (module: `apps.<name>.spawn`, global default
 
 | value | allows |
 |---|---|
-| `none` | nothing; every request exits 125 |
-| `sandbox` | `SANDBOX` requests only |
+| `none` | nothing: the D-Bus proxy answers `Spawn` and `SpawnSignal` with `AccessDenied`; nothing reaches flatpak-portal or `flatnix-spawn` |
+| `sandbox` | `SANDBOX` requests only; a relaunch exits 125 |
 | `all` | `SANDBOX` requests and relaunches (no `SANDBOX`), including `usr-fd`, `app-fd` and `EMPTY_APP` |
 
 The wrapper builder takes the value from `apps.<name>.spawn` (app ID key,
@@ -584,6 +584,29 @@ keeps the caller's own value, because it runs the caller's profile. An
 instance of kind `sub-sandbox` always gets `none`; it has no bus to call
 the portal anyway. A profile without `options.spawn` (older builds,
 `wrapPackage` without the module) means `none`.
+
+The access is enforced twice. The launcher builds the session-bus proxy
+rules from the same `options.spawn` that it writes to the instance record
+(`Access::of_profile`), so the two cannot disagree. With `none`
+(`launcher/src/run/proxy.rs` `portal_call_rules`, architecture.md §6.7):
+
+* the proxy allows only `CreateUpdateMonitor`, the update monitor objects
+  and the standard interfaces (`Properties`, `Introspectable`, `Peer`) on
+  `org.freedesktop.portal.Flatpak`. `Spawn` and `SpawnSignal` get
+  `org.freedesktop.DBus.Error.AccessDenied` from xdg-dbus-proxy, so
+  flatpak-portal's Spawn handler, the request parser (§4.2) and the caller
+  identification (§3) never see the request. The `version` and `supports`
+  properties stay readable, so a client that checks them first (zypak
+  §1.2, pressure-vessel §1.3) behaves as it does when a Spawn call fails;
+* a session-bus `talk` or `own` grant that covers the name (exactly or as
+  `NAME.*`, such as `org.freedesktop.portal.*`) is lowered to `see` with a
+  warning at launch, and an app ID whose implicit `--own=<appId>.*` covers
+  it is refused (exit 126). Either would let every call through.
+
+`flatnix-spawn` still checks the access from the instance record (§3.2)
+for every request. That check is the only one for an app with
+`--socket=session-bus`, which has no proxy, and it refuses relaunches for
+`sandbox`. With `sandbox` or `all` the proxy rules are Flatpak's.
 
 Flatpak (flatpak-portal 1.18.6, `handle_spawn`) lets every app call Spawn:
 `org.freedesktop.portal.*` is always reachable through the proxy. The
@@ -619,9 +642,13 @@ flatnix's policy:
   builder does neither.
 * **Apps known to need `all`** (documented, not built in): Steam. The Steam
   Linux Runtime, pressure-vessel and the start-up check of
-  `steam-runtime-check-requirements` relaunch Steam. A refused relaunch
-  exits 125, and `flatnix-spawn`'s error on the caller's stderr names
-  `apps.<name>.spawn = "all"`.
+  `steam-runtime-check-requirements` relaunch Steam. With `sandbox`, a
+  refused relaunch exits 125, and `flatnix-spawn`'s error on the caller's
+  stderr names `apps.<name>.spawn = "all"`. With `none` the request never
+  reaches `flatnix-spawn`, so there is no such hint: the app reports
+  `org.freedesktop.DBus.Error.AccessDenied` for
+  `org.freedesktop.portal.Flatpak.Spawn`, which means it needs
+  `apps.<name>.spawn`.
 * **Every widening is visible** (security-tradeoffs.md §3.3). With Spawn
   on, the report (`system.build.flatnixReport`, `home.flatnixReport`)
   shows:
@@ -1516,8 +1543,13 @@ The profile adds an `fhs` section for Steam. `spawn = "all"`
 Data and coexistence: a Flathub Steam installed next to it shares
 `~/.var/app/com.valvesoftware.Steam`, because it has the same app ID
 (architecture.md §7). A host Steam library in `~/.local/share/Steam` is not
-visible. Move it, or grant it with
-`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ]`.
+visible. Move it, or grant its library folder with
+`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ]`.
+Only do that for a library that no unsandboxed Steam uses: the sandboxed
+Steam installs games, Proton and the Steam Linux Runtime into it, and an
+unsandboxed Steam would run them. A grant of all of `~/.local/share/Steam`
+would also hand the sandbox the host's Steam client (security-tradeoffs.md
+7.2).
 [Steam](apps.md#steam) in the app guide documents both.
 
 ### 7.6 Steam's helpers
@@ -1615,7 +1647,7 @@ test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
 | I9 | A sandbox-mode sub-instance is a subset of its caller's recorded permissions in every dimension (§5.4); a relaunch never exceeds a fresh launch of the caller's profile. |
 | I10 | No host-side flatnix component runs a program the caller names. Host code runs only fixed store paths: the launcher's bwrap, the proxy, and (pass-through, non-flatnix callers only) the configured real `flatpak`. The caller's argv runs only inside a sub-instance. |
 | I11 | Caller data never reaches a host process's environment, an option position of any command line, or a host path lookup that is not confined by `RESOLVE_IN_ROOT`/`RESOLVE_BENEATH` and `O_NOFOLLOW`. |
-| I12 | Spawn fails closed: a failed check means no sub-instance and exit 125 (request) or 126 (setup). There is no fallback to broader permissions, to the real flatpak for a flatnix caller, or to unsandboxed execution. |
+| I12 | Spawn fails closed: a failed check means no sub-instance and exit 125 (request) or 126 (setup); for `spawn = none` the D-Bus proxy refuses the call before that (§5.1). There is no fallback to broader permissions, to the real flatpak for a flatnix caller, or to unsandboxed execution. |
 | I13 | Callers that are not flatnix instances are passed to the real flatpak with argv, envp and fds unchanged, or refused when none is configured. |
 | I14 | A sub-instance never gets a D-Bus connection, a Wayland or X11 socket, a device or a filesystem that its caller does not have, and never the caller's identity files: the launcher writes its own `/.flatpak-info` (with `sandbox=true` in sandbox mode) like any other (I1-I3 hold for it). |
 
@@ -1623,6 +1655,7 @@ test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
 
 | attack | prevented by |
 |---|---|
+| reach flatpak-portal's Spawn handler or `flatnix-spawn` from an app without Spawn access | the D-Bus proxy refuses `Spawn` and `SpawnSignal` for `spawn = none` (§5.1); a grant or app ID that would cover the portal's name is lowered or refused; `flatnix-spawn` checks the access again from the record |
 | impersonate another app's instance | the instance comes from the portal's proxy lookup (I2/I3); flatnix re-checks lock, info, record, pidfd and `/proc/<pid>/root/.flatpak-info` (§3.1) |
 | make a real Flatpak call look like flatnix (or the reverse) | both markers required; info must carry `flatnix-version`; a record must exist; mismatches are refused, not passed through (§3.1, §4.1) |
 | get more than the caller has via flags | §5.2 intersection with the record; the seccomp variant only narrows; tests compare probes |
@@ -1700,8 +1733,14 @@ service file) check it in standalone Home Manager (§12).
 
 <!-- Test code cites these item numbers ("10.2 item 11"): do not renumber. -->
 
-1. `spawn = none`: every Spawn yields `SpawnExited` with 125, and no new
-   instance directory appears.
+1. `spawn = none`: `Spawn` and `SpawnSignal` fail with the proxy's own
+   `AccessDenied` (no pid, so flatpak-portal never started
+   `flatnix-spawn`), and no sub-sandbox record appears. The portal's
+   `version` property is readable, and the proxy lets
+   `CreateUpdateMonitor` through to flatpak-portal. The same
+   `SpawnSignal` from the `spawn = sandbox` app reaches flatpak-portal. A
+   relaunch from the `sandbox` app exits 125 with an error naming
+   `spawn = "all"`.
 2. Sandbox mode: the sub-instance passes the common sandbox checks. It has
    `[Instance] sandbox=true` and its own instance, no network, an empty
    `$HOME`, no `~/.var/app`, no granted filesystem, no bus and no sockets
@@ -2233,7 +2272,8 @@ Steam (§7.5, §7.8):
   Flathub entry through the usual layers (`flathub:com.valvesoftware.Steam`,
   `nix-fhs:multiarch`). `options.spawn = "all"` comes from your
   `apps.steam.spawn` (§5.1). The builder has no per-app value, so without
-  it Steam gets the default `none` and its Spawn requests exit 125. Steam
+  it Steam gets the default `none` and the D-Bus proxy refuses its Spawn
+  requests with `AccessDenied`. Steam
   needs no `nix-overrides.json` entry.
 * Steam's two `extraBwrapArgs` are dropped and reported (`CHECK`); flatnix
   keeps no list of known options (§7.4).

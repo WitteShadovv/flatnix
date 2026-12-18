@@ -59,7 +59,9 @@ in `users.users.alice.packages` gets the strict profile, the synthesized
 `org.flatnix.swayimg` ID and a hidden alias. The `--print-bwrap-args` output
 of both profiles goes through a full bwrap option parser (argument counts
 for every bwrap 0.13 option; unknown options fail) and `check_bwrap_argv`
-(I3-I6): seccomp, `--unshare-user --disable-userns`, `/.flatpak-info` as
+(I3-I6): seccomp (Flatpak's filter through `--seccomp`, or with
+`hardening.ioUring = "deny"` it and the stacked filter through two
+`--add-seccomp-fd`), `--unshare-user --disable-userns`, `/.flatpak-info` as
 `--perms 0600 --file` + `--ro-bind-data`, two `--lock-file`, the instance
 dir only as `--ro-bind`, `--remount-ro /` as the last mount operation (only
 `--setenv` follows), exact `FLATPAK_ID`; no bind (including `--bind-fd`)
@@ -76,7 +78,13 @@ with `/run/host/root/nix` hidden; the strict profile must `--unshare-net`
 and `--tmpfs $HOME`. Also checks `/etc/flatnix/host.json` (roots only from
 §6.4 host paths or `extraHostClosureRoots`, which the test sets and which
 must be listed; closure files equal `nix-store -qR`) and
-`system.build.flatnixReport`.
+`system.build.flatnixReport`. `hardening.ioUring = "deny"`
+([security-tradeoffs.md 1.5](../../docs/security-tradeoffs.md#15-io_uring-hardeningiouring))
+is set for `gnome-text-editor` (its dry run stacks the second filter,
+`swayimg`'s does not) and for a CLI sandbox that runs
+`seccomp/tests/probe.py`: it starts under both filters, io_uring returns
+`ENOSYS` and `socket(AF_ALG)` is still refused; the report has the
+`NOTE` for both and not for `swayimg`.
 
 Escape and integration regressions: a GUI package's user unit with an inline
 `/bin/sh -c` command and a `default.target.wants` link does not run at
@@ -1018,7 +1026,10 @@ profile plus network, pulseaudio, `devel`, `~/spawnrw`, `~/spawnshared:ro`,
 `spawn = "sandbox"`.
 
 Checks: a host process gets "only works in a flatpak"; an app with the
-default `spawn = none` gets `SpawnExited` 125; a `SANDBOX\|NO_NETWORK`
+default `spawn = none` gets the proxy's own `AccessDenied` for `Spawn` and
+`SpawnSignal` (no pid, no sub-sandbox record) while the portal's `version`
+property stays readable and the proxy lets `CreateUpdateMonitor` through, and the `spawn = sandbox`
+app's `SpawnSignal` reaches flatpak-portal; a `SANDBOX\|NO_NETWORK`
 sub-sandbox has its own instance with `sandbox=true` and no `instance-path`,
 only `lo`, an empty `$HOME`, no `~/.var/app`, granted dirs,
 `/run/flatpak/doc`, bus socket or `WAYLAND_DISPLAY`, seccomp mode 2 with
@@ -1491,7 +1502,8 @@ nix build -L --impure --expr '
 
 Every test above runs against the module and launcher in this tree, with
 no instrumented copies. CI (`.github/workflows/ci.yml`) runs them in the
-groups of `ci-groups.json` against nixos-unstable and nixos-26.11, and
+groups of `ci-groups.json` against nixos-unstable and nixos-26.11
+(nixos-unstable only in pull requests into `development`), and
 `just hygiene` checks that every `vm-*` check is in exactly one group
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#ci)).
 
@@ -1602,3 +1614,13 @@ sandboxed Steam, check these on a real machine with
 8. A game with the launch option `gamescope -- %command%` opens inside
    gamescope's window (docs/spawn.md §5.12 B). This needs Steam's
    `shared=network`, which Flathub grants.
+9. A library under your home that no unsandboxed Steam uses works
+   through a grant of its folder only, for example `apps.steam.permissions =
+   [ "--filesystem=~/.local/share/Steam/steamapps" ]`, without granting
+   the host's whole `~/.local/share/Steam`. The sandboxed Steam installs
+   Proton and the Steam Linux Runtime into that library, so do not test
+   this with a library an unsandboxed Steam still uses
+   (docs/security-tradeoffs.md 7.2).
+10. Steam and a game still work with
+    `apps.steam.permissions = [ "--disallow=devel" ]`. Untested: until this
+    passes, the documentation does not recommend removing `devel`.
