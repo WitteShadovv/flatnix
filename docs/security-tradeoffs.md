@@ -340,8 +340,8 @@ Options are under `security.flatnix`.
   process in the sandbox can use it, a 64-bit-only one included, and so
   reach socket families that the default filter blocks, as a Flathub app
   with `multiarch` does. It can also call `modify_ldt` and edit its own
-  local descriptor table, kernel code with a history of information
-  leaks. For a package that runs no 32-bit code, the grant only adds
+  local descriptor table, a kernel interface that every other Flatpak
+  filter blocks. For a package that runs no 32-bit code, the grant only adds
   kernel attack surface. The other way round, a 32-bit program that runs
   without the filter crashes.
 - **Default.** The filter is on when a layer above grants it and no later
@@ -354,7 +354,7 @@ Options are under `security.flatnix`.
   When the filter is off for a package that is not in FHS mode, the build
   looks for dynamically linked 32-bit programs in what the app runs: its
   programs, the programs their wrappers start, and every ELF file of those
-  programs' own packages, within the same file and byte budget as the
+  programs' own packages, within the same file and depth bounds as the
   other program scans. It counts 32-bit ELF programs (`ET_EXEC` or
   `ET_DYN`) for the 32-bit half of the host architecture (i386 on x86_64,
   32-bit Arm on aarch64) that have a program interpreter. Statically
