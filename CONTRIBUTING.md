@@ -85,6 +85,7 @@ If that branch does not exist it uses `origin/main`, and
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
 | `tests/apps/` | `unit-apps`, `json-lint` |
+| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/tests/` | `unit-scripts` |
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
@@ -92,12 +93,13 @@ If that branch does not exist it uses `origin/main`, and
 | `.github/` | `actions-lint` (actionlint, zizmor) |
 | `zypak/` | `flake-eval-all` (its patches are read at evaluation) |
 | `scripts/flake-eval` | `sh-lint`, `flake-eval-all` |
-| Markdown, licences, the probe's reference captures, dotfiles | nothing more |
+| Markdown (`changelog.d/` too), licences, the probe's reference captures, dotfiles | nothing more |
 | `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check`, because they change the tools or the checks |
 | any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
 
-`hygiene` always runs: file hygiene, and a check that every VM test is in
-exactly one CI group. A renamed file counts under both its old and its new
+`hygiene` always runs: file hygiene, the links between the files, the
+changelog fragments, and a check that every VM test is in exactly one CI
+group. A renamed file counts under both its old and its new
 path.
 
 This is a trade-off. A push that only touches `docs/` takes seconds instead
@@ -327,7 +329,7 @@ the file on the chosen branch is the one that runs.
 ### Documentation-only pull requests
 
 When a pull request into `development` or `main` changes only Markdown
-files at the top level or under `docs/`, CI runs only `changes` and `lint`
+files at the top level, under `docs/` or under `changelog.d/`, CI runs only `changes` and `lint`
 and skips the builds and VM tests. `ci-result` accepts those skips and no
 others. `docs/examples/` is excluded, because the profile-schema check and
 the launcher's tests read it. The rule is in
@@ -367,8 +369,40 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 - The body says what changed and why, and which test shows that it works.
 
 `git commit` without `-m` opens the template (`.gitmessage`). For a change
-that users would notice, add a line to the `[Unreleased]` section of
-[`CHANGELOG.md`](CHANGELOG.md).
+that users would notice, add a changelog fragment ([Changelog](#changelog)).
+
+## Changelog
+
+[`CHANGELOG.md`](CHANGELOG.md) is not edited by pull requests: two pull
+requests that both add a line there conflict when the second is merged.
+Each pull request adds a file of its own to `changelog.d/` instead:
+
+```text
+changelog.d/<name>.<type>.md
+```
+
+- `<name>`: the branch or the pull request number, in lower-case letters,
+  digits and single hyphens (`allow-userns`, `128`).
+- `<type>`: the section of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+  the entry belongs to: `added`, `changed`, `deprecated`, `removed`,
+  `fixed` or `security`.
+- The file holds Markdown list items, written as they will read in
+  `CHANGELOG.md`. To put them under a subsection of that type (such as
+  `Steam` under `Added`), start the file with a `#### Steam` line.
+
+```markdown
+#### Steam
+
+- What changed, as users will read it, with a link to its documentation
+  ([docs/configuration.md](docs/configuration.md)).
+```
+
+Write links as seen from the top of the repository, where `CHANGELOG.md`
+is. `just hygiene` checks the names and the contents of the fragments
+(`scripts/changelog.py check`). Before a release, `just changelog` folds
+every fragment into the `[Unreleased]` section of `CHANGELOG.md`, in file
+name order, and deletes it; `just changelog --dry-run` prints the result
+without changing anything. The section is then renamed for the release.
 
 ## Tests
 
@@ -398,11 +432,23 @@ that users would notice, add a line to the `[Unreleased]` section of
   `docs/security-tradeoffs.md`). Code comments, option descriptions and
   error messages cite them by number. When you change a heading's text,
   update every link to its anchor.
+- `just hygiene` checks the links (`scripts/check-md-links.py`): every
+  relative link in a Markdown file and its anchor, every repository path
+  with an anchor in code, comments and messages
+  (`docs/cli-sandbox.md#<anchor>`), and every section number cited after
+  `security-tradeoffs.md`. Anchors are the ones GitHub makes from the
+  headings.
 - Copy report lines and error messages exactly as the code prints them,
   and update the docs in the same commit when the code changes them.
 - Every security trade-off has one entry in
   [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md); other pages
-  link to it.
+  link to it. That page is the introduction, the contents and the
+  quick-reference table; each numbered section is a file of its own under
+  `docs/security-tradeoffs/` (`01-kernel-surface.md`, ...), so that pull
+  requests that change different sections do not conflict. A new entry
+  goes into its section's file, with a line in the contents and, if it has
+  a default you can change, a row in the "At a glance" table. Code and
+  messages cite an entry as `docs/security-tradeoffs.md 2.3`.
 - Use British spelling (behaviour, sanitise, licence as a noun).
 
 ## Repository layout
@@ -422,10 +468,11 @@ zypak/                  zypak with flatnix's patches, for Chromium and Electron 
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
-scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group)
+scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 nix/fuzzshell.nix       the fuzzing shell (nix develop .#fuzz: cargo-fuzz, GLib)
-docs/                   design documents, the profile schema, security trade-offs
+docs/                   design documents, the profile schema, security trade-offs (docs/security-tradeoffs/)
+changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.md, "Changelog")
 ```
 
 ## Code and licence
