@@ -36,6 +36,17 @@ impl Access {
             _ => None,
         }
     }
+
+    /// The profile's `options.spawn`; absent means `none`
+    /// (profile-schema.md). The instance record and the session-bus
+    /// proxy both take it from here.
+    pub fn of_profile(p: &crate::profile::Profile) -> Access {
+        p.options
+            .spawn
+            .as_deref()
+            .and_then(Access::parse)
+            .unwrap_or(Access::None)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

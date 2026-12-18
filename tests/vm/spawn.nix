@@ -15,9 +15,13 @@
 #     run-environ names the instance;
 #   * a host process (no sandbox, no proxy) cannot use Spawn;
 #   * the default spawn access is none (the second app has no
-#     apps.<name>.spawn): every request exits 125; the caller has
-#     apps.<name>.spawn = "sandbox", which cannot relaunch, and its error
-#     says that relaunches need spawn = "all";
+#     apps.<name>.spawn): the session-bus proxy answers Spawn and
+#     SpawnSignal with AccessDenied, so neither flatpak-portal nor
+#     flatnix-spawn sees the request, while the portal's version property
+#     stays readable and the proxy lets CreateUpdateMonitor through; the
+#     caller has
+#     apps.<name>.spawn = "sandbox", which cannot relaunch: flatnix-spawn
+#     exits 125, and its error says that relaunches need spawn = "all";
 #   * sandbox mode: /.flatpak-info sandbox=true and an own instance, no
 #     network (NO_NETWORK), empty $HOME, no ~/.var/app, no granted
 #     filesystem, no D-Bus, no sockets unless asked, seccomp applied and
@@ -444,10 +448,33 @@ in
               "\"b'/'\" \"[b'/run/current-system/sw/bin/true']\" '{}' '{}' 4 '{}' 2>&1"))
           check(st != 0 and "only works in a flatpak" in out, f"host Spawn: {st} {out}")
 
-      with subtest("spawn = none: refused with 125; spawn = sandbox cannot relaunch"):
-          c = one({"argv": [NPROBE, "none", "exit", "0"], "flags": SANDBOX | NO_NETWORK}, NCLIENT)
-          check(c["status"] == 125 << 8, f"spawn=none -> {c}")
-          check(c["probe"] is None, "payload ran for spawn=none")
+      # xdg-dbus-proxy's own refusal: AccessDenied whose message is the
+      # error name (flatpak-portal's errors carry a text)
+      DENIED = "org.freedesktop.DBus.Error.AccessDenied"
+
+      def proxy_denied(err) -> bool:
+          return bool(err) and err.strip().endswith(f"{DENIED}: {DENIED}")
+
+      with subtest("spawn = none: the proxy refuses Spawn and SpawnSignal; spawn = sandbox cannot relaunch"):
+          rep = spawn({"argv": [NPROBE, "none", "exit", "0"], "flags": SANDBOX | NO_NETWORK,
+                       "version": True, "update_monitor": True, "raw_signal": [1, 15]}, NCLIENT)
+          c, x = rep["calls"][0], rep["extra"]
+          # refused before flatpak-portal: no pid, so flatnix-spawn never ran
+          check(proxy_denied(c["error"]) and c["pid"] is None, f"spawn=none Spawn not refused by the proxy: {c}")
+          check(c["status"] is None and c["probe"] is None, f"payload ran for spawn=none: {c}")
+          check(proxy_denied(x["raw_signal"]["error"]), f"spawn=none SpawnSignal not refused by the proxy: {x}")
+          # the rest of the Flatpak portal stays reachable: the version probe
+          # (zypak, pressure-vessel) and the update monitor (not denied by
+          # the proxy; what flatpak-portal answers is not checked here)
+          check(x["version"]["error"] is None and isinstance((x["version"]["ok"] or [None])[0], int),
+                f"spawn=none lost the Flatpak portal's version property: {x}")
+          check(not proxy_denied(x["update_monitor"]["error"]), f"spawn=none: the proxy denied CreateUpdateMonitor: {x}")
+          subs = sh(f"grep -l '\"sub-sandbox\"' /run/user/{UID}/.flatnix/instances/*.json 2>/dev/null || true").split()
+          check(subs == [], f"spawn=none left a sub-sandbox record: {subs}")
+          # the same SpawnSignal from a spawn = sandbox app reaches
+          # flatpak-portal, which does not know the pid
+          x = spawn({"raw_signal": [1, 15]})["extra"]
+          check("UnixProcessIdUnknown" in (x["raw_signal"]["error"] or ""), f"spawn=sandbox SpawnSignal: {x}")
           # relaunch (no SANDBOX) needs spawn = all; this caller has sandbox
           c = one({"argv": [PROBE, "relaunch", "exit", "0"], "flags": NO_NETWORK})
           check(c["status"] == 125 << 8 and c["probe"] is None, f"spawn=sandbox relaunch -> {c}")

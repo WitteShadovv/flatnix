@@ -350,7 +350,10 @@ Spawn has two kinds of request:
 The default access is `none`, set by `spawn.defaultAccess`. Flatpak allows
 both kinds to every app. flatnix does not, because Flatpak has no
 permission for Spawn, so nothing in an app's metadata says whether it needs
-it. A refused request exits 125, and the error of a refused relaunch names
+it. An app with `none` cannot call Spawn at all: the D-Bus proxy answers
+with `org.freedesktop.DBus.Error.AccessDenied`, and that error in an app's
+output means it needs `apps.<name>.spawn`. An app with `sandbox` that asks
+for a relaunch gets exit status 125, with an error that names
 `spawn = "all"`.
 
 Grant Spawn per app. The report marks every app with
