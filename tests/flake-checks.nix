@@ -644,6 +644,8 @@ in
       && lib.hasInfix "services.openssh.settings.X11Forwarding = true" (builtins.head ssh)
       && lib.hasInfix "127.0.0.1:6010" (builtins.head ssh)
       && lib.hasInfix "warnHostX11Exposure = false" (builtins.head ssh)
+      # the build cannot see the running host: point at the launch-time check
+      && lib.hasInfix "The launcher warns at start" (builtins.head ssh)
       && !(lib.hasInfix "xserverArgs" (builtins.head ssh))
     ) "eval-host-x11-tcp: X11Forwarding: ${toString ssh}";
     assert lib.assertMsg (
