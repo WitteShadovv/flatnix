@@ -596,19 +596,46 @@ in
           displayManager.xserverArgs = args;
         };
       };
+      # Xorg applies -listen and -nolisten in order, the last one wins. The
+      # user's xserverArgs come before NixOS's own "-nolisten tcp", which
+      # enableTCP = true drops.
+      xorgTcp = args: {
+        imports = [ (xorg args) ];
+        services.xserver.enableTCP = true;
+      };
       ssh = x11Warnings sshd;
-      listen = x11Warnings (xorg [ "-listen tcp" ]);
+      listen = x11Warnings (xorgTcp [ "-listen tcp" ]);
+      # after NixOS's "-nolisten tcp"
+      listenAfter = x11Warnings {
+        imports = [ (xorg [ ]) ];
+        services.xserver.displayManager.xserverArgs = lib.mkAfter [ "-listen tcp" ];
+      };
       # two list elements, and the inet transport
-      listenSplit = x11Warnings (xorg [
+      listenSplit = x11Warnings (xorgTcp [
         "-listen"
         "inet6"
       ]);
       both = x11Warnings {
         imports = [
           sshd
-          (xorg [ "-listen tcp" ])
+          (xorgTcp [ "-listen tcp" ])
         ];
       };
+      # "tcp" is inet and inet6: inet stays on
+      listenInet = x11Warnings (xorgTcp [
+        "-nolisten tcp"
+        "-listen inet"
+      ]);
+      # cli sandboxes alone (enable = false) share the network too
+      cliOnly =
+        lib.filter (lib.hasInfix "X11 is reachable over TCP")
+          (mkSystem {
+            imports = [ sshd ];
+            security.flatnix.cli.tool = {
+              package = pkgs.writeShellScriptBin "flatnix-evaltool" "echo tool";
+              network = true;
+            };
+          }).config.warnings;
       quiet = {
         # Xorg without -listen ("-nolisten tcp" is the NixOS default)
         xorgDefault = x11Warnings (xorg [ ]);
@@ -619,6 +646,17 @@ in
         };
         # -listen for another transport
         listenUnix = x11Warnings (xorg [ "-listen unix" ]);
+        # NixOS's later "-nolisten tcp" wins: Xorg does not listen
+        listenOnly = x11Warnings (xorg [ "-listen tcp" ]);
+        # a later -nolisten wins
+        listenThenNolisten = x11Warnings (xorgTcp [
+          "-listen tcp"
+          "-nolisten tcp"
+        ]);
+        # xserverArgs without services.xserver.enable start no X server
+        xorgOff = x11Warnings {
+          services.xserver.displayManager.xserverArgs = [ "-listen tcp" ];
+        };
         # X11Forwarding without sshd
         sshdOff = x11Warnings {
           services.openssh.settings.X11Forwarding = true;
@@ -656,6 +694,15 @@ in
     assert lib.assertMsg (
       builtins.length listenSplit == 1
     ) "eval-host-x11-tcp: [ \"-listen\" \"inet6\" ]: ${toString listenSplit}";
+    assert lib.assertMsg (
+      builtins.length listenAfter == 1
+    ) "eval-host-x11-tcp: mkAfter [ \"-listen tcp\" ]: ${toString listenAfter}";
+    assert lib.assertMsg (
+      builtins.length listenInet == 1
+    ) "eval-host-x11-tcp: [ \"-nolisten tcp\" \"-listen inet\" ]: ${toString listenInet}";
+    assert lib.assertMsg (
+      builtins.length cliOnly == 1
+    ) "eval-host-x11-tcp: cli sandboxes only: ${toString cliOnly}";
     assert lib.assertMsg (
       builtins.length both == 1
       && lib.hasInfix "X11Forwarding = true" (builtins.head both)

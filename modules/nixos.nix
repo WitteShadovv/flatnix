@@ -260,24 +260,50 @@ let
 
   # Host options that make X11 reachable over TCP (docs/security-tradeoffs.md
   # 2.2): sandboxed apps with the network reach it under every `x11` mode.
-  # Not `services.xserver.enableTCP`: it only drops "-nolisten tcp", and
-  # Xorg 1.17 and later do not listen on TCP without "-listen tcp". Not
-  # `programs.ssh.forwardX11`: an ssh client opens no listener on this host.
+  # Xorg applies -listen and -nolisten in order, the last one per transport
+  # wins, and "tcp" stands for inet and inet6. Without "-listen", Xorg 1.17
+  # and later do not listen on TCP, so `services.xserver.enableTCP` (it only
+  # drops "-nolisten tcp") opens no listener. xserver.nix puts that
+  # "-nolisten tcp" after the user's arguments, so "-listen tcp" needs
+  # enableTCP or lib.mkAfter. Not `programs.ssh.forwardX11`: an ssh client
+  # opens no listener on this host.
   xserverListensTcp =
     let
       words = lib.filter (w: lib.isString w && w != "") (
         builtins.split "[[:space:]]+" (toString config.services.xserver.displayManager.xserverArgs)
       );
+      step =
+        st: i:
+        let
+          flag = builtins.elemAt words i;
+          t = builtins.elemAt words (i + 1);
+          ts =
+            if t == "tcp" then
+              [
+                "inet"
+                "inet6"
+              ]
+            else
+              lib.optional (lib.elem t [
+                "inet"
+                "inet6"
+              ]) t;
+        in
+        if
+          lib.elem flag [
+            "-listen"
+            "-nolisten"
+          ]
+        then
+          st // lib.genAttrs ts (_: flag == "-listen")
+        else
+          st;
+      last = lib.foldl' step {
+        inet = false;
+        inet6 = false;
+      } (lib.range 0 (builtins.length words - 2));
     in
-    lib.any (
-      i:
-      builtins.elemAt words i == "-listen"
-      && lib.elem (builtins.elemAt words (i + 1)) [
-        "tcp"
-        "inet"
-        "inet6"
-      ]
-    ) (lib.range 0 (builtins.length words - 2));
+    last.inet || last.inet6;
   hostX11Tcp =
     lib.optional (
       config.services.openssh.enable && config.services.openssh.settings.X11Forwarding == true
@@ -384,8 +410,8 @@ in
     })
 
     # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
-    # Also for Home Manager users' apps on this host.
-    (mkIf ((cfg.enable || hmEnabled) && cfg.warnHostX11Exposure && hostX11Tcp != [ ]) {
+    # Also for Home Manager users' apps and cli sandboxes on this host.
+    (mkIf ((cfg.enable || hmEnabled || cliEnabled) && cfg.warnHostX11Exposure && hostX11Tcp != [ ]) {
       warnings = [
         ''
           security.flatnix: X11 is reachable over TCP on this host:
@@ -400,9 +426,10 @@ in
           The launcher warns at start when it finds a listener on TCP ports
           6000-6063.${lib.optionalString sshForwardsX11 ''
 
-            With X11Forwarding, sshd listens on 127.0.0.1:6010 and up while a
-            forwarded session is open. The display behind it is the ssh
-            client's, and its cookie is in ~/.Xauthority on this host.''}
+            With X11Forwarding, sshd listens on 127.0.0.1:6010 and up (on all
+            addresses with X11UseLocalhost = no) while a forwarded session is
+            open. The display behind it is the ssh client's, and its cookie
+            is in ~/.Xauthority on this host.''}
           See docs/security-tradeoffs.md 2.2. Set
           `security.flatnix.warnHostX11Exposure = false` to silence this warning.
         ''

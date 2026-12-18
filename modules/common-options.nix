@@ -1983,8 +1983,12 @@ in
         every `x11` mode: `services.openssh.settings.X11Forwarding = true`
         with `services.openssh.enable`, or `-listen tcp` in
         `services.xserver.displayManager.xserverArgs` with
-        `services.xserver.enable`. `services.xserver.enableTCP` alone opens
-        no listener and does not warn. `false` silences this warning only:
+        `services.xserver.enable`. Xorg reads them in order and a later
+        `-nolisten tcp` turns it off; NixOS adds one after the user's
+        arguments unless `services.xserver.enableTCP = true`, so neither
+        option alone opens a listener or warns. It warns when flatnix wraps
+        GUI apps, Home Manager users' apps or cli sandboxes. `false`
+        silences this warning only:
         the report still marks the apps that could use such a display, and
         the launcher still warns at start when it finds a listener on TCP
         ports 6000 to 6063. Home Manager cannot see these host options and
