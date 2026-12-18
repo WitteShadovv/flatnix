@@ -41,7 +41,7 @@ from .context import (
     x11_fallback_applies,
     x11_grants,
 )
-from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
+from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
 
 # Profile options.spawn values (docs/spawn.md 5.1). The value comes only
 # from apps.<name>.spawn or the global default, never from the app ID: Flatpak
@@ -74,9 +74,14 @@ UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
 # Code that unsandboxed host programs load or source from every profile:
 # shell start-up and completion scripts, toolkit/media/audio plugin
 # directories, desktop-shell extensions, PKCS#11 modules, input-method
-# components, systemd user generators. Flatpak exports none of these; for a
-# sandboxed group they are removed from the wrapper (the app itself runs from
-# its original store paths and keeps them).
+# components, systemd user generators, Vulkan layers and drivers (the
+# Vulkan loader reads their manifests from XDG_DATA_DIRS and
+# XDG_CONFIG_DIRS and loads the library they name into every Vulkan
+# program), the same for OpenXR API layers, KWin scripts and effects,
+# Plasma packages, Nemo's actions, search helpers and extensions, Cinnamon
+# applets, desklets and extensions. Flatpak exports none of these; for a
+# sandboxed group they are removed from the wrapper (the app itself runs
+# from its original store paths and keeps them).
 HOST_LOADED_TREES = (
     "share/fish",
     "share/bash-completion",
@@ -111,6 +116,20 @@ HOST_LOADED_TREES = (
     "lib/systemd/user-environment-generators",
     "lib/environment.d",
     "share/environment.d",
+    "share/vulkan/implicit_layer.d",
+    "share/vulkan/explicit_layer.d",
+    "share/vulkan/icd.d",
+    "etc/xdg/vulkan",
+    "share/kwin",
+    "share/kwin-wayland",
+    "share/kwin-x11",
+    "share/plasma",
+    "share/openxr/1/api_layers",
+    "etc/xdg/openxr",
+    "share/nemo",
+    "share/nemo-python",
+    "lib/nemo",
+    "share/cinnamon",
 )
 # Prefixes of further host-loaded trees (Qt plugins: lib/qt-5.15.x, lib/qt-6).
 HOST_LOADED_PREFIXES = ("lib/qt-",)
@@ -189,16 +208,44 @@ MANIFEST_REL = "nix-support/flatnix-manifest.json"
 LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run\Z")
 LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n\Z')
 # Other files through which host programs start an app's executables
-# (architecture.md 5.5 only names desktop/D-Bus/systemd/autostart).
-# Key-file based: rewritten through the launcher (file forwarding), or
-# removed when the command cannot be attributed to a sandboxed group.
+# (architecture.md 5.4.1): file-manager service menus and actions,
+# contractor, kglobalaccel components (kglobalacceld runs their Exec on a
+# global shortcut). Key-file based: a sandboxed package's file keeps the
+# keys of its format (exports.LAUNCH_FORMATS) and only the actions that
+# start the app, rewritten through the launcher (file forwarding); it is
+# removed when no action is left (rewrite_launchfile).
 EXTRA_KEYFILE_DIRS = (
     ("share/kio/servicemenus", ".desktop"),
     ("share/kservices5/ServiceMenus", ".desktop"),
     ("share/kservices6/ServiceMenus", ".desktop"),
     ("share/file-manager/actions", ".desktop"),
     ("share/contractor", ".contract"),
+    ("share/kglobalaccel", ".desktop"),
 )
+# KIO also reads the top level of share/kservices5: a *.desktop file there
+# whose ServiceTypes name KonqPopupMenu/Plugin is a service menu (the KF5
+# layout). The other KF5 service files there are no launch points.
+KIO_KF5_MENU_DIR = "share/kservices5"
+KIO_KF5_MENU_RE = re.compile(
+    r"(?mi)^[ \t]*(?:X-KDE-)?ServiceTypes[ \t]*(?:\[[^\]\n]*\][ \t]*)*=.*KonqPopupMenu/Plugin"
+)
+# the exports.LAUNCH_FORMATS entry of each EXTRA_KEYFILE_DIRS directory
+# (and of KIO_KF5_MENU_DIR)
+EXTRA_KEYFILE_FORMATS = {
+    "share/kio/servicemenus": "kio",
+    "share/kservices5/ServiceMenus": "kio",
+    "share/kservices6/ServiceMenus": "kio",
+    KIO_KF5_MENU_DIR: "kio",
+    "share/file-manager/actions": "fma",
+    "share/contractor": "contractor",
+    "share/kglobalaccel": "desktop",
+}
+# Trees of a sandboxed group's wrapper in which no link may point outside
+# the store (plan_outside_links): host programs read launch points, exports
+# and units there, and what is outside the store is decided after the
+# build, e.g. by the app, which can write $XDG_RUNTIME_DIR/app/<appId>.
+OUTSIDE_LINK_TREES = ("bin", "sbin", "etc", "lib", "share")
+OUTSIDE_LINK_DEPTH = 8
 # share/thumbnailers/*.thumbnailer is left to the sweep: a thumbnailer whose
 # Exec names a sandboxed group's store path is removed (Flatpak does not
 # export thumbnailers either; host thumbnailers run them inside their own
@@ -477,6 +524,23 @@ def mentions(text, roots):
         if p in roots:
             return True
     return False
+
+
+def _leaves_store(p):
+    """True if `p` is a link that leaves the store on any hop: a link
+    through /run/... counts even where that leads back into the store at
+    build time."""
+    cur = p
+    for _ in range(40):
+        if not os.path.islink(cur):
+            return cur != p and store_root(os.path.realpath(cur)) is None
+        t = os.readlink(cur)
+        if not t.startswith("/"):
+            t = os.path.join(os.path.realpath(os.path.dirname(cur)), t)
+        cur = os.path.normpath(t)
+        if store_root(cur) is None:
+            return True
+    return True
 
 
 def is_executable_file(path):
@@ -884,10 +948,21 @@ class Plan:
                     if os.path.relpath(dirpath, xdir).count("/") > 3:
                         dirnames[:] = []
                     for fn in sorted(filenames):
-                        if fn.endswith(suffix):
+                        # KIO's file filter ignores case
+                        if fn.lower().endswith(suffix):
                             rel = os.path.relpath(os.path.join(dirpath, fn), root)
                             it = Item("launchfile", o, rel, root)
                             self.items.append(it)
+            for fn in self._listdir(os.path.join(root, KIO_KF5_MENU_DIR)):
+                p = os.path.join(root, KIO_KF5_MENU_DIR, fn)
+                if fn.lower().endswith(".desktop") and os.path.isfile(p):
+                    try:
+                        with open(p, "rb") as f:
+                            head = f.read(SWEEP_MAX).decode("utf-8", "replace")
+                    except OSError:
+                        continue
+                    if KIO_KF5_MENU_RE.search(head):
+                        self.items.append(Item("launchfile", o, KIO_KF5_MENU_DIR + "/" + fn, root))
             for md in ("share/metainfo", "share/appdata"):
                 for fn in self._listdir(os.path.join(root, md)):
                     if fn.endswith(".xml"):
@@ -1326,10 +1401,10 @@ class Plan:
                     owner_group[o] for o in sorted(it.exec_owners, key=str) if o in owner_group
                 ]
                 g = cands[0] if cands else owner_group.get(it.owner)
-                if g is None and it.owner == SELF and it.exec_owners & {SELF}:
-                    g = self_group()
                 if g is None:
-                    continue
+                    # the package's own file, a link into a store path no
+                    # group claims included: sanitised (fail closed)
+                    g = self_group()
                 it.group = g
                 g.launchfiles.append(it)
             elif it.kind == "metainfo":
@@ -3308,32 +3383,13 @@ class Plan:
                     alias.set(de, "X-Flatpak", g.app_id)
                     self.add_write(it.output, "share/applications/" + g.alias, alias.to_text())
 
-            # other launch points (file-manager service menus, contractor)
-            for it in g.launchfiles:
-                try:
-                    kf = self.rewrite_launchfile(g, it)
-                except (ExecParseError, BuildError) as e:
-                    kf = None
-                    why = str(e)
-                else:
-                    why = f"no Exec could be attributed to {g.app_id}"
-                if kf is None:
-                    log(f"{it.rel}: removing launch file: {why}")
-                    self.add_remove(it.output, it.rel)
-                    g.dropped.append(
-                        {
-                            "kind": "other",
-                            "value": it.rel,
-                            "reason": f"launch file removed: {why}",
-                        }
-                    )
-                elif kf is not False:
-                    self.add_write(it.output, it.rel, kf.to_text())
+            self.plan_launchfiles(g)
         self.plan_exports()
         self.plan_unit_dep_links()
         self.plan_unit_dropin_aliases()
         self.plan_host_loaded()
         self.sweep()
+        self.plan_outside_links()
 
     def group_roots(self, g):
         roots = set(self.owner_paths(g))
@@ -3364,42 +3420,158 @@ class Plan:
                 new.append(a)
         return new
 
+    def plan_launchfiles(self, g):
+        """Other launch points (file-manager service menus and actions,
+        contractor, kglobalaccel)."""
+        for it in g.launchfiles:
+            it.export_notes, it.dropped_actions = [], []
+            try:
+                kf = self.rewrite_launchfile(g, it)
+            except (ExecParseError, BuildError, exports_mod.ExportError) as e:
+                self._export_remove(g, it.output, it.rel, f"launch file removed: {e}")
+                continue
+            if kf is None:
+                why = f"no Exec could be attributed to {g.app_id}"
+                log(f"{it.rel}: removing launch file: {why}")
+                self.add_remove(it.output, it.rel)
+                g.dropped.append(
+                    {
+                        "kind": "other",
+                        "value": it.rel,
+                        "reason": f"launch file removed: {why}",
+                    }
+                )
+                continue
+            for grp in it.dropped_actions:
+                log(f"{it.rel}: removing [{grp}]: Exec does not start {g.app_id}")
+                g.dropped.append(
+                    {
+                        "kind": "other",
+                        "value": f"{it.rel} [{grp}]",
+                        "reason": f"launch action removed: Exec does not start {g.app_id}",
+                    }
+                )
+            if kf is not False:
+                self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, it.export_notes)
+
+    def _launch_exec_ours(self, g, roots, ex, argv):
+        """True if Exec `ex` (parsed: `argv`) starts one of the group's
+        programs."""
+        _prog, tgt = self.exec_target(argv)
+        i0 = env_prog_index(argv)
+        return (
+            (
+                tgt is not None
+                and store_root(os.path.realpath(tgt) if os.path.exists(tgt) else tgt) in roots
+            )
+            or (tgt is not None and self.owner_of(tgt) in g.owners)
+            or mentions(ex, roots)
+            or (i0 is not None and argv[i0] in g.binaries)
+        )
+
     def rewrite_launchfile(self, g, it):
-        """Key files with Exec= run by host programs (Dolphin service menus,
-        file-manager actions, contractor). Exec lines that start one of the
-        group's programs go through the launcher; returns False if nothing
-        refers to the group."""
+        """Key files with Exec= run by host programs (EXTRA_KEYFILE_DIRS).
+
+        A sandboxed package's own file fails closed: it keeps the keys of
+        its format (exports.LAUNCH_FORMATS), every action whose Exec starts
+        one of the group's programs goes through the launcher, every other
+        action is removed (listed in it.dropped_actions), and BuildError is
+        raised when no action is left or the file's own Exec does not start
+        the app.
+
+        A file of a passthrough or excluded member of an aggregate (an app
+        with enable = false whose action starts the group's program) is left
+        as it is but for the actions that start the group's programs;
+        returns False when nothing refers to the group. Every other owner,
+        a foreign store path included, is treated as the sandboxed
+        package's own."""
         if it.kf is None:
             return None
-        kf = KeyFile(it.kf.to_text())
         roots = self.group_roots(g)
-        changed = False
+        owner = self.owner_of(it.path) or SELF
+        if self.owner_excluded(owner) or any(
+            h.passthrough and owner in h.owners for h in self.groups
+        ):
+            kf = KeyFile(it.kf.to_text())
+            changed = False
+            for grp in kf.group_names():
+                ex = kf.get(grp, "Exec")
+                if not ex:
+                    continue
+                argv = parse_exec(ex)
+                if not self._launch_exec_ours(g, roots, ex, argv):
+                    continue
+                kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
+                changed = True
+            for grp in kf.group_names():
+                te = kf.get(grp, "TryExec")
+                if te is not None and mentions(te, roots):
+                    kf.remove(grp, "TryExec")
+                    changed = True
+            return kf if changed else False
+        fmt = next(f for d, f in EXTRA_KEYFILE_FORMATS.items() if it.rel.startswith(d + "/"))
+        spec = exports_mod.LAUNCH_FORMATS[fmt]
+        if it.rel.startswith("share/kglobalaccel/"):
+            # kglobalacceld finds a component by its file name, the first on
+            # XDG_DATA_DIRS: under another app's name, the shortcuts the user
+            # gave that app would start this one
+            name = os.path.basename(it.rel)
+            names = {g.app_id + ".desktop", *(d.desktop_id for d in g.desktops)}
+            if getattr(g, "alias", None):
+                names.add(g.alias)
+            if name not in names:
+                raise BuildError(f"component {name} is not named after a desktop ID of {g.app_id}")
+        text, it.export_notes = exports_mod.sanitise_launchfile(self.read_export(it.path), fmt)
+        kf = KeyFile(text)
+        main, prefix = spec["main"], spec["action_prefix"]
+        started = 0
+        removed = []
         for grp in kf.group_names():
-            ex = kf.get(grp, "Exec")
-            if not ex:
+            if grp == main:
+                if not spec["main_exec"]:
+                    continue
+            elif not (prefix and grp.startswith(prefix)):
                 continue
-            argv = parse_exec(ex)
-            _prog, tgt = self.exec_target(argv)
-            i0 = env_prog_index(argv)
-            ours = (
-                (
-                    tgt is not None
-                    and store_root(os.path.realpath(tgt) if os.path.exists(tgt) else tgt) in roots
-                )
-                or (tgt is not None and self.owner_of(tgt) in g.owners)
-                or mentions(ex, roots)
-                or (i0 is not None and argv[i0] in g.binaries)
-            )
+            ex = kf.get(grp, "Exec")
+            if ex is None:
+                continue
+            try:
+                argv = parse_exec(ex)
+                ours = self._launch_exec_ours(g, roots, ex, argv)
+            except ExecParseError:
+                ours = False
             if not ours:
+                if grp == main:
+                    raise BuildError(f"[{grp}] Exec does not start {g.app_id}")
+                removed.append(grp)
                 continue
             kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
-            changed = True
-        for grp in kf.group_names():
             te = kf.get(grp, "TryExec")
             if te is not None and mentions(te, roots):
                 kf.remove(grp, "TryExec")
-                changed = True
-        return kf if changed else False
+            started += 1
+        for grp in removed:
+            kf.remove_group(grp)
+        if removed and spec["list_key"]:
+            gone = {grp[len(prefix) :] for grp in removed}
+            items = [a for a in kf.get_list(main, spec["list_key"]) if a and a not in gone]
+            kf.set_raw(
+                main,
+                spec["list_key"],
+                "".join(escape(a).replace(";", "\\;") + ";" for a in items),
+            )
+        it.dropped_actions = removed
+        if not started:
+            raise BuildError(f"no action starts {g.app_id}")
+        # Read the result back as a host program would: every Exec left
+        # must start the launcher.
+        check = KeyFile(kf.to_text())
+        for grp in check.group_names():
+            ex = check.get(grp, "Exec")
+            if ex is not None and parse_exec(ex)[:2] != [self.launcher, "--profile"]:
+                raise BuildError(f"[{grp}] Exec does not start the launcher after rewriting")
+        return kf
 
     def rewrite_desktop(self, g, it, exported_names):
         # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is
@@ -3955,6 +4127,52 @@ class Plan:
                 self.swept.append(
                     {"output": o, "file": top, "action": "removed", "appId": g.app_id}
                 )
+
+    def plan_outside_links(self):
+        """Remove every link of a sandboxed group in OUTSIDE_LINK_TREES that
+        points outside the store, the trees themselves included (a link
+        share/kio -> /run/... too). What is there is decided after the build
+        and is never sanitised; host programs would read it from the
+        profile. Links of excluded and passthrough members stay."""
+        if not any(not g.passthrough for g in self.groups):
+            return
+        for o in self.oti:
+            base = self.orig[o]
+            for tree in OUTSIDE_LINK_TREES:
+                top = os.path.join(base, tree)
+                if _leaves_store(top):
+                    self._remove_outside_link(o, tree, top)
+                    continue
+                if not os.path.isdir(top):
+                    continue
+                for dirpath, dirnames, filenames in os.walk(top, followlinks=True):
+                    reld = os.path.relpath(dirpath, base)
+                    deep = reld.count("/") >= OUTSIDE_LINK_DEPTH
+                    keep = []
+                    for fn in sorted(dirnames) + sorted(filenames):
+                        p = os.path.join(dirpath, fn)
+                        if _leaves_store(p):
+                            self._remove_outside_link(o, os.path.join(reld, fn), p)
+                        elif fn in dirnames and not deep:
+                            keep.append(fn)
+                    dirnames[:] = keep
+
+    def _remove_outside_link(self, o, rel, p):
+        owner = self.owner_of(os.path.dirname(p)) or SELF
+        if self.owner_excluded(owner) or any(
+            h.passthrough and owner in h.owners for h in self.groups
+        ):
+            return
+        g = self._live_owner_group(owner) or self._live_owner_group(SELF)
+        if g is None:
+            return
+        why = f"link to {os.readlink(p)}, outside the store"
+        log(f"{rel}: removing {why}")
+        self.tree_removes.setdefault(o, []).append(rel)
+        g.dropped.append({"kind": "other", "value": rel, "reason": "removed: " + why})
+        self.exports.append(
+            {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+        )
 
     def detect_chromium(self):
         """Chromium/Electron apps: their own sandbox needs user namespaces or
