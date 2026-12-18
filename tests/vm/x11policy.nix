@@ -35,7 +35,8 @@
 #     with no socket, or unset while sway listens on wayland-1): wx
 #     still gets X11 (fallback), and the launcher warns that sway's socket
 #     is live; no warning with WAYLAND_DISPLAY set, for x11 = "flatpak"
-#     (debug log only) or with XDG_SESSION_TYPE=x11 (a nested compositor);
+#     (its declared x11 is no fallback, so nothing is scanned) or with
+#     XDG_SESSION_TYPE=x11 (a nested compositor: debug log only);
 #   * XDG_SESSION_TYPE inside names the only display the sandbox has
 #     (architecture.md 6.6 step 6): x11 for xo on the Wayland session, x11
 #     for wx without Wayland (fallback), wayland for wx under a host session
@@ -322,7 +323,8 @@ in
               WARN = "so the app gets X11 instead of Wayland"
               stale = f"WAYLAND_DISPLAY=wayland-vmtest-none names no socket, but {SWAY_WL} is live"
               # unset: has-wayland tests wayland-0, and sway's socket is not
-              # wayland-0 (libwayland's automatic names start at wayland-1)
+              # wayland-0 (libwayland tries wayland-0 first, but sway, like
+              # Hyprland, starts its own search at wayland-1)
               check(SWAY_WL != "wayland-0", "sway listens on wayland-0; the unset case would prove nothing")
               v, err = inside("wx", "env -u WAYLAND_DISPLAY")
               check(x11_ok(v), f"wx (unset WAYLAND_DISPLAY): X11 missing: {v}\n{err}")
