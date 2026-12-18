@@ -169,8 +169,8 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         return Err(Error::setup("refusing a setuid bwrap for sub-sandboxes"));
     }
     let seccomp_name = crate::spawn::policy::sub_seccomp(&g);
-    let seccomp_path = format!("{}/{}.bpf", profile.seccomp.filters_dir, seccomp_name);
-    let seccomp_fd = open_seccomp_filter(&seccomp_path)?;
+    // [+] the caller's options.ioUring: "deny" stacks no-io-uring.bpf here too
+    let seccomp = open_seccomp_filters(profile, &seccomp_name)?;
     let base = instance::instances_dir(&h.real_rt);
     let run_dir = format!("/run/user/{}", h.uid);
 
@@ -349,7 +349,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         add_tz(&mut bw, fhs_mode, &tzdir, &tz);
     }
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
-    bw.add_fd_arg("--seccomp", "seccomp", FdSource::Owned(seccomp_fd), None);
+    seccomp.add_to(&mut bw);
     if shares & SHARED_NETWORK != 0 {
         for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
             if let Some(r) = util::realpath(f) {
@@ -809,6 +809,26 @@ mod tests {
         // a sub-sandbox filter (never userns) is still a subset of it
         assert!(crate::spawn::policy::seccomp_subset("base", &r.seccomp));
         assert!(crate::spawn::policy::seccomp_subset("devel", &r.seccomp));
+    }
+
+    /// A sub-sandbox is built from its caller's profile, so it gets the
+    /// caller's stacked io_uring filter on top of its own Flatpak filter.
+    #[test]
+    fn sub_sandboxes_inherit_io_uring_deny() {
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["ioUring"] = serde_json::json!("deny");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        let g = Grants::default();
+        let name = crate::spawn::policy::sub_seccomp(&g);
+        let (flatpak, stacked) = seccomp_filter_paths(&p, &name);
+        assert_eq!(flatpak, format!("{}/{}.bpf", p.seccomp.filters_dir, name));
+        assert_eq!(
+            stacked,
+            Some(format!("{}/stacked/no-io-uring.bpf", p.seccomp.filters_dir))
+        );
+        // and none when the caller allows io_uring
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(seccomp_filter_paths(&p, &name).1, None);
     }
 
     fn dir_fd(p: &std::path::Path) -> OwnedFd {

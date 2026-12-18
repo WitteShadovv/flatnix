@@ -579,3 +579,67 @@ fn missing_seccomp_filter_fails_closed() {
     // the real filters directory has both
     assert!(PathBuf::from(&filters).join("devel.bpf").is_file());
 }
+
+/// `options.ioUring = "deny"` (docs/security-tradeoffs.md 1.5): bwrap
+/// refuses `--seccomp` together with `--add-seccomp-fd`, so Flatpak's
+/// filter moves to `--add-seccomp-fd` as well, first, and the flatnix-only
+/// stacked/no-io-uring.bpf follows it. Without it (the default) the argv
+/// keeps Flatpak's single `--seccomp`. GUI and cli profiles alike.
+#[test]
+fn io_uring_deny_stacks_the_seccomp_filters() {
+    let Some(e) = Env::new("io-uring") else { return };
+    let seccomp_opts = |a: &[String]| -> Vec<String> {
+        a.windows(2)
+            .filter(|w| w[0] == "--seccomp" || w[0] == "--add-seccomp-fd")
+            .map(|w| format!("{} {}", w[0], w[1]))
+            .collect()
+    };
+    let flatpak = vec!["--seccomp {fd:seccomp}".to_string()];
+    let stacked = vec![
+        "--add-seccomp-fd {fd:seccomp}".to_string(),
+        "--add-seccomp-fd {fd:seccomp-no-io-uring}".to_string(),
+    ];
+    // the default: absent, and an explicit "allow"
+    e.profile(|_| {});
+    assert_eq!(seccomp_opts(&e.args(&[])), flatpak);
+    e.profile(|v| v["options"]["ioUring"] = json!("allow"));
+    assert_eq!(seccomp_opts(&e.args(&[])), flatpak);
+    // deny: both through --add-seccomp-fd, Flatpak's first
+    e.profile(|v| v["options"]["ioUring"] = json!("deny"));
+    assert_eq!(seccomp_opts(&e.args(&[])), stacked);
+    // with another Flatpak variant, too (devel.bpf below the stacked one)
+    e.profile(|v| {
+        v["options"]["ioUring"] = json!("deny");
+        v["permissions"]["context"]["features"] = json!(["devel"]);
+    });
+    assert_eq!(seccomp_opts(&e.args(&[])), stacked);
+    // a cli sandbox (run from a project directory below the home)
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let cli_args = |e: &Env| -> Vec<String> {
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect()
+    };
+    e.cli_profile(|v| v["options"]["ioUring"] = json!("deny"));
+    assert_eq!(seccomp_opts(&cli_args(&e)), stacked);
+    e.cli_profile(|_| {});
+    assert_eq!(seccomp_opts(&cli_args(&e)), flatpak);
+    // anything else is refused with the profile
+    e.profile(|v| v["options"]["ioUring"] = json!("off"));
+    let o = e.dry(&[]);
+    assert!(!o.status.success() && stderr(&o).contains("ioUring"), "{}", stderr(&o));
+    // the real filters directory has the stacked filter
+    assert!(PathBuf::from(&e.s.filters).join("stacked/no-io-uring.bpf").is_file());
+}
