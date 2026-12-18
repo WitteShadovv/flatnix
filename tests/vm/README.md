@@ -981,6 +981,13 @@ the same cookie file; `denynet` and `denyhome` (`x11 = "deny"`, network,
 `127.0.0.1:6006`; `denyhome` reads the cookie and `xdpyinfo -display
 127.0.0.1:6` works, `denynet` is refused by the X server; only `denyhome`
 has `CHECK: X11 withheld, but network + home access` in the report.
+The launcher warns at start: no warning while nothing listens on ports
+6000-6063 (`:5` has `-nolisten tcp`); with `:6` up, `denynet` and
+`denyhome` get "an X server listens on TCP … :6006 (display :6)" and
+`x11net` (X11 granted) and `x11` (no network) get nothing. A bare python
+listener on `127.0.0.1:6040` gets the softer "a service listens on TCP …;
+if it is an X server" wording, and the strong one with
+`DISPLAY=localhost:40` (as `ssh -X` sets it). Once it stops, no warning.
 
 ### `vm-landlock-unavailable`
 

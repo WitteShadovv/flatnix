@@ -1520,7 +1520,8 @@ in
           Not covered: an X server that listens on TCP (`-listen tcp`,
           `ssh -X`) stays reachable for apps with the network, and an app
           that can also read the X authority cookie (home or host access)
-          gets X11 there. The report marks such apps.
+          gets X11 there. The report marks such apps, and the launcher warns
+          at start when something listens on TCP ports 6000 to 6063.
         '';
       }
       // dflt [ "x11" ] "wayland-preferred" null
@@ -1996,6 +1997,28 @@ in
         `false` makes the hook the identity; the hook itself (an `apply` on
         the option) is always declared, so another module that also declares
         an `apply` on it still fails with "is already declared".
+      '';
+    };
+
+    warnHostX11Exposure = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Warn at evaluation when a host option makes X11 reachable over TCP,
+        where sandboxed apps that share the network can connect to it under
+        every `x11` mode: `services.openssh.settings.X11Forwarding = true`
+        with `services.openssh.enable`, or `-listen tcp` in
+        `services.xserver.displayManager.xserverArgs` with
+        `services.xserver.enable`. Xorg reads them in order and a later
+        `-nolisten tcp` turns it off; NixOS adds one after the user's
+        arguments unless `services.xserver.enableTCP = true`, so neither
+        option alone opens a listener or warns. It warns when flatnix wraps
+        GUI apps, Home Manager users' apps or cli sandboxes. `false`
+        silences this warning only:
+        the report still marks the apps that could use such a display, and
+        the launcher still warns at start when it finds a listener on TCP
+        ports 6000 to 6063. Home Manager cannot see these host options and
+        has no such warning. See `docs/security-tradeoffs.md` 2.2.
       '';
     };
 
