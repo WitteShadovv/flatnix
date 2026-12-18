@@ -973,14 +973,23 @@ runs.
 A bind is `{ src; dest ? null; mode ? "ro"; optional ? false; create ?
 false; readOnly ? [ ]; }`. In `src`, `~` is your real home; in `dest`, `~`
 is the sandbox's home (the private home). `dest` defaults to `src` (with
-`~` the private home). Validation is that of `extraBinds`
-(architecture.md §6.11), plus: no `src` at or above `$HOME` or under
-`~/.var`; none in the runtime directory, the runtime directory itself or
-a directory above it (`/run`, `/run/user`, in any spelling such as
-`/var/run/user`), which would show every host socket there and flatnix's
-own state; and neither `/nix` nor a path under `/nix/var` (Nix's state,
-the daemon socket). The module refuses these at evaluation, the builder
-and the launcher again. A read-only bind whose symlinks lead into the store
+`~` the private home). A `src` is refused:
+
+* at, under or above a path that `extraBinds` refuses (architecture.md
+  §6.11): `/run/dbus` (the raw system bus), `/run/systemd`,
+  `/run/flatpak`, `/proc`, `/nix/var` (Nix's state, the daemon socket)
+  and `/tmp/.X11-unix` (the raw X11 sockets), so also `/tmp` and `/`;
+* in the runtime directory, the runtime directory itself or a directory
+  above it (`/run`, `/run/user`), which would show every host socket there
+  and flatnix's own state, and `/nix`;
+* at or above `$HOME`, or in `~/.var` (the data of the sandboxes).
+
+These rules apply in any spelling (`/var/run/dbus`, `//tmp/.X11-unix`).
+The module type and the builder check the path as written; they refuse
+`~/`, `~/.var/…` and `/`, but cannot know where `$HOME` is, so `/home` or
+an absolute spelling of your home passes them. The launcher checks every
+rule again on the resolved path, with the real `$HOME`, before it creates
+a missing source (`create`). A read-only bind whose symlinks lead into the store
 (a NixOS `environment.etc` directory) gets those store paths with their
 closures, as for `extraBinds`.
 
@@ -1413,14 +1422,18 @@ Manager, the configuration's own entries), in `report.txt` and
 * `CHECK: host-executed paths writable: …` for default
   `protectHostExecuted` paths the entry does not protect (neither in
   `protectHostExecuted` nor in `projectReadOnly`);
-* `CHECK: ssh-agent` for `allowSshAgent`;
-* `CHECK: landlock = off with the network` for `network` with
-  `landlock = "off"` (§5.12);
 * each bind with its mode and its `readOnly` paths.
 
-At build time, `flatnix-mkprofile cli-report` adds the `CHECK` lines of
-the generic classifiers that the GUI report uses
-(`lib/mkprofile/flatnix_mkprofile/context.py`):
+At build time, `flatnix-mkprofile cli-report` adds the `CHECK` lines for
+the grants the profile gets, from the options and `permissions` merged:
+
+* `CHECK: ssh-agent` for the SSH agent socket, from `allowSshAgent` or
+  `--socket=ssh-auth`;
+* `CHECK: landlock = off with the network` for the network, from
+  `network` or `--share=network`, with `landlock = "off"` (§5.12).
+
+It then adds the `CHECK` lines of the generic classifiers that the GUI
+report uses (`lib/mkprofile/flatnix_mkprofile/context.py`):
 
 * `CHECK: host-escape grant: …` for grants in `permissions` and binds
   that run code outside the sandbox: the session-bus names, sockets and
@@ -1438,7 +1451,9 @@ the generic classifiers that the GUI report uses
   program that later runs or loads files from there runs code the tool
   wrote (§4.3). An absolute path in a home directory that is a
   host-escape path in its `~/` spelling (`/home/<user>/.config/autostart`)
-  gets the host-escape `CHECK` instead;
+  gets the host-escape `CHECK` instead. A home directory elsewhere
+  (`users.users.<name>.home = "/srv/me"`) is not recognised in its
+  absolute spelling; write such binds as `~/…`;
 * `CHECK: user namespaces with …` for `allowUserNamespaces` together with
   a socket of a service that may identify its clients by `/.flatpak-info`
   (PulseAudio, PipeWire, Wayland without the security context): with
@@ -1639,15 +1654,20 @@ rewritten `TERMINFO_DIRS`.
   default or `[ ]`), the `protectHostExecuted` default, `hiPrio`, the Home
   Manager module equivalent, and that the GUI hook leaves the wrappers
   alone. `cli.<name>.landlock` reaches the profile (`null`: the global
-  value), the report's `CHECK` for `allowSshAgent` and for `network` with
-  `landlock = "off"`, and the permissions and binds the report builder
-  classifies.
+  value), the entry's `landlock`, `network`, `allowSshAgent`, permissions
+  and binds that the report builder gets, and bind sources refused like
+  `extraBinds` sources, plus `/`, `~/` and `~/.var`.
 * `lib-tests` (`CliWrapper` in `lib/tests/test_mkprofile.py`): the
   report's `CHECK` lines from the generic classifiers (writable home
   binds, host-escape, runtime-directory and user-namespace identity
-  grants, also for absolute home paths; none for a default entry),
-  `flatnix-mkprofile cli-report`, an invalid `landlock` value refused, and
-  bind sources in or above the runtime directory, or `/nix`, refused.
+  grants, also for absolute home paths; none for a default entry), the
+  ssh-agent and `landlock = "off"` `CHECK`s from the merged grants
+  (`permissions` included), `flatnix-mkprofile cli-report`, an invalid
+  `landlock` value refused, and bind sources in or above the runtime
+  directory, `/nix`, and at, under or above an `extraBinds` refused path
+  refused.
+* `launcher-tests` (`run::cli`): the same bind sources refused on the
+  resolved path, before `create` makes a missing one.
 * `launcher` (cargo test): `cli_networked_without_landlock_warns` in
   `launcher/src/run/landlock.rs`: the launch warning for a networked cli
   profile without the abstract-socket scope and with a local `DISPLAY`;

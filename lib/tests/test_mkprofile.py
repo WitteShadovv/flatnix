@@ -4514,13 +4514,16 @@ class CliWrapper(unittest.TestCase):
             c = one("CHECK: host-escape grant", permissions=[perm])
             self.assertIn(shown, c)
             self.assertIn("outside the sandbox", c)
-        # an escape is not listed again as a writable home path
+        # an escape is not listed again as a writable home path, and is
+        # listed once in the escape line
         self.assertFalse(
             any(
                 c.startswith("CHECK: writable home path")
                 for c in checks(permissions=["--filesystem=~/.local/bin"])
             )
         )
+        c = one("CHECK: host-escape grant", permissions=["--filesystem=~/.local/bin"])
+        self.assertEqual(c.count("~/.local/bin"), 1, c)
         c = one(
             "CHECK: host-escape grant",
             binds=[{"src": "/run/user/1000/docker.sock", "mode": "ro"}],
@@ -4591,6 +4594,74 @@ class CliWrapper(unittest.TestCase):
         self.assertTrue(got[0].startswith("CHECK: host-escape grant"), got)
         with self.assertRaises(W.BuildError):
             checks(permissions=["--filesystem=xdg-run/.flatpak"])
+
+    def test_report_checks_from_merged_grants(self):
+        # the ssh-agent and "landlock = off with the network" CHECKs follow
+        # the grants the profile gets, from the options or from
+        # `permissions`, and not the options alone
+        def checks(**kw):
+            return WC.report_checks(self.spec(**kw))
+
+        def ssh(**kw):
+            return [c for c in checks(**kw) if c.startswith("CHECK: ssh-agent")]
+
+        def off(**kw):
+            return [
+                c for c in checks(**kw) if c.startswith("CHECK: landlock = off with the network")
+            ]
+
+        self.assertEqual(len(ssh(allowSshAgent=True)), 1)
+        self.assertEqual(len(ssh(permissions=["--socket=ssh-auth"])), 1)
+        self.assertEqual(len(ssh(allowSshAgent=True, permissions=["--socket=ssh-auth"])), 1)
+        self.assertEqual(ssh(allowSshAgent=True, permissions=["--nosocket=ssh-auth"]), [])
+        self.assertEqual(ssh(), [])
+        self.assertIn("sign", ssh(allowSshAgent=True)[0])
+        landlock_off = {"options": {"landlock": "off"}}
+        self.assertEqual(len(off(network=True, **landlock_off)), 1)
+        self.assertEqual(len(off(permissions=["--share=network"], **landlock_off)), 1)
+        self.assertEqual(off(network=True, permissions=["--unshare=network"], **landlock_off), [])
+        self.assertEqual(off(**landlock_off), [])
+        for ll in ("auto", "require"):
+            self.assertEqual(off(network=True, options={"landlock": ll}), [], ll)
+        self.assertEqual(off(network=True), [])
+        self.assertIn("X server", off(network=True, **landlock_off)[0])
+
+    def test_bind_source_refused_like_extra_binds(self):
+        # the extraBinds source rules (common-options.nix sysSecret) apply to
+        # cli binds as well: the raw system bus, systemd's sockets, Flatpak's
+        # state, /proc, Nix's state and the raw X11 sockets, at, under or
+        # above them; the whole home and ~/.var (other sandboxes' data)
+        for src in (
+            "/",
+            "~/",
+            "~/.var",
+            "~/.var/app/org.example.Other",
+            "~/.var/cli/other",
+            "/run/dbus",
+            "/run/dbus/system_bus_socket",
+            "/var/run/dbus",
+            "/run/systemd",
+            "/run/systemd/private",
+            "/run/flatpak",
+            "/proc",
+            "/proc/1/root",
+            "/nix/var",
+            "/nix/var/nix/daemon-socket/socket",
+            "/tmp",
+            "/tmp/.X11-unix",
+            "/tmp/.X11-unix/X0",
+            "//tmp/.X11-unix",
+        ):
+            spec, closures = self.full_spec(binds=[{"src": src, "dest": "/x"}])
+            with self.assertRaises(W.BuildError, msg=src):
+                WC.plan(spec, closures)
+        for src in ("/tmp/work", "/srv/proc", "/nix/store", "~/.varx", "~/x", "/run/media"):
+            spec, closures = self.full_spec(binds=[{"src": src, "dest": "/x"}])
+            WC.plan(spec, closures)
+        # a bind without a source is a build error, not a crash
+        spec, closures = self.full_spec(binds=[{"dest": "/x"}])
+        with self.assertRaises(W.BuildError):
+            WC.plan(spec, closures)
 
     def test_cli_report(self):
         # flatnix-mkprofile cli-report: the eval-time grants of each entry,

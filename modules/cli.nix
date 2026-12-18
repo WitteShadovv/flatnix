@@ -86,10 +86,6 @@ let
     n: e:
     lib.optional e.network "network"
     ++ lib.optional e.portals "portals"
-    ++ lib.optional e.allowSshAgent "CHECK: ssh-agent (every key in it can authenticate and sign, e.g. git commits and tags)"
-    ++
-      lib.optional (e.network && landlockOf e == "off")
-        "CHECK: landlock = off with the network (host abstract sockets, the X server's among them, are reachable)"
     ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
     ++ lib.optional (
@@ -116,9 +112,11 @@ let
 
   packageOf = e: if e.package == null then "(shell only)" else e.package.name or "?";
 
-  # The grants known here, then the CHECKs that the generic classifiers of
-  # the GUI report (lib/mkprofile context.py) give for the entry's
-  # permissions and binds, at build time.
+  # The grants known here, then the CHECKs that the builder (lib/mkprofile
+  # wrapcli.py report_checks) gives for the grants the profile gets (the
+  # options and permissions merged: ssh-agent, the network with landlock =
+  # "off") and, through the generic classifiers of the GUI report
+  # (context.py), for the entry's permissions and binds.
   reportDrv = glue.flatnixLib.cliReport (
     map (
       n:
@@ -132,7 +130,13 @@ let
         grants = grantsOf n e;
         spec = {
           name = n;
-          inherit (e) permissions allowUserNamespaces;
+          inherit (e)
+            permissions
+            network
+            allowSshAgent
+            allowUserNamespaces
+            ;
+          options.landlock = landlockOf e;
           cli.binds = map (b: { inherit (b) src mode; }) e.binds;
         };
       }

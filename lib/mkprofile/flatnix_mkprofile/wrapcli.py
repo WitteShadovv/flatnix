@@ -56,6 +56,42 @@ ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
 # bind sources refused (after canonical_host_path): the runtime directory,
 # a path in it or a directory above it; /nix, above Nix's state
 REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
+# host paths a bind source may not be at, under or above, as for extraBinds
+# (sysSecret in modules/common-options.nix, SYSTEM_SECRETS in the launcher):
+# the raw system bus, systemd's sockets, Flatpak's state, host processes,
+# Nix's state (the daemon socket) and the raw X11 sockets
+SYSTEM_SECRETS = (
+    "/run/dbus",
+    "/run/systemd",
+    "/run/flatpak",
+    "/proc",
+    "/nix/var",
+    "/tmp/.X11-unix",
+)
+
+
+def refused_bind_source(src):
+    """Why a cli bind source is refused at build time, or None: the
+    lexical half of the launcher's check (cli.rs user_bind), which repeats
+    it on the resolved path, with the absolute spelling of $HOME."""
+    if src.startswith("~/"):
+        rel = canonical_host_path("/" + src[2:])
+        if rel == "/":
+            return "your whole home directory"
+        if rel == "/.var" or rel.startswith("/.var/"):
+            return "in ~/.var (the data of the sandboxes)"
+        return None
+    c = canonical_host_path(src)
+    if c == "/":
+        return "the whole host"
+    # the runtime directory, in it or above it: every host socket there and
+    # flatnix's own state (as for filesystems, refused_filesystem_reason)
+    if REFUSED_SRC_RE.match(c):
+        return "the runtime directory, in it or above it, or /nix"
+    for s in SYSTEM_SECRETS:
+        if c == s or c.startswith(s + "/") or s.startswith(c + "/"):
+            return f"at, under or above {s}"
+    return None
 
 
 def home_spelling(p):
@@ -130,6 +166,12 @@ def inner_sandbox_kind(programs, own_roots, scanner=None):
 def build_permissions(spec, kind=None):
     """(layers, profile permissions, extraArgs) of a cli entry: the empty
     base context, then the options as finish-args, then `permissions`."""
+    ctx, layers, extra_args = merged_context(spec, kind)
+    return layers, ctx.profile_permissions(), extra_args
+
+
+def merged_context(spec, kind=None):
+    """(Context, layers, extraArgs) of a cli entry, as build_permissions."""
     ctx = Context()
     layers = ["cli"]
     extra_args = []
@@ -162,7 +204,7 @@ def build_permissions(spec, kind=None):
         perms.append(f"--unset-env={k}" if v is None else f"--env={k}={v}")
     if perms:
         layer("permissions", perms)
-    return layers, ctx.profile_permissions(), extra_args
+    return ctx, layers, extra_args
 
 
 def plan(spec, graph):
@@ -237,19 +279,16 @@ def plan(spec, graph):
         src = b.get("src")
         dest = b.get("dest")
         mode = b.get("mode") or "ro"
+        if src is None:
+            raise BuildError(f"cli.{name}.binds: a bind needs a src")
         for v in (src, dest):
             if v is not None and not (isinstance(v, str) and re.match(r"^(/|~/)[^\x00\n]*\Z", v)):
                 raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
         if mode not in ("ro", "rw"):
             raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")
-        # the runtime directory, in it or above it: every host socket there
-        # and flatnix's own state (as for filesystems,
-        # refused_filesystem_reason); /nix: Nix's state, the daemon socket
-        if src.startswith("/") and REFUSED_SRC_RE.match(canonical_host_path(src)):
-            raise BuildError(
-                f"cli.{name}.binds: source {src} is the runtime directory, in it or above"
-                " it, or /nix"
-            )
+        why = refused_bind_source(src)
+        if why:
+            raise BuildError(f"cli.{name}.binds: source {src} is refused: {why}")
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:
@@ -410,17 +449,25 @@ def report_checks(spec):
     """The CHECK lines of a cli entry in the report (docs/cli-sandbox.md
     6.1), from the generic classifiers of the GUI report (context.py,
     Plan.userns_identity_grants) applied to the entry's `permissions` and
-    `binds`. Which host program uses which path or socket is not known at
-    build time, so every such grant is marked."""
-    name = spec["name"]
+    `binds`, and from the grants the profile gets (the options and
+    `permissions` merged, as build_permissions). Which host program uses
+    which path or socket is not known at build time, so every such grant
+    is marked."""
     c = spec.get("cli") or {}
-    ctx = Context()
-    perms = list(spec.get("permissions") or [])
-    if perms:
-        try:
-            ctx.merge(parse_finish_args(perms))
-        except ContextError as e:
-            raise BuildError(f"cli.{name}.permissions: {e}") from e
+    ctx = merged_context(spec)[0]
+    granted = ctx.profile_permissions()["context"]
+    out = []
+    if "ssh-auth" in granted["sockets"]:
+        out.append(
+            "CHECK: ssh-agent (every key in it can authenticate and sign, e.g. git"
+            " commits and tags)"
+        )
+    landlock = (spec.get("options") or {}).get("landlock") or "auto"
+    if "network" in granted["shared"] and landlock == "off":
+        out.append(
+            "CHECK: landlock = off with the network (host abstract sockets, the X"
+            " server's among them, are reachable)"
+        )
     dropped = []
     strip_escape_grants(copy.deepcopy(ctx), dropped)
     escape = [d["value"] for d in dropped]
@@ -446,7 +493,6 @@ def report_checks(spec):
         # also with readOnly: the rest of the directory stays writable
         if mode == "rw" and (src.startswith("~/") or home_filesystem(src)) and not is_escape:
             home.append(shown)
-    out = []
     if escape:
         out.append(
             "CHECK: host-escape grant: {} (the tool can run code outside the sandbox"
@@ -464,8 +510,8 @@ def report_checks(spec):
             " readOnly)".format(" ".join(home))
         )
     if spec.get("allowUserNamespaces"):
-        pctx = ctx.profile_permissions()["context"]
-        pctx["filesystems"] = list(pctx.get("filesystems") or []) + bind_srcs
+        pctx = dict(granted)
+        pctx["filesystems"] = list(granted.get("filesystems") or []) + bind_srcs
         ident = Plan.userns_identity_grants(
             {"permissions": {"context": pctx}, "options": {"waylandSecurityContext": "auto"}}
         )
