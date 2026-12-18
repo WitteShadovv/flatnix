@@ -325,7 +325,9 @@ Options are under `security.flatnix`.
   `require` (exit 126).
 
   The report marks every app that shares the network and has
-  `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
+  `landlock = "off"` with a `CHECK`. A conditional grant
+  (`--share-if=network:<condition>`) counts when its condition can hold
+  at a launch. For an app whose X11 the policy
   withheld, that `CHECK` names the X server's abstract socket. An app
   without the network gets no `CHECK`: it has its own network namespace,
   so the host's abstract sockets are out of its reach with or without
@@ -333,18 +335,23 @@ Options are under `security.flatnix`.
 
   The NixOS module also looks at the configured kernel
   (`boot.kernelPackages`) and its kernel command line, as long as some
-  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere)
-  and the system is not a container (`boot.isContainer`, which runs the
-  host's kernel):
+  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere,
+  counting the Home Manager users that load the flatnix module) and the
+  system boots a kernel of its own (not `boot.isContainer`, which runs
+  the host's kernel, and not `boot.kernel.enable = false`). An
+  `apps.<name>.landlock` entry counts even when no installed package
+  matches it, because app-ID keys are only resolved when the wrappers
+  are built.
   - Evaluation warns when the configured kernel is 6.12 or later and the
     effective `lsm=` leaves out `landlock`. The effective `lsm=` is the
     last one in `boot.kernelParams`, because the kernel keeps the last
     value. NixOS renders `security.lsm` into one `lsm=` that comes after
-    the ones you add at the default priority, so such an `lsm=` of your
+    the ones you add without `lib.mkAfter`, so such an `lsm=` of your
     own is overridden while `security.lsm` is set; one added with
     `lib.mkAfter` comes last and wins. The warning names the `lsm=` it
     read. The fix is `landlock` in `security.lsm`, or in your own `lsm=`
-    when it comes last. With no `lsm=` at all (`security.lsm = [ ]`),
+    when it comes last. Quotes around the list (`lsm="yama,landlock"`)
+    are removed, as the kernel does. With no `lsm=` at all (`security.lsm = [ ]`),
     the kernel's built-in list decides, which the module cannot see, so
     there is no warning.
   - A configured kernel older than 6.12 gets no warning, because pinning
@@ -353,8 +360,10 @@ Options are under `security.flatnix`.
     with a `CHECK` line instead
     (`CHECK: configured kernel <version> is older than 6.12: ...`).
 
-  Home Manager cannot see the kernel. There the launcher's warning at each
-  launch is the signal.
+  Standalone Home Manager cannot see the kernel. There the launcher's
+  warning at each launch is the signal on a 6.12 or later kernel; on an
+  older kernel only `FLATNIX_DEBUG=1` shows that Landlock is not in use,
+  and the report's per-app `CHECK` lines for `landlock = "off"` remain.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
@@ -1114,7 +1123,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     confined itself can start an unconfined copy`.
   - `spawn.defaultAccess = "all"` gives an evaluation warning that names
     the level and says that it applies to every app without its own
-    `apps.<name>.spawn`. The report's first line then reads
+    `apps.<name>.spawn`. The report's `Spawn:` line then reads
     `Spawn: <status>, default access all (every app without
     apps.<name>.spawn)`, and the apps are not marked one by one, so the
     report stays readable. `"sandbox"` gives no warning, because a
