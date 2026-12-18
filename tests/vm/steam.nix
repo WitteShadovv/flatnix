@@ -470,13 +470,9 @@ in
                   # it, and an incomplete line is never recorded either
                   if not st.strip() or not cls.strip():
                       continue
-                  rec = {"pid": pid, "name": name, "status": st, "elfclass": cls}
-                  prev = seen.get(cmd.strip())
                   # the first complete record of a command line is kept
-                  if prev is None or not (prev["status"].strip() and prev["elfclass"].strip()):
-                      seen[cmd.strip()] = rec
-              if any(re.search(r"ubuntu12_32/steam(\s|$)", k) and v["status"].strip() and v["elfclass"].strip()
-                     for k, v in seen.items()):
+                  seen.setdefault(cmd.strip(), {"pid": pid, "name": name, "status": st, "elfclass": cls})
+              if any(re.search(r"ubuntu12_32/steam(\s|$)", k) for k in seen):
                   break
               if t0 + 30 < time.time() and alice("systemctl --user is-active vmtest-steam || true").strip() != "active":
                   break
