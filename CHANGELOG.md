@@ -616,8 +616,11 @@ The first release (v1). Everything below is new.
   `baselineCheck = "error"`. It needs no network and no
   import-from-derivation.
 - End-of-life apps: the report shows Flathub's EOL message and renames
-  (eol-rebase). A renamed app's data in `~/.var/app/<old ID>` moves to the
-  new ID at its first launch, with a symlink left behind, as Flatpak does.
+  (eol-rebase). A package that still ships the old ID keeps it, since
+  Flathub also uses eol-rebase for apps superseded by another program. A
+  package that ships the new ID and declares the old one is a rename: its
+  data in `~/.var/app/<old ID>` moves to the new ID at its first launch,
+  with a symlink left behind, as Flatpak does.
   Data of an installed Flatpak with the old ID is left alone.
 - `db/README.md` states what is verified about the downloaded Flathub
   data: `summary.idx` is not signature-checked and the AppStream objects

@@ -646,7 +646,16 @@ class Resolution(unittest.TestCase):
         self.assertEqual(res["heuristicCandidates"], ["org.example.Office"])
         res = self.r(metainfo_cands=[("metainfo", "org.example.Office.foo")])
         self.assertEqual((res["method"], res["matched"]), ("own-id", False))
+        # a package that ships the old ID keeps it (EolRebaseIdentity)
         res = self.r(desktop_ids=["org.example.Old.desktop"])
+        self.assertEqual(
+            (res["appId"], res["eolRebasedFrom"], res["eolRebaseNotFollowed"]),
+            ("org.example.Old", None, "org.example.New"),
+        )
+        # a package that ships the new ID and declares the old one: a rename
+        res = self.r(
+            metainfo_cands=[("metainfo", "org.example.New"), ("replaces", "org.example.Old")]
+        )
         self.assertEqual(
             (res["appId"], res["eolRebasedFrom"]), ("org.example.New", "org.example.Old")
         )
@@ -708,6 +717,97 @@ class Resolution(unittest.TestCase):
         self.assertEqual(p["dbCommit"], "a" * 64)
 
 
+class EolRebaseIdentity(unittest.TestCase):
+    """docs/updates.md 3: Flathub's `eolRebase` marks both renames and
+    end-of-life apps superseded by another program. The package's own IDs
+    decide: a package that still ships the old ID keeps it (its code owns
+    bus names under that ID); the new ID is taken, and the old data moved,
+    only for a package that ships the new ID and itself declares the old
+    one. Real database entries."""
+
+    def setUp(self):
+        idx = os.path.join(os.path.dirname(FULLDB), "desktop-id-index.json")
+        if not (os.path.exists(FULLDB) and os.path.exists(idx)):
+            self.skipTest(f"no database at {FULLDB}")
+        self.db = A.Database(FULLDB, idx, None, None)
+
+    def r(self, ids, programs, extra=()):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", ids[0]), ("launchable", ids[0] + ".desktop")]
+            + list(extra),
+            desktop_ids=[i + ".desktop" for i in ids],
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname=programs[0],
+            program_names=programs,
+        )
+
+    def assertKept(self, res, old, new):
+        self.assertEqual(
+            (res["appId"], res["matched"], res["eolRebasedFrom"], res["eolRebaseNotFollowed"]),
+            (old, True, None, new),
+        )
+
+    def test_superseded_by_another_program(self):
+        # cheese is not GNOME Snapshot; input-leap is not Deskflow
+        self.assertKept(
+            self.r(["org.gnome.Cheese"], ["cheese"]), "org.gnome.Cheese", "org.gnome.Snapshot"
+        )
+        self.assertKept(
+            self.r(["io.github.input_leap.input-leap"], ["input-leap"]),
+            "io.github.input_leap.input-leap",
+            "org.deskflow.deskflow",
+        )
+
+    def test_renamed_but_package_uses_old_id(self):
+        # minder 2.0.9 and tuner still use the old ID as GApplication ID
+        self.assertKept(
+            self.r(["com.github.phase1geo.minder"], ["com.github.phase1geo.minder"]),
+            "com.github.phase1geo.minder",
+            "io.github.phase1geo.minder",
+        )
+        self.assertKept(
+            self.r(["com.github.louis77.tuner"], ["com.github.louis77.tuner"]),
+            "com.github.louis77.tuner",
+            "io.github.tuner_labs.tuner",
+        )
+
+    def test_rename_declared_by_package(self):
+        # a later build with the new ID that declares the old one: the data
+        # in ~/.var/app/<old> moves (launcher run/appdata.rs)
+        res = self.r(
+            ["io.github.phase1geo.minder"],
+            ["io.github.phase1geo.minder"],
+            extra=[("replaces", "com.github.phase1geo.minder")],
+        )
+        self.assertEqual(
+            (res["appId"], res["eolRebasedFrom"], res.get("eolRebaseNotFollowed")),
+            ("io.github.phase1geo.minder", "com.github.phase1geo.minder", None),
+        )
+        # `replaces` is never an identity of its own
+        res = self.r(["org.example.Unknown"], ["x"], extra=[("replaces", "org.gnome.Cheese")])
+        self.assertEqual((res["appId"], res["method"]), ("org.example.Unknown", "own-id"))
+
+    def test_new_id_without_declaration_moves_nothing(self):
+        # Snapshot does not declare Cheese: Cheese's data is not Snapshot's
+        res = self.r(["org.gnome.Snapshot"], ["snapshot"])
+        self.assertEqual((res["appId"], res["eolRebasedFrom"]), ("org.gnome.Snapshot", None))
+
+    def test_parse_metainfo_replaces(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "m.xml")
+            with open(p, "w") as f:
+                f.write(
+                    '<component type="desktop-application"><id>org.example.New</id>'
+                    "<replaces><id>org.example.Old</id></replaces></component>"
+                )
+            cands, _ = A.parse_metainfo(p)
+        self.assertEqual(cands, [("metainfo", "org.example.New"), ("replaces", "org.example.Old")])
+
+
 class UpdateTrust(unittest.TestCase):
     """docs/updates.md: the report's Flathub database lines and EOL notes."""
 
@@ -733,6 +833,15 @@ class UpdateTrust(unittest.TestCase):
         # an end-of-life entry without a rebase
         g = NS(passthrough=None, app_id="org.example.Old", res={"eolRebasedFrom": None})
         self.assertEqual(W.Plan.eol_notice(plan, g), {"message": "renamed"})
+        # kept the old ID: the report says where Flathub moved it
+        g = NS(
+            passthrough=None,
+            app_id="org.example.Old",
+            res={"eolRebasedFrom": None, "eolRebaseNotFollowed": "org.example.New"},
+        )
+        self.assertEqual(
+            W.Plan.eol_notice(plan, g), {"message": "renamed", "rebasedTo": "org.example.New"}
+        )
         g = NS(passthrough=None, app_id="org.example.Good", res={"eolRebasedFrom": None})
         self.assertIsNone(W.Plan.eol_notice(plan, g))
         g = NS(passthrough="excluded", app_id="org.example.Old", res={})
@@ -751,6 +860,16 @@ class UpdateTrust(unittest.TestCase):
         self.assertIn("Flathub renamed org.example.Old to org.example.New", note)
         self.assertIn("(end-of-life rebase: renamed)", note)
         self.assertIn("~/.var/app/org.example.Old moves to ~/.var/app/org.example.New", note)
+        kept, eol = eol_flags(
+            {
+                "appId": "org.example.Old",
+                "eol": {"message": "renamed", "rebasedTo": "org.example.New"},
+            }
+        )
+        self.assertIn("Flathub moved org.example.Old to org.example.New", kept)
+        self.assertIn("keeps org.example.Old", kept)
+        self.assertIn("~/.var/app/org.example.Old", kept)
+        self.assertTrue(eol.startswith("NOTE: end-of-life on Flathub: renamed"), eol)
         (note,) = eol_flags({"appId": "a.b.C", "eol": {"message": "gone"}})
         self.assertTrue(note.startswith("NOTE: end-of-life on Flathub: gone"), note)
         self.assertEqual(eol_flags({"appId": "a.b.C", "eol": None}), [])
