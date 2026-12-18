@@ -268,18 +268,28 @@ in
                           return si
                   return None
 
+              # The sink-input appears before PipeWire links it to a sink
+              # (sink 0xFFFFFFFF until then): wait for the link, not only for
+              # the stream. The tone is 8 s, so paplay ending first is a failure.
+              UNLINKED = 0xFFFFFFFF
               si = None
-              for _ in range(30):
+              linked = False
+              deadline = time.monotonic() + 30
+              while time.monotonic() < deadline:
                   si = stream()
-                  if si is not None or machine.execute("test -s /tmp/av-paplay.rc")[0] == 0:  # noqa: F821
+                  if si is not None and si.get("sink") != UNLINKED:
+                      linked = True
                       break
-                  time.sleep(1)
-              if si is None:
+                  if machine.execute("test -s /tmp/av-paplay.rc")[0] == 0:  # noqa: F821
+                      break
+                  time.sleep(0.2)
+              if not linked:
                   diag = machine.execute(  # noqa: F821
                       f"cat /tmp/av-paplay.rc /tmp/av-paplay.log; {CFG['asAlice']} '{PACTL} list sink-inputs'"
                   )[1]
-                  raise AssertionError(f"no paplay stream on the host:\n{diag}")
-              check(si is not None, "paplay stream vanished")
+                  exited = machine.execute("test -s /tmp/av-paplay.rc")[0] == 0  # noqa: F821
+                  what = "exited before its stream was linked" if exited else "had no linked stream after 30 s"
+                  raise AssertionError(f"paplay {what} (last sink-input: {si}):\n{diag}")
               assert si is not None
               props = si["properties"]
               machine.log(f"sandboxed sink-input: sink={si['sink']} props={json.dumps(props, sort_keys=True)}")  # noqa: F821

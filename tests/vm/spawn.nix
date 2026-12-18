@@ -750,23 +750,33 @@ in
           machine.wait_until_succeeds("! pgrep -f 'm-re[c]'", timeout=60)
 
       with subtest("limits: maxInstances = 3"):
+          # held until the 3 that run are READY and the 4th has exited, not
+          # for a fixed time (a slow start would otherwise be killed early)
           rep = spawn({"argv": [PROBE, "m-limit", "hold"], "flags": SANDBOX | NO_NETWORK, "count": 4,
-                       "gap": 2, "kill_after": 12, "timeout": 40})
+                       "gap": 2, "kill_when_ready": 3, "timeout": 40})
           sts = [c["status"] for c in rep["calls"]]
           soft(sts.count(125 << 8) == 1 and sts[-1] == 125 << 8, f"statuses {sts}")
           machine.wait_until_succeeds("! pgrep -f 'm-limi[t]'", timeout=20)
           # back-to-back requests: each one counts the records of the earlier
           # ones (count and record under one lock), so exactly 3 run
+          # (with more than 3 running, the extra ones never exit by
+          # themselves: they are killed 3 s before the timeout, and their
+          # status is SIGKILL, not 125)
           rep = spawn({"argv": [PROBE, "m-burst", "hold"], "flags": SANDBOX | NO_NETWORK, "count": 8,
-                       "kill_after": 12, "timeout": 40})
+                       "kill_when_ready": 3, "timeout": 40})
           sts = [c["status"] for c in rep["calls"]]
           ran = sum(1 for c in rep["calls"] if "READY" in (c.get("output") or ""))
           soft(sts.count(125 << 8) == 5 and ran == 3, f"burst of 8 with maxInstances 3: statuses {sts}, ran {ran}")
           machine.wait_until_succeeds("! pgrep -f 'm-burs[t]'", timeout=20)
           # SIGKILLed launchers leave their records and instance dirs to the
-          # GC of the next launch (as Flatpak's instance dirs)
-          machine.sleep(4)
-          alice(f"{CPROBE} gc exit 0 >/dev/null")
+          # GC of the next launch (as Flatpak's instance dirs), which skips
+          # an instance whose .ref is under 3 s old: launch until it is gone
+          try:
+              machine.wait_until_succeeds(
+                  f"{CFG['asAlice']} '{CPROBE} gc exit 0 >/dev/null' && "
+                  f"test -z \"$(ls /run/user/{UID}/.flatnix/instances)\"", timeout=30)
+          except Exception:
+              pass
           left = sh(f"ls /run/user/{UID}/.flatnix/instances").split()
           soft(left == [], f"records left: {left}")
 

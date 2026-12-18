@@ -368,7 +368,7 @@ in
 
               if a["kind"] == "browsers":
                   with subtest(f"{name}: chrome://sandbox"):
-                      page = machine.execute(as_alice(f"{PY} -I {CDP} 9333 chrome://sandbox 6"), timeout=120)[1]
+                      page = machine.execute(as_alice(f"{PY} -I {CDP} 9333 chrome://sandbox 30 'adequately sandboxed'"), timeout=120)[1]
                       machine.log(f"{name}: chrome://sandbox\n{page}")
                       lines = {ln.split("\t", 1)[0].strip(): ln.split("\t", 1)[1].strip() for ln in page.splitlines() if "\t" in ln}
                       if ZYPAK:
@@ -395,8 +395,7 @@ in
                       machine.sleep(SETTLE - ran)
                   stopped = machine.succeed("date +%s").strip()
                   alice(f"systemctl --user stop {unit}")
-                  machine.sleep(3)
-                  left = [p for p in procs(a["exe"]) if p["app"] == app_id]
+                  left = wait_gone(lambda: [p for p in procs(a["exe"]) if p["app"] == app_id])
                   soft(left == [], f"{name}: processes left after stop:\n{table(left)}")
                   status = machine.execute(as_alice(f"systemctl --user show -p ExecMainStatus -p Result {unit}"))[1].split()
                   lost = machine.execute(
@@ -412,9 +411,11 @@ in
                   soft(lost == "", f"{name}: lost its D-Bus connection on stop:\n{lost}")
 
           with subtest("no sub-instance records left"):
-              machine.sleep(2)
-              recs = machine.execute(f"ls /run/user/{CFG['uid']}/.flatnix/instances/ 2>/dev/null")[1].split()
+              recs = wait_gone(
+                  lambda: machine.execute(f"ls /run/user/{CFG['uid']}/.flatnix/instances/ 2>/dev/null")[1].split()
+              )
               machine.log(f"records left: {recs}")
+              soft(recs == [], f"instance records left after every app stopped: {recs}")
               if ZYPAK:
                   machine.log("portal journal:\n" + portal_journal())
 

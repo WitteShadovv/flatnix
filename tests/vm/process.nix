@@ -142,12 +142,23 @@ in
 
           with subtest("timeout terminates the app"):
               mark = "vmproc-timeout"
-              # output to a file: a leftover app would keep a pipe open
-              rc = alice(f"timeout 5 {BIN} wait {mark} >/tmp/{mark}.out 2>&1; echo rc=$?")
-              out = sh(f"cat /tmp/{mark}.out") + rc
+              # timeout(1) with a limit the test never reaches, started as
+              # start_bg starts the launcher; once the app is ready, SIGALRM to
+              # timeout is its own expiry (coreutils: it sends SIGTERM to its
+              # child and exits 124), whatever the sandbox's start-up time.
+              # Output to a file: a leftover app would keep a pipe open.
+              out_ = f"/tmp/{mark}"
+              alice(f"rm -f {out_}.out {out_}.rc {out_}.sh; setsid -f sh -c "
+                    f"'echo $$ >{out_}.sh; timeout 600 {BIN} wait {mark} >{out_}.out 2>&1 </dev/null; echo $? >{out_}.rc' "
+                    "</dev/null >/dev/null 2>&1")
+              machine.wait_until_succeeds(f"grep -q READY {out_}.out", timeout=60)
+              tpid = launcher_of(f"{out_}.sh")
+              soft(sh(f"ps -o comm= -p {tpid}").strip() == "timeout", f"timeout: pid {tpid} is not timeout(1)")
+              sh(f"kill -ALRM {tpid}")
+              rc, out = finish(mark)
               soft("READY" in out, f"timeout: app did not start: {out!r}")
               soft("GOT SIGTERM" in out, f"timeout: SIGTERM did not reach the app: {out!r}")
-              soft("rc=124" in out, f"timeout: {out!r}")
+              soft(rc == 124, f"timeout: exit {rc}, want 124: {out!r}")
               soft(gone(mark), "timeout: the app outlives `timeout`")
 
           with subtest("a terminal app keeps its controlling terminal"):
