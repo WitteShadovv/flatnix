@@ -1011,7 +1011,10 @@ profile plus network, pulseaudio, `devel`, `~/spawnrw`, `~/spawnshared:ro`,
 `spawn = "sandbox"`.
 
 Checks: a host process gets "only works in a flatpak"; an app with the
-default `spawn = none` gets `SpawnExited` 125; a `SANDBOX\|NO_NETWORK`
+default `spawn = none` gets the proxy's own `AccessDenied` for `Spawn` and
+`SpawnSignal` (no pid, no sub-sandbox record) while the portal's `version`
+property and `CreateUpdateMonitor` still work, and the `spawn = sandbox`
+app's `SpawnSignal` reaches flatpak-portal; a `SANDBOX\|NO_NETWORK`
 sub-sandbox has its own instance with `sandbox=true` and no `instance-path`,
 only `lo`, an empty `$HOME`, no `~/.var/app`, granted dirs,
 `/run/flatpak/doc`, bus socket or `WAYLAND_DISPLAY`, seccomp mode 2 with

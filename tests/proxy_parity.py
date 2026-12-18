@@ -66,6 +66,14 @@ ADDR = {
 # PORTAL_SERVICE_NAMES).
 PORTAL_SERVICE_NAMES = ("org.freedesktop.portal.Desktop", "org.freedesktop.background.Monitor")
 
+# The Flatpak portal (launcher/src/run/proxy.rs FLATPAK_PORTAL). The profiles
+# here have no options.spawn, so Spawn access is none: the launcher allows
+# only CreateUpdateMonitor by the portal's name (SPAWN_NONE_RULE) instead of
+# Flatpak's `*`, lowers a talk or own grant that covers the name to see, and
+# refuses an app ID that covers it.
+FLATPAK_PORTAL = "org.freedesktop.portal.Flatpak"
+SPAWN_NONE_RULE = f"--call={FLATPAK_PORTAL}={FLATPAK_PORTAL}.CreateUpdateMonitor"
+
 # The services of desktop shells' shared connections (launcher/src/run/proxy.rs
 # SHARED_CONNECTIONS): a talk or own grant of one becomes see plus call and
 # broadcast rules on the service's own object paths.
@@ -106,6 +114,10 @@ SHARED_SERVICE_NAMES = (
     "org.gnome.Panel",
 )
 
+SPAWN_ACCESS_DOC = (
+    "docs/security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam"
+)
+
 # Differences flatnix makes on purpose. Every difference the check finds
 # must be one of these; the doc anchor says why it is there.
 ALLOWED = {
@@ -115,6 +127,9 @@ ALLOWED = {
     "portal-call-rules": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
     "portal-grant-lowered": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
     "portal-app-id-refused": "docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in",
+    "spawn-call-rule": SPAWN_ACCESS_DOC,
+    "spawn-grant-lowered": SPAWN_ACCESS_DOC,
+    "spawn-app-id-refused": SPAWN_ACCESS_DOC,
     "shared-connection-narrowed": (
         "docs/security-tradeoffs.md"
         "#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed"
@@ -268,6 +283,8 @@ class Launcher:
         # Flathub's display sockets as they are: the build's X11 policy
         # (docs/wayland-only.md) rewrites them, never the buses
         p["options"]["x11"] = "flatpak"
+        # Spawn access none, as for every app without apps.<name>.spawn
+        p["options"].pop("spawn", None)
         path = os.path.join(self.workdir, f"p-{tag}.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(p, f)
@@ -382,6 +399,14 @@ def compare(app_id, ref, got, dropped):
         gc = collections.Counter(g)
         missing = list((rc - gc).elements())
         extra = list((gc - rc).elements())
+        # Spawn access none: the Flatpak portal only by its name and only for
+        # CreateUpdateMonitor (Flatpak's catch-all covers it)
+        if bus == "session":
+            if f"--call={FLATPAK_PORTAL}=*" in g or SPAWN_NONE_RULE not in g:
+                out.append(("UNEXPECTED", bus, "Spawn reachable with Spawn access none"))
+            elif SPAWN_NONE_RULE in extra:
+                extra.remove(SPAWN_NONE_RULE)
+                out.append(("spawn-call-rule", bus, SPAWN_NONE_RULE))
         # portal call rules: Flatpak's catch-all becomes per-interface rules
         if bus == "session" and "--call=org.freedesktop.portal.*=*" in missing:
             narrowed = [x for x in extra if portal_call_rule(x)]
@@ -413,6 +438,10 @@ def compare(app_id, ref, got, dropped):
                 missing.remove(m)
                 extra.remove(lowered)
                 out.append(("portal-grant-lowered", bus, f"{m} -> {lowered}"))
+            elif lowered in extra and name_covers(fn[1], FLATPAK_PORTAL):
+                missing.remove(m)
+                extra.remove(lowered)
+                out.append(("spawn-grant-lowered", bus, f"{m} -> {lowered}"))
         extra = [x for x in extra if shared_rule_service(x) not in narrowed]
         for m in missing:
             out.append(("UNEXPECTED", bus, f"Flatpak has {m}, flatnix does not"))
@@ -464,6 +493,14 @@ def run_argv_tier(args, launcher, ctxmod, db):
                     None,
                     dropped,
                     diffs + [("portal-app-id-refused", "session", err.strip())],
+                )
+            if name_covers(app_id + ".*", FLATPAK_PORTAL) and "options.spawn" in err:
+                return (
+                    job,
+                    ref,
+                    None,
+                    dropped,
+                    diffs + [("spawn-app-id-refused", "session", err.strip())],
                 )
             return (
                 job,

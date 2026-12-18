@@ -612,7 +612,9 @@ security.flatnix.apps.steam = {
   Linux Runtime (pressure-vessel, needed by Proton) and for its own start-up
   check. flatnix allows relaunches only per app ([The Spawn
   portal](configuration.md#the-spawn-portal)). Without the setting, Steam's
-  `steam-runtime-check-requirements` fails. The report marks Steam with
+  `steam-runtime-check-requirements` fails: with the default access `none`
+  the D-Bus proxy refuses its Spawn calls with
+  `org.freedesktop.DBus.Error.AccessDenied`. The report marks Steam with
   `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
   a relaunch can use a `/usr` of the caller's choosing. That line is
   expected for Steam.

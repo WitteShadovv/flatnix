@@ -830,6 +830,34 @@ mod tests {
         assert!(Profile::from_json(&v.to_string()).is_ok());
     }
 
+    /// The access the instance record and the session-bus proxy both use
+    /// (spawn::record::Access::of_profile): absent is `none`.
+    #[test]
+    fn spawn_access_absent_is_none() {
+        use crate::spawn::record::Access;
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"].as_object_mut().unwrap().remove("spawn");
+        assert_eq!(
+            Access::of_profile(&Profile::from_json(&v.to_string()).unwrap()),
+            Access::None
+        );
+        for (s, a) in [
+            ("none", Access::None),
+            ("sandbox", Access::Sandbox),
+            ("all", Access::All),
+        ] {
+            v["options"]["spawn"] = serde_json::json!(s);
+            assert_eq!(
+                Access::of_profile(&Profile::from_json(&v.to_string()).unwrap()),
+                a,
+                "{}",
+                s
+            );
+        }
+        v["options"]["spawn"] = serde_json::json!("host");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
     #[test]
     fn extra_args_are_long_options() {
         for ok in ["--no-sandbox", "--ozone-platform=wayland", "--a", "--x_y=", "--k=a b=c"] {
