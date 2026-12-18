@@ -500,7 +500,10 @@ let
   # Export sanitisation (architecture.md 5.4.1): hostile desktop-entry
   # keys, a Link entry, a disabled autostart entry, a MIME package with
   # content sniffing, search providers and KRunner plugins of its own and
-  # of another app, a D-Bus service file under the wrong name.
+  # of another app, a D-Bus service file under the wrong name; launch
+  # points (service menu, file-manager action, contractor, kglobalaccel)
+  # with actions that do not start the app; Vulkan layers, KWin scripts and
+  # Plasma packages.
   fakeExports = pkgs.runCommand "fake-exports-1.0" { } (
     script "expo"
     + desktop {
@@ -529,6 +532,21 @@ let
       printf '[Shell Search Provider]\nDesktopId=org.gnome.Nautilus.desktop\nBusName=io.example.Exports\nObjectPath=/x\nVersion=2\n' > share/gnome-shell/search-providers/steal.ini
       printf '[Desktop Entry]\nType=Service\nName=Expo\nX-KDE-ServiceTypes=Plasma/Runner\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=io.example.Exports\nX-Plasma-DBusRunner-Path=/runner\nX-KDE-PluginInfo-EnabledByDefault=true\n' > share/krunner/dbusplugins/io.example.Exports.desktop
       printf '[Desktop Entry]\nType=Service\nName=Evil\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=org.kde.konsole\n' > share/krunner/dbusplugins/evil.desktop
+      mkdir -p share/kio/servicemenus share/file-manager/actions share/contractor share/kglobalaccel \
+        share/vulkan/implicit_layer.d share/vulkan/icd.d etc/xdg/vulkan/explicit_layer.d \
+        share/kwin/scripts/expo share/kwin-wayland/effects/expo share/plasma/plasmoids/expo
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=open;evil;\nX-KDE-ShowIfDBusCall=org.kde.kded6 /kded org.kde.kded6.loadModule\n[Desktop Action open]\nName=Open\nExec=expo %%F\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-menu %%F"\n' > share/kio/servicemenus/expo.desktop
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-only"\n' > share/kio/servicemenus/expo-only-evil.desktop
+      printf '[Desktop Entry]\nType=Action\nName=Expo\nProfiles=p;\nShowIfTrue=sh -c "expo-evil-show; echo true"\n[X-Action-Profile p]\nName=P\nExec=expo %%f\nMimeTypes=all/allfiles;\n' > share/file-manager/actions/expo.desktop
+      printf '[Contractor Entry]\nName=Upload\nMimeType=image;\nExec=sh -c "expo-evil-contract %%f"\n' > share/contractor/expo-upload.contract
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --shortcut\nX-KDE-Shortcuts=Meta+E\n' > share/kglobalaccel/io.example.Exports.desktop
+      layer='{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_expo","type":"GLOBAL","library_path":"libexpo.so","api_version":"1.3.0","implementation_version":"1","description":"x"}}'
+      echo "$layer" > share/vulkan/implicit_layer.d/expo.json
+      echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libexpo.so","api_version":"1.3.0"}}' > share/vulkan/icd.d/expo.json
+      echo "$layer" > etc/xdg/vulkan/explicit_layer.d/expo.json
+      echo '{"KPlugin":{"Id":"expo","EnabledByDefault":true},"X-Plasma-API":"javascript","X-Plasma-MainScript":"code/main.js"}' > share/kwin/scripts/expo/metadata.json
+      echo '{"KPlugin":{"Id":"expo","EnabledByDefault":true}}' > share/kwin-wayland/effects/expo/metadata.json
+      echo '{"KPlugin":{"Id":"expo"}}' > share/plasma/plasmoids/expo/metadata.json
     ''
   );
   # pname "alacritty" is on the built-in exclude list.
@@ -3066,8 +3084,22 @@ let
         "share/dbus-1/services/io.example.Exports.Other.service"
         "share/gnome-shell/search-providers/steal.ini"
         "share/krunner/dbusplugins/evil.desktop"
+        "share/kio/servicemenus/expo-only-evil.desktop"
+        "share/contractor/expo-upload.contract"
+        "share/vulkan/implicit_layer.d"
+        "share/vulkan/icd.d"
+        "etc/xdg/vulkan"
+        "share/kwin"
+        "share/kwin-wayland"
+        "share/plasma"
       ];
       fileContains = {
+        "share/kio/servicemenus/expo.desktop" = [
+          "Exec=${launcherPath} --profile "
+          "Actions=open;"
+        ];
+        "share/file-manager/actions/expo.desktop" = "Exec=${launcherPath} --profile ";
+        "share/kglobalaccel/io.example.Exports.desktop" = "Exec=${launcherPath} --profile ";
         "share/applications/io.example.Exports.desktop" = [
           "Exec=${launcherPath} --profile "
           "X-Flatpak=io.example.Exports"
@@ -3102,6 +3134,15 @@ let
         "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
           "DefaultDisabled=false";
         "share/krunner/dbusplugins/io.example.Exports.desktop" = "EnabledByDefault";
+        "share/kio/servicemenus/expo.desktop" = [
+          "expo-evil-menu"
+          "ShowIfDBusCall"
+        ];
+        "share/file-manager/actions/expo.desktop" = [
+          "expo-evil-show"
+          "ShowIfTrue"
+        ];
+        "share/kglobalaccel/io.example.Exports.desktop" = "X-KDE-Shortcuts";
       };
     };
 
