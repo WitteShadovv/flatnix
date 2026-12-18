@@ -255,6 +255,8 @@ class OverridePrecedence(unittest.TestCase):
                 self.nix_overrides = {}
                 self.fhs_env = None
                 self.mode = "classify"
+                self.arch = "x86_64"
+                self.scanner = D.ExecScanner()
 
         p = P()
         if by_id is not None:

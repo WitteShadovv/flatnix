@@ -230,6 +230,10 @@ The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 * `CHECK: X11 withheld, but landlock = off with the network: the X
   server's abstract socket stays reachable` when the policy withholds X11
   from an app with `shared=network` and its `landlock` is `off`;
+* `CHECK: landlock = off with the network: …` (manifest `x11.network`)
+  for every other app with `shared=network` and `landlock = "off"`,
+  whatever its X11 policy and also without X11: no IPC scopes, so the
+  host's abstract unix sockets stay reachable, as under Flatpak;
 * `CHECK: X11 withheld, but network + home access: …` (manifest
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
@@ -672,8 +676,19 @@ because `require` lets a user insist on the guarantee that makes
 * `off` is for an app that needs host abstract sockets (§3.5). It does
   not warn about the missing Landlock (only a setuid `bwrap` still warns).
 
-To check that Landlock is in use, `FLATNIX_DEBUG=1 <app>` prints
-`landlock: ABI N, scoped ...`, and the dry run shows the plan.
+On NixOS the module also reads the configured kernel, unless every
+sandbox has `off` or the system is a container. Evaluation warns when
+that kernel is 6.12 or later and the last `lsm=` in `boot.kernelParams`
+(the one the kernel keeps) leaves out `landlock`. A configured kernel
+older than 6.12 gets the report line `CHECK: configured kernel <version>
+is older than 6.12: ...` instead of a warning, and no wrapper changes
+([security-tradeoffs.md 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+Home Manager cannot see the kernel; there the launch warning of §3.2 is
+the signal.
+
+To check that Landlock is in use, `cat /sys/kernel/security/lsm` lists
+`landlock`, `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`,
+and the dry run shows the plan.
 
 The profile carries `options.landlock`.
 

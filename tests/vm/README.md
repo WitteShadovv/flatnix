@@ -1385,7 +1385,9 @@ nix build -L "path:$PWD#checks.x86_64-linux.vm-sandbox"
 ```
 
 In the dev shell, `just test <name>` runs one test, `just test-group
-<group>` one CI group, and `just test-all` all of them.
+<group>` one CI group, and `just test-all` all of them. Without KVM,
+`just ci-vm <name-or-group> [branch]` runs them on GitHub Actions on a
+pushed branch (CONTRIBUTING.md, "Running a VM test on GitHub").
 
 A passed test is a store path, so neither CI nor `just test` runs it again
 until its inputs change, and a flaky test can hide behind one cached pass.

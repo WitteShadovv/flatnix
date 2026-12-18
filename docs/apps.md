@@ -7,6 +7,7 @@ build. This page covers the kinds of apps that need a decision from you.
 - [Chromium and Electron apps](#chromium-and-electron-apps)
 - [Steam](#steam)
 - [`buildFHSEnv` packages](#buildfhsenv-packages)
+- [32-bit programs outside FHS mode](#32-bit-programs-outside-fhs-mode)
 - [Apps that need X11](#apps-that-need-x11)
 
 ## Firefox-based browsers
@@ -745,6 +746,32 @@ own VM test; `extraPackagesToWrap` sandboxes one anyway.
 [Security trade-offs 7.1](security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
 and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
 have the risks.
+
+## 32-bit programs outside FHS mode
+
+Outside FHS mode, an app gets the `multiarch` seccomp filter only from its
+Flathub metadata or from your `permissions`. Without that filter, seccomp
+kills a 32-bit program at its first system call, and the program dies with
+`Bad system call`.
+
+The build looks for dynamically linked 32-bit programs in what each app
+runs: its programs, the programs their wrappers start, and the ELF files
+of those programs' own packages. If it finds some and the profile has no
+multiarch grant, the report says `CHECK: <path> is a 32-bit program;
+without multiarch seccomp kills it (Bad system call)` for each of them,
+up to eight. flatnix never adds the grant itself. If those programs must
+run, grant it:
+
+```nix
+security.flatnix.apps.<name>.permissions = [ "--allow=multiarch" ];
+```
+
+The grant also turns off socket-family filtering and allows `modify_ldt`,
+as in Flatpak. If no `CHECK` appears, that proves nothing: game launchers
+and Wine front ends download their 32-bit code at run time, so the build
+never says that a package needs no multiarch grant.
+[Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
+has the details.
 
 ## Apps that need X11
 
