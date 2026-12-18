@@ -28,7 +28,10 @@
 #     UpdateActivationEnvironment, names outside the entry's ID).
 #   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon (with the
 #     host's Nix configuration: nix.conf through /etc/static, a netrc only
-#     root can read left out), allowUserNamespaces (with a nested
+#     root can read left out; a trusted user's tool is an untrusted client
+#     through the per-instance proxy, which ends with the sandbox; with
+#     nixDaemonTrust = "inherit" it is trusted and the launcher says so),
+#     allowUserNamespaces (with a nested
 #     bubblewrap), homePerProject, inheritPath, projectReadOnly, and the
 #     readOnly paths of a read-write bind.
 {
@@ -125,6 +128,12 @@ in
           "flakes"
         ];
         extra-substituters = [ "http://flatnix-vmtest-cache.invalid" ];
+        # allowNixDaemon: alice is a trusted user; the default entry still
+        # reaches the daemon as an untrusted client (nixDaemonTrust)
+        trusted-users = [
+          "root"
+          "alice"
+        ];
       };
       systemd.services.vmtest-http = {
         wantedBy = [ "multi-user.target" ];
@@ -177,6 +186,12 @@ in
           nixd = {
             package = mkAgent "agent-nix";
             allowNixDaemon = true;
+          };
+          # the daemon with the user's own trust
+          nixd-inherit = {
+            package = mkAgent "agent-nix-inherit";
+            allowNixDaemon = true;
+            nixDaemonTrust = "inherit";
           };
           userns = {
             package = mkAgent "agent-userns";
@@ -662,7 +677,7 @@ in
               soft("=== cli sandboxes (security.flatnix.cli) ===" in txt, "no cli section in the report")
               sec = txt.split("=== cli sandboxes (security.flatnix.cli) ===", 1)[-1]
               lines = {ln.split()[0]: ln for ln in sec.splitlines() if ln.startswith("org.flatnix.cli.")}
-              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "userns", "pp", "inherit-path", "ro"]
+              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "nixd-inherit", "userns", "pp", "inherit-path", "ro"]
               soft(sorted(lines) == sorted(f"org.flatnix.cli.{n}" for n in names), f"report entries: {sorted(lines)}")
               want = {
                   "agent": ["network", "bind ~/.gitconfig ro", "home ~/.var/cli/agent"],
@@ -671,6 +686,7 @@ in
                   "pt": ["portals"],
                   "ssh": ["ssh-agent"],
                   "nixd": ["CHECK: nix-daemon", "CHECK: whole /nix/store"],
+                  "nixd-inherit": ["CHECK: nix-daemon with your own Nix trust"],
                   "userns": ["CHECK: user namespaces"],
                   "pp": ["home per project"],
                   "inherit-path": ["inherit PATH"],
@@ -695,7 +711,15 @@ in
               soft(not ssh_dir, "~/.ssh visible with allowSshAgent")
               soft(env.get("SSH_AUTH_SOCK") == "/run/flatpak/ssh-auth", f"SSH_AUTH_SOCK {env.get('SSH_AUTH_SOCK')}")
 
+          def store_info(res: list) -> dict:
+              # `nix store info --json`: the JSON line among warnings
+              line = next((x for x in res[1].splitlines() if x.startswith("{")), "{}")
+              return json.loads(line)
+
+
           with subtest("allowNixDaemon"):
+              host_trust = json.loads(alice("nix --extra-experimental-features nix-command store info --json 2>/dev/null"))
+              soft(host_trust.get("trusted") is True, f"alice is not a trusted user on the host: {host_trust}")
               r = ops("agent-nix", P, [
                   ["write", f"{PH}/nixd/f", "nixdata"],
                   ["run", "nix-store", "--add", f"{PH}/nixd/f"],
@@ -708,7 +732,21 @@ in
                   ["run", "nix", "config", "show", "substituters"],
                   ["exists", "/etc/nix/netrc"],
                   ["exists", "/etc/static"],
-              ])
+                  ["run", "nix", "store", "info", "--json"],
+                  ["run", "nix", "path-info", CFG["hello"]],
+              ], err="/tmp/vmcli-nixd.err")
+              # docs/cli-sandbox.md 5.9: a trusted user's tool is an
+              # untrusted client of the daemon (the per-instance proxy)
+              info = store_info(r[11])
+              soft(r[11][0] == 0 and info.get("trusted") is False,
+                   f"nix store info inside (trusted user, default nixDaemonTrust): {r[11]}")
+              soft(r[12][0] == 0 and CFG["hello"] in r[12][1], f"nix path-info through the proxy: {r[12]}")
+              nixd_err = sh("cat /tmp/vmcli-nixd.err")
+              soft("trusted Nix user" not in nixd_err, f"trusted-user warning with the proxy: {nixd_err!r}")
+              # the proxy ends with the sandbox
+              left = sh("for i in $(seq 50); do pgrep -u alice -f daemon-trust-override >/dev/null || exit 0; "
+                        "sleep 0.1; done; pgrep -a -u alice -f daemon-trust-override || true").strip()
+              soft(left == "", f"the daemon proxy outlived the sandbox: {left}")
               # the host's configuration, file by file at its resolved
               # target (/etc/nix/nix.conf is a link into /etc/static on
               # NixOS, which the sandbox does not have)
@@ -729,6 +767,18 @@ in
               soft(r[2].get("NIX_REMOTE") == "daemon", f"NIX_REMOTE {r[2].get('NIX_REMOTE')}")
               soft(CFG["hello"].split("/")[-1] in r[3], "the whole store is not visible")
               soft(r[4].startswith("ERR"), f"allowNixDaemon without network reached the network: {r[4]}")
+
+          with subtest("allowNixDaemon, nixDaemonTrust = inherit"):
+              r = ops("agent-nix-inherit", P, [
+                  ["run", "nix", "store", "info", "--json"],
+                  ["run", "nix", "path-info", CFG["hello"]],
+              ], err="/tmp/vmcli-nixdi.err")
+              info = store_info(r[0])
+              soft(r[0][0] == 0 and info.get("trusted") is True, f"nix store info inside (inherit): {r[0]}")
+              soft(r[1][0] == 0, f"nix path-info (inherit): {r[1]}")
+              err = sh("cat /tmp/vmcli-nixdi.err")
+              soft("allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon" in err,
+                   f"no trusted-user warning with nixDaemonTrust = inherit: {err!r}")
 
           with subtest("allowUserNamespaces"):
               r = ops("agent-userns", P, [
