@@ -42,6 +42,8 @@ from .common import (
 
 ALIASES = REPO / "lib" / "data" / "aliases.json"
 GIB = 1 << 30
+# the report's Markdown matrix (written here, never documentation read)
+MATRIX_MD = "matrix.md"
 # the VM's memory (tests/apps/vm.nix)
 VM_MEMORY_GIB = 4
 # B1: realising an app's closure; B2: building its wrapper
@@ -608,7 +610,7 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     diff = report.compare(baseline_doc(a.baseline), doc)
     write_json(os.path.join(out, "results.json"), doc)
     write_json(os.path.join(out, "diff.json"), diff)
-    with open(os.path.join(out, "matrix.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out, MATRIX_MD), "w", encoding="utf-8") as f:
         f.write(report.render_md(doc, diff))
     with open(os.path.join(out, "matrix.html"), "w", encoding="utf-8") as f:
         f.write(report.render_html(doc, diff, out, roots))

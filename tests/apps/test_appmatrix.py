@@ -1568,7 +1568,7 @@ class ReportCommandTest(unittest.TestCase):
         for r in doc["apps"]:
             self.assertEqual(minischema.errors(r, schema("result")), [], r["appId"])
         self.assertEqual(doc["run"]["flatnix"], "f00")
-        with open(os.path.join(self.out, "matrix.md")) as f:
+        with open(os.path.join(self.out, cli.MATRIX_MD)) as f:
             md = f.read()
         self.assertIn("| 1 | spotify", md.replace("com.spotify.Client", "spotify"))
         self.assertIn("**not-in-nixpkgs** (1)", md)
