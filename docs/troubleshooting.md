@@ -142,6 +142,8 @@ Common symptoms and the grant that usually fixes them:
 | No sound | `--socket=pulseaudio` |
 | No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. |
 | Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
+| `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up ([trade-off 2.1](security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
+| `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs.md#11-appsnameallowusernamespaces)). |
 
 If none of this helps, open an issue with the
 [bug report template](../.github/ISSUE_TEMPLATE/bug_report.md).

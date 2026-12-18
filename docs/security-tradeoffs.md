@@ -147,6 +147,10 @@ Options are under `security.flatnix`.
      play and record, with or without the option. Some Wayland compositors
      read the same file for clients without the security context. Portals,
      Spawn and compositors that use the security context are not affected.
+     Under `wayland.securityContext = "auto"` the app gets the raw socket
+     whenever the compositor lacks `wp_security_context_v1`, so on such a
+     compositor this risk applies even though the setting looks safe; the
+     launcher prints a warning at each start of the app (2.3).
      flatnix withholds the direct PipeWire socket by itself (see Default),
      so this part of the risk applies to PipeWire only when you grant the
      socket back, or when a broad grant (`host`, `host-root`) carries the
@@ -174,12 +178,26 @@ Options are under `security.flatnix`.
   Thunderbird do not grant it; some other Gecko browsers on Flathub do.
   CLI sandboxes have their own `allowUserNamespaces`; their profiles start
   empty, so a PipeWire grant there is your own and is not withheld.
+  For an app you opt in, a start on a compositor without
+  `wp_security_context_v1` under `wayland.securityContext = "auto"`
+  prints, to stderr or the journal: `flatnix-run[<app ID>]: warning:
+  allowUserNamespaces: the compositor has no Wayland security context; a
+  compromised app can hide or forge its app ID towards compositors that
+  identify clients by /.flatpak-info; set wayland.securityContext =
+  "require" to refuse`. The app still starts. Under `"off"` there is no
+  warning, because that setting already says that no app gets the
+  security context. A Spawn sub-sandbox of the app logs the same line at
+  debug level only, because the app's own start already warned.
 - **Who is affected.** By default, Gecko-based browsers and mail clients
   run without their namespace and `chroot` layers. Their seccomp filter and
   file broker still work, as on Flathub. Apps you opt in carry the risks
   above. An opted-in app that talks to PipeWire directly, instead of
   through the portals or the PulseAudio socket, loses that connection until
-  you grant the socket back.
+  you grant the socket back. Users of GNOME (mutter), Weston and other
+  compositors without `wp_security_context_v1` see the Wayland warning
+  above at every start of an opted-in app. Many of these compositors do
+  not read `/.flatpak-info` at all, so the warning names a possibility, not
+  a measured weakness of your compositor.
 - **How to decide.** flatnix requires unprivileged user namespaces on the
   host (bubblewrap needs them, and the NixOS module refuses to build
   without them), so any unsandboxed process of your user, including an
@@ -210,8 +228,19 @@ Options are under `security.flatnix`.
   security.flatnix.apps.firefox.allowUserNamespaces = true;
   # only for an app that needs neither sound nor the microphone:
   # security.flatnix.apps.firefox.permissions = [ "--nosocket=pulseaudio" ];
-  # keep wayland.securityContext at "auto" or "require"
+  # Only "require" guarantees the security context: apps refuse to start
+  # without it, so the compositor always gets the app ID from the launcher.
+  security.flatnix.wayland.securityContext = "require";
   ```
+
+  `"auto"` (the default) protects only where the compositor offers
+  `wp_security_context_v1`; elsewhere it binds the raw socket and the
+  launcher warns. `wayland.securityContext` is one setting for every app,
+  not per app: on a compositor without the protocol, `"require"` stops
+  every Wayland app from starting, not only this one. On such a compositor
+  keep `"auto"` and accept that the opted-in app can hide or forge its
+  identity towards it if the compositor reads `/.flatpak-info`, or leave
+  the option off.
 
   Also remove `host` or `host-root` grants from such an app. They carry
   the runtime directory along and are not withheld; the report's `CHECK`
@@ -240,7 +269,15 @@ Options are under `security.flatnix`.
   `userns-pipewire-regrant` and `userns-pipewire-report` check the profile,
   manifest and report. PipeWire's own `pipewire.conf` sets
   `access.socket` for `pipewire-0-manager` to `unrestricted`, which is why
-  that socket is withheld too. That every flatnix host allows unprivileged
+  that socket is withheld too. The raw-socket warning:
+  `userns_raw_socket_warning_only_for_userns_auto` in
+  `launcher/src/run/wayland.rs`, and `vm-wayland` ("allowUserNamespaces on
+  a compositor without wp_security_context_v1 (cage): auto warns"), which
+  runs the app on headless cage, a compositor without the protocol, and
+  checks that the warning appears once with the option and `"auto"`, also
+  without `FLATNIX_DEBUG`, and not without the option, with `"off"`, or
+  under sway, which has the protocol; with `"require"` the app refuses to
+  start. That every flatnix host allows unprivileged
   user namespaces: the `modules/nixos.nix` assertions on
   `security.allowUserNamespaces`, `user.max_user_namespaces` and
   `kernel.unprivileged_userns_clone`, checked by `eval-host-userns`.
@@ -472,16 +509,33 @@ Options are under `security.flatnix`.
   declares Wayland but needs X11 has no window on a Wayland session.
   Examples are Java apps, Python apps with Tk, the Steam client, apps that
   select X11 in their own environment, and toolkits or native libraries
-  downloaded at run time.
+  downloaded at run time. Launch environment: "the session has a Wayland
+  display" is Flatpak's test of `$WAYLAND_DISPLAY` (`wayland-0` when
+  unset). An app started from an environment without the session's
+  `WAYLAND_DISPLAY`, such as a D-Bus or systemd activation environment
+  that imported only `DISPLAY`, on a compositor whose socket is
+  `wayland-1`, gets X11 on a Wayland session (see "When the launch
+  environment does not name the session's socket" below).
 - **Default.** `wayland-preferred`. In the database snapshot, 1141 Flathub
   apps get X11 on a Wayland session under Flatpak. Under this policy the
   908 X11-only apps still do, plus those of the 233 apps with `wayland` and
   `x11` (without `fallback-x11`) that the build shows to be X11-only
   clients. With `x11 = "deny"` none do; apps with the network then need
-  Landlock (1.2).
+  Landlock (1.2). When X11 came only from `fallback-x11` while a
+  `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a connection, the app
+  keeps X11 and the launcher warns, naming the socket and how to import
+  `WAYLAND_DISPLAY`; under `x11 = "flatpak"` or `XDG_SESSION_TYPE=x11` it
+  only logs this with `FLATNIX_DEBUG=1`.
 - **Who is affected.** The report marks every app whose X11 grant was
   rewritten with `CHECK: x11 -> fallback-x11` or `CHECK: X11 removed`. Apps
   that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`.
+  Apps started from an activation environment without `WAYLAND_DISPLAY`
+  on sway, Hyprland or another compositor that listens on `wayland-1`
+  print `warning: a Wayland compositor is running (wayland-1) but
+  WAYLAND_DISPLAY is not set in this launch environment, so the app gets
+  X11 instead of Wayland ...` at each start. GNOME, KDE and other
+  compositors on `wayland-0` are not affected, because Flatpak's test
+  finds `wayland-0` without the variable.
 - **How to decide.** Read the report. Give X11 back to an app that shows no
   window with `apps.<name>.x11 = "flatpak"`. Take it from an X11-only
   client you do not trust with `apps.<name>.x11 = "deny"`, or with
@@ -515,7 +569,37 @@ Options are under `security.flatnix`.
   (without Landlock a network app under `wayland-preferred` with a local
   `DISPLAY` starts with the warning, and an `x11 = "deny"` app with the
   network exits 126); the unit test `withheld_x11_reachable` in
-  `launcher/src/run/landlock.rs`.
+  `launcher/src/run/landlock.rs`. The launch-environment warning: the
+  `run::fallback_x11` unit tests (a listening socket in a temporary
+  runtime directory counts, a stale socket file does not) and
+  `vm-x11-policy` ("X11 through fallback-x11 while sway runs: kept and
+  reported").
+
+**When the launch environment does not name the session's socket.** Whether
+the session has a Wayland display is decided as Flatpak decides it:
+`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` must be a socket, with `wayland-0` when
+`WAYLAND_DISPLAY` is unset, or `WAYLAND_SOCKET` must be set. A launch from
+an environment without `WAYLAND_DISPLAY` therefore gets X11 under
+`wayland-preferred` when the compositor's socket is not `wayland-0`. That
+happens, for example, when a D-Bus or systemd activation environment
+imported `DISPLAY` but not `WAYLAND_DISPLAY`, on sway or Hyprland, whose
+socket is usually `wayland-1`. The app then has the X11 access described
+above although the session runs Wayland. flatnix keeps the grant, because
+blocking it would leave the app with no display at all, and guessing a
+socket could pick the wrong compositor (a nested one, for example). It
+reports the case instead: when X11 was granted only through
+`fallback-x11` and a `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a
+connection, the launcher prints a warning that names the live sockets. A
+stale socket file left by a compositor that exited does not count. Under
+`x11 = "flatpak"`, and when `XDG_SESSION_TYPE=x11` (a nested compositor on
+an X11 session), the message goes to the `FLATNIX_DEBUG=1` log only. To
+fix the environment, start the app from the session, or import the
+variable into the activation environment from the compositor's start-up:
+`systemctl --user import-environment WAYLAND_DISPLAY` and
+`dbus-update-activation-environment --systemd WAYLAND_DISPLAY`. The
+check connects only to sockets in your own runtime directory, sends
+nothing and closes the connection at once; launches that have a Wayland
+display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 2.2 X11 over TCP
 
@@ -567,7 +651,8 @@ Options are under `security.flatnix`.
   shell; the security context hides all of them. Compositors that identify
   such clients by `/proc/<pid>/root/.flatpak-info` can be misled by an app
   with `allowUserNamespaces` (1.1). That identity issue does not depend on
-  the Wayland socket.
+  the privileged globals the socket offers, so it applies on GNOME and
+  Weston too.
 
   `--socket=inherit-wayland-socket` passes the compositor connection named
   by `WAYLAND_SOCKET` into the sandbox, as Flatpak does. That connection
@@ -582,7 +667,7 @@ Options are under `security.flatnix`.
   journal for apps started from the desktop:
 
   ```
-  flatnix-run: warning: compositor has no wp_security_context_v1: <app ID>
+  flatnix-run[<app ID>]: warning: compositor has no wp_security_context_v1: <app ID>
   gets the raw Wayland socket, with zwlr_screencopy_manager_v1, ...
   (see docs/security-tradeoffs.md 2.3)
   ```
@@ -598,6 +683,19 @@ Options are under `security.flatnix`.
   the warning does not name them. `"require"` does not warn, because it
   refuses to start instead. `"off"` does not warn either: the launcher
   does not query the compositor, because you chose the raw socket.
+
+  For an app with `allowUserNamespaces` (1.1), `auto` on the raw socket
+  prints a second warning, whatever globals the compositor offers:
+
+  ```
+  flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has
+  no Wayland security context; a compromised app can hide or forge its app
+  ID towards compositors that identify clients by /.flatpak-info; set
+  wayland.securityContext = "require" to refuse
+  ```
+
+  It appears once per launch; a Spawn sub-sandbox of the app logs it only
+  with `FLATNIX_DEBUG=1`. Neither warning changes what the app gets.
 - **Who is affected.** Users of compositors without
   `wp_security_context_v1`. The
   [wayland.app support table](https://wayland.app/protocols/security-context-v1)
@@ -623,7 +721,11 @@ Options are under `security.flatnix`.
   names. Switch to a compositor with `wp_security_context_v1`, set
   `"require"` (the app then does not start on that compositor), or accept
   the exposure on that compositor. The warning stops by itself once the
-  compositor supports the protocol.
+  compositor supports the protocol. The `allowUserNamespaces` warning asks
+  the same question for the app's identity: `"auto"` gives an opted-in
+  app the protection only where the compositor offers the protocol, and
+  `"require"` is a global switch that stops every Wayland app on a
+  compositor without it.
 - **Recommended.** A compositor that supports the protocol. If every
   session you use supports it:
 
@@ -631,7 +733,10 @@ Options are under `security.flatnix`.
   security.flatnix.wayland.securityContext = "require";
   ```
 
-  Everywhere else, the default `auto`.
+  Everywhere else, the default `auto`. With apps that have
+  `allowUserNamespaces` (1.1), prefer `"require"` if every compositor you
+  use supports the protocol, because only `"require"` guarantees those
+  apps the security context.
 - **Evidence.** [Same as Flatpak](flatpak-comparison.md#same-as-flatpak),
   except for the warning, which Flatpak does not print. Compositor
   support from the wayland.app pages for
@@ -651,7 +756,9 @@ Options are under `security.flatnix`.
   naming the exposed globals"). Under headless cage, `auto` binds the raw
   socket and the warning names exactly the privileged globals that the
   sandboxed `wayland-info` sees; `"require"` refuses to start without the
-  warning, and `"off"` prints nothing. Unit tests in
+  warning, and `"off"` prints nothing. "allowUserNamespaces on a
+  compositor without wp_security_context_v1 (cage): auto warns" checks the
+  second warning (1.1). Unit tests in
   `launcher/src/run/wayland.rs`: a sway-like global list produces the
   warning with its privileged globals, mutter-like and Weston lists do
   not, ordinary globals are never flagged, and the list covers every
@@ -659,7 +766,9 @@ Options are under `security.flatnix`.
   `inherit_wayland_socket_passes_the_fd_only_with_the_grant`,
   `wayland_socket_fd_closed_without_grant` and
   `require_refuses_without_a_wayland_socket` cover the inherited fd and
-  `"require"` without a Wayland socket. Not tested: the globals Wayfire
+  `"require"` without a Wayland socket;
+  `userns_raw_socket_warning_only_for_userns_auto` covers when the
+  `allowUserNamespaces` warning is printed. Not tested: the globals Wayfire
   offers, which come from the wayland.app tables.
 
 ## 3. Portals and process creation
