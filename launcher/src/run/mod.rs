@@ -877,33 +877,17 @@ fn prepare_full(
 
     let mut session = portal::Session::default();
     // [+] The session proxy lets the app own `<appId>.*`. For an ID only
-    // the package chose, nobody else may own a name there now: that would
-    // let the app talk to (or replace) a host service or another app.
-    // Reserved namespaces are refused when the profile is loaded.
+    // the package chose, nobody else may own a name there now, nor may the
+    // bus start a host program for one: that would let the app talk to (or
+    // replace) a host service or another app. Reserved namespaces are
+    // refused when the profile is loaded. The checks fail closed; with no
+    // session bus to connect to, the launch gets none either.
+    let mut bus_checked = true;
     if !dry && profile.match_.source != "flathub" && profile.match_.method != "override" {
-        let pkg = &profile.match_.package.name;
-        let (src, method) = (&profile.match_.source, &profile.match_.method);
-        // [+] A bus that is there but does not list its names stops the
-        // launch (fails closed); with no session bus at all there is
-        // nothing to reach, and the launch goes on.
-        let unchecked = |e: String| {
-            Error::setup(format!(
-                "app ID {} of package {} (match {}/{}): cannot check the session bus names below \
-                 it ({}); refusing to start. Retry once the session bus answers, or set \
-                 security.flatnix.apps.<name>.appId to use another ID",
-                app_id, pkg, src, method, e
-            ))
-        };
-        if let Some(name) = portal::foreign_name_in_subtree(&mut session, &app_id).map_err(unchecked)? {
-            return Err(Error::setup(format!(
-                "app ID {} of package {} (match {}/{}) covers the bus name {}, which another \
-                 program owns; the app could talk to it as its own. Set \
-                 security.flatnix.apps.<name>.appId to use another ID",
-                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
-            )));
-        }
-        // [+] Nor may a host service the bus starts on demand have a name
-        // there: talking to it would start that program, unsandboxed.
+        let who = format!(
+            "package {} (match {}/{})",
+            profile.match_.package.name, profile.match_.source, profile.match_.method
+        );
         // The bus's service directories in its own search order
         // (busconf.rs): /etc/dbus-1/session.conf and what it includes.
         let dirs = busconf::session_service_dirs(
@@ -911,26 +895,7 @@ fn prepare_full(
             &busconf::StandardDirs::from_env(&h.real_rt, &h.data_home),
         );
         crate::debug(&format!("session bus service directories: {}", dirs.join(":")));
-        match portal::foreign_activatable_in_subtree(&mut session, &app_id, &dirs).map_err(unchecked)? {
-            Some(a) if a.file_found => {
-                return Err(Error::setup(format!(
-                    "app ID {} of package {} (match {}/{}) covers the bus name {}, which the session \
-                     bus starts as another program; the app could start it and talk to it as its own. \
-                     Set security.flatnix.apps.<name>.appId to use another ID",
-                    app_id, pkg, src, method, a.name
-                )));
-            }
-            Some(a) => {
-                return Err(Error::setup(format!(
-                    "app ID {} of package {} (match {}/{}) covers the bus name {}, which the session \
-                     bus can start, but no readable service file for it is in the bus's service \
-                     directories; it counts as another program's. Set \
-                     security.flatnix.apps.<name>.appId to use another ID",
-                    app_id, pkg, src, method, a.name
-                )));
-            }
-            None => {}
-        }
+        bus_checked = portal::own_id_bus_checks(&mut session, &app_id, &who, &dirs)?;
     }
     let real_rt = h.real_rt.clone();
     let mut usb_portal: Option<bool> = None;
@@ -1586,7 +1551,7 @@ fn prepare_full(
     kf.set_string("Instance", "branch", &profile.flatpak_info.branch);
     kf.set_string("Instance", "arch", &profile.flatpak_info.arch);
     kf.set_string("Instance", "flatpak-version", &profile.flatpak_info.flatpak_version);
-    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus);
+    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus) && bus_checked;
     if sockets & SOCKET_SESSION_BUS == 0 && session_bus {
         kf.set_boolean("Instance", "session-bus-proxy", true);
     }

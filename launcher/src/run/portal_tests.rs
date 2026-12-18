@@ -186,9 +186,12 @@ fn foreign_activatable_names() {
     let launcher = "/nix/store/00000000000000000000000000000000-flatnix-run/bin/flatnix-run";
     let ours = format!("{} --profile {} -- /bin/app", launcher, mine);
     let decide = |n: &[&str], files: &[(&str, &str)]| {
-        let files: Vec<(String, String)> = files.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let files: Vec<(String, Option<String>)> = files
+            .iter()
+            .map(|(a, b)| (a.to_string(), Some(b.to_string())))
+            .collect();
         first_foreign_activatable(names(n), APP, &|| files.clone(), &exec_is_app).map(|a| {
-            assert!(a.file_found, "{}", a.name);
+            assert_eq!(a.why, Foreign::OtherProgram, "{}", a.name);
             a.name
         })
     };
@@ -250,12 +253,21 @@ fn foreign_activatable_names() {
     assert!(!read.get());
     // a name below the app ID without a service file: the bus starts
     // something the launcher cannot see, which counts as another program
-    let files = vec![("org.example.App.Y".to_string(), "/x".to_string())];
+    let files = vec![("org.example.App.Y".to_string(), Some("/x".to_string()))];
     assert_eq!(
         first_foreign_activatable(names(&["org.example.App.X"]), APP, &|| files.clone(), &exec_is_app),
         Some(Activatable {
             name: "org.example.App.X".into(),
-            file_found: false
+            why: Foreign::NoServiceFile
+        })
+    );
+    // a file the launcher could not read (no Exec) is never the app's own
+    let files = vec![(APP.to_string(), None)];
+    assert_eq!(
+        first_foreign_activatable(names(&[APP]), APP, &|| files.clone(), &|_, _| true),
+        Some(Activatable {
+            name: APP.into(),
+            why: Foreign::Unreadable
         })
     );
 }
@@ -309,6 +321,11 @@ fn service_file_precedence() {
     // a directory named like a service file is ignored
     std::fs::create_dir_all(format!("{}/dir.service", third)).unwrap();
     assert_eq!(decide(&[&third, &first]), None);
+    // so are a dangling symlink and a symlink loop: the bus cannot load
+    // them either (a Flatpak export directory can hold dangling links)
+    std::os::unix::fs::symlink(format!("{}/gone", t.0), format!("{}/dangling.service", third)).unwrap();
+    std::os::unix::fs::symlink(format!("{}/loop.service", third), format!("{}/loop.service", third)).unwrap();
+    assert_eq!(decide(&[&third, &first]), None);
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("skipped the unreadable-file case: root reads every file");
@@ -317,26 +334,31 @@ fn service_file_precedence() {
     let locked = format!("{}/locked.service", third);
     svc(&third, "locked.service", "org.example.Unknown", "/x");
     std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-    assert_eq!(
-        decide(&[&third, &first]),
-        Some(Activatable {
-            name: APP.into(),
-            file_found: true
-        })
-    );
+    let unreadable = Some(Activatable {
+        name: APP.into(),
+        why: Foreign::Unreadable,
+    });
+    assert_eq!(decide(&[&third, &first]), unreadable);
     // before the unreadable one, the app's own file is still its own
     assert_eq!(decide(&[&first, &third]), None);
+    std::fs::remove_file(&locked).unwrap();
+    assert_eq!(decide(&[&third, &first]), None);
+    // a service directory that cannot be listed: any file in it may be
+    // the one the bus uses
+    let closed = dir("closed");
+    std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    assert_eq!(decide(&[&closed, &first]), unreadable);
+    assert_eq!(decide(&[&first, &closed]), None);
+    std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
-/// No session bus at all: the checks have nothing to ask and report
-/// nothing. The launch goes on, and its sandbox gets no session bus either
-/// (the proxy has no bus to connect to), so there is no name to reach.
+/// No session bus to connect to: the checks have nothing to ask and report
+/// nothing. The launch goes on without a session bus
+/// (`own_id_bus_checks`), so there is no name to reach.
 #[test]
 fn unreachable_bus_reports_nothing() {
-    let mut s = Session {
-        conn: None,
-        failed: true,
-    };
+    let Some(d) = short_tmp("nobus") else { return };
+    let mut s = Session::at(&format!("unix:path={}/nonexistent", d.0));
     assert_eq!(foreign_name_in_subtree(&mut s, APP), Ok(None));
     assert_eq!(
         foreign_activatable_in_subtree(&mut s, APP, &["/nonexistent".into()]),
@@ -554,7 +576,7 @@ impl FakeBus {
         let c = crate::dbus::Connection::open(&format!("unix:path={}", path), true, false).unwrap();
         Session {
             conn: Some(c),
-            failed: false,
+            ..Session::default()
         }
     }
 }
@@ -625,8 +647,135 @@ fn activatable_name_without_a_service_file_refuses() {
         foreign_activatable_in_subtree(&mut s, APP, std::slice::from_ref(&svc)),
         Ok(Some(Activatable {
             name: "org.example.App.Hidden".into(),
-            file_found: false
+            why: Foreign::NoServiceFile
         })),
         "an activatable name without a service file was waved through"
     );
+}
+
+/// A session bus socket that takes the connection but never completes the
+/// handshake (AUTH, then Hello): the bus is there, so the checks cannot
+/// tell what it would let the app reach, and refuse. The proxy is given
+/// the same address and would connect once the bus answers.
+#[test]
+fn bus_that_never_completes_the_handshake_refuses() {
+    let Some(d) = short_tmp("hung") else { return };
+    let path = format!("{}/bus", d.0);
+    // connect(2) succeeds on a listening socket that never accepts
+    let _l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let mut s = Session::at(&format!("unix:path={}", path));
+    let e = foreign_name_in_subtree(&mut s, APP).expect_err("a hung bus was taken for no bus");
+    assert!(e.contains("auth timeout"), "{}", e);
+    let e = foreign_activatable_in_subtree(&mut s, APP, &[]).expect_err("a hung bus was taken for no bus");
+    assert!(e.contains("auth timeout"), "{}", e);
+    let e = own_id_bus_checks(&mut s, APP, WHO, &[]).expect_err("the launch went ahead on a hung bus");
+    assert_eq!(e.code, util::EXIT_SETUP);
+    assert!(e.msg.contains("cannot check the session bus names below it"), "{}", e);
+}
+
+const WHO: &str = "package app (match nixpkgs/metainfo)";
+
+/// The launch's checks (`own_id_bus_checks`, all `flatnix-run` calls for
+/// an ID only the package chose) refuse with exit 126 on each bus error
+/// and on a name below the ID that has no service file, and pass a bus
+/// with nothing below the ID.
+#[test]
+fn launch_checks_fail_closed() {
+    let Some(d) = short_tmp("lc") else { return };
+    let svc = format!("{}/services", d.0);
+    std::fs::create_dir_all(&svc).unwrap();
+    let dirs = std::slice::from_ref(&svc);
+    let err = || Err::<Vec<String>, String>("org.freedesktop.DBus.Error.AccessDenied".into());
+    let refused = |bus: FakeBus, what: &str| {
+        let e = own_id_bus_checks(&mut bus.session(&d.0), APP, WHO, dirs).expect_err(what);
+        assert_eq!(e.code, util::EXIT_SETUP, "{}: {}", what, e);
+        assert!(e.msg.starts_with(&format!("app ID {} of {}", APP, WHO)), "{}", e);
+        e.msg
+    };
+    let m = refused(
+        FakeBus {
+            names: err(),
+            activatable: ok_names(&[]),
+        },
+        "ListNames error waved through",
+    );
+    assert!(m.contains("did not answer ListNames"), "{}", m);
+    let m = refused(
+        FakeBus {
+            names: ok_names(&[]),
+            activatable: err(),
+        },
+        "ListActivatableNames error waved through",
+    );
+    assert!(m.contains("did not answer ListActivatableNames"), "{}", m);
+    let m = refused(
+        FakeBus {
+            names: ok_names(&[]),
+            activatable: ok_names(&["org.example.App.X"]),
+        },
+        "an activatable name without a service file waved through",
+    );
+    assert!(
+        m.contains("covers the bus name org.example.App.X, which the session bus can start, but no service file"),
+        "{}",
+        m
+    );
+    std::fs::write(
+        format!("{}/x.service", svc),
+        "[D-BUS Service]\nName=org.example.App.X\nExec=/usr/bin/x\n",
+    )
+    .unwrap();
+    let m = refused(
+        FakeBus {
+            names: ok_names(&[]),
+            activatable: ok_names(&["org.example.App.X"]),
+        },
+        "a host service below the ID waved through",
+    );
+    assert!(m.contains("which the session bus starts as another program"), "{}", m);
+    let m = refused(
+        FakeBus {
+            names: ok_names(&["org.example.App.Squat"]),
+            activatable: ok_names(&[]),
+        },
+        "a foreign owner waved through",
+    );
+    assert!(
+        m.contains("covers the bus name org.example.App.Squat, which another program owns"),
+        "{}",
+        m
+    );
+    // nothing below the ID: the launch goes on, with its session bus
+    let bus = FakeBus {
+        names: ok_names(&["org.freedesktop.DBus", "org.example.AppX"]),
+        activatable: ok_names(&["org.example.AppX"]),
+    };
+    assert_eq!(own_id_bus_checks(&mut bus.session(&d.0), APP, WHO, dirs), Ok(true));
+}
+
+/// No session bus to connect to: no socket at the address, or nothing
+/// listening on it. The checks pass and say so (`Ok(false)`): the launch
+/// then gets no session bus. A bus that refuses the client's
+/// authentication is there, and refuses the launch.
+#[test]
+fn launch_checks_without_a_bus() {
+    let Some(d) = short_tmp("lnb") else { return };
+    let path = format!("{}/bus", d.0);
+    let at = |p: &str| Session::at(&format!("unix:path={}", p));
+    assert_eq!(own_id_bus_checks(&mut at(&path), APP, WHO, &[]), Ok(false));
+    // a socket whose listener is gone: ECONNREFUSED
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert_eq!(own_id_bus_checks(&mut at(&path), APP, WHO, &[]), Ok(false));
+    std::fs::remove_file(&path).unwrap();
+    let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let t = std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut c, _) = l.accept().unwrap();
+        let _ = c.write_all(b"REJECTED EXTERNAL\r\n");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    });
+    let e = own_id_bus_checks(&mut at(&path), APP, WHO, &[]).expect_err("a bus that rejected us was taken for none");
+    assert_eq!(e.code, util::EXIT_SETUP);
+    assert!(e.msg.contains("authentication rejected"), "{}", e);
+    t.join().unwrap();
 }
