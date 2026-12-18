@@ -15,7 +15,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-process`](#vm-process) | `process.nix` | exit status, signals and the terminal |
 | [`vm-wayland`](#vm-wayland) | `wayland.nix` | `wp_security_context_v1`, ALSA configuration |
 | [`vm-gpu`](#vm-gpu) | `gpu.nix` | GPU devices and the host's driver closure |
-| [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus |
+| [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus, names on a desktop shell's session-bus connection |
 | [`vm-theming`](#vm-theming) | `theming.nix` | host theming for GTK |
 | [`vm-theming-qt`](#vm-theming-qt) | `theming-qt.nix` | host theming for Qt |
 | [`vm-dbus-precedence-*`](#vm-dbus-precedence-broker-vm-dbus-precedence-dbus-daemon) | `precedence.nix` | D-Bus activation with `wrapServicePackages = false` |
@@ -284,7 +284,15 @@ stopped; the shell has the terminal back afterwards. An app that ignores a
 group-wide SIGINT (^C) keeps the launcher and the terminal until it exits.
 Stopping the sandbox's group stops the launcher, SIGCONT to the launcher
 resumes the app; the sandbox's process group differs from the launcher's
-(CVE-2026-97029).
+(CVE-2026-97029). An app that runs `kill(-1, SIGTERM)`,
+`kill(0, SIGTERM)` and `killpg(own group, SIGKILL)` kills only the sandbox:
+the `sh -c` that started the launcher gets 137, the launcher's cleanup
+removes the instance record (it was not killed with the app), and a `sleep`
+in the launcher's own process group survives. `kill(-1)` is kept in by the
+pid namespace and by the Landlock signal scope; `kill(0)` and `killpg` also
+by the sandbox's own process group. Removing one layer leaves the check
+passing; with both the pid namespace and the signal scope removed,
+`kill(-1)` kills the `sh -c` and the `sleep` and the check fails.
 
 ### `vm-wayland`
 
@@ -401,6 +409,16 @@ well-known name besides the bus and the registry, and Introspect/Ping on the
 registry, Ping of the secret (well-known and unique name) and `RequestName`
 are refused. With `options.a11yBus = false` no a11y socket and no
 `AT_SPI_BUS_ADDRESS`.
+
+Session bus, names on a desktop shell's connection (architecture.md §6.7):
+a host helper owns `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop`,
+`org.gnome.Mutter.IdleMonitor`, `org.kde.plasmashell` and
+`org.freedesktop.Notifications` on one connection. An app with talk to
+`IdleMonitor` and `Notifications` gets `--see` plus the `--call` and
+`--broadcast` rules of their object paths (no `--talk`). Inside,
+`GetIdletime` and `GetCapabilities` work, while calls on the connection's
+other objects are refused (`AccessDenied`) by the granted names and by
+the unique name; the host reaches all of them.
 
 ### `vm-theming`
 
@@ -879,6 +897,8 @@ and `x11`, the host's value for `flatpak` (both displays) and `deny-xo`
 File: `landlock.nix`.
 
 Landlock IPC scoping (docs/wayland-only.md §3) on the 6.18 test kernel.
+No app's launch warns "not using Landlock", and `FLATNIX_DEBUG=1` prints
+`landlock: ABI N, scoped abstract-unix-socket,signal`.
 
 Dry runs: `{"abi": >= 6, "scoped": ["abstract-unix-socket", "signal"]}` for
 network apps, `null` with `landlock = "off"`, `["signal"]` for an app
@@ -922,9 +942,11 @@ has `CHECK: X11 withheld, but network + home access` in the report.
 
 File: `landlock.nix` (`withLandlock = false`).
 
-The same VM booted with `lsm=` without `landlock`: apps start without it
-(`FLATNIX_DEBUG` says "Landlock unavailable", the dry run has `"landlock":
-null`, the host's abstract socket is reachable as in Flatpak, abstract
+The same VM booted with `lsm=` without `landlock` (the test checks that
+the kernel is 6.12 or later): apps start without it, and each launch warns
+once "not using Landlock" and names `lsm=` (not with `landlock = "off"`;
+the errors of `require` and `denynet` name it too). The dry run has
+`"landlock": null`, the host's abstract socket is reachable as in Flatpak, abstract
 sockets inside work), and `apps.<n>.landlock = "require"` refuses to start
 with exit 126, as does `denynet` (`x11 = "deny"` with the network fails
 closed); a network app with a local `DISPLAY` and `denyoff` start with the
@@ -974,12 +996,61 @@ the payload's bwrap in the caller's namespace, `SpawnSignal(SIGTERM)`
 reaches the payload (exit 42), SIGKILL and `WATCH_BUS` leave no process;
 with `spawn.maxInstances = 3` the 4th concurrent sub-sandbox gets 125 and
 the records are gone after the GC; the pass-through reaches a recording stub
-with argv and environment unchanged.
+with argv, the exact environment and the same open fds (with their targets)
+as the caller.
 
 A caller with `spawn = sandbox` asking for a relaunch gets 125 and an error
 naming `spawn = "all"`.
 
-Not covered: relaunches (`vm-steam-fhs`); zypak is `vm-zypak`.
+Sub-instances against the launch invariants: `checker.py` as the payload of
+a `SANDBOX\|NO_NETWORK` sub-sandbox sees `/.flatpak-info` and `/`
+read-only (EROFS), `unshare(CLONE_NEWUSER)` EPERM, empty capability sets,
+`/nix/store` within the caller's closure (`allowed_store_paths`), no
+`/run/current-system` or `/run/wrappers`, and `/dev/dri` only with
+`SHARE_GPU` where the caller has it. The direct dry runs of a
+`spawn = "all"` caller (new, `--parent-expose-pids`, a `--parent-share-pids`
+relaunch) go through the bwrap option parser and `check_bwrap_argv`
+(`check_sub_bwrap_argv`: `--assert-userns-disabled` only where the
+sub-instance joins the caller's user namespace, one lock for a
+sub-sandbox, `$HOME` a tmpfs), with `helpers.py`'s leak variables in the
+host environment. A sub-sandbox with `--parent-share-pids` gets 125.
+
+The caller's environment never reaches a host process: a preload library
+built for the test (`spawnpreload.c`, its constructor leaves a canary in
+`/tmp` when it runs in the host's root) named in `LD_PRELOAD` and `LD_AUDIT`
+leaves no host canary but is loaded by the payload; `flatnix-spawn`, the
+outer bwrap (whose environment is empty) and the D-Bus proxies of a held
+sub-sandbox and relaunch carry none of the caller's variables.
+
+Landlock and the Wayland security context in sub-instances: a sub-sandbox
+with the caller's network (TCP to the host listener works) and a plain
+relaunch get EPERM connecting to the host's abstract socket (the host can);
+`pidfd_send_signal` on a host sleeper's pidfd received over a path socket
+fails (EPERM from Landlock, or EINVAL because the pidfd is outside the
+pid namespace) and the sleeper lives. Two concurrent `SHARE_DISPLAY`
+sub-instances each get their own `.flatpak/wl` socket, which is what their
+`WAYLAND_DISPLAY` names, and `wayland-info` as the payload sees none of the
+privileged globals the host sees.
+
+Relaunches (`spawn = "all"` app): a request that `flatnix-spawn` identifies
+as a sub-sandbox (relaunch, `SANDBOX\|SHARE_PIDS`, `SHARE_PIDS`) gets 125 and
+runs nothing, the same relaunch from the top-level instance runs; the static
+probe in a relaunch and in a fresh launch compare (`tests/probe/compare.py`)
+with no MORE or LESS PERMISSIVE line, and `[Context]` is the same (minus
+network with `NO_NETWORK`); a forged `FLATNIX_INSTANCE_ID` in the caller's
+own environment (another app's live instance) gives a relaunch with the
+caller's app ID and `spawn = all`. An `allowUserNamespaces` app's
+`SANDBOX\|EXPOSE_PIDS` and `SHARE_PIDS` requests get 125 with a message
+naming `allowUserNamespaces`, a plain `SANDBOX` request runs. Identity: a
+stale instance (holder killed, directory kept) and a record rewritten to
+another app ID give 125, and no refusal reaches the real flatpak. Host
+escape: `touch`, `hello`, `su --version` and `/proc/1/root/…` fail with
+bwrap's `execvp …: No such file or directory`. A payload that runs
+`kill(-1, SIGKILL)` and `kill(0, SIGKILL)` leaves the caller and the portal
+unit alive, `SpawnExited` reports its death, and flatnix-spawn's cleanup
+removes the sub-instance record.
+
+Not covered: FHS relaunches (`vm-steam-fhs`); zypak is `vm-zypak`.
 
 ### `vm-spawn-intercept`
 
@@ -1216,6 +1287,7 @@ manager's `PATH`, which finds the shim).
 | `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
+| `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
 | `hostcheck.py` | host-side helpers: fcntl lock test, store roots of icon-farm symlink targets, store roots of `realpath`, store roots of every symlink hop |
 | `helpers.py` | the test-script prelude: session start-up plus host control run, wrapper and profile parsing, and the shared assertions |
 | `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, to evaluate the tests and run their session preconditions without the real module. With it, nothing is sandboxed |

@@ -37,6 +37,7 @@ running as your user are trusted.
   - [1.1 `apps.<name>.allowUserNamespaces`](#11-appsnameallowusernamespaces)
   - [1.2 Landlock IPC scoping is best effort](#12-landlock-ipc-scoping-is-best-effort)
   - [1.3 Seccomp: the multiarch filter and i386](#13-seccomp-the-multiarch-filter-and-i386)
+  - [1.4 Host requirement: unprivileged user namespaces](#14-host-requirement-unprivileged-user-namespaces)
 - [2. Display](#2-display)
   - [2.1 X11 policy: Wayland preferred, X11 only on positive evidence](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
   - [2.2 X11 over TCP](#22-x11-over-tcp)
@@ -56,6 +57,8 @@ running as your user are trusted.
   - [4.6 Flatpak override files: restrictions only, fail closed](#46-flatpak-override-files-restrictions-only-fail-closed)
   - [4.7 `runtimeOverrides` (experimental)](#47-runtimeoverrides-experimental)
   - [4.8 Permission changes on update: shown, not prompted](#48-permission-changes-on-update-shown-not-prompted)
+  - [4.9 Grants of names that share a desktop shell's connection are narrowed](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)
+  - [4.10 Apps that Flathub rebased: the package's ID wins](#410-apps-that-flathub-rebased-the-packages-id-wins)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -85,6 +88,7 @@ Options are under `security.flatnix`.
 |---|---|---|---|
 | user namespaces and `chroot` for an app | off | `apps.<name>.allowUserNamespaces` | [1.1](#11-appsnameallowusernamespaces) |
 | Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
+| unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](#14-host-requirement-unprivileged-user-namespaces) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | DynamicLauncher portal | off per app | `apps.<name>.dynamicLauncher` | [3.1](#31-dynamiclauncher-is-opt-in) |
@@ -94,9 +98,11 @@ Options are under `security.flatnix`.
 | the `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](#35-the-flatpak-shim) |
 | broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](#43-host-escape-grants-are-not-taken-from-flathub) |
+| grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
 | permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
+| app ID of an app that Flathub rebased | the ID the package ships | `apps.<name>.appId` | [4.10](#410-apps-that-flathub-rebased-the-packages-id-wins) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
@@ -144,13 +150,28 @@ Options are under `security.flatnix`.
   run without their namespace and `chroot` layers. Their seccomp filter and
   file broker still work, as on Flathub. Apps you opt in carry the risks
   above.
-- **How to decide.** Turn it on for a Gecko browser on a single-user
-  desktop that allows unprivileged user namespaces anyway, with a
-  compositor that supports the security context. Leave it off if you want
-  the smallest kernel surface (a hardened kernel, a shared machine). Also
+- **How to decide.** flatnix requires unprivileged user namespaces on the
+  host (bubblewrap needs them, and the NixOS module refuses to build
+  without them), so any unsandboxed process of your user, including an
+  unsandboxed browser, can already reach this kernel surface. The option
+  gives it back to one sandboxed app, so that the app's own sandbox can
+  isolate its content processes again. The choice is between that inner
+  isolation and more kernel surface for the whole app. Turn it on for a
+  Gecko browser or mail client when you want the inner isolation, with a
+  compositor that supports the security context. Leave it off if you treat
+  the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a
+  shared machine). Also
   leave it off for apps with a direct PipeWire grant, Chromium and Electron
   apps, apps that relaunch through Spawn, and any app that does not build
   its own namespace sandbox.
+  The report's `CHECK` for the option lists the grants through which the
+  app reaches such a service: the `pulseaudio` socket, the `wayland`
+  socket unless `wayland.securityContext = "require"`, and filesystem
+  grants that are or contain a PipeWire, PulseAudio or Wayland socket at
+  its default name. Other paths under `/run` or the runtime directory are
+  not listed. A socket the host moved (`PULSE_SERVER`, `PIPEWIRE_REMOTE`,
+  a `WAYLAND_DISPLAY` not named `wayland-*`) is not recognised, so check
+  grants of such paths yourself.
 - **Recommended.**
 
   ```nix
@@ -170,15 +191,18 @@ Options are under `security.flatnix`.
   against every filter), `eval-allow-userns`. Unit tests in
   `lib/tests/test_mkprofile.py` (`test_user_namespaces_opt_in`,
   `test_userns_identity_grants`). The build error is in
-  `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+  `lib/mkprofile/flatnix_mkprofile/wrap.py`. That every flatnix host
+  allows unprivileged user namespaces: the `modules/nixos.nix` assertions
+  on `security.allowUserNamespaces`, `user.max_user_namespaces` and
+  `kernel.unprivileged_userns_clone`, checked by `eval-host-userns`.
 
 ### 1.2 Landlock IPC scoping is best effort
 
 - **What.** With `landlock = "auto"` the launcher scopes abstract Unix
   sockets and signals to the sandbox (Landlock ABI 6, Linux 6.12 or
   later). Where the kernel lacks it (an older kernel, Landlock not in
-  `lsm=`, a setuid `bwrap`), `auto` goes on without it and logs a debug line,
-  or a warning for a setuid `bwrap`.
+  `lsm=`, a setuid `bwrap`), `auto` goes on without it. Whether it warns
+  depends on whether the kernel should have had it (see Default).
 - **Why.** Under Flatpak an app with `--share=network` shares every
   abstract socket of the host: the X server's `@/tmp/.X11-unix/X0`, other
   sandboxes' sockets, legacy D-Bus or IBus sockets. Taking X11 away from
@@ -194,18 +218,39 @@ Options are under `security.flatnix`.
   signal scope, because libxcb does not fall back to the path socket. And
   two instances of one network app cannot reach each other's abstract
   sockets.
-- **Default.** `auto`. The launcher warns at each launch when the X11
-  policy withheld X11, the app has the network, `DISPLAY` is local and no
-  scope applies. Under `x11 = "deny"` an app with the network refuses to
-  start without Landlock: `auto` acts as `require` (exit 126). The report
+- **Default.** `auto`. On Linux 6.12 or later without working Landlock,
+  the launcher warns at each launch and names the cause. Upstream,
+  every such kernel has Landlock ABI 6, so something left it out: Landlock is built
+  in but not in `lsm=` (the probe returns `EOPNOTSUPP`), the kernel has no
+  Landlock syscalls (`ENOSYS`: built without `CONFIG_SECURITY_LANDLOCK`,
+  or a seccomp filter of a container or outer sandbox blocks them), or
+  the probe failed with another error. On older kernels, where running
+  without Landlock is Flatpak's behaviour, the launcher logs a debug line
+  only. A setuid `bwrap` always warns. The errors of `require` and of
+  `x11 = "deny"` (below) name the same cause. `landlock = "off"` is
+  silent. Sub-sandboxes started through Spawn log at debug level, because
+  the app's own launch already warned. The launcher also warns at each
+  launch when the X11 policy withheld X11, the app has the network,
+  `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
+  with the network refuses to start without Landlock: `auto` acts as
+  `require` (exit 126). The report
   marks `landlock = "off"` with a `CHECK`.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
-  Landlock enabled; 2593 Flathub apps share the network. Apps that rely on
+  Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
+  later host without Landlock, every launch warns until Landlock is
+  enabled or `landlock = "off"` is set. Apps that rely on
   abstract sockets of the host or of their own other instances need
   `apps.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
-  Flatpak's behaviour.
+  Flatpak's behaviour. If you left Landlock out of `lsm=` on purpose, set
+  `landlock = "off"` to silence the warning; that accepts the risk above.
+- **How to verify.** `FLATNIX_DEBUG=1 <app>` prints
+  `landlock: ABI N, scoped abstract-unix-socket,signal (...)` on stderr
+  when Landlock is in use. The dry run
+  (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
+  shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
+  without it.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
   `"require"` on hosts where you want a guarantee.
@@ -214,33 +259,138 @@ Options are under `security.flatnix`.
   [architecture.md §6.9](architecture.md#69-x11);
   [wayland-only.md §3](wayland-only.md). Checks: `vm-landlock` (abstract
   sockets refused, signals refused, X11 and network get only the signal
-  scope, a second instance), `vm-landlock-unavailable`.
+  scope, a second instance; no app warns), `vm-landlock-unavailable` (a
+  6.12 or later kernel booted with `lsm=` without `landlock`: each launch
+  warns and names `lsm=`, `landlock = "off"` does not, and the errors of
+  `require` and `x11 = "deny"` name it); the unit tests
+  `missing_cause_by_release_and_errno` and
+  `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`.
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
 - **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
   x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
-  kernel. In FHS mode a multi-arch root turns this filter on, so a
-  package's metadata decides it. Filters for i386 hosts are not
-  pre-generated.
+  kernel. Four layers of an app's profile can turn this filter on:
+  - the matched Flathub entry (50 entries declare `multiarch`, mostly game
+    launchers, Wine front-ends and emulators);
+  - `lib/data/nix-overrides.json`;
+  - a multi-arch FHS root, so in FHS mode the package's metadata decides
+    it;
+  - your own `apps.<name>.permissions`.
+
+  A Flathub entry's grant was written for the Flathub build of the app.
+  The nixpkgs package that receives it is a different binary and may be
+  64-bit only. Filters for i386 hosts are not pre-generated.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
   Flathub.
-- **Risk.** A package with a multi-arch FHS root reaches socket families
-  that the default filter blocks, as a Flathub app with `multiarch` does.
-- **Default.** Multi-arch FHS roots get the `multiarch` filter, and the
-  report says `CHECK`.
-- **Who is affected.** FHS packages with 32-bit libraries: Steam, and
-  `steam-run` when you sandbox it with `extraPackagesToWrap`. i386-only
-  systems are not supported.
-- **How to decide.** If the package runs no 32-bit programs, remove the
-  filter.
+- **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
+  process in the sandbox can use it, a 64-bit-only one included, and so
+  reach socket families that the default filter blocks, as a Flathub app
+  with `multiarch` does. For a package that runs no 32-bit code, the grant
+  only adds kernel attack surface.
+- **Default.** The filter is on when a layer above grants it and no later
+  layer removes it. Whenever it is on, the report says `CHECK` once for the
+  app and names the layers that granted it, for example `granted by:
+  flathub:org.libretro.RetroArch` or `granted by:
+  flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
+  records the same list as the group's `multiarch.from`.
+- **Who is affected.**
+  - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
+    for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
+    Reader, Android Studio, Bitwig Studio, Unity Hub, Wine and itch.
+    Several game launchers are in the built-in excludes and are sandboxed
+    only when you add them with `extraPackagesToWrap`.
+  - FHS packages with 32-bit libraries. In nixpkgs these are `steam`,
+    `steam-run` when you sandbox it with `extraPackagesToWrap`, `lutris`,
+    `bottles`, `immersed` and `am2rlauncher`.
+  - i386-only systems are not supported.
+- **How to decide.** Ask whether the package runs 32-bit programs. Steam's
+  client, Wine prefixes with 32-bit Windows programs and emulators with
+  32-bit cores do. A 64-bit-only nixpkgs build of an archiver, a PDF
+  reader or an IDE does not, even if its Flathub entry declares
+  `multiarch`. Launchers such as itch, Lutris and the Wine front-ends
+  download 32-bit code at run time, so the package's files alone do not
+  answer the question for them. If nothing 32-bit runs, remove the filter.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  for FHS packages that run no 32-bit code.
+  for every package that runs no 32-bit code, FHS or not. The `CHECK`
+  then disappears. A 32-bit program in that sandbox dies of `SIGSYS`.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
   [Status](../README.md#status) in the README;
-  [`seccomp/README.md`](../seccomp/README.md). Checks: `seccomp-filters`,
-  `seccomp-behaviour`, `vm-fhs-env` (runs a 32-bit program).
+  [`seccomp/README.md`](../seccomp/README.md);
+  [architecture.md §5.10](architecture.md#510-fhs-mode-buildfhsenv-packages).
+  Checks: `seccomp-filters`, `seccomp-behaviour`, `vm-fhs-env` (runs a
+  32-bit program); the lib checks `multiarch-report` (a package matched to
+  a Flathub entry with `multiarch` gets the `CHECK` with `flathub:<id>`,
+  `--disallow=multiarch` removes it, single-arch packages get none) and
+  `fhs-report`; the `MultiarchGrants` unit tests in
+  `lib/tests/test_mkprofile.py`.
+
+### 1.4 Host requirement: unprivileged user namespaces
+
+- **What.** flatnix runs `bwrap` from the Nix store as your user, without
+  setuid. bwrap then needs unprivileged user namespaces to build the
+  sandbox. NixOS allows them by default. Ubuntu 23.10 and later restrict
+  them with AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`):
+  only a program whose AppArmor profile allows `userns` gets a usable user
+  namespace. The store `bwrap` has no such profile, so with standalone
+  Home Manager on Ubuntu no flatnix app starts. There are two ways to
+  allow it:
+  1. Turn the restriction off for the whole system with
+     `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, and make it
+     permanent in `/etc/sysctl.d/`.
+  2. Give the store `bwrap` an AppArmor profile that allows `userns`. Its
+     store path changes with most nixpkgs updates, so the profile either
+     names the current path and must be updated after such an update, or
+     matches a glob such as `/nix/store/*/bin/bwrap`.
+- **Why.** A setuid bwrap needs no user namespaces, but the modules do
+  not use one: they accept only a `tools.bwrap` that is a plain store
+  path, and the Nix store holds no setuid files. With a setuid bwrap the
+  launcher cannot pass `--disable-userns` (invariant I4), so only the
+  seccomp filter blocks nested user namespaces. A setuid binary is also
+  attack surface for every local user.
+- **Risk.** Option 1 gives every program on the machine, sandboxed or
+  not, unprivileged user namespaces again. That is the kernel attack
+  surface Ubuntu's restriction removes, and the state NixOS and most
+  other distributions ship with. Option 2 keeps the restriction for
+  everything else. A glob over `/nix/store` matches any program named
+  `bwrap` that a local user adds to the store, so on a machine with
+  several users it is close to option 1. With either option, flatnix
+  still blocks user namespaces inside the sandbox (`--disable-userns` and
+  the seccomp filter).
+- **Default.** flatnix changes no host setting. On NixOS nothing is
+  needed.
+- **Who is affected.** Standalone Home Manager on Ubuntu 23.10 and later.
+  Other systems can turn unprivileged user namespaces off in other ways,
+  for example with `user.max_user_namespaces = 0`. An AppArmor profile does
+  not help there: that setting must be raised above 0.
+- **How to decide.** On a single-user desktop, option 1 is simple and
+  matches NixOS. If other people use the machine, or you want to keep
+  Ubuntu's restriction for other programs, use option 2 with the exact
+  store path.
+- **Recommended.** Option 2 with the exact path of the store `bwrap`.
+  `jq -r .tools.bwrap` on the profile that a wrapped program's script
+  names prints it. For example, in `/etc/apparmor.d/flatnix-bwrap`:
+
+  ```
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile flatnix-bwrap /nix/store/<hash>-bubblewrap-<version>/bin/bwrap flags=(unconfined) {
+    userns,
+  }
+  ```
+
+  Load it with `sudo apparmor_parser -r /etc/apparmor.d/flatnix-bwrap`,
+  and update the path after a Home Manager switch that changes it.
+- **Evidence.** Invariant I4 in
+  [architecture.md §1](architecture.md#1-goal-and-threat-model); the
+  `tools.bwrap` check (`toolErrors` in `modules/common-options.nix`, used
+  by `modules/wrap.nix`); `bwrap_unprivileged` in `launcher/src/run/mod.rs`, which detects a
+  setuid bwrap;
+  [`CONTRIBUTING.md`](../CONTRIBUTING.md) (the same sysctl for the
+  seccomp unit tests). Not tested: no CI job runs on Ubuntu or with the
+  restriction on.
 
 ## 2. Display
 
@@ -360,18 +510,60 @@ Options are under `security.flatnix`.
   shell; the security context hides all of them. Compositors that identify
   such clients by `/proc/<pid>/root/.flatpak-info` can be misled by an app
   with `allowUserNamespaces` (1.1).
-- **Default.** `auto`.
+- **Default.** `auto`. When `auto` falls back to the raw socket and that
+  socket offers privileged globals, the launcher prints one warning per
+  launch that names them. The warning goes to stderr, and so to the
+  journal for apps started from the desktop:
+
+  ```
+  flatnix-run: warning: compositor has no wp_security_context_v1: <app ID>
+  gets the raw Wayland socket, with zwlr_screencopy_manager_v1, ...
+  (see docs/security-tradeoffs.md 2.3)
+  ```
+
+  The launcher compares the globals with a fixed list of protocol names
+  (`PRIVILEGED_GLOBALS` in `launcher/src/run/wayland.rs`). The list covers
+  screen and window capture, clipboard access without focus, virtual
+  keyboard and pointer, input methods, layer shell, session lock, listing
+  and controlling other windows, and output configuration, power and
+  gamma, with their KDE and Hyprland equivalents. Sway also hides some
+  globals that give no such capability (`zxdg_output_manager_v1`,
+  keyboard-shortcuts inhibit, transient seats, workspaces, DRM leases);
+  the warning does not name them. `"require"` does not warn, because it
+  refuses to start instead. `"off"` does not warn either: the launcher
+  does not query the compositor, because you chose the raw socket.
 - **Who is affected.** Users of compositors without
-  `wp_security_context_v1`.
+  `wp_security_context_v1`. On wlroots compositors without it (cage, and
+  other wlroots compositors that do not create the manager), the warning
+  appears on every launch of an app with Wayland access. GNOME's mutter
+  and Weston offer none of the listed globals on the raw socket, so their
+  users see no warning: there the raw socket gives the app nothing that a
+  security context would have hidden. Spawn sub-sandboxes set up Wayland
+  the same way and get the same warning.
 - **How to decide.** Check whether your compositor supports the protocol.
   If it does, `auto` uses it, and `"require"` makes apps refuse to start
-  without it.
+  without it. If you see the warning, the app can capture the screen, read
+  the clipboard or inject input through the globals it names. Switch to a
+  compositor with `wp_security_context_v1`, set `"require"` (the app then
+  does not start on that compositor), or accept the exposure on that
+  compositor. The warning stops by itself once the compositor supports
+  the protocol.
 - **Recommended.** A compositor that supports the protocol;
   `wayland.securityContext = "require"` where you want the guarantee.
-- **Evidence.** [Same as Flatpak](flatpak-comparison.md#same-as-flatpak).
+- **Evidence.** [Same as Flatpak](flatpak-comparison.md#same-as-flatpak),
+  except for the warning, which Flatpak does not print.
   Check: `vm-wayland` ("sandboxed client: security context, privileged
   globals hidden", "control: the raw socket (waylandSecurityContext = off)
-  shows everything").
+  shows everything", "auto under sway: security context, no raw-socket
+  warning", "compositor without wp_security_context_v1 (cage): auto warns,
+  naming the exposed globals"). Under headless cage, `auto` binds the raw
+  socket and the warning names exactly the privileged globals that the
+  sandboxed `wayland-info` sees; `"require"` refuses to start without the
+  warning, and `"off"` prints nothing. Unit tests in
+  `launcher/src/run/wayland.rs`: a sway-like global list produces the
+  warning with its privileged globals, mutter-like and Weston lists do
+  not, ordinary globals are never flagged, and the list covers every
+  global that `vm-wayland` requires sway to hide.
 
 ## 3. Portals and process creation
 
@@ -705,19 +897,38 @@ Options are under `security.flatnix`.
     `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
     grant instead (4.2).
 
-  This is a denylist of known mechanisms, so it cannot be complete.
+  A dropped bus-name wildcard that covers the tray names leaves them in
+  place, at most at the wildcard's policy: `org.kde.*=own` becomes
+  `org.kde.StatusNotifierWatcher=talk` and
+  `org.kde.StatusNotifierItem-2-1` to `-2-4` `=own`; `org.kde.*=talk`
+  becomes the watcher alone. Qt, KStatusNotifierItem, Chromium, Electron
+  and Avalonia name a tray item `org.kde.StatusNotifierItem-<pid>-<n>`,
+  `<n>` counting the process's tray items from 1, and the app runs as PID 2
+  in its sandbox, as under Flatpak. The proxy matches a wildcard only at a
+  dot, so `org.kde.StatusNotifierItem-*` cannot be granted and the names
+  are listed one by one.
+
+  This is a denylist of known mechanisms, so it cannot be complete. Grants
+  of the other names those desktop processes own on the same connection
+  are narrowed at launch instead (4.9).
 - **Why.** Each of these grants lets the app run code on the host, outside
   any sandbox. A package can claim a Flathub identity by naming its
   program after the entry's command (4.4), so whatever the database grants
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
   program loads code from stay applied (4.2, 6.3). Breakage: apps lose
-  features the Flathub build has, for example tray icons of KDE apps that
-  own `org.kde.*`, browser integration of password managers, and GNOME
-  extension managers.
+  features the Flathub build has, for example browser integration of
+  password managers and GNOME extension managers. An app that granted its
+  tray with `org.kde.*` keeps it only when the tray item comes from the
+  app's first process and is among its first four. A tray item that
+  another process registers, such as a helper the app starts, gets a
+  different PID in its name and is refused. The kept names let the app
+  pose as another sandboxed app's tray item of the same PID-based name;
+  under Flatpak, `org.kde.*` allows the same.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as
-  `escapeGrantsDropped`, and the report marks the app `CHECK`.
+  `escapeGrantsDropped`, and the report marks the app `CHECK`. The tray
+  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`.
 - **Who is affected.** Counted on the database when the rules were added:
   82 apps lose a grant to the desktop-shell and compositor bus names and
   the main list of writable locations, and 60 more to the second list
@@ -728,8 +939,8 @@ Options are under `security.flatnix`.
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
 - **How to decide.** Re-grant one only for a package you trust.
-- **Recommended.** The default. For a tray icon, grant only the tray
-  item's name, for example
+- **Recommended.** The default. For a tray icon that the kept names do not
+  cover, grant only the tray item's name, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
   ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
   Re-grant a whole namespace such as `--own-name=org.kde.*` only for a
@@ -739,10 +950,12 @@ Options are under `security.flatnix`.
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_whole_database`,
+  `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
-  `proxy-parity` (`tests/proxy_parity.py`: these drops are the only bus
-  differences from Flatpak's proxy rules across the database, apart from
-  3.1).
+  `proxy-parity` (`tests/proxy_parity.py`: these drops, and the tray names
+  kept from a dropped wildcard, are the only bus differences from Flatpak's
+  proxy rules across the database, apart from 3.1 and 4.9; a dropped
+  wildcard that does not leave its tray names fails the check).
 
 ### 4.4 App IDs that only the package chose
 
@@ -907,6 +1120,114 @@ Options are under `security.flatnix`.
   `permission-changes`; `launcher/src/permdiff.rs`,
   `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
   `lib/tests/test_mkprofile.py` `UpdateTrust`.
+
+### 4.9 Grants of names that share a desktop shell's connection are narrowed
+
+- **What.** Some desktop shells and compositors serve several well-known
+  names on one D-Bus connection, including names that 4.3 never takes
+  from Flathub. A session-bus `talk` or `own` grant of one of their other
+  names is lowered to `see` plus call and signal rules for that service's
+  own object paths. This covers gnome-shell with
+  mutter, kwin_wayland, plasmashell and cinnamon with muffin, for example
+  `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` and
+  `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
+  Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
+  `org.kde.kglobalaccel`. It applies whoever wrote the grant. The app's
+  implicit `--own=<appId>.*` cannot be narrowed, so an app ID that covers
+  one of these names, or lies below one of the shells' own names, is
+  refused at launch. This is stricter than Flatpak, which passes the
+  grant to the whole connection.
+- **Why.** xdg-dbus-proxy applies talk rights per connection, not per
+  name, so a grant of one name would cover the rest of the shell's
+  connection. 4.3's filter only removes grants of the shell's own names,
+  and only from Flathub.
+- **Risk.** Security: the table lists known processes (versions read in
+  architecture.md §6.7) and cannot be complete. Another shell, or a
+  plugin that registers a name inside one of these processes, is not
+  covered. Functionality: an app reaches only the service's objects, not
+  other objects of the process. A grant of a wildcard above one of these
+  names (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole and
+  loses `talk` to every other name it covers, with a warning at launch.
+  `own` of one of these names becomes `see`. An app whose ID covers one
+  of these names (for example `org.kde.klipper`) does not start (exit
+  status 126) until it gets another `apps.<name>.appId`.
+- **Default.** On, for every app and whoever wrote the grant (Flathub,
+  `apps.<name>.permissions`, override files), whichever process owns the
+  name at run time.
+- **Who is affected.** In the vendored database 494 apps have a grant
+  that is narrowed, mostly `org.freedesktop.Notifications` (392) and
+  `org.freedesktop.ScreenSaver` (115), then
+  `org.gnome.Mutter.IdleMonitor` (30), `com.canonical.Unity` (17) and
+  `org.cinnamon.ScreenSaver` (8). None has a wildcard above one of these
+  names, and no Flathub app ID is refused. One app's `org.Cinnamon` grant
+  is removed by 4.3. Notifications, idle inhibition, idle time, global
+  shortcuts and the other services keep working, because their clients
+  call the service's own objects. An app that used another interface of
+  the shell through such a name stops working there (`AccessDenied`).
+- **How to decide.** Keep the default. Grant the whole connection only
+  to an app you trust as much as the shell itself, by granting the
+  shell's own name, for example `apps.<name>.permissions = [
+  "--talk-name=org.kde.plasmashell" ]`; this is a 4.3 host-escape grant.
+  Replace a wildcard such as `org.freedesktop.*` with the names the app
+  needs.
+- **Recommended.** The default; no configuration.
+- **Evidence.** [architecture.md §6.7](architecture.md#67-d-bus-proxy)
+  (the table, with object paths and sources);
+  `launcher/src/run/proxy.rs` `SHARED_CONNECTIONS` and its unit tests
+  (`shared_connection_grants_reach_only_their_service`,
+  `shared_connection_grants_keep_their_signals`,
+  `shared_connection_explicit_and_unrelated_grants_unchanged`,
+  `shared_connection_wildcards_lowered`, `shared_connection_table`,
+  `app_id_covering_a_shared_connection_is_refused`); `vm-sockets`
+  ("session bus: names on a desktop shell's connection reach only their
+  objects": the launcher's proxy against a host process that owns such
+  names on one connection, by the granted and by the unique name);
+  `proxy-parity` accepts these narrowed grants, and no other change, as a
+  difference from Flatpak's proxy rules. Runs
+  of xdg-dbus-proxy 0.1.9 against the same kind of service also showed
+  that the services' own signals still arrive and those of other objects
+  do not.
+
+### 4.10 Apps that Flathub rebased: the package's ID wins
+
+- **What.** Flathub's `eolRebase` points an end-of-life app ID to another
+  ID, both for renames and for apps that another program supersedes. A
+  package that matches the old ID keeps it, with the old entry's
+  permissions and `~/.var/app/<old>`; the report notes where Flathub
+  points. A package that matches the new ID and itself declares the old
+  one (metainfo `<replaces>` or `<provides>`, a launchable or a desktop
+  file under the old name) is a rename: it gets the new ID, and its data
+  in `~/.var/app/<old>` moves at its first launch. Pin either ID with
+  `apps.<name>.appId`.
+- **Why.** The database does not say whether a rebase is a rename. Taking
+  the target would run a superseded program under its successor's ID,
+  with the successor's permissions and data directory. A renamed app
+  whose package still uses the old ID in its own code would lose its
+  GApplication and MPRIS bus names, which the session-bus proxy allows
+  only below the app ID.
+- **Risk.** The old entry's permissions are frozen at end-of-life. When
+  the program needs a grant that only the new entry has, the app misses
+  it until it is added with `apps.<name>.permissions`; when the new entry
+  dropped a grant, the app keeps it. A rename to a package version that
+  does not declare its old ID moves no data: the app starts with an empty
+  `~/.var/app/<new>`, and the old directory stays where it was.
+- **Default.** As described; no switch.
+- **Who is affected.** Packages whose Flathub match has an `eolRebase`;
+  the report marks them `NOTE: Flathub moved <old> to <new>`. When a
+  package update changes the ID, the permission-changes summary
+  (4.8) lists it.
+- **How to decide.** Is the new ID the same program, and does the package
+  version you run use it? Then pin the new ID. A pinned ID does not move
+  data, so move `~/.var/app/<old>` yourself if you want to keep it.
+- **Recommended.** The default. Review the app's permissions when the
+  report shows the note.
+- **Evidence.** [updates.md §3](updates.md#3-end-of-life-apps-and-renamed-apps);
+  `lib/mkprofile/flatnix_mkprofile/appid.py` `Database.eol_identity`;
+  `lib/tests/test_mkprofile.py` `EolRebaseIdentity` (real database
+  entries: superseded apps, renamed apps whose package still ships the old
+  ID, a declared rename, and a successor that declares nothing).
+  `launcher/src/run/appdata.rs` holds the migration tests. No VM test
+  launches a rebased app.
 
 ## 5. What stays unsandboxed
 

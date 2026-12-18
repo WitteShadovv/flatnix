@@ -1,0 +1,46 @@
+{
+  "_comment": "sha256 of the 16 Flatpak seccomp filters (x86_64) per libseccomp version, checked by checks.x86_64-linux.seccomp-golden (seccomp/tests/golden.nix). The BPF depends on the libseccomp version, as Flatpak's own does.",
+  "_provenance": {
+    "2.6.1": "the nixpkgs of flake.lock; the filters seccomp/tests/compare-with-flatpak.sh found byte-identical to what flatpak run 1.18.6 hands to bwrap, 16/16 (README.md)",
+    "2.6.2": "nixos-26.11 (CI's second nixpkgs); recorded from that build of the same generator, not yet compared with a Flatpak linked against libseccomp 2.6.2"
+  },
+  "_regenerate": "A failing check prints the hashes of the build. Before adding or changing an entry, run seccomp/tests/compare-with-flatpak.sh <filters> <app> on a machine whose Flatpak uses that libseccomp (16/16 IDENTICAL) and record that under _provenance; a hash taken from a build alone must say so there.",
+  "libseccomp": {
+    "2.6.1": {
+      "base.bpf": "86c0e7ba1e697c2ac422099c8ca6148ac111073f29b6dd957fa07cf46ee920fd",
+      "bluetooth.bpf": "5ddd42b1e87cccf6634d0cc6de254a76121a160ec7cf926b020de205d201724a",
+      "bluetooth-canbus.bpf": "ff1499f8a8cf7600bad40e473bed23e36821eb998ef608f6c7f0745bc0beeceb",
+      "canbus.bpf": "c6587db4fbede510fa99cac3ad3af9d4731d2a3be4f12b16a33bb0404f40390f",
+      "devel-bluetooth.bpf": "f259b0fde1063e0b35c7f74f9115be474931ba29df0cb1af39a126101f380890",
+      "devel-bluetooth-canbus.bpf": "902f4a749fdacf73347a888315452eff5b1be4526b7990f3e02dd9b8b60fd5be",
+      "devel.bpf": "b187a3ec9153308645010cf2fa156c300eb1f1623a330e11f88b5d64a43a8094",
+      "devel-canbus.bpf": "438f26f39272129e53e8e4c8d98fc0c58dfd37ec5aa529a4bddd54aa3e4bad54",
+      "devel-multiarch-bluetooth.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "devel-multiarch-bluetooth-canbus.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "devel-multiarch.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "devel-multiarch-canbus.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "multiarch-bluetooth.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "multiarch-bluetooth-canbus.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "multiarch.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "multiarch-canbus.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e"
+    },
+    "2.6.2": {
+      "base.bpf": "ef2146f008e4ce4d6728be4799bf71dd7265a250a0b2265ca11fd292cd0700b0",
+      "canbus.bpf": "22d5cd5e3154af453628a12ef0450c921cbd78d32ed2a698e7c1e10d6e6d1803",
+      "bluetooth.bpf": "e2a7c9a88d9712404abcd02a0421343f33e6365a5dfcde0bac78591431fd2ea1",
+      "bluetooth-canbus.bpf": "29bb064250ecf6608e8d033c7b706d7d513240b9653e9d5a662fd46d65f97439",
+      "multiarch.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "multiarch-canbus.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "multiarch-bluetooth.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "multiarch-bluetooth-canbus.bpf": "f1acb77698322bf78976b26f0767ea888a1ba7a8851a3c070cc7714ba579e45e",
+      "devel.bpf": "82191e8620080b05d2f83612f7f07723117d942e093bef710a7f13b2ec360c11",
+      "devel-canbus.bpf": "f64201f934e77cb10ffb5c616e9402b812b9363b6d2d175921460e1dd09c11d0",
+      "devel-bluetooth.bpf": "c118a9036e3e29946533a0f9144693eab804fbc269ffbc1af360b8acf03a968e",
+      "devel-bluetooth-canbus.bpf": "d07c5f019333c61b4032ab5a16e1dca84d2362dff41d78b25f5db0aca4f6325a",
+      "devel-multiarch.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "devel-multiarch-canbus.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "devel-multiarch-bluetooth.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541",
+      "devel-multiarch-bluetooth-canbus.bpf": "182e47c480fb70b623722859570a9d7434109be28987977074999f9731e87541"
+    }
+  }
+}

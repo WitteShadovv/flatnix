@@ -176,17 +176,17 @@ UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
 UNIT_STDIO_VALUES = {
     "null", "inherit", "journal", "kmsg", "journal+console", "kmsg+console", "",
 }  # fmt: skip
-STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[^/]+$")
+STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+\Z")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
-FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]$")
+FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]\Z")
 # The field codes that expand to what the user opens (Desktop Entry spec).
 FILE_FIELD_CODES = ("%f", "%F", "%u", "%U")
 # The "already wrapped" marker. In nix-support/ because pkgs.buildEnv skips
 # that directory: a fixed path in share/ would make two wrapped apps collide
 # in Home Manager's home.path (buildEnv without ignoreCollisions).
 MANIFEST_REL = "nix-support/flatnix-manifest.json"
-LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run$")
-LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n$')
+LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run\Z")
+LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n\Z')
 # Other files through which host programs start an app's executables
 # (architecture.md 5.5 only names desktop/D-Bus/systemd/autostart).
 # Key-file based: rewritten through the launcher (file forwarding), or
@@ -268,7 +268,7 @@ CHROMIUM_SANDBOX_DEFAULTS = {"browsers": "unsandboxed-app", "electron": "disable
 # only, docs/spawn.md 6.4).
 ZYPAK_DEFAULT_HELPER = "chrome-sandbox"
 # Other file names are left to the exec hook (CHROME_DEVEL_SANDBOX).
-HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*$")
+HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*\Z")
 # Filesystem grants that expose the user's X authority file (~/.Xauthority
 # or wherever $XAUTHORITY points below the home directory).
 X11_COOKIE_FILESYSTEMS = ("home", "host")
@@ -314,6 +314,39 @@ FHS_INTERP_SCAN_MAX = 20000
 FHS_GLIBC_ETC_MAX = 8
 FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
 FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
+
+
+def multiarch_layer(ctx):
+    """How one permission layer (a parsed context, before it is merged)
+    sets the `multiarch` feature, as a copy, or None if the layer does not
+    mention it: what multiarch_granted_by needs to know of the layer."""
+    p = ctx.features.table.get("multiarch")
+    return p.dup() if p is not None else None
+
+
+def multiarch_granted_by(layers, ctx):
+    """The layers that turned the multiarch seccomp filter on, when it is
+    still on in the merged context `ctx` (as in the profile: `multiarch` or
+    `if:multiarch:...`); [] when it is off. `layers` is the merge order of
+    (name, multiarch_layer(...)) pairs. A layer that withdraws the feature
+    (`--disallow=multiarch`, `!multiarch`) drops the grants before it, as
+    Flatpak's merge does; every later layer that grants it, outright or
+    conditionally, is named. The report names these layers in its CHECK
+    (seccomp/README.md: with the filter on, socket families are no longer
+    filtered)."""
+    if not any(
+        f == "multiarch" or f.startswith("if:multiarch:") for f in ctx.features.profile_list()
+    ):
+        return []
+    out = []
+    for name, p in layers:
+        if p is None:
+            continue
+        if p.reset and not p.allowed:
+            out = []
+        if (p.allowed or p.conditionals) and name not in out:
+            out.append(name)
+    return out
 
 
 class BuildError(Exception):
@@ -495,7 +528,7 @@ def unit_lines(text):
 
 def unit_template_of(name):
     """foo@bar.service -> foo@.service (None if `name` is no instance)."""
-    m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)$", name)
+    m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)\Z", name)
     return m.group(1) + "@" + m.group(2) if m else None
 
 
@@ -540,6 +573,8 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        # layers that turned the multiarch seccomp filter on (report CHECK)
+        self.multiarch_from = []
         self.user_home_grants = []
         self.runtime_dir_grants = []
         self.exported_services = []
@@ -1974,9 +2009,10 @@ class Plan:
         return any(ent.get("spawn") is not None for _, ent in self.override_entries(g))
 
     def spawn_access(self, g):
-        """Profile options.spawn (docs/spawn.md 5.1): the first apps.<key>.spawn
-        that is set (appId key, then pname), else the global default."""
-        for key, ent in self.override_entries(g):
+        """Profile options.spawn (docs/spawn.md 5.1): apps.<key>.spawn, the
+        pname-keyed entry winning over the appId-keyed one (architecture.md
+        5.9), else the global default."""
+        for key, ent in reversed(self.override_entries(g)):
             v = ent.get("spawn")
             if v is not None:
                 if v not in SPAWN_ACCESS:
@@ -2051,6 +2087,7 @@ class Plan:
                 "method": "synthesized",
                 "matched": False,
                 "eolRebasedFrom": None,
+                "eolRebaseNotFollowed": None,
                 "heuristicCandidates": [],
             }
         else:
@@ -2149,28 +2186,80 @@ class Plan:
         app gets it by default, whatever its programs are."""
         return any(ent.get("allowUserNamespaces") is True for _k, ent in self.override_entries(g))
 
+    # Sockets of services that may identify a directly connected client by
+    # /proc/<pid>/root/.flatpak-info, at their default names: PipeWire and
+    # its PulseAudio server in the user runtime directory (Wayland sockets,
+    # wayland-*, are matched by pattern), and a system-wide PulseAudio
+    # under /run. A path relative to the directory counts when it is one of
+    # them or a parent directory of one.
+    _IDENTITY_RUNTIME_SOCKETS = ("pipewire-0", "pipewire-0-manager", "pulse/native")
+    _IDENTITY_RUN_SOCKETS = ("pulse/native",)
+
     @staticmethod
-    def userns_identity_grants(profile):
+    def _holds_socket(rest, sockets):
+        return any(rest == s or s.startswith(rest + "/") for s in sockets)
+
+    @classmethod
+    def _identity_fs(cls, path):
+        """Whether a granted filesystem path (no suffix) is, or contains, one
+        of those sockets: `host` and `host-root` (whose bind of `/` under
+        `/run/host/root` carries the runtime directory along), the runtime
+        directory itself (`xdg-run`, `/run/user/<uid>`, and `/run` or
+        `/run/user` above it), a PipeWire, PulseAudio or Wayland socket in it
+        or a directory on the way there, and `/run/pulse[/native]`. Other
+        paths under the runtime directory or `/run` (`/run/udev`,
+        `xdg-run/gvfsd`, the speech-dispatcher socket, ...) hold no such
+        socket and do not count."""
+        if path in ("host", "host-root"):
+            return True
+        if path == "/var/run" or path.startswith("/var/run/"):
+            path = path[len("/var") :]
+        m = re.fullmatch(r"(?:xdg-run|/run/user/[0-9]+)(?:/(.*))?", path)
+        if m:
+            rest = (m.group(1) or "").rstrip("/")
+            return (
+                not rest
+                # a compositor socket granted as a path: reached without the
+                # security context, whatever waylandSecurityContext says
+                or re.fullmatch(r"wayland-[^/]*", rest) is not None
+                or cls._holds_socket(rest, cls._IDENTITY_RUNTIME_SOCKETS)
+            )
+        if path.rstrip("/") in ("/run", "/run/user"):
+            return True
+        if path.startswith("/run/"):
+            return cls._holds_socket(path[len("/run/") :].rstrip("/"), cls._IDENTITY_RUN_SOCKETS)
+        return False
+
+    @classmethod
+    def userns_identity_grants(cls, profile, wayland_security_context=None):
         """Grants of a profile through which the app connects directly to a
         host service that may identify its clients by
         `/proc/<pid>/root/.flatpak-info` (docs/apps.md, "Firefox-based
         browsers"):
-        the `pulseaudio` and `wayland` sockets, and granted filesystems that
-        may contain a PipeWire or PulseAudio socket (`host`, `xdg-run[/...]`,
-        `/run[/...]`, as the launcher's `fs_may_reach_sound_server`, and
-        `host-root`, whose bind of `/` under `/run/host/root` carries the
-        runtime directory along, as `host` does). With
-        user namespaces a process can chroot to a root without that file, or
-        with a forged one. Generic: from the profile, not from the app."""
-        ctx = (profile or {}).get("permissions", {}).get("context", {})
-        out = [s for s in ctx.get("sockets") or [] if s in ("pulseaudio", "wayland")]
+        the `pulseaudio` socket, the `wayland` socket unless
+        `waylandSecurityContext` is "require" (the launcher then never
+        passes the plain compositor socket), and granted filesystems that
+        `_identity_fs` accepts. `wayland_security_context`: that option's
+        value when the profile has no `options` (classify runs); else the
+        profile's own. With user namespaces a process can chroot to a root
+        without that file, or with a forged one. Generic: from the profile,
+        not from the app; a socket the host moved to a non-default name
+        (PULSE_SERVER, PIPEWIRE_REMOTE, a WAYLAND_DISPLAY not named
+        wayland-*) is not recognised as a path grant."""
+        profile = profile or {}
+        ctx = profile.get("permissions", {}).get("context", {})
+        mode = (profile.get("options") or {}).get("waylandSecurityContext")
+        if mode is None:
+            mode = wayland_security_context
+        out = []
+        for s in ctx.get("sockets") or []:
+            if s == "pulseaudio" or (s == "wayland" and mode != "require"):
+                out.append(s)
         for fs in ctx.get("filesystems") or []:
             if fs.startswith("!"):
                 continue
             path = re.sub(r":(ro|rw|create)$", "", fs)
-            if path in ("host", "host-root", "xdg-run", "/run") or path.startswith(
-                ("xdg-run/", "/run/")
-            ):
+            if cls._identity_fs(path):
                 out.append(fs)
         return out
 
@@ -2182,6 +2271,9 @@ class Plan:
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
+        # (layer, its own multiarch setting): who turned the multiarch
+        # seccomp filter on, for the report (multiarch_granted_by)
+        multiarch = []
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
@@ -2189,6 +2281,7 @@ class Plan:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
             ctx = flathub_base_context(entry, dropped)
             source, layers = "flathub", ["flathub:" + g.app_id]
+            multiarch.append(("flathub:" + g.app_id, multiarch_layer(ctx)))
             flathub_broad = {k for k, m in ctx.filesystems.items() if m != MODE_NONE} & set(
                 BROAD_FILESYSTEMS
             )
@@ -2201,15 +2294,19 @@ class Plan:
         nix_ov = self.nix_overrides.get(g.app_id)
         if nix_ov:
             try:
-                ctx.merge(parse_finish_args(nix_ov))
+                layer = parse_finish_args(nix_ov)
+                ctx.merge(layer)
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+            multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
-            ctx.merge(parse_finish_args(FHS_MULTIARCH_ARGS))
+            layer = parse_finish_args(FHS_MULTIARCH_ARGS)
+            ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
+            multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2259,6 +2356,7 @@ class Plan:
                 except ContextError as e:
                     raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                multiarch.append((f"apps.{key}.permissions", multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
                     user_home.setdefault(fs, f"apps.{key}.permissions")
                 for fs in runtime_dir_grants(layer):
@@ -2286,6 +2384,8 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        # the layers whose multiarch grant survives every layer
+        g.multiarch_from = multiarch_granted_by(multiarch, ctx)
         # ... and the writable home grants the user added that are still
         # writable after every layer (docs/configuration.md, "Sharing data
         # with unsandboxed programs")
@@ -2458,13 +2558,14 @@ class Plan:
 
     def inner_sandbox_policy(self, g):
         """(kind, reason, helper, mode) for Chromium/Electron groups, else
-        None. mode: the first apps.<key>.chromiumSandbox that is set (appId
-        key, then pname), else spec.chromiumSandbox.{browsers,electron}."""
+        None. mode: apps.<key>.chromiumSandbox, the pname-keyed entry
+        winning over the appId-keyed one (architecture.md 5.9), else
+        spec.chromiumSandbox.{browsers,electron}."""
         kind, why, helper = self.inner_sandbox_kind(g)
         if kind is None:
             return None
         mode = None
-        for key, ent in self.override_entries(g):
+        for key, ent in reversed(self.override_entries(g)):
             v = ent.get("chromiumSandbox")
             if v is not None:
                 if v not in CHROMIUM_SANDBOX_MODES:
@@ -2494,7 +2595,7 @@ class Plan:
         e = self.group_engine(g)
         return e is not None and e.kind == "gecko"
 
-    BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*$")
+    BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*\Z")
     # compared after canonicalization (canonical_bind_path)
     FORBIDDEN_DEST = [
         "/",
@@ -2538,7 +2639,7 @@ class Plan:
                 rest = canonical_host_path("/" + p[len(pre) :])
                 return pre[:-1] + ("" if rest == "/" else rest)
         p = canonical_host_path(p)
-        m = re.match(r"^/run/user/[0-9]+(/.*)?$", p)
+        m = re.match(r"^/run/user/[0-9]+(/.*)?\Z", p)
         if m:
             return "$XDG_RUNTIME_DIR" + (m.group(1) or "")
         return p
@@ -3536,7 +3637,7 @@ class Plan:
             allowed = UNIT_ALLOWED_KEYS.get(section)
             if k in EXEC_KEYS and allowed is not None:
                 if v:
-                    pm = re.match(r"^([-@:+!|]*)(.*)$", v)
+                    pm = re.match(r"^([-@:+!|]*)(.*)\Z", v)
                     prefix, rest = pm.group(1), pm.group(2).lstrip()
                     words = rest.split()
                     first = words[0] if words else ""
@@ -3951,19 +4052,23 @@ class Plan:
 
     def eol_notice(self, g):
         """The group's end-of-life data in the Flathub DB (docs/updates.md 3):
-        the `eol` message of its entry and, when Flathub renamed the app
-        (eol-rebase), the old ID and that entry's message. None when there
-        is neither."""
+        the `eol` message of its entry; when the package was recognised as
+        a rename (eol-rebase), the old ID and that entry's message; when it
+        kept an ID that Flathub rebased, the eolRebase target. None when
+        there is none of these."""
         if g.passthrough or not g.app_id or not g.res:
             return None
         reb = g.res.get("eolRebasedFrom")
+        kept = g.res.get("eolRebaseNotFollowed")
         ent = self.db.entry(g.app_id) or {}
-        if not ent.get("eol") and not reb:
+        if not ent.get("eol") and not reb and not kept:
             return None
         out = {"message": ent.get("eol")}
         if reb:
             out["rebasedFrom"] = reb
             out["rebasedMessage"] = (self.db.entry(reb) or {}).get("eol")
+        if kept:
+            out["rebasedTo"] = kept
         return out
 
     def manifest(self):
@@ -3988,7 +4093,20 @@ class Plan:
                     for d in g.dropped
                     if d.get("reason", "").startswith("host-escape grant")
                 ],
+                "escapeTrayNamesKept": list(
+                    dict.fromkeys(
+                        k
+                        for d in g.dropped
+                        if d.get("reason", "").startswith("host-escape grant")
+                        for k in d.get("kept", [])
+                    )
+                ),
                 "broadGrants": list(g.broad_grants),
+                # the multiarch seccomp filter and the layers that granted
+                # it (seccomp/README.md; the report says CHECK); null: off
+                "multiarch": {"from": list(g.multiarch_from)}
+                if g.multiarch_from and not g.passthrough
+                else None,
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
@@ -4028,7 +4146,11 @@ class Plan:
                 ctx = getattr(g, "ctx", None)
                 d["userNamespacesIdentity"] = self.userns_identity_grants(
                     g.profile
-                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None)
+                    or ({"permissions": {"context": ctx.profile_context()}} if ctx else None),
+                    # classify runs build no profile options: the global one
+                    ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(
+                        "waylandSecurityContext"
+                    ),
                 )
             if self.is_fhs_group(g) and not g.passthrough:
                 # from the spec, not the profile: classify mode (the report)
@@ -4074,7 +4196,7 @@ class Plan:
 
 
 def _sq(s):
-    if re.match(r"^[A-Za-z0-9_@%+=:,./-]+$", s):
+    if re.match(r"^[A-Za-z0-9_@%+=:,./-]+\Z", s):
         return s
     return "'" + s.replace("'", "'\\''") + "'"
 

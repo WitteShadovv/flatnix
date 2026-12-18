@@ -538,7 +538,8 @@ fn unit_unescape(s: &str) -> Option<String> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' {
-            if b.get(i + 1) != Some(&b'x') || i + 4 > b.len() {
+            // exactly two hex digits (from_str_radix alone takes `+f`)
+            if b.get(i + 1) != Some(&b'x') || i + 4 > b.len() || !b[i + 2..i + 4].iter().all(u8::is_ascii_hexdigit) {
                 return None;
             }
             let h = std::str::from_utf8(&b[i + 2..i + 4]).ok()?;
@@ -1112,10 +1113,13 @@ pub fn ps(args: &[OsString], runtime_dir: &str, header: bool) -> Result<String, 
 /// directory is the user's to write (a forged one could name any of the
 /// user's processes); the sandbox's root is not.
 pub fn verify_child(child_pid: i32, id: &str, app: &str) -> bool {
-    let Some(info) = read_small(&format!("/proc/{}/root/.flatpak-info", child_pid), MAX_INFO_SIZE) else {
-        return false;
-    };
-    let kf = KeyFile::parse(&info);
+    read_small(&format!("/proc/{}/root/.flatpak-info", child_pid), MAX_INFO_SIZE)
+        .is_some_and(|info| info_names(&info, id, app))
+}
+
+/// Whether the `/.flatpak-info` text `info` names instance `id` of `app`.
+fn info_names(info: &str, id: &str, app: &str) -> bool {
+    let kf = KeyFile::parse(info);
     kf.get_string("Instance", "instance-id").as_deref() == Some(id)
         && kf.get_string("Application", "name").as_deref() == Some(app)
 }
@@ -1170,6 +1174,10 @@ pub fn kill(args: &[OsString], runtime_dir: &str, warn: &mut dyn FnMut(String)) 
     }
     Ok(killed)
 }
+
+#[cfg(test)]
+#[path = "shim_limits_tests.rs"]
+mod limits_tests;
 
 #[cfg(test)]
 mod tests {

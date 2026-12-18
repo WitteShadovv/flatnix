@@ -116,9 +116,12 @@ nix-lint:
     fi
     exit $rc
 
+# scripts/lint-regex-anchors.py: no `^...$` validators (`$` also matches
+# before a trailing newline); the test tooling under tests/ is exempt.
 py-lint:
     {{ files }} '*.py' | xargs -r ruff format --check
     {{ files }} '*.py' | xargs -r ruff check
+    {{ files }} '*.py' ':!tests/' | xargs -r python3 -I scripts/lint-regex-anchors.py
 
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
@@ -165,13 +168,19 @@ flake-eval:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
 
+# (the dry-run launches of launcher/tests/run_refusals_cli.rs need real
+# seccomp filters)
 unit-launcher:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
     cargo test --manifest-path launcher/Cargo.toml
     cargo test --manifest-path launcher/Cargo.toml --features probe-hook
 
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests).
 unit-lib:
     python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
+    python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:

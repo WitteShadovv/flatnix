@@ -214,26 +214,47 @@ hold the unit tests (classification, store-path normalisation,
 ## 3. End-of-life apps and renamed apps
 
 Flathub marks an app end-of-life (`eol`, with a message), and sometimes
-renames it: the old ID's entry then points to the new one (`eolRebase`).
-When a package matches the old ID, flatnix follows the rename once, so the
-app gets the new ID and the new entry's permissions. The profile records
-`match.eolRebasedFrom`.
+points the old ID's entry to another app (`eolRebase`). Flathub uses
+`eolRebase` for two different things: a rename of the same program, and
+an app that another program supersedes (an unmaintained app pointing to
+its successor). The database does not say which one it is, so flatnix
+decides from the package's own IDs: its metainfo ID, launchables,
+`<provides>` and `<replaces>` IDs, and desktop file IDs.
+
+- **The package matches the old ID.** It keeps the old ID, the old
+  entry's permissions (no longer updated) and `~/.var/app/<old>`. The
+  package is that program, and it may still use the old ID in its own
+  code (GApplication ID, MPRIS and other bus names). Under the new ID
+  those bus names would be refused, and a superseded app would run with
+  another program's permissions and data directory. The report notes the
+  ID that Flathub points to.
+- **The package matches the new ID and itself declares the old ID** (for
+  example `<replaces><id>org.example.Old</id></replaces>` in its
+  metainfo, or a desktop file under the old name). This is a rename: the
+  app gets the new ID, and the profile records `match.eolRebasedFrom`,
+  so its data moves (3.2).
+- **The package matches the new ID and does not declare the old one.**
+  No data moves: the old ID may belong to another program.
+
+An explicit `apps.<name>.appId` is used as it is, in every case.
 
 ### 3.1 Notices in the report
 
 ```
 org.example.New  method=desktop-id source=flathub  (NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>); data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch)
+org.example.Old  method=metainfo   source=flathub  (NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase); this package still uses org.example.Old, so it keeps org.example.Old, that entry's permissions and ~/.var/app/org.example.Old; NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
 org.example.Gone method=metainfo   source=flathub  (NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
 ```
 
 `report.json` has the same data in each group's `eol`
-(`{message, rebasedFrom, rebasedMessage}`).
+(`{message, rebasedFrom, rebasedMessage, rebasedTo}`).
 
 ### 3.2 Data migration
 
-Without migration, a database refresh that renames an app would make its
-data look lost: the app would start with an empty `~/.var/app/<new>`. So
-at launch, `flatnix-run` does what Flatpak does
+Without migration, a package update that moves an app to its new ID
+would make its data look lost: the app would start with an empty
+`~/.var/app/<new>`. So when the profile records `match.eolRebasedFrom`
+(a rename, section 3), at launch `flatnix-run` does what Flatpak does
 (`common/flatpak-run.c`, its `previous_ids` handling;
 `launcher/src/run/appdata.rs`):
 
@@ -260,21 +281,25 @@ link instead of a directory.
 
 **How to opt out for one app.** Pin the old ID:
 `security.flatnix.apps.<name>.appId = "<old ID>";`. An explicit app ID is
-not followed through `eolRebase`, so the app keeps its old ID and data, and
-gets the old entry's (frozen) permissions. To undo a migration, remove the
+used as it is, so the app keeps its old ID and data, and gets the old
+entry's (frozen) permissions. To undo a migration, remove the
 symlink and rename the directory back, then pin the old ID.
 
 **Caveat: two packages of one app.** The check for an installed Flatpak
 of the old ID does not cover other flatnix wrappers: the launcher cannot
-see which app IDs the other wrappers use. If you pin the old ID on one
-package and another package still resolves to the new ID, the unpinned one
-moves the pinned one's `~/.var/app/<old>` at its first launch (when
-`~/.var/app/<new>` does not exist yet) and is given access to it, so both
-share one data directory. Pin the old ID on every package that provides
-the app, or on none.
+see which app IDs the other wrappers use. If one package keeps the old ID
+(it ships the old ID, or you pinned it) and another package is a rename
+to the new ID, the second one moves the first one's `~/.var/app/<old>` at
+its first launch (when `~/.var/app/<new>` does not exist yet) and is given
+access to it, so both share one data directory. Give every package that
+provides the app the same ID.
 
 **Evidence.** The unit tests in `launcher/src/run/appdata.rs` cover moving
 the directory, the relative symlink, an existing new directory, a dangling
 symlink to the new name, the most recent of several previous IDs, an
 installed Flatpak of the old ID, dry runs and invalid IDs.
-`lib/tests/test_mkprofile.py` `UpdateTrust` covers the report notices.
+`lib/tests/test_mkprofile.py` `UpdateTrust` covers the report notices, and
+`EolRebaseIdentity` covers the rename-or-keep rule against real database
+entries: a superseded app and a renamed app whose package still ships the
+old ID keep it, a package that declares its old ID is a rename, and a
+successor that does not declare it moves no data.

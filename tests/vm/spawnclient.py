@@ -6,7 +6,7 @@
 # report. The payload's stdout/stderr come back through a pipe passed in
 # the Spawn fd map.
 #
-# Usage: spawnclient.py '<json spec>'
+# Usage: spawnclient.py '<json spec>' | @<file with the json spec>
 #   spec: {
 #     "argv": [...], "cwd": "/", "env": {...}, "flags": int,
 #     "sandbox_flags": int, "unset_env": [...],
@@ -17,7 +17,9 @@
 #     "gap": seconds,              # pause between them
 #     "signal": {"sig": n, "pg": bool, "when": "ready"|"started"},
 #     "kill_after": seconds,       # SpawnSignal(SIGKILL) to whatever still runs
-#     "timeout": seconds
+#     "timeout": seconds,
+#     "caller_env": {...},         # set in this process (the caller) first
+#     "split_stderr": bool         # payload stderr to its own pipe ("stderr")
 #   }
 import json
 import os
@@ -32,13 +34,21 @@ PATH = "/org/freedesktop/portal/Flatpak"
 
 
 def main() -> None:
-    spec = json.loads(sys.argv[1])
+    arg = sys.argv[1]
+    if arg.startswith("@"):
+        with open(arg[1:]) as f:
+            arg = f.read()
+    spec = json.loads(arg)
+    # the caller's own environment (e.g. a forged FLATNIX_INSTANCE_ID): the
+    # portal must identify the caller by its connection, not by this
+    os.environ.update(spec.get("caller_env", {}))
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     loop = GLib.MainLoop()
     started: dict[int, int] = {}
     started_cmd: dict[int, str] = {}
     exited: dict[int, int] = {}
     out: dict[int, bytes] = {}
+    err: dict[int, bytes] = {}
     calls: list[dict] = []
     deadline = time.time() + spec.get("timeout", 60)
 
@@ -70,8 +80,14 @@ def main() -> None:
         r, w = os.pipe()
         # flatpak-portal accepts each handle once: stdout and stderr get one each
         h_out = fdlist.append(w)
-        h_err = fdlist.append(w)
         opened = [w]
+        er = None
+        if spec.get("split_stderr"):
+            er, ew = os.pipe()
+            h_err = fdlist.append(ew)
+            opened.append(ew)
+        else:
+            h_err = fdlist.append(w)
         options: dict[str, GLib.Variant] = {}
         if spec.get("sandbox_flags"):
             options["sandbox-flags"] = GLib.Variant("u", spec["sandbox_flags"])
@@ -151,24 +167,30 @@ def main() -> None:
         if call["pid"] is not None:
             pid = call["pid"]
             out[pid] = b""
-            os.set_blocking(r, False)
+            err[pid] = b""
+            for rfd, sink in ((r, out), (er, err)):
+                if rfd is None:
+                    continue
+                os.set_blocking(rfd, False)
 
-            def reader(fd, _cond, pid=pid):
-                try:
-                    data = os.read(fd, 65536)
-                except BlockingIOError:
+                def reader(fd, _cond, pid=pid, sink=sink):
+                    try:
+                        data = os.read(fd, 65536)
+                    except BlockingIOError:
+                        return True
+                    if not data:
+                        os.close(fd)
+                        return False
+                    sink[pid] += data
                     return True
-                if not data:
-                    os.close(fd)
-                    return False
-                out[pid] += data
-                return True
 
-            GLib.io_add_watch(
-                r, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, reader
-            )
+                GLib.io_add_watch(
+                    rfd, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, reader
+                )
         else:
             os.close(r)
+            if er is not None:
+                os.close(er)
         calls.append(call)
 
     signalled: set[int] = set()
@@ -233,6 +255,7 @@ def main() -> None:
             entry["relpid"] = started.get(p)
             text = out.get(p, b"").decode(errors="replace")
             entry["output"] = text
+            entry["stderr"] = err.get(p, b"").decode(errors="replace")
             entry["probe"] = None
             for line in text.splitlines():
                 if line.startswith("{"):

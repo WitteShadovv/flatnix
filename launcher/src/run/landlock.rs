@@ -38,6 +38,12 @@ const CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
 pub const RESTRICT_SELF_LOG_NEW_EXEC_ON: u32 = 1 << 1;
 /// The first ABI with `scoped`.
 pub const MIN_ABI: i32 = 6;
+/// The first Linux release with [`MIN_ABI`].
+pub const MIN_KERNEL: (u32, u32) = (6, 12);
+/// The end of the warning [`unused_notice`] prints when Landlock is
+/// missing on a kernel that should have it.
+pub const MISSING_SUFFIX: &str = "IPC scoping (abstract sockets, signals) is off; \
+     apps.<name>.landlock = \"off\" (or the global security.flatnix.landlock) silences this";
 
 /// `struct landlock_ruleset_attr` of ABI 6 (24 bytes).
 #[repr(C)]
@@ -70,6 +76,66 @@ pub fn abi_version() -> Result<i32, i32> {
     } else {
         Ok(r as i32)
     }
+}
+
+/// The running kernel's release (`uname -r`), e.g. `6.12.7`.
+pub fn kernel_release() -> Option<String> {
+    // SAFETY: utsname is plain data; uname fills it.
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointer to a utsname.
+    if unsafe { libc::uname(&mut u) } != 0 {
+        return None;
+    }
+    // SAFETY: the kernel NUL-terminates `release`.
+    let r = unsafe { std::ffi::CStr::from_ptr(u.release.as_ptr()) };
+    Some(r.to_string_lossy().into_owned())
+}
+
+/// The leading `major.minor` of a kernel release (`6.12.0-rc1`,
+/// `6.12-rc1`, `5.15.0-91-generic`); `None` if it does not start so.
+fn major_minor(release: &str) -> Option<(u32, u32)> {
+    let mut it = release.trim().splitn(3, '.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next()?;
+    let end = minor.find(|c: char| !c.is_ascii_digit()).unwrap_or(minor.len());
+    Some((major, minor[..end].parse().ok()?))
+}
+
+/// Why Landlock ABI [`MIN_ABI`] is missing on a kernel that has it
+/// upstream (Linux 6.12 or later). `None` on older kernels (there running
+/// without it is the normal case, Flatpak's behaviour), when the ABI is
+/// there, and when the release cannot be parsed. The errno of the probe
+/// tells the causes apart: `EOPNOTSUPP` is Landlock built in but not
+/// initialised (not in `lsm=`), `ENOSYS` no Landlock syscalls (not
+/// compiled in, or a seccomp filter returns ENOSYS for them).
+pub fn missing_cause(release: &str, abi: Result<i32, i32>) -> Option<String> {
+    if major_minor(release)? < MIN_KERNEL {
+        return None;
+    }
+    let rel = release.trim();
+    Some(match abi {
+        Ok(a) if a >= MIN_ABI => return None,
+        Ok(a) => format!(
+            "Linux {} reports Landlock ABI {}, below the {} this release has",
+            rel, a, MIN_ABI
+        ),
+        Err(e) if e == libc::EOPNOTSUPP => format!(
+            "Landlock is built into Linux {} but not enabled at boot: add landlock to the lsm= kernel \
+             parameter (NixOS: keep it in security.lsm)",
+            rel
+        ),
+        Err(e) if e == libc::ENOSYS => format!(
+            "Linux {} has no Landlock syscalls: the kernel is built without CONFIG_SECURITY_LANDLOCK, \
+             or a seccomp filter (container, outer sandbox) blocks them",
+            rel
+        ),
+        Err(e) => format!(
+            "Linux {} should have Landlock ABI {}, but the probe failed: {}",
+            rel,
+            MIN_ABI,
+            std::io::Error::from_raw_os_error(e)
+        ),
+    })
 }
 
 /// A ruleset fd (O_CLOEXEC) with only the given scopes.
@@ -166,6 +232,9 @@ pub struct Facts<'a> {
     pub x11_deny: bool,
     /// `FLATNIX_DEBUG=1`: ask for audit logging of denials inside the app.
     pub debug: bool,
+    /// [`kernel_release`]: names the cause in refusals and warnings
+    /// ([`missing_cause`]).
+    pub release: Option<&'a str>,
 }
 
 /// The decision: `Ok((Some(plan), why))` to restrict, `Ok((None, why))` to
@@ -182,30 +251,40 @@ pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
     } else {
         None
     };
-    let without = |why: String| match required {
-        Some(r) if f.mode == "require" => Err(format!("{}, but {}", r, why)),
-        // an older kernel: say how to accept the risk explicitly
+    // a refusal also names why a 6.12+ kernel lacks it (not for a
+    // setuid bwrap, where the kernel is not the reason)
+    let cause = |why: String| match f.release.and_then(|r| missing_cause(r, f.abi)) {
+        Some(c) => format!("{} ({})", why, c),
+        None => why,
+    };
+    let without = |why: String, kernel: bool| match required {
+        Some(r) if f.mode == "require" => Err(format!("{}, but {}", r, if kernel { cause(why) } else { why })),
+        // say how to accept the risk explicitly
         Some(r) => Err(format!(
             "{}, but {}; apps.<name>.landlock = \"off\" runs it without (the X server's \
              abstract socket then stays reachable), x11 = \"wayland-preferred\" only warns",
-            r, why
+            r,
+            if kernel { cause(why) } else { why }
         )),
         None => Ok((None, why)),
     };
     if f.bwrap_setuid {
         // no_new_privs would break a setuid bwrap (the modules refuse one)
-        return without("bwrap is setuid; Landlock needs no_new_privs before exec".into());
+        return without("bwrap is setuid; Landlock needs no_new_privs before exec".into(), false);
     }
     let abi = match f.abi {
         Ok(a) if a >= MIN_ABI => a,
         Ok(a) => {
-            return without(format!("Landlock ABI {} < {} (Linux 6.12): no IPC scopes", a, MIN_ABI));
+            return without(
+                format!("Landlock ABI {} < {} (Linux 6.12): no IPC scopes", a, MIN_ABI),
+                true,
+            );
         }
         Err(e) => {
-            return without(format!(
-                "Landlock unavailable: {}",
-                std::io::Error::from_raw_os_error(e)
-            ));
+            return without(
+                format!("Landlock unavailable: {}", std::io::Error::from_raw_os_error(e)),
+                true,
+            );
         }
     };
     let mut scoped = SCOPE_SIGNAL;
@@ -224,6 +303,34 @@ pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
         0
     };
     Ok((Some(Plan { abi, scoped, flags }), why))
+}
+
+/// How a launch without Landlock (`decide` returned `Ok((None, why))`) is
+/// reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// `FLATNIX_DEBUG=1` only.
+    Debug(String),
+    /// Always, on stderr.
+    Warn(String),
+}
+
+/// A setuid bwrap warns (even with `off`). Otherwise `off` and kernels
+/// where missing Landlock is normal (older than 6.12) log at debug level,
+/// and a 6.12+ kernel without ABI 6 warns and names the cause
+/// ([`missing_cause`]): something left Landlock out that the kernel has.
+pub fn unused_notice(f: &Facts, why: &str) -> Notice {
+    if f.bwrap_setuid {
+        return Notice::Warn(format!("not using Landlock: {}", why));
+    }
+    let cause = match f.mode {
+        "off" => None,
+        _ => f.release.and_then(|r| missing_cause(r, f.abi)),
+    };
+    match cause {
+        Some(c) => Notice::Warn(format!("not using Landlock ({}): {}; {}", why, c, MISSING_SUFFIX)),
+        None => Notice::Debug(format!("landlock: not used ({})", why)),
+    }
 }
 
 /// Whether an X11 policy withheld X11 from an app that shares the host
@@ -258,6 +365,7 @@ mod tests {
             network: false,
             x11_deny: false,
             debug: false,
+            release: None,
         }
     }
 
@@ -369,6 +477,121 @@ mod tests {
         }
         // flatpak: no policy promise
         assert!(!f("flatpak", false, true, true, None));
+    }
+
+    /// A 6.12+ kernel without ABI 6 is unexpected: the note names the
+    /// cause by the probe's errno. Older kernels and unparsable releases
+    /// stay silent.
+    #[test]
+    fn missing_cause_by_release_and_errno() {
+        use libc::{ENOSYS, EOPNOTSUPP, EPERM};
+        for (release, abi) in [
+            ("6.11.9", Err(EOPNOTSUPP)),
+            ("5.15.0-91-generic", Err(ENOSYS)),
+            ("6.11", Ok(5)),
+            ("6.12.0", Ok(6)),
+            ("7.3.7", Ok(8)),
+            ("garbage", Err(ENOSYS)),
+            ("", Err(ENOSYS)),
+            ("6", Err(ENOSYS)),
+            ("6.x", Err(ENOSYS)),
+        ] {
+            assert_eq!(missing_cause(release, abi), None, "{} {:?}", release, abi);
+        }
+        for release in ["6.12.0", "6.12.0-rc1", "6.12-rc1", "6.18.3-cachyos", "7.3.7"] {
+            let c = missing_cause(release, Err(EOPNOTSUPP)).unwrap();
+            assert!(c.contains("lsm=") && c.contains("security.lsm"), "{}", c);
+            assert!(c.contains(release), "{}", c);
+        }
+        let c = missing_cause("7.3.7", Err(ENOSYS)).unwrap();
+        assert!(c.contains("CONFIG_SECURITY_LANDLOCK") && c.contains("seccomp"), "{}", c);
+        assert!(!c.contains("lsm="), "{}", c);
+        let c = missing_cause("6.13.1", Ok(5)).unwrap();
+        assert!(c.contains("ABI 5"), "{}", c);
+        let c = missing_cause("6.12", Err(EPERM)).unwrap();
+        assert!(
+            c.contains(&std::io::Error::from_raw_os_error(EPERM).to_string()),
+            "{}",
+            c
+        );
+        assert!(!c.contains("lsm=") && !c.contains("seccomp"), "{}", c);
+        assert_eq!(major_minor(" 6.12.0\n"), Some((6, 12)));
+        // the running kernel's release parses
+        let r = kernel_release().unwrap();
+        assert!(major_minor(&r).is_some(), "{}", r);
+    }
+
+    /// Warn vs debug for a launch without Landlock, and the cause in a
+    /// refusal.
+    #[test]
+    fn unused_notice_and_refusal_cause() {
+        let warn = |f: &Facts| match decide(f) {
+            Ok((None, why)) => unused_notice(f, &why),
+            other => panic!("{:?}: {:?}", f, other),
+        };
+        // 6.12+ without ABI 6, auto: one warning naming the cause
+        let mut f = facts("auto", Err(libc::EOPNOTSUPP));
+        f.release = Some("6.12.0");
+        match warn(&f) {
+            Notice::Warn(m) => {
+                assert!(m.starts_with("not using Landlock (Landlock unavailable: "), "{}", m);
+                assert!(m.contains("lsm="), "{}", m);
+                assert!(m.ends_with(MISSING_SUFFIX), "{}", m);
+            }
+            n => panic!("{:?}", n),
+        }
+        // an older kernel or no release: the debug line as before
+        for release in [Some("6.6.30"), None, Some("garbage")] {
+            f.release = release;
+            match warn(&f) {
+                Notice::Debug(m) => assert!(m.contains("Landlock unavailable"), "{}", m),
+                n => panic!("{:?}: {:?}", release, n),
+            }
+        }
+        // off: silent on any kernel
+        let mut f = facts("off", Err(libc::EOPNOTSUPP));
+        f.release = Some("6.12.0");
+        assert_eq!(warn(&f), Notice::Debug("landlock: not used (landlock = off)".into()));
+        // setuid bwrap: the existing warning, once, without the kernel note
+        for mode in ["auto", "off"] {
+            let mut f = facts(mode, Err(libc::EOPNOTSUPP));
+            f.release = Some("6.12.0");
+            f.bwrap_setuid = true;
+            match warn(&f) {
+                Notice::Warn(m) => assert!(!m.contains("lsm=") && !m.contains(MISSING_SUFFIX), "{}", m),
+                n => panic!("{:?}", n),
+            }
+        }
+        // ABI 6 present: no notice needed (decide returns a plan)
+        let mut f = facts("auto", Ok(6));
+        f.release = Some("6.12.0");
+        assert!(decide(&f).unwrap().0.is_some());
+        // require and x11 = deny with the network: the cause is in the error
+        let mut f = facts("require", Err(libc::ENOSYS));
+        f.release = Some("7.3.7");
+        let e = decide(&f).unwrap_err();
+        assert!(
+            e.starts_with("landlock = require") && e.contains("CONFIG_SECURITY_LANDLOCK"),
+            "{}",
+            e
+        );
+        f.mode = "auto";
+        f.x11_deny = true;
+        f.network = true;
+        let e = decide(&f).unwrap_err();
+        assert!(
+            e.contains("x11 = deny") && e.contains("seccomp") && e.contains("landlock = \"off\""),
+            "{}",
+            e
+        );
+        // ... but not on an older kernel, nor for a setuid bwrap
+        f.release = Some("6.6.30");
+        assert!(!decide(&f).unwrap_err().contains("seccomp"));
+        f.release = Some("7.3.7");
+        f.mode = "require";
+        f.bwrap_setuid = true;
+        let e = decide(&f).unwrap_err();
+        assert!(e.contains("setuid") && !e.contains("seccomp"), "{}", e);
     }
 
     /// The real kernel, in a forked child only (the test process itself is

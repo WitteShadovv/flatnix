@@ -1641,3 +1641,125 @@ def check_activated_confinement(act: dict[str, Any], app_id: str, profile: dict[
             check(k not in env, f"activated service got host {k}")
     check(env.get("FLATPAK_ID") == app_id, f"activated service FLATPAK_ID={env.get('FLATPAK_ID')}")
     machine.log(f"activated service: {len(store)} store entries, interfaces {c.get('interfaces')}")  # noqa: F821
+
+
+# ---------------------------------------------------------------- sub-instances
+
+
+def check_sub_bwrap_argv(
+    argv: list[str],
+    app_id: str,
+    allowed: set[str],
+    file_roots: set[str],
+    farm_roots: set[str],
+    context: dict[str, Any],
+    pid_mode: str,
+    sub_sandbox: bool,
+) -> None:
+    """check_bwrap_argv for a flatnix-spawn dry run (docs/spawn.md 5.2, 5.3).
+    `pid_mode`: "new" (own user and pid namespace), "expose" (a pid
+    namespace below the caller's) or "share" (the caller's; relaunch only).
+    The documented differences from a launch are checked here, then the argv
+    is brought into a launch's shape for check_bwrap_argv: a sub-instance
+    that joins the caller's user namespace has `--assert-userns-disabled`
+    (the caller's namespace already disables nested ones) in place of
+    `--unshare-user --disable-userns`; SHARE_PIDS has no `--unshare-pid`; a
+    sub-sandbox locks only its own instance (it has no per-app dirs)."""
+    ops, cmd = parse_bwrap_argv(argv)
+    check(cmd != [], "no command after --")
+    names = [o for o, _ in ops]
+    joined = pid_mode in ("expose", "share")
+    if joined:
+        check(
+            "--assert-userns-disabled" in names
+            and "--unshare-user" not in names
+            and "--disable-userns" not in names,
+            f"{pid_mode}: joins the caller's user namespace without --assert-userns-disabled: "
+            f"{[n for n in names if 'user' in n]}",
+        )
+        check(any(o == "--pidns" for o in names), f"{pid_mode}: no --pidns")
+    else:
+        check("--assert-userns-disabled" not in names, "new: --assert-userns-disabled")
+        check(
+            not any(o in ("--pidns", "--userns", "--userns2") for o in names),
+            "new: joins a namespace",
+        )
+    if pid_mode == "share":
+        check("--unshare-pid" not in names, "share: --unshare-pid")
+    else:
+        check("--unshare-pid" in names, f"{pid_mode}: no --unshare-pid")
+    check("--die-with-parent" in names, "no --die-with-parent")
+    locks = [a[0] for o, a in ops if o == "--lock-file"]
+    if sub_sandbox:
+        check(
+            len(locks) == 1
+            and re.fullmatch(r"/run/flatpak/\.flatpak/[^/]+/\.ref", locks[0]) is not None,
+            f"sub-sandbox locks: {locks}",
+        )
+        home_real = sh(f"realpath {shlex.quote(HOME)}").strip()
+        check(("--tmpfs", [home_real]) in ops, "sub-sandbox: $HOME is not an empty tmpfs")
+        check(("--tmpfs", [RUNTIME]) in ops, "sub-sandbox: no fresh runtime dir")
+        for o, a in ops:
+            if o in BIND_OPTS and not o.endswith("-fd"):
+                check(not under(a[1], HOME), f"sub-sandbox: host path bound into $HOME: {o} {a}")
+    norm = list(argv)
+    if joined:
+        k = norm.index("--assert-userns-disabled")
+        norm[k : k + 1] = ["--unshare-user", "--disable-userns"]
+    if pid_mode == "share":
+        norm.insert(0, "--unshare-pid")
+    if sub_sandbox:
+        norm[0:0] = ["--lock-file", "/run/flatpak/.flatpak/vmtest-no-per-app-dir/.ref"]
+    check_bwrap_argv(norm, app_id, allowed, file_roots, farm_roots, context)
+
+
+def check_sub_sandbox(
+    chk: dict[str, Any], probe: dict[str, Any], profile: dict[str, Any], dri: bool
+) -> None:
+    """The common checks for a sub-sandbox (checker.py `chk` and
+    spawnprobe.py `probe` run as payloads): identity file and root read-only,
+    no user namespaces, no capabilities, /nix/store within the caller's
+    closure, /dev/dri only if `dri` (SHARE_GPU and the caller has it)."""
+    info = parse_keyfile(chk["flatpak_info"]) if isinstance(chk["flatpak_info"], str) else {}
+    check(
+        info.get("Instance", {}).get("sandbox") == "true",
+        f"not a sub-sandbox: {chk['flatpak_info']}",
+    )
+    check(chk["info_write"] == "EROFS", f"/.flatpak-info opened for writing: {chk['info_write']}")
+    check(chk["info_unlink"] in ("EBUSY", "EROFS"), f"/.flatpak-info unlink: {chk['info_unlink']}")
+    check(chk["info_rename"] in ("EBUSY", "EROFS"), f"/.flatpak-info rename: {chk['info_rename']}")
+    check(chk["unshare_newuser"] == "EPERM", f"unshare(CLONE_NEWUSER) -> {chk['unshare_newuser']}")
+    check(chk["root_write"] == "EROFS", f"/ is writable: {chk['root_write']}")
+    for c, v in probe["caps"].items():
+        check(v != "" and int(v, 16) == 0, f"{c} not empty: {v!r}")
+    check(probe["seccomp"] == "2" and probe["no_new_privs"] == "1", f"seccomp {probe['seccomp']}")
+    store = chk["nix_store"]
+    check(isinstance(store, list), f"/nix/store unreadable: {store}")
+    forbidden = {p.split("/")[3] for p in forbidden_store_roots()}
+    check(
+        not set(store) & forbidden, f"profile roots in /nix/store: {sorted(set(store) & forbidden)}"
+    )
+    allowed = {p.split("/")[3] for p in allowed_store_paths(profile)}
+    extra = sorted(set(store) - allowed)
+    check(
+        not extra,
+        f"/nix/store entries outside the caller's closure: {extra[:20]} (+{len(extra)})",
+    )
+    check(CFG["hello"].split("/")[3] not in store, "unrelated store path (hello) visible")
+    paths = chk["paths"]
+    for p in (
+        "/run/current-system",
+        "/run/wrappers",
+        "/etc/static",
+        "/nix/var",
+        f"{HOME}/secret.txt",
+        f"{HOME}/.var/app",
+        "/tmp/vmtest-host-tmp",
+        "/etc/flatnix-vmtest/README",
+    ):
+        check(not paths[p]["exists"], f"{p} visible in the sub-sandbox")
+    check(
+        paths["/dev/dri"]["exists"] == dri,
+        f"/dev/dri exists={paths['/dev/dri']['exists']}, expected {dri}",
+    )
+    machine.log(f"sub-sandbox sees {len(store)} store entries")  # noqa: F821

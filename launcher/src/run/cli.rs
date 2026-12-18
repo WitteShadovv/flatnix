@@ -813,11 +813,39 @@ mod tests {
     use super::*;
     use crate::profile::{CliHome, CliProject};
 
-    fn tmp(tag: &str) -> String {
+    /// A temporary directory (its real path), removed when dropped.
+    struct Tmp(String);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Tmp {
+        type Target = String;
+        fn deref(&self) -> &String {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for Tmp {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl AsRef<std::path::Path> for Tmp {
+        fn as_ref(&self) -> &std::path::Path {
+            self.0.as_ref()
+        }
+    }
+
+    fn tmp(tag: &str) -> Tmp {
         let d = std::env::temp_dir().join(format!("flatnix-cli-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        util::realpath(d.to_str().unwrap()).unwrap()
+        Tmp(util::realpath(d.to_str().unwrap()).unwrap())
     }
 
     fn cli(mode: &str, path: Option<&str>, markers: &[&str]) -> Cli {
