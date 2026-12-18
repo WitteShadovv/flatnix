@@ -3426,15 +3426,15 @@ class Plan:
         accessibility, GLib/GTK) are the platform's, not the app's, and
         services of indirect dependencies are left out: a library's library
         rarely means the app uses its service. Needs the reference graph
-        (empty without one)."""
-        if not self.graph or g.passthrough or not g.owners:
+        and the group's permissions (empty without them)."""
+        ctx = getattr(g, "ctx", None)
+        if not self.graph or g.passthrough or not g.owners or ctx is None:
             return []
         own = set(self.owner_paths(g))
         deps = set()
         for o in own:
             deps.update(self.graph.get(o) or ())
-        ctx = getattr(g, "ctx", None)
-        session = ctx.session_bus if ctx is not None else {}
+        session = ctx.session_bus
         roots = (g.app_id, "org.mpris.MediaPlayer2." + g.app_id)
 
         def reachable(name):

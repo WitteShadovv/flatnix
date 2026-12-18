@@ -924,7 +924,11 @@ class DependencyServices(unittest.TestCase):
             [s["name"] for s in p.dependency_services(g)],
             ["org.example.Granted", "org.example.Wild.One"],
         )
+        # no permissions built (a group the build did not wrap): nothing
+        g.ctx = None
+        self.assertEqual(p.dependency_services(g), [])
         # no graph (classify without one): nothing
+        p, g = self.plan()
         p.graph = {}
         self.assertEqual(p.dependency_services(g), [])
 
