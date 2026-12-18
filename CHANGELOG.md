@@ -193,13 +193,17 @@ The first release (v1). Everything below is new.
   be 64-bit only. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
   removes the filter and the `CHECK`
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
-- The report flags non-FHS packages that ship dynamically linked 32-bit
-  programs while their profile has no multiarch grant (`CHECK: <path> is a
-  32-bit program; without multiarch seccomp kills it (Bad system call)`).
-  It counts 32-bit ELF programs with a program interpreter, for the 32-bit
-  machine the multiarch filter adds (i386 on x86_64, 32-bit Arm on
-  aarch64); static images and relocatable objects do not count. The
-  manifest lists them in `compatPrograms`. Nothing is granted or removed
+- The report flags packages (except multi-arch FHS roots) that ship
+  dynamically linked 32-bit programs while their profile has no multiarch
+  grant (`CHECK: <path> is a 32-bit program; without multiarch seccomp
+  kills it (Bad system call)`), or only a conditional one
+  (`--allow-if=multiarch:<condition>`; the `CHECK` names the condition).
+  It counts 32-bit ELF programs whose program interpreter is in the Nix
+  store, for the 32-bit machine the multiarch filter adds (i386 on x86_64,
+  32-bit Arm on aarch64); static images, relocatable objects and programs
+  that expect a loader such as `/lib/ld-linux.so.2`, which cannot start
+  outside FHS mode, do not count. The manifest lists them in
+  `compatPrograms`. Nothing is granted or removed
   automatically, and a missing `CHECK` proves nothing
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.
@@ -878,18 +882,20 @@ Hardening against hostile packages:
   the grant) and `"require"` without a Wayland socket.
 - The report marks every app that shares the network and has
   `landlock = "off"` (`CHECK: landlock = off with the network`), not only
-  apps whose X11 the policy withheld. The manifest's `x11` object gains
-  `network`.
+  apps whose X11 the policy withheld, also for a conditional
+  `--share-if=network:<condition>` whose condition can hold at a launch.
+  The manifest's `x11` object gains `network`.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
-  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
-  system is not a container. Without any `lsm=` the kernel's built-in list
-  decides and nothing is said. A configured kernel older than 6.12 gets no
+  out `landlock`, as long as some app or CLI sandbox (Home Manager users'
+  included) uses Landlock and the system boots a kernel of its own (not a
+  container, not `boot.kernel.enable = false`). Without any `lsm=` the
+  kernel's built-in list decides and nothing is said. A configured kernel older than 6.12 gets no
   warning but a first report line,
   `CHECK: configured kernel <version> is older than 6.12`, and `host` in
   `report.json`; wrappers do not depend on it. Nothing switches to
-  `landlock = "require"` on its own. Home Manager cannot see the kernel;
-  the launcher's warning at each launch covers it
+  `landlock = "require"` on its own. Standalone Home Manager cannot see the
+  kernel; the launcher's warning at each launch covers it on 6.12 or later
   ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
