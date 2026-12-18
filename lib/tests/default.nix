@@ -553,6 +553,8 @@ let
       printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-upper"\n' > share/kio/servicemenus/upper.DESKTOP
       mkdir -p share/kservices5
       printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5"\n' > share/kservices5/expo-kf5.desktop
+      # KConfig decodes \xNN: this is a service menu too
+      printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu\\x2fPlugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5-hex"\n' > share/kservices5/expo-kf5-hex.desktop
       layer='{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_expo","type":"GLOBAL","library_path":"libexpo.so","api_version":"1.3.0","implementation_version":"1","description":"x"}}'
       echo "$layer" > share/vulkan/implicit_layer.d/expo.json
       echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libexpo.so","api_version":"1.3.0"}}' > share/vulkan/icd.d/expo.json
@@ -580,6 +582,10 @@ let
       ln -s $app/kservices5 share/kservices5
       ln -s $app/fma.desktop share/file-manager/actions/fma.desktop
       ln -s $app/helper bin/linky-helper
+      # the kernel follows s before the ".." after it: this reaches
+      # $app/<h>-x/kga, though the text reduces to a store path
+      ln -s $app/a/b s
+      ln -s ../s/../../00000000000000000000000000000000-x/kga share/kglobalaccel
     ''
   );
   # pname "alacritty" is on the built-in exclude list.
@@ -3188,6 +3194,7 @@ let
         "share/kio/servicemenus/linked.desktop"
         "share/kio/servicemenus/upper.DESKTOP"
         "share/kservices5/expo-kf5.desktop"
+        "share/kservices5/expo-kf5-hex.desktop"
         "share/kglobalaccel/org.kde.konsole.desktop"
         "share/contractor/expo-upload.contract"
         "share/vulkan/implicit_layer.d"
@@ -3261,6 +3268,7 @@ let
             "share/kservices5"
             "share/file-manager/actions/fma.desktop"
             "bin/linky-helper"
+            "share/kglobalaccel"
           ];
           mustExist = [
             "etc/xdg"

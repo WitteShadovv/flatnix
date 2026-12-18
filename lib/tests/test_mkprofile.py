@@ -6069,7 +6069,9 @@ class LaunchDiscovery(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=()):
+    def plan(self, exclude=(), overrides=None, full=False):
+        """classify, then plan_launchfiles (or, with `full`, every rewrite
+        step plan_rewrites runs, in its order)."""
         p = W.Plan(
             {
                 "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
@@ -6077,6 +6079,8 @@ class LaunchDiscovery(unittest.TestCase):
                 "db": {},
                 "data": {},
                 "exclude": list(exclude),
+                "overrides": overrides or {},
+                "shell": "/bin/sh",
             }
         )
         p.classify()
@@ -6085,7 +6089,11 @@ class LaunchDiscovery(unittest.TestCase):
         g.profile_path = "/p/x.profile.json"
         g.binaries = {"app": self.pkg + "/bin/app"}
         p.writes, p.removes, p.tree_removes, p.exports, p.swept = {}, {}, {}, [], []
-        p.plan_launchfiles(g)
+        if full:
+            g.alias = None
+            p.plan_rewrites()
+        else:
+            p.plan_launchfiles(g)
         return p, g
 
     def written(self, p, rel):
@@ -6137,7 +6145,8 @@ class LaunchDiscovery(unittest.TestCase):
 
     def test_kservices5_top_level_service_menu(self):
         # KIO reads share/kservices5/*.desktop whose ServiceTypes name
-        # KonqPopupMenu/Plugin; other KF5 service files are not launch files
+        # KonqPopupMenu/Plugin; every *.desktop file there is treated as a
+        # service menu, so one without an action that starts the app goes
         k5 = "share/kservices5/"
         types = "ServiceTypes=KonqPopupMenu/Plugin\n"
         self.put(k5 + "top.desktop", self.MENU.format(acts="e;", groups=types + self.EVIL))
@@ -6157,8 +6166,40 @@ class LaunchDiscovery(unittest.TestCase):
         out = self.written(p, k5 + "ours.desktop")
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
         self.assertNotIn("sh -c", out)
-        self.assertFalse(self.gone(p, k5 + "kcm.desktop"))
+        self.assertTrue(self.gone(p, k5 + "kcm.desktop"))
         self.assertIsNone(self.written(p, k5 + "kcm.desktop"))
+
+    def test_kservices5_menu_in_any_spelling_kconfig_reads(self):
+        # KConfig decodes \xNN escapes in keys and values and trims every
+        # whitespace character QByteArray::trimmed knows; a file is read
+        # whole, at any size. KF5 finds service files in every subdirectory
+        # of share/kservices5 (ksycoca), at any depth. None of these may
+        # reach the host with its action, nor a KF5 KIO worker's protocol
+        # file.
+        k5 = "share/kservices5/"
+        variants = {
+            "hexvalue.desktop": "ServiceTypes=KonqPopupMenu\\x2fPlugin\n",
+            "hexkey.desktop": "Service\\x54ypes=KonqPopupMenu/Plugin\n",
+            "vtab.desktop": "\vServiceTypes=KonqPopupMenu/Plugin\n",
+            "formfeed.desktop": "ServiceTypes\f=KonqPopupMenu/Plugin\n",
+            "big.desktop": ("#" + "x" * 99 + "\n") * 3000 + "ServiceTypes=KonqPopupMenu/Plugin\n",
+            "sub/dir.desktop": "ServiceTypes=KonqPopupMenu/Plugin\n",
+            "ServiceMenus/a/b/c/d/e/f/deep.desktop": "ServiceTypes=KonqPopupMenu/Plugin\n",
+        }
+        for fn, line in variants.items():
+            self.put(k5 + fn, self.MENU.format(acts="e;", groups=line + self.EVIL))
+        self.assertGreater(os.path.getsize(self.pkg + "/" + k5 + "big.desktop"), W.SWEEP_MAX)
+        # a KF5 KIO worker: KF5 programs load the library `exec` names
+        self.put(
+            k5 + "foo.protocol",
+            f"[Protocol]\nexec={self.pkg}/lib/foo.so\nprotocol=foo\ninput=none\n",
+        )
+        variants["foo.protocol"] = None
+        p, g = self.plan()
+        p.sweep()
+        for fn in variants:
+            self.assertTrue(self.gone(p, k5 + fn), fn)
+            self.assertIsNone(self.written(p, k5 + fn), fn)
 
     def test_links_outside_the_store_are_removed(self):
         # the app can write $XDG_RUNTIME_DIR/app/<appId> after the build:
@@ -6209,6 +6250,128 @@ class LaunchDiscovery(unittest.TestCase):
             self.assertIn("outside the store", self.dropped(g).get(rel, ""), rel)
         for rel in ("share/doc", "etc/xdg", "share/kio", "share/kio/servicemenus"):
             self.assertFalse(self.gone(p, rel), rel)
+
+    def test_links_are_followed_before_dotdot(self):
+        # the kernel follows a link before it applies the ".." after it:
+        # share/kglobalaccel -> ../s/../../<h>/kga reaches <outside>/<h>/kga
+        # through the top-level link s, whatever the text reduces to
+        h = "z" * 32 + "-x"
+        self.link("s", self.outside + "/a/b")
+        self.link("share/kglobalaccel", "../s/../../" + h + "/kga")
+        self.link("share/kio/servicemenus", "../../s/../../" + h + "/menus")
+        # a relative link below a linked directory resolves from where the
+        # directory really is: d1/l -> ../s/x goes through dep/deep/s
+        os.makedirs(self.dep + "/deep/d1")
+        os.symlink(self.outside + "/c", self.dep + "/deep/s")
+        os.symlink("../s/x", self.dep + "/deep/d1/l")
+        self.link("share/d", self.dep + "/deep/d1")
+        # in the store all the way: kept
+        os.makedirs(self.dep + "/deep/t")
+        os.symlink("../t", self.dep + "/deep/d1/ok")
+        p, g = self.plan()
+        p.plan_outside_links()
+        for rel in ("share/kglobalaccel", "share/kio/servicemenus", "share/d/l"):
+            self.assertTrue(self.gone(p, rel), rel)
+            self.assertIn("outside the store", self.dropped(g).get(rel, ""), rel)
+        for rel in ("s", "share/d", "share/d/ok"):
+            self.assertFalse(self.gone(p, rel), rel)
+
+    def test_links_at_any_depth_and_in_loops(self):
+        # no depth limit; a link back to a parent directory ends the walk
+        deep = "share/a/b/c/d/e/f/g/h/i/j/k"
+        self.link(deep + "/l", self.outside + "/x")
+        self.link("share/a/loop", "..")
+        self.link("share/a/b/up", self.pkg + "/share/a")
+        p, g = self.plan()
+        p.plan_outside_links()
+        self.assertTrue(self.gone(p, deep + "/l"))
+        self.assertFalse(self.gone(p, "share/a/loop"))
+
+    def test_outside_links_are_removed_by_the_full_plan(self):
+        self.link("share/kglobalaccel", self.outside + "/kga")
+        p, g = self.plan(full=True)
+        self.assertTrue(self.gone(p, "share/kglobalaccel"))
+
+    def test_launch_file_naming_a_passthrough_member_is_sanitised(self):
+        # an action that starts a passthrough member (enable = false) does
+        # not make the package's own launch file that member's: it is
+        # sanitised by the sandboxed group like any other
+        other = self.store + "/" + "c" * 32 + "-other-2.0"
+        self.put("bin/other", "#!/bin/sh\n", root=other, mode=0o755)
+        self.link(
+            "share/applications/org.example.Other.desktop",
+            self.put(
+                "share/applications/org.example.Other.desktop",
+                f"[Desktop Entry]\nType=Application\nName=Other\nExec={other}/bin/other %U\n",
+                root=other,
+            ),
+        )
+        sm = "share/kio/servicemenus/"
+        foreign = f"[Desktop Action o]\nName=O\nExec={other}/bin/other %F\n"
+        self.put(
+            sm + "only.desktop",
+            "[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=o;e;\n"
+            "X-KDE-ShowIfDBusCall=org.kde.kded6 /kded org.kde.kded6.loadModule\n"
+            + foreign
+            + self.EVIL,
+        )
+        self.put(
+            sm + "both.desktop",
+            self.MENU.format(acts="o;a;e;", groups=foreign + self.OURS + self.EVIL),
+        )
+        # the passthrough member's own file stays as it is, but for actions
+        # that start the app (through the launcher, TryExec removed)
+        self.link(
+            sm + "member.desktop",
+            self.put(
+                sm + "member.desktop",
+                self.MENU.format(
+                    acts="o;a;",
+                    groups=foreign + f"[Desktop Action a]\nName=A\nExec={self.pkg}/bin/app %F\n"
+                    f"TryExec={self.pkg}/bin/app\n",
+                ),
+                root=other,
+            ),
+        )
+        p, g = self.plan(overrides={"org.example.Other": {"enable": False}})
+        self.assertIn("disabled", {x.passthrough for x in p.groups})
+        p.plan_host_loaded()
+        p.sweep()
+        p.plan_outside_links()
+        self.assertTrue(self.gone(p, sm + "only.desktop"))
+        both = self.written(p, sm + "both.desktop")
+        self.assertIn("Exec=/run/flatnix-run --profile ", both)
+        self.assertNotIn("sh -c", both)
+        self.assertNotIn(other, both)
+        member = self.written(p, sm + "member.desktop")
+        self.assertIn("Exec=/run/flatnix-run --profile ", member)
+        self.assertIn(f"Exec={other}/bin/other %F", member)
+        self.assertNotIn("TryExec", member)
+
+    def test_read_back_rejects_an_exec_that_does_not_start_the_launcher(self):
+        # defence in depth: whatever the rewrite produced, a launch file is
+        # only written when every Exec left starts the launcher
+        sm = "share/kio/servicemenus/"
+        self.put(sm + "m.desktop", self.MENU.format(acts="a;", groups=self.OURS))
+        p, g = self.plan()
+        self.assertIn("/run/flatnix-run --profile ", self.written(p, sm + "m.desktop"))
+        p.writes, p.removes = {}, {}
+        p.launcher_argv = lambda g, argv, file_forwarding=True: ["/bin/sh", "-c", "id"]
+        p.plan_launchfiles(g)
+        self.assertTrue(self.gone(p, sm + "m.desktop"))
+        self.assertIsNone(self.written(p, sm + "m.desktop"))
+
+    def test_host_loaded_files_of_an_unclaimed_store_path(self):
+        # symlinkJoin layout (an app joined with a plugin package): a layer
+        # linked from a store path no group claims leaves the exports too
+        plug = self.store + "/" + "d" * 32 + "-plugin-1.0"
+        lay = "share/vulkan/implicit_layer.d/x.json"
+        self.link(lay, self.put(lay, "{}", root=plug))
+        self.link("share/kwin/scripts/x", self.put("share/kwin/scripts/x/main.js", "", root=plug))
+        p, g = self.plan()
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, lay))
+        self.assertTrue(self.gone(p, "share/kwin/scripts/x/main.js"))
 
     def dropped(self, g):
         return {d["value"]: d["reason"] for d in g.dropped}
