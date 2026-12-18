@@ -1956,6 +1956,44 @@ in
       touch $out
     '';
 
+  # The report with the `flatpak` shim off (docs/security-tradeoffs.md
+  # 3.1): the DynamicLauncher CHECK of an app that opts in says that its
+  # launchers do not start, report.json records the shim's state; with the
+  # shim on the line is the plain one. One line each: vm-background counts
+  # the lines that name the portal.
+  flatpak-shim-report =
+    let
+      report =
+        shim:
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            flatpakShim.enable = shim;
+            apps.swayimg.dynamicLauncher = true;
+          };
+        }).config.system.build.flatnixReport;
+      off = report false;
+      on = report true;
+    in
+    pkgs.runCommand "flatnix-flatpak-shim-report-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      cat ${off}/report.txt
+      [ "$(grep -c 'DynamicLauncher' ${off}/report.txt)" = 1 ]
+      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' ${off}/report.txt \
+        | grep 'the flatpak shim is off: the launchers it installs do not start' | grep -q swayimg
+      cat ${on}/report.txt
+      [ "$(grep -c 'DynamicLauncher' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' ${on}/report.txt \
+        | grep -q swayimg
+      ! grep -q 'flatpak shim is off' ${on}/report.txt
+      python3 -I - ${off}/report.json ${on}/report.json <<'PY'
+      import json, sys
+      off, on = (json.load(open(p)) for p in sys.argv[1:])
+      assert off["flatpakShim"] == {"active": False}, off["flatpakShim"]
+      assert on["flatpakShim"] == {"active": True}, on["flatpakShim"]
+      PY
+      touch $out
+    '';
+
   # A writable home grant from apps.<name>.permissions is a report CHECK
   # (docs/configuration.md, "Sharing data with unsandboxed programs"); a
   # read-only one, one outside the home directory and Flathub's own grants are
@@ -2266,8 +2304,8 @@ in
       hmFalseDl = withDl hmFalse;
       hmNullDlCheck = (hmActivation hmNullDl).flatnixFlatpakShim.data or "";
       # Home Manager inside NixOS: the NixOS shim serves its apps, if on
-      hmInside =
-        os:
+      hmInsideWith =
+        os: hmModules:
         lib.evalModules {
           specialArgs = {
             inherit pkgs;
@@ -2276,13 +2314,20 @@ in
           modules = [
             self.homeManagerModules.default
             hmStubOptions
-            dlModule
             {
               security.flatnix.enable = true;
               home.packages = [ pkgs.gnome-calculator ];
             }
-          ];
+          ]
+          ++ hmModules;
         };
+      hmInside = os: hmInsideWith os [ dlModule ];
+      # the opt-ins set only in the NixOS configuration, whose apps Home
+      # Manager inherits: named by Home Manager when NixOS has flatnix off
+      # (no NixOS warning then), by NixOS alone when it has it on
+      osOffDl = withDl (mkSystem { });
+      hmInsideOsOffDl = hmInsideWith osOffDl [ ];
+      hmInsideOsShimOffDl = hmInsideWith fpFalseDl [ ];
       # an account whose name is not its attribute name
       renamed =
         (enabled.extendModules {
@@ -2463,6 +2508,42 @@ in
         && dlWarnings (hmInside fpTrue) == [ ]
       )
       "eval-flatpak-shim: Home Manager inside NixOS DynamicLauncher warnings: ${toString (hmInside fpNull).config.warnings}";
+    # ... including opt-ins it inherits from the NixOS configuration: named
+    # once, by Home Manager when NixOS has flatnix off, by NixOS otherwise
+    assert lib.assertMsg
+      (
+        mentionsDl osOffDl == [ ]
+        && builtins.length (dlWarnings hmInsideOsOffDl) == 1
+        && namesDl (builtins.head (dlWarnings hmInsideOsOffDl))
+        && dlWarnings hmInsideOsShimOffDl == [ ]
+        && mentionsDl hmInsideOsShimOffDl == [ ]
+      )
+      "eval-flatpak-shim: Home Manager inside NixOS does not name the NixOS DynamicLauncher opt-ins: ${toString hmInsideOsOffDl.config.warnings} / ${toString hmInsideOsShimOffDl.config.warnings}";
+    # the report gets the shim's state (report-only: the wrappers do not
+    # change), as `flatpakShim.active` says it
+    assert lib.assertMsg (
+      let
+        sysShim = sys: sys.config.system.build.flatnixReport.flatnix.flatpakShim or null;
+        hmShimR = hm: hm.config.home.flatnixReport.flatnix.flatpakShim or null;
+      in
+      lib.all (sys: sysShim sys == { active = false; }) [
+        fpFalseDl
+        fpNullDl
+        noFpFalseDl
+      ]
+      && lib.all (sys: sysShim sys == { active = true; }) [
+        fpTrueDl
+        noFpNullDl
+      ]
+      && lib.all (hm: hmShimR hm == { active = false; }) [
+        (hmInside fpNull)
+        hmFalseDl
+      ]
+      && lib.all (hm: hmShimR hm == { active = true; }) [
+        (hmInside enabled)
+        hmNullDl
+      ]
+    ) "eval-flatpak-shim: the report does not get flatpakShim.active";
     evalCheck "eval-flatpak-shim" (
       on.drvPath
       + " "
