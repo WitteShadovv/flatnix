@@ -172,9 +172,15 @@ check: lint unit flake-eval
 check-changed:
     scripts/check-changed
 
-# Every output of the flake evaluates (nothing is built).
+# Every output of the flake but the VM tests evaluates (nothing is built),
+# in a few smaller processes instead of one `nix flake check --no-build`
+# (CONTRIBUTING.md, "Evaluation cost"). CI evaluates the VM tests.
 flake-eval:
-    nix flake check --no-build
+    scripts/flake-eval
+
+# Every output of the flake evaluates, the VM tests too (CI runs this).
+flake-eval-all:
+    scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps
