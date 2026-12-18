@@ -95,9 +95,10 @@ The first release (v1). Everything below is new.
   `fallback-x11`. The policy only takes grants away. It adds no `wayland`
   and no toolkit-specific settings.
   - `deny` removes the X11 socket and `DISPLAY` everywhere. An X server
-    that listens on TCP stays reachable for network apps, and the report
-    flags those that can also read the cookie. `flatpak` keeps the
-    declared permissions.
+    that listens on TCP stays reachable for network apps. The report
+    flags those that can also read the cookie, and the launcher warns at
+    start when something listens on TCP ports 6000 to 6063. `flatpak`
+    keeps the declared permissions.
   - The report marks X11 apps and every rewritten app `CHECK`.
   - This changes what Flathub-matched apps with `wayland` and `x11` get on
     a Wayland session (234 Flathub apps). Those that need X11 anyway have
@@ -854,10 +855,11 @@ Hardening against hostile packages:
   has no `wp_security_context_v1`, now starts with a warning: with
   `chroot` it can hide or forge its app ID towards compositors that
   identify clients by `/.flatpak-info`. The app still starts. `"require"`
-  (refuse to start) and `"off"` (an explicit choice) print nothing, and a
-  Spawn sub-sandbox logs the line at debug level only. The documentation
-  now says that `"auto"` protects only where the compositor supports the
-  protocol and that `"require"`, which guarantees it, applies to every app
+  (refuse to start) and `"off"` (an explicit choice) print nothing, and so
+  does a Spawn sub-sandbox, which has no user namespaces of its own. The
+  documentation now says that `"auto"` protects only where the compositor
+  supports the protocol and that `"require"`, which guarantees it, applies
+  to every app
   ([security-tradeoffs.md 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces),
   2.3; a launcher unit test and `vm-wayland` on headless cage).
 - The file descriptor in `WAYLAND_SOCKET` is closed on exec on every path
@@ -925,3 +927,21 @@ Hardening against hostile packages:
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
+- TCP X displays: at start the launcher reads the host's TCP tables and
+  warns when something listens on an X11 port (6000 to 6063) and the app
+  shares the network but is not granted X11, under every `x11` mode. It
+  says "an X server" only when the display also has a local socket or
+  `$DISPLAY` names it over TCP, and "a service … if it is an X server"
+  otherwise. It never refuses to start. A cli sandbox warns once per login
+  session for the same listeners
+  ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+- `warnHostX11Exposure` (NixOS, on by default): one evaluation warning when
+  sshd forwards X11 (`services.openssh.settings.X11Forwarding = true`) or
+  `services.xserver.displayManager.xserverArgs` contain `-listen tcp` that
+  no later `-nolisten tcp` turns off, also on hosts with only cli sandboxes.
+  Sandboxed apps with the network reach such a display under every `x11`
+  mode. NixOS puts its own `-nolisten tcp` after the user's arguments
+  unless `services.xserver.enableTCP = true`, so `enableTCP` alone,
+  `-listen tcp` alone and `ssh -X` as a client open no listener and do not
+  warn. Home Manager cannot see these host options
+  ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
