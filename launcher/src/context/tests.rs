@@ -394,6 +394,83 @@ fn restrict_to_only_narrows() {
     assert!(g.restrict_to(&f2).is_empty());
 }
 
+/// The inverse of restrict_to: what the override files would add, which a
+/// launch names but does not apply (security-tradeoffs.md 4.6). Text from
+/// the files is escaped and capped, and environment values are left out.
+#[test]
+fn ignored_grants_names_what_restrict_to_drops() {
+    let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
+    let mut ctx = Context::new();
+    let mut d = Vec::new();
+    ctx.load_metadata(
+        &kf(
+            "[Context]\nshared=ipc;\nsockets=wayland;\ndevices=if:all:has-input-device;\n\
+             filesystems=xdg-download:ro;~/Same;\npersistent=.kept;\n\
+             [Session Bus Policy]\norg.example.A=talk\n\
+             [Environment]\nKEEP=1\n",
+        ),
+        &mut d,
+    )
+    .unwrap();
+    let mut f = ctx.clone();
+    let mut o = Context::new();
+    o.load_metadata(
+        &kf(
+            "[Context]\nshared=!ipc;network;\nsockets=wayland;x11;\ndevices=if:all:true;\n\
+             features=devel;\nfilesystems=xdg-download;~/Same;host:ro;!~/Hidden;\n\
+             persistent=.kept;.new;\nunset-environment=KEEP;\n\
+             [Session Bus Policy]\norg.example.A=see\norg.example.B=own\n\
+             [System Bus Policy]\norg.example.S=talk\n\
+             [Environment]\nTOKEN=s3cret\nKEEP2=1\n",
+        ),
+        &mut d,
+    )
+    .unwrap();
+    f.merge(&o);
+    let got = ctx.ignored_grants(&f);
+    assert_eq!(
+        got,
+        vec![
+            "share network",
+            "socket x11",
+            "device all if:all:true",
+            "feature devel",
+            "filesystem xdg-download",
+            "filesystem host:ro",
+            "persistent .new",
+            "session bus org.example.B=own",
+            "system bus org.example.S=talk",
+            "env KEEP2",
+            "env TOKEN",
+            "unset-env KEEP",
+        ]
+    );
+    assert!(!got.iter().any(|g| g.contains("s3cret")));
+    // restrict_to applies none of them
+    let mut r = ctx.clone();
+    r.restrict_to(&f);
+    assert_eq!(r.filesystem_mode("host"), None);
+    assert!(!r.shares.allows_unconditionally("network"));
+    // nothing to name when the files only narrow
+    let mut n = ctx.clone();
+    let mut o = Context::new();
+    o.load_metadata(&kf("[Context]\nshared=!ipc;\nfilesystems=!xdg-download;\n"), &mut d)
+        .unwrap();
+    n.merge(&o);
+    assert!(ctx.ignored_grants(&n).is_empty());
+    // a name from the file that holds control characters or is very long
+    // is escaped and shortened (it goes to a terminal)
+    let mut f = ctx.clone();
+    f.shares.set_allowed("odd\x1b[2Jname");
+    f.session_bus
+        .insert(format!("org.example.{}", "x".repeat(300)), Policy::Talk);
+    let got = ctx.ignored_grants(&f);
+    assert_eq!(got[0], "share odd\\u{1b}[2Jname");
+    assert!(got[1].chars().count() <= 100, "{}", got[1]);
+    assert!(got[1].ends_with('…'), "{}", got[1]);
+    assert!(got.iter().all(|g| !g.chars().any(char::is_control)));
+}
+
 /// docs/wayland-only.md 2.4: the launch-time policy (after runtime
 /// overrides) gives the same socket table as mkprofile's layer, and its
 /// result never conflicts with the policy.

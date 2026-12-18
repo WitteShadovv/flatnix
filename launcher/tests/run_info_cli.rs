@@ -179,10 +179,112 @@ fn flatpak_overrides_restrict_and_never_grant() {
     let out = stdout(&o);
     assert_eq!(
         out,
-        "[Context]\nsockets=wayland;\ndevices=dri;\nfilesystems=xdg-run/gvfsd;xdg-run/gvfs;\n\n\
-         [Session Bus Policy]\norg.freedesktop.FileManager1=talk\n"
+        format!(
+            "[Context]\nsockets=wayland;\ndevices=dri;\nfilesystems=xdg-run/gvfsd;xdg-run/gvfs;\n\n\
+             [Session Bus Policy]\norg.freedesktop.FileManager1=talk\n{}\
+             #   share network\n#   filesystem xdg-download\n#   session bus org.example.New=talk\n",
+            IGNORED_HEADING
+        )
     );
     assert!(stderr(&o).contains("Flatpak overrides for org.gnome.TextEditor restrict"));
+}
+
+/// The heading `--show-permissions` writes after the keyfile when the
+/// Flatpak override files ask for grants (security-tradeoffs.md 4.6).
+const IGNORED_HEADING: &str =
+    "\n# Not applied: grants in Flatpak override files (flatnix applies only their restrictions)\n";
+
+/// Grants in Flatpak override files are not applied, and they are not
+/// dropped silently either: one warning on stderr names them, and
+/// `--show-permissions` lists them under a heading of keyfile comments
+/// after the permissions, so that its stdout stays a keyfile. A file with
+/// restrictions only gets neither.
+#[test]
+fn flatpak_override_grants_are_named_not_applied() {
+    let e = Env::new("fpgrants");
+    let plain = stdout(&e.show());
+    for (body, want) in [
+        (
+            "[Context]\nfilesystems=xdg-download;~/Notes:ro;\n",
+            vec!["filesystem xdg-download", "filesystem ~/Notes:ro"],
+        ),
+        (
+            "[Session Bus Policy]\norg.example.New=talk\norg.gtk.vfs.*=own\n",
+            vec!["session bus org.example.New=talk", "session bus org.gtk.vfs.*=own"],
+        ),
+        (
+            "[Context]\nshared=network;\nsockets=!wayland;pulseaudio;\n\n\
+             [Environment]\nTOKEN=s3cret\n",
+            vec!["share network", "socket pulseaudio", "env TOKEN"],
+        ),
+    ] {
+        e.put(&format!("fp-user/overrides/{}", APP), body);
+        let o = e.show();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let (out, err) = (stdout(&o), stderr(&o));
+        let warn: Vec<&str> = err.lines().filter(|l| l.contains(" grant ")).collect();
+        assert_eq!(warn.len(), 1, "{}: {}", body, err);
+        assert!(
+            warn[0].contains(&format!("Flatpak overrides for {} grant ", APP)),
+            "{}",
+            warn[0]
+        );
+        assert!(warn[0].contains("use apps.<name>.permissions"), "{}", warn[0]);
+        let (perms, ignored) = out
+            .split_once(IGNORED_HEADING)
+            .unwrap_or_else(|| panic!("{}: no heading in\n{}", body, out));
+        for w in &want {
+            assert!(warn[0].contains(w), "{}: {}", w, warn[0]);
+            assert!(ignored.lines().any(|l| l == format!("#   {}", w)), "{}: {}", w, ignored);
+            assert!(!perms.contains(w.rsplit(' ').next().unwrap()), "{}: {}", w, perms);
+        }
+        // every line after the permissions is a comment: still a keyfile
+        assert!(ignored.lines().all(|l| l.starts_with("# ")), "{}", ignored);
+        // the value of an environment variable is never printed
+        assert!(!out.contains("s3cret") && !err.contains("s3cret"), "{}{}", out, err);
+    }
+    // restrictions only (and grants the profile already has): neither
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "[Context]\nshared=!ipc;\nsockets=wayland;\nfilesystems=!host;\n\n\
+         [Session Bus Policy]\norg.freedesktop.FileManager1=talk\norg.gtk.vfs.*=see\n",
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("# Not applied"), "{}", stdout(&o));
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+    assert!(stderr(&o).contains("restrict"), "{}", stderr(&o));
+    // no override files: the plain keyfile
+    std::fs::remove_file(e.p(&format!("fp-user/overrides/{}", APP))).unwrap();
+    let o = e.show();
+    assert_eq!(stdout(&o), plain);
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+    // a broken file that also grants still aborts, and lists nothing
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "[Context]\nshared=network;\nthis is not a key\n",
+    );
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125), "{}", stderr(&o));
+    assert!(stdout(&o).is_empty(), "{}", stdout(&o));
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+}
+
+/// A grant the runtime overrides (`runtimeOverrides`) already made is not
+/// one the Flatpak override files ask for.
+#[test]
+fn flatpak_override_grants_are_compared_after_runtime_overrides() {
+    let e = Env::new("fpgrants-rt");
+    e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
+    e.put(
+        &format!("data/flatnix/overrides/{}", APP),
+        "[Context]\nshared=network;\n",
+    );
+    e.put("fp-user/overrides/global", "[Context]\nshared=network;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("# Not applied"), "{}", stdout(&o));
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
 }
 
 /// An override that swaps a conditional grant that is false here for one
@@ -215,7 +317,9 @@ fn flatpak_override_cannot_grant_through_a_conditional() {
         e.put(&format!("fp-user/overrides/{}", APP), body);
         let o = e.show();
         assert!(o.status.success(), "{}", stderr(&o));
-        let out = stdout(&o);
+        let all = stdout(&o);
+        // the permissions; the grants named after them are not applied
+        let out = all.split(IGNORED_HEADING).next().unwrap();
         assert!(
             !out.contains("if:all:true") && !out.contains("if:all:has-input-device"),
             "{}",

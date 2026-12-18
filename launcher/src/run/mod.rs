@@ -3349,8 +3349,9 @@ fn export_guard(h: &Host) -> Vec<String> {
 
 /// Everything a launch applies over the profile's merged permissions, in
 /// order. Shared with `--show-permissions` (run/info.rs), so that what it
-/// prints is what a launch gets.
-fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()> {
+/// prints is what a launch gets. Returns the grants of Flatpak's override
+/// files that were not applied (Context::ignored_grants).
+fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec<String>> {
     let app_id = &profile.app_id;
     // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
     // `flatpak override` (admin, then user; global, then app) when the
@@ -3380,17 +3381,30 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
     // [+] Restrictions the user made with `flatpak override` (or Flatseal)
     // apply to the same app ID here too; their grants never do. A broken
     // override file aborts the launch, as in Flatpak.
-    let notes = apply_flatpak_overrides(ctx, &flatpak_override_files(app_id, &h.data_home)).map_err(|e| {
+    let fo = apply_flatpak_overrides(ctx, &flatpak_override_files(app_id, &h.data_home)).map_err(|e| {
         Error::usage(format!(
             "Flatpak permission overrides: {}; fix or remove the file (flatpak override --reset) to start {}",
             e, app_id
         ))
     })?;
-    if !notes.is_empty() {
+    if !fo.restricted.is_empty() {
         crate::warn(&format!(
             "Flatpak overrides for {} restrict: {}",
             app_id,
-            notes.join(", ")
+            fo.restricted.join(", ")
+        ));
+    }
+    // [+] Their grants are not applied, but named, so that a grant made in
+    // Flatseal does not vanish without a word. The files may have been
+    // written by an app (security-tradeoffs.md 4.6): the text says where to
+    // grant on purpose, not to copy them.
+    if !fo.ignored.is_empty() {
+        crate::warn(&format!(
+            "Flatpak overrides for {} grant {}; flatnix applies only restrictions from these files, \
+             which an app that can write them may have changed: to grant on purpose, use \
+             apps.<name>.permissions",
+            app_id,
+            capped_list(&fo.ignored, 10)
         ));
     }
     // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
@@ -3404,7 +3418,16 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
             profile.options.x11
         ));
     }
-    Ok(())
+    Ok(fo.ignored)
+}
+
+/// `items` joined with `, `, the first `max` of them and how many more.
+fn capped_list(items: &[String], max: usize) -> String {
+    let mut s = items.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    if items.len() > max {
+        s.push_str(&format!(" and {} more", items.len() - max));
+    }
+    s
 }
 
 /// The first installation in `dirs` that has app `app_id` deployed.
@@ -3428,13 +3451,22 @@ fn flatpak_override_files(app_id: &str, data_home: &str) -> Vec<String> {
     ]
 }
 
+/// What the Flatpak override files did to a context.
+#[derive(Debug, Default)]
+struct FlatpakOverrides {
+    /// One note per restriction applied (Context::restrict_to).
+    restricted: Vec<String>,
+    /// The grants they ask for, not applied (Context::ignored_grants).
+    ignored: Vec<String>,
+}
+
 /// Narrow `ctx` by the override files that exist (Context::restrict_to).
 /// Fails closed: a file that exists but cannot be read, is not UTF-8, is not
 /// a valid keyfile or holds an invalid permission is an error, so that a
 /// restriction in it (`!network`) is never silently lost. Flatpak also
 /// aborts `flatpak run` on the last two; it treats an unreadable file as
 /// absent, flatnix does not (docs/architecture.md 6.11).
-fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::Result<Vec<String>, String> {
+fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::Result<FlatpakOverrides, String> {
     let mut f = ctx.clone();
     let mut any = false;
     for file in files {
@@ -3459,7 +3491,14 @@ fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::
         f.merge(&o);
         any = true;
     }
-    Ok(if any { ctx.restrict_to(&f) } else { Vec::new() })
+    if !any {
+        return Ok(FlatpakOverrides::default());
+    }
+    let ignored = ctx.ignored_grants(&f);
+    Ok(FlatpakOverrides {
+        restricted: ctx.restrict_to(&f),
+        ignored,
+    })
 }
 
 /// [+] Icon themes of a Nix profile's `share` dir (`d`, a real store path):
@@ -4065,8 +4104,9 @@ mod tests {
             &mut dropped,
         )
         .unwrap();
-        let notes = apply_flatpak_overrides(&mut ctx, &files).unwrap();
-        assert_eq!(notes.len(), 2, "{:?}", notes);
+        let fo = apply_flatpak_overrides(&mut ctx, &files).unwrap();
+        assert_eq!(fo.restricted.len(), 2, "{:?}", fo);
+        assert_eq!(fo.ignored, vec!["filesystem ~/.themes:ro"], "{:?}", fo);
         assert!(!ctx.shares.allows_unconditionally("network"));
         assert!(!ctx.sockets.allows_unconditionally("x11"));
         assert!(ctx.sockets.allows_unconditionally("wayland"));
