@@ -3938,15 +3938,18 @@ class NixDaemonTrust(unittest.TestCase):
             with self.assertRaises(ValueError):
                 WC.parse_hello(bad)
 
-    def fake_nix(self, d, reply, code=0):
+    def fake_nix(self, d, reply, code=0, then=""):
         p = os.path.join(d, "nix")
         with open(p, "w") as f:
             f.write(
                 f"#!{sys.executable} -I\n"
-                "import sys\n"
+                "import os, signal, sys, time\n"
                 "sys.stdin.buffer.read(32)\n"
                 "open(sys.argv[0] + '.args', 'w').write(repr(sys.argv[1:]))\n"
+                "open(sys.argv[0] + '.env', 'w').write(repr(dict(os.environ)))\n"
                 f"sys.stdout.buffer.write({reply!r})\n"
+                "sys.stdout.buffer.flush()\n"
+                f"{then}\n"
                 f"sys.exit({code})\n"
             )
         os.chmod(p, 0o755)
@@ -3961,12 +3964,34 @@ class NixDaemonTrust(unittest.TestCase):
                 args = f.read()
             for a in ("daemon-trust-override", "'--stdio'", "'--force-untrusted'", "dummy://"):
                 self.assertIn(a, args)
+            # no configuration of the user's
+            with open(nix + ".env") as f:
+                env = eval(f.read())
+            self.assertEqual(env.get("NIX_USER_CONF_FILES"), "")
+            self.assertNotIn("NIX_CONFIG", env)
             # a daemon that trusts us anyway, garbage, or a refusal
             for reply, code in ((self.reply(trust=1), 0), (b"error", 1), (b"", 1)):
                 ok, why = WC.probe_force_untrusted(self.fake_nix(d, reply, code))
                 self.assertFalse(ok, (reply, why))
         ok, why = WC.probe_force_untrusted("/nonexistent/bin/nix")
         self.assertFalse(ok)
+
+    def test_a_probe_that_hangs_or_crashes_fails_the_build(self):
+        # Only a Nix that refuses the command (an exit status) means the
+        # feature is missing. A probe that hangs (a loaded builder) or dies
+        # of a signal says nothing about the feature: the build fails
+        # rather than store the direct socket for good.
+        with tempfile.TemporaryDirectory() as d:
+            hang = self.fake_nix(d, b"", then="time.sleep(60)")
+            with self.assertRaisesRegex(W.BuildError, "did not answer"):
+                WC.probe_force_untrusted(hang, timeout=0.5)
+            crash = self.fake_nix(d, b"", then="os.kill(os.getpid(), signal.SIGSEGV)")
+            with self.assertRaisesRegex(W.BuildError, "signal"):
+                WC.probe_force_untrusted(crash)
+            # through the planner as well: no profile, the error
+            with self.assertRaises(W.BuildError):
+                spec, graph = CliWrapper().full_spec(allowNixDaemon=True, nixDaemonNix=crash)
+                WC.plan(spec, graph)
 
 
 def _elf64(rodata=b"", other=b"", dynsym=None):

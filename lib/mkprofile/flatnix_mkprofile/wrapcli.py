@@ -171,11 +171,17 @@ def parse_hello(data):
     return version, trust
 
 
-def probe_force_untrusted(nix):
+def probe_force_untrusted(nix, timeout=120):
     """Whether `nix` runs an untrusted daemon (`nix daemon --force-untrusted`,
     experimental feature daemon-trust-override), as (ok, why): the handshake
     against `nix daemon --stdio` on a dummy store, without configuration,
-    network or state, must answer "not trusted"."""
+    network or state, must answer "not trusted".
+
+    Not ok means that Nix refused the command (it exited with a status) or
+    answered something else. A probe that gets no answer within `timeout`
+    seconds or dies of a signal says nothing about the feature (a loaded
+    builder, a crash): BuildError, so the build fails instead of keeping
+    the direct socket in the profile."""
     argv = [
         nix,
         "--extra-experimental-features",
@@ -188,7 +194,7 @@ def probe_force_untrusted(nix):
     ]
     # stdin stays open until the answer is read: a daemon that sees its
     # client hang up interrupts itself before it answers
-    out, err, code = b"", "", None
+    out, err, code, hung = b"", "", None, False
     with tempfile.TemporaryDirectory() as t, tempfile.TemporaryFile() as errf:
         env = {
             "HOME": t,
@@ -205,7 +211,7 @@ def probe_force_untrusted(nix):
         try:
             p.stdin.write(NIX_HELLO)
             p.stdin.flush()
-            deadline = time.monotonic() + 120
+            deadline = time.monotonic() + timeout
             while True:
                 try:
                     parse_hello(out)
@@ -214,6 +220,7 @@ def probe_force_untrusted(nix):
                     pass
                 left = deadline - time.monotonic()
                 if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                    hung = p.poll() is None
                     break
                 chunk = os.read(p.stdout.fileno(), 4096)
                 if not chunk:
@@ -227,9 +234,12 @@ def probe_force_untrusted(nix):
                     f.close()
                 except OSError:
                     pass
+            if hung:
+                p.kill()
             try:
                 code = p.wait(timeout=10)
             except subprocess.TimeoutExpired:
+                hung = True
                 p.kill()
                 code = p.wait()
         errf.seek(0)
@@ -237,6 +247,15 @@ def probe_force_untrusted(nix):
     try:
         version, trust = parse_hello(out)
     except ValueError as e:
+        if hung:
+            raise BuildError(
+                f"{nix} daemon --force-untrusted did not answer within {timeout} s"
+                " (a busy builder?); build again"
+            ) from None
+        if code is not None and code < 0:
+            raise BuildError(
+                f"{nix} daemon --force-untrusted died of signal {-code}; build again"
+            ) from None
         lines = err.strip().splitlines()
         return False, f"{e} (exit {code}: {' '.join(lines[-3:])})"
     if trust != 2:
