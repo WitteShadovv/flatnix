@@ -815,14 +815,18 @@ flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens o
 If display n has no local socket and `$DISPLAY` does not name it, the
 listener may be something else (TensorBoard uses 6006), and the warning
 says "a service listens on TCP …; if it is an X server, …". The check runs
-once at start and cannot see X servers on other hosts.
+once at start and cannot see X servers on other hosts. A cli sandbox prints
+the warning once per login session for the same listeners.
 
 The NixOS module warns at evaluation when a host option opens such a
 listener: `services.openssh.settings.X11Forwarding = true` (sshd listens on
 `127.0.0.1:6010` and up during forwarded sessions and exposes the connecting
 client's display on this host), or `-listen tcp` in
-`services.xserver.displayManager.xserverArgs`. `services.xserver.enableTCP`
-alone and `ssh -X` as a client open no listener here and do not warn.
+`services.xserver.displayManager.xserverArgs` that no later `-nolisten tcp`
+turns off. NixOS adds its own `-nolisten tcp` after the user's arguments
+unless `services.xserver.enableTCP = true`, so Xorg listens on TCP only
+with both. `enableTCP` alone, `-listen tcp` alone and `ssh -X` as a client
+open no listener here and do not warn.
 `security.flatnix.warnHostX11Exposure = false` silences the warning. Home
 Manager cannot see these host options.
 

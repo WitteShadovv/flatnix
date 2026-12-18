@@ -864,12 +864,16 @@ Hardening against hostile packages:
   shares the network but is not granted X11, under every `x11` mode. It
   says "an X server" only when the display also has a local socket or
   `$DISPLAY` names it over TCP, and "a service … if it is an X server"
-  otherwise. It never refuses to start
+  otherwise. It never refuses to start. A cli sandbox warns once per login
+  session for the same listeners
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
 - `warnHostX11Exposure` (NixOS, on by default): one evaluation warning when
   sshd forwards X11 (`services.openssh.settings.X11Forwarding = true`) or
-  `services.xserver.displayManager.xserverArgs` contain `-listen tcp`.
+  `services.xserver.displayManager.xserverArgs` contain `-listen tcp` that
+  no later `-nolisten tcp` turns off, also on hosts with only cli sandboxes.
   Sandboxed apps with the network reach such a display under every `x11`
-  mode. `services.xserver.enableTCP` alone and `ssh -X` as a client open no
-  listener and do not warn. Home Manager cannot see these host options
+  mode. NixOS puts its own `-nolisten tcp` after the user's arguments
+  unless `services.xserver.enableTCP = true`, so `enableTCP` alone,
+  `-listen tcp` alone and `ssh -X` as a client open no listener and do not
+  warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).

@@ -758,7 +758,7 @@ other states, the port bounds 6000 and 6063 against 5999 and 6064,
 malformed tables, `$DISPLAY` over TCP on this host, and the warning
 decision (none with X11 granted, without the network or without a
 listener; "an X server" with a local socket or a matching TCP `DISPLAY`,
-"a service" otherwise).
+"a service" otherwise), and the once-per-session record of cli sandboxes.
 
 **Unit (Python, `lib-tests`):**
 
@@ -998,20 +998,26 @@ the app anyway. A listener counts as an X server when display n also has
 For any other listener (TensorBoard on 6006, pprof on 6060) the warning
 says "if it is an X server". An unreadable table is logged with
 `FLATNIX_DEBUG=1` and skipped. A listener that starts after the app, and
-an X server on another host, are not seen.
+an X server on another host, are not seen. A cli sandbox, which tools
+such as `git` start many times, warns once per login session for the same
+listeners.
 
 `vm-landlock` asserts the behaviour (TCP reachable; the cookie decides) so
 that the documentation stays true, and the warning: an X server for
-`denynet` and `denyhome`, the softer wording for a bare listener on 6040,
+`denynet` and `denyhome`, the softer wording for bare listeners on
+`127.0.0.1:6040` and `[::1]:6041` (the latter only in `/proc/net/tcp6`),
 nothing before a listener exists or after it stops, and nothing for apps
 granted X11 or without the network.
 
 The NixOS module warns at evaluation when a host option opens such a
 listener: sshd with `services.openssh.settings.X11Forwarding = true`, or
-`-listen tcp` in `services.xserver.displayManager.xserverArgs`
+`-listen tcp` in `services.xserver.displayManager.xserverArgs` that no
+later `-nolisten tcp` turns off, as Xorg reads them in order
 (`warnHostX11Exposure`, checked by `eval-host-x11-tcp`).
 `services.xserver.enableTCP` only drops `-nolisten tcp` and opens no
-listener on its own, so it does not warn.
+listener on its own, so it does not warn. NixOS puts its `-nolisten tcp`
+after the user's arguments, so `-listen tcp` without `enableTCP` (or
+`lib.mkAfter`) opens none either and does not warn.
 
 ### 8.9 The consistency check parses like Flatpak
 

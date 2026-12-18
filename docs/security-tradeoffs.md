@@ -545,11 +545,22 @@ Options are under `security.flatnix`.
     prints one warning that names every such address. It warns under every
     `x11` mode and never refuses to start, also under `x11 = "deny"`: the
     listener may be another user's forwarded session whose cookie the app
-    cannot read.
+    cannot read. A cli sandbox (`security.flatnix.cli.*`) prints the same
+    warning once per login session for the same listeners, because tools
+    such as `git` run many times; later starts log it with
+    `FLATNIX_DEBUG=1`. The record is in `$XDG_RUNTIME_DIR/.flatnix/x11tcp`,
+    which no sandbox can reach and which is cleared at logout.
   - The NixOS module warns at evaluation when sshd forwards X11
     (`services.openssh.settings.X11Forwarding = true` with
     `services.openssh.enable`) or `services.xserver.displayManager.xserverArgs`
-    contain `-listen tcp` (with `services.xserver.enable`).
+    leave TCP on (with `services.xserver.enable`). Xorg applies `-listen`
+    and `-nolisten` in order and the last one for a transport wins, so
+    `-listen tcp` counts only when no later `-nolisten tcp` turns it off;
+    `tcp` stands for `inet` and `inet6`. NixOS puts its own `-nolisten tcp`
+    after the user's arguments unless `services.xserver.enableTCP = true`,
+    so in practice the warning needs `-listen tcp` together with
+    `enableTCP`, or `-listen tcp` added with `lib.mkAfter`. It warns when flatnix wraps GUI
+    apps, Home Manager users' apps or cli sandboxes on the host.
     `security.flatnix.warnHostX11Exposure = false` silences that warning.
   - The build report still marks apps with the network and home or host
     access `CHECK: X11 withheld, but network + home access`, because the
@@ -561,12 +572,23 @@ Options are under `security.flatnix`.
   `-listen tcp`) or `$DISPLAY` names display n on this host over TCP
   (`ssh -X` sets `localhost:10`). For any other listener it says "a service
   listens on TCP …, the port of an X display (for example ssh -X
-  forwarding); if it is an X server, …".
+  forwarding); if it is an X server, …". The local socket shows that display
+  n exists, not that its X server owns the port: an X server on `:1`
+  without TCP and an unrelated service on 6001 still get "an X server".
+  The launcher does not look up the process behind a socket, which would
+  need access to other users' `/proc` entries.
 - **Limits.** The launch-time check runs once, at start. A listener that
   appears later, such as an `ssh -X` login after the app started, is not
-  reported. An X server on another host is not in the local tables and is
-  not reported either. If `/proc/net/tcp` cannot be read (a hardened
-  `/proc`), the launcher says nothing. The evaluation warning reads only
+  reported. Sub-sandboxes that an app starts with
+  `flatpak-spawn --sandbox` are not checked again; their home is an empty
+  tmpfs with only the paths the app passes on, so they read the cookie in
+  `~/.Xauthority` only when the app hands it to them. An X server on
+  another host is not in the local tables and is not reported either. Only
+  the registered X11 range 6000 to 6063 is scanned. sshd hands out displays
+  from `X11DisplayOffset` (10) up to 999, so a forwarded session on display
+  64 or higher (`X11DisplayOffset` of 64 or more, or more than 54 forwarded
+  sessions at once) is not reported. If `/proc/net/tcp` cannot be read (a
+  hardened `/proc`), the launcher says nothing. The evaluation warning reads only
   the options above. It does not see `X11Forwarding` set in a `Match` block
   through `services.openssh.extraConfig`, lightdm's own `xserver-allow-tcp`,
   Xwayland started with `-listen tcp` by a compositor, or an X server
@@ -577,10 +599,13 @@ Options are under `security.flatnix`.
   sshd with X11 forwarding.
   - `services.xserver.enableTCP = true` alone opens no listener. It only
     drops `-nolisten tcp`, and Xorg 1.17 and later listen on TCP only with
-    `-listen tcp`.
+    `-listen tcp`. `-listen tcp` in `xserverArgs` alone opens none either,
+    because NixOS's `-nolisten tcp` comes after it. Xorg listens with both,
+    or with `-listen tcp` added with `lib.mkAfter`.
   - sshd with `X11Forwarding` puts the risk on the host where sshd runs.
     While a forwarded session is open, sshd listens on `127.0.0.1:6010` and
-    up on that host and writes the cookie to `~/.Xauthority` there. The
+    up on that host (on all addresses with `X11UseLocalhost no`) and writes
+    the cookie to `~/.Xauthority` there. The
     display behind it is the ssh client's, so sandboxed apps on the sshd
     host can reach the X display of the machine the user connects from.
   - `ssh -X` or `-Y` as a client (`programs.ssh.forwardX11`) opens no
@@ -606,12 +631,18 @@ Options are under `security.flatnix`.
 - **Evidence.** [X11 over TCP](apps.md#x11-over-tcp);
   [wayland-only.md §8.8](wayland-only.md#88-tcp-x-displays). Checks:
   `vm-landlock` ("a TCP X display stays reachable (documented gap)": the
-  warning for an X server and for a bare listener, none without a listener
-  or for apps granted X11 or without the network); the table parser and the
-  decision in `launcher/src/run/x11tcp.rs`; `eval-host-x11-tcp` (the warning
-  for `X11Forwarding` and `-listen tcp`, none for `enableTCP` alone,
-  `-listen unix`, sshd off, `programs.ssh.forwardX11`,
-  `warnHostX11Exposure = false` or `enable = false`).
+  warning for an X server and for bare listeners on IPv4 and IPv6, none
+  without a listener or for apps granted X11 or without the network);
+  `vm-cli` (a networked cli sandbox warns at its first start in the session
+  only, one without the network never); the table parser, the decision and
+  the once-per-session record in `launcher/src/run/x11tcp.rs`;
+  `eval-host-x11-tcp` (the warning for `X11Forwarding`, `-listen tcp`,
+  `-nolisten tcp` followed by `-listen inet`, and with only cli sandboxes;
+  `-listen tcp` added with `lib.mkAfter`; none for `enableTCP` alone,
+  `-listen tcp` alone, `-listen unix`, `-listen tcp` followed by
+  `-nolisten tcp`, `xserverArgs` without `services.xserver.enable`, sshd
+  off, `programs.ssh.forwardX11`, `warnHostX11Exposure = false` or nothing
+  that flatnix sandboxes).
 
 ### 2.3 Wayland security context falls back to the raw socket
 
