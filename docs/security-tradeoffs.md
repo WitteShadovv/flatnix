@@ -60,6 +60,7 @@ running as your user are trusted.
   - [4.8 Permission changes on update: shown, not prompted](#48-permission-changes-on-update-shown-not-prompted)
   - [4.9 Grants of names that share a desktop shell's connection are narrowed](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)
   - [4.10 Apps that Flathub rebased: the package's ID wins](#410-apps-that-flathub-rebased-the-packages-id-wins)
+  - [4.11 A Flathub ID the package ships: what corroborates it](#411-a-flathub-id-the-package-ships-what-corroborates-it)
 - [5. What stays unsandboxed](#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](#52-system-components)
@@ -106,6 +107,7 @@ Options are under `security.flatnix`.
 | permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](#48-permission-changes-on-update-shown-not-prompted) |
 | app ID of an app that Flathub rebased | the ID the package ships | `apps.<name>.appId` | [4.10](#410-apps-that-flathub-rebased-the-packages-id-wins) |
+| a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
@@ -1577,7 +1579,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     nixpkgs build that flatnix sandboxes with them.
   - Flatpak binds an app ID to the remote that signed the app. flatnix
     cannot, so it adopts an ID from metainfo and desktop IDs only when the
-    package's own program names corroborate it (4.4).
+    package's own program names or homepage corroborate it (4.4, 4.11).
   - Only Flathub's stable branch is covered, not flathub-beta.
 - **Default.** The vendored snapshot of the flatnix revision you use
   (`security.flatnix.database`).
@@ -1791,8 +1793,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 ### 4.4 App IDs that only the package chose
 
 - **What.** A package names its own desktop and metainfo IDs. flatnix
-  adopts a Flathub entry only when the package's program names corroborate
-  it, and never takes a Flathub app's ID as a package's own ID. It never
+  adopts a Flathub entry only when the package's program names or homepage
+  corroborate it (4.11), and never takes a Flathub app's ID as a package's own ID. It never
   takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
   `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
   does it take one whose subtree covers a desktop shell's or compositor's
@@ -2124,6 +2126,51 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   ID, a declared rename, and a successor that declares nothing).
   `launcher/src/run/appdata.rs` holds the migration tests. No VM test
   launches a rebased app.
+
+### 4.11 A Flathub ID the package ships: what corroborates it
+
+- **What.** A package that ships a Flathub app's desktop or metainfo ID
+  gets that app's identity and Flathub permissions only when a second
+  signal agrees (architecture.md §5.2, *Corroboration*). Either one of its
+  program names is the app's command, a binary the desktop-ID index lists
+  for it, or the last component of the ID, or its `meta.homepage` is the
+  homepage Flathub lists for the app. Program names are compared without
+  case, a leading `.`, wrapper and launcher suffixes, and word separators
+  (`-`, `_`, `.`): `orca-slicer` is `OrcaSlicer`, `epic-games-launcher` is
+  `EpicGamesLauncher`. A homepage alone, without the app's ID in the
+  package, adopts nothing; it stays a candidate in the report.
+- **Why.** The ID is the package's own claim. A program name that
+  differs from the app's only in spelling, or a homepage that is the
+  app's, shows that the package is that app. Without these, apps such as
+  ProtonUp-Qt (`protonup-qt`, which ships `net.davidotek.pupgui2`) and
+  OrcaSlicer got a synthesised ID and the strict profile instead of their
+  Flathub permissions and `~/.var/app/<id>`.
+- **Risk.** Both signals come from the package: its files and its Nix
+  expression. A package can ship another app's desktop file and copy that
+  app's homepage, and then gets its identity and Flathub permissions, as
+  it already could by naming a program after the app's command.
+  Corroboration only stops accidental matches: a plugin, a launcher or a
+  fork that ships another app's desktop file under its own name and its
+  own homepage. The grants that let an app run code on the host are never
+  taken from Flathub (4.3), whatever the match.
+- **Default.** As described; no switch.
+- **Who is affected.** Packages that ship their Flathub ID while their
+  programs are named after the project rather than the ID. They now get
+  the Flathub entry, its permissions and its `~/.var/app/<id>`, where
+  before they got `org.flatnix.<pname>` and the strict profile. Data in
+  `~/.var/app/org.flatnix.<pname>` is not moved; copy it over if you
+  used the app before.
+- **How to decide.** Is the matched ID the app you installed? The report
+  shows the ID and `method` for every group. Pin another ID, or the
+  strict profile's synthesised one, with `apps.<name>.appId`.
+- **Recommended.** The default.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/appid.py`
+  `Database.corroborated`; `lib/tests/test_mkprofile.py`
+  `test_corroboration_homepage_and_spelling` (another homepage, a
+  homepage without the ID, near-miss names) and `RealPackageIdentity`
+  (ProtonUp-Qt and OrcaSlicer with the real database). The app matrix
+  (docs/app-matrix.md) checks the app IDs of the 100 most installed
+  Flathub apps.
 
 ## 5. What stays unsandboxed
 
