@@ -437,21 +437,36 @@ Options are under `security.flatnix`.
   flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
   records the same list as the group's `multiarch.from`.
 
-  When the filter is off for a package that is not in FHS mode, the build
-  looks for dynamically linked 32-bit programs in what the app runs: its
-  programs, the programs their wrappers start, and every ELF file of those
-  programs' own packages, within the same file and depth bounds as the
-  other program scans. It counts 32-bit ELF programs (`ET_EXEC` or
-  `ET_DYN`) for the 32-bit half of the host architecture (i386 on x86_64,
-  32-bit Arm on aarch64) that have a program interpreter. Statically
-  linked 32-bit images, such as boot ROMs and boot loader images, and
-  relocatable objects, such as boot loader modules, do not count: the app
-  does not run them as programs. For each one found, up to eight, the
-  report says `CHECK: <path> is a 32-bit program; without multiarch
-  seccomp kills it (Bad system call)`, and the manifest lists them in
-  `compatPrograms`. The search never grants the filter and never removes
-  it. FHS packages are not searched: a multi-arch root always carries
-  32-bit glibc.
+  When no layer grants the filter outright, the build looks for
+  dynamically linked 32-bit programs in what the app runs: its programs,
+  the programs their wrappers start, and every ELF file of those programs'
+  own packages, within the same file and depth bounds as the other
+  program scans. It counts 32-bit ELF programs (`ET_EXEC` or `ET_DYN`)
+  for the 32-bit companion of the profile's architecture (i386 on x86_64,
+  32-bit Arm on aarch64) whose program interpreter is a loader in the Nix
+  store, as in nixpkgs' i686 and armv7l builds. These do not count:
+  - statically linked 32-bit images, such as boot ROMs and boot loader
+    images, and relocatable objects, such as boot loader modules, because
+    the app does not run them as programs;
+  - programs whose interpreter is outside the store, such as
+    `/lib/ld-linux.so.2` in a prebuilt program for another distribution.
+    A sandbox outside FHS mode has no `/lib`, so `execve()` fails with
+    `ENOENT` before the program makes a system call. The multiarch filter
+    would not make it run.
+
+  For each one found, up to eight, the report says `CHECK: <path> is a
+  32-bit program; without multiarch seccomp kills it (Bad system call)`,
+  and the manifest lists them in `compatPrograms`. When the filter is
+  granted only under conditions (`--allow-if=multiarch:<condition>`), it
+  is off wherever a condition is false at run time. The build then
+  searches too, the `CHECK` says `multiarch is granted only if
+  <conditions>`, and the manifest lists the conditions as
+  `compatPrograms.onlyIf`. The search never grants the filter and never
+  removes it. Packages with a multi-arch FHS root are not searched,
+  because the root turns the filter on (`nix-fhs:multiarch`). A
+  single-arch FHS root is searched: it has no 32-bit loader in `/lib`, but
+  a program whose loader is in the store starts there and is killed
+  without the filter.
 - **Who is affected.**
   - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
     for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
@@ -498,9 +513,11 @@ Options are under `security.flatnix`.
   package matched to a Flathub entry with `multiarch` gets the `CHECK`
   with `flathub:<id>`, `--disallow=multiarch` removes it, single-arch
   packages get none), `compat32-report` (the `CHECK` names a dynamically
-  linked 32-bit program and does not appear with `--allow=multiarch`, for
-  a Flathub app that declares multiarch, for a static 32-bit image or in
-  FHS mode, and the profile is unchanged) and `fhs-report`; the
+  linked 32-bit program, names the condition of `--allow-if=multiarch`,
+  and does not appear with `--allow=multiarch`, for a Flathub app that
+  declares multiarch, for a static 32-bit image, for a program whose
+  loader is `/lib/ld-linux.so.2` or for a single-arch FHS root without
+  32-bit programs, and the profile is unchanged) and `fhs-report`; the
   `MultiarchGrants` and `CompatPrograms` unit tests in
   `lib/tests/test_mkprofile.py`.
 
