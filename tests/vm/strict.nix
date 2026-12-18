@@ -444,10 +444,14 @@ in
                   check(st == 0, f"match.{field}={value}: refused: exit {st}:\n{err[-2000:]}")
                   sh(f"test -f {omarker}")
               # pinned: with no session bus to connect to there is nothing
-              # to ask, and the launch goes ahead (its sandbox gets no bus)
+              # to ask, and the launch goes ahead without a session bus (a
+              # bus that comes up at that address later stays out of reach)
               st, err = ownid_launch(env="DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/vmtest-bus")
               machine.log(f"bus not reachable, {SQ} owned on the host bus: exit {st}")
               check(st == 0 and "covers the bus name" not in err, f"no bus to ask: exit {st}:\n{err[-2000:]}")
+              nb = json.loads(sh("cat /tmp/vmtest-ownid.out").strip().splitlines()[-1])
+              check("DBUS_SESSION_BUS_ADDRESS" not in nb["env"] and "session-bus-proxy" not in (nb["flatpak_info"] or ""),
+                    f"no bus to ask, yet the sandbox got a session bus: {nb['env'].get('DBUS_SESSION_BUS_ADDRESS')!r}")
               alice("systemctl --user stop vmtest-squat.service")
               machine.wait_until_succeeds(f"! {owned(SQ)}", timeout=30)
               st, err = ownid_launch()
@@ -547,6 +551,10 @@ in
               alice(f"echo flatpak > {HOME}/.var/app/{OID}/data/vmtest-from-flatpak")
               st, err = ownid_launch(flathub_prof)
               check(st == 0, f"Flathub match next to the Flatpak: exit {st}:\n{err[-2000:]}")
+              # the app's $XDG_DATA_HOME is the Flatpak's directory, and its
+              # write (omarker) landed there next to the Flatpak's file
+              co = json.loads(sh("cat /tmp/vmtest-ownid.out").strip().splitlines()[-1])
+              check(co["xdg_data_home"] == f"{HOME}/.var/app/{OID}/data", f"XDG_DATA_HOME: {co['xdg_data_home']!r}")
               sh(f"test -f {omarker}")
               check(sh(f"cat {HOME}/.var/app/{OID}/data/vmtest-from-flatpak").strip() == "flatpak",
                     "the Flatpak's data changed")
