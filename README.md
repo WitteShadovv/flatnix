@@ -295,7 +295,10 @@ security.flatnix.apps = {
 
 To leave a package unsandboxed, use any of these:
 
-- `passthru.flatnixSkip = true` on the package (always respected).
+- `passthru.flatnixSkip = true` on the package. The package decides this,
+  so flatnix warns about every installed package that sets it until you
+  list it in `exclude`
+  ([security-tradeoffs.md 5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 - `security.flatnix.exclude`, which takes package names or packages.
 - `apps.<name>.enable = false`, for one app.
 

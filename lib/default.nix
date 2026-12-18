@@ -55,6 +55,9 @@ in
     reportWithSections
     builtinExcludes
     defaultChromiumSandbox
+    genuineWrapper
+    isClaimedWrapper
+    isSelfOptOut
     ;
   inherit mkprofile zypak;
 

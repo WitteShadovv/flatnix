@@ -944,6 +944,29 @@ Hardening against hostile packages:
   compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
   `~/.gnupg`, `~/.gitconfig` and further start-up locations. Whole
   `xdg-config` and `xdg-data` grants are reported as broad.
+- A package's own attributes no longer leave it unwrapped by themselves.
+  `flatnixWrapped` counts only for a wrapper that the same settings made
+  (same derivation and store path), or one of the module's CLI sandboxes;
+  any other element is wrapped, and both modules warn about it. A package
+  that names itself or a cycle as its `unwrapped` is wrapped instead of
+  stopping evaluation. Home Manager's `home-manager-path` and the
+  `system-path` in `services.dbus.packages` are recognised by store path,
+  and the library without the module takes only the exact name
+  `home-manager-path`. The report and the warnings show such a package
+  under its own name.
+- The builder still passes through a package with the shape of a flatnix
+  wrapper (its marker, and launch files that start a program named
+  `flatnix-run`), and it cannot tell a wrapper made elsewhere from a
+  package that ships such files. Every such package is now named in the
+  manifest and the report (`foreignWrappers`, a `CHECK`) and in the build
+  log, and `extraPackagesToWrap` wraps it, also inside another package.
+- `passthru.flatnixSkip` is still honoured, but both modules warn about
+  every package that sets it in a list their hooks wrap (with NixOS also
+  `services.dbus.packages` and `systemd.packages`), unless `exclude`
+  lists it or it is one of flatnix's own, and the report marks its row
+  `CHECK`. `extraPackagesToWrap` now overrides it. The report's
+  `Unsandboxed: desktop components` header starts with `CHECK`
+  ([security-tradeoffs.md §5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 - Spawn access is visible: the report marks every app with
   `apps.<name>.spawn = "all"` (`CHECK: Spawn access all`: it can relaunch
   itself with a `/usr` and `/app` of its choosing), and every app with

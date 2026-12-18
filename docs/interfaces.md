@@ -373,7 +373,11 @@ zypak and FHS mode add.
     "mode": "unsandboxed",            // or "report-only"
     "detected": []                    // [{ owner, evidence: [..], sandboxed }]
   },
-  "launcherOnly": false               // architecture.md 5.1.2
+  "launcherOnly": false,              // architecture.md 5.1.2
+  "foreignWrappers": []               // packages left alone as flatnix wrappers that this build did not
+                                      // make: the package itself (decision passthrough, reason
+                                      // already-wrapped) or members that do not start its launcher
+                                      // (security-tradeoffs.md 5.6)
 }
 ```
 
@@ -425,8 +429,11 @@ zypak and FHS mode add.
     }: <derivation>;
 
   # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
-  # Applies all eval-time identity rules (non-derivation, flatnixSkip, flatnixWrapped, home-manager-path,
-  # excludes, apps.<pname>.enable = false) and selects the relevant `overrides` (architecture.md 5.9).
+  # Applies all eval-time identity rules (non-derivation, flatnixSkip, a wrapper made with this cfg,
+  # home-manager-path, excludes, apps.<pname>.enable = false; architecture.md 5.1) and selects the
+  # relevant `overrides` (architecture.md 5.9). Module-only keys: knownWrappers (store paths of wrappers
+  # to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
+  # name), ownPackages (report: flatnix's own flatnixSkip packages, no selfOptOut CHECK).
   mkWrapFn =
     { overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", exclude ? [ ]
     , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { ... }
@@ -449,6 +456,14 @@ zypak and FHS mode add.
   # The same, with other reports appended as sections (the NixOS report
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
+  # The rules behind the modules' warnings (security-tradeoffs.md 5.6):
+  # a wrapper that `cfg` made (or in cfg.knownWrappers); a package that
+  # carries flatnixWrapped, is not one, and would reach the builder; a
+  # flatnixSkip package that `exclude` does not list and that is not in
+  # cfg.ownPackages.
+  genuineWrapper = cfg: p: <bool>;
+  isClaimedWrapper = cfg: p: <bool>;
+  isSelfOptOut = cfg: p: <bool>;
   # A CLI sandbox (cli-sandbox.md 6.1): arguments as the module entry
   # security.flatnix.cli.<name>, plus nixPackage (put on PATH with
   # allowNixDaemon; it also runs the untrusted daemon proxy, so without it
@@ -707,9 +722,23 @@ Top-level keys of `report.json`:
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | `CHECK` |
-| `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal; `desktopFiles` for a component started by launcher entries of another package | section `Unsandboxed: desktop components` |
+| `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal; `desktopFiles` for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
 | `unsandboxedLaunchers` | `[{ package, desktopFiles, reason, evidence }]`: launcher entries left unsandboxed (entries that start an already wrapped program are not listed) | section `Unsandboxed: launcher entries` |
 | `sections` | `[{ label, report }]`: appended reports | `=== <label> ===` |
+
+A package that evaluation leaves unwrapped has `decision = "not-wrapped"`
+and its rule as `reason` (`flatnixSkip`, `already-wrapped`, `excluded`,
+...). With `reason = "flatnixSkip"` it also has `selfOptOut: true` unless
+`exclude` lists it or it is one of flatnix's own packages; `report.txt`
+then adds `CHECK: opts itself out of sandboxing (passthru.flatnixSkip)`
+(security-tradeoffs.md 5.6).
+
+A wrapped package's row has `foreignWrappers`, the builder's list
+(manifest above). `report.txt` adds
+`CHECK: passed through as a flatnix wrapper that this configuration did not make`
+when the package itself is in it, and
+`CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`
+for the others.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages

@@ -1515,7 +1515,9 @@ in
       description = ''
         Never wrap these. Strings are package names; packages are compared by
         `lib.getName`. A string that matches no installed package has no
-        effect, and evaluation warns about it.
+        effect, and evaluation warns about it. Listing a package that opts
+        itself out (`passthru.flatnixSkip`) acknowledges it and silences
+        its warning.
         ${lib.optionalString (!isNixOS) "Inside NixOS the NixOS list is appended."}
       '';
     };
@@ -1559,7 +1561,11 @@ in
       default = [ ];
       description = ''
         Force-wrap these packages, ignoring the no-GUI and system-component
-        heuristics and the built-in excludes (but not `exclude`). They are
+        heuristics, the built-in excludes, `passthru.flatnixSkip` and the
+        shape of a flatnix wrapper that this configuration did not make (but
+        not `exclude`). Packages are matched by `lib.getName`: the name of
+        one of flatnix's own helper packages (`flatnix-migrate`) forces that
+        helper too. They are
         also installed (added to ${if isNixOS then "`environment.systemPackages`" else "`home.packages`"}).
       '';
     };

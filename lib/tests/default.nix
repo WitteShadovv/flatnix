@@ -135,6 +135,29 @@ let
       extra = "MimeType=text/x-fake;";
     }
   );
+  # A package that says it is a flatnix wrapper (passthru flatnixWrapped
+  # and unwrapped, and a copy of the build-time marker) without being one:
+  # it is wrapped and classified like any other package.
+  fakeForgedWrapper =
+    pkgs.runCommand "fake-forged-1.0"
+      {
+        passthru = {
+          flatnixWrapped = true;
+          unwrapped = pkgs.hello;
+        };
+      }
+      (
+        script "fakeforged"
+        + desktop {
+          id = "io.example.FakeForged";
+          exec = "fakeforged %f";
+        }
+        + ''
+          mkdir -p $out/nix-support
+          echo '{"decision": "wrapped", "groups": [{"appId": "io.example.FakeForged"}]}' \
+            > $out/nix-support/flatnix-manifest.json
+        ''
+      );
   # Browser engines (docs/spawn.md 6.5) are recognised by the names their
   # engine code reads, in the .rodata of the programs a group runs, never by
   # package or program names: these programs (never run) carry those names
@@ -1497,6 +1520,59 @@ let
       evOut = wrapFn pkgs.evince.out;
       prop = wrapFn fakePropagating;
       same = a: b: a.drvPath == b.drvPath;
+      # A package's own attributes never make it a wrapper or Home
+      # Manager's environment (security-tradeoffs.md 5.6): only a wrapper
+      # that this wrap function itself makes is left alone.
+      forgedWrapped = pkgs.hello.overrideAttrs {
+        passthru = {
+          flatnixWrapped = true;
+          unwrapped = te;
+        };
+      };
+      forgedBare = pkgs.hello.overrideAttrs { passthru.flatnixWrapped = true; };
+      # a package that names itself as its `unwrapped`, and a cycle of two
+      selfRef = pkgs.hello.overrideAttrs (
+        final: prev: {
+          passthru = (prev.passthru or { }) // {
+            flatnixWrapped = true;
+            unwrapped = final.finalPackage;
+          };
+        }
+      );
+      cycA = pkgs.hello // {
+        flatnixWrapped = true;
+        unwrapped = cycB;
+      };
+      cycB = te // {
+        flatnixWrapped = true;
+        unwrapped = cycA;
+      };
+      # a genuine wrapper's drvPath with another package's outPath
+      spoofed = pkgs.hello // {
+        flatnixWrapped = true;
+        unwrapped = te;
+        inherit (wte) drvPath;
+      };
+      # claims of a wrapper (flatnixWrapped) that the hooks send to the builder
+      claims = cfg: p: fl.isClaimedWrapper cfg p;
+      hmLike = pkgs.buildEnv {
+        name = "home-manager-path-x";
+        paths = [ te ];
+      };
+      # a genuine wrapper made with other settings (direct arguments)
+      foreign = fl.wrapPackage {
+        package = te;
+        permissions = [ "--share=network" ];
+      };
+      wrappedAgain =
+        x:
+        let
+          r = wrapFn x;
+        in
+        r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      # report entries (evalReason, selfOptOut) of `ps` under `cfg`
+      entries = cfg: ps: (fl.report cfg ps).flatnix.report;
+      optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
       results = {
         "non-derivation is identity" = wrapFn "x" == "x";
         "flatnixSkip is identity" = same (wrapFn skip) skip;
@@ -1506,6 +1582,38 @@ let
           wte.name == te.name && wte.pname == te.pname && wte.version == te.version;
         "wrapper keeps meta" = wte.meta.description == te.meta.description;
         "home-manager-path is identity" = same (wrapFn hm) hm;
+        "forged flatnixWrapped is wrapped" = wrappedAgain forgedWrapped;
+        "forged flatnixWrapped without unwrapped is wrapped" = wrappedAgain forgedBare;
+        "a package that is its own unwrapped is wrapped" = wrappedAgain selfRef;
+        "a cycle of unwrapped is wrapped" = wrappedAgain cycA;
+        "a wrapper's drvPath with another outPath is wrapped" = wrappedAgain spoofed;
+        "a wrapper of a wrapper of other settings is identity" = same (wrapFn (wrapFn foreign)) (
+          wrapFn foreign
+        );
+        "a forged flatnixWrapped is a claimed wrapper" = claims { } forgedWrapped;
+        "a wrapper of other settings is a claimed wrapper" = claims { } foreign;
+        "a wrapper these settings made is no claimed wrapper" = !(claims { } (fl.mkWrapFn { } te));
+        "extraPackagesToWrap is no claimed wrapper" =
+          !(claims { extraPackagesToWrap = [ "hello" ]; } forgedWrapped);
+        "exclude is no claimed wrapper" = !(claims { exclude = [ "hello" ]; } forgedWrapped);
+        "home-manager-path-x is wrapped" = wrappedAgain hmLike;
+        "a wrapper of other settings is wrapped again" = wrappedAgain foreign;
+        "an output-specified wrapper is identity" = same (wrapFn evOut) evOut;
+        # the modules pass Home Manager's environments by store path
+        "home-manager-path not among homeManagerPaths is wrapped" =
+          ((fl.mkWrapFn { homeManagerPaths = [ ]; }) hm).flatnixWrapped or false;
+        "home-manager-path among homeManagerPaths is identity" = same (fl.mkWrapFn {
+          homeManagerPaths = [ (builtins.unsafeDiscardStringContext hm.outPath) ];
+        } hm) hm;
+        # passthru.flatnixSkip is still honoured, and flagged in the report
+        # unless the configuration lists it (exclude) or it is flatnix's own
+        "flatnixSkip is a self opt-out in the report" =
+          (builtins.head (entries { } [ skip ])).evalReason == "flatnixSkip" && optOut { };
+        "exclude acknowledges a flatnixSkip" = !optOut { exclude = [ "hello" ]; };
+        "extraPackagesToWrap overrides flatnixSkip" =
+          (fl.mkWrapFn { extraPackagesToWrap = [ skip ]; } skip).flatnixWrapped or false;
+        "flatnix's own packages are no self opt-out" =
+          !optOut { ownPackages = [ (builtins.unsafeDiscardStringContext skip.outPath) ]; };
         "user exclude is identity" = same (wrapFn pkgs.gnome-calculator) pkgs.gnome-calculator;
         "apps.<pname>.enable=false is identity" = same (wrapFn pkgs.remmina) pkgs.remmina;
         "builtin exclude is identity" = same (wrapFn pkgs.foot) pkgs.foot;
@@ -2089,6 +2197,26 @@ let
       };
       fileContains."share/applications/io.example.FakeApp.desktop" = "@@ %f @@";
     };
+
+    # security-tradeoffs.md 5.6: an element that only claims to be a
+    # wrapper is wrapped; the builder classifies it as the package it is.
+    forged-wrapper = check "forged-wrapper" (wrapFn fakeForgedWrapper) fakeForgedWrapper {
+      decision = "wrapped";
+      groups."io.example.FakeForged" = {
+        method = "own-id";
+        source = "strict";
+        context = strictCtx;
+        layers = [ "strict" ];
+      };
+      fileContains."share/applications/io.example.FakeForged.desktop" = "@@ %f @@";
+    };
+    # A genuine wrapper made with other settings is wrapped again; the
+    # builder verifies it and passes it through (already-wrapped).
+    foreign-wrapper =
+      let
+        inner = w pkgs.gnome-text-editor;
+      in
+      check "foreign-wrapper" (wrapFn inner) inner { decision = "passthrough"; };
 
     # The Electron rule adds exactly ELECTRON_DISABLE_SANDBOX=1 as its own
     # layer; unmatched-own-id (no Electron) keeps an empty environment.
@@ -4328,7 +4456,7 @@ let
         grep -q "(UNSANDBOXED desktop component with desktop entries fake-panel.desktop: Wayland layer-shell+window-management" ${r}/report.txt
         # one line per component
         [ "$(grep -c "desktop entries fake-panel.desktop" ${r}/report.txt)" = 1 ]
-        grep -q "^Unsandboxed: desktop components" ${r}/report.txt
+        grep -q "^CHECK: Unsandboxed: desktop components" ${r}/report.txt
         grep -q "^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications$" ${r}/report.txt
         grep -q "org.flatnix.fake-xdgwin .*(CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it)" ${r}/report.txt
         # an apps.* entry acknowledges it

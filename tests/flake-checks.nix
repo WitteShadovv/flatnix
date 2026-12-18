@@ -1245,6 +1245,9 @@ in
         ];
       };
       hmNames = map lib.getName hmCli.config.home.packages;
+      # with the hooks on, the module's own cli wrapper is left alone
+      # (compared by store path, security-tradeoffs.md 5.6)
+      hmCliOn = hmCli.extendModules { modules = [ { security.flatnix.enable = true; } ]; };
       cliLabel = "cli sandboxes (security.flatnix.cli)";
       # security.flatnix.cliShell.default must name an enabled entry
       shellFailed =
@@ -1365,6 +1368,9 @@ in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
     ) "eval-cli: no hiPrio wrapper for cli.tool";
+    assert lib.assertMsg (lib.any (
+      x: (x.flatnixCli.name or null) == "tool"
+    ) hmCliOn.config.home.packages) "eval-cli: Home Manager wraps its cli.tool wrapper again";
     assert lib.assertMsg (shell != null) "eval-cli: flatnix-shell is not installed";
     assert lib.assertMsg (builtins.length cliWarnings == 3)
       "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";

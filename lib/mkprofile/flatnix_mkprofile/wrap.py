@@ -858,7 +858,10 @@ class Plan:
         self.symlinks = {}
         self.profile_dir = None
         self.primary = None
-        self._verified = {}
+        self._verified = {}  # roots -> (verified, launchers)
+        # flatnix wrappers left alone that this configuration did not make
+        # (SELF or member store roots; verified_wrapper)
+        self.foreign_wrappers = set()
         self.swept = []  # [{output, rel, action, reason}]
         # export sanitisation (architecture.md 5.4.1):
         # [{output, file, action, appId, detail}]
@@ -1111,25 +1114,48 @@ class Plan:
             it.owner = self.owner_of(it.path)
 
     def is_wrapper_owner(self, owner):
-        if owner in (None, SELF):
+        """True if the package `owner` is left alone as a flatnix wrapper.
+        One that does not start this build's launcher is recorded in
+        `foreign_wrappers` (the report's CHECK), or, with
+        extraPackagesToWrap, not taken as a wrapper."""
+        if owner in (None, SELF) or not self.verified_wrapper([owner]):
             return False
-        return self.verified_wrapper([owner])
+        if self.foreign_launcher([owner]):
+            if self.force:
+                return False
+            self.foreign_wrappers.add(owner)
+        return True
 
     def verified_wrapper(self, roots):
         """True if `roots` (the outputs of one package) carry the flatnix
-        marker AND look like a flatnix wrapper: every executable, desktop
-        entry and D-Bus service that is a real file of the package goes
-        through a flatnix launcher. The marker alone is never trusted (a
-        package could ship it and so disable sandboxing); the primary check
-        is the eval-time passthru.flatnixWrapped."""
+        marker and are shaped like a flatnix wrapper: every executable,
+        desktop entry and D-Bus service that is a real file of the package
+        starts a program named flatnix-run with a profile. The marker alone
+        is never trusted. This checks the shape only: a package can ship
+        files of this shape that start a program of its own, or entries
+        linked from another package, which are not checked. Evaluation
+        leaves alone the wrappers that its own settings made
+        (lib/wrapPackage.nix genuineWrapper), so every wrapper that reaches
+        the builder was made elsewhere or forged; the manifest and the
+        report name each one that is passed through (`foreignWrappers`,
+        security-tradeoffs.md 5.6)."""
         key = tuple(sorted(roots))
         if key in self._verified:
-            return self._verified[key]
-        ok = self._verify_wrapper(roots)
-        self._verified[key] = ok
+            return self._verified[key][0]
+        ok, launchers = self._verify_wrapper(roots)
+        self._verified[key] = (ok, launchers)
         return ok
 
+    def foreign_launcher(self, roots):
+        """True if the verified wrapper `roots` has a launch file that
+        starts another launcher than this build's, or none at all."""
+        if not self.verified_wrapper(roots):
+            return False
+        return self._verified[tuple(sorted(roots))][1] != {self.launcher}
+
     def _verify_wrapper(self, roots):
+        """(shape check passed, the launchers its own launch files start)."""
+        launchers = set()
         man = None
         for r in roots:
             mp = os.path.join(r, MANIFEST_REL)
@@ -1143,14 +1169,14 @@ class Plan:
                     man = None
                 break
         else:
-            return False
+            return False, launchers
         if (
             not isinstance(man, dict)
             or man.get("decision") != "wrapped"
             or not isinstance(man.get("groups"), list)
         ):
             log("warning: {}: ignoring unverifiable flatnix marker".format(",".join(roots)))
-            return False
+            return False, launchers
         live = [g for g in man["groups"] if isinstance(g, dict) and not g.get("passthrough")]
         if not live:
             log(
@@ -1158,7 +1184,7 @@ class Plan:
                     ",".join(roots)
                 )
             )
-            return False
+            return False, launchers
         allowed_links = set()
         for u in man.get("unwrappedBins") or []:
             if isinstance(u, dict) and isinstance(u.get("bin"), str):
@@ -1174,16 +1200,17 @@ class Plan:
 
         def bad(why):
             log("warning: {}: ignoring flatnix marker: {}".format(",".join(roots), why))
-            return False
+            return False, launchers
 
         def launcher_exec(v):
             try:
                 argv = parse_exec(v)
             except ExecParseError:
                 return False
-            return (
-                len(argv) >= 3 and LAUNCHER_RE.match(argv[0]) is not None and argv[1] == "--profile"
-            )
+            if len(argv) >= 3 and LAUNCHER_RE.match(argv[0]) is not None and argv[1] == "--profile":
+                launchers.add(argv[0])
+                return True
+            return False
 
         for r in roots:
             for bd in ("bin", "sbin"):
@@ -1203,6 +1230,7 @@ class Plan:
                     m = LAUNCH_SCRIPT_RE.match(txt)
                     if not m or not LAUNCHER_RE.match(m.group(1)):
                         return bad(f"{bd}/{fn} is not a launch script")
+                    launchers.add(m.group(1))
             checks = []
             appdir = os.path.join(r, "share/applications")
             for dirpath, _dn, filenames in os.walk(appdir, followlinks=True):
@@ -1240,7 +1268,7 @@ class Plan:
                     ex = kf.get(gname, "Exec")
                     if ex is not None and not launcher_exec(ex):
                         return bad(f"{p} [{gname}] Exec does not use the launcher")
-        return True
+        return True, launchers
 
     def owner_excluded(self, owner):
         """Reason or None. SELF is handled at package level."""
@@ -1353,7 +1381,22 @@ class Plan:
     def classify(self):
         self.scan()
         if self.verified_wrapper([self.orig[o] for o in self.oti]):
-            return self._passthrough("already-wrapped")
+            # made elsewhere or forged (verified_wrapper):
+            # extraPackagesToWrap wraps it like any package
+            if not self.force:
+                self.foreign_wrappers.add(SELF)
+                if not self.spec.get("subPlan"):
+                    log(
+                        "warning: {} passes through as a flatnix wrapper that this configuration"
+                        " did not make: its own files decide its sandbox (extraPackagesToWrap"
+                        " wraps it)".format(self.pkg["name"])
+                    )
+                return self._passthrough("already-wrapped")
+            log(
+                "{}: shaped like a flatnix wrapper, wrapped (extraPackagesToWrap)".format(
+                    self.pkg["name"]
+                )
+            )
         if self.fhs_disabled:
             # its own bubblewrap cannot run inside flatnix; forcing a normal
             # wrapper would only produce an app that fails to start
@@ -1866,6 +1909,7 @@ class Plan:
             spec["overrides"][pn] = ent
         spec["appIdOverride"] = (ent or {}).get("appId")
         spec["force"] = False
+        spec["subPlan"] = True
         sub = Plan(spec, mode="classify", db=self.db, scanner=self.scanner)
         sub.classify()
         self._subs[root] = sub
@@ -2063,6 +2107,10 @@ class Plan:
             if ex == "already-wrapped":
                 # The target is a flatnix wrapper: every command must start
                 # one of its programs (they sandbox themselves).
+                if self.foreign_launcher([root]):
+                    if self.force:
+                        return ("default",)
+                    self.foreign_wrappers.add(root)
                 sigs = [self.command_signature(e) for _g, e in self.exec_lines(it.kf)]
                 if trusted or (
                     sigs and all(s is not None and store_root(s[0]) == root for s in sigs)
@@ -4828,6 +4876,10 @@ class Plan:
                 ],
             },
             "launcherOnly": self.launcher_only,
+            # security-tradeoffs.md 5.6: the report's CHECK
+            "foreignWrappers": sorted(
+                self.pkg["name"] if r == SELF else store_name(r) for r in self.foreign_wrappers
+            ),
         }
 
 
