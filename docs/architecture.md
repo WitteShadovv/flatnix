@@ -737,7 +737,7 @@ corroboration (below).
 | 3 | desktop file basenames of the group (primary first), through `byDesktopId` and the prefix match | |
 | 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`) | |
 | 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
-| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace and not above a Flathub ID (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries |
+| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
 | 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
 
 **Own IDs and the session bus (security).** The session-bus proxy lets
@@ -749,7 +749,7 @@ package that ships `org.freedesktop.systemd1.desktop` would get
 `--own=org.freedesktop.systemd1.*`, that is, method calls to the systemd user
 manager (`StartTransientUnit` runs a command on the host), and the same
 holds for `org.freedesktop.Flatpak` and every other host service whose name
-lies below the chosen ID. So flatnix checks an own ID in four ways:
+lies below the chosen ID. So flatnix checks an own ID in five ways:
 
 * **Reserved namespaces.** Step 6a never adopts an ID equal to or below
   `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
@@ -764,6 +764,18 @@ lies below the chosen ID. So flatnix checks an own ID in four ways:
   prefix of a Flathub app's ID (`io.github.user` above
   `io.github.user.App`): owning `<id>.*` would take that app's
   single-instance and `DBusActivatable` names.
+* **Desktop shells' names.** Step 6a never adopts an ID whose subtree
+  `<id>.*` covers a name in `lib/data/escape-bus-names.json` (the desktop
+  shells' and compositors' services that run code or inject input for
+  their caller, such as `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop`,
+  `org.kde.KWin` and `org.kde.plasmashell`), or that lies below one
+  (`org.gnome.Shell.Foo`): a shell serves all its names on one connection,
+  so talking to any of them reaches its extension or scripting API. This is
+  the list §5.3 uses to drop such grants from the Flathub layer, read by
+  `lib/mkprofile` and `flatnix-run` from the same file. `flatnix-run`
+  refuses an unverified profile with such an ID, as for the reserved
+  namespaces. Unlike the two launch-time checks below, this also covers a
+  shell that starts or restarts after the app.
 * **Names owned at launch.** For an unverified ID, `flatnix-run` lists the
   names on the session bus before it starts the proxy and refuses the
   launch (exit 126) if a name equal to or below `<appId>` (or
@@ -779,11 +791,31 @@ lies below the chosen ID. So flatnix checks an own ID in four ways:
   launch (exit 126) if one equal to or below `<appId>` (or the MPRIS
   name) has a D-Bus service file whose `Exec` is not a launcher with a
   profile of the same app ID (`<launcher> --profile <P> -- ...`, as the
-  wrapper writes it). The service files are looked up in
-  `$XDG_DATA_HOME`, `$XDG_DATA_DIRS` and `/run/current-system/sw/share`
-  (`dbus-1/services`); a name whose file is in none of them is not
-  refused, because the launcher cannot tell whose it is (a bus
-  configured with extra service directories is the case this misses).
+  wrapper writes it). The service files are looked up where the bus looks
+  for them, in its order: the `<servicedir>`s and
+  `<standard_session_servicedirs/>` of the session bus configuration
+  (`/usr/share/dbus-1/session.conf`, else `/etc/dbus-1/session.conf`) and
+  of the files it includes (`<include>`, `<includedir>`), with the
+  standard directories read from the launcher's environment
+  (`$XDG_RUNTIME_DIR`, `$XDG_DATA_HOME`, `$XDG_DATA_DIRS`, `/usr/share`).
+  On NixOS this includes the directories of `services.dbus.packages`. As
+  in the bus, a name's file in an earlier directory shadows one in a later
+  directory. A name with no service file counts as another program's, and
+  the launch is refused. So does a name whose file may be shadowed by one
+  the launcher cannot read: a service file, or a service directory that
+  cannot be listed, earlier in the bus's order (the bus may run with other
+  groups than the launcher). Entries that nothing can open, such as a
+  dangling symlink in a Flatpak export directory, are skipped, as the bus
+  skips them.
+
+Both launch-time checks fail closed: when a session bus takes the
+connection but does not complete it (authentication or `Hello` fails or
+times out), or does not answer `ListNames` or `ListActivatableNames` (an
+error reply, a timeout, a malformed reply), the launch is refused. With no
+session bus to connect to (no address, no socket at the address, or
+nothing listening on it), the launch goes on without a session bus: the
+sandbox gets no bus proxy, so a bus that comes up at that address later
+stays out of the app's reach.
 
 A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
 warning in the build log). To keep the package's own ID anyway, set
@@ -800,7 +832,8 @@ or desktop ID of the package that equals the app ID apart from case gets
 `--own-name=<that ID>.*`, as the layer `nix-own-id:<that ID>` (applied with
 `replacePermissions` too, as part of the identity). The variant is skipped
 when it is or was a Flathub app's ID, lies above one, lies in a reserved
-namespace or is no valid app ID. IDs that differ in more than case are
+namespace, covers or lies below a desktop shell's name or is no valid app
+ID. IDs that differ in more than case are
 never granted: a package can declare any ID, and only the case-only rule
 ties the name to the app ID the database or the user chose. The report
 lists the variant as a `NOTE`. An app whose upstream ID Flathub renamed
@@ -808,9 +841,9 @@ in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`.
 
 **Residual risk.** Two cases remain:
 
-* A service that starts after the app (and so was neither owned nor
-  activatable at launch, or whose service file lives outside the
-  directories above) could be owned (squatted) by the app first.
+* A service that is not in the escape list and starts after the app (and
+  so was neither owned nor activatable at launch) could be owned
+  (squatted) by the app first.
 * Two unmatched packages with the same `pname` get the same synthesised
   ID, and so share `~/.var/app/<id>` and portal permissions.
 
@@ -944,7 +977,8 @@ reason.
 
 * **Host-escape grants** (layer 1 only, the Flathub entry; overrides
   are the user's explicit choice). Removed (context.py
-  `ESCAPE_BUS_NAMES`, `PERSIST_LOCATIONS`):
+  `ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`, and
+  `PERSIST_LOCATIONS`):
   * session-bus `talk` or `own` of a name, of a name below it, or of a
     wildcard covering it: `org.freedesktop.Flatpak` (Development.HostCommand,
     `flatpak-spawn --host`), `org.freedesktop.systemd1` (transient units),
@@ -2336,7 +2370,7 @@ the connection's other objects),
 `shared_connection_wildcards_lowered`, `shared_connection_table` and
 `app_id_covering_a_shared_connection_is_refused`
 (well-formed paths, none reaching those objects, shell names in
-lib/mkprofile's `ESCAPE_BUS_NAMES`); `vm-sockets` ("session bus: names on
+`lib/data/escape-bus-names.json`); `vm-sockets` ("session bus: names on
 a desktop shell's connection reach only their objects") runs the
 launcher's proxy against a host process that owns such names on one
 connection.

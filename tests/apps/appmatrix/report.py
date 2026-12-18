@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Merging the per-app results into results.json and the comparison with a
-previous run (docs/app-matrix.md 8.2)."""
+"""Merging the per-app results into results.json, the comparison with a
+previous run, and the Markdown and HTML matrix (docs/app-matrix.md 8)."""
 
+import base64
+import html
+import os
 from collections import Counter
 from typing import Any
 
-from .common import SCHEMA_VERSION, STATUSES
+from .common import SCHEMA_VERSION, STATUS_ORDER, STATUSES
 
 GOOD = ("pass", "warn")
 
@@ -42,6 +45,7 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
         k: []
         for k in (
             "regressions",
+            "environment",
             "securityNew",
             "improvements",
             "newWarnings",
@@ -75,12 +79,26 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
         sec_before = b["status"] == "fail" and b.get("category") == "security"
         if sec_now and not sec_before:
             out["securityNew"].append(row)
-        if r["status"] == "fail" and (
-            b["status"] in GOOD
-            or (sec_now and not sec_before)
-            or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
+        # an app the baseline tested that flatnix now leaves unsandboxed
+        unsandboxed = (
+            r["status"] == "skip"
+            and r.get("category") == "not-sandboxed"
+            and b["status"] in ("pass", "warn", "fail")
+        )
+        if unsandboxed or (
+            r["status"] == "fail"
+            and (
+                b["status"] in GOOD
+                or (sec_now and not sec_before)
+                or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
+            )
         ):
-            out["regressions"].append(row)
+            # the control run without flatnix failed too: the app or the
+            # test environment broke, not flatnix (listed, never a failed run)
+            if r.get("cause") == "environment" and not sec_now and not unsandboxed:
+                out["environment"].append(row)
+            else:
+                out["regressions"].append(row)
         elif b["status"] in ("fail", "error") and r["status"] in GOOD:
             out["improvements"].append(row)
         if r["status"] in GOOD and b["status"] in GOOD:
@@ -96,9 +114,12 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
     return out
 
 
-def exit_status(diff: dict[str, Any], current: dict[str, Any], fail_on: str) -> list[str]:
+def exit_status(
+    diff: dict[str, Any], current: dict[str, Any], fail_on: str, max_error_share: float = 0.1
+) -> list[str]:
     """Why the report job fails (empty: it passes). Ordinary app FAILs never
-    fail it: the matrix is the record."""
+    fail it: the matrix is the record. More than `max_error_share` of the
+    tested apps in ERROR is an infrastructure problem."""
     why = []
     if diff["securityNew"]:
         why.append(f"{len(diff['securityNew'])} new security FAIL(s)")
@@ -106,6 +127,223 @@ def exit_status(diff: dict[str, Any], current: dict[str, Any], fail_on: str) -> 
         why.append(f"{len(diff['regressions'])} regression(s)")
     tested = [r for r in current["apps"] if r["status"] != "skip"]
     errors = [r for r in tested if r["status"] == "error"]
-    if tested and len(errors) > 0.1 * len(tested):
+    if tested and len(errors) > max_error_share * len(tested):
         why.append(f"{len(errors)} of {len(tested)} tested apps ended in ERROR (infrastructure)")
     return why
+
+
+# ------------------------------------------------------------------ render
+
+
+def _md(text: Any) -> str:
+    return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
+def _reason(r: dict[str, Any]) -> str:
+    cat = r.get("category") or ""
+    why = "; ".join(r.get("reasons") or [])
+    if len(why) > 160:
+        why = why[:157] + "..."
+    return f"{cat}: {why}" if cat and why else cat or why
+
+
+def _warnings(r: dict[str, Any]) -> str:
+    c: Counter[str] = Counter()
+    for w in r.get("warnings") or []:
+        c[w.get("signature") or w["kind"]] += 1
+    return ", ".join(f"{k}" + (f" ({n})" if n > 1 else "") for k, n in sorted(c.items()))
+
+
+def _launch(r: dict[str, Any]) -> str:
+    ms = (r.get("times") or {}).get("launchToWindowMs")
+    return f"{ms / 1000:.1f}" if ms is not None else ""
+
+
+def _shell(r: dict[str, Any]) -> str:
+    s = (r.get("window") or {}).get("shell")
+    return {"xdg_shell": "Wayland", "xwayland": "X11"}.get(s, s or "")
+
+
+def _attr(r: dict[str, Any]) -> str:
+    a = r.get("attr") or ""
+    return f"{a} (guess)" if a and r.get("mapping") == "guess" else a
+
+
+def _status(r: dict[str, Any]) -> str:
+    return r["status"].upper() + (" (flaky)" if r.get("flaky") else "")
+
+
+def _header(doc: dict[str, Any]) -> list[str]:
+    run = doc["run"]
+    c = run["counts"]
+    pop = run.get("popular") or {}
+    return [
+        "# flatnix app matrix",
+        "",
+        f"flatnix `{(run.get('flatnix') or '?')[:12]}`, "
+        f"nixpkgs `{(run.get('nixpkgs') or '?')[:12]}`, "
+        f"Flathub database {run.get('flathubDb') or '?'}.",
+        f"Apps: Flathub's {pop.get('count', '?')} most installed in the previous 30 days, "
+        f"from {pop.get('source', '?')} on {pop.get('fetchedAt', '?')}.",
+        f"Build gate `{run.get('allowBuild') or '?'}`, {run.get('shards', '?')} shard(s), "
+        f"started {run.get('started') or '?'}, finished {run.get('finished') or '?'}.",
+        "",
+        "| PASS | WARN | FAIL | ERROR | SKIP |",
+        "|---|---|---|---|---|",
+        f"| {c['pass']} | {c['warn']} | {c['fail']} | {c['error']} | {c['skip']} |",
+        "",
+    ]
+
+
+CHANGES = (
+    ("regressions", "Regressions"),
+    ("securityNew", "New security failures"),
+    ("environment", "New failures that happen without flatnix too"),
+    ("improvements", "Improvements"),
+)
+
+
+def render_md(doc: dict[str, Any], diff: dict[str, Any], limit: int | None = None) -> str:
+    """matrix.md (and the job summary, cut to `limit` bytes)."""
+    lines = _header(doc)
+    for key, title in CHANGES:
+        if diff[key]:
+            lines += [f"## {title}", "", "| app | before | after | reason |", "|---|---|---|---|"]
+            lines += [
+                f"| `{d['appId']}` | {d['before']} | {d['after']} | {_md(d['reason'])} |"
+                for d in diff[key]
+            ]
+            lines.append("")
+    if diff["newWarnings"] or diff["slower"]:
+        lines += ["## Changes for information", ""]
+        lines += [
+            f"- `{d['appId']}`: new warning kinds {', '.join(d['kinds'])}"
+            for d in diff["newWarnings"]
+        ]
+        lines += [
+            f"- `{d['appId']}`: window after {d['afterMs'] / 1000:.1f} s "
+            f"(was {d['beforeMs'] / 1000:.1f} s)"
+            for d in diff["slower"]
+        ]
+        lines.append("")
+    lines += [
+        "## Results",
+        "",
+        "| # | app | attr | status | reason | cause | window (s) | display | warnings |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    tested = [r for r in doc["apps"] if r["status"] != "skip"]
+    tested.sort(key=lambda r: (r.get("rank") or 10**6, STATUS_ORDER[r["status"]]))
+    for r in tested:
+        lines.append(
+            f"| {r.get('rank') or ''} | {_md(r.get('name') or r['appId'])}<br>`{r['appId']}` "
+            f"| {_md(_attr(r))} | **{_status(r)}** | {_md(_reason(r))} | {r.get('cause') or ''} "
+            f"| {_launch(r)} | {_shell(r)} | {_md(_warnings(r))} |"
+        )
+    lines.append("")
+    skips = [r for r in doc["apps"] if r["status"] == "skip"]
+    if skips:
+        lines += ["## Skipped", ""]
+        by: dict[str, list[dict[str, Any]]] = {}
+        for r in skips:
+            by.setdefault(r.get("category") or "?", []).append(r)
+        for reason in sorted(by):
+            lines += [f"**{reason}** ({len(by[reason])})", ""]
+            for r in sorted(by[reason], key=lambda r: r.get("rank") or 10**6):
+                lines.append(
+                    f"- {r.get('rank') or ''}. `{r['appId']}`: "
+                    + _md("; ".join(r.get("reasons") or []))
+                )
+            lines.append("")
+    live = doc["run"].get("liveTopNew") or []
+    if live:
+        lines += [
+            "## New in Flathub's top list since the snapshot",
+            "",
+            ", ".join(f"`{a}`" for a in live),
+            "",
+            "`scripts/app-matrix update` refreshes `tests/apps/popular.json`.",
+            "",
+        ]
+    text = "\n".join(lines) + "\n"
+    if limit and len(text.encode()) > limit:
+        cut = text.encode()[: limit - 100].decode("utf-8", "ignore")
+        text = cut.rsplit("\n", 1)[0] + "\n\n(cut to fit; the full matrix is in matrix.html)\n"
+    return text
+
+
+_CSS = """
+body{font:14px/1.4 system-ui,sans-serif;margin:1.5em;color:#222}
+table{border-collapse:collapse;margin:1em 0}
+td,th{border:1px solid #ccc;padding:4px 6px;vertical-align:top}
+th{background:#f3f3f3;text-align:left}.pass{background:#e6f4e6}.warn{background:#fff6d9}
+.fail{background:#fde2e2}.error{background:#eee0f5}.skip{background:#f4f4f4;color:#666}
+img{max-width:320px;display:block}code{font-size:12px}
+"""
+
+
+def _thumb(r: dict[str, Any], base: str, roots: dict[str, str]) -> str:
+    t, root = r.get("thumbnail"), roots.get(r["appId"])
+    if not t or not root:
+        return ""
+    try:
+        with open(os.path.join(base, root, t), "rb") as f:
+            data = base64.b64encode(f.read()).decode()
+    except OSError:
+        return ""
+    img = f'<img alt="screenshot" src="data:image/jpeg;base64,{data}">'
+    shot = r.get("screenshot")
+    return f'<a href="{html.escape(root + "/" + shot)}">{img}</a>' if shot else img
+
+
+def render_html(doc: dict[str, Any], diff: dict[str, Any], base: str, roots: dict[str, str]) -> str:
+    """matrix.html, self-contained (thumbnails inlined, no scripts).
+    `roots`: app ID -> its result directory relative to `base`, where the
+    page is written; screenshot and log links point there."""
+    e = html.escape
+    head = _header(doc)
+    c = doc["run"]["counts"]
+    out = [
+        "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>",
+        f"<title>flatnix app matrix</title><style>{_CSS}</style></head><body>",
+        f"<h1>flatnix app matrix</h1><p>{'<br>'.join(e(x) for x in head[2:5])}</p>",
+        "<table><tr><th>PASS</th><th>WARN</th><th>FAIL</th><th>ERROR</th><th>SKIP</th></tr><tr>",
+        "".join(f'<td class="{s}">{c[s]}</td>' for s in ("pass", "warn", "fail", "error", "skip")),
+        "</tr></table>",
+    ]
+    for key, title in CHANGES:
+        if diff[key]:
+            out.append(
+                f"<h2>{title}</h2><table><tr><th>app</th><th>before</th><th>after</th>"
+                "<th>reason</th></tr>"
+            )
+            out += [
+                f"<tr><td><code>{e(d['appId'])}</code></td><td>{e(d['before'])}</td>"
+                f"<td>{e(d['after'])}</td><td>{e(d['reason'])}</td></tr>"
+                for d in diff[key]
+            ]
+            out.append("</table>")
+    out.append(
+        "<h2>Results</h2><table><tr><th>#</th><th>app</th><th>attr</th><th>status</th>"
+        "<th>reason</th><th>cause</th><th>window (s)</th><th>display</th><th>warnings</th>"
+        "<th>screenshot</th></tr>"
+    )
+    for r in doc["apps"]:
+        root = roots.get(r["appId"])
+        links = ""
+        if root:
+            links = " ".join(
+                f'<a href="{e(root + "/" + v)}">{e(k)}</a>'
+                for k, v in (r.get("logs") or {}).items()
+                if v
+            )
+        out.append(
+            f'<tr class="{r["status"]}"><td>{r.get("rank") or ""}</td>'
+            f"<td>{e(r.get('name') or r['appId'])}<br><code>{e(r['appId'])}</code></td>"
+            f"<td>{e(_attr(r))}</td><td><b>{e(_status(r))}</b></td>"
+            f"<td>{e(_reason(r))}</td><td>{e(r.get('cause') or '')}</td><td>{_launch(r)}</td>"
+            f"<td>{_shell(r)}</td><td>{e(_warnings(r))}<br>{links}</td>"
+            f"<td>{_thumb(r, base, roots)}</td></tr>"
+        )
+    out.append("</table></body></html>")
+    return "\n".join(out) + "\n"

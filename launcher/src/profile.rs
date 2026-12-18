@@ -235,6 +235,41 @@ pub fn reserved_app_id_namespace(app_id: &str, method: &str) -> Option<&'static 
     Some(ns)
 }
 
+/// [+] Session bus names whose services run code or inject input on the
+/// host for their caller (desktop shells, compositors, the user manager,
+/// Flatpak's HostCommand): lib/data/escape-bus-names.json, the list
+/// lib/mkprofile reads as well (`context.ESCAPE_BUS_NAMES`).
+pub fn escape_bus_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../lib/data/escape-bus-names.json"))
+            .expect("lib/data/escape-bus-names.json is JSON");
+        v["names"]
+            .as_array()
+            .expect("escape-bus-names.json: names")
+            .iter()
+            .map(|e| e["name"].as_str().expect("escape-bus-names.json: name").to_string())
+            .collect()
+    })
+}
+
+/// [+] The escape bus name (`escape_bus_names`) that an app's implicit
+/// `--own=<appId>.*` covers, or that `app_id` lies below, if any. The
+/// proxy lets the app own, and so talk to, every name in its subtree, and
+/// a desktop shell serves all its names on one connection, so either way
+/// the app would reach the shell (mirrors `appid.escape_bus_name` in
+/// lib/mkprofile).
+pub fn escape_bus_name(app_id: &str) -> Option<&'static str> {
+    let in_tree = |name: &str, top: &str| {
+        name.strip_prefix(top)
+            .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+    };
+    escape_bus_names()
+        .iter()
+        .find(|n| in_tree(n, app_id) || in_tree(app_id, n))
+        .map(String::as_str)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Match {
@@ -811,6 +846,15 @@ impl Profile {
                      may own and talk to <appId>.* on the session bus, which would reach host \
                      services there. Set security.flatnix.apps.<name>.appId to choose an ID",
                     self.app_id, self.match_.source, self.match_.method, ns
+                ));
+            }
+            if let Some(n) = escape_bus_name(&self.app_id) {
+                return Err(format!(
+                    "app ID {} (match {}/{}) covers or lies below the host-escape bus name {}, \
+                     whose service runs code or injects input on the host: an app may own and \
+                     talk to <appId>.* on the session bus. Set security.flatnix.apps.<name>.appId \
+                     to choose an ID",
+                    self.app_id, self.match_.source, self.match_.method, n
                 ));
             }
         }

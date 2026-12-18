@@ -205,3 +205,37 @@ def flathub_diff(tool_json: list[dict[str, Any]]) -> dict[str, list[str]]:
         key = {"widen": "wider", "narrow": "narrower"}.get(c.get("direction"), "other")
         out[key].append(c["change"])
     return out
+
+
+def dialog_programs(doc: dict[str, Any]) -> frozenset[str]:
+    """signatures.json's generic message-box programs, lower case."""
+    return frozenset(p.lower() for p in doc.get("dialogPrograms") or [])
+
+
+def dialog_program(view: dict[str, Any], programs: frozenset[str]) -> str | None:
+    """The message-box program (zenity, yad, kdialog, ...) that drew this
+    view, by its Wayland app_id, the app_id's last dotted part, or its X11
+    class; None for any other view."""
+    for name in (view.get("appId"), view.get("class")):
+        if not name:
+            continue
+        low = name.lower()
+        for cand in (low, low.rpartition(".")[2]):
+            if cand in programs:
+                return cand
+    return None
+
+
+def cgroup_in_launch(cgroup: str, unit: str) -> bool:
+    """Whether a process with this /proc/<pid>/cgroup belongs to the launch
+    in the user unit `unit`: the unit itself, or a scope flatnix-run moved
+    a process of the app into (app-flatnix-<app>-<n>.scope, the Spawn
+    portal's). A window of any other process (a keyring prompt, a portal
+    dialog, another launch) is not the app's."""
+    for line in cgroup.splitlines():
+        leaf = line.rpartition("/")[2]
+        if leaf == f"{unit}.service" or (
+            leaf.startswith("app-flatnix-") and leaf.endswith(".scope")
+        ):
+            return True
+    return False
