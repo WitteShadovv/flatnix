@@ -1,0 +1,202 @@
+# The app matrix (docs/app-matrix.md): do Flathub's most installed apps
+# start and run under flatnix? The plan job evaluates the apps of
+# tests/apps/apps.json and skips the ones that would be compiled; each
+# shard boots one NixOS VM and tests its apps one after the other; the
+# report job merges the results, compares them with the last successful
+# scheduled run and uploads the matrix.
+#
+#   plan ── shard ×N (from the plan) ── report
+#
+# Separate from ci.yml and never one of its required checks: an app that
+# fails here does not block a merge. Runs weekly (on development, like the
+# database update), by hand (Actions > App matrix > Run workflow, or
+# `gh workflow run app-matrix.yml -f apps=...`), and on a pull request
+# when the label `app-matrix` is added (remove and add it again for
+# another run). Read-only: no secrets, Cachix is only read, nothing built
+# here is pushed, which also keeps the unfree apps out of the cache.
+name: App matrix
+on:
+  schedule:
+    # Sunday 02:17 UTC, away from ci.yml (daily 04:23) and db-update (Monday)
+    - cron: "17 2 * * 0"
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: Flathub IDs or nixpkgs attributes, comma-separated (empty = all)
+        type: string
+        default: ""
+      shards:
+        description: number of VM shards
+        type: string
+        default: "8"
+      allow-build:
+        description: what may be built from source (docs/app-matrix.md 7.3)
+        type: choice
+        options: [repack, none, all]
+        default: repack
+      fail-on:
+        description: a red run for regressions, or only for new security failures and infrastructure errors
+        type: choice
+        options: [regression, never]
+        default: regression
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: read # the baseline: the results of an earlier run
+
+concurrency:
+  group: app-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APPS: ${{ inputs.apps || '' }}
+  SHARDS: ${{ inputs.shards || '8' }}
+  ALLOW_BUILD: ${{ inputs.allow-build || 'repack' }}
+  FAIL_ON: ${{ inputs.fail-on || 'regression' }}
+  # the weekly run tests development, where changes land (a scheduled
+  # workflow runs from the default branch, main)
+  REF: ${{ github.event_name == 'schedule' && 'development' || '' }}
+
+jobs:
+  plan:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'app-matrix'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - &install-nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          # fallback = false: what the caches lack is built only if the
+          # build gate allowed it, never because a download failed
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            fallback = false
+      - &cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: vars.CACHIX_NAME != ''
+        continue-on-error: true
+        with:
+          # read only: no token, so nothing of this workflow is pushed
+          name: ${{ vars.CACHIX_NAME }}
+          skipPush: true
+      - &baseline
+        name: Baseline (the last successful scheduled run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p baseline
+          id=$(gh run list -R "$REPO" --workflow app-matrix.yml --event schedule --status success \
+            -L 1 --json databaseId -q '.[0].databaseId' || true)
+          if [ -n "$id" ] && gh run download "$id" -R "$REPO" -n app-matrix-results -D baseline; then
+            echo "baseline: run $id"
+          else
+            echo "no baseline run yet"
+          fi
+      - id: plan
+        name: Plan (evaluate, build gate, shards)
+        run: |
+          scripts/app-matrix plan --apps "$APPS" --shards "$SHARDS" --allow-build "$ALLOW_BUILD" \
+            --baseline baseline --out plan.json --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-matrix-plan
+          path: plan.json
+          retention-days: 30
+
+  shard:
+    name: shard ${{ matrix.shard }}
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Enable KVM
+        # every app runs in a VM; without KVM there is nothing to run
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          else
+            echo "::error::no /dev/kvm: the app matrix runs its apps only inside a VM"
+            exit 1
+          fi
+      - name: Runner
+        run: |
+          df -h /
+          nproc
+          free -g
+          uname -r
+      - *install-nix
+      - *cachix
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-matrix-plan
+      - name: Test the apps of this shard
+        # 45 minutes for the apps: past that no app starts, the rest are
+        # ERROR shard-time-budget, and the results are still uploaded
+        run: |
+          scripts/app-matrix run --plan plan.json --shard "$SHARD" --out out --budget-min 45 \
+            --gc-below-gib 10
+      - name: Runner after the run
+        if: always()
+        run: |
+          df -h /
+          tail -n 40 out/driver.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: app-matrix-shard-${{ matrix.shard }}
+          path: |
+            out
+            !out/.roots
+          retention-days: 30
+          if-no-files-found: warn
+
+  report:
+    needs: [plan, shard]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - *baseline
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-matrix-plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: app-matrix-shard-*
+          path: shards
+      - name: Report (job summary, matrix.md, matrix.html, comparison)
+        run: |
+          mkdir -p shards
+          scripts/app-matrix report --results shards --plan plan.json --baseline baseline \
+            --out report --fail-on "$FAIL_ON" --live
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: app-matrix-results
+          path: report
+          retention-days: 90
