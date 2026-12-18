@@ -42,6 +42,9 @@ def job_app(
     )
     return {
         "appId": entry["appId"],
+        # the ID of its sandbox (/.flatpak-info, ~/.var/app): the Flathub ID,
+        # or the old one a renamed app's package still ships
+        "sandboxAppId": pc.get("sandboxAppId") or entry["appId"],
         "command": pc["command"],
         "control": pc["control"],
         "windowTimeout": min(int(timeout), WINDOW_TIMEOUT_MAX_S),
