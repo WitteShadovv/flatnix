@@ -824,6 +824,18 @@ class OwnIdVariants(unittest.TestCase):
         del self.db.perms["org.example.GOOD"]
         self.db.perms["org.example.GOOD.Plugin"] = {}
         self.assertEqual(self.r(desktop_ids=["org.example.GOOD.desktop"])["ownIdVariants"], [])
+        # a variant at, below or above a desktop shell's bus name would
+        # let the app own (and talk to) the shell's names
+        for app_id, variant in (
+            ("org.gnome.shell", "org.gnome.Shell"),
+            ("org.gnome.shell.ext", "org.gnome.Shell.Ext"),
+            ("org.kde.kwin", "org.kde.KWin"),
+        ):
+            res = self.r(override_id=app_id, desktop_ids=[variant + ".desktop"])
+            self.assertEqual(res["ownIdVariants"], [], variant)
+        # control: the same spelling change elsewhere is granted
+        res = self.r(override_id="org.gnome.shellx", desktop_ids=["org.gnome.ShellX.desktop"])
+        self.assertEqual(res["ownIdVariants"], ["org.gnome.ShellX"])
 
     def test_layer_grants_own(self):
         p, g = DisplayPolicyLayer.plan(DisplayPolicyLayer(), client="wayland")
