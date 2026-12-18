@@ -58,8 +58,8 @@ that host programs load), and must not pick its own identity or
 permissions. Flatpak ties an app ID to the remote that signed the app.
 flatnix cannot, so it applies these rules (§5.2, §5.3, §5.4):
 
-* A Flathub entry is adopted only when the package's own program names
-  corroborate it, and an ID that belongs to a Flathub app is never taken as
+* A Flathub entry is adopted only when the package's own program names or
+  homepage corroborate it, and an ID that belongs to a Flathub app is never taken as
   a package's own ID. A package's own ID must not lie in a reserved
   bus-name namespace (`org.freedesktop` and others, §5.2) or above a
   Flathub ID. At launch, an ID that only the package claims is refused
@@ -735,7 +735,7 @@ corroboration (below).
 | 1 | per-package override: `apps.<name>.appId` (matched by `pname`) or `wrapPackage { appId = …; }` | also used when not in the Flathub database: an explicit ID always wins, and its permissions come from the database if it is there, else strict |
 | 2 | metainfo `<id>` (strip `.desktop`), `<launchable type="desktop-id">`, `<provides><id>` (`<replaces><id>` only marks a rename, never an identity) from `share/metainfo/*.xml` and `share/appdata/*.xml` of the group | component `type` should be `desktop-application` or `desktop`; other types are ignored |
 | 3 | desktop file basenames of the group (primary first), through `byDesktopId` and the prefix match | |
-| 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`) | |
+| 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`). Lookup order: `<pname>@<release line>`, the pname, the desktop IDs, the programs (`appid.alias_keys`) | the release line is the letters a version ends with (`153.9.0esr` → `esr`): `thunderbird@esr → org.mozilla.thunderbird_esr` tells thunderbird-esr from thunderbird, which share the pname. No derivation name contains `@` |
 | 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
 | 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
 | 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
@@ -866,8 +866,14 @@ otherwise get that app's identity and Flathub grants. A step-2 or step-3 hit
 is adopted only when one of the group's program names (desktop `Exec`
 programs, `bin/*`, `meta.mainProgram`, `pname`; compared case-insensitively
 without a leading `.`, a `-wrapped` suffix or launcher suffixes such as
-`-wrapper`, `.sh`) equals the database entry's `command`, a binary the desktop-ID
-index lists for the app, or the app ID's last component. Otherwise the hit
+`-wrapper`, `.sh`, and also without the word separators `-`, `_` and `.`)
+equals the database entry's `command`, a binary the desktop-ID
+index lists for the app, or the app ID's last component, or when the
+package's normalised `meta.homepage` is the app's homepage in the
+desktop-ID index (the package that ships `net.davidotek.pupgui2` is
+`protonup-qt`, and both name the same homepage;
+[trade-off 4.11](security-tradeoffs.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+Otherwise the hit
 is only a candidate (`match.heuristicCandidates`, `CHECK` in the report), and
 since the ID belongs to Flathub, step 6a does not take it either (6b:
 `org.flatnix.<pname>`). Curated aliases and explicit `appId` overrides need
@@ -3124,7 +3130,7 @@ wrapper's `exec` line names it) for such an app.
 | ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
 | permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
-| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
+| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names or homepage) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | stricter | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
 | Flatpak override files | restrictions only | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |
 | `flatpak info --show-permissions`, `--file-access` | same output | `flatnix-run --show-permissions` / `--file-access`, with every override applied (§6.16) |

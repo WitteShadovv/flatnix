@@ -2337,6 +2337,12 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
 
+    def group_version(self, g):
+        if SELF in g.owners:
+            return self.pkg.get("version") or parse_drv_name(self.pkg["name"])[1]
+        owner = sorted(o for o in g.owners if o != SELF)[0]
+        return parse_drv_name(store_name(owner))[1]
+
     def spawn_access_per_app(self, g):
         """Whether an apps.<key>.spawn of the group is set (the report marks
         only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
@@ -2429,10 +2435,11 @@ class Plan:
             exec_names = [
                 os.path.basename(it.exec_prog) for it in g.desktops + g.autostart if it.exec_prog
             ]
-            alias_keys = (
-                [("byPname", pname)]
-                + [("byDesktopId", d) for d in desktop_ids]
-                + [("byBinary", n) for n in exec_names + [b.name for b in g.bins]]
+            alias_keys = appid_mod.alias_keys(
+                pname,
+                self.group_version(g),
+                desktop_ids,
+                exec_names + [b.name for b in g.bins],
             )
             names = (
                 [appid_mod.strip_desktop(d) for d in desktop_ids]

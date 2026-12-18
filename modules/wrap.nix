@@ -847,6 +847,64 @@ in
     removes it from this warning.
   '';
 
+  # Wrapped multi-arch FHS packages (`fhsEnv.multiArch`, FHS mode on) of the
+  # hooked list `packages` whose Spawn access is `none` only because nothing
+  # set another: no `apps.<name>.spawn` under their pname or app ID (the
+  # entry's `appId`, else the curated aliases) and `spawn.defaultAccess` is
+  # `none` (docs/spawn.md 5.1). An explicit `apps.<name>.spawn`, `none`
+  # included, acknowledges the app. Nothing while Spawn is unavailable: the
+  # Spawn-off warning covers that (docs/spawn.md 2.4). Evaluation only reads
+  # attributes (no IFD).
+  fhsSpawnNoneApps =
+    packages:
+    let
+      spawnSet =
+        p:
+        let
+          n = lib.getName p;
+          byName = apps.${n} or null;
+          appId =
+            if byName != null && (byName.appId or null) != null then
+              byName.appId
+            else
+              broadAliases.${n} or null;
+          byId = if appId == null then null else apps.${appId} or null;
+        in
+        lib.any (e: e != null && (e.spawn or null) != null) [
+          byName
+          byId
+        ];
+    in
+    lib.optionals ((cfg.spawn.defaultAccess or "none") == "none" && (cfg.spawn.available or true)) (
+      lib.unique (
+        map (p: lib.getName p.unwrapped) (
+          lib.filter (
+            p:
+            isGuiWrapper p
+            && (p.flatnixSpec.fhsEnv.multiArch or false)
+            && !(p.flatnixSpec.fhsEnv.disabled or true)
+            && !(spawnSet p.unwrapped)
+          ) packages
+        )
+      )
+    );
+  # The warning of both modules.
+  fhsSpawnNoneWarning = names: ''
+    security.flatnix: these sandboxed multi-arch FHS environments
+    (`buildFHSEnv` packages with 32-bit libraries) have Spawn access `none`,
+    the default of `spawn.defaultAccess`:
+      ${lib.concatStringsSep ", " names}
+    Game launchers and Wine front-ends packaged this way often start their
+    container runtime (such as the Steam Linux Runtime) through the Spawn
+    portal of `org.freedesktop.portal.Flatpak` once they see a Flatpak
+    sandbox. With access `none` the session-bus proxy refuses those calls,
+    and such an app can stop at its first start with its own error, for
+    example that it needs a working flatpak-portal service. If an app needs
+    Spawn, set `apps.<name>.spawn = "all"` for it (relaunches; "sandbox"
+    allows only sub-sandboxes, docs/spawn.md 5.1). To keep Spawn off for it,
+    set `apps.<name>.spawn = "none"`, which also silences this warning.
+  '';
+
   # Wrapped packages (of the hooked list `packages`) that keep a broad
   # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
   broadGrants =

@@ -471,7 +471,12 @@ both kinds to every app. flatnix does not, because Flatpak has no
 permission for Spawn, so nothing in an app's metadata says whether it needs
 it. An app with `none` cannot call Spawn at all: the D-Bus proxy answers
 with `org.freedesktop.DBus.Error.AccessDenied`, and that error in an app's
-output means it needs `apps.<name>.spawn`. An app with `sandbox` that asks
+output means it needs `apps.<name>.spawn`. Some apps report it in their own
+words instead; Steam stops at its first start with a dialog that it needs a
+working flatpak-portal service. Evaluation warns about every sandboxed
+multi-arch FHS environment (game launchers such as Steam) whose access is
+`none` only because nothing set another; any `apps.<name>.spawn` value,
+`"none"` included, silences that warning. An app with `sandbox` that asks
 for a relaunch gets exit status 125, with an error that names
 `spawn = "all"`.
 
