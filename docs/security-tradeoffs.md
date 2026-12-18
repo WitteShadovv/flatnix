@@ -608,18 +608,17 @@ Options are under `security.flatnix`.
   `apps.<name>.ioUring`; per CLI sandbox: `cli.<name>.ioUring`. Spawn
   sub-sandboxes get the setting of the app that starts them.
 - **Why.** seccomp sees system calls and their arguments, not the
-  operations a program submits through an io_uring ring. Argument rules,
-  such as the socket-family rules of Flatpak's filter, therefore do not
-  apply to those operations. Landlock, the mount namespace and the
+  operations a program submits through an io_uring ring, so the argument
+  rules of Flatpak's filter do not apply to those operations. Landlock, the mount namespace and the
   network namespace still do: io_uring cannot open a file the sandbox
   does not see. io_uring is also a large and complex part of the kernel,
   which is attack surface in its own right. Container runtimes (Docker,
   containerd, Podman), Android and ChromeOS block it by default. It stays
   allowed by default here because Flatpak allows it, and because some
   programs need it.
-- **Risk.** With `allow`, a hostile app can use io_uring to reach socket
-  families that the filter refuses to a direct `socket()` call, and the
-  io_uring code of the kernel. With `deny`, programs that use io_uring
+- **Risk.** With `allow`, the argument rules of the seccomp filter do not
+  apply to operations an app submits through io_uring, and the app can
+  reach the io_uring code of the kernel. With `deny`, programs that use io_uring
   must fall back to other I/O. Most do: libraries treat `ENOSYS` as a
   kernel without io_uring. Programs that need io_uring and have no
   fallback fail, for example QEMU with `aio=io_uring`, and some databases
@@ -631,9 +630,10 @@ Options are under `security.flatnix`.
   `NOTE: io_uring denied`.
 - **Who is affected.** With `allow`, every sandbox: the gap does not
   depend on the app's permissions. With `deny`, apps and tools that need
-  io_uring. GUI apps rarely do: GLib, Mesa, Wine and Steam do not use it,
-  libuv (Node.js, Electron) falls back on an error, and Chromium's own
-  sandbox already forbids it. CLI tools are more likely to: virtual
+  io_uring. GUI apps rarely do: GLib, Mesa, Wine and Steam are not known
+  to need it, libuv (Node.js, Electron) is built to fall back when
+  io_uring is unavailable, and Chromium's renderer sandbox already blocks
+  it. CLI tools are more likely to: virtual
   machines, databases, storage and benchmark tools. Such a program fails
   with an error that names `io_uring_setup` or `ENOSYS`, or "function not
   implemented".
@@ -654,7 +654,11 @@ Options are under `security.flatnix`.
   ABI of the `multiarch` filters as well), `seccomp-golden` (Flatpak's 16
   filters unchanged), `seccomp/tests/cli-and-nix.sh` (generator options);
   the launcher's `io_uring_deny_stacks_the_seccomp_filters` (bwrap argv of
-  apps and CLI sandboxes) and `io_uring_option_round_trip`; the lib checks
+  apps and CLI sandboxes), `sub_sandboxes_inherit_io_uring_deny` (bwrap
+  argv of a Spawn sub-sandbox), `missing_stacked_filter_fails_closed` (a
+  filters directory without the stacked filter refuses a `deny` launch),
+  `check_profile_needs_the_stacked_filter_for_io_uring_deny` and
+  `io_uring_option_round_trip`; the lib checks
   `io-uring-*` and `cli`; `eval-option-plumbing`; `vm-basic` (an app's dry
   run, and a CLI sandbox that starts under both filters and probes them).
   Not tested: which packaged apps need io_uring; no survey was made.

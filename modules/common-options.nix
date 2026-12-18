@@ -1475,8 +1475,7 @@ in
         description = ''
           io_uring in the sandboxes (docs/security-tradeoffs.md 1.5). seccomp
           cannot inspect the operations an app submits through io_uring, so
-          argument rules such as the socket-family rules of Flatpak's
-          filter do not apply to them.
+          the argument rules of Flatpak's filter do not apply to them.
 
           `allow`: as Flatpak, which does not filter io_uring.
 

@@ -214,7 +214,7 @@ The first release (v1). Everything below is new.
   `io_uring_enter` and `io_uring_register` return `ENOSYS`, also for the
   32-bit ABI of the `multiarch` filter and in Spawn sub-sandboxes. seccomp
   cannot inspect operations submitted through io_uring, so argument rules
-  such as the socket-family rules do not apply to them. Programs that need
+  do not apply to them. Programs that need
   io_uring and have no fallback fail; the report marks each sandbox with a
   `NOTE`
   ([security-tradeoffs.md 1.5](docs/security-tradeoffs.md#15-io_uring-hardeningiouring)).

@@ -108,9 +108,14 @@ the launcher loads it on top of one of the 48:
 | a syscall of an arch the filter does not list | ALLOW (the filter below decides) |
 
 seccomp cannot inspect the operations a program submits through an
-io_uring ring, so argument rules such as the socket families do not apply
-to them. `ENOSYS` makes the sandbox look like a kernel built without
-io_uring, which libraries handle best (they fall back to other I/O).
+io_uring ring, so argument rules do not apply to them. `ENOSYS` makes the
+sandbox look like a kernel built without io_uring, which libraries handle
+best (they fall back to other I/O).
+
+The filter covers rings that a sandboxed program sets up itself. A ring
+set up outside the sandbox and passed in as a file descriptor is out of
+scope: only an unsandboxed process, or a sandbox with io_uring allowed,
+can hand one over.
 
 The filter always lists the multiarch compat arch (i386 on x86_64, arm on
 aarch64), so it also covers the 32-bit ABI that a `multiarch` filter
