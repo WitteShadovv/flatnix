@@ -107,7 +107,7 @@ Options are under `security.flatnix`.
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
-| FHS mode | on | `fhs.enable` | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
+| FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off | `cli.<name>.allowNixDaemon` | [8.2](#82-allownixdaemon) |
 
@@ -422,13 +422,16 @@ Options are under `security.flatnix`.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
   Flathub. Without it, seccomp kills a process at its first 32-bit system
   call.
-- **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
-  process in the sandbox can use it, a 64-bit-only one included, and so
-  reach socket families that the default filter blocks, as a Flathub app
-  with `multiarch` does. It can also call `modify_ldt` and edit its own
-  local descriptor table, a kernel interface that every other Flatpak
-  filter blocks. For a package that runs no 32-bit code, the grant only adds
-  kernel attack surface. The other way round, a 32-bit program that runs
+- **Risk.** With the filter on, no socket family is filtered, for 64-bit
+  and 32-bit calls alike, and the 32-bit syscall ABI is allowed for any
+  process in the sandbox, a 64-bit-only one included. Socket families that
+  the default filter blocks reach the kernel, as for a Flathub app with
+  `multiarch`. A family filter cannot be added back while the 32-bit ABI
+  is allowed: a 32-bit `socket()` can go through `socketcall`, whose
+  arguments seccomp cannot inspect. A process can also call `modify_ldt`
+  and edit its own local descriptor table, a kernel interface that every
+  other Flatpak filter blocks. For a package that runs no 32-bit code, the
+  grant only adds kernel attack surface. The other way round, a 32-bit program that runs
   without the filter crashes.
 - **Default.** The filter is on when a layer above grants it and no later
   layer removes it. Whenever it is on, the report says `CHECK` once for the
@@ -1818,62 +1821,158 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 7.1 FHS packages: their own sandbox options are not applied
 
-- **What.** `buildFHSEnv` packages run in FHS mode. flatnix builds the
-  package's FHS root inside its own sandbox. The package's bubblewrap
-  script never runs, and no host `/etc` or host directories are mounted.
-  The package's own bubblewrap options (`extraBwrapArgs`,
-  `extraPreBwrapCmds`) are not applied.
+- **What.** `buildFHSEnv` packages run in FHS mode (`fhs.enable`, on by
+  default). flatnix builds the package's FHS root inside its own sandbox.
+  The package's bubblewrap script never runs, and no host `/etc` or host
+  directories are mounted. None of the package's own sandbox settings
+  apply:
+  - its bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`) are
+    dropped, each with a report `CHECK`;
+  - its `unshareUser`, `unshareIpc`, `unsharePid`, `unshareNet`,
+    `unshareUts`, `unshareCgroup`, `privateTmp`, `dieWithParent` and
+    `chdirToPwd` settings are not read. flatnix's own namespaces, per-app
+    `/tmp` and working-directory rules apply, and the network comes from
+    the app's profile. No nixpkgs package sets `unshareNet = true`, so no
+    package loses a network restriction this way.
+
+  With `fhs.enable = false`, flatnix passes every FHS package through
+  unsandboxed (report reason `fhs-disabled`): the package runs its own
+  bubblewrap script on the host, Steam included. The NixOS and Home
+  Manager modules then warn at evaluation and name each such package.
 - **Why.** The package's bubblewrap script needs a user namespace, which
   flatnix does not give apps: with one, the app could rearrange its own
   mounts and replace `/.flatpak-info`. A package also does not pick its own
   sandbox grants.
 - **Risk.** Breakage: an FHS app that needs a path its own script would
   have bound does not see it. Security: multi-arch roots get the
-  `multiarch` filter (1.3).
+  `multiarch` seccomp filter (1.3). With the 32-bit syscall ABI allowed,
+  any process in the sandbox can make 32-bit syscalls, 64-bit programs
+  included. A 32-bit `socket()` can go through `socketcall`, whose
+  arguments seccomp cannot inspect, so no socket-family filter holds while
+  the 32-bit ABI is allowed. The only effective control is to remove
+  `multiarch`. `fhs.enable = false` takes the sandbox away from every FHS
+  package at once.
 - **Default.** `fhs.enable = true`. The report lists every dropped option
-  with a `CHECK`.
-- **Who is affected.** `buildFHSEnv` packages you install sandboxed: Steam,
-  and others you add with `extraPackagesToWrap`.
-- **How to decide.** Read the dropped options in the report and grant the
-  paths the app needs.
-- **Recommended.** Grant what is needed with `apps.<name>.extraBinds` or
-  `permissions`. `fhs.enable = false` passes FHS packages through
-  unsandboxed instead.
+  with a `CHECK`, and a multi-arch root with the `multiarch` `CHECK`
+  (`granted by: nix-fhs:multiarch`). With `fhs.enable = false`, an
+  evaluation warning lists the FHS packages that run unsandboxed.
+- **Who is affected.** Every `buildFHSEnv` package you install. The
+  multi-arch ones in nixpkgs are `steam`, `lutris`, `bottles`, `immersed`
+  and `am2rlauncher`, plus `steam-run`, which shares Steam's root. `lutris`,
+  `bottles` and `steam-run` are built-in excludes (5.4) and are sandboxed
+  only when you add them with `extraPackagesToWrap`. With
+  `fhs.enable = false`, every FHS package is affected, your own
+  `buildFHSEnv` environments included.
+- **How to decide.** Read the dropped options in the report and decide
+  which paths the app needs. For a multi-arch root, ask whether it runs
+  32-bit programs (1.3). Removing `multiarch` from a root that needs it
+  fails loudly: the 32-bit process is killed with `SIGSYS` (`Bad system
+  call`, exit status 159), while the 64-bit `ldconfig` still builds the
+  library cache, so 64-bit programs keep working. If one FHS package does
+  not work in FHS mode at all, take only that package out of the sandbox.
+- **Recommended.** Keep `fhs.enable = true`. Grant what an app needs with
+  `apps.<name>.extraBinds` or `permissions`, and add
+  `apps.<name>.permissions = [ "--disallow=multiarch" ]` for a multi-arch
+  root that runs no 32-bit code. For a package that does not work in FHS
+  mode, add only that package to `exclude`; the other FHS packages stay
+  sandboxed. Do not set `fhs.enable = false`.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
-  [architecture.md §5.10, §6.14](architecture.md#510-fhs-mode-buildfhsenv-packages).
-  Checks: `vm-fhs-env`, `vm-fhs-libs`.
+  [architecture.md §5.10, §6.14](architecture.md#510-fhs-mode-buildfhsenv-packages);
+  `fhsInfo` in `lib/wrapPackage.nix`, which reads only the settings
+  above. Checks: `vm-fhs-env` (a 32-bit program runs; with
+  `--disallow=multiarch` it exits with status 159 and the 64-bit
+  `ldconfig` still builds the cache), `vm-fhs-libs`; the lib check
+  `fhs-disabled` (the report reason); `eval-fhs-disabled` (with
+  `fhs.enable = false`, exactly one warning names the FHS packages, Steam
+  through `programs.steam` included, in NixOS and in Home Manager; none
+  for a package in `exclude` or with `flatnixSkip`, and none with FHS mode
+  on).
 
 ### 7.2 Steam
 
-- **What.** With `programs.steam.enable`, Steam runs sandboxed as
-  `com.valvesoftware.Steam` with Flathub's permissions: all devices,
-  `/mnt`, `/media`, `/run/media`, network, display and sound. It needs two
-  settings that widen the sandbox: relaunches through Spawn (3.3) and X11
-  next to Wayland (2.1).
+- **What.** With `programs.steam.enable`, Steam runs sandboxed in FHS mode
+  (7.1) as `com.valvesoftware.Steam`, with Flathub's permissions for that
+  ID applied as in Flatpak:
+  - features `devel` (`ptrace`, `perf_event_open`, any `personality`),
+    `multiarch` (the 32-bit ABI, no socket-family filter, `modify_ldt`),
+    `bluetooth` (no effect next to `multiarch`, which filters no socket
+    family) and `per-app-dev-shm`;
+  - all devices (`devices=all`), and `/run/udev` read-only;
+  - the network, and SysV IPC shared with the host (`shared=ipc`);
+  - Wayland, X11, the PulseAudio socket, and PipeWire directly
+    (`xdg-run/pipewire-0`);
+  - `/mnt`, `/media` and `/run/media` read-write; `xdg-pictures`,
+    `xdg-music`, `xdg-config/MangoHud` and `xdg-run/speech-dispatcher`
+    read-only; `xdg-run/app/com.discordapp.Discord` (created if missing);
+  - on the session bus, ownership of `com.steampowered.*` and talk access
+    to notifications, power management, the screen saver, GNOME's session
+    manager and the status notifier watcher; on the system bus, talk
+    access to UDisks2 and UPower.
+
+  It needs two settings that widen the sandbox further: relaunches through
+  Spawn (3.3) and X11 next to Wayland (2.1).
 - **Why.** Steam relaunches itself through Spawn for the Steam Linux
   Runtime and its start-up check. The Steam client needs X11, and the X11
-  policy cannot prove that it is an X11-only client (2.1).
-- **Risk.** `spawn = "all"` lets Steam relaunch itself with a caller-chosen
-  `/usr`. `x11 = "flatpak"` gives it X11, with the input of the other X11
-  clients.
+  policy cannot prove that it is an X11-only client (2.1). The grants
+  above are what Flathub's Steam gets; flatnix does not narrow them by
+  app name.
+- **Risk.**
+  - `spawn = "all"` lets Steam relaunch itself with a caller-chosen
+    `/usr` (3.3).
+  - `x11 = "flatpak"` gives it X11, with the input of the other X11
+    clients. Together with the network, Landlock then scopes only signals,
+    so every abstract Unix socket of the host stays reachable from the
+    sandbox (1.2); the report says `CHECK: X11 + network: abstract-socket
+    scoping off`.
+  - `devel` and `multiarch` add kernel attack surface: `ptrace` and
+    `perf_event_open` inside the sandbox, the 32-bit syscall ABI for
+    every process, no socket-family filter and `modify_ldt` (1.3, 7.1).
+  - `shared=ipc` shares SysV shared memory, semaphores and message queues
+    with host processes.
+  - Steam's data in `~/.var/app/com.valvesoftware.Steam` is shared with a
+    Flathub Steam of the same ID (4.5).
+  - A grant of the whole `~/.local/share/Steam` hands the sandbox the
+    host's Steam client. An unsandboxed Steam (`exclude = [ "steam" ]`,
+    `steam-run`, or a Steam outside Nix) then runs whatever the sandboxed
+    one wrote there.
 - **Default.** Sandboxed, without the two settings. Steam's start-up check
   then fails.
-- **Who is affected.** Steam users.
+- **Who is affected.** Steam users. `programs.steam` also installs
+  `steam-run`, which is a built-in exclude and stays unsandboxed without a
+  warning: whatever you start with `steam-run` runs outside any sandbox.
+  An app with `allowUserNamespaces` (1.1) cannot serve Steam's
+  pressure-vessel relaunches, which join the app's pid namespace
+  (`SHARE_PIDS`); the report has a `CHECK` for that combination (3.3).
 - **How to decide.** If you use Steam, set both. Without Spawn (next to
   Flatpak without `interceptFlatpakPortal`), Steam stays sandboxed but
-  cannot start games on the Steam Linux Runtime.
+  cannot start games on the Steam Linux Runtime. For game libraries
+  outside `~/.var/app/com.valvesoftware.Steam`, grant a library folder,
+  not the client: a library on `/mnt` or `/media` is already granted, and
+  a library under your home needs its own `--filesystem=` grant. Whether
+  Steam runs without `devel` (`--disallow=devel`) is untested.
 - **Recommended.**
 
   ```nix
   security.flatnix.apps.steam = { spawn = "all"; x11 = "flatpak"; };
   ```
 
-  Do not grant compositor IPC sockets for gamescope (6.3).
-  `exclude = [ "steam" ]` restores the unsandboxed Steam.
+  Keep game libraries on `/mnt` or `/media`, or grant one library folder,
+  for example
+  `apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];`.
+  Do not grant `~/.local/share/Steam` as a whole. Do not set
+  `allowUserNamespaces` for Steam. Do not grant compositor IPC sockets for
+  gamescope (6.3). `exclude = [ "steam" ]` restores the unsandboxed
+  Steam.
 - **Evidence.** [Steam](apps.md#steam);
-  [spawn.md §5.12, §7](spawn.md). Check: `vm-steam-fhs`. Only the offline
-  bootstrap is tested. The client update, login, games and Proton are not;
-  see the manual checklist in [`tests/vm/README.md`](../tests/vm/README.md).
+  [spawn.md §5.12, §7](spawn.md); the Flathub entry in
+  `db/flathub-permissions.json`. Check: `vm-steam-fhs` (the `devel`,
+  `multiarch`, `bluetooth` and `per-app-dev-shm` features, `devices=all`
+  and the `devel-multiarch-bluetooth` filter in effect). `landlock.rs`
+  unit tests (X11 with the network gives the signal scope only). Only the
+  offline bootstrap is tested. The client update, login, games, Proton, a
+  host library through the `steamapps` grant and `--disallow=devel` are
+  not; see the manual checklist in
+  [`tests/vm/README.md`](../tests/vm/README.md).
 
 ## 8. CLI sandboxes
 

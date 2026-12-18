@@ -1516,8 +1516,10 @@ The profile adds an `fhs` section for Steam. `spawn = "all"`
 Data and coexistence: a Flathub Steam installed next to it shares
 `~/.var/app/com.valvesoftware.Steam`, because it has the same app ID
 (architecture.md §7). A host Steam library in `~/.local/share/Steam` is not
-visible. Move it, or grant it with
-`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ]`.
+visible. Move it, or grant its library folder with
+`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ]`;
+a grant of all of `~/.local/share/Steam` would hand the sandbox the host's
+Steam client (security-tradeoffs.md 7.2).
 [Steam](apps.md#steam) in the app guide documents both.
 
 ### 7.6 Steam's helpers

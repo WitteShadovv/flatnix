@@ -905,3 +905,21 @@ Hardening against hostile packages:
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
+- `fhs.enable = false` gives an evaluation warning on NixOS and in Home
+  Manager that names every FHS (`buildFHSEnv`) package it leaves
+  unsandboxed, Steam included. Packages in `exclude` or with `flatnixSkip`
+  are not named. The documentation recommends a per-package `exclude`
+  instead ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied);
+  check: `eval-fhs-disabled`).
+- The FHS and Steam trade-offs are complete. 7.1 says which package
+  settings FHS mode does not read (`unshare*`, `privateTmp`,
+  `dieWithParent`, `chdirToPwd`), which nixpkgs packages are multi-arch,
+  why no socket-family filter holds while the 32-bit ABI is allowed, and
+  that a wrongly removed `multiarch` shows as `SIGSYS`. 7.2 lists Steam's
+  full Flathub grant set (`devel`, `multiarch`, `bluetooth`,
+  `per-app-dev-shm`, `shared=ipc`, the filesystem and bus grants), the
+  loss of Landlock's abstract-socket scope with `x11 = "flatpak"` and the
+  network, and that `steam-run` stays unsandboxed. The library advice now
+  grants a library folder such as `~/.local/share/Steam/steamapps` instead
+  of the whole `~/.local/share/Steam`, which holds the host's Steam client
+  ([security-tradeoffs.md 7.2](docs/security-tradeoffs.md#72-steam)).

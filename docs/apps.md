@@ -642,12 +642,23 @@ stop Steam with its error message before the client starts; no test covers
 this case. The report marks Steam with a `CHECK`.
 
 Steam's data lives in `~/.var/app/com.valvesoftware.Steam`, shared with a
-Flathub Steam of the same app ID. A library in `~/.local/share/Steam` is not
-visible until you move it there or grant it:
+Flathub Steam of the same app ID. Libraries on `/mnt`, `/media` and
+`/run/media` are visible. A library under your home is not visible until
+you move it or grant its folder:
 
 ```nix
-security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ];
+security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];
 ```
+
+Do not grant `~/.local/share/Steam` as a whole: it holds the host's Steam
+client, which an unsandboxed Steam or `steam-run` would then run with what
+the sandboxed Steam wrote there. Using a host library through the
+`steamapps` grant is not tested.
+
+Besides the two settings, Flathub's entry gives Steam the `devel` and
+`multiarch` seccomp features, all devices, SysV IPC shared with the host
+and several D-Bus names. `steam-run`, which `programs.steam` also
+installs, stays unsandboxed (a built-in exclude).
 
 More than one game per Steam session needs bubblewrap 0.12 or later
 (nixpkgs 26.05 and newer): each game container then gets its own loader
@@ -734,12 +745,20 @@ inside its own sandbox.
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and
   `apps.<name>.extraBinds` or `permissions` grant what is needed.
+- The package's `unshare*`, `privateTmp`, `dieWithParent` and
+  `chdirToPwd` settings are not read: flatnix's own namespaces, per-app
+  `/tmp` and working-directory rules apply, and the network comes from the
+  app's profile.
 - Each launcher of a package runs its own `runScript`. One whose program
   cannot be told apart fails the build.
 
 The other game launchers stay in the built-in excludes until each has its
 own VM test; `extraPackagesToWrap` sandboxes one anyway.
-`fhs.enable = false` passes every FHS package through unsandboxed instead.
+
+If one FHS package does not work in FHS mode, add only that package to
+`security.flatnix.exclude`. `fhs.enable = false` passes every FHS package
+through unsandboxed, Steam included; the modules then warn at evaluation
+and name each one.
 
 [Security trade-offs 7.1](security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
 and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)

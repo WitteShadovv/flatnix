@@ -1595,3 +1595,11 @@ sandboxed Steam, check these on a real machine with
 8. A game with the launch option `gamescope -- %command%` opens inside
    gamescope's window (docs/spawn.md §5.12 B). This needs Steam's
    `shared=network`, which Flathub grants.
+9. A library under your home works through a grant of its folder only,
+   for example `apps.steam.permissions =
+   [ "--filesystem=~/.local/share/Steam/steamapps" ]`, without granting
+   the host's whole `~/.local/share/Steam`
+   (docs/security-tradeoffs.md 7.2).
+10. Steam and a game still work with
+    `apps.steam.permissions = [ "--disallow=devel" ]`. Untested: until this
+    passes, the documentation does not recommend removing `devel`.
