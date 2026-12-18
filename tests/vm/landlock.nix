@@ -36,10 +36,11 @@
 #     cookie; the report has a CHECK for denyhome only. The launcher warns
 #     at start: "an X server listens on TCP" for denynet and denyhome
 #     (/tmp/.X11-unix/X6 exists), nothing for x11net (X11 granted) or x11
-#     (no network); a bare python listener on 127.0.0.1:6040 gets the
-#     softer "if it is an X server" wording, or the strong one when DISPLAY
-#     names it over TCP (as ssh -X does); no warning while nothing listens
-#     on 6000-6063 (Xwayland :5 runs with -nolisten tcp).
+#     (no network); bare python listeners on 127.0.0.1:6040 and [::1]:6041
+#     (only in /proc/net/tcp6) get the softer "if it is an X server"
+#     wording, 6040 the strong one when DISPLAY names it over TCP (as ssh -X
+#     does); no warning while nothing listens on 6000-6063 (Xwayland :5
+#     runs with -nolisten tcp).
 # With withLandlock = false (vm-landlock-unavailable) the VM boots a 6.12+
 # kernel with lsm= without landlock: apps start without it (dry run null,
 # the host abstract socket is reachable as in Flatpak), and the launcher
@@ -407,26 +408,34 @@ in
                   machine.wait_until_fails("ss -Hltn 'sport = :6006' | grep -q .", timeout=30)  # noqa: F821
 
               with subtest("a bare listener on an X11 port: the softer warning"):
-                  # no X40 socket: only the port matches (TensorBoard on 6006, pprof on 6060)
+                  # no X40 or X41 socket: only the port matches (TensorBoard
+                  # on 6006, pprof on 6060); [::1]:6041 is only in /proc/net/tcp6
                   alice(
                       f"{PY} -I -c 'import socket, time; s = socket.socket(); "
-                      f"s.bind((\"127.0.0.1\", 6040)); s.listen(); time.sleep(600)' "
-                      ">/dev/null 2>&1 &"
+                      f"s.bind((\"127.0.0.1\", 6040)); s.listen(); "
+                      f"s6 = socket.socket(socket.AF_INET6); s6.bind((\"::1\", 6041)); s6.listen(); "
+                      f"time.sleep(600)' >/dev/null 2>&1 &"
                   )
                   machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
+                  machine.wait_until_succeeds("ss -Hltn 'sport = :6041' | grep -q .", timeout=30)  # noqa: F821
                   st, out, err = inside("denynet", "true", X11ENV)
                   check(
-                      st == 0 and "a service listens on TCP 127.0.0.1:6040 (display :40)" in err and TCPWEAK in err,
-                      f"denynet: no soft TCP warning:\n{err}",
+                      st == 0
+                      and "a service listens on TCP 127.0.0.1:6040 (display :40) and [::1]:6041 (display :41)" in err
+                      and TCPWEAK in err,
+                      f"denynet: no soft TCP warning for both listeners:\n{err}",
                   )
                   # DISPLAY names it over TCP (as ssh -X sets localhost:10): an X server
                   st, out, err = inside("denynet", "true", "DISPLAY=localhost:40")
                   check(
-                      st == 0 and "an X server listens on TCP 127.0.0.1:6040 (display :40)" in err and TCPWEAK not in err,
+                      st == 0
+                      and "an X server listens on TCP 127.0.0.1:6040 (display :40), and a service that may be one on TCP [::1]:6041 (display :41)" in err
+                      and TCPWEAK not in err,
                       f"denynet: DISPLAY=localhost:40 not graded as an X server:\n{err}",
                   )
                   sh("pkill -f '[s]ocket.*6040' || true")
                   machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
+                  machine.wait_until_fails("ss -Hltn 'sport = :6041' | grep -q .", timeout=30)  # noqa: F821
                   # the listener is gone: no warning
                   st, out, err = inside("denynet", "true", X11ENV)
                   check(st == 0 and TCPWARN not in err, f"denynet: TCP warning after the listener stopped:\n{err}")
