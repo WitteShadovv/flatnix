@@ -22,8 +22,13 @@
 #                                  # before the timeout, whichever is first)
 #     "timeout": seconds,
 #     "caller_env": {...},         # set in this process (the caller) first
-#     "split_stderr": bool         # payload stderr to its own pipe ("stderr")
+#     "split_stderr": bool,        # payload stderr to its own pipe ("stderr")
+#     "version": bool,             # Properties.Get(version) first
+#     "update_monitor": bool,      # CreateUpdateMonitor first
+#     "raw_signal": [pid, sig]     # SpawnSignal for any pid first
 #   }
+# Without "argv" no Spawn call is made. The answers of the single calls
+# are in the report's "extra": {"ok": unpacked reply, "error": message}.
 import json
 import os
 import signal
@@ -72,7 +77,39 @@ def main() -> None:
     def bytestring(s: str) -> bytes:
         return s.encode() + b"\0"
 
-    for n in range(spec.get("count", 1)):
+    def single(iface: str, method: str, params: GLib.Variant, rtype: str | None) -> dict:
+        try:
+            r = bus.call_sync(
+                NAME,
+                PATH,
+                iface,
+                method,
+                params,
+                GLib.VariantType(rtype) if rtype else None,
+                Gio.DBusCallFlags.NONE,
+                10000,
+                None,
+            )
+            return {"ok": r.unpack() if r is not None else None, "error": None}
+        except GLib.Error as ex:
+            return {"ok": None, "error": ex.message}
+
+    extra: dict[str, dict] = {}
+    if spec.get("version"):
+        extra["version"] = single(
+            "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (NAME, "version")), "(v)"
+        )
+    if spec.get("update_monitor"):
+        extra["update_monitor"] = single(
+            NAME, "CreateUpdateMonitor", GLib.Variant("(a{sv})", ({},)), "(o)"
+        )
+    if spec.get("raw_signal"):
+        pid, sig = spec["raw_signal"]
+        extra["raw_signal"] = single(
+            NAME, "SpawnSignal", GLib.Variant("(uub)", (pid, sig, False)), None
+        )
+
+    for n in range(spec.get("count", 1) if "argv" in spec else 0):
         if n and spec.get("gap"):
             # let the previous sub-instance register (instance record)
             t_end = time.time() + spec["gap"]
@@ -275,7 +312,7 @@ def main() -> None:
                     break
             entry["relpid_cmdline"] = started_cmd.get(p)
         report.append(entry)
-    print(json.dumps({"calls": report, "client_pid": os.getpid()}))
+    print(json.dumps({"calls": report, "extra": extra, "client_pid": os.getpid()}))
 
 
 main()

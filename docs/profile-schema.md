@@ -385,14 +385,15 @@ app's instances may make (spawn.md 5.1, 5.3):
 
 | value | allowed |
 |---|---|
-| `none` | nothing; every request exits with 125 |
+| `none` | nothing; the D-Bus proxy refuses `Spawn` and `SpawnSignal` with `AccessDenied` |
 | `sandbox` | sub-sandboxes: `flatpak-spawn --sandbox`, zypak |
 | `all` | also relaunches of the same app, with pressure-vessel's `usr-fd` and `app-fd` |
 
 The builder takes the value from `apps.<name>.spawn`, else from
 `security.flatnix.spawn.defaultAccess` (default `none`), and gives apps in
 zypak mode at least `sandbox`. It never derives `all` from the app: Steam
-needs `apps.steam.spawn = "all"`. The instance record records the value.
+needs `apps.steam.spawn = "all"`. The instance record records the value,
+and the launcher builds the session-bus proxy rules from it.
 
 ## 10. `cli` (sandboxes for command-line tools)
 

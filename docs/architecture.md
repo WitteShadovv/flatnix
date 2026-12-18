@@ -2117,7 +2117,7 @@ xdg-dbus-proxy has no deny rule, so the launcher replaces Flatpak's
 * `--call=org.freedesktop.portal.*=<interface>.*` for every interface of
   the portal API (xdg-desktop-portal 1.22's `org.freedesktop.portal.*`
   interfaces, which include the document portal's, and the Flatpak
-  portal's `Flatpak` and `Flatpak.UpdateMonitor`) except
+  portal's `Flatpak.UpdateMonitor`) except
   `org.freedesktop.portal.DynamicLauncher`, and for
   `org.freedesktop.DBus.Properties`, `.Introspectable` and `.Peer`, on any
   object path. Version discovery (`Properties.Get`/`GetAll`, also of
@@ -2125,8 +2125,12 @@ xdg-dbus-proxy has no deny rule, so the launcher replaces Flatpak's
   objects keep working;
 * `--call=<name>=*` for the other services of the namespace, which
   xdg-desktop-portal does not own and which export interfaces outside the
-  portal API: `org.freedesktop.portal.Documents`, `.Flatpak`, `.IBus`,
-  `.Fcitx` and `.Tracker`.
+  portal API: `org.freedesktop.portal.Documents`, `.IBus`, `.Fcitx` and
+  `.Tracker`;
+* for the Flatpak portal, `--call=org.freedesktop.portal.Flatpak=*` if the
+  app's Spawn access (`options.spawn`) is `sandbox` or `all`, else only
+  `--call=org.freedesktop.portal.Flatpak=org.freedesktop.portal.Flatpak.CreateUpdateMonitor`
+  (below).
 
 A call to `org.freedesktop.portal.Desktop` on the `DynamicLauncher`
 interface (or without an interface) matches no rule: the proxy answers
@@ -2237,9 +2241,37 @@ a desktop shell's connection reach only their objects") runs the
 launcher's proxy against a host process that owns such names on one
 connection.
 
+[+] **Spawn is closed at the proxy for `spawn = none`.** The Flatpak
+portal's `Spawn` and `SpawnSignal` run flatpak-portal's Spawn handler and
+then `flatnix-spawn` on the host, and `flatnix-spawn` refuses every request
+of an app with `options.spawn = "none"` (absent means `none`; spawn.md
+§5.1). So the launcher keeps those calls from reaching the portal at all.
+With `none`, the Flatpak interface is allowed only by the portal's own
+name and only for `CreateUpdateMonitor`; the standard interfaces and
+`Flatpak.UpdateMonitor` stay allowed through the interface rules. Reading
+the `version` and `supports` properties, and the update monitor, keep
+working. `Spawn` and `SpawnSignal` (with the interface, without it, or on
+another object path) get `org.freedesktop.DBus.Error.AccessDenied` from
+the proxy. With `options.dynamicLauncher` and `none`, the rules are the
+list above plus `--call=org.freedesktop.portal.Desktop=*`, so the two
+options compose. With `dynamicLauncher` and `sandbox` or `all` they are
+Flatpak's `org.freedesktop.portal.*=*`. The value comes from
+`PortalAccess::of_profile`, which reads `spawn::record::Access::of_profile`,
+the function that also fills the instance record, so the proxy and
+`flatnix-spawn` always agree. As for DynamicLauncher, a
+session-bus `talk` or `own` grant that covers
+`org.freedesktop.portal.Flatpak` is lowered to `see` with a warning, and an
+app ID that covers it through its implicit `--own=<appId>.*` is refused
+(exit 126, the message names `options.spawn`). The warning names
+`apps.<name>.spawn = "sandbox" or "all"` as the way to keep the grant. A
+grant or app ID that covers both portals (`org.freedesktop.portal.*`)
+needs both options; the warning and the error name every option that is
+off.
+
 Apps with the whole session bus (`--socket=session-bus`) have no proxy and
-reach every service on the bus, DynamicLauncher included, whatever the
-option says; that grant already reaches the host's session services, and
+reach every service on the bus, DynamicLauncher and Spawn included,
+whatever the options say (for Spawn, `flatnix-spawn`'s own access check
+still applies); that grant already reaches the host's session services, and
 flatnix never takes it from the Flathub database (§5.3: only from
 `apps.<name>.permissions`). The a11y bus and the system bus do not carry the portal, and
 sub-sandboxes (Spawn with `SANDBOX`) have no bus; relaunches (Spawn
@@ -3127,7 +3159,7 @@ design, the source analysis of the clients and the test plan; spawn.md
 | I9 | A sandbox-mode sub-instance is a subset of its caller's recorded permissions in every dimension; a relaunch never exceeds a fresh launch of the caller's profile. |
 | I10 | No host-side flatnix component runs a program the caller names; the caller's argv runs only inside a sub-instance. |
 | I11 | Caller data never reaches a host process's environment, an option position of a command line, or an unconfined host path lookup. |
-| I12 | Spawn fails closed (exit 125/126); never a fallback to broader permissions, to the real flatpak for a flatnix caller, or to no sandbox. |
+| I12 | Spawn fails closed (exit 125/126, or the proxy's `AccessDenied` for `spawn = none`); never a fallback to broader permissions, to the real flatpak for a flatnix caller, or to no sandbox. |
 | I13 | Non-flatnix callers reach the real `flatpak` with argv, envp and fds unchanged, or are refused. |
 | I14 | A sub-instance never gets a bus, socket, device or filesystem its caller lacks, and has its own launcher-written `/.flatpak-info` (I1-I3 apply). |
 

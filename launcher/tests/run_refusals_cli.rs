@@ -4,8 +4,9 @@
 // (`--print-bwrap-args=json`): the extraBinds rules (architecture.md 6.11),
 // the command acceptance rule (profile-schema.md 2), the persist paths of
 // override files, what the exports hide (~/.var/cli, ~/.var/app, the
-// runtime override directory) and the seccomp filter that must exist.
-// Everything runs against a throwaway HOME and XDG_RUNTIME_DIR.
+// runtime override directory), the seccomp filter that must exist, and
+// the Spawn and DynamicLauncher rules of the session-bus proxy
+// (architecture.md 6.7). Everything runs against a throwaway HOME and XDG_RUNTIME_DIR.
 //
 // A dry run opens the profile's seccomp filter, so these tests need a real
 // filters directory in the store: $FLATNIX_TEST_SECCOMP_FILTERS (set by the
@@ -637,4 +638,139 @@ fn nix_daemon_socket_is_the_proxy_s_when_there_is_one() {
         }
         assert_eq!(v["env"]["NIX_REMOTE"], json!("daemon"), "proxy {}", proxy);
     }
+}
+
+const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";
+
+/// A runtime directory whose `.dbus-proxy/session-bus-proxy-XXXXXX` fits
+/// in `sun_path` (107 bytes): `rt` itself when short enough, else a fresh
+/// 0700 directory under /tmp, removed on drop.
+struct ShortDir(PathBuf, bool);
+
+impl ShortDir {
+    fn new(rt: &str) -> ShortDir {
+        const SUFFIX: usize = "/.dbus-proxy/session-bus-proxy-XXXXXX".len();
+        if rt.len() + SUFFIX <= 107 {
+            return ShortDir(PathBuf::from(rt), false);
+        }
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = PathBuf::from(format!("/tmp/fnx-rt-{}-{}", std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ShortDir(d, true)
+    }
+}
+
+impl Drop for ShortDir {
+    fn drop(&mut self) {
+        if self.1 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+impl Env {
+    /// A dry run of `profile.json` with a session bus: its proxy arguments
+    /// and stderr.
+    ///
+    /// The proxy's socket path has to fit in a unix socket address, so the
+    /// run gets a short XDG_RUNTIME_DIR when the test's own is too long
+    /// (a nix-shell TMPDIR).
+    fn proxy(&self) -> (Vec<String>, String) {
+        let prof = self.p("profile.json");
+        let rt = ShortDir::new(&self.rt());
+        let bus = format!("unix:path={}/bus", rt.0.display());
+        let o = self
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .env("XDG_RUNTIME_DIR", &rt.0)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a = v["proxy"]
+            .as_array()
+            .expect("a session-bus proxy")
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        (a, stderr(&o))
+    }
+}
+
+/// The session-bus proxy takes Spawn access from the profile's
+/// `options.spawn` (absent is `none`, as in the instance record): without
+/// access it lets only CreateUpdateMonitor through to the Flatpak portal
+/// (architecture.md 6.7, spawn.md 5.1).
+#[test]
+fn spawn_access_reaches_the_proxy() {
+    let Some(e) = Env::new("spawn-proxy") else { return };
+    let all = format!("--call={}=*", FLATPAK_PORTAL);
+    let monitor = format!("--call={0}={0}.CreateUpdateMonitor", FLATPAK_PORTAL);
+    for (spawn, reachable) in [
+        (None, false),
+        (Some("none"), false),
+        (Some("sandbox"), true),
+        (Some("all"), true),
+    ] {
+        for dl in [false, true] {
+            e.profile(|v| {
+                v["options"]["dynamicLauncher"] = json!(dl);
+                if let Some(s) = spawn {
+                    v["options"]["spawn"] = json!(s);
+                }
+            });
+            let (a, _) = e.proxy();
+            let what = format!("spawn={:?} dynamicLauncher={}", spawn, dl);
+            if reachable {
+                assert!(
+                    a.contains(&all) || (dl && a.contains(&"--call=org.freedesktop.portal.*=*".to_string())),
+                    "{}: {:?}",
+                    what,
+                    a
+                );
+            } else {
+                assert!(a.contains(&monitor), "{}: {:?}", what, a);
+                assert!(!a.contains(&all), "{}: {:?}", what, a);
+                assert!(
+                    !a.contains(&"--call=org.freedesktop.portal.*=*".to_string()),
+                    "{}: {:?}",
+                    what,
+                    a
+                );
+            }
+            assert_eq!(
+                a.contains(&"--call=org.freedesktop.portal.Desktop=*".to_string())
+                    || a.contains(&"--call=org.freedesktop.portal.*=*".to_string()),
+                dl,
+                "{}: {:?}",
+                what,
+                a
+            );
+        }
+    }
+}
+
+/// A grant that covers both the desktop portal and the Flatpak portal,
+/// with neither option, is lowered with a warning that names both
+/// options; an app ID that covers both is refused naming both.
+#[test]
+fn portal_grant_warning_names_every_option() {
+    let Some(e) = Env::new("portal-warning") else { return };
+    e.profile(|v| v["permissions"]["sessionBus"] = json!({ "org.freedesktop.portal.*": "talk" }));
+    let (a, err) = e.proxy();
+    assert!(a.contains(&"--see=org.freedesktop.portal.*".to_string()), "{:?}", a);
+    for want in ["dynamicLauncher = true", "spawn = \"sandbox\" or \"all\""] {
+        assert!(err.contains(want), "wanted {:?} in {}", want, err);
+    }
+    // one option set: the warning names only the other
+    e.profile(|v| {
+        v["permissions"]["sessionBus"] = json!({ "org.freedesktop.portal.*": "talk" });
+        v["options"]["dynamicLauncher"] = json!(true);
+    });
+    let (_, err) = e.proxy();
+    assert!(err.contains("spawn = \"sandbox\" or \"all\""), "{}", err);
+    assert!(!err.contains("dynamicLauncher = true"), "{}", err);
 }

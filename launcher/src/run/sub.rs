@@ -746,12 +746,7 @@ pub fn app_record(
         parent: None,
         root: instance_id.into(),
         profile: profile_path.into(),
-        spawn: profile
-            .options
-            .spawn
-            .as_deref()
-            .and_then(Access::parse)
-            .unwrap_or(Access::None),
+        spawn: Access::of_profile(profile),
         allowed: Allowed::from_masks(shares, sockets, devices, features),
         exports,
         // [+] with the flatnix-only flag of the app's filter (`userns`, `nsnomount`)
