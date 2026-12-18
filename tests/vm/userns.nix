@@ -32,8 +32,10 @@
 #   * what an opted-in app can do itself (the strict test app's profile with
 #     options.userNamespaces, its own python in the sandbox): create user,
 #     mount and pid namespaces and chroot, but not mount (tmpfs), umount2
-#     or pivot_root in them (`nsnomount` filter); the strict app itself
-#     cannot create a user namespace at all.
+#     or pivot_root in them (`nsnomount` filter); in its own user and
+#     network namespace NETLINK_ROUTE works, but NETLINK_NETFILTER and
+#     IPT_SO_SET_REPLACE are refused; the strict app itself cannot create
+#     a user namespace at all.
 #   * the PipeWire socket (nix-userns:pipewire layer): PipeWire runs in
 #     alice's session; three generic test apps get their own entries in the
 #     test's database (Flathub-style profiles that grant PipeWire's
@@ -208,11 +210,11 @@ in
       # namespace of its own (mount, umount2 and pivot_root with real or
       # NULL arguments: EPERM from seccomp, else the kernel's answer)
       NSPROBE = r"""
-      import ctypes, errno, json, os, platform
+      import ctypes, errno, json, os, platform, socket
       libc = ctypes.CDLL(None, use_errno=True)
       libc.syscall.restype = ctypes.c_long
       PIVOT = {"x86_64": 155, "aarch64": 41}[platform.machine()]
-      NEWUSER, NEWNS, NEWPID = 0x10000000, 0x00020000, 0x20000000
+      NEWUSER, NEWNS, NEWPID, NEWNET = 0x10000000, 0x00020000, 0x20000000, 0x40000000
       def en(rc):
           return "ok" if rc == 0 else errno.errorcode.get(ctypes.get_errno(), "?")
       def child(fn):
@@ -243,12 +245,32 @@ in
               ctypes.set_errno(0)
               return en(op())
           return f
+      def in_netns(op):
+          # in a new user+network namespace, where the process holds
+          # CAP_NET_ADMIN: "ok" or the errno of op
+          def f():
+              ctypes.set_errno(0)
+              if libc.unshare(NEWUSER | NEWNET) != 0:
+                  return "unshare_" + en(-1)
+              try:
+                  op()
+                  return "ok"
+              except OSError as e:
+                  return errno.errorcode.get(e.errno, "?")
+          return f
+      def ipt_replace():
+          # IPT_SO_SET_REPLACE with a value too short to change anything
+          with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+              s.setsockopt(0, 64, b"\0" * 8)
       print(json.dumps({
           "mount_tmpfs": child(in_ns(lambda: libc.mount(b"none", b"/tmp", b"tmpfs", 0, None))),
           "umount2_proc": child(in_ns(lambda: libc.umount2(b"/proc", 2))),
           "pivot_root": child(in_ns(lambda: libc.syscall(ctypes.c_long(PIVOT), ctypes.c_long(0), ctypes.c_long(0)))),
           "chroot": child(in_ns(lambda: libc.chroot(b"/"))),
           "unshare_user_pid": child(lambda: (ctypes.set_errno(0), en(libc.unshare(NEWUSER | NEWPID)))[1]),
+          "nl_netfilter": child(in_netns(lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12).close())),
+          "ipt_replace": child(in_netns(ipt_replace)),
+          "nl_route": child(in_netns(lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0).close())),
       }))
       """
       failures: list[str] = []
@@ -420,7 +442,12 @@ in
               check(on_res["unshare_user_pid"] == "ok", f"opted-in: user+pid namespace: {on_res}")
               for k in ("mount_tmpfs", "umount2_proc", "pivot_root"):
                   check(on_res[k] == "EPERM", f"opted-in: {k} in its own namespaces is not EPERM: {on_res}")
-              for k in ("mount_tmpfs", "umount2_proc", "pivot_root", "chroot"):
+              # netfilter configuration is refused in its own network
+              # namespace; NETLINK_ROUTE (loopback set-up) is not
+              check(on_res["nl_netfilter"] == "EAFNOSUPPORT", f"opted-in: NETLINK_NETFILTER in its own namespaces: {on_res}")
+              check(on_res["ipt_replace"] == "EPERM", f"opted-in: IPT_SO_SET_REPLACE in its own namespaces: {on_res}")
+              check(on_res["nl_route"] == "ok", f"opted-in: NETLINK_ROUTE in its own namespaces: {on_res}")
+              for k in ("mount_tmpfs", "umount2_proc", "pivot_root", "chroot", "nl_netfilter", "ipt_replace", "nl_route"):
                   check(off_res[k] == "unshare_EPERM", f"strict app: {k}: a user namespace was created: {off_res}")
               check(off_res["unshare_user_pid"] == "EPERM", f"strict app: user+pid namespace: {off_res}")
 

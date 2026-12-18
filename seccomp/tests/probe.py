@@ -48,6 +48,8 @@ NR = {
         acct=163,
         set_mempolicy=238,
         mount_setattr=442,
+        socket=41,
+        setsockopt=54,
     ),
     "aarch64": dict(
         syslog=116,
@@ -71,11 +73,14 @@ NR = {
         acct=89,
         set_mempolicy=237,
         mount_setattr=442,
+        socket=198,
+        setsockopt=208,
     ),
 }[ARCH]
 
 CLONE_NEWUSER = 0x10000000
 CLONE_NEWNS = 0x00020000
+CLONE_NEWNET = 0x40000000
 SIGCHLD = 17
 TIOCLINUX = 0x541C
 
@@ -152,6 +157,113 @@ def in_new_ns(name, *args):
     return out or "EXC:child"
 
 
+# Netfilter configuration interfaces (refused by the flatnix-only variants):
+# the netlink protocol of nf_tables and nfnetlink, and the x_tables
+# setsockopt replace and add-counters options (ip, ip6, arp, eb tables).
+NETLINK_NETFILTER = 12
+SOL_IP, SOL_IPV6, SOL_UDP = 0, 41, 17
+XT_SET_OPTS = {
+    "ipt_replace": (socket.AF_INET, SOL_IP, 64),
+    "ipt_add_counters": (socket.AF_INET, SOL_IP, 65),
+    "arpt_replace": (socket.AF_INET, SOL_IP, 96),
+    "arpt_add_counters": (socket.AF_INET, SOL_IP, 97),
+    "ebt_entries": (socket.AF_INET, SOL_IP, 128),
+    "ebt_counters": (socket.AF_INET, SOL_IP, 129),
+    "ip6t_replace": (socket.AF_INET6, SOL_IPV6, 64),
+    "ip6t_add_counters": (socket.AF_INET6, SOL_IPV6, 65),
+}
+# int arguments passed with bits above 32 set: the kernel ignores them, a
+# filter that compares all 64 bits would not
+HI = 1 << 32
+
+
+def raw_socket(family, type_, proto):
+    """socket() as a raw system call, for arguments Python would refuse.
+    The family keeps its high bits clear: Flatpak's family rule compares
+    all 64 bits and would refuse it for that reason alone."""
+    ctypes.set_errno(0)
+    r = libc.syscall(
+        ctypes.c_long(NR["socket"]),
+        ctypes.c_long(family),
+        ctypes.c_long(type_),
+        ctypes.c_long(proto),
+    )
+    if r >= 0:
+        os.close(r)
+    return res(-1 if r < 0 else 0)
+
+
+def setsockopt(family, level, opt, value=b"\0" * 8):
+    """setsockopt() on a fresh datagram socket of `family`. The 8-byte
+    value is too short for any x_tables option, so even a permitted call
+    changes nothing."""
+    with socket.socket(family, socket.SOCK_DGRAM) as s:
+        return py(lambda: s.setsockopt(level, opt, value))
+
+
+def setsockopt_hibits(family, level, opt):
+    with socket.socket(family, socket.SOCK_DGRAM) as s:
+        buf = ctypes.create_string_buffer(8)
+        ctypes.set_errno(0)
+        r = libc.syscall(
+            ctypes.c_long(NR["setsockopt"]),
+            ctypes.c_long(s.fileno()),
+            ctypes.c_long(HI | level),
+            ctypes.c_long(HI | opt),
+            ctypes.c_void_p(ctypes.addressof(buf)),
+            ctypes.c_long(8),
+        )
+        return res(-1 if r < 0 else 0)
+
+
+def loopback_up():
+    """Bring `lo` up through NETLINK_ROUTE (RTM_NEWLINK, IFF_UP), as
+    bubblewrap's --unshare-net and the browsers' sandboxes do."""
+    import struct
+
+    RTM_NEWLINK, NLM_F_REQUEST, NLM_F_ACK, NLMSG_ERROR, IFF_UP = 16, 1, 4, 2, 1
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as s:
+        ifi = struct.pack(
+            "BxHiII", socket.AF_UNSPEC, 0, socket.if_nametoindex("lo"), IFF_UP, IFF_UP
+        )
+        s.send(
+            struct.pack("IHHII", 16 + len(ifi), RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, 0) + ifi
+        )
+        msg = s.recv(4096)
+        _len, typ = struct.unpack_from("IH", msg)
+        if typ != NLMSG_ERROR:
+            return "EXC:reply"
+        (err,) = struct.unpack_from("i", msg, 16)
+        if err:
+            raise OSError(-err, os.strerror(-err))
+
+
+def in_new_netns(fn):
+    """Run `fn` (returning a result string) in a child that first enters a
+    new user and network namespace, where it holds CAP_NET_ADMIN over the
+    network namespace. "unshare_<errno>" when the namespaces cannot be
+    created."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            ctypes.set_errno(0)
+            if libc.unshare(ctypes.c_int(CLONE_NEWUSER | CLONE_NEWNET)) != 0:
+                out = "unshare_" + errno.errorcode.get(ctypes.get_errno(), "?")
+            else:
+                out = fn()
+        except Exception as e:  # pragma: no cover
+            out = "EXC:" + type(e).__name__
+        os.write(w, out.encode())
+        os._exit(0)
+    os.close(w)
+    out = os.read(r, 64).decode()
+    os.close(r)
+    os.waitpid(pid, 0)
+    return out or "EXC:child"
+
+
 def pty_ioctl(req, arg):
     m, s = os.openpty()
     try:
@@ -178,6 +290,9 @@ probes = {
     "sock_AF_INET": lambda: sock(socket.AF_INET),
     "sock_AF_INET6": lambda: sock(socket.AF_INET6),
     "sock_AF_NETLINK": lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW, 0),
+    # opening it needs no privilege (using it does): refused only by the
+    # flatnix-only variants
+    "sock_NETLINK_NETFILTER": lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER),
     # --- in a new user+mount namespace (the flatnix-only variants allow
     # creating one). Before unshare_NEWUSER, which moves this process into a
     # user namespace without a uid mapping, where no further one can be made.
@@ -185,6 +300,33 @@ probes = {
     "ns_umount2": lambda: in_new_ns("umount2", 0, 0),
     "ns_pivot_root": lambda: in_new_ns("pivot_root", 0, 0),
     "ns_chroot": lambda: in_new_ns("chroot", 0),
+    # in a new user+network namespace: the netfilter configuration
+    # interfaces (refused by the flatnix-only variants), and what a nested
+    # sandbox needs there (NETLINK_ROUTE, loopback, ordinary socket options)
+    "netns_nl_netfilter": lambda: in_new_netns(
+        lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER)
+    ),
+    "netns_nl_netfilter_hibits": lambda: in_new_netns(
+        lambda: raw_socket(socket.AF_NETLINK, socket.SOCK_RAW, HI | NETLINK_NETFILTER)
+    ),
+    **{
+        "netns_" + k: (lambda a=a: in_new_netns(lambda: setsockopt(*a)))
+        for k, a in XT_SET_OPTS.items()
+    },
+    "netns_ipt_replace_hibits": lambda: in_new_netns(
+        lambda: setsockopt_hibits(socket.AF_INET, SOL_IP, 64)
+    ),
+    "netns_ip6t_replace_hibits": lambda: in_new_netns(
+        lambda: setsockopt_hibits(socket.AF_INET6, SOL_IPV6, 64)
+    ),
+    "netns_nl_route": lambda: in_new_netns(lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW, 0)),
+    "netns_lo_up": lambda: in_new_netns(lambda: py(loopback_up)),
+    "netns_ip_tos": lambda: in_new_netns(
+        lambda: setsockopt(socket.AF_INET, SOL_IP, 1, 16)
+    ),  # IP_TOS
+    "netns_ipv6_v6only": lambda: in_new_netns(lambda: setsockopt(socket.AF_INET6, SOL_IPV6, 26, 1)),
+    # x_tables' option number at another level: not refused
+    "netns_udp_opt64": lambda: in_new_netns(lambda: setsockopt(socket.AF_INET, SOL_UDP, 64)),
     # --- always blocked ---
     "clone_CLONE_NEWUSER": clone_newuser,
     "unshare_NEWUSER": lambda: sc("unshare", CLONE_NEWUSER),
