@@ -446,36 +446,44 @@ let
     };
 
   # a bind source: not the runtime directory, in it or above it (/run,
-  # /run/user: every host socket there and flatnix's own state), and not
-  # /nix (above Nix's state); the launcher refuses them as well
+  # /run/user: every host socket there and flatnix's own state); not /nix
+  # (above Nix's state); not at, under or above a path of sysSecret, as for
+  # extraBinds; not `/`, the whole home or `~/.var` (the data of the
+  # sandboxes). The launcher repeats this on the resolved path.
   cliSrcPathType =
     types.addCheck cliPathType (
       s:
       let
         p = parseBindPath s;
+        sys = p.base == "/";
       in
       !(
-        p.base == "/"
-        && lib.elem p.comps [
-          [ "run" ]
-          [
-            "run"
-            "user"
+        (sys && p.comps == [ ])
+        || (
+          sys
+          && lib.elem p.comps [
+            [ "run" ]
+            [
+              "run"
+              "user"
+            ]
+            [ "nix" ]
           ]
-          [ "nix" ]
-        ]
+        )
+        || (sys && lib.any (q: under q p.comps || above q p.comps) sysSecret)
+        || (p.base == "~" && (p.comps == [ ] || under [ ".var" ] p.comps))
       )
     )
     // {
       name = "flatnixCliSrcPath";
-      description = "absolute or `~/…` path without `.`, `..` or empty components; not /run, /run/user, the runtime directory or /nix";
+      description = "absolute or `~/…` path without `.`, `..` or empty components; not /, /run, /run/user, the runtime directory, /nix, the whole home, ~/.var, or at, under or above /run/dbus, /run/systemd, /run/flatpak, /proc, /nix/var or /tmp/.X11-unix";
     };
 
   cliBindType = types.submodule {
     options = {
       src = mkOption {
         type = cliSrcPathType;
-        description = "Host path: absolute or `~/…` (your real home). Not `/run`, `/run/user`, the runtime directory or a path in it, and not `/nix`.";
+        description = "Host path: absolute or `~/…` (your real home). Not `/`, `/run`, `/run/user`, the runtime directory or a path in it, `/nix`, your whole home or `~/.var`, and not at, under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`, `/proc`, `/nix/var` or `/tmp/.X11-unix`.";
       };
       dest = mkOption {
         type = types.nullOr cliPathType;

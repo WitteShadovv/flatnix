@@ -1050,8 +1050,12 @@ Hardening against hostile packages:
   host-escape and runtime-directory grants in `permissions` or binds,
   read-write binds into a home directory and writable home grants, user
   namespaces together with a socket of a service that identifies its
-  clients by `/.flatpak-info`, and `allowSshAgent`, each with a `CHECK`
+  clients by `/.flatpak-info`, and the SSH agent socket, each with a
+  `CHECK`
   ([security-tradeoffs.md 8.3](docs/security-tradeoffs.md#83-other-cli-grants)).
+  The ssh-agent and `landlock = off with the network` `CHECK`s follow the
+  grants the profile gets, so `--socket=ssh-auth` and `--share=network`
+  in `permissions` are marked like `allowSshAgent` and `network`.
   Writable home grants in `permissions` count in their absolute spellings
   too (`/home/<user>/…`, `/root/…`, `/home`). The section is now built by
   `flatnix-mkprofile cli-report`: `system.build.flatnixCliReport` is still
@@ -1061,7 +1065,12 @@ Hardening against hostile packages:
   or above it (`/run`, `/run/user`, in any spelling) and `/nix`, at
   evaluation, in the builder and in the launcher: such a bind showed
   every host socket in the runtime directory, flatnix's own state, or
-  the Nix daemon's socket.
+  the Nix daemon's socket. It also refuses a `src` at, under or above a
+  path that `extraBinds` refuses (`/run/dbus`, `/run/systemd`,
+  `/run/flatpak`, `/proc`, `/nix/var`, `/tmp/.X11-unix`, so also `/tmp`),
+  and `/`, `~/` and `~/.var`; such a bind of `/tmp/.X11-unix` gave the raw
+  X11 sockets. The launcher checks a missing source before `create`
+  makes it.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
   out `landlock`, as long as some app or CLI sandbox (Home Manager users'

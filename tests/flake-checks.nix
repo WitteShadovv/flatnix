@@ -1290,9 +1290,10 @@ in
         }) "s"
       );
       # cli.<name>.landlock (null: the global value) reaches the wrapper's
-      # profile options; the report marks ssh-agent and landlock = "off"
-      # with the network, and hands permissions and binds to the builder's
-      # classifiers (lib/mkprofile wrapcli.py report_checks)
+      # profile options and the report builder, which marks ssh-agent and
+      # landlock = "off" with the network from the merged grants and hands
+      # permissions and binds to the classifiers (lib/mkprofile wrapcli.py
+      # report_checks; test_report_checks_from_merged_grants)
       llSys =
         global:
         mkSystem {
@@ -1341,9 +1342,9 @@ in
       llAuto = llSys "auto";
       llOff = llSys "off";
       specOf = s: n: (lib.findFirst (x: x.name == n) null (reportEntries s)).spec;
-      offCheck = "CHECK: landlock = off with the network";
       # a bind source the module refuses: the runtime directory, in it or
-      # above it, and /nix (above Nix's state)
+      # above it, /nix (above Nix's state), the extraBinds sysSecret paths
+      # at, under or above them, /, the whole home and ~/.var
       srcRefused =
         src:
         !(builtins.tryEval (
@@ -1361,9 +1362,6 @@ in
             }).config.security.flatnix.cli.x.binds
             true
         )).success;
-      hasCheck =
-        s: n: pre:
-        lib.any (lib.hasPrefix pre) (grantsIn s n);
     in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
@@ -1524,20 +1522,35 @@ in
       && llOf llOff "dflt" == "off"
       && llOf llOff "req" == "require"
     ) "eval-cli: cli.<name>.landlock does not reach the profile (or null is not the global value)";
+    assert lib.assertMsg
+      (
+        map (n: (specOf llAuto n).options.landlock) [
+          "req"
+          "dflt"
+          "offnet"
+          "offlocal"
+        ] == [
+          "require"
+          "auto"
+          "off"
+          "off"
+        ]
+        && (specOf llOff "dflt").options.landlock == "off"
+        && (specOf llAuto "dflt").network
+        && !(specOf llAuto "offlocal").network
+      )
+      "eval-cli: the report builder does not get the entry's landlock (null: the global value) and network";
     assert lib.assertMsg (
-      hasCheck llAuto "offnet" offCheck
-      && !(hasCheck llAuto "offlocal" offCheck)
-      && !(hasCheck llAuto "dflt" offCheck)
-      && hasCheck llOff "dflt" offCheck
-    ) "eval-cli: landlock = off with the network is not marked (or marked without the network)";
-    assert lib.assertMsg (
-      hasCheck llAuto "req" "CHECK: ssh-agent" && !(hasCheck llAuto "dflt" "CHECK: ssh-agent")
-    ) "eval-cli: allowSshAgent is not marked in the report";
+      (specOf llAuto "req").allowSshAgent && !(specOf llAuto "dflt").allowSshAgent
+    ) "eval-cli: the report builder does not get allowSshAgent";
     assert lib.assertMsg (
       specOf llAuto "offnet" == {
         name = "offnet";
         permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+        network = true;
+        allowSshAgent = false;
         allowUserNamespaces = false;
+        options.landlock = "off";
         cli.binds = [
           {
             src = "~/x";
@@ -1558,13 +1571,35 @@ in
       "$XDG_RUNTIME_DIR/bus"
       "/nix"
     ]) "eval-cli: a bind of the runtime directory, above it or of /nix is accepted";
+    assert lib.assertMsg
+      (lib.all srcRefused [
+        "/"
+        "~/"
+        "~/.var"
+        "~/.var/cli/other"
+        "/run/dbus"
+        "/var/run/dbus/system_bus_socket"
+        "/run/systemd/private"
+        "/run/flatpak"
+        "/proc"
+        "/nix/var"
+        "/nix/var/nix/daemon-socket/socket"
+        "/tmp"
+        "/tmp/.X11-unix"
+        "/tmp/.X11-unix/X0"
+      ])
+      "eval-cli: a cli bind source that extraBinds refuses (sysSecret), /, the home or ~/.var is accepted";
     assert lib.assertMsg (
       !(lib.any srcRefused [
         "/run/media"
         "/srv/run"
         "/nix/store"
+        "/tmp/work"
+        "/srv/proc"
+        "~/.varx"
+        "~/x"
       ])
-    ) "eval-cli: a bind source next to the runtime directory is refused";
+    ) "eval-cli: a bind source next to a refused one is refused";
     assert lib.assertMsg (
       bad { x.programs = [ "a" ]; } != [ ]
     ) "eval-cli: programs without a package is accepted";
