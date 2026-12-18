@@ -414,6 +414,12 @@ class BuildError(Exception):
     pass
 
 
+class BroadGrantsError(BuildError):
+    """broadGrantsCheck = "error" stopped the build (Plan.check_broad_grants).
+    The report catches it to keep the package's classification next to the
+    error."""
+
+
 # broadGrantsCheck (docs/security-tradeoffs.md 4.2) and the values of
 # apps.<name>.acknowledgedBroadGrants: a broad filesystem, or its
 # read-only grant
@@ -421,8 +427,17 @@ BROAD_GRANTS_CHECKS = ("off", "error")
 BROAD_GRANT_ACKS = frozenset(BROAD_FILESYSTEMS) | {f + ":ro" for f in BROAD_FILESYSTEMS}
 
 
-# a Nix attribute name that needs no quotes
+# a Nix attribute name that needs no quotes: an identifier that is not a
+# keyword
 NIX_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*")
+NIX_KEYWORDS = frozenset(
+    ("assert", "else", "if", "in", "inherit", "let", "or", "rec", "then", "with")
+)
+
+
+def nix_attr_name(key):
+    """`key` as an attribute name in a Nix attribute path."""
+    return key if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS else f'"{key}"'
 
 
 def broad_grant_key(grant):
@@ -857,7 +872,7 @@ class Plan:
                         "{} ({}): {}".format(" ".join(e["entries"]), e["path"], e["reason"])
                         for e in res["errors"]
                     ),
-                    pname,
+                    nix_attr_name(pname),
                     pname,
                 )
             )
@@ -2586,7 +2601,7 @@ class Plan:
         # only this wrapper, docs/configuration.md "Per-app overrides"),
         # else the app ID, which reaches every wrapper
         key = self.group_pname(g) if SELF in g.owners else g.app_id
-        attr = "apps." + (key if NIX_IDENT_RE.fullmatch(key) else f'"{key}"')
+        attr = "apps." + nix_attr_name(key)
         renamed = (g.res or {}).get("eolRebasedFrom")
         hint = ""
         if renamed:
@@ -2594,7 +2609,7 @@ class Plan:
                 f" The app ID was renamed from {renamed} (Flathub end-of-life rebase):"
                 " apps entries keyed by the old ID no longer apply."
             )
-        raise BuildError(
+        raise BroadGrantsError(
             "{} (package name {}, app ID {}) keeps the broad Flathub filesystem {} {},"
             ' which no acknowledgedBroadGrants lists (broadGrantsCheck = "error").{}'
             " Narrow it with {}.permissions = [ {} ]; and add back the directories the"

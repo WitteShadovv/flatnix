@@ -575,7 +575,40 @@ in
           apps."org.gimp.GIMP".acknowledgedBroadGrants = [ "host" ];
         };
       };
+      # the library's function forms (docs/interfaces.md 4) take both as
+      # arguments
+      fl = self.lib.${system};
+      fnArgs = {
+        package = pkgs.gimp;
+        broadGrantsCheck = "error";
+        acknowledgedBroadGrants = [ "host" ];
+      };
+      fnSpecs = {
+        wrapPackage = (fl.wrapPackage fnArgs).flatnixSpec;
+        mkProfile = (fl.mkProfile fnArgs).flatnix;
+      };
+      fnDefaults = {
+        wrapPackage = (fl.wrapPackage { package = pkgs.gimp; }).flatnixSpec;
+        mkProfile = (fl.mkProfile { package = pkgs.gimp; }).flatnix;
+      };
+      fnWrong = lib.attrNames (
+        lib.filterAttrs (
+          _: spec:
+          spec.broadGrantsCheck or null != "error"
+          || spec.overrides.gimp.acknowledgedBroadGrants or null != [ "host" ]
+        ) fnSpecs
+      );
+      fnDefaultWrong = lib.attrNames (
+        lib.filterAttrs (
+          _: spec: spec ? broadGrantsCheck || (spec.overrides.gimp or { }) ? acknowledgedBroadGrants
+        ) fnDefaults
+      );
     in
+    assert lib.assertMsg (fnWrong == [ ])
+      "eval-broad-grants: broadGrantsCheck or acknowledgedBroadGrants does not reach the spec of ${toString fnWrong}";
+    assert lib.assertMsg (
+      fnDefaultWrong == [ ]
+    ) "eval-broad-grants: the default changes the spec of ${toString fnDefaultWrong}";
     assert lib.assertMsg (
       !((specOf base "gimp") ? broadGrantsCheck)
       && !((specOf revokedSys "gimp").overrides.gimp ? acknowledgedBroadGrants)

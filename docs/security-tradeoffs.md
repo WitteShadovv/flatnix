@@ -1432,10 +1432,15 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Why.** flatnix gives an app about the confinement it would have as
   the Flathub Flatpak, and these grants are part of it. Most apps use them
   to open arbitrary files.
-- **Risk.** A writable `home`, `host` or `host-root` grant lets the app
-  change files that unsandboxed programs run: shell start-up files,
-  scripts on `PATH`, `~/.ssh` and git settings. That is equivalent to
-  running code outside the sandbox, as under Flatpak (6.3). A read-only
+- **Risk.** Every writable grant of this list lets the app change files
+  that unsandboxed programs run. `home`, `host` and `host-root` reach
+  shell start-up files, scripts on `PATH`, `~/.ssh` and git settings. The
+  whole `xdg-config`, `xdg-data` or `~/.local` reaches autostart entries,
+  systemd user units, D-Bus service files, `.desktop` files and
+  `~/.local/bin`. That is equivalent to running code outside the sandbox,
+  as under Flatpak (6.3). The host-escape filter (4.3) does not drop these
+  grants: it drops a grant of one of those directories, not of the base
+  directory that holds it. A read-only
   grant exposes every file in the tree, keys and tokens included. The
   app's sandbox is no stronger than those grants. Without
   `broadGrantsCheck`, an update that adds such a grant to an app you
@@ -1462,6 +1467,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   that makes it writable stops the build again. Where nobody reads the
   build output, such as an unattended upgrade, a failed build keeps the
   old generation running, and you miss the update rather than the grant.
+  The report shows each failing package as `error` with the build's
+  message and keeps its groups, so its `NOTE`, `CHECK` lines and
+  `broadGrants` entry stay listed. An acknowledgement names a Flathub
+  filesystem key: `"xdg-config"` and `"~/.config"` are separate keys, as
+  in Flatpak, and one does not cover or revoke the other.
 - **Recommended.** Narrow an app by revoking each grant that its `NOTE`
   line lists, by name, then add back the directories it needs:
   `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
@@ -1483,7 +1493,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `lib-tests` `broad-grants-check` (a real build of GNOME Text Editor,
   whose app ID the builder takes from its metainfo: unacknowledged it
   fails with both lines, acknowledged by app ID, narrowed or passed
-  through it builds). Unit tests in `lib/tests/test_mkprofile.py`:
+  through it builds; the report keeps its groups next to the error).
+  Unit tests in `lib/tests/test_mkprofile.py`:
   `test_broad_filesystem_grants` (`--nofilesystem=host` leaves `home`,
   `host:reset` drops every grant) and `BroadGrantsCheck`.
 

@@ -976,8 +976,42 @@ class DependencyServices(unittest.TestCase):
             ' "--talk-name=org.example.data.Sources5" ]',
             text,
         )
+        # the line must parse: a package name that is a Nix keyword or has
+        # other characters is quoted, an app ID too
+        for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("a.b", '"org.example.App"')):
+            g["pname"] = pname
+            self.assertIn(f"apps.{attr}.permissions = [", "\n".join(_row_lines(row)), pname)
         g["passthrough"] = "x"
         self.assertNotIn("D-Bus services its profile hides", "\n".join(_row_lines(row)))
+
+    def test_unknown_app_check_key_quoted(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {"appId": "org.flatnix.with", "method": "synthesized", "source": "strict"}
+        row = {"package": "with-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("fake", "fake")):
+            g["pname"] = pname
+            self.assertIn(
+                f"grant permissions with apps.{attr}.permissions or", "\n".join(_row_lines(row))
+            )
+
+    def test_fhs_launcher_error_key_quoted(self):
+        # FHS mode: the `apps.<pname>.enable = false` line must parse
+        from flatnix_mkprofile.wrap import Plan
+
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "launchers.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {"errors": [{"entries": ["x"], "path": "/x", "reason": "r"}], "launchers": []},
+                    f,
+                )
+            for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("fake", "fake")):
+                p = Plan.__new__(Plan)
+                p.pkg = {"name": f"{pname}-1.0", "pname": pname}
+                p.fhs_env = {"launchers": d, "rootfs": "/nix/store/x-rootfs"}
+                with self.assertRaises(W.BuildError) as e:
+                    p.find_fhs_launchers()
+                self.assertIn(f"apps.{attr}.enable = false", str(e.exception))
 
 
 class EolRebaseIdentity(unittest.TestCase):
@@ -3305,14 +3339,18 @@ class BroadGrantsCheck(unittest.TestCase):
     class DB:
         arch = "x86_64"
 
-        def entry(self, app_id):
-            return {"context": {"filesystems": ["home", "xdg-download"], "sockets": ["wayland"]}}
+        def __init__(self, filesystems):
+            self.filesystems = filesystems
 
-    def build(self, check=None, overrides=None, eol=None):
+        def entry(self, app_id):
+            return {"context": {"filesystems": self.filesystems, "sockets": ["wayland"]}}
+
+    def build(self, check=None, overrides=None, eol=None, filesystems=None, pname="fake"):
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         if check is not None:
             p.spec["broadGrantsCheck"] = check
-        p.db = self.DB()
+        p.group_pname = lambda _g: pname
+        p.db = self.DB(filesystems or ["home", "xdg-download"])
         # identified at build time (metainfo), not by a curated alias
         g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": eol}
         p.build_permissions(g)
@@ -3381,7 +3419,7 @@ class BroadGrantsCheck(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(self)
         g.owners = {"/nix/store/0000000000000000000000000000000-other-1.0"}
         p.spec["broadGrantsCheck"] = "error"
-        p.db = self.DB()
+        p.db = self.DB(["home", "xdg-download"])
         g.res = {"matched": True, "method": "desktop", "eolRebasedFrom": None}
         with self.assertRaises(W.BuildError) as e:
             p.build_permissions(g)
@@ -3399,8 +3437,96 @@ class BroadGrantsCheck(unittest.TestCase):
         p.build_permissions(g)
         self.assertEqual(g.broad_grants, [])
 
+    def test_acknowledgements_add_up(self):
+        # the entries of every key that matches the app add up: one grant
+        # acknowledged by app ID, the other by package name
+        acks = {
+            "org.example.Fake": {"acknowledgedBroadGrants": ["home"]},
+            "fake": {"acknowledgedBroadGrants": ["host"]},
+        }
+        self.assertEqual(
+            sorted(self.build("error", acks, filesystems=["home", "host"])), ["home", "host"]
+        )
+        # either one alone leaves the other grant unacknowledged
+        for key, missing in (("org.example.Fake", "host"), ("fake", "home")):
+            msg = self.fails(
+                check="error", overrides={key: acks[key]}, filesystems=["home", "host"]
+            )
+            self.assertIn(f"broad Flathub filesystem grant {missing},", msg)
+
+    def test_every_missing_grant_in_one_error(self):
+        # one rebuild shows every grant to decide on, not one at a time
+        msg = self.fails(check="error", filesystems=["home", "host", "xdg-config"])
+        self.assertIn("broad Flathub filesystem grants home host xdg-config,", msg)
+        self.assertIn(
+            'apps.fake.permissions = [ "--nofilesystem=home" "--nofilesystem=host"'
+            ' "--nofilesystem=xdg-config" ];',
+            msg,
+        )
+        self.assertIn('apps.fake.acknowledgedBroadGrants = [ "home" "host" "xdg-config" ];', msg)
+        # an acknowledged one is left out of the list
+        msg = self.fails(
+            check="error",
+            overrides={"fake": {"acknowledgedBroadGrants": ["host"]}},
+            filesystems=["home", "host"],
+        )
+        self.assertIn("broad Flathub filesystem grant home,", msg)
+        self.assertIn('acknowledgedBroadGrants = [ "home" ];', msg)
+
+    def test_nix_keyword_key_quoted(self):
+        # the suggested lines must parse: a package name that is a Nix
+        # keyword is quoted like one with other characters
+        for pname in ("with", "assert", "inherit", "or", "let", "in", "rec", "if"):
+            msg = self.fails(check="error", pname=pname)
+            self.assertIn(f'apps."{pname}".acknowledgedBroadGrants = [ "home" ];', msg)
+        msg = self.fails(check="error", pname="within")
+        self.assertIn('apps.within.acknowledgedBroadGrants = [ "home" ];', msg)
+
+    def test_report_keeps_classification(self):
+        # the report lists a package whose build the check stops as an
+        # error, and keeps its groups, so that its NOTE and CHECK lines and
+        # its broadGrants entry stay in the report next to the error
+        from flatnix_mkprofile import cli
+
+        def classify(spec, graph=None):
+            if spec.get("other"):
+                raise W.BuildError("some other error")
+            grants = self.build(spec.get("broadGrantsCheck"))
+            group = {
+                "appId": "org.example.Fake",
+                "method": "metainfo",
+                "source": "flathub",
+                "broadGrants": grants,
+                "userHomeGrants": [{"grant": "~/.config/fake", "option": "apps.fake.permissions"}],
+            }
+            return {"decision": "wrapped", "reason": "gui", "groups": [group], "unwrappedBins": []}
+
+        old = cli.classify_spec
+        cli.classify_spec = classify
+        try:
+            row = cli._report_row(
+                {"name": "fake-1.0", "pname": "fake", "spec": {"broadGrantsCheck": "error"}}
+            )
+            other = cli._report_row({"name": "fake-1.0", "pname": "fake", "spec": {"other": 1}})
+        finally:
+            cli.classify_spec = old
+        self.assertEqual(row["decision"], "error")
+        self.assertIn('apps.fake.acknowledgedBroadGrants = [ "home" ];', row["reason"])
+        self.assertEqual(row["classified"], "wrapped")
+        self.assertEqual(row["groups"][0]["broadGrants"], ["home"])
+        text = "\n".join(cli._row_lines(row))
+        self.assertIn("fake-1.0", text.splitlines()[0])
+        self.assertIn("error", text.splitlines()[0])
+        self.assertIn("NOTE: broad Flathub filesystem grant: home;", text)
+        self.assertIn("writable home grant", text)
+        # any other build error: the row as before, without groups
+        self.assertEqual(other["decision"], "error")
+        self.assertEqual(other["groups"], [])
+        self.assertNotIn("classified", other)
+
     def test_invalid_values(self):
-        self.assertIn("broadGrantsCheck", self.fails(check="warn"))
+        msg = self.fails(check="warn")
+        self.assertIn("broadGrantsCheck: 'warn' is not one of off, error", msg)
         msg = self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["xdg-documents"]}})
         self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
         self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["home:create"]}})

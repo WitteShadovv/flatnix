@@ -285,10 +285,13 @@ and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
 
 About a quarter of Flathub's apps have a broad filesystem grant: `home`,
 `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or
-`~/.local`. flatnix applies them as Flatpak does. A writable `home`,
-`host` or `host-root` grant lets the app change your shell start-up files
-and the scripts on your `PATH`, which equals running code outside the
-sandbox ([Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)).
+`~/.local`. flatnix applies them as Flatpak does. Each of them, when
+writable, equals running code outside the sandbox: `home`, `host` and
+`host-root` let the app change your shell start-up files and the scripts
+on your `PATH`, and the whole `xdg-config`, `xdg-data` or `~/.local` lets
+it add autostart entries, systemd user units, `.desktop` files and
+programs in `~/.local/bin`
+([Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)).
 The report marks each such app with
 `NOTE: broad Flathub filesystem grant: <grants>`.
 
@@ -304,7 +307,10 @@ security.flatnix.apps.someapp.permissions = [
 ```
 
 Each grant is revoked on its own: `--nofilesystem=host` removes a `host`
-grant and leaves a separate `home` grant in place. `--nofilesystem=host:reset`
+grant and leaves a separate `home` grant in place. Use the name the `NOTE`
+line gives: `xdg-config` and `~/.config` name the same directory but are
+separate grants, as in Flatpak, so `--nofilesystem=~/.config` leaves an
+`xdg-config` grant in place. `--nofilesystem=host:reset`
 revokes every filesystem grant of the Flathub entry, the narrow ones
 too, so add back everything the app needs and check the report afterwards.
 
@@ -325,12 +331,18 @@ security.flatnix.apps.someapp.acknowledgedBroadGrants = [ "home" ];
 
 `"home"` accepts the grant in any mode. `"home:ro"` accepts only the
 read-only grant, so an update that makes it writable fails the build
-again. A grant you add with `permissions` is not checked, and an app that
-is not wrapped never fails. Without the option, an update of the database
-that adds a broad grant to an app you use passes without notice; with it,
-the build stops. `system.build.flatnixReport` (Home Manager:
+again. An acknowledgement names the grant as the `NOTE` line does:
+`"~/.config"` does not accept an `xdg-config` grant. A grant you add with
+`permissions` is not checked, and an app that is not wrapped never fails.
+Without the option, an update of the database that adds a broad grant to
+an app you use passes without notice; with it, the build stops.
+
+The error lists every unacknowledged grant of one app. A package with
+several apps stops at the first of them, so fix that one and rebuild to
+see the next. `system.build.flatnixReport` (Home Manager:
 `home.flatnixReport`) shows each failing package as `error` with the same
-message, so one report build lists them all. See
+message and keeps the package's apps with their `NOTE` and `CHECK` lines,
+so one report build lists every failing package. See
 [security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
 ## Packages installed through other options

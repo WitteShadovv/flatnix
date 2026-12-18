@@ -347,6 +347,8 @@ The first release (v1). Everything below is new.
   `warnBroadGrants` cannot see, and an update that adds a broad grant
   stops the build. `"home:ro"` acknowledges only the read-only grant.
   An acknowledged grant also drops out of the `warnBroadGrants` warning.
+  The report lists a failing package as `error` and keeps its apps with
+  their `NOTE` and `CHECK` lines.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
   `$XDG_DATA_HOME/flatnix/overrides` at launch.

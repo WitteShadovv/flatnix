@@ -3536,7 +3536,8 @@ let
     # builder resolves gnome-text-editor to it. Unacknowledged, the build
     # stops and names the app and both fixes; acknowledged by app ID,
     # narrowed, or passed through unwrapped, it builds. The report lists
-    # the app as an error with the same message.
+    # the app as an error with the same message and keeps its groups, so
+    # its NOTE line and broadGrants entry stay.
     broad-grants-check =
       let
         te = pkgs.gnome-text-editor;
@@ -3566,6 +3567,9 @@ let
         # passed through: the original package, linked
         test "$(readlink -f ${disabled})" = "$(readlink -f ${te})"
         jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
+        jq -e '.packages[0].classified == "wrapped" and .packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '.broadGrants == [{"package": "${te.name}", "pname": "gnome-text-editor", "appId": "org.gnome.TextEditor", "filesystems": ["host"]}]' ${r}/report.json
+        grep -qF "NOTE: broad Flathub filesystem grant: host;" ${r}/report.txt
         touch $out
       '';
 
