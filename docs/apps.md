@@ -40,10 +40,21 @@ flatnix never turns the option on by itself. Whether an app builds its own
 sandbox is your call, not something flatnix guesses from what a package
 contains.
 
+Every flatnix host allows unprivileged user namespaces: bubblewrap needs
+them, and the NixOS module refuses to build with
+`security.allowUserNamespaces = false` or with `user.max_user_namespaces`
+or `kernel.unprivileged_userns_clone` set to 0. Standalone Home Manager
+cannot check this, but without them no sandbox starts there either. Any
+unsandboxed process of your user, including an unsandboxed browser, can
+already reach this kernel surface. The option does not open it on the
+host. It gives it back to one sandboxed app, so that the app's own sandbox
+can isolate its content processes again. The choice is between that inner
+isolation and more kernel surface for the whole app.
+
 | Your situation | Recommendation |
 |---|---|
-| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird on a single-user desktop that allows unprivileged user namespaces anyway, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
-| You want the smallest kernel attack surface (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
+| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird whose content processes you want isolated again, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
+| You treat the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
 | Your compositor does not support the security context, and you rely on its per-app restrictions | Leave it off, or accept that a compromised browser can claim another identity there. |
 | The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `host`, `host-root`) that you need | Leave it off, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
 | A Chromium-family browser or an Electron app | No. zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
@@ -103,7 +114,9 @@ nor the microphone, add `"--nosocket=pulseaudio"`.
 Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
 `"require"` so that apps refuse to start without the security context.
 With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`.
+`/.flatpak-info`. On a compositor without the protocol, `"auto"` prints a
+warning at launch that names the privileged globals (screen capture,
+clipboard, input injection and similar) the app gets on the raw socket.
 
 ### Gecko's content sandbox
 
@@ -190,9 +203,10 @@ frequent source of local privilege escalation bugs. The mount system calls
 stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
 is not part of this surface.
 
-This is the same surface the browser has on a desktop without any sandbox
-(if your distribution allows unprivileged user namespaces), minus the
-mount calls and the other calls Flatpak's filter blocks. flatnix's
+This is the same surface the browser has on a desktop without any sandbox,
+minus the mount calls and the other calls Flatpak's filter blocks. flatnix
+itself needs unprivileged user namespaces on the host, so every
+unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,
 including the browser process, not only to the content processes. A
 compromised content process first has to get past Gecko's own filter.
@@ -319,7 +333,7 @@ With the option, for Flathub's Firefox:
 
 ```text
 NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot and user/network/IPC namespaces
-CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland /run/.heim_org.h5l.kcm-socket /run/udev:ro xdg-run/speech-dispatcher:ro (docs/apps.md: Firefox-based browsers)
+CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland (only without the security context) (docs/apps.md: Firefox-based browsers)
 ```
 
 How to read the `CHECK`:
@@ -332,14 +346,28 @@ How to read the `CHECK`:
   through which it may reach such a service
   ([Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)).
   The list after `reached through:` names those grants, taken from the
-  profile. `pulseaudio` and `wayland` are the sockets of the table above.
-  Every filesystem grant at `host`, `host-root`, `xdg-run/...` or
-  `/run/...` is listed too, because flatnix cannot tell which socket such a
-  path holds. Firefox's three entries (the Kerberos KCM socket, the udev
-  database, speech-dispatcher) are listed for that reason, not because
-  those services are known to identify clients this way.
-- If the list contains `xdg-run/pipewire-0`, `host` or `host-root`, the
-  PipeWire case applies. That is what the
+  profile:
+  - the `pulseaudio` socket;
+  - the `wayland` socket, shown as `wayland (only without the security
+    context)`. With `wayland.securityContext = "require"` the app never
+    gets the plain compositor socket, so the entry is left out;
+  - filesystem grants that are, or contain, one of these sockets at its
+    default name: `host` and `host-root`, the runtime directory
+    (`xdg-run`, `/run/user/<uid>`, `/run`, `/run/user`), PipeWire's
+    `pipewire-0` and `pipewire-0-manager`, PulseAudio's `pulse/native`
+    (also as `xdg-run/pulse`), a Wayland socket `wayland-*` granted as a
+    path (it bypasses the security context, so it counts in every mode),
+    and a system-wide PulseAudio at `/run/pulse`.
+
+  Other paths in the runtime directory or under `/run` are not listed.
+  Firefox's Flathub profile also grants the Kerberos KCM socket, the udev
+  database and speech-dispatcher; none of them holds such a socket.
+- flatnix only knows the default socket names. If your host moves a
+  socket, for example with `PULSE_SERVER`, a `PIPEWIRE_REMOTE` other than
+  `pipewire-0`, or a `WAYLAND_DISPLAY` not named `wayland-*`, a grant of
+  that path is not recognised. Check such grants yourself.
+- If the list contains `xdg-run/pipewire-0`, the whole runtime directory,
+  `host` or `host-root`, the PipeWire case applies. That is what the
   [recommended configuration](#recommended-configuration) avoids. If it
   contains `wayland`, check that your compositor supports the security
   context.
@@ -588,6 +616,12 @@ inside its own sandbox.
   Here the package's metadata turns the filter on, so the report says
   `CHECK`. `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes
   it.
+- The same `CHECK` appears for any app whose profile turns the filter on,
+  FHS or not, and names the layer that granted it. A nixpkgs package
+  matched to a Flathub entry that declares `multiarch` (Steam, Lutris,
+  RetroArch, PeaZip and others) gets the filter from Flathub, although
+  the nixpkgs build may be 64-bit only
+  ([Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - The package's own bubblewrap options (`extraBwrapArgs`,
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and

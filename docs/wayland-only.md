@@ -572,8 +572,13 @@ wrapper names them.
      `{handled_access_fs: 0, handled_access_net: 0, scoped: S}` (a 24-byte
      attribute);
   3. if the ABI is below 6, or the call fails with `ENOSYS` or
-     `EOPNOTSUPP` (no Landlock, or Landlock not in `lsm=`), log at debug
-     level and continue without it.
+     `EOPNOTSUPP` (no Landlock, or Landlock not in `lsm=`), continue
+     without it. On Linux 6.12 or later (the `uname` release), where
+     upstream Landlock has ABI 6, this is unexpected: the launcher warns at each
+     launch and names the cause from the errno (`EOPNOTSUPP`: built in
+     but not in `lsm=`; `ENOSYS`: not compiled in, or a seccomp filter
+     blocks the syscalls). On older kernels it logs at debug level only,
+     because running without Landlock there is Flatpak's behaviour.
 * In the child, after `setpgid`/`tcsetpgrp` and before `execve(bwrap)`:
   `prctl(PR_SET_NO_NEW_PRIVS, 1)`, then `landlock_restrict_self(fd, 0)`.
   If that fails (for example `E2BIG`, the 16-layer nesting limit), the
@@ -642,13 +647,18 @@ The option is an enum like `wayland.securityContext`, not a boolean,
 because `require` lets a user insist on the guarantee that makes
 `wayland-preferred` effective for network apps.
 
-* `auto` applies Landlock when the kernel supports it and logs at debug
-  level when it does not. The launcher warns when X11 is withheld from a
-  network app, and `auto` acts as `require` under `x11 = "deny"` with the
-  network (§8.7).
+* `auto` applies Landlock when the kernel supports it. When it does not,
+  the launcher logs at debug level on kernels older than 6.12 and warns,
+  naming the cause, on 6.12 or later (§3.2). It also warns when X11 is
+  withheld from a network app, and `auto` acts as `require` under
+  `x11 = "deny"` with the network (§8.7).
 * `require` refuses to start (exit 126) when the ABI is below 6 or bwrap
   is setuid.
-* `off` is for an app that needs host abstract sockets (§3.5).
+* `off` is for an app that needs host abstract sockets (§3.5). It does
+  not warn about the missing Landlock (only a setuid `bwrap` still warns).
+
+To check that Landlock is in use, `FLATNIX_DEBUG=1 <app>` prints
+`landlock: ABI N, scoped ...`, and the dry run shows the plan.
 
 The profile carries `options.landlock`.
 
@@ -829,10 +839,11 @@ cookie, `DISPLAY` set), with test apps built with `replacePermissions`:
    and the report has a `CHECK`;
 8. TCP X displays: §8.8.
 
-**VM `vm-landlock-unavailable`** boots with `security.lsm` without
-`landlock`. Apps start, the debug log says "Landlock unavailable", and
-`landlock = "require"` and an `x11 = "deny"` app with the network exit
-126.
+**VM `vm-landlock-unavailable`** boots the 6.12 or later test kernel with
+`security.lsm` without `landlock`. Apps start, each launch warns "not
+using Landlock" and names `lsm=` (an app with `landlock = "off"` does
+not), and `landlock = "require"` and an `x11 = "deny"` app with the
+network exit 126 with an error that names the same cause.
 
 **Regression:** every VM test runs with Landlock on by default:
 `vm-sockets` (PulseAudio, PipeWire, X11 cookie, a11y), `vm-process`
@@ -872,9 +883,12 @@ portal). `vm-landlock` tests exactly that (§6, item 4).
 
 `runtimeOverrides` files can grant, unlike Flatpak and Flatseal override
 files, which are restricted to narrowing. The launcher therefore applies
-the X11 policy again after all overrides (`Context::apply_x11_policy`) and
-writes `/.flatpak-info` from that context. The profile itself is still
-refused when it contradicts its policy.
+the X11 policy again after the runtime overrides, before the Flatpak
+override files, and once more after them (`Context::apply_x11_policy`),
+and writes `/.flatpak-info` from that context. The Flatpak override files
+narrow the context the policy produced, so removing `wayland` there cannot
+turn the resulting `fallback-x11` back into `x11`. The profile itself is
+still refused when it contradicts its policy.
 
 ### 8.3 The `policy:x11=<mode>` layer
 
