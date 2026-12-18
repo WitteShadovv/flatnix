@@ -9,10 +9,15 @@
   defaultShell ? null, # security.flatnix.cliShell.default
   glue, # ./wrap.nix
   nixPackage,
-  # NixOS: nix.settings.trusted-users; null (Home Manager) = unknown
+  # NixOS: the trusted users of nix.settings and nix.extraOptions; null
+  # (Home Manager) = unknown
   trustedUsers ? null,
-  # NixOS: nix.settings.sandbox; null (Home Manager) = unknown
+  # NixOS: the sandbox setting of nix.settings and nix.extraOptions; null
+  # (Home Manager) = unknown
   nixSandbox ? null,
+  # NixOS: what of the Nix configuration was not inspected (the include
+  # lines of nix.extraOptions)
+  nixConfigUninspected ? [ ],
 }:
 let
   entries = lib.filterAttrs (_: e: e.enable) cli;
@@ -40,6 +45,7 @@ let
         inheritPath
         nixStore
         allowNixDaemon
+        nixDaemonTrust
         allowSshAgent
         allowUserNamespaces
         permissions
@@ -79,6 +85,10 @@ let
     e: lib.subtractLists (e.protectHostExecuted ++ e.projectReadOnly) hostExecutedDefault;
 
   daemonEntries = lib.attrNames (lib.filterAttrs (_: e: e.allowNixDaemon) entries);
+  # with the user's own trust (the others go through the untrusted proxy)
+  inheritEntries = lib.attrNames (
+    lib.filterAttrs (_: e: e.allowNixDaemon && e.nixDaemonTrust == "inherit") entries
+  );
   offlineDaemon = lib.attrNames (lib.filterAttrs (_: e: e.allowNixDaemon && !e.network) entries);
   nonRootTrusted = if trustedUsers == null then [ ] else lib.filter (u: u != "root") trustedUsers;
 
@@ -90,7 +100,14 @@ let
     ++
       lib.optional (e.network && landlockOf e == "off")
         "CHECK: landlock = off with the network (host abstract sockets, the X server's among them, are reachable)"
-    ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
+    ++ lib.optional e.allowNixDaemon (
+      if e.nixDaemonTrust == "inherit" then
+        "CHECK: nix-daemon with your own Nix trust"
+      else
+        # the build keeps the direct socket when the entry's Nix cannot
+        # run the untrusted proxy (docs/cli-sandbox.md 5.9)
+        "CHECK: nix-daemon (untrusted client if Nix supports it)"
+    )
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
     ++ lib.optional (
       (if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring) == "deny"
@@ -193,11 +210,21 @@ in
       __noChroot), i.e. run code as a build user that reads world-readable host
       files and reaches host sockets. Set nix.settings.sandbox = true.
     ''
-    ++ lib.optional (daemonEntries != [ ] && (trustedUsers == null || nonRootTrusted != [ ])) ''
-      security.flatnix.cli: with allowNixDaemon, a user listed in
-      nix.settings.trusted-users${
-        lib.optionalString (nonRootTrusted != [ ]) " (here: ${lib.concatStringsSep ", " nonRootTrusted})"
-      } gives the tool root-equivalent access (a trusted client can turn off the build
-      sandbox and add substituters). Run such tools as a user that is not trusted.
+    ++ lib.optional (inheritEntries != [ ] && nonRootTrusted != [ ]) ''
+      security.flatnix.cli: ${lib.concatStringsSep ", " inheritEntries} use the Nix daemon
+      with nixDaemonTrust = "inherit": a user in trusted-users
+      (here: ${lib.concatStringsSep ", " nonRootTrusted}) gives the tool root-equivalent
+      access (a trusted client can turn off the build sandbox and add substituters).
+      Keep the default nixDaemonTrust = "untrusted", or run such tools as a user that
+      is not trusted.
+    ''
+    ++ lib.optional (daemonEntries != [ ] && nixConfigUninspected != [ ]) ''
+      security.flatnix.cli: ${lib.concatStringsSep ", " daemonEntries} can use the Nix
+      daemon, and nix.extraOptions includes other files (${lib.concatStringsSep ", " nixConfigUninspected}),
+      which are not inspected for trusted-users and sandbox. A sandbox setting there
+      applies to every entry: check it yourself. trusted-users matters only where the
+      tool reaches the host's socket directly (nixDaemonTrust = "inherit", or a Nix
+      that cannot run the untrusted proxy); there the launcher asks the daemon at
+      each launch whether the tool is a trusted client and warns if it is.
     '';
 }

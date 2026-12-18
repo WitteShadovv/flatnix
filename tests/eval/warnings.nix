@@ -56,6 +56,58 @@ let
     '';
   };
 
+  # A package that opts itself out of sandboxing (passthru.flatnixSkip,
+  # security-tradeoffs.md 5.6). flatnix's own packages (the `flatpak`
+  # shim, flatnix-migrate, the `flatnix` command) do so too: the base
+  # system and the Home Manager stub install them and have no warning.
+  optOut = pkgs.runCommand "flatnix-eval-optout-1.0" { passthru.flatnixSkip = true; } "mkdir $out";
+  optOutInfix = "(`passthru.flatnixSkip`)";
+  # Packages that say they are flatnix wrappers (flatnixWrapped) that the
+  # configuration did not make; one that also opts out names itself in the
+  # warning, never its claimed `unwrapped`.
+  claimed = pkgs.runCommand "flatnix-eval-claimed-1.0" {
+    passthru = {
+      flatnixWrapped = true;
+      unwrapped = pkgs.hello;
+    };
+  } "mkdir $out";
+  claimedInfix = "(`flatnixWrapped`)";
+  skipClaim = pkgs.runCommand "flatnix-eval-skipclaim-1.0" {
+    passthru = {
+      flatnixSkip = true;
+      flatnixWrapped = true;
+      unwrapped = pkgs.hello;
+    };
+  } "mkdir $out";
+  # Opt-outs with forged wrapper attributes count as no wrapper anywhere:
+  # not in the permissions manifest (flatnixCli: not a cli sandbox of the
+  # module) and not as the wrapper of `calc` for the raw-reference warning.
+  forgedCli = pkgs.runCommand "flatnix-eval-forgedcli-1.0" {
+    passthru = {
+      flatnixSkip = true;
+      flatnixWrapped = true;
+      flatnixCli.name = "forgedcli";
+      unwrapped = pkgs.hello;
+    };
+  } "mkdir $out";
+  forgedCalc = pkgs.runCommand "flatnix-eval-forgedcalc-1.0" {
+    passthru = {
+      flatnixSkip = true;
+      flatnixWrapped = true;
+      unwrapped = calc;
+    };
+  } "mkdir $out";
+  forgedSys = on {
+    environment.systemPackages = [
+      forgedCli
+      forgedCalc
+    ];
+    systemd.user.services.calc.serviceConfig.ExecStart = calcExec;
+  };
+  outPathOf = p: builtins.unsafeDiscardStringContext p.outPath;
+  reportEntry =
+    sys: n: lib.findFirst (e: e.pname == n) null sys.config.system.build.flatnixReport.flatnix.report;
+
   # [ name, module with the trigger, module without it, warning infix ]
   cases = [
     [
@@ -347,6 +399,77 @@ let
       { }
       ''`defaultPolicy = "unsandboxed"`''
     ]
+    [
+      "package opts itself out (flatnixSkip)"
+      { environment.systemPackages = [ optOut ]; }
+      {
+        environment.systemPackages = [ optOut ];
+        security.flatnix.exclude = [ "flatnix-eval-optout" ];
+      }
+      optOutInfix
+    ]
+    [
+      "D-Bus service package opts itself out (flatnixSkip)"
+      { services.dbus.packages = [ optOut ]; }
+      {
+        services.dbus.packages = [ optOut ];
+        security.flatnix.exclude = [ "flatnix-eval-optout" ];
+      }
+      optOutInfix
+    ]
+    [
+      "unit package opts itself out (flatnixSkip)"
+      { systemd.packages = [ optOut ]; }
+      {
+        systemd.packages = [ optOut ];
+        security.flatnix.exclude = [ "flatnix-eval-optout" ];
+      }
+      optOutInfix
+    ]
+    [
+      "opt-out with forged wrapper attributes is named itself"
+      { environment.systemPackages = [ skipClaim ]; }
+      {
+        environment.systemPackages = [ skipClaim ];
+        security.flatnix.exclude = [ "flatnix-eval-skipclaim" ];
+      }
+      "flatnix-eval-skipclaim"
+    ]
+    [
+      "package claims to be a wrapper"
+      { environment.systemPackages = [ claimed ]; }
+      {
+        environment.systemPackages = [ claimed ];
+        security.flatnix.exclude = [ "flatnix-eval-claimed" ];
+      }
+      claimedInfix
+    ]
+    [
+      "D-Bus service package claims to be a wrapper"
+      { services.dbus.packages = [ claimed ]; }
+      {
+        services.dbus.packages = [ claimed ];
+        security.flatnix.extraPackagesToWrap = [ claimed ];
+      }
+      claimedInfix
+    ]
+    [
+      "user package opts itself out (flatnixSkip)"
+      {
+        users.users.alice = {
+          isNormalUser = true;
+          packages = [ optOut ];
+        };
+      }
+      {
+        users.users.alice = {
+          isNormalUser = true;
+          packages = [ optOut ];
+        };
+        security.flatnix.exclude = [ optOut ];
+      }
+      optOutInfix
+    ]
   ]
   ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 [
     "32-bit FHS without enable32Bit"
@@ -494,6 +617,21 @@ let
       { security.flatnix.defaultPolicy = "unsandboxed"; }
       ''`defaultPolicy = "unsandboxed"`''
     ]
+    [
+      "package opts itself out (flatnixSkip)"
+      { home.packages = [ optOut ]; }
+      optOutInfix
+    ]
+    [
+      "opt-out with forged wrapper attributes is named itself"
+      { home.packages = [ skipClaim ]; }
+      "flatnix-eval-skipclaim"
+    ]
+    [
+      "package claims to be a wrapper"
+      { home.packages = [ claimed ]; }
+      claimedInfix
+    ]
   ];
   hmResults = map (c: {
     name = builtins.head c;
@@ -518,6 +656,16 @@ let
       }
     )
   );
+  hmOptOutExcluded = count optOutInfix (hm {
+    home.packages = [ optOut ];
+    security.flatnix.exclude = [ "flatnix-eval-optout" ];
+  });
+  # the report flags the opt-out, not flatnix's own packages
+  optOutSys = on { environment.systemPackages = [ optOut ]; };
+  optOutReport = optOutSys.config.system.build.flatnixReport.flatnix.report;
+  ownOptOuts = lib.filter (
+    e: e.evalReason == "flatnixSkip" && e.pname != "flatnix-eval-optout"
+  ) optOutReport;
   json = builtins.toJSON;
 
   # ------------------------------------------------------- FHS mode off
@@ -624,6 +772,20 @@ in
       "eval-warnings: NixOS: a variable reported under the files made from it";
     assert lib.assertMsg (hmWrong == [ ]) "eval-warnings: Home Manager stub: ${json hmWrong}";
     assert lib.assertMsg (hmQuiet == [ ]) "eval-warnings: Home Manager stub: ${toString hmQuiet}";
+    assert lib.assertMsg (
+      hmOptOutExcluded == 0
+    ) "eval-warnings: Home Manager stub: exclude does not acknowledge a flatnixSkip package";
+    assert lib.assertMsg (
+      (reportEntry optOutSys "flatnix-eval-optout").selfOptOut or false
+      && ownOptOuts != [ ]
+      && lib.all (e: !(e.selfOptOut or true)) ownOptOuts
+    ) "eval-warnings: the report does not flag exactly the package that opts itself out";
+    assert lib.assertMsg (
+      !(lib.hasInfix (outPathOf forgedCli) forgedSys.config.system.build.flatnixPermissions.roots)
+    ) "eval-warnings: an opt-out with forged flatnixCli/flatnixWrapped is in the permissions manifest";
+    assert lib.assertMsg (
+      count "-> flameshot" forgedSys.config.warnings == 0
+    ) "eval-warnings: an opt-out with a forged `unwrapped` counts as a wrapper of it";
     assert lib.assertMsg (
       !isWrapped (boxes { })
       && isWrapped (boxes {

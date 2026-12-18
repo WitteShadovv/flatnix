@@ -1150,6 +1150,8 @@ mod tests {
             session_bus: false,
             nix_store: "closure".into(),
             nix_daemon: false,
+            nix_daemon_trust: None,
+            nix_daemon_proxy: None,
             user_namespaces: false,
             inherit_path: false,
             shell: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-bash/bin/bash".into(), // pragma: allowlist secret

@@ -81,6 +81,8 @@ let
     };
   };
 
+  fakeHmPath = pkgs.runCommand "home-manager-path" { } "mkdir $out";
+
   nixos = nixpkgs.lib.nixosSystem {
     modules = [
       (import ./shared-pkgs.nix pkgs)
@@ -96,6 +98,8 @@ let
           config.common.default = "gtk";
         };
         users.users.alice.isNormalUser = true;
+        # named like Home Manager's environment, but not home.path
+        users.users.alice.packages = [ fakeHmPath ];
         security.flatnix.enable = true;
         # inherited by the Home Manager module
         security.flatnix.desktopComponents = "report-only";
@@ -145,7 +149,13 @@ in
       cfg = nixos.config;
       hm = cfg.home-manager.users.alice;
       userPkgs = cfg.users.users.alice.packages;
-      hmPath = lib.findFirst (p: lib.getName p == "home-manager-path") null userPkgs;
+      named =
+        w:
+        lib.findFirst (
+          p: lib.getName p == "home-manager-path" && (p.flatnixWrapped or false) == w
+        ) null userPkgs;
+      hmPath = named false;
+      forgedHmPath = named true;
     in
     assert checkWrapped "eval-home-manager-nixos" hm.home.packages;
     # the injected module inherits the NixOS settings
@@ -161,6 +171,10 @@ in
     assert lib.assertMsg (
       hmPath.drvPath == hm.home.path.drvPath
     ) "eval-home-manager-nixos: users.users.alice.packages holds a modified home-manager-path";
+    # Home Manager's environment is recognised by store path, not by name
+    assert lib.assertMsg (
+      forgedHmPath != null && forgedHmPath.unwrapped.drvPath == fakeHmPath.drvPath
+    ) "eval-home-manager-nixos: a package named home-manager-path is not wrapped";
     assert lib.assertMsg (
       cfg.warnings == [ ]
     ) "eval-home-manager-nixos: NixOS warnings: ${toString cfg.warnings}";

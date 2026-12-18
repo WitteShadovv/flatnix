@@ -661,6 +661,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             cleanup: Vec::new(),
             spare_outer: true,
             landlock,
+            nix_proxy: None,
             watch: None,
         }),
         Some(rec),

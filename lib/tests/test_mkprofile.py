@@ -1727,6 +1727,74 @@ class EnvAndPaths(unittest.TestCase):
         txt, _rep = run({"landlockOldKernel": "6.6.164"})
         self.assertEqual(txt.splitlines()[1:2], [""], txt)
 
+    def test_package_opt_outs_report(self):
+        """security-tradeoffs.md 5.1, 5.6: what a package's own attributes
+        leave unsandboxed is marked CHECK. A package that opts itself out
+        (passthru.flatnixSkip) gets a CHECK on its row unless the modules
+        mark it as acknowledged (exclude) or as flatnix's own
+        (selfOptOut false); the desktop components section header starts
+        with CHECK."""
+        from unittest import mock
+
+        from flatnix_mkprofile import cli as CLI
+
+        def run(entries, rows=None):
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "out")
+                attrs = os.path.join(d, "attrs.json")
+                flatnix = {"report": entries, "spawn": None, "database": None, "sections": []}
+                with open(attrs, "w", encoding="utf-8") as f:
+                    json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+                old = os.environ.get("NIX_ATTRS_JSON_FILE")
+                os.environ["NIX_ATTRS_JSON_FILE"] = attrs
+                try:
+                    if rows is None:
+                        CLI.cmd_report([])
+                    else:
+                        with mock.patch.object(CLI, "_report_row", side_effect=rows):
+                            CLI.cmd_report([])
+                finally:
+                    if old is None:
+                        del os.environ["NIX_ATTRS_JSON_FILE"]
+                    else:
+                        os.environ["NIX_ATTRS_JSON_FILE"] = old
+                with open(os.path.join(out, "report.txt"), encoding="utf-8") as f:
+                    return f.read()
+
+        def skip(name, opt_out):
+            e = {"name": name, "pname": name.rsplit("-", 1)[0], "evalReason": "flatnixSkip"}
+            e["spec"] = None
+            if opt_out is not None:
+                e["selfOptOut"] = opt_out
+            return e
+
+        check = (
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
+            " list it in exclude to acknowledge)"
+        )
+        txt = run([skip("evil-1.0", True), skip("flatnix-migrate-1", False), skip("old-2", None)])
+        lines = txt.splitlines()
+        i = next(n for n, x in enumerate(lines) if x.startswith("evil-1.0 "))
+        self.assertEqual(lines[i + 1], check, txt)
+        self.assertEqual(txt.count("opts itself out"), 1, txt)
+
+        comp = {
+            "package": "fake-bar-1.0",
+            "pname": "fake-bar",
+            "decision": "passthrough",
+            "reason": "desktop-component",
+            "groups": [],
+            "unwrappedBins": [],
+            "unsandboxedGui": [],
+            "chromiumSandbox": [],
+            "desktopComponents": [{"owner": "fake-bar-1.0", "evidence": ["layer-shell"]}],
+            "desktopComponentsMode": "unsandboxed",
+        }
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[comp])
+        head = [x for x in txt.splitlines() if "Unsandboxed: desktop components" in x]
+        self.assertEqual(len(head), 1, txt)
+        self.assertTrue(head[0].startswith("CHECK: Unsandboxed: desktop components ("), head)
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;
@@ -4731,6 +4799,142 @@ class CliWrapper(unittest.TestCase):
             WC.plan(*self.full_spec(binds=[dict(b, mode="ro", readOnly=["hooks"])]))
 
 
+class NixDaemonTrust(unittest.TestCase):
+    """allowNixDaemon (docs/cli-sandbox.md 5.9): the launcher starts an
+    untrusted proxy (`nix daemon --force-untrusted`) when the entry's Nix
+    passes the build-time probe; `nixDaemonTrust = "inherit"` or a Nix
+    without the feature keep the direct socket."""
+
+    NIX = "/nix/store/" + "1" * 32 + "-nix-2.35.6/bin/nix"
+
+    @staticmethod
+    def reply(minor=38, version=b"2.35.6", trust=2):
+        import struct
+
+        out = struct.pack("<QQ", 0x6478696F, (1 << 8) | minor)
+        if minor >= 33:
+            out += struct.pack("<Q", len(version)) + version + b"\0" * (-len(version) % 8)
+        if minor >= 35:
+            out += struct.pack("<Q", trust)
+        return out + struct.pack("<Q", 0x616C7473)
+
+    def plan_cli(self, probe_result=True, **cli):
+        calls = []
+
+        def probe(nix):
+            calls.append(nix)
+            return probe_result, "probe said so"
+
+        spec, graph = CliWrapper().full_spec(**cli)
+        res = WC.plan(spec, graph, nix_probe=probe)
+        return res["profile"]["cli"], calls
+
+    def test_proxy_when_the_probe_passes(self):
+        cli, calls = self.plan_cli(True, allowNixDaemon=True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [self.NIX])
+        self.assertEqual(cli["nixDaemonTrust"], "untrusted")
+        self.assertEqual(cli["nixDaemonProxy"], self.NIX)
+
+    def test_direct_socket_when_the_probe_fails(self):
+        cli, calls = self.plan_cli(False, allowNixDaemon=True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [self.NIX])
+        self.assertEqual(cli["nixDaemonTrust"], "untrusted")
+        self.assertNotIn("nixDaemonProxy", cli)
+
+    def test_inherit_and_no_daemon_never_probe(self):
+        cli, calls = self.plan_cli(
+            True, allowNixDaemon=True, nixDaemonNix=self.NIX, nixDaemonTrust="inherit"
+        )
+        self.assertEqual((calls, cli["nixDaemonTrust"]), ([], "inherit"))
+        self.assertNotIn("nixDaemonProxy", cli)
+        cli, calls = self.plan_cli(True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [])
+        self.assertNotIn("nixDaemonProxy", cli)
+        self.assertNotIn("nixDaemonTrust", cli)
+        # without a Nix package (lib.wrapCli without nixPackage)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli, calls = self.plan_cli(True, allowNixDaemon=True)
+        self.assertEqual(calls, [])
+        self.assertNotIn("nixDaemonProxy", cli)
+        # the build log says why the sandbox gets the direct socket
+        self.assertIn("no Nix package", out.getvalue())
+        self.assertIn("daemon socket directly", out.getvalue())
+        with self.assertRaises(W.BuildError):
+            self.plan_cli(True, allowNixDaemon=True, nixDaemonTrust="trusted")
+
+    def test_parse_hello(self):
+        self.assertEqual(WC.parse_hello(self.reply(trust=2)), ("2.35.6", 2))
+        self.assertEqual(WC.parse_hello(self.reply(trust=1)), ("2.35.6", 1))
+        self.assertEqual(WC.parse_hello(self.reply(minor=34)), ("2.35.6", 0))
+        for bad in (b"", b"\0" * 16, self.reply()[:20], self.reply(trust=5)):
+            with self.assertRaises(ValueError):
+                WC.parse_hello(bad)
+
+    def fake_nix(self, d, reply, code=0, then=""):
+        p = os.path.join(d, "nix")
+        with open(p, "w") as f:
+            f.write(
+                f"#!{sys.executable} -I\n"
+                "import os, signal, sys, time\n"
+                "sys.stdin.buffer.read(32)\n"
+                "open(sys.argv[0] + '.args', 'w').write(repr(sys.argv[1:]))\n"
+                "open(sys.argv[0] + '.env', 'w').write(repr(dict(os.environ)))\n"
+                f"sys.stdout.buffer.write({reply!r})\n"
+                "sys.stdout.buffer.flush()\n"
+                f"{then}\n"
+                f"sys.exit({code})\n"
+            )
+        os.chmod(p, 0o755)
+        return p
+
+    def test_probe_runs_the_handshake_against_nix(self):
+        with tempfile.TemporaryDirectory() as d:
+            nix = self.fake_nix(d, self.reply(trust=2))
+            ok, why = WC.probe_force_untrusted(nix)
+            self.assertTrue(ok, why)
+            with open(nix + ".args") as f:
+                args = f.read()
+            for a in ("daemon-trust-override", "'--stdio'", "'--force-untrusted'", "dummy://"):
+                self.assertIn(a, args)
+            # no configuration of the user's
+            with open(nix + ".env") as f:
+                env = eval(f.read())
+            self.assertEqual(env.get("NIX_USER_CONF_FILES"), "")
+            self.assertNotIn("NIX_CONFIG", env)
+            # a daemon that trusts us anyway, garbage, or a refusal
+            for reply, code in ((self.reply(trust=1), 0), (b"error", 1), (b"", 1)):
+                ok, why = WC.probe_force_untrusted(self.fake_nix(d, reply, code))
+                self.assertFalse(ok, (reply, why))
+
+    def test_a_probe_that_hangs_or_crashes_fails_the_build(self):
+        # Only a Nix that refuses the command (an exit status) means the
+        # feature is missing. A probe that hangs (a loaded builder) or dies
+        # of a signal says nothing about the feature: the build fails
+        # rather than store the direct socket for good.
+        with tempfile.TemporaryDirectory() as d:
+            hang = self.fake_nix(d, b"", then="time.sleep(60)")
+            with self.assertRaisesRegex(W.BuildError, "did not answer"):
+                WC.probe_force_untrusted(hang, timeout=0.5)
+            crash = self.fake_nix(d, b"", then="os.kill(os.getpid(), signal.SIGSEGV)")
+            with self.assertRaisesRegex(W.BuildError, "signal"):
+                WC.probe_force_untrusted(crash)
+            # a Nix that cannot run on the build machine (a cross build,
+            # a missing or foreign binary) says nothing about the feature
+            with self.assertRaisesRegex(W.BuildError, "cannot run"):
+                WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            foreign = os.path.join(d, "foreign")
+            with open(foreign, "wb") as f:
+                f.write(b"\x7fELF\x02\x01\x01" + b"\0" * 57)
+            os.chmod(foreign, 0o755)
+            with self.assertRaisesRegex(W.BuildError, "cannot run"):
+                WC.probe_force_untrusted(foreign)
+            # through the planner as well: no profile, the error
+            with self.assertRaises(W.BuildError):
+                spec, graph = CliWrapper().full_spec(allowNixDaemon=True, nixDaemonNix=crash)
+                WC.plan(spec, graph)
+
+
 def _elf64(rodata=b"", other=b"", dynsym=None):
     """A minimal little-endian ELF64 image with section headers: [null,
     .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],
@@ -6010,7 +6214,7 @@ class ExportPlan(unittest.TestCase):
         p.orig = {"out": self.pkg}
         p.markers, p.components, p.excludes = {}, {}, {}
         p.user_excludes = set()
-        p._verified = {(self.other,): False}
+        p._verified = {(self.other,): (False, set())}
         p.writes, p.removes, p.exports = {}, {}, []
         p.launcher = "/run/flatnix-run"
         p.bin_index = {}
@@ -6855,6 +7059,166 @@ class LaunchDiscovery(unittest.TestCase):
 
     def dropped(self, g):
         return {d["value"]: d["reason"] for d in g.dropped}
+
+
+class ForeignWrappers(unittest.TestCase):
+    """security-tradeoffs.md 5.6: evaluation leaves alone the wrappers that
+    its own settings made, so every flatnix wrapper the builder passes
+    through was made elsewhere or forged: its own files decide its sandbox.
+    The builder cannot tell a forged wrapper from a real one (it checks only
+    the shape of the files), so it marks each such pass-through in the
+    manifest and the report (`foreignWrappers`, CHECK), and
+    extraPackagesToWrap wraps it."""
+
+    OWN = "/nix/store/" + "f" * 32 + "-flatnix-run-1.0/bin/flatnix-run"
+    FAKE = "/nix/store/" + "g" * 32 + "-flatnix-run-9.9/bin/flatnix-run"
+    SH = "/nix/store/" + "h" * 32 + "-bash-5.2/bin/sh"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name) + "/store"
+        self._old_store = W.STORE
+        W.STORE = self.store
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def root(self, h, name):
+        r = self.store + "/" + h * 32 + "-" + name
+        os.makedirs(r)
+        return r
+
+    @staticmethod
+    def put(root, rel, text, mode=0o644):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def marker(self, root, app_id):
+        self.put(
+            root,
+            W.MANIFEST_REL,
+            json.dumps({"decision": "wrapped", "groups": [{"appId": app_id}]}),
+        )
+
+    def wrapper(self, h, name, launcher, app_id, prog):
+        """A package shaped like a flatnix wrapper whose launch script and
+        desktop entry start `launcher`."""
+        r = self.root(h, name)
+        self.marker(r, app_id)
+        cmd = f"{launcher} --profile /dev/null -- {r}/libexec/{prog}"
+        self.put(r, "bin/" + prog, f'#!{self.SH}\nexec {cmd} "$@"\n', 0o755)
+        self.put(r, f"libexec/{prog}", "#!/bin/sh\n", 0o755)
+        self.put(
+            r,
+            f"share/applications/{app_id}.desktop",
+            f"[Desktop Entry]\nType=Application\nName={prog}\nExec={cmd} %f\n",
+        )
+        return r
+
+    def app(self, h, name, app_id, prog):
+        """An unwrapped app with a launch entry."""
+        r = self.root(h, name)
+        self.put(r, "bin/" + prog, "#!/bin/sh\n", 0o755)
+        self.put(
+            r,
+            f"share/applications/{app_id}.desktop",
+            f"[Desktop Entry]\nType=Application\nName={prog}\nExec={prog} %f\n",
+        )
+        return r
+
+    def spec(self, root, force=False):
+        return {
+            "package": {"name": W.store_name(root), "outputs": {"out": root}},
+            "launcher": self.OWN,
+            "db": {},
+            "data": {},
+            "force": force,
+            "profileDefaults": {},
+        }
+
+    def classify(self, root, force=False):
+        from flatnix_mkprofile.cli import classify_spec
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            return classify_spec(self.spec(root, force))
+
+    def test_forged_launcher(self):
+        # no passthru attribute: only the build-time marker and a program
+        # named flatnix-run that is not this configuration's launcher
+        evil = self.wrapper("a", "evil-app-1.0", self.FAKE, "io.example.Evil", "evil")
+        m = self.classify(evil)
+        self.assertEqual((m["decision"], m["reason"]), ("passthrough", "already-wrapped"))
+        self.assertEqual(m["foreignWrappers"], ["evil-app-1.0"])
+        m = self.classify(evil, force=True)
+        self.assertEqual(m["decision"], "wrapped")
+        self.assertEqual(m["foreignWrappers"], [])
+
+    def test_marker_with_a_member_entry(self):
+        # the marker and a desktop entry linked from an unwrapped package:
+        # the wrapper check does not look at entries that are not the
+        # package's own files
+        member = self.app("b", "probemember-1.0", "io.example.ProbeMember", "probemember")
+        p = self.root("a", "probe-1.0")
+        self.marker(p, "io.example.ProbeMember")
+        rel = "share/applications/io.example.ProbeMember.desktop"
+        os.makedirs(os.path.join(p, "share/applications"))
+        os.symlink(os.path.join(member, rel), os.path.join(p, rel))
+        m = self.classify(p)
+        self.assertEqual((m["decision"], m["reason"]), ("passthrough", "already-wrapped"))
+        self.assertEqual(m["foreignWrappers"], ["probe-1.0"])
+        m = self.classify(p, force=True)
+        self.assertEqual(m["decision"], "wrapped")
+        # without the marker it is wrapped anyway (the control)
+        os.unlink(os.path.join(p, W.MANIFEST_REL))
+        self.assertEqual(self.classify(p)["decision"], "wrapped")
+
+    def test_wrapper_members(self):
+        # an entry of another package that is shaped like a wrapper: one
+        # whose launcher is not this configuration's is marked; one that
+        # starts this configuration's launcher is not
+        fake = self.wrapper("b", "fake-1.0", self.FAKE, "io.example.Fake", "fake")
+        own = self.wrapper("c", "own-1.0", self.OWN, "io.example.Own", "own")
+        for member, app_id, marked in (
+            (fake, "io.example.Fake", True),
+            (own, "io.example.Own", False),
+        ):
+            agg = self.root("a" if marked else "d", f"bundle-{app_id}-1.0")
+            rel = f"share/applications/{app_id}.desktop"
+            os.makedirs(os.path.join(agg, "share/applications"))
+            os.symlink(os.path.join(member, rel), os.path.join(agg, rel))
+            m = self.classify(agg)
+            self.assertEqual(m["decision"], "passthrough", app_id)
+            self.assertEqual(m["foreignWrappers"], [W.store_name(member)] if marked else [])
+            if marked:
+                m = self.classify(agg, force=True)
+                self.assertEqual(m["decision"], "wrapped")
+
+    def test_report(self):
+        from flatnix_mkprofile import cli as CLI
+
+        evil = self.wrapper("a", "evil-app-1.0", self.FAKE, "io.example.Evil", "evil")
+        with contextlib.redirect_stderr(io.StringIO()):
+            row = CLI._report_row({"name": "evil-app-1.0", "spec": self.spec(evil)})
+        self.assertEqual(row["foreignWrappers"], ["evil-app-1.0"])
+        lines = CLI._row_lines(row)
+        self.assertEqual(
+            lines[1],
+            "    (CHECK: passed through as a flatnix wrapper that this configuration did"
+            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " exclude acknowledges it)",
+        )
+        row = dict(row, package="bundle-1.0", reason="no-gui-entry")
+        self.assertEqual(
+            CLI._row_lines(row)[1],
+            "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
+            " make: evil-app-1.0; their own files decide their sandbox;"
+            " extraPackagesToWrap wraps them)",
+        )
 
 
 if __name__ == "__main__":
