@@ -1245,8 +1245,9 @@ Library: `wrapCli { package ? null; name; programs ? null; ... }` in
 NixOS adds the wrapper derivations and `flatnix-shell` to
 `environment.systemPackages`; Home Manager adds them to `home.packages`.
 The wrappers have `lib.hiPrio`, so they shadow an unwrapped copy of the
-same package elsewhere in the same profile. They carry `flatnixWrapped =
-true`, so the GUI hook leaves them alone. `exclude`, the built-in excludes
+same package elsewhere in the same profile. The GUI hook leaves them
+alone: the module passes their store paths to it (the `flatnixWrapped`
+attribute alone would not count, security-tradeoffs.md 5.6). `exclude`, the built-in excludes
 and `apps.*` do not apply to CLI sandboxes.
 
 Priority only decides inside one profile. On NixOS the per-user profiles

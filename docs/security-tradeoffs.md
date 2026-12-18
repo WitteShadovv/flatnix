@@ -108,6 +108,7 @@ Options are under `security.flatnix`.
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | packages that opt out (`passthru.flatnixSkip`) | honoured, with a warning | `exclude` (acknowledge), `extraPackagesToWrap` (sandbox) | [5.6](#56-package-attributes-that-skip-wrapping) |
+| packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](#56-package-attributes-that-skip-wrapping) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
 | FHS mode | on | `fhs.enable` | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
@@ -1669,7 +1670,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   end up sharing one data directory. An app that an update leaves
   unsandboxed (5.1, 5.6) drops out of the manifest: the notice and
   `flatnix-permissions-diff` show it as `removed`, and `--exit-code` does
-  not count it. The report lists it, and for 5.6 evaluation warns.
+  not count it. The report lists it. For 5.6 the report marks it `CHECK`,
+  and evaluation warns when a package attribute is the cause.
 - **Default.** `permissionChanges.onActivation = true` (a notice on every
   switch), no baseline, `databaseMaxAgeDays = 90`, migration on.
 - **Who is affected.** Everybody who updates, and most of all
@@ -1955,11 +1957,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     command and `flatnix-permissions-diff`;
   - a flatnix wrapper (`flatnixWrapped`), but only one that the same
     settings made: wrapping its `unwrapped` package gives the same
-    derivation. The module's CLI sandboxes are recognised by store path.
-    Any other package that carries `flatnixWrapped` is wrapped like every
-    package. The builder then passes a real wrapper through after checking
-    its files (`already-wrapped`) and classifies anything else as the
-    package it is;
+    derivation and the same store path. The module's CLI sandboxes are
+    recognised by store path. Any other package that carries
+    `flatnixWrapped` is wrapped like every package;
   - Home Manager's environment `home-manager-path` in
     `users.users.<name>.packages`. The NixOS module recognises it by store
     path (each user's `home.path`); the library without the module, by
@@ -1968,40 +1968,91 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     recognised by store path (`config.system.path`).
 
   `extraPackagesToWrap` overrides `passthru.flatnixSkip`.
+
+  The builder then looks at the files of every package it gets. A package
+  that ships flatnix's build-time marker
+  (`nix-support/flatnix-manifest.json`) and whose own launch scripts,
+  desktop entries and D-Bus services start a program named `flatnix-run`
+  with a profile has the shape of a wrapper. The builder passes it through
+  unchanged (`already-wrapped`), and leaves alone the entries of such a
+  package inside another package. It checks only this shape. It cannot
+  tell a wrapper made by another flatnix configuration from a package
+  that ships files of the same shape with a `flatnix-run` of its own, or
+  with desktop entries linked from another package (those are not
+  checked). Evaluation already leaves alone the wrappers that these
+  settings made, so every package the builder passes through this way was
+  made elsewhere or forged. The builder records it (`foreignWrappers`),
+  and `extraPackagesToWrap` wraps it.
 - **Why.** flatnix's helper packages have no desktop entries and need no
-  wrapper. Wrapping a wrapper again would only add a derivation. Home
-  Manager's environment and the system profile hold packages that their
-  own hooks have already wrapped one by one. `passthru.flatnixSkip` is
-  kept because package authors were offered it as the way to opt out.
-- **Risk.** `passthru.flatnixSkip` is set by the package author, so a
-  package from a source you do not trust can use it to run unsandboxed.
-  The other attributes no longer let a package skip wrapping: a package
-  that only claims to be a wrapper or one of the two environments is
-  wrapped.
-- **Default.** `passthru.flatnixSkip` is honoured. Both modules warn about
-  every installed package that sets it, unless `exclude` lists it or it is
-  one of flatnix's own. The report marks its row
-  `CHECK: opts itself out of sandboxing (passthru.flatnixSkip); list it in exclude to acknowledge`.
+  wrapper. Wrapping a wrapper again would only add a derivation, and a
+  wrapper made elsewhere would start its own launcher inside a second
+  sandbox. Home Manager's environment and the system profile hold
+  packages that their own hooks have already wrapped one by one.
+  `passthru.flatnixSkip` is kept because package authors were offered it
+  as the way to opt out.
+- **Risk.** Both ways out are in the package's hands, so a package from a
+  source you do not trust can use them to run unsandboxed or with
+  permissions of its own choosing: `passthru.flatnixSkip`, or files with
+  the shape of a wrapper, which need no attribute at all. flatnix marks
+  both and refuses neither. `flatnixWrapped` and the environment names no
+  longer let a package skip wrapping by themselves. The library without
+  the modules still leaves alone a package named exactly
+  `home-manager-path`, unless you pass `homeManagerPaths`.
+- **Default.** `passthru.flatnixSkip` is honoured, and the builder passes
+  through packages with the shape of a wrapper. The warnings and `CHECK`s:
+  - Both modules warn about every package that sets
+    `passthru.flatnixSkip` in a list their hooks wrap, unless `exclude`
+    lists it or it is one of flatnix's own. The lists are
+    `environment.systemPackages`, `users.users.<name>.packages`, and
+    `services.dbus.packages` and `systemd.packages` while
+    `wrapServicePackages` and `wrapSystemdPackages` are on, or Home
+    Manager's `home.packages`. The report, which covers system and user
+    packages, marks its row
+    `CHECK: opts itself out of sandboxing (passthru.flatnixSkip); list it in exclude to acknowledge`.
+  - Both modules warn in the same way about every package in those lists
+    that carries `flatnixWrapped` and that these settings did not make.
+  - The report marks a package passed through as a wrapper
+    `CHECK: passed through as a flatnix wrapper that this configuration did not make`,
+    and a package that holds or starts such a wrapper
+    `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`.
+    The second is left out for a wrapper whose launch files all start
+    this configuration's launcher. The build log of the package warns as
+    well.
 - **Who is affected.** Users who install packages that set
-  `passthru.flatnixSkip`. Also anyone who puts a wrapper made with other
-  settings into a hooked list, for example a `wrapPackage` result with
-  direct arguments, or a NixOS wrapper in Home Manager's `home.packages`:
-  it is wrapped again, which adds one small derivation that the build
-  passes through unchanged.
-- **How to decide.** For each package the warning names: if you know why
-  it opts out and you want it unsandboxed, list it in `exclude`. To
-  sandbox it, list it in `extraPackagesToWrap`.
+  `passthru.flatnixSkip`, or that ship files with the shape of a wrapper.
+  Also anyone who puts a wrapper made with other settings into a hooked
+  list, for example a `wrapPackage` result with direct arguments, or a
+  NixOS wrapper in Home Manager's `home.packages`: it is wrapped again,
+  which adds one small derivation that the build passes through
+  unchanged, with the warning and the `CHECK` above.
+- **How to decide.** For each package that a warning or a `CHECK` names:
+  if you know why it opts out or where the wrapper comes from, and you
+  want it as it is, list it in `exclude`. To sandbox it with your
+  settings, list it (or the package that holds the wrapper) in
+  `extraPackagesToWrap`. A real wrapper made by another flatnix
+  configuration then starts its own launcher inside your sandbox and may
+  not start.
 - **Recommended.** Acknowledge with `exclude` only packages whose source
-  you trust, and use `extraPackagesToWrap` for the others.
+  you trust, and use `extraPackagesToWrap` for the others. Build all your
+  wrappers with one flatnix configuration, so that no package needs to be
+  passed through as a wrapper.
 - **Evidence.** [architecture.md §5.1, §5.6](architecture.md#56-bundles-home-manager-and-opt-outs).
-  Checks: `lib-tests` (the `eval-rules` cases for forged wrappers,
-  `home-manager-path-x`, `homeManagerPaths` and the report's `selfOptOut`;
-  `forged-wrapper` and `foreign-wrapper` build the wrappers),
-  `eval-warnings` (the warning, its silencing by `exclude`, no warning for
-  flatnix's own packages, NixOS and Home Manager), `eval-systemd-packages`
-  (a fake `system-path` is wrapped) and `eval-home-manager-nixos` (a fake
-  `home-manager-path` is wrapped). Unit test:
-  `test_package_opt_outs_report` in `lib/tests/test_mkprofile.py`.
+  Checks: `lib-tests` (the `eval-rules` cases for forged wrappers, a
+  package that is its own `unwrapped`, a cycle, a wrapper's `drvPath`
+  with another store path, `home-manager-path-x`, `homeManagerPaths`,
+  `isClaimedWrapper` and the report's `selfOptOut`; `forged-wrapper` and
+  `foreign-wrapper` build the wrappers), `eval-warnings` (both warnings
+  for system, D-Bus service and unit packages and in Home Manager, their
+  silencing by `exclude`, no warning for flatnix's own packages, an
+  opt-out with forged wrapper attributes named by its own name and kept
+  out of the permissions manifest), `eval-cli` (Home Manager leaves its
+  CLI sandboxes alone), `eval-systemd-packages` (a fake `system-path` is
+  wrapped) and `eval-home-manager-nixos` (a fake `home-manager-path` is
+  wrapped). Unit tests: `test_package_opt_outs_report` and the
+  `ForeignWrappers` class in `lib/tests/test_mkprofile.py` (a marker with
+  a `flatnix-run` of the package's own, a marker with a linked desktop
+  entry, wrappers inside another package, `extraPackagesToWrap`, the
+  report lines).
 
 ## 6. Host exposure
 

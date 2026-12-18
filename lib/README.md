@@ -21,6 +21,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | `wrapCli`, `mkCliShell` | CLI sandboxes ([`docs/cli-sandbox.md`](../docs/cli-sandbox.md)) |
 | `defaultChromiumSandbox` | the Chromium sandbox defaults for library users: `browsers = "unsandboxed-app"`, `electron = "disabled"`. The modules pass their own ([`docs/spawn.md`](../docs/spawn.md) 6.4) |
 | `strictContext`, `builtinExcludes` | data: the strict profile's context, the built-in excludes |
+| `genuineWrapper cfg p`, `isClaimedWrapper cfg p`, `isSelfOptOut cfg p` | the rules behind the modules' warnings about packages that decide their own sandbox ([`docs/security-tradeoffs.md`](../docs/security-tradeoffs.md) 5.6) |
 | `mkprofile`, `zypak` | the wrapper builder package, the zypak package |
 
 ## Builder
@@ -96,11 +97,21 @@ cases.
   wrapped apps never collide in Home Manager's `home.path` (a `buildEnv`
   without `ignoreCollisions`).
 - The manifest is also the build-time "already wrapped" marker, but it is
-  trusted only after verification: every executable, desktop entry and
-  D-Bus service that is a real file of that store path must go through a
-  `flatnix-run` launcher. At evaluation time `flatnixWrapped` counts only
-  for a wrapper that the same `cfg` made (`genuineWrapper`); any other
-  element is wrapped, and this check decides.
+  trusted only after a check of the package's shape: every executable,
+  desktop entry and D-Bus service that is a real file of that store path
+  must start a program named `flatnix-run` with a profile. The check
+  cannot tell a wrapper made elsewhere from a package that ships files of
+  that shape (with a `flatnix-run` of its own, or desktop entries linked
+  from another package). At evaluation time `flatnixWrapped` counts only
+  for a wrapper that the same `cfg` made (`genuineWrapper`), so every
+  package that the builder passes through as `already-wrapped` was made
+  elsewhere or forged: the manifest and the report name it
+  (`foreignWrappers`, a `CHECK`), and `extraPackagesToWrap` wraps it
+  ([security-tradeoffs.md 5.6](../docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+- Without `cfg.homeManagerPaths`, `mkWrapFn` leaves alone any package
+  named exactly `home-manager-path`. If you install packages you do not
+  trust through `mkWrapFn` without the modules, pass the store paths of
+  your Home Manager environments, or `homeManagerPaths = [ ]`.
 - Only the first output and `outputsToInstall` are built and are inputs.
   The result's other outputs (`dev`, `devdoc`, `debug` and others) are the
   original package's, so wrapping never fetches them.

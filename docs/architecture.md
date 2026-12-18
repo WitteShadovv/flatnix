@@ -440,11 +440,14 @@ hold:
   appear at the top level of a derivation), unless `p` is in
   `extraPackagesToWrap`. The modules warn about it (§5.6);
 * `p` is a wrapper that these settings made: `p.flatnixWrapped` and
-  wrapping `p.unwrapped` gives `p` itself (same `drvPath`), or `p` is one
+  wrapping `p.unwrapped` gives `p` itself (same `drvPath` and store path;
+  evaluation looks at most one wrapper deep, so a package that names
+  itself or a cycle as its `unwrapped` is wrapped), or `p` is one
   of the module's cli sandbox wrappers (`knownWrappers`, by store path).
   The attribute alone is the package's own and proves nothing: any other
-  element is wrapped, and the builder passes a real wrapper through
-  (`already-wrapped`) after the marker check of rule 4 below;
+  element is wrapped. The builder passes it through (`already-wrapped`)
+  when it has the shape of a wrapper (the marker check of rule 4 below),
+  and records it in `foreignWrappers`;
 * Home Manager's aggregate environment (the Home Manager module wraps its
   members, §5.6): named exactly `home-manager-path`, and with the NixOS
   module also one of the users' `home.path` (`homeManagerPaths`, by store
@@ -490,8 +493,17 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    its *owner*: the store path prefix of `realpath(file)`. Owners that are
    flatnix wrappers are left untouched: `<owner>/nix-support/flatnix-manifest.json`
    must exist as the owner's own file, say `wrapped`, and every executable,
-   desktop entry and D-Bus service of that store path must go through
-   `flatnix-run` (the marker is only trusted after this verification).
+   desktop entry and D-Bus service that is a real file of that store path
+   must start a program named `flatnix-run` with a profile. This checks the
+   shape only. Files of the same shape with a `flatnix-run` of the
+   package's own, or desktop entries linked from another package, pass it
+   too, so an owner whose launch files do not all start this build's
+   launcher is recorded in the manifest's `foreignWrappers` (the report's
+   `CHECK`), and with `extraPackagesToWrap` it is grouped like any owner.
+   The package itself is checked the same way before rule 1: it passes
+   through (`already-wrapped`) and is always recorded, because evaluation
+   already left alone the wrappers that these settings made
+   ([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
    The remaining owners form *groups*. A single normal package
    is one group (owner = the package). A buildEnv or symlinkJoin of several
    apps gives several groups, and each group gets its own app ID, profile and
@@ -1448,7 +1460,9 @@ never sandboxing.
 * `passthru.flatnixSkip = true` is respected everywhere, unless the
   package is in `extraPackagesToWrap`. It is the escape hatch for package
   authors, so the package decides, not the configuration: both modules
-  warn about every installed package that sets it, unless `exclude` lists
+  warn about every package that sets it in a list their hooks wrap
+  (NixOS: system and user packages, and the D-Bus service and unit
+  packages while their hooks are on), unless `exclude` lists
   it (the acknowledgement) or it is one of flatnix's own (the `flatpak`
   shim, `flatnix-migrate`, the `flatnix` command and
   `flatnix-permissions-diff`, compared by store path, `ownPackages`). The
@@ -1458,7 +1472,11 @@ never sandboxing.
   `services.dbus.packages`, the name `system-path` decide nothing on their
   own: the hooks compare a wrapper with what they would build, and the
   environments by store path with each user's `home.path` and
-  `config.system.path`.
+  `config.system.path`. A package that carries `flatnixWrapped` and that
+  these settings did not make gets a warning like `flatnixSkip`
+  (`isClaimedWrapper`); one that only has the shape of a wrapper is passed
+  through by the builder and marked in the report (`foreignWrappers`,
+  §5.1 rule 4).
 * Home Manager's environment is identity in the NixOS hook. The Home Manager module wraps
   `home.packages` itself, whatever `useUserPackages` says. If the NixOS
   module sees `options ? home-manager` and

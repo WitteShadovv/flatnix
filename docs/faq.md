@@ -191,5 +191,8 @@ Without the module you get the sandbox, but not the rest:
 - no `/etc/flatnix/host.json`, so the first launch computes the GPU and
   font closures with `nix-store -qR`.
 
-When you then enable the module, the module does not wrap the package a
-second time (`lib/README.md`, "already wrapped").
+When you then enable the module, replace the library wrapper with the
+plain package. The module wraps it with its own settings. A wrapper made
+with other settings would only be passed through, with a warning and a
+report `CHECK`
+([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
