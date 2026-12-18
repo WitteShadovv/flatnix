@@ -91,11 +91,12 @@ jobs:
           # development runs them on unstable only; GitHub runs at most 20
           # jobs at a time per account, and the second branch doubles the
           # VM jobs. Everything else (pull requests into main, so every
-          # release; pushes to main; the daily run; workflow_call and
+          # release; stacked pull requests, which may be retargeted later
+          # without a new run; pushes to main; the daily run; workflow_call and
           # workflow_dispatch) runs them on both. The builds and checks run
           # on both branches in every run.
           vm_nixpkgs='["unstable","26.11"]'
-          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && [ "$BASE" != main ]; then
+          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && [ "$BASE" = development ]; then
             vm_nixpkgs='["unstable"]'
           fi
           echo "docs_only=$docs_only"

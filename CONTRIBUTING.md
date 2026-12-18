@@ -246,10 +246,12 @@ lock file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull
 request into `development`, where they run against nixos-unstable only:
 GitHub runs at most 20 jobs at a time per account, and the second branch
 doubles the VM jobs. A pull request into `main`, and so every release,
-runs the VM tests on both, as do pushes to `main`, the daily run and a
-manual run (`workflow_dispatch`). A change that breaks only on nixos-26.11
-is therefore caught by the release pull request at the latest; to test
-it earlier, run the workflow by hand on the branch. `changes` resolves the
+runs the VM tests on both, as do a pull request into any other branch,
+pushes to `main`, the daily run, the database update's run
+(`workflow_call`) and a manual run (`workflow_dispatch`). A change that
+breaks only on nixos-26.11 is therefore caught by the release pull request
+at the latest; to test it earlier, run CI by hand on the branch, or one
+group with `NIXPKGS_BRANCH=26.11 just ci-vm <group>`. `changes` resolves the
 commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
 of the run builds those. A branch that moves during a run therefore neither
 mixes revisions nor makes the VM jobs rebuild what `build-x86_64` built.
