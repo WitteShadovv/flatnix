@@ -187,7 +187,10 @@ fn foreign_activatable_names() {
     let ours = format!("{} --profile {} -- /bin/app", launcher, mine);
     let decide = |n: &[&str], files: &[(&str, &str)]| {
         let files: Vec<(String, String)> = files.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        first_foreign_activatable(names(n), APP, &|| files.clone(), &exec_is_app)
+        first_foreign_activatable(names(n), APP, &|| files.clone(), &exec_is_app).map(|a| {
+            assert!(a.file_found, "{}", a.name);
+            a.name
+        })
     };
     // the app's own service file (any name in its subtrees)
     assert_eq!(
@@ -215,8 +218,7 @@ fn foreign_activatable_names() {
     }
     let mpris = "org.mpris.MediaPlayer2.org.example.App.x";
     assert_eq!(decide(&[mpris], &[(mpris, "/usr/bin/player")]).as_deref(), Some(mpris));
-    // a name without a service file here, and names outside the subtrees
-    assert_eq!(decide(&["org.example.App.X"], &[("org.example.App.Y", "/x")]), None);
+    // names outside the subtrees
     assert_eq!(
         decide(
             &["org.example.AppOther", "org.example"],
@@ -246,9 +248,87 @@ fn foreign_activatable_names() {
     );
     assert_eq!(r, None);
     assert!(!read.get());
+    // a name below the app ID without a service file: the bus starts
+    // something the launcher cannot see, which counts as another program
+    let files = vec![("org.example.App.Y".to_string(), "/x".to_string())];
+    assert_eq!(
+        first_foreign_activatable(names(&["org.example.App.X"]), APP, &|| files.clone(), &exec_is_app),
+        Some(Activatable {
+            name: "org.example.App.X".into(),
+            file_found: false
+        })
+    );
 }
 
-/// Fail-open: with no session bus the checks cannot ask and report
+/// The bus picks a name's service file from the first directory that has
+/// one: a copy in a later directory (the raw package's, next to the
+/// wrapped one) is shadowed, whichever it is. A service file that cannot
+/// be read may be the one the bus picks: the names of its directory and
+/// of later ones count as another program's.
+#[test]
+fn service_file_precedence() {
+    let t = Tmp::new("prec");
+    let prof = format!("{}/p.json", t.0);
+    std::fs::write(&prof, format!(r#"{{"appId":"{}"}}"#, APP)).unwrap();
+    let ours = format!(
+        "/nix/store/x-flatnix-run/bin/flatnix-run --profile {} -- /bin/app",
+        prof
+    );
+    let dir = |n: &str| {
+        let d = format!("{}/{}", t.0, n);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let (first, second, third) = (dir("1"), dir("2"), dir("3"));
+    let svc = |d: &str, file: &str, name: &str, exec: &str| {
+        std::fs::write(
+            format!("{}/{}", d, file),
+            format!("[D-BUS Service]\nName={}\nExec={}\n", name, exec),
+        )
+        .unwrap();
+    };
+    let decide = |dirs: &[&String]| {
+        let dirs: Vec<String> = dirs.iter().map(|d| d.to_string()).collect();
+        first_foreign_activatable(names(&[APP]), APP, &|| service_files(&dirs), &exec_is_app)
+    };
+    // the wrapped copy first, the raw one later: the wrapped one is used
+    svc(&first, "app.service", APP, &ours);
+    svc(
+        &second,
+        "raw.service",
+        APP,
+        "/nix/store/x-app/bin/app --gapplication-service",
+    );
+    assert_eq!(decide(&[&first, &second]), None);
+    // the other way round: the raw one would start
+    assert_eq!(decide(&[&second, &first]).map(|a| a.name).as_deref(), Some(APP));
+    // two files for the name in one directory: a foreign one decides
+    svc(&first, "zz.service", APP, "/usr/bin/other");
+    assert!(decide(&[&first, &second]).is_some());
+    std::fs::remove_file(format!("{}/zz.service", first)).unwrap();
+    // a directory named like a service file is ignored
+    std::fs::create_dir_all(format!("{}/dir.service", third)).unwrap();
+    assert_eq!(decide(&[&third, &first]), None);
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped the unreadable-file case: root reads every file");
+        return;
+    }
+    let locked = format!("{}/locked.service", third);
+    svc(&third, "locked.service", "org.example.Unknown", "/x");
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    assert_eq!(
+        decide(&[&third, &first]),
+        Some(Activatable {
+            name: APP.into(),
+            file_found: true
+        })
+    );
+    // before the unreadable one, the app's own file is still its own
+    assert_eq!(decide(&[&first, &third]), None);
+}
+
+/// No session bus at all: the checks have nothing to ask and report
 /// nothing. The launch goes on, and its sandbox gets no session bus either
 /// (the proxy has no bus to connect to), so there is no name to reach.
 #[test]
@@ -257,10 +337,10 @@ fn unreachable_bus_reports_nothing() {
         conn: None,
         failed: true,
     };
-    assert_eq!(foreign_name_in_subtree(&mut s, APP), None);
+    assert_eq!(foreign_name_in_subtree(&mut s, APP), Ok(None));
     assert_eq!(
         foreign_activatable_in_subtree(&mut s, APP, &["/nonexistent".into()]),
-        None
+        Ok(None)
     );
     assert!(s.get().is_none());
 }
@@ -328,4 +408,225 @@ fn session_helper_reply_refusals() {
     let _l2 = std::os::unix::net::UnixListener::bind(format!("{}/pkcs11-flatpak-42", real)).unwrap();
     std::os::unix::fs::symlink(&real, &hd).unwrap();
     assert_eq!(ask(&monitor, &sock, uid), (None, None));
+}
+
+// ---------------------------------------------------------------------------
+// A fake session bus on a unix socket: enough of the protocol for the
+// name checks (AUTH, Hello, ListNames, ListActivatableNames,
+// GetConnectionUnixProcessID), with answers chosen by the test.
+
+/// What the fake bus answers: the names, or an error name.
+#[derive(Clone)]
+pub(super) struct FakeBus {
+    pub names: Result<Vec<String>, String>,
+    pub activatable: Result<Vec<String>, String>,
+}
+
+/// A little-endian D-Bus message writer for the fake bus's replies.
+struct W(Vec<u8>);
+
+impl W {
+    fn pad(&mut self, a: usize) {
+        while self.0.len() % a != 0 {
+            self.0.push(0);
+        }
+    }
+    fn u32(&mut self, v: u32) {
+        self.pad(4);
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn str(&mut self, s: &str) {
+        self.u32(s.len() as u32);
+        self.0.extend_from_slice(s.as_bytes());
+        self.0.push(0);
+    }
+    fn sig(&mut self, s: &str) {
+        self.0.push(s.len() as u8);
+        self.0.extend_from_slice(s.as_bytes());
+        self.0.push(0);
+    }
+}
+
+/// A reply (`error` None) or an error reply to `reply_serial`, with a body
+/// of signature `sig` already marshalled (from offset 0, 8-aligned).
+fn wire(reply_serial: u32, error: Option<&str>, sig: &str, body: &[u8]) -> Vec<u8> {
+    let mut f = W(Vec::new());
+    if let Some(e) = error {
+        f.pad(8);
+        f.0.push(4);
+        f.sig("s");
+        f.str(e);
+    }
+    f.pad(8);
+    f.0.push(5);
+    f.sig("u");
+    f.u32(reply_serial);
+    if !sig.is_empty() {
+        f.pad(8);
+        f.0.push(8);
+        f.sig("g");
+        f.sig(sig);
+    }
+    let ty = if error.is_some() {
+        crate::dbus::ERROR
+    } else {
+        crate::dbus::METHOD_RETURN
+    };
+    let mut m = W(vec![b'l', ty, 0, 1]);
+    m.0.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    m.0.extend_from_slice(&(reply_serial + 1000).to_le_bytes());
+    m.0.extend_from_slice(&(f.0.len() as u32).to_le_bytes());
+    m.0.extend_from_slice(&f.0);
+    m.pad(8);
+    m.0.extend_from_slice(body);
+    m.0
+}
+
+fn body_str(s: &str) -> Vec<u8> {
+    let mut b = W(Vec::new());
+    b.str(s);
+    b.0
+}
+
+fn body_names(v: &[String]) -> Vec<u8> {
+    let mut items = W(Vec::new());
+    for n in v {
+        items.str(n);
+    }
+    let mut b = W(Vec::new());
+    b.u32(items.0.len() as u32);
+    b.0.extend_from_slice(&items.0);
+    b.0
+}
+
+impl FakeBus {
+    /// Serve one client on a socket in `dir`; returns a Session connected
+    /// to it. The serving thread ends when the client goes away.
+    pub(super) fn session(self, dir: &str) -> Session {
+        use std::io::{Read, Write};
+        let path = format!("{}/bus", dir);
+        let _ = std::fs::remove_file(&path);
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = l.accept() else { return };
+            let _ = s.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n");
+            let mut buf: Vec<u8> = Vec::new();
+            let mut begun = false;
+            let mut chunk = [0u8; 4096];
+            loop {
+                if !begun {
+                    if let Some(i) = buf.windows(7).position(|w| w == b"BEGIN\r\n") {
+                        buf.drain(..i + 7);
+                        begun = true;
+                    }
+                }
+                if begun {
+                    while let Ok(Some((m, used, _))) = crate::dbus::parse_message(&buf) {
+                        buf.drain(..used);
+                        let names = |r: &Result<Vec<String>, String>| match r {
+                            Ok(v) => wire(m.serial, None, "as", &body_names(v)),
+                            Err(e) => wire(m.serial, Some(e), "s", &body_str("refused by the test")),
+                        };
+                        let out = match m.member.as_deref() {
+                            Some("Hello") => wire(m.serial, None, "s", &body_str(":1.7")),
+                            Some("ListNames") => names(&self.names),
+                            Some("ListActivatableNames") => names(&self.activatable),
+                            // GetConnectionUnixProcessID: the owner
+                            // cannot be told
+                            _ => wire(
+                                m.serial,
+                                Some("org.freedesktop.DBus.Error.Failed"),
+                                "s",
+                                &body_str("unknown"),
+                            ),
+                        };
+                        if s.write_all(&out).is_err() {
+                            return;
+                        }
+                    }
+                }
+                match s.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+        });
+        let c = crate::dbus::Connection::open(&format!("unix:path={}", path), true, false).unwrap();
+        Session {
+            conn: Some(c),
+            failed: false,
+        }
+    }
+}
+
+fn ok_names(n: &[&str]) -> Result<Vec<String>, String> {
+    Ok(names(n))
+}
+
+/// The fake bus answers as a bus would: the checks see its names.
+#[test]
+fn fake_bus_answers() {
+    let Some(d) = short_tmp("fb1") else { return };
+    let bus = FakeBus {
+        names: ok_names(&["org.freedesktop.DBus", "org.example.App.Squat"]),
+        activatable: ok_names(&["org.freedesktop.DBus"]),
+    };
+    let mut s = bus.session(&d.0);
+    // the owner's pid cannot be told: foreign
+    assert_eq!(
+        foreign_name_in_subtree(&mut s, APP),
+        Ok(Some("org.example.App.Squat".into()))
+    );
+    assert_eq!(foreign_name_in_subtree(&mut s, "org.example.Other"), Ok(None));
+    assert_eq!(foreign_activatable_in_subtree(&mut s, APP, &[]), Ok(None));
+}
+
+/// Fail-closed: a bus that is there but will not list its names stops a
+/// launch of an ID the package chose; it does not wave it through.
+#[test]
+fn bus_errors_refuse() {
+    let Some(d) = short_tmp("fb2") else { return };
+    let err = || Err::<Vec<String>, String>("org.freedesktop.DBus.Error.AccessDenied".into());
+    let mut s = FakeBus {
+        names: err(),
+        activatable: ok_names(&[]),
+    }
+    .session(&d.0);
+    let e = foreign_name_in_subtree(&mut s, APP).expect_err("ListNames error waved through");
+    assert!(
+        e.contains("did not answer ListNames: org.freedesktop.DBus.Error.AccessDenied"),
+        "{}",
+        e
+    );
+    let mut s = FakeBus {
+        names: ok_names(&[]),
+        activatable: err(),
+    }
+    .session(&d.0);
+    let e = foreign_activatable_in_subtree(&mut s, APP, &["/nonexistent".into()])
+        .expect_err("ListActivatableNames error waved through");
+    assert!(e.contains("did not answer ListActivatableNames"), "{}", e);
+}
+
+/// An activatable name below the app ID whose service file is in none of
+/// the bus's service directories: the bus starts something the launcher
+/// cannot see, which it takes for another program.
+#[test]
+fn activatable_name_without_a_service_file_refuses() {
+    let Some(d) = short_tmp("fb3") else { return };
+    let svc = format!("{}/services", d.0);
+    std::fs::create_dir_all(&svc).unwrap();
+    let mut s = FakeBus {
+        names: ok_names(&[]),
+        activatable: ok_names(&["org.example.App.Hidden"]),
+    }
+    .session(&d.0);
+    assert_eq!(
+        foreign_activatable_in_subtree(&mut s, APP, std::slice::from_ref(&svc)),
+        Ok(Some(Activatable {
+            name: "org.example.App.Hidden".into(),
+            file_found: false
+        })),
+        "an activatable name without a service file was waved through"
+    );
 }

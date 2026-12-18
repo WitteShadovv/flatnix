@@ -305,7 +305,7 @@ pub fn portal_call_rules(dynamic_launcher: bool) -> Vec<String> {
 pub struct SharedConnection {
     /// The process, with the version whose sources list the names.
     pub process: &'static str,
-    /// The shell's own names (in lib/mkprofile `ESCAPE_BUS_NAMES`). A grant
+    /// The shell's own names (in lib/data/escape-bus-names.json). A grant
     /// of one of them, of a name below one, or a wildcard over one is left
     /// as written: it is a grant of the whole connection, which
     /// lib/mkprofile never takes from the Flathub database.
@@ -1832,7 +1832,7 @@ mod tests {
     ];
 
     /// A grant of a name that shares its connection with a desktop shell's
-    /// own names (lib/mkprofile ESCAPE_BUS_NAMES) reaches that connection
+    /// own names (lib/data/escape-bus-names.json) reaches that connection
     /// only through the objects of the granted service, whether the call
     /// is addressed to the granted name, a sibling name or the unique name
     /// (xdg-dbus-proxy applies talk rights per connection).
@@ -2298,28 +2298,9 @@ mod tests {
     /// shell names that lib/mkprofile never takes from Flathub.
     #[test]
     fn shared_connection_table() {
-        // lib/mkprofile's list, when the source tree is there (`just
-        // unit-launcher`; the package build has only launcher/)
-        let py = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../lib/mkprofile/flatnix_mkprofile/context.py"
-        ))
-        .ok();
-        let shell_py: Option<Vec<String>> = py.map(|py| {
-            let start = py.find("ESCAPE_BUS_NAMES = (").expect("ESCAPE_BUS_NAMES in context.py");
-            let block = &py[start..start + py[start..].find("\n)\n").unwrap()];
-            let v: Vec<String> = block
-                .lines()
-                .map(str::trim)
-                .filter(|l| l.starts_with('"'))
-                .map(|l| l.trim_end_matches(',').trim_matches('"').to_string())
-                .collect();
-            assert!(v.iter().any(|n| n == "org.gnome.Shell"), "{:?}", v);
-            v
-        });
-        if shell_py.is_none() {
-            eprintln!("lib/mkprofile not found: ESCAPE_BUS_NAMES not compared");
-        }
+        // lib/data/escape-bus-names.json, which lib/mkprofile reads too
+        let shell_py = crate::profile::escape_bus_names();
+        assert!(shell_py.iter().any(|n| n == "org.gnome.Shell"), "{:?}", shell_py);
         // tests/proxy_parity.py's copy of the services, likewise
         if let Ok(py) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/proxy_parity.py")) {
             let start = py
@@ -2345,8 +2326,8 @@ mod tests {
         for c in SHARED_CONNECTIONS {
             for e in c.shell_names {
                 assert!(
-                    shell_py.as_ref().is_none_or(|v| v.iter().any(|n| n == e)),
-                    "{} ({}) is not in ESCAPE_BUS_NAMES",
+                    shell_py.iter().any(|n| n == e),
+                    "{} ({}) is not in lib/data/escape-bus-names.json",
                     e,
                     c.process
                 );
