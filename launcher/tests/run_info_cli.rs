@@ -709,3 +709,41 @@ fn closed_or_full_stdout_never_aborts() {
         assert_eq!(o.status.code(), Some(125));
     }
 }
+
+/// A Flathub-matched app (or one with an explicit appId) whose ID is also
+/// an installed Flatpak's shares that Flatpak's data and permissions
+/// (security-tradeoffs.md 4.5): `--show-permissions` and `--file-access`
+/// say so on stderr, and the keyfile on stdout stays the same.
+#[test]
+fn same_id_as_an_installed_flatpak_is_reported() {
+    let e = Env::new("sameid");
+    let plain = e.show();
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    assert!(!stderr(&plain).contains("Flatpak installed in"), "{}", stderr(&plain));
+    std::fs::create_dir_all(e.p("fp-user/app/org.gnome.TextEditor/current")).unwrap();
+    for method in ["metainfo", "override"] {
+        e.profile(|v| v["match"]["method"] = serde_json::json!(method));
+        let o = e.show();
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(o.stdout, plain.stdout, "{}", method);
+        let err = stderr(&o);
+        let fp = e.p("fp-user");
+        assert!(
+            err.contains(&format!(
+                "app ID org.gnome.TextEditor is also the ID of the Flatpak installed in {}",
+                fp.display()
+            )),
+            "{}: {}",
+            method,
+            err
+        );
+        assert!(err.contains("~/.var/app/org.gnome.TextEditor"), "{}", err);
+        assert!(err.contains("$XDG_RUNTIME_DIR/app/org.gnome.TextEditor"), "{}", err);
+        assert!(err.contains("security.flatnix.apps.<name>.appId"), "{}", err);
+        assert_eq!(err.matches("Flatpak installed in").count(), 1, "{}", err);
+        let prof = e.p("profile.json");
+        let o = e.run(&["--profile", prof.to_str().unwrap(), "--file-access", "/usr/share"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stderr(&o).contains("Flatpak installed in"), "{}", stderr(&o));
+    }
+}

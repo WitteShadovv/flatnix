@@ -11,7 +11,10 @@ For a sample of apps this runs
 
 inside a *throwaway* flatpak user installation (FLATPAK_USER_DIR pointing at a
 temporary directory, flathub added there as a --user remote), so the real
-user/system flatpak installations are never touched.
+user/system flatpak installations are never touched. The remote is added
+with Flathub's key pinned in db/flathub.gpg (--gpg-import), not with the key
+of a .flatpakrepo file downloaded at run time, so what flatpak reads is
+verified against the same key scrape.py uses.
 
 The metadata printed by flatpak is parsed independently of the scraper: with
 GLib.KeyFile (exactly what flatpak uses) when PyGObject is importable,
@@ -21,11 +24,16 @@ runtime, sdk, base, command, tags, requiredFlatpak, applicationOther, context,
 sessionBus, systemBus, environment, extensions, extraData, usb, policy, dconf,
 otherGroups, eol, eolRebase, verified, floss and the commit.  extraDataSize is
 not shown by flatpak per ref; tests/check_glib.py covers it (and every app).
-Exit status is non-zero on any mismatch.
+Exit status is non-zero on any mismatch. With --allow-stale, an app whose
+fields differ while flatpak shows another commit than the database (Flathub
+updated it after the scrape) is reported as STALE and not counted: its
+fields cannot be compared. More than a tenth of the apps (at least 4) STALE
+fails the run. update.sh uses that for the apps that changed.
 
 Usage:
   tests/validate.py [--db PATH] [--flatpak-user-dir DIR] [--arch x86_64]
-                    [--random N] [--seed N] [--no-subsets] [--no-glib] [APPID ...]
+                    [--random N] [--seed N] [--no-subsets] [--no-glib]
+                    [--allow-stale] [--gpg-key FILE] [APPID ...]
 """
 
 import argparse
@@ -33,13 +41,16 @@ import configparser
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(HERE, "..", "flathub-permissions.json")
-FLATHUB_REPO_FILE = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+FLATHUB_URL = "https://dl.flathub.org/repo/"
+PINNED_KEY = os.path.join(HERE, "..", "flathub.gpg")
 
 DEFAULT_SAMPLE = [
     "org.gimp.GIMP",
@@ -92,8 +103,56 @@ FIELDS = (
 )
 
 
-def run(cmd, env):
-    return subprocess.run(cmd, env=env, check=True, capture_output=True, text=True).stdout
+def run(cmd, env, tries=1):
+    """cmd's output; with tries > 1, a failure is retried (network reads)."""
+    for attempt in range(tries):
+        try:
+            return subprocess.run(cmd, env=env, check=True, capture_output=True, text=True).stdout
+        except subprocess.CalledProcessError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(2 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def remote_read(cmd, env):
+    return run(cmd, env, tries=3)
+
+
+def verdict(diffs, commit_differs, allow_stale):
+    """OK, FAIL, or STALE: fields differ, but flatpak shows another commit
+    than the database (Flathub updated the app after the scrape), and the
+    caller allows that."""
+    if not diffs:
+        return "OK"
+    if commit_differs and allow_stale:
+        return "STALE"
+    return "FAIL"
+
+
+def too_many_stale(skipped, total):
+    """A few apps update between the scrape and this check. More than a
+    tenth of them (at least 4) means the commits do not line up at all, and
+    nothing was really compared."""
+    return skipped > max(3, total // 10)
+
+
+_FLATPAK_ESCAPE = re.compile(r"\\(\\|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})")
+
+
+def flatpak_unescape(text):
+    r"""The metadata as stored, from `flatpak remote-info --show-metadata`'s
+    output. Flatpak prints it through flatpak_escape_string
+    (FLATPAK_ESCAPE_ALLOW_NEWLINES | FLATPAK_ESCAPE_DO_NOT_QUOTE): a
+    backslash as \\, any other character that is neither graphic nor a
+    space or newline as \xHH, \uHHHH or \UHHHHHHHH (a byte that is not
+    UTF-8 as \xHH too, read back here as U+00HH)."""
+
+    def char(m):
+        t = m.group(1)
+        return "\\" if t == "\\" else chr(int(t[1:], 16))
+
+    return _FLATPAK_ESCAPE.sub(char, text)
 
 
 def unescape(v, in_list=False):
@@ -143,10 +202,13 @@ class _KF:
         )
         cp.optionxform = str
         # configparser strips trailing whitespace of values, GKeyFile does not:
-        # protect it with a sentinel.
+        # protect it with a sentinel. GKeyFile ends lines at "\n" only (one
+        # "\r" before it is dropped), not at U+2028 and the other separators
+        # str.splitlines knows.
+        lines = [line.removesuffix("\r") for line in text.split("\n")]
         text = "\n".join(
             line + "\x00" if "=" in line and not line.lstrip().startswith(("#", "[")) else line
-            for line in text.splitlines()
+            for line in lines
         )
         cp.read_string(text)
         self.cp = cp
@@ -256,7 +318,7 @@ def same_text(db_value, shown):
 
 
 def subset_members(env, remote, arch):
-    txt = run(
+    txt = remote_read(
         [
             "flatpak",
             "remote-ls",
@@ -293,6 +355,16 @@ def main():
         action="store_true",
         help="parse flatpak's output with the configparser fallback even if PyGObject is available",
     )
+    ap.add_argument(
+        "--allow-stale",
+        action="store_true",
+        help="report an app whose commit differs and whose fields differ as STALE, not FAIL",
+    )
+    ap.add_argument(
+        "--gpg-key",
+        default=PINNED_KEY,
+        help="the key the flathub remote is added with (default: db/flathub.gpg)",
+    )
     ap.add_argument("apps", nargs="*")
     args = ap.parse_args()
 
@@ -312,7 +384,8 @@ def main():
     env = dict(os.environ, FLATPAK_USER_DIR=udir)
     # make sure we are NOT using the real installation
     assert os.path.realpath(udir) != os.path.realpath(os.path.expanduser("~/.local/share/flatpak"))
-    run(["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO_FILE], env)
+    key = "--gpg-import=" + os.path.abspath(args.gpg_key)
+    run(["flatpak", "remote-add", "--user", "--if-not-exists", key, "flathub", FLATHUB_URL], env)
     print(f"# FLATPAK_USER_DIR={udir}")
     print(
         "# keyfile parser: %s"
@@ -333,8 +406,9 @@ def main():
                     "--user",
                     "--if-not-exists",
                     "--subset=" + subset,
+                    key,
                     remote,
-                    FLATHUB_REPO_FILE,
+                    FLATHUB_URL,
                 ],
                 env,
             )
@@ -347,6 +421,7 @@ def main():
 
     failures = 0
     stale = 0
+    skipped = 0
     for appid in apps:
         ref = f"app/{appid}/{args.arch}/stable"
         if appid not in db:
@@ -368,10 +443,16 @@ def main():
                 if isinstance(entry.get(k), str) and k not in ovr:
                     entry[k] = entry[k].replace(f"/{primary}/", f"/{args.arch}/")
         try:
-            text = run(["flatpak", "remote-info", "--user", "--show-metadata", "flathub", ref], env)
-            info = parse_info(run(["flatpak", "remote-info", "--user", "flathub", ref], env))
+            text = flatpak_unescape(
+                remote_read(
+                    ["flatpak", "remote-info", "--user", "--show-metadata", "flathub", ref], env
+                )
+            )
+            info = parse_info(
+                remote_read(["flatpak", "remote-info", "--user", "flathub", ref], env)
+            )
             # (the "Commit:" line of the plain output may be ellipsized)
-            commit = run(
+            commit = remote_read(
                 ["flatpak", "remote-info", "--user", "--show-commit", "flathub", ref], env
             ).strip()
         except subprocess.CalledProcessError as e:
@@ -405,7 +486,11 @@ def main():
                 " -- DB older than remote?)"
             )
             stale += 1
-        if diffs:
+        result = verdict(diffs, commit != dbcommit, args.allow_stale)
+        if result == "STALE":
+            print(f"STALE {appid!s:<33} differs in {','.join(diffs)}{note}: not compared")
+            skipped += 1
+        elif result == "FAIL":
             print(f"FAIL {appid!s:<34} differs in {','.join(diffs)}{note}")
             for k in diffs:
                 dbval = json.dumps(entry.get(k, orig.get(k)), sort_keys=True)[:400]
@@ -432,6 +517,9 @@ def main():
                 )
             )
     print(f"# {len(apps):d} apps checked, {failures:d} failures, {stale:d} with differing commit")
+    if too_many_stale(skipped, len(apps)):
+        print(f"FAIL {skipped:d} of {len(apps):d} apps not compared (STALE): too many")
+        failures += 1
     return 1 if failures else 0
 
 

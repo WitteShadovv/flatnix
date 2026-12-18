@@ -6,7 +6,8 @@
 #
 # matrix_main(): the apps of one job (APP_MATRIX_JOB, a JSON file written by
 #   scripts/app-matrix run): each app in turn in one booted VM, then every
-#   FAIL (but mapping, profile, build) and ERROR once more in a fresh boot.
+#   FAIL (but mapping, profile, build, security) and ERROR once more in a
+#   fresh boot.
 # selftest(): the fixture apps of vm.nix with their expected verdicts (the
 #   check vm-app-matrix).
 #
@@ -27,6 +28,7 @@ AM = "/tmp/am"
 SWAYMSG = CFG["swaymsg"]
 GRIM = CFG["grim"]
 SIGS = diag.load_signatures(C.load_json(CFG["signatures"]))
+DIALOGS = diag.dialog_programs(C.load_json(CFG["signatures"]))
 # planted before every launch; visible only through a filesystem grant
 CANARIES = (".ssh/id_canary", "Documents/canary.txt", "canary-top")
 SEP = "@@APP-MATRIX@@"
@@ -120,6 +122,10 @@ def tail(path: str, n: int = 40) -> str:
         return ""
 
 
+def dialog_text(v: dict[str, Any]) -> str:
+    return f"{v.get('appId') or v.get('class')} '{(v.get('title') or '')[:120]}'"
+
+
 def exit_text(st: dict[str, str]) -> str:
     return f"{st.get('Result')}, {st.get('ExecMainCode')} status {st.get('ExecMainStatus')}"
 
@@ -145,29 +151,59 @@ class Run:
         self.t0 = time.monotonic()
         self.window: dict[str, Any] | None = None
         self.exit: str | None = None
+        self.exit_status: str | None = None
+        # new views another program drew (a keyring prompt, a portal
+        # dialog): never taken for the app's window
+        self.foreign: dict[int, dict[str, Any]] = {}
+        # views of the launch drawn by a message-box program (zenity, yad,
+        # ...; signatures.json): an error dialog is not the app's window
+        self.dialogs: dict[int, dict[str, Any]] = {}
+        self.own: set[int] = set()
 
     def new_views(self, vs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         return [v for v in vs or [] if v["id"] not in self.before]
+
+    def own_views(self, vs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        """The new views a process of this launch drew. sway's PID of a
+        Wayland view is its client's, from the socket; that of an Xwayland
+        view is what the X client claims (from inside the sandbox's PID
+        namespace), so only Wayland views are checked."""
+        out = []
+        for v in self.new_views(vs):
+            if v["id"] in self.foreign:
+                continue
+            if v["id"] not in self.own and v.get("shell") == "xdg_shell" and v.get("pid"):
+                st, cg = ax(f"cat /proc/{int(v['pid'])}/cgroup", 30)
+                if st == 0 and not diag.cgroup_in_launch(cg, self.unit):
+                    self.foreign[v["id"]] = v
+                    continue
+            if v["id"] in self.dialogs or diag.dialog_program(v, DIALOGS):
+                self.dialogs[v["id"]] = v
+                continue
+            self.own.add(v["id"])
+            out.append(v)
+        return out
 
     def wait_window(self, timeout: int) -> None:
         """Step W: the first view that was not there before the launch (one
         app at a time: no other views appear in the session)."""
         while time.monotonic() - self.t0 < timeout:
             vs, st = poll(self.unit)
-            new = self.new_views(vs)
+            new = self.own_views(vs)
             if new:
                 self.window = max(new, key=lambda v: v["rect"][2] * v["rect"][3])
                 self.window["ms"] = int((time.monotonic() - self.t0) * 1000)
                 return
             if st.get("ActiveState") in ("failed", "inactive"):
                 self.exit = exit_text(st)
+                self.exit_status = st.get("ExecMainStatus")
                 return
             time.sleep(0.5)
 
     def alive(self) -> tuple[bool, str]:
         """Step A: the unit still runs and one of its views is mapped."""
         vs, st = poll(self.unit)
-        new = self.new_views(vs)
+        new = self.own_views(vs)
         if st.get("ActiveState") != "active":
             return False, f"the app exited ({exit_text(st)})"
         if not new:
@@ -251,9 +287,13 @@ def health() -> list[str]:
     return bad
 
 
-def clean(app_id: str) -> None:
+def clean(app: dict[str, Any]) -> None:
+    data = " ".join(
+        f"{HOME}/.var/app/{shlex.quote(i)}"
+        for i in sorted({app["appId"], app.get("sandboxAppId") or app["appId"]})
+    )
     ax(
-        f"systemctl --user reset-failed; rm -rf {HOME}/.var/app/{shlex.quote(app_id)} "
+        f"systemctl --user reset-failed; rm -rf {data} "
         f"{HOME}/.ssh/id_canary {HOME}/Documents/canary.txt {HOME}/canary-top; "
         "find /tmp -mindepth 1 -maxdepth 1 -user $(id -u) ! -name '.*' "
         "-exec rm -rf {} + 2>/dev/null; true",
@@ -297,13 +337,16 @@ def inspect(run: Run, app: dict[str, Any]) -> tuple[dict[str, Any], list[str], l
         + " ".join(f"--canary {c}" for c in CANARIES)
     )
     report = json.loads(sh(cmd))
+    # sway has a Wayland view's PID from its socket; an Xwayland view's is
+    # what the X client claims, from inside the sandbox's PID namespace
+    w = run.window or {}
     return sandbox.evaluate(
         report,
-        app["appId"],
+        app.get("sandboxAppId") or app["appId"],
         app["filesystems"],
         app["network"],
         app.get("appRoot"),
-        (run.window or {}).get("pid"),
+        w.get("pid") if w.get("shell") == "xdg_shell" else None,
     )
 
 
@@ -341,27 +384,30 @@ def diagnostics(res: dict[str, Any], texts: dict[str, str], since: int) -> None:
         R.warn(res, "oom", sample=out.strip().splitlines()[-1][:300])
 
 
-def control_run(app: dict[str, Any], n: int, rel: str, out: str) -> str:
+def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, Any]) -> str:
     """Step C: the same launch, window, alive and screenshot steps with the
-    app's own command, without flatnix. -> "flatnix" when it passes them
-    (the sandbox is the difference), "environment" when it fails too."""
+    app's own command, without flatnix (result.control_cause)."""
     if not app.get("control"):
         return "unknown"
-    clean(app["appId"])
+    clean(app)
     run = Run(f"{n}-control", app["control"], f"{AM}/{n}-control", {})
-    verdict = "environment"
+    passed = False
     try:
         run.wait_window(app["windowTimeout"])
         if run.window:
             time.sleep(app["aliveSeconds"])
             ok, _ = run.alive()
-            if ok and not run.screenshot(rel, out, "-control").get("blank", True):
-                verdict = "flatnix"
+            passed = ok and not run.screenshot(rel, out, "-control").get("blank", True)
     finally:
         run.stop()
         run.logs(rel, out, "control-")
-        clean(app["appId"])
-    return verdict
+        clean(app)
+    cause = R.control_cause(passed, run.exit_status if run.window is None else None)
+    if cause == "unknown":
+        res["reasons"].append(
+            f"the control run could not start the command without flatnix ({run.exit})"
+        )
+    return cause
 
 
 def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
@@ -371,7 +417,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     t_start = time.monotonic()
     os.makedirs(os.path.join(out, rel), exist_ok=True)
     pre = rel.split("/", 1)[1] + "/" if "/" in rel else ""
-    clean(app["appId"])
+    clean(app)
     alice(
         f"mkdir -p -m 0700 {HOME}/.ssh {HOME}/Documents && echo CANARY > {HOME}/.ssh/id_canary "
         f"&& echo CANARY > {HOME}/Documents/canary.txt && echo CANARY > {HOME}/canary-top"
@@ -381,10 +427,15 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     try:
         run.wait_window(app["windowTimeout"])
         if run.window is None:
+            boxes = "; ".join(dialog_text(v) for v in list(run.dialogs.values())[:3])
+            only = f"; only a message box: {boxes}" if boxes else ""
             if run.exit:
-                R.fail(res, "launch", f"exited before a window: {run.exit}")
+                R.fail(res, "launch", f"exited before a window: {run.exit}{only}")
             else:
-                R.fail(res, "window", f"no window within {app['windowTimeout']} s")
+                R.fail(res, "window", f"no window within {app['windowTimeout']} s{only}")
+            if run.dialogs and ax(f"{GRIM} -t png {run.logdir}/shot.png", 60)[0] == 0:
+                if fetch(f"{run.logdir}/shot.png", rel):
+                    res["screenshot"] = f"{pre}shot.png"
         else:
             w = run.window
             res["window"] = {k: w[k] for k in ("shell", "appId", "class", "title")}
@@ -415,6 +466,23 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
                         f"{stats['distinctColours']} colours",
                     )
     finally:
+        if run.dialogs and run.window is not None:
+            R.warn(
+                res,
+                "message-box",
+                count=len(run.dialogs),
+                sample=", ".join(dialog_text(v) for v in list(run.dialogs.values())[:3]),
+            )
+        if run.foreign:
+            R.warn(
+                res,
+                "foreign-window",
+                count=len(run.foreign),
+                sample=", ".join(
+                    f"{v.get('appId') or v.get('class')} '{v.get('title') or ''}'"
+                    for v in list(run.foreign.values())[:3]
+                ),
+            )
         run.stop()
         texts = run.logs(rel, out)
         res["logs"] = {k.split(".")[0]: f"{pre}{k}" for k in texts}
@@ -426,11 +494,11 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
                 res["reasons"].append(("; ".join(ctx) or last)[-600:])
     if res["category"] in C.CONTROL_CATEGORIES:
         try:
-            res["cause"] = control_run(app, n, rel, out)
+            res["cause"] = control_run(app, n, rel, out, res)
         except Exception as e:  # noqa: BLE001
             res["cause"] = "unknown"
             res["reasons"].append(f"control run failed: {e}")
-    clean(app["appId"])
+    clean(app)
     res["times"]["guestS"] = round(time.monotonic() - t_start, 1)
     return R.finalize(res)
 

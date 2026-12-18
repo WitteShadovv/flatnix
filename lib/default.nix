@@ -43,7 +43,7 @@ let
 in
 {
   # Sandboxes for command-line tools (docs/cli-sandbox.md).
-  inherit (cli) wrapCli mkCliShell;
+  inherit (cli) wrapCli mkCliShell cliReport;
   inherit (impl)
     wrapPackage
     wrapPackages
@@ -55,6 +55,9 @@ in
     reportWithSections
     builtinExcludes
     defaultChromiumSandbox
+    genuineWrapper
+    isClaimedWrapper
+    isSelfOptOut
     ;
   inherit mkprofile zypak;
 

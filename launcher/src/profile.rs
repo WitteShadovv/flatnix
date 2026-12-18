@@ -49,6 +49,16 @@ pub struct Cli {
     pub nix_store: String,
     /// Bind the Nix daemon socket (requires `nixStore = "all"`).
     pub nix_daemon: bool,
+    /// With `nixDaemon`: `untrusted` (the default: through an untrusted
+    /// proxy when the Nix package supports one) or `inherit` (the daemon
+    /// socket itself, with the user's trust). Absent: `inherit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nix_daemon_trust: Option<String>,
+    /// With `nixDaemon` and `nixDaemonTrust = "untrusted"`: the `nix` that
+    /// runs the untrusted proxy (`nix daemon --force-untrusted`), checked at
+    /// build time. Absent: the daemon socket itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nix_daemon_proxy: Option<String>,
     /// Allow user namespaces (no `--disable-userns`, `userns` seccomp variant).
     pub user_namespaces: bool,
     /// Keep the caller's `PATH` entries that are store directories.
@@ -161,6 +171,18 @@ impl Cli {
         if self.nix_daemon && self.nix_store != "all" {
             return Err("cli.nixDaemon needs cli.nixStore = \"all\"".into());
         }
+        match self.nix_daemon_trust.as_deref() {
+            None | Some("untrusted") | Some("inherit") => {}
+            Some(t) => return Err(format!("invalid cli.nixDaemonTrust {:?}", t)),
+        }
+        if let Some(nix) = &self.nix_daemon_proxy {
+            if !self.nix_daemon || self.nix_daemon_trust.as_deref() != Some("untrusted") {
+                return Err("cli.nixDaemonProxy needs cli.nixDaemon and cli.nixDaemonTrust = \"untrusted\"".into());
+            }
+            if !is_store_path(nix) {
+                return Err("cli.nixDaemonProxy must be a store path".into());
+            }
+        }
         if !is_store_path(&self.shell) {
             return Err("cli.shell must be a store path".into());
         }
@@ -211,6 +233,41 @@ pub fn reserved_app_id_namespace(app_id: &str, method: &str) -> Option<&'static 
         }
     }
     Some(ns)
+}
+
+/// [+] Session bus names whose services run code or inject input on the
+/// host for their caller (desktop shells, compositors, the user manager,
+/// Flatpak's HostCommand): lib/data/escape-bus-names.json, the list
+/// lib/mkprofile reads as well (`context.ESCAPE_BUS_NAMES`).
+pub fn escape_bus_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../lib/data/escape-bus-names.json"))
+            .expect("lib/data/escape-bus-names.json is JSON");
+        v["names"]
+            .as_array()
+            .expect("escape-bus-names.json: names")
+            .iter()
+            .map(|e| e["name"].as_str().expect("escape-bus-names.json: name").to_string())
+            .collect()
+    })
+}
+
+/// [+] The escape bus name (`escape_bus_names`) that an app's implicit
+/// `--own=<appId>.*` covers, or that `app_id` lies below, if any. The
+/// proxy lets the app own, and so talk to, every name in its subtree, and
+/// a desktop shell serves all its names on one connection, so either way
+/// the app would reach the shell (mirrors `appid.escape_bus_name` in
+/// lib/mkprofile).
+pub fn escape_bus_name(app_id: &str) -> Option<&'static str> {
+    let in_tree = |name: &str, top: &str| {
+        name.strip_prefix(top)
+            .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+    };
+    escape_bus_names()
+        .iter()
+        .find(|n| in_tree(n, app_id) || in_tree(app_id, n))
+        .map(String::as_str)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -458,6 +515,23 @@ pub struct Options {
     /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_namespaces: bool,
+    /// [+] io_uring (`hardening.ioUring`, docs/security-tradeoffs.md 1.5):
+    /// `allow` (Flatpak's filter alone) or `deny` (the flatnix-only
+    /// `stacked/no-io-uring.bpf` stacked on it: io_uring_setup,
+    /// io_uring_enter and io_uring_register return ENOSYS). Absent = allow.
+    #[serde(default = "default_io_uring", skip_serializing_if = "is_default_io_uring")]
+    pub io_uring: String,
+}
+
+/// `options.ioUring` values (the first is the default).
+pub const IO_URING_MODES: [&str; 2] = ["allow", "deny"];
+
+fn default_io_uring() -> String {
+    IO_URING_MODES[0].into()
+}
+
+fn is_default_io_uring(s: &str) -> bool {
+    s == IO_URING_MODES[0]
 }
 
 fn default_x11() -> String {
@@ -574,6 +648,13 @@ impl Profile {
         } else {
             None
         }
+    }
+
+    /// [+] Whether io_uring is denied (`options.ioUring = "deny"`): the
+    /// launch, and every Spawn sub-sandbox of it, stacks
+    /// `stacked/no-io-uring.bpf` on top of Flatpak's filter.
+    pub fn io_uring_denied(&self) -> bool {
+        self.options.io_uring == "deny"
     }
 
     /// Schema-level and semantic checks that do not touch the filesystem.
@@ -720,6 +801,9 @@ impl Profile {
         if !matches!(o.landlock.as_str(), "auto" | "require" | "off") {
             return Err(format!("invalid options.landlock {:?}", o.landlock));
         }
+        if !IO_URING_MODES.contains(&o.io_uring.as_str()) {
+            return Err(format!("invalid options.ioUring {:?} (allow or deny)", o.io_uring));
+        }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
             return Err(format!(
                 "{} (permissions.context.sockets {:?})",
@@ -762,6 +846,15 @@ impl Profile {
                      may own and talk to <appId>.* on the session bus, which would reach host \
                      services there. Set security.flatnix.apps.<name>.appId to choose an ID",
                     self.app_id, self.match_.source, self.match_.method, ns
+                ));
+            }
+            if let Some(n) = escape_bus_name(&self.app_id) {
+                return Err(format!(
+                    "app ID {} (match {}/{}) covers or lies below the host-escape bus name {}, \
+                     whose service runs code or injects input on the host: an app may own and \
+                     talk to <appId>.* on the session bus. Set security.flatnix.apps.<name>.appId \
+                     to choose an ID",
+                    self.app_id, self.match_.source, self.match_.method, n
                 ));
             }
         }
@@ -902,6 +995,35 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn io_uring_option_round_trip() {
+        // absent (every profile built before the option, and every "allow"):
+        // allow, and not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(p.options.io_uring, "allow");
+        assert!(!p.io_uring_denied());
+        assert!(!serde_json::to_string(&p).unwrap().contains("ioUring"));
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["ioUring"] = serde_json::json!("allow");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(!p.io_uring_denied());
+        assert!(!serde_json::to_string(&p).unwrap().contains("ioUring"));
+        v["options"]["ioUring"] = serde_json::json!("deny");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.io_uring_denied());
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(back.contains("\"ioUring\":\"deny\""), "{}", back);
+        assert_eq!(Profile::from_json(&back).unwrap(), p);
+        for bad in [
+            serde_json::json!("off"),
+            serde_json::json!("Deny"),
+            serde_json::json!(true),
+        ] {
+            v["options"]["ioUring"] = bad.clone();
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{}", bad);
+        }
     }
 
     #[test]
@@ -1097,6 +1219,35 @@ mod tests {
             &|v| v["cli"]["project"]["repositoryMetadata"] = serde_json::json!("protect")
         ));
         assert!(bad(&|v| v["cli"]["nixDaemon"] = serde_json::json!(true)));
+        // the untrusted proxy: a store path, only with the daemon and
+        // nixDaemonTrust = "untrusted"
+        let nix = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix/bin/nix"; // pragma: allowlist secret
+        let daemon = |v: &mut serde_json::Value| {
+            v["cli"]["nixStore"] = serde_json::json!("all");
+            v["cli"]["nixDaemon"] = serde_json::json!(true);
+        };
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("trusted");
+        }));
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("inherit");
+            v["cli"]["nixDaemonProxy"] = serde_json::json!(nix);
+        }));
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonProxy"] = serde_json::json!(nix);
+        }));
+        assert!(bad(&|v| {
+            daemon(v);
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("untrusted");
+            v["cli"]["nixDaemonProxy"] = serde_json::json!("/usr/bin/nix");
+        }));
+        assert!(bad(&|v| {
+            v["cli"]["nixDaemonTrust"] = serde_json::json!("untrusted");
+            v["cli"]["nixDaemonProxy"] = serde_json::json!(nix);
+        }));
         assert!(bad(&|v| v["cli"]["shell"] = serde_json::json!("/bin/sh")));
         assert!(bad(
             &|v| v["cli"]["binds"] = serde_json::json!([{"src": "rel", "mode": "ro"}])
@@ -1129,6 +1280,14 @@ mod tests {
                                                 {"src": "~/.config/tool", "mode": "rw", "readOnly": ["hooks", "a/settings.json"]}]);
         let p = Profile::from_json(&v.to_string()).unwrap();
         assert_eq!(p.cli.unwrap().binds[1].read_only, vec!["hooks", "a/settings.json"]);
+        v["cli"]["nixDaemonTrust"] = serde_json::json!("untrusted");
+        v["cli"]["nixDaemonProxy"] = serde_json::json!("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix/bin/nix"); // pragma: allowlist secret
+        let p = Profile::from_json(&v.to_string()).unwrap().cli.unwrap();
+        assert_eq!(p.nix_daemon_trust.as_deref(), Some("untrusted"));
+        assert!(p.nix_daemon_proxy.is_some());
+        v["cli"]["nixDaemonTrust"] = serde_json::json!("inherit");
+        v["cli"].as_object_mut().unwrap().remove("nixDaemonProxy");
+        Profile::from_json(&v.to_string()).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(EX_CLI).unwrap();
         v["cli"]["project"]["rootMarkers"] = serde_json::json!([".git", "flake.nix"]);
         Profile::from_json(&v.to_string()).unwrap();

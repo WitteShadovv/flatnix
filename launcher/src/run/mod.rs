@@ -10,6 +10,7 @@
 // docs/architecture.md 6.3 (sections A-P below).
 
 pub mod appdata;
+pub mod busconf;
 pub mod bwrap;
 pub mod cli;
 pub mod env;
@@ -20,6 +21,7 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod nixdaemon;
 pub mod portal;
 pub mod proxy;
 pub mod qttheme;
@@ -337,6 +339,67 @@ pub(crate) fn open_seccomp_filter(path: &str) -> Result<OwnedFd> {
     Ok(fd)
 }
 
+/// [+] The flatnix-only filter that `options.ioUring = "deny"` stacks on
+/// top of Flatpak's (seccomp/filters.nix), relative to `seccomp.filtersDir`.
+pub(crate) const NO_IO_URING_FILTER: &str = "stacked/no-io-uring.bpf";
+
+/// [+] The seccomp filter files of a sandbox: Flatpak's
+/// `<filtersDir>/<name>.bpf`, and with `options.ioUring = "deny"` the
+/// stacked `<filtersDir>/stacked/no-io-uring.bpf` (docs/security-tradeoffs.md
+/// 1.5). Spawn sub-sandboxes get the same stacked filter as their caller,
+/// because they are built from the caller's profile.
+pub(crate) fn seccomp_filter_paths(profile: &Profile, name: &str) -> (String, Option<String>) {
+    let dir = &profile.seccomp.filters_dir;
+    (
+        format!("{}/{}.bpf", dir, name),
+        profile
+            .io_uring_denied()
+            .then(|| format!("{}/{}", dir, NO_IO_URING_FILTER)),
+    )
+}
+
+/// [+] The opened filters of `seccomp_filter_paths`: a missing stacked
+/// filter stops the launch like a missing Flatpak one.
+pub(crate) struct SeccompFilters {
+    flatpak: OwnedFd,
+    stacked: Option<OwnedFd>,
+}
+
+pub(crate) fn open_seccomp_filters(profile: &Profile, name: &str) -> Result<SeccompFilters> {
+    let (flatpak, stacked) = seccomp_filter_paths(profile, name);
+    crate::debug(&format!(
+        "seccomp filter {}{}",
+        flatpak,
+        stacked.as_deref().map(|s| format!(" + {}", s)).unwrap_or_default()
+    ));
+    Ok(SeccompFilters {
+        flatpak: open_seccomp_filter(&flatpak)?,
+        stacked: stacked.as_deref().map(open_seccomp_filter).transpose()?,
+    })
+}
+
+impl SeccompFilters {
+    /// Add the filters to the bwrap argv. Flatpak's alone goes through
+    /// `--seccomp`, as in Flatpak. bwrap refuses `--seccomp` together with
+    /// `--add-seccomp-fd`, so with a stacked filter both go through
+    /// `--add-seccomp-fd`, Flatpak's first. The kernel runs every loaded
+    /// filter and the strictest result wins, so Flatpak's rules apply
+    /// unchanged either way.
+    pub(crate) fn add_to(self, bw: &mut Bwrap) {
+        add_seccomp_args(bw, FdSource::Owned(self.flatpak), self.stacked.map(FdSource::Owned));
+    }
+}
+
+fn add_seccomp_args(bw: &mut Bwrap, flatpak: FdSource, stacked: Option<FdSource>) {
+    match stacked {
+        None => bw.add_fd_arg("--seccomp", "seccomp", flatpak, None),
+        Some(s) => {
+            bw.add_fd_arg("--add-seccomp-fd", "seccomp", flatpak, None);
+            bw.add_fd_arg("--add-seccomp-fd", "seccomp-no-io-uring", s, None);
+        }
+    }
+}
+
 /// Resolve the command (profile-schema.md 2, acceptance rule).
 /// Returns the resolved executable and the remaining (raw) arguments.
 fn resolve_command(p: &Profile, argv: &[OsString], closure: &BTreeSet<String>) -> Result<(String, Vec<OsString>)> {
@@ -613,27 +676,6 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
-/// [+] The session bus's service-file directories as far as the launcher
-/// can tell: `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` (the standard session
-/// service directories) and the NixOS system profile.
-fn session_service_dirs(h: &Host) -> Vec<String> {
-    let xdd = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let mut dirs: Vec<String> = Vec::new();
-    for d in std::iter::once(h.data_home.as_str())
-        .chain(xdd.split(':'))
-        .chain(std::iter::once("/run/current-system/sw/share"))
-    {
-        let s = format!("{}/dbus-1/services", d.trim_end_matches('/'));
-        if d.starts_with('/') && !dirs.contains(&s) {
-            dirs.push(s);
-        }
-    }
-    dirs
-}
-
 /// [+] realpath of the user's runtime override directory, if it exists.
 fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
@@ -669,6 +711,8 @@ struct CliState {
     root_fd: OwnedFd,
     /// `projectReadOnly` (step M), below the project root.
     mounts: Vec<cli::Mount>,
+    /// `protectHostExecuted` paths missing at launch, checked at exit.
+    watch: Option<cli::SessionWatch>,
     /// `TERMINFO_DIRS` inside (read-only store directories).
     terminfo: Vec<String>,
     /// `TERMINFO` inside (a store directory, bound read-only).
@@ -708,16 +752,20 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
     // fail closed: a path the user wants read-only that cannot be protected
     // refuses the launch
-    let mounts = cli::project_read_only(
-        &project.root,
-        &c.project.read_only,
-        &c.project.read_only_if_present,
-        "projectReadOnly",
-    )
-    .map_err(Error::usage)?;
-    if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
+    // protectHostExecuted also below the root, one level (cli.rs below_root)
+    let host_executed = &c.project.read_only_if_present;
+    let below = cli::below_root(&project.root, host_executed);
+    let if_present: Vec<String> = host_executed.iter().cloned().chain(below.entries).collect();
+    let ro = cli::project_read_only(&project.root, &c.project.read_only, &if_present, "projectReadOnly")
+        .map_err(Error::usage)?;
+    if let Some(n) = below.notice {
         crate::error(&n);
     }
+    // what was missing, checked again when the sandbox has exited; the
+    // paths below the root from the scan that chose what to protect
+    let watch = (!host_executed.is_empty())
+        .then(|| cli::SessionWatch::new(&project.root, host_executed, ro.missing, below.present));
+    let mounts = ro.mounts;
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
         .unwrap_or_default();
@@ -741,6 +789,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
         home,
         home_rel,
         mounts,
+        watch,
         terminfo,
         terminfo_dir,
     })
@@ -762,6 +811,11 @@ pub struct Launch {
     pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
+    /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
+    /// launcher exits.
+    pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
+    /// cli mode: what to check when the sandbox has exited.
+    pub watch: Option<cli::SessionWatch>,
 }
 
 /// Output of a dry run.
@@ -828,7 +882,7 @@ fn prepare_full(
     }
     let h = host_info()?;
     // [+] cli mode (docs/cli-sandbox.md): project root (C1), private home.
-    let cli_st = match &cli_cfg {
+    let mut cli_st = match &cli_cfg {
         Some(c) => Some(prepare_cli(c, opts, &h)?),
         None => None,
     };
@@ -837,14 +891,22 @@ fn prepare_full(
     // match, no explicit appId) must not take over an installed Flatpak's
     // identity: ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and its portal
     // permission-store entries.
+    let installs = flatpak_installations(&h.data_home);
     if profile.match_.source != "flathub" && profile.match_.method != "override" {
-        if let Some(dir) = installed_flatpak(&app_id, &flatpak_installations(&h.data_home)) {
+        if let Some(dir) = installed_flatpak(&app_id, &installs) {
             return Err(Error::setup(format!(
                 "app ID {} belongs to the Flatpak installed in {}; refusing to share its data \
                  (~/.var/app/{}) and permissions with package {} (match {}/{}). Set \
                  security.flatnix.apps.<name>.appId to use another ID",
                 app_id, dir, app_id, profile.match_.package.name, profile.match_.source, profile.match_.method
             )));
+        }
+    } else if !relaunching {
+        // [+] A Flathub match or an explicit appId shares the Flatpak's
+        // identity by design (security-tradeoffs.md 4.5): said once per
+        // launch (a relaunch is part of the same one).
+        if let Some(n) = same_id_flatpak_notice(&profile, &installs) {
+            crate::warn(&n);
         }
     }
     apply_overrides(&mut ctx, &profile, &h)?;
@@ -889,29 +951,25 @@ fn prepare_full(
 
     let mut session = portal::Session::default();
     // [+] The session proxy lets the app own `<appId>.*`. For an ID only
-    // the package chose, nobody else may own a name there now: that would
-    // let the app talk to (or replace) a host service or another app.
-    // Reserved namespaces are refused when the profile is loaded.
+    // the package chose, nobody else may own a name there now, nor may the
+    // bus start a host program for one: that would let the app talk to (or
+    // replace) a host service or another app. Reserved namespaces are
+    // refused when the profile is loaded. The checks fail closed; with no
+    // session bus to connect to, the launch gets none either.
+    let mut bus_checked = true;
     if !dry && profile.match_.source != "flathub" && profile.match_.method != "override" {
-        if let Some(name) = portal::foreign_name_in_subtree(&mut session, &app_id) {
-            return Err(Error::setup(format!(
-                "app ID {} of package {} (match {}/{}) covers the bus name {}, which another \
-                 program owns; the app could talk to it as its own. Set \
-                 security.flatnix.apps.<name>.appId to use another ID",
-                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
-            )));
-        }
-        // [+] Nor may a host service the bus starts on demand have a name
-        // there: talking to it would start that program, unsandboxed.
-        let dirs = session_service_dirs(&h);
-        if let Some(name) = portal::foreign_activatable_in_subtree(&mut session, &app_id, &dirs) {
-            return Err(Error::setup(format!(
-                "app ID {} of package {} (match {}/{}) covers the bus name {}, which the session \
-                 bus starts as another program; the app could start it and talk to it as its own. \
-                 Set security.flatnix.apps.<name>.appId to use another ID",
-                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
-            )));
-        }
+        let who = format!(
+            "package {} (match {}/{})",
+            profile.match_.package.name, profile.match_.source, profile.match_.method
+        );
+        // The bus's service directories in its own search order
+        // (busconf.rs): /etc/dbus-1/session.conf and what it includes.
+        let dirs = busconf::session_service_dirs(
+            busconf::SESSION_CONFS,
+            &busconf::StandardDirs::from_env(&h.real_rt, &h.data_home),
+        );
+        crate::debug(&format!("session bus service directories: {}", dirs.join(":")));
+        bus_checked = portal::own_id_bus_checks(&mut session, &app_id, &who, &dirs)?;
     }
     let real_rt = h.real_rt.clone();
     let mut usb_portal: Option<bool> = None;
@@ -968,10 +1026,7 @@ fn prepare_full(
 
     // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
     // anything is set up so that `require` refuses cleanly.
-    let display_local = std::env::var("DISPLAY")
-        .ok()
-        .and_then(|d| x11::parse_display(&d).ok())
-        .is_some_and(|pd| pd.x11_socket.is_some());
+    let display_local = landlock::display_local(std::env::var("DISPLAY").ok().as_deref());
     let x11_allowed = sockets & SOCKET_X11 != 0;
     let network = shares & SHARED_NETWORK != 0;
     let release = landlock::kernel_release();
@@ -999,18 +1054,16 @@ fn prepare_full(
             landlock::Notice::Debug(m) => crate::debug(&m),
         },
     }
-    if landlock::x11_withheld_but_reachable(
-        &profile.options.x11,
+    let reach = landlock::Reach {
+        cli: is_cli,
+        policy: &profile.options.x11,
+        mode: &profile.options.landlock,
         x11_allowed,
         display_local,
         network,
-        landlock_plan.as_ref(),
-    ) {
-        crate::warn(&format!(
-            "x11 = {} withholds X11, but the sandbox shares the host network and Landlock is not used ({}): \
-             the X server's abstract socket stays reachable",
-            profile.options.x11, why
-        ));
+    };
+    if let Some(m) = landlock::reachable_warning(&reach, landlock_plan.as_ref(), &why) {
+        crate::warn(&m);
     }
     // [+] TCP X displays (docs/security-tradeoffs.md 2.2): a host fact the
     // build cannot see, so the launcher looks before the sandbox exists
@@ -1044,13 +1097,11 @@ fn prepare_full(
     // [+] cli `allowUserNamespaces` (`userns` filter) or a GUI app's
     // `options.userNamespaces` (`nsnomount` filter: no mount syscalls)
     let userns = profile.user_namespaces();
-    let seccomp_path = format!(
-        "{}/{}.bpf",
-        profile.seccomp.filters_dir,
-        seccomp_filter_name_userns(features, profile.userns_seccomp_flag())
-    );
-    crate::debug(&format!("seccomp filter {}", seccomp_path));
-    let seccomp_fd = open_seccomp_filter(&seccomp_path)?;
+    // [+] with `options.ioUring = "deny"` also the stacked no-io-uring.bpf
+    let seccomp = open_seccomp_filters(
+        &profile,
+        &seccomp_filter_name_userns(features, profile.userns_seccomp_flag()),
+    )?;
 
     let app_id_dir = match &cli_st {
         Some(c) => c.home.clone(),
@@ -1509,7 +1560,7 @@ fn prepare_full(
         bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
     }
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
-    bw.add_fd_arg("--seccomp", "seccomp", FdSource::Owned(seccomp_fd), None);
+    seccomp.add_to(&mut bw);
     // monitor
     match portal::request_session(&mut session).map(|sd| portal::checked_session_data(sd, &h.real_rt, h.uid)) {
         Some(sd) => {
@@ -1567,7 +1618,7 @@ fn prepare_full(
     kf.set_string("Instance", "branch", &profile.flatpak_info.branch);
     kf.set_string("Instance", "arch", &profile.flatpak_info.arch);
     kf.set_string("Instance", "flatpak-version", &profile.flatpak_info.flatpak_version);
-    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus);
+    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus) && bus_checked;
     if sockets & SOCKET_SESSION_BUS == 0 && session_bus {
         kf.set_boolean("Instance", "session-bus-proxy", true);
     }
@@ -2236,6 +2287,8 @@ fn prepare_full(
     // [+] cli mode: read-only project paths, the user's binds, the Nix
     // daemon, the terminal database, and the working directory
     // (docs/cli-sandbox.md 5.3-5.9).
+    // the untrusted Nix daemon proxy (allowNixDaemon), killed with the launch
+    let mut nix_proxy: Option<Box<nixdaemon::Proxy>> = None;
     if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
         // Bind sources are fds opened below the project root without
         // following a link, so a link swapped in after the check cannot
@@ -2353,12 +2406,46 @@ fn prepare_full(
             }
         }
         if cfg.nix_daemon {
-            let sock_dir = "/nix/var/nix/daemon-socket";
-            if util::is_dir(sock_dir) {
-                bw.add(&["--ro-bind", sock_dir, sock_dir]);
-                bw.set_env("NIX_REMOTE", "daemon");
-            } else {
+            let sock_dir = nixdaemon::HOST_SOCKET_DIR;
+            if !util::is_dir(sock_dir) {
                 crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
+            } else {
+                // With a proxy the tool reaches the daemon as an untrusted
+                // client, through a per-instance `nix daemon
+                // --force-untrusted` (docs/cli-sandbox.md 5.9). A proxy
+                // that does not start or does not answer "untrusted"
+                // refuses the launch: it never falls back to the socket
+                // with the user's trust.
+                let socket = nixdaemon::choose(
+                    cfg.nix_daemon_proxy.as_deref(),
+                    cfg.nix_daemon_trust.as_deref(),
+                    &format!("{}-private/nix-daemon", instance_dir),
+                    |nix, dir| {
+                        if dry {
+                            return Ok(None);
+                        }
+                        util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
+                        let (conf, _) = cli::nix_config_files("/etc/nix");
+                        let argv = nixdaemon::proxy_argv(&bwrap_path, nix, dir, &conf);
+                        crate::debug(&format!(
+                            "allowNixDaemon: starting the untrusted daemon proxy: {}",
+                            argv.join(" ")
+                        ));
+                        let sock = format!("{}/socket", dir);
+                        nixdaemon::Proxy::start(&argv, &sock, nixdaemon::START_TIMEOUT).map(Some)
+                    },
+                )
+                .map_err(|e| Error::setup(nixdaemon::refusal(&cfg.name, &e)))?;
+                bw.add(&["--ro-bind", socket.source(), sock_dir]);
+                bw.set_env("NIX_REMOTE", "daemon");
+                match socket {
+                    nixdaemon::Socket::Proxy { proxy, .. } => nix_proxy = proxy.map(Box::new),
+                    nixdaemon::Socket::Direct { why } => {
+                        if !dry {
+                            nixdaemon::warn_if_trusted(&format!("{}/socket", sock_dir), why);
+                        }
+                    }
+                }
             }
             // the host's Nix configuration, file by file at its resolved
             // target: on NixOS /etc/nix/* are links into /etc/static, which
@@ -2576,6 +2663,9 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
+                nix_proxy,
+                // a relaunched cli profile is checked at exit as well
+                watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             }),
             Some(rec),
         ));
@@ -2605,6 +2695,8 @@ fn prepare_full(
             cleanup,
             spare_outer: false,
             landlock,
+            nix_proxy,
+            watch: cli_st.as_mut().and_then(|c| c.watch.take()),
         }),
         None,
     ))
@@ -3464,6 +3556,31 @@ fn capped_list(items: &[String], max: usize) -> String {
     s
 }
 
+/// [+] What a profile that a Flathub match or the user's `appId` gave the
+/// ID of a Flatpak installed in one of `dirs` shares with it
+/// (docs/security-tradeoffs.md 4.5), for one warning; None otherwise, and
+/// for an ID that only the package claims (refused at launch instead).
+pub fn same_id_flatpak_notice(profile: &Profile, dirs: &[String]) -> Option<String> {
+    if profile.match_.source != "flathub" && profile.match_.method != "override" {
+        return None;
+    }
+    let id = &profile.app_id;
+    let dir = installed_flatpak(id, dirs)?;
+    // a cli sandbox keeps its data in its own home, not ~/.var/app
+    let data = if profile.cli.is_some() {
+        String::new()
+    } else {
+        format!("~/.var/app/{}, ", id)
+    };
+    Some(format!(
+        "app ID {id} is also the ID of the Flatpak installed in {dir}: the two share {data}\
+         $XDG_RUNTIME_DIR/app/{id}, the portal permissions granted to either and the restrictions \
+         of Flatpak's override files for {id}, and the document portal answers this app's file \
+         access from that Flatpak's permissions. To keep them apart, set \
+         security.flatnix.apps.<name>.appId (docs/security-tradeoffs.md 4.5)"
+    ))
+}
+
 /// The first installation in `dirs` that has app `app_id` deployed.
 pub fn installed_flatpak(app_id: &str, dirs: &[String]) -> Option<String> {
     dirs.iter()
@@ -3982,6 +4099,78 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `options.ioUring = "deny"` (docs/security-tradeoffs.md 1.5): the
+    /// stacked filter's path, and the argv: Flatpak's filter alone through
+    /// `--seccomp`; with the stacked one both through `--add-seccomp-fd`,
+    /// Flatpak's first (bwrap refuses the two options together).
+    #[test]
+    fn io_uring_deny_stacks_a_second_filter() {
+        const EX1: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        let dir = p.seccomp.filters_dir.clone();
+        assert_eq!(seccomp_filter_paths(&p, "devel"), (format!("{}/devel.bpf", dir), None));
+        v["options"]["ioUring"] = serde_json::json!("deny");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            seccomp_filter_paths(&p, "devel"),
+            (
+                format!("{}/devel.bpf", dir),
+                Some(format!("{}/stacked/no-io-uring.bpf", dir))
+            )
+        );
+        let mut bw = Bwrap::new(true);
+        add_seccomp_args(&mut bw, FdSource::Dry, None);
+        assert_eq!(bw.render_dry(), ["--seccomp", "{fd:seccomp}"]);
+        let mut bw = Bwrap::new(true);
+        add_seccomp_args(&mut bw, FdSource::Dry, Some(FdSource::Dry));
+        assert_eq!(
+            bw.render_dry(),
+            [
+                "--add-seccomp-fd",
+                "{fd:seccomp}",
+                "--add-seccomp-fd",
+                "{fd:seccomp-no-io-uring}"
+            ]
+        );
+    }
+
+    /// A filters directory without stacked/no-io-uring.bpf (an older or
+    /// user-supplied `security.flatnix.seccompFilters`): a deny profile is
+    /// refused with the missing file named, never launched with Flatpak's
+    /// filter alone; an allow profile does not need the file.
+    #[test]
+    fn missing_stacked_filter_fails_closed() {
+        const EX1: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+        let dir = std::env::temp_dir().join(format!("flatnix-stacked-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("base.bpf"), [0u8; 8]).unwrap();
+        let d = dir.to_str().unwrap().to_string();
+        let profile = |io_uring: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+            v["options"]["ioUring"] = serde_json::json!(io_uring);
+            let mut p = Profile::from_json(&v.to_string()).unwrap();
+            p.seccomp.filters_dir = d.clone();
+            p
+        };
+        let e = open_seccomp_filters(&profile("deny"), "base")
+            .err()
+            .expect("launched without the stacked filter");
+        assert_eq!(e.code, crate::util::EXIT_SETUP);
+        assert!(
+            e.msg
+                .starts_with(&format!("seccomp filter {}/stacked/no-io-uring.bpf: ", d)),
+            "{}",
+            e.msg
+        );
+        let f = open_seccomp_filters(&profile("allow"), "base")
+            .map_err(|e| e.msg)
+            .unwrap();
+        assert!(f.stacked.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A theme entry checked as a real directory and swapped for a symlink (to
     /// the runtime directory) before the mount is not mounted; the checked one

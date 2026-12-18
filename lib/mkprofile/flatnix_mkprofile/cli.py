@@ -7,6 +7,7 @@
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+#   cli-report                         builder of the cli report section (docs/cli-sandbox.md 6.1)
 #   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
 #                                      FHS mode: one init script per launcher (fhs.py)
 
@@ -15,14 +16,23 @@ import os
 import sys
 
 from . import fhs as fhs_mod
-from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
+from .context import (
+    HOST_ROOT_FILESYSTEMS,
+    ContextError,
+    compositor_ipc_filesystem,
+    is_valid_app_id,
+    parse_finish_args,
+    x11_policy_conflict,
+)
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
     FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
+    BroadGrantsError,
     BuildError,
     Plan,
+    nix_attr_name,
     store_root,
     write_outputs,
     write_profile_only,
@@ -92,6 +102,24 @@ def cmd_wrap_cli(argv):
             m["appId"], ",".join(m["programs"]) or "-", ",".join(m["grants"]) or "-"
         )
     )
+    return 0
+
+
+def cmd_cli_report(argv):
+    """The cli section of the report: $out/report.txt and report.json, and
+    the `txt` output, report.txt alone (system.build.flatnixCliReport)."""
+    from .wrapcli import cli_report
+
+    attrs = _attrs()
+    txt, js = cli_report(attrs["flatnix"]["entries"])
+    out = attrs["outputs"]["out"]
+    os.makedirs(out)
+    with open(os.path.join(out, "report.txt"), "w", encoding="utf-8") as f:
+        f.write(txt)
+    with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(js, indent=2, ensure_ascii=False) + "\n")
+    with open(attrs["outputs"]["txt"], "w", encoding="utf-8") as f:
+        f.write(txt)
     return 0
 
 
@@ -409,6 +437,7 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
     "broadGrants",
+    "hostGrants",
     "multiarch",
     "eol",
     "userHomeGrants",
@@ -427,6 +456,7 @@ GROUP_KEYS = (
     "x11",
     "compatPrograms",
     "landlock",
+    "ioUring",
     "dynamicLauncher",
     "layers",
     "launcher",
@@ -444,9 +474,27 @@ def _report_row(e, graph=None):
     row = {"package": e["name"], "pname": e.get("pname")}
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
+        # passthru.flatnixSkip of a package the configuration does not list
+        # in `exclude` (security-tradeoffs.md 5.6)
+        if e.get("selfOptOut"):
+            row["selfOptOut"] = True
         return row
+    error = None
     try:
         m = classify_spec(e["spec"], graph)
+    except BroadGrantsError as ex:
+        # broadGrantsCheck (security-tradeoffs.md 4.2) stops the build, but
+        # the row keeps the classification without the check, so that the
+        # package's broad grants and checks stay in the report next to the
+        # error
+        error = str(ex)
+        try:
+            m = classify_spec(
+                {k: v for k, v in e["spec"].items() if k != "broadGrantsCheck"}, graph
+            )
+        except (BuildError, ContextError) as ex2:
+            row.update(decision="error", reason=str(ex2), groups=[])
+            return row
     except (BuildError, ContextError) as ex:
         row.update(decision="error", reason=str(ex), groups=[])
         return row
@@ -463,8 +511,19 @@ def _report_row(e, graph=None):
         chromiumSandbox=m.get("chromiumSandbox", []),
         desktopComponents=m.get("desktopComponents", {}).get("detected", []),
         desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
+        # flatnix wrappers left alone that this configuration did not make
+        # (security-tradeoffs.md 5.6)
+        foreignWrappers=m.get("foreignWrappers", []),
     )
+    if error is not None:
+        row.update(decision="error", reason=error, classified=m["decision"])
     return row
+
+
+def wraps(r):
+    """A report row whose package the classification wraps, also when
+    broadGrantsCheck makes its build fail (`classified`)."""
+    return r["decision"] == "wrapped" or r.get("classified") == "wrapped"
 
 
 def unknown_app(g):
@@ -671,17 +730,113 @@ def user_home_check(grants):
     time, so every such grant is marked."""
     if not grants:
         return None
+    added = _by_option(grants)
+    return (
+        f"CHECK: writable home grant added by {added}: unsandboxed programs that use"
+        " the same paths read what the sandboxed app writes there (configuration,"
+        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
+        " Sharing data with unsandboxed programs"
+    )
+
+
+def _compositor_ipc_grant(grant):
+    """True if a runtimeDirGrants entry (a finish-args filesystem with its
+    mode, or an extraBinds source) is a compositor's IPC socket."""
+    fs = grant.rsplit(":", 1)[0] if grant.endswith((":ro", ":rw", ":create")) else grant
+    if fs == "$XDG_RUNTIME_DIR" or fs.startswith("$XDG_RUNTIME_DIR/"):
+        fs = "xdg-run" + fs[len("$XDG_RUNTIME_DIR") :]
+    return compositor_ipc_filesystem(fs)
+
+
+def _by_option(grants):
+    """`option (grant ...); ...` of [{grant, option}] entries."""
     by_option = {}
     for x in grants:
         by_option.setdefault(x["option"], []).append(x["grant"])
+    return "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
+
+
+def compositor_ipc_check(grants):
+    """The CHECK of the compositor IPC sockets among the runtime-directory
+    grants an apps.<name> entry added (security-tradeoffs.md 4.3: Flathub's
+    own grants of them are dropped), or None."""
+    grants = [x for x in grants or [] if _compositor_ipc_grant(x["grant"])]
+    if not grants:
+        return None
+    added = _by_option(grants)
     return (
-        "CHECK: writable home grant added by {}: unsandboxed programs that use"
-        " the same paths read what the sandboxed app writes there (configuration,"
-        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
-        " Sharing data with unsandboxed programs".format(
-            "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
+        f"CHECK: compositor IPC socket: runs programs outside any sandbox; added by {added};"
+        " see docs/configuration.md, Sharing data with unsandboxed programs"
+    )
+
+
+def host_grants_check(grants):
+    """The CHECK of the host and host-root grants of a group, from any
+    layer and in any mode (security-tradeoffs.md 6.2), or None."""
+    if not grants:
+        return None
+    revoke = " ".join(dict.fromkeys("--nofilesystem=" + x.partition(":")[0] for x in grants))
+    one = len(grants) == 1
+    return (
+        "CHECK: not meaningfully sandboxed: {} {} the raw session bus and the compositor,"
+        " PipeWire and PulseAudio sockets in your runtime directory, even read-only;"
+        " replace {} with the directories the app needs: remove {} from"
+        " apps.<name>.permissions if you added {} there, else add {} there, and"
+        " --filesystem=<dir>; see docs/security-tradeoffs.md 6.2".format(
+            " ".join(grants),
+            "reaches" if one else "reach",
+            "it" if one else "them",
+            "it" if one else "them",
+            "it" if one else "them",
+            revoke,
         )
     )
+
+
+def _host_grant(grant):
+    """True if a userHomeGrants/runtimeDirGrants entry is a host or
+    host-root grant (with its mode)."""
+    return grant.partition(":")[0] in HOST_ROOT_FILESYSTEMS
+
+
+def group_host_grants(g):
+    """A group's host and host-root grants: its hostGrants, or for a
+    manifest without them (an older one) those among its broadGrants, so
+    that they are never left without a mark."""
+    host = g.get("hostGrants")
+    if host is None:
+        host = [x for x in g.get("broadGrants") or [] if _host_grant(x)]
+    return host
+
+
+# Whole-home broad grants that are writable: the shell start-up files,
+# autostart and the systemd user directories are in them
+_HOME_BROAD = ("home", "xdg-config", "xdg-data", "~/.config", "~/.local", "~/.local/share")
+
+
+def broad_grant_notes(grants):
+    """The NOTEs of a group's broad Flathub grants (broadGrants) other
+    than host and host-root, which host_grants_check marks: writable
+    whole-home grants and the rest (read-only ones, host-os)."""
+    write, other = [], []
+    for x in grants or []:
+        fs, _sep, mode = x.partition(":")
+        if fs in HOST_ROOT_FILESYSTEMS:
+            continue
+        (write if fs in _HOME_BROAD and mode != "ro" else other).append(x)
+    out = []
+    if write:
+        out.append(
+            "NOTE: write access to your home ({}): can run code outside the sandbox"
+            " (as under Flatpak); narrow it with apps.<name>.permissions if not"
+            " needed".format(" ".join(write))
+        )
+    if other:
+        out.append(
+            "NOTE: broad Flathub filesystem grant: {}; narrow it with"
+            " apps.<name>.permissions if not needed".format(" ".join(other))
+        )
+    return out
 
 
 def runtime_dir_check(grants):
@@ -689,20 +844,24 @@ def runtime_dir_check(grants):
     (docs/configuration.md, "Sharing data with unsandboxed programs"), or
     None. Which socket there belongs to which host service, and what its
     protocol allows, is not known at build time, so every such grant is
-    marked."""
+    marked; compositor IPC sockets get compositor_ipc_check instead."""
+    grants = [x for x in grants or [] if not _compositor_ipc_grant(x["grant"])]
     if not grants:
         return None
-    by_option = {}
-    for x in grants:
-        by_option.setdefault(x["option"], []).append(x["grant"])
+    added = _by_option(grants)
     return (
-        "CHECK: runtime-directory grant added by {}: the app can connect to the"
+        f"CHECK: runtime-directory grant added by {added}: the app can connect to the"
         " host sockets there even read-only; a host service that starts programs"
         " on request (a compositor's IPC socket) is a way out of the sandbox; see"
-        " docs/configuration.md, Sharing data with unsandboxed programs".format(
-            "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
-        )
+        " docs/configuration.md, Sharing data with unsandboxed programs"
     )
+
+
+def apps_key(pname, app_id):
+    """The `apps.<name>` attribute name of a group in a suggested line: the
+    package name, else the app ID (a key with a dot is an app ID,
+    common-options.nix `apps`), quoted where Nix needs it."""
+    return nix_attr_name(pname if pname and "." not in pname else app_id)
 
 
 def dependency_service_checks(g):
@@ -714,9 +873,7 @@ def dependency_service_checks(g):
     by_pkg = {}
     for s in g.get("dependencyServices") or []:
         by_pkg.setdefault(s["package"], []).append(s["name"])
-    key = g.get("pname")
-    if not key or "." in key:
-        key = '"{}"'.format(g["appId"])
+    key = apps_key(g.get("pname"), g["appId"])
     return [
         "CHECK: links {}, whose session D-Bus services its profile hides: {}; Flathub"
         " builds often bundle such a service under the app ID. If the app needs the"
@@ -743,6 +900,25 @@ def _row_lines(r, spawn=None):
     availability and default access ({available, status, defaultAccess})
     or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
+    if r.get("selfOptOut"):
+        out.append(
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
+            " list it in exclude to acknowledge)"
+        )
+    foreign = r.get("foreignWrappers") or []
+    if r["package"] in foreign:
+        out.append(
+            "    (CHECK: passed through as a flatnix wrapper that this configuration did"
+            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " exclude acknowledges it)"
+        )
+    members = [x for x in foreign if x != r["package"]]
+    if members:
+        out.append(
+            "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
+            " make: {}; their own files decide their sandbox;"
+            " extraPackagesToWrap wraps them)".format(",".join(members))
+        )
     if r["reason"] == "home-manager-path":
         out.append(
             "    (Home Manager's packages are wrapped by its own module: see its user's"
@@ -827,9 +1003,7 @@ def _row_lines(r, spawn=None):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g):
             # a key with a dot is an app ID (common-options.nix `apps`)
-            key = g.get("pname") or r.get("pname")
-            if not key or "." in key:
-                key = '"{}"'.format(g["appId"])
+            key = apps_key(g.get("pname") or r.get("pname"), g["appId"])
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
@@ -866,17 +1040,24 @@ def _row_lines(r, spawn=None):
                 " and grant that exact name with apps.<name>.permissions"
                 ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
             )
-        if g.get("broadGrants") and not g.get("passthrough"):
-            flags.append(
-                "NOTE: broad Flathub filesystem grant: {}; narrow it with"
-                " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
-            )
-        home = None if g.get("passthrough") else user_home_check(g.get("userHomeGrants"))
-        if home:
-            flags.append(home)
-        rundir = None if g.get("passthrough") else runtime_dir_check(g.get("runtimeDirGrants"))
-        if rundir:
-            flags.append(rundir)
+        if not g.get("passthrough"):
+            host_grants = group_host_grants(g)
+            host = host_grants_check(host_grants)
+            if host:
+                flags.append(host)
+            flags += broad_grant_notes(g.get("broadGrants"))
+            # a host grant the configuration added is a writable home and a
+            # runtime-directory grant as well: the CHECK above covers it
+            covered = {x.partition(":")[0] for x in host_grants}
+            for c, key in (
+                (user_home_check, "userHomeGrants"),
+                (compositor_ipc_check, "runtimeDirGrants"),
+                (runtime_dir_check, "runtimeDirGrants"),
+            ):
+                grants = g.get(key) or []
+                line = c([x for x in grants if x["grant"].partition(":")[0] not in covered])
+                if line:
+                    flags.append(line)
         if g.get("innerSandboxDisabled"):
             # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
@@ -942,6 +1123,12 @@ def _row_lines(r, spawn=None):
             flags.append(off)
         flags += spawn_access_checks(g, spawn)
         flags += x11_flags(g)
+        if g.get("ioUring") == "deny" and not g.get("passthrough"):
+            # docs/security-tradeoffs.md 1.5
+            flags.append(
+                "NOTE: io_uring denied (hardening.ioUring = deny): io_uring_setup"
+                ' returns ENOSYS; if the app fails because of it, set apps.<name>.ioUring = "allow"'
+            )
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied
@@ -996,7 +1183,7 @@ def cmd_report(argv):
             "filesystems": g["broadGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("broadGrants") and not g.get("passthrough")
     ]
@@ -1010,7 +1197,7 @@ def cmd_report(argv):
             "grants": g["userHomeGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("userHomeGrants") and not g.get("passthrough")
     ]
@@ -1023,7 +1210,7 @@ def cmd_report(argv):
             "grants": g["runtimeDirGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("runtimeDirGrants") and not g.get("passthrough")
     ]
@@ -1067,7 +1254,7 @@ def cmd_report(argv):
     # (both corroborated) are expected.
     by_id = {}
     for r in rows:
-        if r["decision"] != "wrapped":
+        if not wraps(r):
             continue
         for g in r["groups"]:
             if not g.get("passthrough") and g.get("source") != "flathub":
@@ -1120,7 +1307,7 @@ def cmd_report(argv):
         # one summary instead of a column, since it is on for nearly every app.
         theming = {True: [], False: []}
         for r in rows:
-            if r["decision"] != "wrapped":
+            if not wraps(r):
                 continue
             for g in r["groups"]:
                 if not g.get("passthrough") and g.get("hostTheming") is not None:
@@ -1178,7 +1365,7 @@ def cmd_report(argv):
                 )
         if components:
             f.write(
-                "\nUnsandboxed: desktop components (package-declared signals; set"
+                "\nCHECK: Unsandboxed: desktop components (package-declared signals; set"
                 ' desktopComponents = "report-only" to sandbox them):\n'
             )
             for c in components:
@@ -1240,6 +1427,7 @@ COMMANDS = {
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,
     "report": cmd_report,
+    "cli-report": cmd_cli_report,
     "fhs-launchers": cmd_fhs_launchers,
 }
 

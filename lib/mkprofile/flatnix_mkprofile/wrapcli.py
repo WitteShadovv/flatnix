@@ -14,18 +14,40 @@
 #   share/flatnix/org.flatnix.cli.<name>.closure
 #   nix-support/flatnix-manifest.json              {"decision": "wrapped-cli", ...}
 
+import copy
 import json
 import os
 import re
+import select
+import struct
+import subprocess
+import tempfile
+import time
 
 from . import component as comp_mod
 from . import engine as engine_mod
-from .context import Context, ContextError, parse_finish_args
+from .context import (
+    LANDLOCK_MODES,
+    MODE_RO,
+    MODE_RW,
+    Context,
+    ContextError,
+    canonical_host_path,
+    escape_filesystem_reason,
+    home_filesystem,
+    parse_finish_args,
+    runtime_dir_filesystem,
+    runtime_dir_grants,
+    strip_escape_grants,
+    unparse_filesystem_flags,
+    writable_home_grants,
+)
 from .wrap import (
     CHROMIUM_NO_SANDBOX_ARGS,
     ELECTRON_NO_SANDBOX_ARGS,
     MANIFEST_REL,
     BuildError,
+    Plan,
     _sq,
     store_root,
 )
@@ -34,6 +56,61 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
 REL_RE = re.compile(r"^[^/\x00\n]+\Z")
+# an absolute spelling of a path in a home directory, and the rest of it
+ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
+# bind sources refused (after canonical_host_path): the runtime directory,
+# a path in it or a directory above it; /nix, above Nix's state
+REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
+# host paths a bind source may not be at, under or above, as for extraBinds
+# (sysSecret in modules/common-options.nix, SYSTEM_SECRETS in the launcher):
+# the raw system bus, systemd's sockets, Flatpak's state, host processes,
+# Nix's state (the daemon socket) and the raw X11 sockets
+SYSTEM_SECRETS = (
+    "/run/dbus",
+    "/run/systemd",
+    "/run/flatpak",
+    "/proc",
+    "/nix/var",
+    "/tmp/.X11-unix",
+)
+
+
+def refused_bind_source(src):
+    """Why a cli bind source is refused at build time, or None: the
+    lexical half of the launcher's check (cli.rs user_bind), which repeats
+    it on the resolved path, with the absolute spelling of $HOME."""
+    if src.startswith("~/"):
+        rel = canonical_host_path("/" + src[2:])
+        if rel == "/":
+            return "your whole home directory"
+        if rel == "/.var" or rel.startswith("/.var/"):
+            return "in ~/.var (the data of the sandboxes)"
+        return None
+    c = canonical_host_path(src)
+    if c == "/":
+        return "the whole host"
+    # the runtime directory, in it or above it: every host socket there and
+    # flatnix's own state (as for filesystems, refused_filesystem_reason)
+    if REFUSED_SRC_RE.match(c):
+        return "the runtime directory, in it or above it, or /nix"
+    for s in SYSTEM_SECRETS:
+        if c == s or c.startswith(s + "/") or s.startswith(c + "/"):
+            return f"at, under or above {s}"
+    return None
+
+
+def home_spelling(p):
+    """`p` (canonical) in the ~/ spelling the GUI classifiers know when it
+    is an absolute path in a home directory, else `p`."""
+    m = ABS_HOME_RE.match(p)
+    return "~/" + m.group(1) if m else p
+
+
+def escape_reason(p, mode):
+    """escape_filesystem_reason for a path in any spelling of a home
+    directory."""
+    c = canonical_host_path(p) if p.startswith("/") else p
+    return escape_filesystem_reason(c, mode) or escape_filesystem_reason(home_spelling(c), mode)
 
 
 def closure_of(graph, roots):
@@ -94,6 +171,12 @@ def inner_sandbox_kind(programs, own_roots, scanner=None):
 def build_permissions(spec, kind=None):
     """(layers, profile permissions, extraArgs) of a cli entry: the empty
     base context, then the options as finish-args, then `permissions`."""
+    ctx, layers, extra_args = merged_context(spec, kind)
+    return layers, ctx.profile_permissions(), extra_args
+
+
+def merged_context(spec, kind=None):
+    """(Context, layers, extraArgs) of a cli entry, as build_permissions."""
     ctx = Context()
     layers = ["cli"]
     extra_args = []
@@ -126,10 +209,174 @@ def build_permissions(spec, kind=None):
         perms.append(f"--unset-env={k}" if v is None else f"--env={k}={v}")
     if perms:
         layer("permissions", perms)
-    return layers, ctx.profile_permissions(), extra_args
+    return ctx, layers, extra_args
 
 
-def plan(spec, graph):
+# The client side of the Nix daemon handshake (launcher/src/run/nixdaemon.rs):
+# magic, protocol 1.37 (no feature negotiation), no CPU affinity, no
+# reserved space.
+NIX_HELLO = struct.pack("<QQQQ", 0x6E697863, (1 << 8) | 37, 0, 0)
+NIX_TRUST = ("untrusted", "inherit")
+
+
+def parse_hello(data):
+    """(version, trust word) of a Nix daemon's answer to NIX_HELLO; trust 0
+    when the protocol predates it. ValueError when it is no such answer."""
+
+    def word(off):
+        if len(data) < off + 8:
+            raise ValueError("short answer from the daemon")
+        return struct.unpack_from("<Q", data, off)[0]
+
+    if word(0) != 0x6478696F:
+        raise ValueError("not a Nix daemon answer")
+    proto = word(8)
+    if proto >> 8 != 1:
+        raise ValueError(f"unsupported daemon protocol {proto:#x}")
+    minor = min(proto & 0xFF, 37)
+    off, version = 16, ""
+    if minor >= 33:
+        n = word(off)
+        if n > 256 or len(data) < off + 8 + n:
+            raise ValueError("bad version string")
+        version = data[off + 8 : off + 8 + n].decode("utf-8", "replace")
+        off += 8 + (n + 7) // 8 * 8
+    trust = 0
+    if minor >= 35:
+        trust = word(off)
+        if trust not in (0, 1, 2):
+            raise ValueError(f"unknown trust word {trust}")
+    return version, trust
+
+
+def probe_force_untrusted(nix, timeout=120):
+    """Whether `nix` runs an untrusted daemon (`nix daemon --force-untrusted`,
+    experimental feature daemon-trust-override), as (ok, why): the handshake
+    against `nix daemon --stdio` on a dummy store, without configuration,
+    network or state, must answer "not trusted".
+
+    Not ok means that Nix refused the command (it exited with a status) or
+    answered something else. A Nix that cannot be started on the build
+    machine (a cross build, a foreign or missing binary), a probe that gets
+    no answer within `timeout` seconds or one that dies of a signal says
+    nothing about the feature (a loaded builder, a crash): BuildError, so
+    the build fails instead of keeping the direct socket in the profile."""
+    argv = [
+        nix,
+        "--extra-experimental-features",
+        "nix-command daemon-trust-override",
+        "daemon",
+        "--stdio",
+        "--force-untrusted",
+        "--store",
+        "dummy://",
+    ]
+    # stdin stays open until the answer is read: a daemon that sees its
+    # client hang up interrupts itself before it answers
+    out, err, code, hung = b"", "", None, False
+    with tempfile.TemporaryDirectory() as t, tempfile.TemporaryFile() as errf:
+        env = {
+            "HOME": t,
+            "NIX_CONF_DIR": t,
+            "NIX_USER_CONF_FILES": "",
+            "NIX_STATE_DIR": os.path.join(t, "state"),
+        }
+        try:
+            p = subprocess.Popen(
+                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, env=env
+            )
+        except OSError as e:
+            raise BuildError(
+                f"{nix} cannot run on the build machine ({e}), so it cannot be probed"
+                " for an untrusted daemon proxy; build with a Nix that runs here, or"
+                ' set nixDaemonTrust = "inherit" to keep the direct socket'
+            ) from None
+        try:
+            p.stdin.write(NIX_HELLO)
+            p.stdin.flush()
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    parse_hello(out)
+                    break
+                except ValueError:
+                    pass
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                    hung = p.poll() is None
+                    break
+                chunk = os.read(p.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                out += chunk
+        except OSError:
+            pass
+        finally:
+            for f in (p.stdin, p.stdout):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            if hung:
+                p.kill()
+            try:
+                code = p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                hung = True
+                p.kill()
+                code = p.wait()
+        errf.seek(0)
+        err = errf.read().decode("utf-8", "replace")
+    try:
+        version, trust = parse_hello(out)
+    except ValueError as e:
+        if hung:
+            raise BuildError(
+                f"{nix} daemon --force-untrusted did not answer within {timeout} s"
+                " (a busy builder?); build again"
+            ) from None
+        if code is not None and code < 0:
+            raise BuildError(
+                f"{nix} daemon --force-untrusted died of signal {-code}; build again"
+            ) from None
+        lines = err.strip().splitlines()
+        return False, f"{e} (exit {code}: {' '.join(lines[-3:])})"
+    if trust != 2:
+        return False, f"Nix {version} answered trust {trust}, not 2 (untrusted)"
+    return True, f"Nix {version}"
+
+
+def nix_daemon_fields(name, c, nix_probe):
+    """The profile's nixDaemonTrust and nixDaemonProxy of a cli entry."""
+    if not c.get("allowNixDaemon"):
+        return {}
+    trust = c.get("nixDaemonTrust") or "untrusted"
+    if trust not in NIX_TRUST:
+        raise BuildError(f"cli.{name}.nixDaemonTrust: {trust!r} is not untrusted or inherit")
+    out = {"nixDaemonTrust": trust}
+    nix = c.get("nixDaemonNix")
+    if trust != "untrusted":
+        return out
+    if not nix:
+        print(
+            f"cli.{name}: no Nix package to run an untrusted daemon proxy with"
+            " (nixPackage); the sandbox uses the daemon socket directly",
+            flush=True,
+        )
+        return out
+    ok, why = (nix_probe or probe_force_untrusted)(nix)
+    if ok:
+        out["nixDaemonProxy"] = nix
+    else:
+        print(
+            f"cli.{name}: {nix} cannot run an untrusted daemon proxy ({why});"
+            " the sandbox uses the daemon socket directly",
+            flush=True,
+        )
+    return out
+
+
+def plan(spec, graph, nix_probe=None):
     name = spec["name"]
     if not NAME_RE.match(name):
         raise BuildError(f"cli: invalid entry name {name!r} (^[A-Za-z_][A-Za-z0-9_-]{{0,63}}$)")
@@ -201,11 +448,16 @@ def plan(spec, graph):
         src = b.get("src")
         dest = b.get("dest")
         mode = b.get("mode") or "ro"
+        if src is None:
+            raise BuildError(f"cli.{name}.binds: a bind needs a src")
         for v in (src, dest):
             if v is not None and not (isinstance(v, str) and re.match(r"^(/|~/)[^\x00\n]*\Z", v)):
                 raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
         if mode not in ("ro", "rw"):
             raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")
+        why = refused_bind_source(src)
+        if why:
+            raise BuildError(f"cli.{name}.binds: source {src} is refused: {why}")
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:
@@ -240,6 +492,14 @@ def plan(spec, graph):
     else:
         default = [shell]
     defaults = spec["profileDefaults"]
+    landlock = (defaults.get("options") or {}).get("landlock", "auto")
+    if landlock not in LANDLOCK_MODES:
+        raise BuildError(
+            f"cli.{name}.landlock: {landlock!r} is not one of {', '.join(LANDLOCK_MODES)}"
+        )
+    io_uring = (defaults.get("options") or {}).get("ioUring") or "allow"
+    if io_uring not in ("allow", "deny"):
+        raise BuildError(f"options.ioUring: {io_uring!r} is not one of allow, deny")
     pkgm = {"name": pkg["name"] if pkg else "flatnix-cli-" + name, "outputs": {}}
     if pkg:
         for k in ("pname", "version"):
@@ -285,8 +545,12 @@ def plan(spec, graph):
             # nothing of the host's home beyond what the entry grants
             # (docs/cli-sandbox.md 5.12): no host theming
             "hostTheming": False,
-            # Landlock IPC scoping as for apps (security.flatnix.landlock)
-            "landlock": (defaults.get("options") or {}).get("landlock", "auto"),
+            # Landlock IPC scoping: cli.<name>.landlock, else
+            # security.flatnix.landlock (resolved by the module)
+            "landlock": landlock,
+            # the stacked no-io-uring.bpf (hardening.ioUring or
+            # cli.<name>.ioUring; docs/security-tradeoffs.md 1.5); absent = allow
+            **({"ioUring": "deny"} if io_uring == "deny" else {}),
         },
         "cli": {
             "name": name,
@@ -300,6 +564,7 @@ def plan(spec, graph):
             "sessionBus": portals,
             "nixStore": nix_store,
             "nixDaemon": nix_daemon,
+            **nix_daemon_fields(name, c, nix_probe),
             "userNamespaces": bool(spec.get("allowUserNamespaces")),
             "inheritPath": bool(c.get("inheritPath")),
             "shell": shell,
@@ -348,6 +613,100 @@ def grants(spec, nix_store):
     if spec.get("permissions"):
         g.append("permissions=" + " ".join(spec["permissions"]))
     return g
+
+
+def report_checks(spec):
+    """The CHECK lines of a cli entry in the report (docs/cli-sandbox.md
+    6.1), from the generic classifiers of the GUI report (context.py,
+    Plan.userns_identity_grants) applied to the entry's `permissions` and
+    `binds`, and from the grants the profile gets (the options and
+    `permissions` merged, as build_permissions). Which host program uses
+    which path or socket is not known at build time, so every such grant
+    is marked."""
+    c = spec.get("cli") or {}
+    ctx = merged_context(spec)[0]
+    granted = ctx.profile_permissions()["context"]
+    out = []
+    if "ssh-auth" in granted["sockets"]:
+        out.append(
+            "CHECK: ssh-agent (every key in it can authenticate and sign, e.g. git"
+            " commits and tags)"
+        )
+    landlock = (spec.get("options") or {}).get("landlock") or "auto"
+    if "network" in granted["shared"] and landlock == "off":
+        out.append(
+            "CHECK: landlock = off with the network (host abstract sockets, the X"
+            " server's among them, are reachable)"
+        )
+    dropped = []
+    strip_escape_grants(copy.deepcopy(ctx), dropped)
+    escape = [d["value"] for d in dropped]
+    rundir = [unparse_filesystem_flags(k, m) for k, m in runtime_dir_grants(ctx).items()]
+    # writable home grants, absolute spellings (/home/<user>/..., /root/...)
+    # included; one whose ~/ spelling is a host-escape location is an escape
+    home = []
+    for k, m in writable_home_grants(ctx).items():
+        shown = unparse_filesystem_flags(k, m)
+        if shown in escape:
+            continue
+        (escape if escape_reason(k, m) else home).append(shown)
+    bind_srcs = []
+    for b in c.get("binds") or []:
+        src, mode = b["src"], b.get("mode") or "ro"
+        shown = f"bind {src} {mode}"
+        bind_srcs.append(src)
+        is_escape = escape_reason(src, MODE_RW if mode == "rw" else MODE_RO)
+        if is_escape:
+            escape.append(shown)
+        if runtime_dir_filesystem(src):
+            rundir.append(shown)
+        # also with readOnly: the rest of the directory stays writable
+        if mode == "rw" and (src.startswith("~/") or home_filesystem(src)) and not is_escape:
+            home.append(shown)
+    if escape:
+        out.append(
+            "CHECK: host-escape grant: {} (the tool can run code outside the sandbox"
+            " through it)".format(" ".join(escape))
+        )
+    if rundir:
+        out.append(
+            "CHECK: runtime-directory grant: {} (the tool can connect to the host"
+            " sockets there, even read-only)".format(" ".join(rundir))
+        )
+    if home:
+        out.append(
+            "CHECK: writable home path: {} (a host program that later runs or loads"
+            " files from it runs code the tool wrote; bind read-only or use"
+            " readOnly)".format(" ".join(home))
+        )
+    if spec.get("allowUserNamespaces"):
+        pctx = dict(granted)
+        pctx["filesystems"] = list(granted.get("filesystems") or []) + bind_srcs
+        ident = Plan.userns_identity_grants(
+            {"permissions": {"context": pctx}, "options": {"waylandSecurityContext": "auto"}}
+        )
+        if ident:
+            out.append(
+                "CHECK: user namespaces with {} (with chroot the tool can hide or forge"
+                " its /.flatpak-info towards services that identify a directly connected"
+                " client by it)".format(" ".join(ident))
+            )
+    return out
+
+
+def cli_report(entries):
+    """(report.txt, report.json) of the cli section: per entry its grants
+    as the module lists them at evaluation time, then report_checks."""
+    rows = []
+    for e in entries:
+        grants = list(e["grants"]) + report_checks(e["spec"])
+        rows.append(
+            {"name": e["name"], "appId": e["appId"], "package": e["package"], "grants": grants}
+        )
+    txt = "".join(
+        "{}  {}  {}\n".format(r["appId"], r["package"], ", ".join(r["grants"])) for r in rows
+    )
+    return txt, {"schemaVersion": 1, "cli": rows}
 
 
 def write(result, out):

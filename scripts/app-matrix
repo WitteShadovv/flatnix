@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The app matrix (docs/app-matrix.md): do Flathub's most installed apps
+# start and run under flatnix? Every app runs inside a NixOS VM.
+#
+#   scripts/app-matrix update                    refresh popular.json, propose apps.json rows
+#   scripts/app-matrix plan --check              lint apps.json against popular.json
+#   scripts/app-matrix plan [--apps ...]         evaluate, build gate, shards -> plan.json
+#   scripts/app-matrix run  [--apps ...]         test one shard (or the apps named) in a VM
+#   scripts/app-matrix report --results DIR...   results.json, matrix.md, matrix.html
+#
+# Standard library only; the code is the appmatrix package in tests/apps.
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tests", "apps"))
+
+from appmatrix.cli import main  # noqa: E402
+
+sys.exit(main())

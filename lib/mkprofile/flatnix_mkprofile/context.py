@@ -15,6 +15,8 @@
 # Only the build-time subset is ported: nothing here touches the host.
 
 import fnmatch
+import json
+import os
 import re
 
 SHARES = ["network", "ipc"]
@@ -1073,36 +1075,38 @@ def load_db_entry(entry, dropped):
 # (filesystems=home/host read-write is equally powerful and is reported, not
 # dropped: about a quarter of Flathub uses it.)
 
-ESCAPE_BUS_NAMES = (
-    # org.freedesktop.Flatpak.Development.HostCommand: run on the host
-    "org.freedesktop.Flatpak",
-    # StartTransientUnit on the user manager
-    "org.freedesktop.systemd1",
-    # Desktop-shell and compositor services that run code or inject input
-    # for their caller. Talking to a name reaches every interface of the
-    # connection that owns it, so the shell's own name is enough to reach its
-    # extension API. The other names these processes serve on the same
-    # connection are not dropped here: the launcher narrows a grant of one
-    # of them, from any layer, to that service's own object paths
-    # (launcher/src/run/proxy.rs SHARED_CONNECTIONS, architecture.md 6.7).
-    # Its shell names must be in this list (a launcher unit test checks).
-    # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
-    "org.gnome.Shell",
-    # Mutter remote desktop: keyboard and pointer input into any window
-    "org.gnome.Mutter.RemoteDesktop",
-    # KWin: /Scripting loads scripts that call D-Bus as KWin
-    "org.kde.KWin",
-    "org.kde.kwin",
-    # Plasma shell: evaluateScript
-    "org.kde.plasmashell",
-    # Cinnamon's shell and Muffin's remote desktop, as for GNOME above
-    "org.Cinnamon",
-    "org.cinnamon.Muffin.RemoteDesktop",
-    # KLauncher: starts programs; KRunner: runs commands
-    "org.kde.klauncher5",
-    "org.kde.klauncher6",
-    "org.kde.krunner",
-)
+
+def _escape_bus_names_file():
+    """lib/data/escape-bus-names.json, which the launcher reads as well
+    (launcher/src/profile.rs): the installed package has it next to this
+    module, a source tree two levels up."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "data", "escape-bus-names.json"),
+        os.path.join(here, "..", "..", "data", "escape-bus-names.json"),
+    ):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError("escape-bus-names.json not found next to " + here)
+
+
+ESCAPE_BUS_NAMES_FILE = _escape_bus_names_file()
+with open(ESCAPE_BUS_NAMES_FILE, encoding="utf-8") as _f:
+    _ESCAPE_BUS_DATA = json.load(_f)
+
+
+# Session bus names whose services run code or inject input on the host
+# for their caller: the user manager, Flatpak's HostCommand, and the
+# desktop shells' and compositors' services (each entry says why).
+# Talking to a name reaches every interface of the connection that owns
+# it, so a shell's own name is enough to reach its extension API. The
+# other names these processes serve on the same connection are not
+# dropped here: the launcher narrows a grant of one of them, from any
+# layer, to that service's own object paths (launcher/src/run/proxy.rs
+# SHARED_CONNECTIONS, architecture.md 6.7). Its shell names must be in
+# this list (a launcher unit test checks). An app ID that only the package
+# chose must stay clear of them as well (appid.py own_id_ok).
+ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 # Tray names that a dropped wildcard leaves, when it covers them: a
 # wildcard such as org.kde.*=own is how many Flathub apps grant their tray
 # item, and dropping it whole loses the tray (or crashes apps that do not
@@ -1123,6 +1127,12 @@ _ESCAPE_FS_RE = re.compile(
     r"(^|/)(docker(\.sock)?|podman|libvirt|containerd(\.sock)?|incus|lxd)(/|$)"
     r"|^xdg-run/systemd(/|$)|^/run/user/[0-9]+/systemd(/|$)"
 )
+# compositor IPC sockets in the runtime directory: Hyprland's (`dispatch
+# exec`, in $XDG_RUNTIME_DIR/hypr/<signature>/), sway's (`exec`,
+# sway-ipc.<uid>.<pid>.sock), niri's (`spawn`, niri.<display>.<pid>.sock)
+# and i3's (`exec`, i3/ipc-socket.<pid>) start host programs on request.
+# connect() works through a read-only bind, so every mode counts.
+_COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sway-ipc\.|niri\.)")
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant
@@ -1297,13 +1307,25 @@ def _bus_name_covers(granted, name):
     return pre == name or pre.startswith(name + ".")
 
 
+def compositor_ipc_filesystem(fs):
+    """True if filesystem `fs` (parse_filesystem's spelling, any mode) is a
+    compositor's IPC socket or the directory that holds it."""
+    if fs.startswith("/"):
+        fs = canonical_host_path(fs)
+    return bool(_COMPOSITOR_IPC_RE.match(fs))
+
+
 def escape_filesystem_reason(fs, mode):
     """Reason if filesystem grant `fs` (with `mode`) lets the app run code on
     the host, else None."""
     if mode == MODE_NONE:
         return None
+    if fs.startswith("/"):
+        fs = canonical_host_path(fs)
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
+    if compositor_ipc_filesystem(fs):
+        return "compositor IPC socket: runs programs outside any sandbox"
     if mode != MODE_RO:
         loc = persist_location(fs)
         if loc:
@@ -1409,8 +1431,14 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 # host program reads which path is not known at build time, so every writable
 # one an apps.<name> entry adds is listed (`userHomeGrants`) and the report
 # says CHECK. xdg-run (the runtime directory) and the host-os/host-etc trees
-# are not the home directory.
+# are not the home directory. An absolute path under /home or /root is in
+# some user's home directory: the build does not know whose, and a grant
+# into another user's home is no safer.
 HOME_FILESYSTEMS = ("home", "host", "host-root")
+ABSOLUTE_HOME_ROOTS = ("home", "root")
+# Grants that bind the host's / at /run/host/root, the runtime directory
+# with its sockets included (security-tradeoffs.md 6.2)
+HOST_ROOT_FILESYSTEMS = ("host", "host-root")
 
 # Where home directories are, for grants and binds spelled as absolute
 # paths: /home/<user>, /var/home/<user> (systems where /home links to
@@ -1436,15 +1464,22 @@ def absolute_home_path(p):
 
 
 def home_filesystem(fs):
-    """True if filesystem `fs` (parse_filesystem's spelling) is, or contains,
-    a location in the home directory."""
+    """True if filesystem `fs` (parse_filesystem's spelling, or an
+    extraBinds source) is, or contains, a location in the home
+    directory. An absolute path counts when it is under /home or /root,
+    or when absolute_home_path knows it (/var/home/<user>, and /var and
+    /var/home, which contain home directories)."""
+    if fs.startswith("/"):
+        return (
+            canonical_host_path(fs).split("/")[1] in ABSOLUTE_HOME_ROOTS
+            or absolute_home_path(fs) is not None
+        )
     prefix = fs.split("/", 1)[0]
     return (
         fs in HOME_FILESYSTEMS
         or fs.startswith("~/")
         or prefix in XDG_USER_DIR_PREFIXES
         or prefix in XDG_DIR_PREFIXES
-        or (fs.startswith("/") and absolute_home_path(fs) is not None)
     )
 
 
@@ -1498,9 +1533,13 @@ def runtime_override_dir_grants(ctx, binds=()):
 
 
 def runtime_dir_filesystem(fs):
-    """True if filesystem `fs` (parse_filesystem's spelling) is, or lies in,
-    the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...` or an absolute
-    /run/user/<uid>/... path."""
+    """True if filesystem `fs` (parse_filesystem's spelling) is, lies in or
+    carries the runtime directory ($XDG_RUNTIME_DIR): `xdg-run/...`, an
+    absolute /run/user/<uid>/... path, or host and host-root, whose bind of
+    / under /run/host/root carries the runtime directory along (as in
+    Plan.userns_identity_grants)."""
+    if fs in HOST_ROOT_FILESYSTEMS:
+        return True
     if fs == "xdg-run" or fs.startswith("xdg-run/"):
         return True
     return fs.startswith("/") and bool(_RUN_USER_SUB_RE.match(canonical_host_path(fs)))
