@@ -784,6 +784,51 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertEqual(job["windowTimeout"], common.WINDOW_TIMEOUT_MAX_S)
         self.assertEqual(job["aliveSeconds"], 3)
 
+    def test_fhs_control_runs_the_package_launcher(self):
+        # FHS mode: the sandbox runs the launcher's init script from the
+        # package's `launchers` derivation, which only works inside the FHS
+        # root. The control run (the app without flatnix) runs what the
+        # package itself runs: that launcher's bubblewrap script (its
+        # `path` in launchers.json).
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        lroot = os.path.join(self.tmp.name, "launchers")
+        init = os.path.join(lroot, "bin", "app")
+        os.makedirs(os.path.dirname(init))
+        with open(init, "w") as f:
+            f.write("#!/bin/sh\n")
+        bwrap = "/nix/store/y-app-bwrap"
+        with open(os.path.join(lroot, "launchers.json"), "w") as f:
+            json.dump(
+                {
+                    "errors": [],
+                    "launchers": [
+                        {"path": "/nix/store/z-other-bwrap", "init": init + "-1"},
+                        {"path": bwrap, "init": init, "entries": ["bin/app"]},
+                    ],
+                },
+                f,
+            )
+        desk = os.path.join(w, "share", "applications", "org.example.App.desktop")
+        with open(desk) as f:
+            text = f.read().replace("/nix/store/x-app-1/bin/app", init)
+        with open(desk, "w") as f:
+            f.write(text)
+        job, res, _ = self.job(w, hints={"args": ["--x"]})
+        self.assertIsNotNone(job, res["reasons"])
+        self.assertEqual(job["command"][-3:], [init, "--new-window", "--x"])
+        self.assertEqual(job["control"], [bwrap, "--new-window", "--x"])
+        self.assertEqual(job["appRoot"], bwrap)
+        # behind an `env` prefix too
+        with open(desk, "w") as f:
+            f.write(text.replace(f"-- {init}", f"-- env A=1 {init}"))
+        job, res, _ = self.job(w)
+        self.assertEqual(job["control"], ["env", "A=1", bwrap, "--new-window"])
+        # a program that is not one of the launchers stays as it is
+        with open(desk, "w") as f:
+            f.write(text.replace(f"-- {init}", f"-- {lroot}/bin/other"))
+        job, res, _ = self.job(w)
+        self.assertEqual(job["control"], [f"{lroot}/bin/other", "--new-window"])
+
     def test_exec_argv(self):
         self.assertEqual(profilecheck.exec_argv("app %U --a=%%b"), ["app", "--a=%b"])
         self.assertEqual(profilecheck.exec_argv("app @@ %f @@ -n"), ["app", "-n"])

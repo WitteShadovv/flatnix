@@ -548,11 +548,14 @@ running app, but the diagnostics are still collected. The status is
   the VM reboots regardless.
 - **C control run** (only after a FAIL in `launch`, `window`, `crashed` or
   `blank`): the same L, W, A and S steps with the app's own command from
-  after flatnix-run's `--`, in the same session. Sets `cause`: `flatnix`
-  when the control run passes, `environment` when it fails too, and
-  `unknown` when its command cannot be found or run at all outside flatnix
-  (exit status 126 or 127; an FHS app's inner script needs the FHS root
-  flatnix builds), because that says nothing about the app.
+  after flatnix-run's `--`, in the same session. For an FHS app that
+  command is a launcher's init script, which only runs inside the FHS
+  root flatnix builds; the control run starts the package's own
+  bubblewrap script instead, the launcher's `path` in the `launchers.json`
+  next to that script. Sets `cause`: `flatnix` when the control run
+  passes, `environment` when it fails too, and `unknown` when its command
+  cannot be found or run at all outside flatnix (exit status 126 or 127),
+  because that says nothing about the app.
 
 **Retries.** At the end of a shard, every FAIL except `mapping`, `profile`
 and `build` (deterministic for a given build) and `security`, and every
