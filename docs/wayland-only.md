@@ -834,7 +834,10 @@ cookie, `DISPLAY` set), with test apps built with `replacePermissions`:
    (`WAYLAND_DISPLAY` names no socket, or is unset while sway's socket is
    not `wayland-0`): case 1 gets X11 (fallback), and the launcher warns
    that sway's socket is live. No warning when `WAYLAND_DISPLAY` is set,
-   for `x11 = "flatpak"` (debug log only) or with `XDG_SESSION_TYPE=x11`;
+   for `x11 = "flatpak"` (the app declares `x11`, so nothing is scanned) or
+   with `XDG_SESSION_TYPE=x11` (debug log only). That `x11 = "flatpak"`
+   with X11 through `fallback-x11` logs at debug level only is covered by
+   the `run::fallback_x11` unit test `assess_table`;
 6. `--check-profile` and a launch refuse a hand-edited inconsistent
    profile (exit 125);
 7. an app whose package ships a program that imports `XOpenDisplay` keeps

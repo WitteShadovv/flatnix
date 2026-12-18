@@ -186,8 +186,9 @@ Options are under `security.flatnix`.
   identify clients by /.flatpak-info; set wayland.securityContext =
   "require" to refuse`. The app still starts. Under `"off"` there is no
   warning, because that setting already says that no app gets the
-  security context. A Spawn sub-sandbox of the app logs the same line at
-  debug level only, because the app's own start already warned.
+  security context. A Spawn sub-sandbox of the app prints nothing: it has
+  no user namespaces of its own and cannot `chroot`, and the app's own
+  start already warned.
 - **Who is affected.** By default, Gecko-based browsers and mail clients
   run without their namespace and `chroot` layers. Their seccomp filter and
   file broker still work, as on Flathub. Apps you opt in carry the risks
@@ -230,7 +231,9 @@ Options are under `security.flatnix`.
   # security.flatnix.apps.firefox.permissions = [ "--nosocket=pulseaudio" ];
   # Only "require" guarantees the security context: apps refuse to start
   # without it, so the compositor always gets the app ID from the launcher.
-  security.flatnix.wayland.securityContext = "require";
+  # Only if every compositor you use supports wp_security_context_v1:
+  # on one without it, no Wayland app starts.
+  # security.flatnix.wayland.securityContext = "require";
   ```
 
   `"auto"` (the default) protects only where the compositor offers
@@ -684,7 +687,13 @@ reports the case instead: when X11 was granted only through
 connection, the launcher prints a warning that names the live sockets. A
 stale socket file left by a compositor that exited does not count. Under
 `x11 = "flatpak"`, and when `XDG_SESSION_TYPE=x11` (a nested compositor on
-an X11 session), the message goes to the `FLATNIX_DEBUG=1` log only. To
+an X11 session), the message goes to the `FLATNIX_DEBUG=1` log only.
+`XDG_SESSION_TYPE=tty` still warns: logind reports `tty` both for an X11
+session started with `startx` and for a Wayland compositor started from a
+virtual terminal, and the second is the case the warning is for. On an X11
+session started with `startx` while a second Wayland compositor of yours
+runs, the warning therefore appears, and its advice does not apply; set
+`XDG_SESSION_TYPE=x11` in that session to move it to the debug log. To
 fix the environment, start the app from the session, or import the
 variable into the activation environment from the compositor's start-up:
 `systemctl --user import-environment WAYLAND_DISPLAY` and
@@ -786,8 +795,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   wayland.securityContext = "require" to refuse
   ```
 
-  It appears once per launch; a Spawn sub-sandbox of the app logs it only
-  with `FLATNIX_DEBUG=1`. Neither warning changes what the app gets.
+  It appears once per launch; a Spawn sub-sandbox of the app does not
+  print it, because the sub-sandbox has no user namespaces of its own.
+  Neither warning changes what the app gets.
 - **Who is affected.** Users of compositors without
   `wp_security_context_v1`. The
   [wayland.app support table](https://wayland.app/protocols/security-context-v1)
@@ -797,11 +807,14 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   wlroots compositors without it (Cage and Wayfire, for example, offer
   `wlr-screencopy` and the virtual pointer), the warning appears on every
   launch of an app with Wayland access. GNOME's mutter and Weston offer
-  none of the listed globals on the raw socket, so their users see no
-  warning: there the raw socket gives the app nothing that a security
-  context would have hidden. Screen capture on GNOME goes through the
-  ScreenCast portal. Spawn sub-sandboxes set up Wayland the same way and
-  get the same warning.
+  none of the listed globals on the raw socket, so their users do not see
+  the privileged-globals warning: there the raw socket gives the app
+  nothing that a security context would have hidden. Screen capture on
+  GNOME goes through the ScreenCast portal. Apps with
+  `allowUserNamespaces` still print the second warning on every
+  compositor without the protocol, mutter and Weston included (1.1).
+  Spawn sub-sandboxes set up Wayland the same way and get the same
+  privileged-globals warning, but not the `allowUserNamespaces` one.
 - **How to decide.** Check whether your compositor supports the protocol:
   run `wayland-info | grep wp_security_context_manager_v1` on the host,
   or start an app with `FLATNIX_DEBUG=1` and look for
