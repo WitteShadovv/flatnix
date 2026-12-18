@@ -2018,12 +2018,23 @@ fn prepare_full(
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
     // [+] cli mode: no session bus unless granted (C2)
     if session_bus {
+        // [+] the same `options.spawn` the instance record carries
+        // (sub::app_record), so the proxy and flatnix-spawn agree
+        let portal_access = proxy::PortalAccess::of_profile(&profile);
         crate::debug(&format!(
             "DynamicLauncher portal: {}",
-            if opts_p.dynamic_launcher {
+            if portal_access.dynamic_launcher {
                 "allowed"
             } else {
                 "not reachable"
+            }
+        ));
+        crate::debug(&format!(
+            "Spawn portal: {}",
+            if portal_access.spawn {
+                "reachable"
+            } else {
+                "not reachable (spawn = none)"
             }
         ));
         proxy::add_session_dbus_args(
@@ -2032,7 +2043,7 @@ fn prepare_full(
             sockets,
             &ctx,
             &app_id,
-            opts_p.dynamic_launcher,
+            portal_access,
             log_bus("session"),
         )?;
     }
