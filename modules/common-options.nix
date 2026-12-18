@@ -953,8 +953,9 @@ let
             PipeWire (`xdg-run/pipewire-0`, `host`, `host-root`: a hidden
             identity gets a host app's unrestricted access to cameras,
             microphones and screen-cast streams), PipeWire's PulseAudio
-            server, and Wayland
-            compositors without the security context. Portals, D-Bus,
+            server (measured: no gain there, since any of its clients may
+            declare itself a sound manager), and Wayland compositors
+            without the security context. Portals, D-Bus,
             Spawn and compositors with the security context are not
             affected. Flatpak forbids user namespaces for this class of
             problem. (3) Spawn requests that would join the app's pid
@@ -962,10 +963,14 @@ let
             with `chromiumSandbox = "zypak"` it is a build error.
 
             flatnix never sets this automatically. With it, flatnix
-            withholds the direct PipeWire sockets (`xdg-run/pipewire-0`,
-            read-only too, and `xdg-run/pipewire-0-manager`) that the
-            Flathub profile or nix-overrides grant (profile layer
-            `nix-userns:pipewire`, a report `NOTE`). Camera and screen
+            withholds every direct PipeWire socket grant
+            (`xdg-run/pipewire-*` or `/run/user/<uid>/pipewire-*`, such as
+            `pipewire-0` and `pipewire-0-manager`, read-only too) that
+            the Flathub profile, nix-overrides or another generated layer
+            makes (profile layer `nix-userns:pipewire`, a report `NOTE`).
+            The PulseAudio socket stays; add
+            `permissions = [ "--nosocket=pulseaudio" ]` for an app that
+            needs neither sound nor the microphone. Camera and screen
             sharing go through the portals, which hand the app a PipeWire
             connection of their own (not tested end to end), and sound goes
             through the PulseAudio socket. An app that needs a direct

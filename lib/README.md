@@ -243,13 +243,16 @@ derivation, `multiArch`, and the package's bwrap options.
 ### Apps with user namespaces
 
 For a group with `apps.<name>.allowUserNamespaces`
-([Firefox-based browsers](../docs/apps.md#firefox-based-browsers)), a
-layer `nix-userns:pipewire` after nix-overrides (and `nix-fhs:multiarch`)
-withholds `xdg-run/pipewire-0` and `xdg-run/pipewire-0-manager` when the
-layers below grant them, in any mode. User `permissions` merge after it
-and can grant them again. The manifest's `userNamespacesWithheld` and a
-report `NOTE` list what stays withheld. Without such a grant the layer is
-not added and the profile is unchanged.
+([Firefox-based browsers](../docs/apps.md#firefox-based-browsers)), the
+layer `nix-userns:pipewire` comes after nix-overrides and the generated
+FHS and Chromium/Electron layers. It withholds every PipeWire socket in
+the runtime directory (`xdg-run/pipewire-*`, `/run/user/<uid>/pipewire-*`,
+matched by `USERNS_PIPEWIRE_SOCKET_RE`) that the layers below grant, in
+any mode. User `permissions` merge after it and can grant them again.
+`match.dropped`, the manifest's `userNamespacesWithheld` and a report
+`NOTE` list what stays withheld. Without such a grant the layer is not
+added and the profile is unchanged. The PulseAudio socket, `host` and
+`host-root` are not withheld; the identity `CHECK` names them.
 
 ## Tests
 

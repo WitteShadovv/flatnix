@@ -230,13 +230,18 @@ The first release (v1). Everything below is new.
     choice is the app's own content-process isolation against more kernel
     surface for the whole app. The `eval-host-userns` check pins those
     assertions.
-  - The direct PipeWire sockets that the Flathub profile or nix-overrides
-    grant (`xdg-run/pipewire-0` in any mode, `xdg-run/pipewire-0-manager`)
-    are withheld from such an app, because a chrooted process could
-    otherwise hide or forge its identity towards PipeWire. The profile
-    gets the layer `nix-userns:pipewire`, the manifest
+  - Every direct PipeWire socket grant that the Flathub profile,
+    nix-overrides or another generated layer makes (`xdg-run/pipewire-*`
+    or `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and
+    `pipewire-0-manager`, in any mode) is withheld from such an app,
+    because a chrooted process could otherwise hide or forge its identity
+    towards PipeWire. The profile gets the layer `nix-userns:pipewire` and
+    a `match.dropped` entry per socket, the manifest
     `userNamespacesWithheld`, and the report a `NOTE`.
-    `apps.<name>.permissions` merge later and can grant the socket back
+    `apps.<name>.permissions` merge later and can grant the socket back;
+    the identity `CHECK` then names it. The PulseAudio socket, `host` and
+    `host-root` are not withheld. The recommended configuration is
+    `allowUserNamespaces = true` alone
     ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
     lib tests `userns-pipewire-*`).
 - Restrictions from `flatpak override` and Flatseal files apply to the

@@ -57,7 +57,8 @@ isolation and more kernel surface for the whole app.
 | A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird whose content processes you want isolated again, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
 | You treat the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
 | Your compositor does not support the security context, and you rely on its per-app restrictions | Leave it off, or accept that a compromised browser can claim another identity there. |
-| The app needs a direct PipeWire connection (`xdg-run/pipewire-0`), or has `host` or `host-root` | Leave it off, or do without them. flatnix withholds `xdg-run/pipewire-0` from an opted-in app. Granting it back, or keeping `host` or `host-root`, lets a compromised app get unrestricted PipeWire access. |
+| The app has a direct PipeWire grant (`xdg-run/pipewire-0`) | flatnix withholds it from an opted-in app by itself. Turn the option on only if the app works through the portals or the PulseAudio socket; granting the socket back is your explicit choice and lets a compromised app get unrestricted PipeWire access. |
+| The app has `host` or `host-root` | Leave it off, or remove the grant. They carry the runtime directory along and are not withheld. |
 | A Chromium-family browser or an Electron app | No. zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
 | An app that relaunches itself through Spawn (Steam) | No. Its `SHARE_PIDS` requests would be refused. |
 | Any app that does not build its own sandbox from user namespaces | No. It would get only the cost. |
@@ -65,30 +66,39 @@ isolation and more kernel surface for the whole app.
 ### Recommended configuration
 
 ```nix
-security.flatnix.apps.firefox.allowUserNamespaces = true;
+security.flatnix.apps.firefox = {
+  allowUserNamespaces = true;
+  # only for an app that needs neither sound nor the microphone:
+  # permissions = [ "--nosocket=pulseaudio" ];
+};
 ```
 
 The same works for `librewolf`, `thunderbird` and other Gecko-based apps.
-Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
+No `--nofilesystem` line for PipeWire is needed: flatnix withholds the
+socket by itself (below). Leave
+`security.flatnix.wayland.securityContext` at `"auto"`, or set it to
 `"require"` (see the end of this section).
 
 #### The PipeWire socket is withheld
 
 With the option, flatnix keeps PipeWire's sockets out of the sandbox when
-the Flathub profile or flatnix's own nix-overrides grant them:
-`xdg-run/pipewire-0` in any mode (read-only too: a read-only bind does not
-stop a process from connecting to a socket) and
-`xdg-run/pipewire-0-manager`, which PipeWire's configuration documents as
-`unrestricted`. The profile gets the layer `nix-userns:pipewire` with a
-`--nofilesystem` for each of them. It comes after the Flathub and
-nix-overrides layers and before yours, and the report says:
+the Flathub profile, flatnix's own nix-overrides or another generated
+layer grant them: every PipeWire socket in the runtime directory
+(`xdg-run/pipewire-*` or `/run/user/<uid>/pipewire-*`), in any mode. This
+covers `pipewire-0`, read-only too (a read-only bind does not stop a
+process from connecting to a socket), and `pipewire-0-manager`, which
+PipeWire's configuration documents as `unrestricted`. The profile gets the
+layer `nix-userns:pipewire` with a `--nofilesystem` for each of them, and
+lists them in `match.dropped`. The layer comes after the Flathub,
+nix-overrides, FHS and Chromium/Electron layers and before yours, and the
+report says:
 
 ```text
 NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions
 ```
 
-Flathub's Firefox and LibreWolf do not grant the socket today; Waterfox
-and the Ghostery browser do. If an app really needs a direct connection,
+Flathub's Firefox and LibreWolf do not grant the socket today; some
+other Gecko browsers on Flathub do. If an app really needs a direct connection,
 grant it back with `permissions = [ "--filesystem=xdg-run/pipewire-0" ]`.
 Your layer comes last and wins, the `NOTE` goes away, and the identity
 `CHECK` lists the socket again, with the cost described in
@@ -124,8 +134,8 @@ has not tested screen sharing or the camera end to end.
 
 Keep the PulseAudio socket (`sockets=pulseaudio`, from the Flathub
 profile). The browser plays sound through it, not through `pipewire-0`, so
-withholding `pipewire-0` does not affect sound. The option
-changes nothing on this socket (measured, see
+withholding `pipewire-0` does not affect sound. The option changes nothing
+measurable on this socket (see
 [Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)):
 any client of it can play, record and ask for full access, with or without
 the option, as under Flatpak. If the app needs neither sound nor the
@@ -341,8 +351,8 @@ What this means:
 - Hiding or forging gains nothing on this socket. Any client of the
   PulseAudio socket can get full access by declaring itself a sound
   manager: it sets `media.category=Manager` in its client properties when
-  it connects. Some Flathub apps do this on purpose, for example
-  pavucontrol through `PULSE_PROP_media.category=Manager` in its profile.
+  it connects. Some Flathub sound mixers do this on purpose, through
+  `PULSE_PROP_media.category=Manager` in their profile.
   This holds under Flatpak too, and in flatnix with or without the option.
 - Full access here means control over the sound objects of other apps and
   of the system: other apps' streams and volumes, the devices and which
@@ -354,13 +364,13 @@ What this means:
 
 **Flathub's Gecko profiles.** Flathub's Firefox, LibreWolf and Thunderbird
 profiles grant neither `xdg-run/pipewire-0` nor `host` nor `host-root`.
-Some other Gecko browsers on Flathub do grant `xdg-run/pipewire-0`
-(Waterfox, the Ghostery browser); with the option flatnix withholds it
+Some other Gecko browsers on Flathub do grant `xdg-run/pipewire-0`; with
+the option flatnix withholds it
 ([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)). So
 the PipeWire case does not apply unless you grant the socket back yourself,
-or add `host` or `host-root`. They do have `pulseaudio`, where the option changes nothing
-(see above), and `wayland`. The Wayland part does not apply when your compositor supports
-the security context.
+or add `host` or `host-root`. They do have `pulseaudio`, where the option
+changes nothing measurable (see above), and `wayland`. The Wayland part
+does not apply when your compositor supports the security context.
 
 ### Cost 3: Spawn requests that would join the app's namespaces are refused
 
