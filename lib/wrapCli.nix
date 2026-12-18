@@ -70,6 +70,7 @@ let
       inheritPath ? false,
       nixStore ? "closure",
       allowNixDaemon ? false,
+      nixDaemonTrust ? "untrusted",
       nixPackage ? null,
       allowSshAgent ? false,
       allowUserNamespaces ? false,
@@ -119,7 +120,12 @@ let
             inheritPath
             nixStore
             allowNixDaemon
+            nixDaemonTrust
             ;
+          # the `nix` of the untrusted daemon proxy (docs/cli-sandbox.md
+          # 5.9): the builder checks that it runs one
+          nixDaemonNix =
+            if allowNixDaemon && nixPackage != null then "${lib.getBin nixPackage}/bin/nix" else null;
           binds = map normBind binds;
         };
         launcher = "${flatnix-run}/bin/flatnix-run";

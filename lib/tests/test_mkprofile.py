@@ -3689,6 +3689,104 @@ class CliWrapper(unittest.TestCase):
             WC.plan(*self.full_spec(binds=[dict(b, mode="ro", readOnly=["hooks"])]))
 
 
+class NixDaemonTrust(unittest.TestCase):
+    """allowNixDaemon (docs/cli-sandbox.md 5.9): the launcher starts an
+    untrusted proxy (`nix daemon --force-untrusted`) when the entry's Nix
+    passes the build-time probe; `nixDaemonTrust = "inherit"` or a Nix
+    without the feature keep the direct socket."""
+
+    NIX = "/nix/store/" + "1" * 32 + "-nix-2.35.6/bin/nix"
+
+    @staticmethod
+    def reply(minor=38, version=b"2.35.6", trust=2):
+        import struct
+
+        out = struct.pack("<QQ", 0x6478696F, (1 << 8) | minor)
+        if minor >= 33:
+            out += struct.pack("<Q", len(version)) + version + b"\0" * (-len(version) % 8)
+        if minor >= 35:
+            out += struct.pack("<Q", trust)
+        return out + struct.pack("<Q", 0x616C7473)
+
+    def plan_cli(self, probe_result=True, **cli):
+        calls = []
+
+        def probe(nix):
+            calls.append(nix)
+            return probe_result, "probe said so"
+
+        spec, graph = CliWrapper().full_spec(**cli)
+        res = WC.plan(spec, graph, nix_probe=probe)
+        return res["profile"]["cli"], calls
+
+    def test_proxy_when_the_probe_passes(self):
+        cli, calls = self.plan_cli(True, allowNixDaemon=True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [self.NIX])
+        self.assertEqual(cli["nixDaemonTrust"], "untrusted")
+        self.assertEqual(cli["nixDaemonProxy"], self.NIX)
+
+    def test_direct_socket_when_the_probe_fails(self):
+        cli, calls = self.plan_cli(False, allowNixDaemon=True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [self.NIX])
+        self.assertEqual(cli["nixDaemonTrust"], "untrusted")
+        self.assertNotIn("nixDaemonProxy", cli)
+
+    def test_inherit_and_no_daemon_never_probe(self):
+        cli, calls = self.plan_cli(
+            True, allowNixDaemon=True, nixDaemonNix=self.NIX, nixDaemonTrust="inherit"
+        )
+        self.assertEqual((calls, cli["nixDaemonTrust"]), ([], "inherit"))
+        self.assertNotIn("nixDaemonProxy", cli)
+        cli, calls = self.plan_cli(True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [])
+        self.assertNotIn("nixDaemonProxy", cli)
+        self.assertNotIn("nixDaemonTrust", cli)
+        # without a Nix package (lib.wrapCli without nixPackage)
+        cli, calls = self.plan_cli(True, allowNixDaemon=True)
+        self.assertEqual(calls, [])
+        self.assertNotIn("nixDaemonProxy", cli)
+        with self.assertRaises(W.BuildError):
+            self.plan_cli(True, allowNixDaemon=True, nixDaemonTrust="trusted")
+
+    def test_parse_hello(self):
+        self.assertEqual(WC.parse_hello(self.reply(trust=2)), ("2.35.6", 2))
+        self.assertEqual(WC.parse_hello(self.reply(trust=1)), ("2.35.6", 1))
+        self.assertEqual(WC.parse_hello(self.reply(minor=34)), ("2.35.6", 0))
+        for bad in (b"", b"\0" * 16, self.reply()[:20], self.reply(trust=5)):
+            with self.assertRaises(ValueError):
+                WC.parse_hello(bad)
+
+    def fake_nix(self, d, reply, code=0):
+        p = os.path.join(d, "nix")
+        with open(p, "w") as f:
+            f.write(
+                f"#!{sys.executable} -I\n"
+                "import sys\n"
+                "sys.stdin.buffer.read(32)\n"
+                "open(sys.argv[0] + '.args', 'w').write(repr(sys.argv[1:]))\n"
+                f"sys.stdout.buffer.write({reply!r})\n"
+                f"sys.exit({code})\n"
+            )
+        os.chmod(p, 0o755)
+        return p
+
+    def test_probe_runs_the_handshake_against_nix(self):
+        with tempfile.TemporaryDirectory() as d:
+            nix = self.fake_nix(d, self.reply(trust=2))
+            ok, why = WC.probe_force_untrusted(nix)
+            self.assertTrue(ok, why)
+            with open(nix + ".args") as f:
+                args = f.read()
+            for a in ("daemon-trust-override", "'--stdio'", "'--force-untrusted'", "dummy://"):
+                self.assertIn(a, args)
+            # a daemon that trusts us anyway, garbage, or a refusal
+            for reply, code in ((self.reply(trust=1), 0), (b"error", 1), (b"", 1)):
+                ok, why = WC.probe_force_untrusted(self.fake_nix(d, reply, code))
+                self.assertFalse(ok, (reply, why))
+        ok, why = WC.probe_force_untrusted("/nonexistent/bin/nix")
+        self.assertFalse(ok)
+
+
 def _elf64(rodata=b"", other=b"", dynsym=None):
     """A minimal little-endian ELF64 image with section headers: [null,
     .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],
