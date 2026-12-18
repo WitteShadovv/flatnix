@@ -870,14 +870,17 @@ Hardening against hostile packages:
   `X-KDE-ShowIfDBusCall`, `X-KDE-SubstituteUID`, `ShowIfTrue`, `ExecuteAs`
   and kglobalaccel's default shortcuts are dropped. Every launch file of
   the package is checked: links into other store paths, any case of the
-  suffix (`upper.DESKTOP`) and service menus at the top of
-  `share/kservices5` (`ServiceTypes=KonqPopupMenu/Plugin`). A kglobalaccel
+  suffix (`upper.DESKTOP`), every `*.desktop` and `*.protocol` file below
+  `share/kservices5` at any depth (KConfig decodes escapes there, so a file
+  is not judged by its text), and files whose action starts the program of
+  an app left unsandboxed (`enable = false`). A kglobalaccel
   component must be named after the app ID or one of its desktop IDs
   ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
 - Links out of the store in a sandboxed package's `bin/`, `sbin/`, `etc/`,
-  `lib/` and `share/` are removed from the wrapper: host programs would
-  read whatever is there after the build, for example a service-menu or
-  autostart directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
+  `lib/` and `share/` are removed from the wrapper, at any depth and
+  resolved as the kernel resolves them: host programs would read whatever
+  is there after the build, for example a service-menu or autostart
+  directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
   ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
   `etc/xdg/vulkan`), OpenXR API layers (`share/openxr/1/api_layers`,
@@ -886,7 +889,8 @@ Hardening against hostile packages:
   (`share/plasma`), Nemo actions, search helpers and extensions
   (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
   desklets and extensions (`share/cinnamon`) of a sandboxed package are
-  not exported: host programs load them from every profile
+  not exported, also when they are linked from a joined plugin package:
+  host programs load them from every profile
   ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
