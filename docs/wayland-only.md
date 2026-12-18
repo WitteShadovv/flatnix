@@ -23,6 +23,10 @@ or module defaults. Every rule below uses only these generic signals:
 
 * the app's own declared permissions (`sockets=wayland`, `x11`,
   `fallback-x11`, `shared=network`);
+* what the app's package and environment select at run time: the code it
+  runs (§2.6) and the toolkits' backend variables set to X11 by its
+  wrappers or its own environment (§2.6, a table of toolkit variables,
+  not of apps);
 * launch-time facts: whether `$WAYLAND_DISPLAY` is a socket (Flatpak's
   `has-wayland`), the shape of `$DISPLAY`, the Landlock ABI of the kernel;
 * options the user sets: `security.flatnix.x11`, `security.flatnix.landlock`
@@ -248,18 +252,21 @@ The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 Some apps declare `wayland` + `x11` on Flathub although their programs
 cannot open a Wayland window: Java AWT/Swing apps, X11-only clients, old
 builds of other toolkits. Under §2.2 they lose their only display on a
-Wayland session (§8.5). flatnix
-keeps X11 only on positive evidence: the build checks, per app, whether
-what the app runs is an X11-only client, and keeps its X11 only then. In
-every unclear case the app loses X11 as without the detection (§2.2).
+Wayland session (§8.5). Others carry Wayland code, but their package's
+wrapper or their own environment selects the toolkit's X11 backend
+(nixpkgs' ppsspp sets `SDL_VIDEODRIVER=x11`). flatnix keeps X11 only on
+positive evidence: the build checks, per app, whether what the app runs is
+an X11-only client or is forced to X11, and keeps its X11 only then. In every
+unclear case the app loses X11 as without the detection (§2.2).
 
 The detection fails closed where it can: a search it cannot finish and a
 program it cannot read remove X11. A toolkit it cannot see removes X11
 when nothing else is found, but not when the app also imports an X11
-connection call somewhere: rule 3 below then keeps X11. That is the one
+connection call somewhere: rule 3 below then keeps X11. That is one
 fail-open case, and the search is broad because of it: it follows what
 wrappers name on search paths (item 4 below), and anything it finds only
-removes X11. See [Security](#security).
+removes X11. The other is an X11 backend forced for a toolkit the program
+does not use. See [Security](#security).
 
 #### When
 
@@ -277,18 +284,26 @@ it declared.
 
 #### Rule
 
-The app keeps its X11 if and only if
+The app keeps its X11 if and only if one of these holds:
 
-1. *no Wayland window code* is found in what it runs (the search below),
-2. that search was *complete*: no bound of it left anything out, and
-3. there is *X11-only evidence*: a program it runs, an ELF file of the
-   package of such a program, or a library directly in the `DT_NEEDED`
-   list of such a program *imports an X11 connection call*.
+* **Forced X11.** Its environment or a wrapper it runs *forces an X11
+  backend* (see "X11 forced by a wrapper or the app's environment"
+  below), whatever Wayland code the app carries.
+* **X11-only client.** All three of:
+  1. *no Wayland window code* is found in what it runs (the search below),
+  2. that search was *complete*: no bound of it left anything out, and
+  3. there is *X11-only evidence*: a program it runs, an ELF file of the
+     package of such a program, or a library directly in the `DT_NEEDED`
+     list of such a program *imports an X11 connection call*.
 
 Then the manifest's action is `kept-x11-client`, and the profile's
 `options.x11` is `flatpak`, so the launcher's own policy pass and its
 consistency check keep X11 too. The report says `CHECK: X11 kept:
-<program> uses X11 (imports <symbol>) and has no Wayland client code`.
+<program> uses X11 (imports <symbol>) and has no Wayland client code`, or
+`CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
+whatever Wayland code the app has`. `<wrapper>` is the desktop entry when
+the value comes from its `Exec` line, and `the app's environment` when it
+comes from the profile.
 
 Otherwise the action is `fallback` (X11 becomes `fallback-x11`) and the
 report's `CHECK` says why:
@@ -416,6 +431,58 @@ covers a subset of what that search read. So its own bounds (the 8000
 files per app, the per-package listing) can only lose evidence, which
 removes X11.
 
+#### X11 forced by a wrapper or the app's environment
+
+Toolkits choose their display backend from an environment variable. A
+program that gets one of them set to X11 backends only uses X11 on a
+Wayland session too, although the toolkit it links has a Wayland backend:
+withholding X11 leaves it without a display ("Unable to initialize SDL: x11
+not available"). `ExecScanner.x11_forced` and `wrapper_backend_env` in
+`component.py` look for these variables:
+
+| Variable | Toolkit | List separator | X11 backend |
+|---|---|---|---|
+| `SDL_VIDEODRIVER` | SDL 2 and 3 | `,` | `x11` |
+| `SDL_VIDEO_DRIVER` | SDL 3 | `,` | `x11` |
+| `GDK_BACKEND` | GTK 3 and 4 | `,` | `x11` |
+| `QT_QPA_PLATFORM` | Qt 5 and 6 | `;` | `xcb` |
+| `ELECTRON_OZONE_PLATFORM_HINT` | Electron | – | `x11` |
+
+A value counts when every entry of its list is the X11 backend (case
+does not matter; options after a colon, `xcb:nomitshm`, are ignored).
+`wayland,x11`, `xcb;wayland` or an empty value let the toolkit pick
+Wayland and do not count.
+
+The value that counts is the one the program at the end of the chain of
+item 1 of the search gets (wrapper scripts and binary wrappers and the
+store programs they exec, four hops). It starts as the app's own
+environment, the profile's `environment` (Flathub's `--env`, and
+`apps.<name>.permissions`), which the launcher sets before the first
+program runs. For a desktop entry whose `Exec` line starts the program
+with `env NAME=value` (or `env -u NAME`, `env -i`), that is applied on
+top. Then each wrapper's settings apply in the order of its text, an
+inner wrapper's after an outer one's:
+
+* in a script, an assignment with a literal value sets it: `export
+  NAME='x11'` (makeShellWrapper's `--set`), `NAME=x11`, or `NAME=x11 exec
+  ...`. A default of the variable itself (`${NAME-'x11'}`,
+  makeShellWrapper's `--set-default`; `${NAME:-x11}`) keeps the value it
+  has. Any other expansion and `unset NAME` clear it;
+* in a binary wrapper, the makeCWrapper command it embeds: `--set 'NAME'
+  'value'` sets it, `--set-default` keeps the value it has, `--unset`
+  clears it.
+
+A default alone does not count. The launcher passes the host's
+environment as Flatpak does, so a value set in the session
+(`QT_QPA_PLATFORM=wayland` on many wlroots setups) wins over it, and the
+build cannot know the session. An assignment in a branch of a conditional
+counts as if it were unconditional; one in a comment does not count.
+
+Programs that select the backend in their own code
+(`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read, or
+through `bwrap --setenv` inside a buildFHSEnv are not seen; such apps lose
+X11 as before and need `apps.<name>.x11 = "flatpak"`.
+
 #### Bounds
 
 Any of these bounds makes the Wayland search incomplete, and an
@@ -447,19 +514,27 @@ file the 1 GiB budget cut short.
 #### Security
 
 The detection never adds X11: an app keeps at most the X11 it declared,
-which Flatpak would give it anyway. It removes X11 whenever its search is
-incomplete, finds Wayland window code, or finds no X11-only evidence.
+which Flatpak would give it anyway. Unless the app's environment or a
+wrapper forces an X11 backend, it removes X11 whenever its search is incomplete, finds Wayland
+window code, or finds no X11-only evidence.
 
-The one case where it keeps X11 although the app could do without it
+One case where it keeps X11 although the app could do without it
 (fail-open) is a Wayland backend the search cannot see, next to an X11
 connection call it can see. The backend may be loaded from a computed
 path, extracted at run time, or come from a directory that no wrapper
 names. Item 4 of the search closes the case it was found in: a Qt 5 app
 whose qtwayland plugins are only on `QT_PLUGIN_PATH`.
 
+An X11 backend forced in the environment or a wrapper keeps X11 for a
+toolkit the program may not use: `GDK_BACKEND=x11` in front of a Qt
+program keeps X11 although Qt would pick Wayland. That is a second
+fail-open case. It keeps only the X11 the app declared, and the package's
+or the Flathub manifest's author chose to force X11 for it.
+
 The detection is not a boundary against a package that wants X11. The
 package decides its own content, so a program that imports `XOpenDisplay`
-and carries no xdg-shell code keeps the X11 it declared. To enforce, set
+and carries no xdg-shell code, or a wrapper that sets
+`SDL_VIDEODRIVER=x11`, keeps the X11 it declared. To enforce, set
 `apps.<name>.x11 = "wayland-preferred"` (rewritten without detection) or
 `security.flatnix.x11 = "deny"`. `"flatpak"` keeps X11 for an app the
 detection removed it from.
@@ -965,19 +1040,22 @@ an SDL app that selects SDL's x11 driver fails to initialise. Two Flathub
 apps also force an X11-only backend in their own `environment`
 (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`).
 
-None of this is visible generically: JVM and SDL closures contain
-libwayland too, and a list of toolkit variables or runtimes would be
-per-tool knowledge, which §0 rules out. So:
+The toolkit is not visible from the closure: JVM and SDL closures contain
+libwayland too, and a list of runtimes would be per-tool knowledge, which
+§0 rules out. A backend variable set to X11 is visible, and the toolkits
+that read them are few and stable. So:
 
 * the default stays `wayland-preferred`;
 * every rewritten app gets a report `CHECK`;
 * the X11 client detection (§2.6) keeps X11 only when what the app runs is
   an X11-only client (an X11 connection call imported, no Wayland window
-  code in a complete search: X11-only programs, Java on an X11-only JRE).
-  In every unclear case the app loses X11;
-* apps that have a Wayland backend but force X11, and the X11 apps the
-  detection cannot see through (Python apps, nixpkgs' GTK-linked OpenJDK,
-  the Steam client), are the documented exception. They need
+  code in a complete search: X11-only programs, Java on an X11-only JRE),
+  or when its environment or a wrapper sets a toolkit's backend variable
+  to X11 (nixpkgs' ppsspp, the two Flathub apps above). In every unclear
+  case the app loses X11;
+* apps that have a Wayland backend but force X11 in their own code, and
+  the X11 apps the detection cannot see through (Python apps, nixpkgs'
+  GTK-linked OpenJDK, the Steam client), are the documented exception. They need
   `apps.<name>.x11 = "flatpak"`, or `x11 = "flatpak"` globally
   ([Apps that need X11](apps.md#apps-that-need-x11)).
 

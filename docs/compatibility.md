@@ -56,8 +56,9 @@ These affect groups of apps rather than one package. Each is described in [What 
 
 - **Apps that need X11 but also declare Wayland** lose X11 on a Wayland
   session under the default X11 policy, unless the build shows them to be
-  X11-only clients: Java apps, Python apps with Tk, tigervnc's viewer, the
-  Steam client, and apps that pick X11 themselves. Fix:
+  X11-only clients or forced to X11 by a toolkit backend setting: Java
+  apps, Python apps with Tk, tigervnc's viewer, the Steam client, and apps
+  that pick X11 in their own code. Fix:
   `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11); [`wayland-only.md`](wayland-only.md) §2.6).
 - **Electron apps older than Electron 38** start on X11 unless told
   otherwise; with the X11 policy they then have no display. flatnix sets

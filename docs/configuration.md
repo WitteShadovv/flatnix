@@ -45,7 +45,8 @@ The values of `x11`:
 
 - `flatpak`: X11 as the app's permissions declare it.
 - `wayland-preferred`: no X11 for apps that declare Wayland while Wayland
-  is available, unless the build shows them to be X11-only clients. This
+  is available, unless the build shows them to be X11-only clients or
+  forced to X11 by a toolkit backend setting. This
   breaks other apps that need X11; see
   [Apps that need X11](apps.md#apps-that-need-x11). For apps that share
   the network it holds only where Landlock works (Linux 6.12 or later);

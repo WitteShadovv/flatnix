@@ -341,9 +341,12 @@ zypak and FHS mode add.
           "evidence": "gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped -> gtk4-4.24.1/lib/libgtk-4.so.1.2400.1",
           "programs": ["bin/gnome-text-editor"],  // what was searched
           "complete": true,            // false: a bound of the Wayland search left something out (X11 removed)
-          "x11": null                  // X11-only evidence (action kept-x11-client), searched only after a complete
-                                       // search found no Wayland window code: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
-                                       //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication"}
+          "x11": null                  // X11-only evidence (action kept-x11-client): a wrapper that forces an X11
+                                       // backend, whatever the search found: {"evidence": "bin/ppsspp -> ppsspp-sdl-1.20.4/share/ppsspp/bin/PPSSPPSDL",
+                                       //  "program": "bin/ppsspp", "symbol": null, "setting": "SDL_VIDEODRIVER=x11"};
+                                       // else, only after a complete search found no Wayland window code, an X11
+                                       // connection call: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
+                                       //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication", "setting": null}
         },
         "userGranted": false,          // the rewritten or denied X11 came from apps.<name>.permissions
         "network": false,              // shared=network unconditionally; with landlock = off the report marks it (CHECK)

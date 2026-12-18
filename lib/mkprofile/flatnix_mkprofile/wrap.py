@@ -536,6 +536,37 @@ def env_prog_index(argv):
     return i if i < len(argv) else None
 
 
+def env_assignments(argv):
+    """What an `env [OPTION]... [NAME=VALUE]... PROG` argv does for PROG:
+    (it starts from an empty environment (`-i`), {name: value, or None for
+    `-u NAME`}); (False, {}) when argv[0] is not env or the program cannot
+    be determined (env_prog_index)."""
+    end = env_prog_index(argv)
+    if not end:
+        return False, {}
+    out = {}
+    clear = False
+    i = 1
+    while i < end:
+        a = argv[i]
+        if a in ("-i", "--ignore-environment", "-"):
+            clear = True
+        if a in ("-u", "--unset") and i + 1 < end:
+            out[argv[i + 1]] = None
+            i += 2
+            continue
+        if a.startswith("--unset="):
+            out[a[len("--unset=") :]] = None
+        elif a in ("-C", "--chdir"):
+            i += 2
+            continue
+        elif not a.startswith("-") and "=" in a:
+            k, _sep, v = a.partition("=")
+            out[k] = v
+        i += 1
+    return clear, out
+
+
 def field_codes(arg):
     """The field code letters in one Exec argument ("%" for "%%"). Desktops
     expand a code anywhere in an argument, not only as a whole one."""
@@ -740,6 +771,9 @@ class Item:
         self.exec_owner = None
         self.exec_prog = None
         self.exec_path = None  # resolved Exec program (store path), if any
+        # what an `env` in front of the Exec program does: (clears the
+        # environment, {name: value, None for -u}) (env_assignments)
+        self.exec_env = (False, {})
         self.kf = None
         self.qualifies = False
         self.desktop_id = None
@@ -1321,6 +1355,7 @@ class Plan:
                     argv = parse_exec(ex)
                     it.exec_prog, tgt = self.exec_target(argv)
                     it.exec_path = tgt
+                    it.exec_env = env_assignments(argv)
                     if tgt:
                         it.exec_owner = (
                             self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -2833,18 +2868,40 @@ class Plan:
             raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
         return val
 
-    def wayland_client(self, g):
+    def wayland_client(self, g, env=None):
         """docs/wayland-only.md 2.6: whether a program of the group can open
         a Wayland window (component.ExecScanner.wayland_window over its bins
-        and the Exec targets of its entries), and, only when that search
-        found none and was complete, whether one of them is an X11 client
-        (ExecScanner.x11_client), with the evidence."""
+        and the Exec targets of its entries), and the X11-only evidence:
+        an X11 backend that the app's environment `env` (the context's) or
+        a wrapper forces (ExecScanner.x11_forced), whatever that search
+        found; else, only when it found none and was
+        complete, whether one of them is an X11 client
+        (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
         chain, complete = self.scanner.wayland_window(progs)
         name = self.program_name
 
         x11 = None
-        if chain is None and complete:
+        forced = self.scanner.x11_forced(progs, env)
+        # ... or an `env NAME=value` in front of an entry's Exec program
+        for it in g.desktops + g.autostart:
+            if forced is not None:
+                break
+            clear, assigns = it.exec_env
+            if it.exec_path and assigns:
+                base = {} if clear else (env or {})
+                forced = self.scanner.x11_forced(
+                    [it.exec_path], {**base, **assigns}, source=it.path
+                )
+        if forced is not None:
+            path, setter, var, value = forced
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                # None: the app's own environment
+                "program": name(setter) if setter else None,
+                "setting": f"{var}={value}",
+            }
+        elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
             if hit is not None:
                 x11 = {
@@ -2918,8 +2975,9 @@ class Plan:
         no `apps.<name>.x11` sets, an app keeps its X11 only on positive
         evidence (2.6): no program of it can open a Wayland window (a
         complete search) and one of them is an X11 client; its profile then
-        gets `flatpak`. Every other case loses X11 as without the
-        detection (fail-closed)."""
+        gets `flatpak`. So does an app whose wrapper forces an X11 backend
+        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. Every
+        other case loses X11 as without the detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -2937,7 +2995,7 @@ class Plan:
             and not any(ent.get("x11") is not None for _k, ent in entries)
             and x11_fallback_applies(ctx)
         ):
-            client = self.wayland_client(g)
+            client = self.wayland_client(g, ctx.env)
             if client["x11"] is not None:
                 policy = "flatpak"  # X11 as declared, also at launch
         action = apply_x11_policy(ctx, policy)
