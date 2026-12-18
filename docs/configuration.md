@@ -321,9 +321,9 @@ xdg.configFile."sway/config".text = ''
 '';
 ```
 
-flatnix warns about the cases it can see at evaluation time: user units,
-every `environment.etc` and `home.file` entry (`xdg.configFile` included),
-and the session variables. Outside unit `ExecStart`s and autostart entries
+flatnix warns about the cases it can see at evaluation time: enabled user
+units, every `environment.etc` and `home.file` entry (`xdg.configFile`
+included), the session variables and the X session commands. Outside unit `ExecStart`s and autostart entries
 only a path into the package's `bin`, `sbin` or `libexec` counts, so an
 icon or a wallpaper does not warn. It names packages that are installed
 sandboxed, and graphical apps from the curated alias table that are
@@ -346,7 +346,9 @@ $ flatnix check
 program firefox: /home/alice/.nix-profile/bin/firefox comes first on PATH and does not start through flatnix-run (sandboxed: /run/current-system/sw/bin/firefox)
 ```
 
-It only reads files and exits with 1 when it finds such a copy.
+It only reads files and exits with 1 when it finds such a copy. Desktop
+entries are named by their desktop file ID, D-Bus services by their
+`Name=` key.
 
 ### Built-in excludes
 

@@ -1043,17 +1043,19 @@ Hardening against hostile packages:
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
-- Raw store-path launches: the evaluation warning now covers every user
-  unit `Exec*` key, `preStart`, `postStart` and `environment` (with the
-  `PATH` of `path`), every `environment.etc` file and the session
-  variables on NixOS, and every user unit `Service.Exec*` key,
+- Raw store-path launches: the evaluation warning now covers every enabled
+  user unit's `Exec*` keys, `preStart`, `postStart`, `environment` (with
+  the `PATH` of `path`) and `serviceConfig.Environment`, every
+  `environment.etc` file, the session variables and the X session
+  commands on NixOS, and every user unit `Service.Exec*` key,
   `Service.Environment`, `home.file` entry (`xdg.configFile`, the text of a
   `writeTextFile` source, `xdg.autostart.entries`) and
   `home.sessionVariables` in Home Manager. Outside unit `ExecStart`s and
   autostart entries only a path to a program (`bin`, `sbin`, `libexec`)
   counts. A second warning names graphical apps from the curated alias
   table that are started by store path and installed nowhere. Home Manager
-  inside NixOS counts the system packages as installed
+  inside NixOS counts the system packages and the user's
+  `users.users.<name>.packages` as installed
   ([security-tradeoffs.md 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
 - Unsandboxed copies of cli tools: the NixOS module warns when
   `users.users.<name>.packages` or a Home Manager user's `home.packages`
@@ -1065,8 +1067,8 @@ Hardening against hostile packages:
   the programs earlier on `PATH` and the desktop entries and session D-Bus
   services earlier in `XDG_DATA_HOME` and `XDG_DATA_DIRS` that share a name
   with a sandboxed app or cli tool but do not start through `flatnix-run`,
-  such as an imperative install in `~/.nix-profile`. It exits with 1 when
-  it finds one.
+  such as an imperative install in `~/.nix-profile`. D-Bus services are
+  matched by their `Name=` key. It exits with 1 when it finds one.
 - Compositor IPC sockets are host-escape grants: a Flathub grant of
   Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
   (`xdg-run/niri.*`) or i3's (`xdg-run/i3`) socket, read-only ones

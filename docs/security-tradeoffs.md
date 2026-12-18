@@ -2062,21 +2062,30 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   the wrapped one, and nothing at launch shows the difference.
 - **Default.** Not wrapped. flatnix warns at evaluation time about the
   store-path launches it can see:
-  - Where it looks. NixOS: every user unit's `ExecStart`, other `Exec*`
-    keys (`ExecStartPre`, `ExecStop` and the rest), `script`, `preStart`,
-    `postStart` and `environment` (with the `PATH` that `path` builds),
-    every `environment.etc` file, `environment.sessionVariables` and
-    `environment.variables`. Home Manager: every user unit's
+  - Where it looks. NixOS: every enabled user unit's `ExecStart`, other
+    `Exec*` keys (`ExecStartPre`, `ExecStop` and the rest), `script`,
+    `preStart`, `postStart`, `environment` (with the `PATH` that `path`
+    builds) and `serviceConfig.Environment`, every `environment.etc` file,
+    `environment.sessionVariables`, `environment.variables` and
+    `services.xserver.displayManager.sessionCommands`. A variable is
+    reported once, under its own name, not again under
+    `/etc/set-environment` or `/etc/pam/environment`, which are made from
+    it. Home Manager: every user unit's
     `Service.Exec*` keys and `Service.Environment`, every `home.file`
     entry (`xdg.configFile` and `xdg.dataFile` included) and
     `home.sessionVariables`. For a file whose source is a derivation, the
     `text` of a `pkgs.writeTextFile` and the `buildCommand` of a
     `pkgs.runCommand` are read; HM's `sway` and `niri` modules and
-    `xdg.autostart.entries` build their files this way.
+    `xdg.autostart.entries` build their files this way. The build command
+    is read as if it were the file, so a `runCommand` that runs a
+    graphical program only to build the file warns as well.
   - What counts. In a unit's `ExecStart` and `script` and in an autostart
-    entry, any reference to the package. Elsewhere only a reference to a
-    program: `<out>/bin`, `<out>/sbin` or `<out>/libexec`. An icon, a
-    wallpaper or another data file of the package is not a launch.
+    entry (an `environment.etc` entry whose target is under
+    `xdg/autostart/`), any reference to the package. Elsewhere only a
+    reference to a program: `<out>/bin`, `<out>/sbin` or `<out>/libexec`,
+    followed by anything that cannot continue a file name (`/`, a
+    separator, a quote, `$`, a bracket, the end). An icon, a wallpaper or
+    another data file of the package is not a launch.
   - Which packages. A package that is installed sandboxed and whose name
     looks like a graphical app (the last part of a Flathub app ID, a
     curated alias or an `apps` key). And a nixpkgs package that is
@@ -2093,9 +2102,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   lists, for the user who runs it, the programs earlier on `PATH` and the
   desktop entries and session D-Bus services earlier in `XDG_DATA_HOME`
   and `XDG_DATA_DIRS` that have the name of a sandboxed copy but do not
-  start through `flatnix-run`. A desktop entry that starts the sandboxed
+  start through `flatnix-run`. D-Bus services are matched by their
+  `Name=` key, as the bus does. A desktop entry that starts the sandboxed
   program by name, such as a menu editor's copy in
-  `~/.local/share/applications`, is not reported.
+  `~/.local/share/applications`, and a hidden entry are not reported.
+  Only a `flatnix-run` in the Nix store counts as the sandbox.
 - **Who is affected.** Users who install or run GUI apps imperatively,
   name a program by store path in a configuration, or set packages
   through other options.
@@ -2111,17 +2122,35 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   install and on a machine you did not set up yourself.
 - **Evidence.** `eval-warnings` (a compositor configuration in
   `environment.etc` and `home.file`, a `writeTextFile` source, an
-  autostart directory, `ExecStartPre`, a unit's `path`, a session
-  variable, and an app that is not installed each warn; a wallpaper path
-  and the wrapper do not), `eval-home-manager-guards` (`xdg.configFile`
-  with the real Home Manager, the app installed by Home Manager, by NixOS
-  or not at all), `eval-home-manager-nixos` (a real Home Manager
-  configuration gives no warning) and `launcher/tests/flatnix_check_cli.rs`
-  (`flatnix check` with a throwaway home, `PATH` and `XDG_DATA_DIRS`).
-  Not covered: a store path inside another derivation, such as a script
-  built with `pkgs.writeShellScript` that a unit runs, is not followed;
-  apps that look like GUI apps only at build time; and `flatnix check`
-  sees only the current user's session environment.
+  autostart directory and an autostart target, `ExecStartPre`,
+  `preStart`, `postStart`, a unit's `path` and `Environment`, the session
+  variables, `environment.variables`, the X session commands, a path
+  followed by `${PATH}`, and an app that is not installed, also in
+  `ExecStart`, each warn; a wallpaper path, the wrapper, a disabled unit,
+  an excluded app and an app installed unwrapped do not; a variable is
+  reported once), `eval-home-manager-guards` (`xdg.configFile` with the
+  real Home Manager, the app installed by Home Manager, by NixOS for
+  everyone or for the user, or not at all; NixOS counts a Home Manager
+  user's `home.packages` as installed), `eval-home-manager-nixos` (a real
+  Home Manager configuration gives no warning) and
+  `launcher/tests/flatnix_check_cli.rs` (`flatnix check` with a throwaway
+  home, `PATH` and `XDG_DATA_DIRS`: a `flatnix-run` outside the store, a
+  script without `#!` and a hidden entry; a D-Bus service under another
+  file name; an `Exec` that names a FIFO).
+  Not covered:
+  - a store path inside another derivation is not followed: a script
+    built with `pkgs.writeShellScript` that a unit runs, a file built
+    with `pkgs.replaceVars` or `pkgs.substituteAll`, a desktop entry built
+    as a package (`pkgs.makeDesktopItem` in a package list, Home Manager's
+    `xdg.desktopEntries`);
+  - a program outside `bin`, `sbin` and `libexec`, such as
+    `<out>/lib/firefox/firefox` or an Electron app's own directory,
+    except in a unit's `ExecStart` and `script` and in autostart entries;
+  - apps that look like GUI apps only at build time;
+  - `flatnix check` sees only the current user's session environment. For
+    D-Bus services it reads `XDG_DATA_HOME` and `XDG_DATA_DIRS` of the
+    shell that runs it; the bus uses its own environment and also reads
+    `$XDG_RUNTIME_DIR/dbus-1/services`.
   [Packages installed through other options](configuration.md#packages-installed-through-other-options);
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison.
@@ -2557,8 +2586,10 @@ evaluation), and for `network` without Landlock the checks in 1.2.
 - **Evidence.** [An unsandboxed copy earlier on `PATH`](cli-sandbox.md#an-unsandboxed-copy-earlier-on-path)
   in the CLI sandbox guide. The high priority is asserted in
   `lib/tests/default.nix` ("cli: not a hiPrio wrapper"). `eval-cli` (a
-  copy in `users.users.alice.packages` warns; a copy in the system
-  profile, another package and no copy do not),
+  copy in `users.users.alice.packages` warns, also when it matches only
+  by `meta.mainProgram` or by the entry's `programs`; a copy in the system
+  profile, a copy next to the cli wrapper in the same list, another
+  package and no copy do not),
   `eval-home-manager-guards` (a NixOS entry with a copy in Home Manager's
   `home.packages` and a Home Manager entry with a copy in
   `users.users.alice.packages` warn; a Home Manager entry with the copy in
