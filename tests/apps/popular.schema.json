@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WitteShadovv/flatnix/tests/apps/popular.schema.json",
+  "title": "flatnix app matrix: Flathub's ranking (tests/apps/popular.json)",
+  "description": "A snapshot of Flathub's most installed apps, written by `scripts/app-matrix update` from the Flathub API. docs/app-matrix.md 5.1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "source", "sortedBy", "fetchedAt", "totalHits", "count", "apps"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "source": {"type": "string", "pattern": "^https://"},
+    "docs": {"type": "string", "pattern": "^https://"},
+    "sortedBy": {"type": "string", "minLength": 1},
+    "fetchedAt": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "totalHits": {"type": "integer", "minimum": 0},
+    "count": {"type": "integer", "minimum": 1},
+    "apps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rank", "appId", "name"],
+        "properties": {
+          "rank": {"type": "integer", "minimum": 1},
+          "appId": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$"},
+          "name": {"type": "string"},
+          "installsLastMonth": {"type": ["integer", "null"], "minimum": 0},
+          "isFreeLicense": {"type": ["boolean", "null"]},
+          "type": {"type": ["string", "null"]},
+          "runtime": {"type": ["string", "null"]}
+        }
+      }
+    }
+  }
+}

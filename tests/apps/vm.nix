@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The app matrix (docs/app-matrix.md): one fixed NixOS VM image, the flatnix
+# module and the headless sway session of tests/vm/common.nix, with no app
+# installed. Apps are wrapped on the host with the module's own wrap
+# function (security.flatnix.wrapPackage) and reach the running guest
+# through the shared /nix/store.
+#
+#   check      checks.<system>.vm-app-matrix: the harness's self-test, the
+#              fixture apps below with the verdict each must get
+#   appMatrix  legacyPackages.<system>.appMatrix (not evaluated by
+#              `nix flake check`):
+#                driver   the test driver of `check`, which runs a script
+#                         given with --test-script
+#                script   the driver script that runs one job of the
+#                         matrix (matrix_main() in ./matrix.py)
+#                info     revisions, database date, flatnix's own packages
+{
+  pkgs,
+  self,
+  packages,
+  flatnixModule ? self.nixosModules.flatnix,
+}:
+
+let
+  inherit (pkgs) lib;
+  common = import ../vm/common.nix {
+    inherit pkgs;
+    inherit (packages) probe;
+  };
+
+  database = "${packages.flathub-db}/share/flatnix/flathub-permissions.json";
+
+  # the appmatrix Python package (./appmatrix), for the driver
+  pyLib = pkgs.runCommand "flatnix-app-matrix-py" { } ''
+    mkdir -p $out
+    cp -r ${./appmatrix} $out/appmatrix
+  '';
+
+  # ---- the self-test's fixture apps (./fixtures/amfixture.py)
+  py = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+  # The Flathub entry each fixture is matched to, so that the mapping and
+  # Flathub comparison steps run as for a real app. A fixture is matched as
+  # a real package is (lib/mkprofile appid.py, metainfo step): it ships
+  # <id>.metainfo.xml and <id>.desktop, and a program named after the
+  # entry's command corroborates the ID. No `apps.<name>` configuration.
+  #   org.gnome.Calculator  gnome-calculator; shared=network;ipc,
+  #                         sockets=wayland;fallback-x11, devices=dri
+  #   com.daidouji.oneko    oneko; shared=ipc, sockets=x11 (no Wayland: the
+  #                         X11 policy leaves its X11 alone)
+  wayland = {
+    appId = "org.gnome.Calculator";
+    command = "gnome-calculator";
+  };
+  x11 = {
+    appId = "com.daidouji.oneko";
+    command = "oneko";
+  };
+  # mode -> the verdict the matrix must give (`retry`: also run the fixture's
+  # second attempt in a freshly booted VM, as every FAIL gets in a real run)
+  fixtureModes = {
+    good.expect = {
+      status = "pass";
+      shell = "xdg_shell";
+    };
+    x11 = {
+      flathub = x11;
+      expect = {
+        status = "pass";
+        shell = "xwayland";
+      };
+    };
+    noisy.expect = {
+      status = "warn";
+      warnings = [
+        "python-traceback"
+        "gtk-critical"
+      ];
+    };
+    dbus.expect = {
+      status = "warn";
+      warnings = [ "dbus-denials" ];
+      denied = [ "org.flatnix.HostSecret" ];
+    };
+    crash = {
+      retry = true;
+      expect = {
+        status = "fail";
+        category = "crashed";
+        cause = "environment";
+        attempts = 2;
+      };
+    };
+    exit.expect = {
+      status = "fail";
+      category = "launch";
+      cause = "environment";
+    };
+    nowindow = {
+      hints.windowTimeout = 10;
+      expect = {
+        status = "fail";
+        category = "window";
+        cause = "environment";
+      };
+    };
+    blank.expect = {
+      status = "fail";
+      category = "blank";
+      cause = "environment";
+    };
+    x11only.expect = {
+      status = "fail";
+      category = "launch";
+      cause = "flatnix";
+    };
+  };
+  mkFixture =
+    mode: f:
+    let
+      inherit (f.flathub or wayland) appId command;
+    in
+    pkgs.stdenv.mkDerivation {
+      pname = "flatnix-amtest-${mode}";
+      version = "1";
+      dontUnpack = true;
+      nativeBuildInputs = [
+        pkgs.wrapGAppsHook4
+        pkgs.gobject-introspection
+      ];
+      buildInputs = [ pkgs.gtk4 ];
+      installPhase = ''
+        mkdir -p $out/bin $out/share/applications $out/share/metainfo
+        printf '#!%s\nexec %s -I %s %s "$@"\n' ${pkgs.runtimeShell} ${py}/bin/python3 \
+          ${./fixtures/amfixture.py} ${mode} > $out/bin/${command}
+        chmod +x $out/bin/${command}
+        printf '[Desktop Entry]\nType=Application\nName=amtest %s\nExec=%s\n' \
+          ${mode} ${command} > $out/share/applications/${appId}.desktop
+        printf '<?xml version="1.0"?>\n<component type="desktop-application">\n  <id>%s</id>\n  <launchable type="desktop-id">%s.desktop</launchable>\n</component>\n' \
+          ${appId} ${appId} > $out/share/metainfo/${appId}.metainfo.xml
+      '';
+      meta.mainProgram = command;
+    };
+  fixtures = lib.mapAttrs mkFixture fixtureModes;
+  appIdOf = f: (f.flathub or wayland).appId;
+
+  machine =
+    { lib, ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      security.flatnix.enable = true;
+      # heavier apps than the other VM tests; QEMU never opens a window
+      virtualisation = {
+        memorySize = lib.mkForce 4096;
+        cores = lib.mkForce 4;
+        graphics = false;
+      };
+      # Mesa (llvmpipe, lavapipe) for apps that insist on GL or Vulkan
+      hardware.graphics.enable = true;
+      services = {
+        # sound: PipeWire with its null sink, so audio apps find a server
+        pipewire = {
+          enable = true;
+          pulse.enable = true;
+        };
+        # the Secret portal answers instead of timing out
+        gnome.gnome-keyring.enable = true;
+        # the accessibility bus, as on a desktop: without it every GTK app
+        # asks the session bus for org.a11y.Bus, which its proxy hides
+        gnome.at-spi2-core.enable = true;
+      };
+      fonts.enableDefaultPackages = true;
+      environment.systemPackages = [
+        pkgs.grim
+        pkgs.sway # swaymsg
+        pkgs.adwaita-icon-theme
+        pkgs.hicolor-icon-theme
+      ];
+    };
+
+  # Values for the driver script (CFG in tests/vm/helpers.py).
+  extraCfg = {
+    swaymsg = "${pkgs.sway}/bin/swaymsg";
+    grim = "${pkgs.grim}/bin/grim";
+    signatures = "${./signatures.json}";
+    appcheck = "${./appcheck.py}";
+    flathubDb = database;
+  };
+  scriptHead =
+    nodes:
+    common.prelude (common.nodeCfg nodes // extraCfg)
+    + ''
+      import sys
+      sys.path.insert(0, "${pyLib}")
+    ''
+    + builtins.readFile ./matrix.py;
+
+  check = pkgs.testers.runNixOSTest {
+    name = "vm-app-matrix";
+    nodes.machine = machine;
+    # the script imports the appmatrix package from the store, which the
+    # driver's type checker cannot see (tests/apps/test_appmatrix.py and
+    # ruff cover that code)
+    skipTypeCheck = true;
+    globalTimeout = 1800;
+    testScript =
+      { nodes, ... }:
+      let
+        specs = lib.mapAttrsToList (mode: f: {
+          name = mode;
+          appId = appIdOf f;
+          wrapper = "${nodes.machine.security.flatnix.wrapPackage fixtures.${mode}}";
+          hints = f.hints or { };
+          retry = f.retry or false;
+          inherit (f) expect;
+        }) fixtureModes;
+      in
+      scriptHead nodes
+      + ''
+        selftest(json.loads(r"""${builtins.toJSON specs}"""))
+      '';
+  };
+in
+{
+  inherit check;
+  appMatrix = {
+    inherit (check) driver;
+    script = pkgs.writeText "app-matrix-driver.py" (
+      scriptHead check.nodes
+      + ''
+        matrix_main()
+      ''
+    );
+    info = {
+      inherit (pkgs.stdenv.hostPlatform) system;
+      flatnix = self.rev or self.dirtyRev or "unknown";
+      nixpkgs = lib.trivial.revisionWithDefault "unknown";
+      nixpkgsVersion = lib.version;
+      flathubDb = (lib.importJSON ../../db/flathub-permissions.meta.json).generated or null;
+      # flatnix's own packages: the build gate does not count them (Cachix)
+      ownNames = lib.unique (
+        map lib.getName (lib.attrValues (lib.filterAttrs (_: lib.isDerivation) packages))
+      );
+    };
+  };
+}

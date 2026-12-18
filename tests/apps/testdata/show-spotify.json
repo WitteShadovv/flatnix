@@ -1,0 +1,63 @@
+{
+ "derivations": {
+  "2bnc1nd6929jckjiwas257zfr2qni362-spotify-1.2.95.453.g0eeebbed.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "spotify-1.2.95.453.g0eeebbed",
+   "outputs": {
+    "out": {
+     "path": "0k5g80r2m7abc2qx8528bawzvsg2fh8m-spotify-1.2.95.453.g0eeebbed"
+    }
+   }
+  },
+  "c44liwpgf0xa2z7i214bzfa5qfgadky7-spotify-1.2.95.453.g0eeebbed.drv": {
+   "name": "spotify-1.2.95.453.g0eeebbed",
+   "outputs": {
+    "out": {
+     "path": "dvwv26mfwp3w9yirc5rj24flqhd79h9a-spotify-1.2.95.453.g0eeebbed"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true
+   }
+  },
+  "jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "flatnix-mkprofile-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "a3ipqinawk7df2crjfcp3b40inc69ajp-flatnix-mkprofile-0.1.0"
+    }
+   }
+  },
+  "s1539gyai4jy269yh8hl5h57rrsjfhcf-spotify-1.2.95.453.g0eeebbed-99.snap.drv": {
+   "name": "spotify-1.2.95.453.g0eeebbed-99.snap",
+   "outputs": {
+    "out": {
+     "hash": "sha512-IRjGDAdXY4O9KkMpNLKnPxgrQp3WmpHbaAIvM6Xq6969HON39dajHebVQAxZUvKOSWOeS9W1yn1Cl/3uFMbwsw==",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "flatnix-run-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "g7xc3v1fjy73jgcdc1hlw3w5xd0707c3-flatnix-run-0.1.0"
+    }
+   }
+  }
+ },
+ "version": 4
+}

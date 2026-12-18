@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WitteShadovv/flatnix/tests/apps/plan.schema.json",
+  "title": "flatnix app matrix: one run's plan (plan.json)",
+  "description": "Written by `scripts/app-matrix plan`: per app whether it is tested or skipped and why, and the shards. docs/app-matrix.md 5.3.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "flatnix", "nixpkgs", "allowBuild", "apps", "shards"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "flatnix": {"type": "string"},
+    "nixpkgs": {"type": "string"},
+    "flathubDb": {"type": ["string", "null"]},
+    "allowBuild": {"enum": ["none", "repack", "all"]},
+    "popular": {
+      "type": "object",
+      "properties": {
+        "source": {"type": "string"},
+        "fetchedAt": {"type": "string"},
+        "count": {"type": "integer"}
+      }
+    },
+    "apps": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/app"}
+    },
+    "shards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "apps"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 1},
+          "estimateS": {"type": "number", "minimum": 0},
+          "unpackedBytes": {"type": "integer", "minimum": 0},
+          "apps": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["appId", "action"],
+      "properties": {
+        "appId": {"type": "string"},
+        "name": {"type": ["string", "null"]},
+        "rank": {"type": ["integer", "null"]},
+        "installsLastMonth": {"type": ["integer", "null"]},
+        "attr": {"type": ["string", "null"]},
+        "mapping": {"enum": ["curated", "alias", "guess", null]},
+        "action": {"enum": ["test", "skip"]},
+        "skip": {
+          "enum": ["not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform",
+                   "attr-error", "broken", "unfree-policy", "not-in-binary-cache", "build-budget-exceeded"]
+        },
+        "reason": {"type": "string"},
+        "pname": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"]},
+        "mainProgram": {"type": ["string", "null"]},
+        "wrapperDrv": {"type": "string", "pattern": "^/nix/store/[^/]+\\.drv$"},
+        "outPath": {"type": "string", "pattern": "^/nix/store/"},
+        "downloadBytes": {"type": "integer", "minimum": 0},
+        "unpackedBytes": {"type": "integer", "minimum": 0},
+        "toBuild": {"type": "array", "items": {"type": "string"}},
+        "runtime": {"type": ["string", "null"]},
+        "estimateS": {"type": "number", "minimum": 0},
+        "hints": {"type": "object"}
+      },
+      "if": {"properties": {"action": {"const": "skip"}}},
+      "then": {"required": ["skip", "reason"]},
+      "else": {"required": ["attr", "wrapperDrv"]}
+    }
+  }
+}

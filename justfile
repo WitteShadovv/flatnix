@@ -151,8 +151,9 @@ actions-lint:
 
 # The example profiles against the launcher's JSON schema.
 json-lint:
-    check-jsonschema --check-metaschema launcher/profile.schema.json
+    check-jsonschema --check-metaschema launcher/profile.schema.json tests/apps/*.schema.json
     check-jsonschema --schemafile launcher/profile.schema.json docs/examples/*.profile.json
+    for s in popular apps plan result; do check-jsonschema --schemafile tests/apps/$s.schema.json tests/apps/testdata/examples/$s.json; done
 
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
 check: lint unit flake-eval
@@ -169,7 +170,7 @@ flake-eval:
     nix flake check --no-build
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -189,6 +190,11 @@ unit-lib:
     python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
     python3 -I -B lib/tests/test_pathchars.py lib/mkprofile --require-glib
     python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+
+# The app matrix's planner, parsers, verdicts and comparison, on recorded
+# inputs (tests/apps/README.md; no network, no Nix, no VM).
+unit-apps:
+    python3 -I -B tests/apps/test_appmatrix.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:

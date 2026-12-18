@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One app's result.json (result.schema.json) and its verdict."""
+
+from typing import Any
+
+from .common import ERROR_CATEGORY, FAIL_CATEGORIES, NO_RETRY, SCHEMA_VERSION, WARNING_KINDS
+
+
+def new(app: dict[str, Any]) -> dict[str, Any]:
+    """An empty result for a planned app (a plan.json entry)."""
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "appId": app["appId"],
+        "name": app.get("name"),
+        "attr": app.get("attr"),
+        "mapping": app.get("mapping"),
+        "rank": app.get("rank"),
+        "installsLastMonth": app.get("installsLastMonth"),
+        "version": app.get("version"),
+        "status": None,
+        "category": None,
+        "reasons": [],
+        "cause": None,
+        "attempts": 0,
+        "flaky": False,
+        "times": {},
+        "window": None,
+        "aliveS": None,
+        "screenshot": None,
+        "thumbnail": None,
+        "pixels": None,
+        "profile": None,
+        "sandbox": None,
+        "warnings": [],
+        "dbusDenials": [],
+        "coredumps": [],
+        "logs": {},
+        "env": {},
+    }
+
+
+def fail(res: dict[str, Any], category: str, reason: str) -> None:
+    """Record a FAIL; the first category stays (the earliest step that failed)."""
+    assert category in FAIL_CATEGORIES, category
+    if res["category"] is None:
+        res["category"] = category
+    res["reasons"].append(reason)
+
+
+def warn(res: dict[str, Any], kind: str, **fields: Any) -> None:
+    assert kind in WARNING_KINDS, kind
+    res["warnings"].append({"kind": kind, **fields})
+
+
+def skip(res: dict[str, Any], reason: str, why: str) -> dict[str, Any]:
+    res.update(status="skip", category=reason, reasons=[why])
+    return res
+
+
+def error(res: dict[str, Any], why: str) -> dict[str, Any]:
+    res.update(status="error", category=ERROR_CATEGORY)
+    res["reasons"].append(why)
+    return res
+
+
+def finalize(res: dict[str, Any]) -> dict[str, Any]:
+    """status from what was recorded: FAIL if a category is set, else WARN
+    if any warning, else PASS. SKIP and ERROR are kept."""
+    if res["status"] in ("skip", "error"):
+        return res
+    if res["category"] is not None:
+        res["status"] = "fail"
+    elif res["warnings"] or res["flaky"]:
+        res["status"] = "warn"
+    else:
+        res["status"] = "pass"
+    return res
+
+
+# an ERROR that says so is not retried: the shard ran out of time
+BUDGET_ERROR = "shard-time-budget"
+
+
+def wants_retry(res: dict[str, Any]) -> bool:
+    """Whether a result gets a second attempt in a freshly booted VM: every
+    FAIL but the deterministic ones (mapping, profile, build) and every
+    ERROR but a shard's exhausted time budget."""
+    if res["status"] == "fail":
+        return res["category"] not in NO_RETRY
+    if res["status"] == "error":
+        return not any(r.startswith(BUDGET_ERROR) for r in res["reasons"])
+    return False
+
+
+def merge_retry(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """The verdict after a retry in a fresh boot: the second attempt's
+    result, WARN `flaky` if it passed where the first did not."""
+    out = dict(second)
+    out["attempts"] = first.get("attempts", 1) + 1
+    out["firstAttempt"] = {
+        k: first.get(k) for k in ("status", "category", "reasons", "cause", "times")
+    }
+    if second["status"] in ("pass", "warn") and first["status"] in ("fail", "error"):
+        out["flaky"] = True
+        out["warnings"] = list(second.get("warnings") or []) + [
+            {
+                "kind": "flaky",
+                "sample": f"first attempt: {first['status']} {first.get('category')}: "
+                + "; ".join(first.get("reasons") or [])[:300],
+            }
+        ]
+        out["status"] = "warn"
+    return out
