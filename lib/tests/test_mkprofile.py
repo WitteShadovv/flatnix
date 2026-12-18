@@ -3219,6 +3219,10 @@ class UserHomeGrants(unittest.TestCase):
             "--filesystem=host-os",
             "--filesystem=~/gone",
             "--nofilesystem=~/gone",  # revoked again
+            "--filesystem=/home/alice/Projects",  # the home directory, spelled absolute
+            "--filesystem=/var/home/alice/.config/x",
+            "--filesystem=/root/.local/bin",
+            "--filesystem=/homework",  # not the home directory
         ]
         got = self.build({"fake": {"permissions": perms}})
         self.assertEqual(
@@ -3227,11 +3231,14 @@ class UserHomeGrants(unittest.TestCase):
                 {"grant": "~/.local/share/foo", "option": "apps.fake.permissions"},
                 {"grant": "~/.local/bin:create", "option": "apps.fake.permissions"},
                 {"grant": "xdg-documents", "option": "apps.fake.permissions"},
+                {"grant": "/home/alice/Projects", "option": "apps.fake.permissions"},
+                {"grant": "/var/home/alice/.config/x", "option": "apps.fake.permissions"},
+                {"grant": "/root/.local/bin", "option": "apps.fake.permissions"},
             ],
         )
 
     def test_home_and_host(self):
-        for fs in ("home", "~", "host", "host-root", "home/sub", "xdg-data/x"):
+        for fs in ("home", "~", "host", "host-root", "home/sub", "xdg-data/x", "/home", "/var"):
             got = self.build({"fake": {"permissions": [f"--filesystem={fs}"]}})
             self.assertEqual(len(got), 1, fs)
         self.assertEqual(self.build({"fake": {"permissions": ["--filesystem=home:ro"]}}), [])
@@ -3251,9 +3258,17 @@ class UserHomeGrants(unittest.TestCase):
             {"src": "~/shared", "mode": "rw"},
             {"src": "~/readonly", "mode": "ro"},
             {"src": "/srv/x", "mode": "rw"},
+            {"src": "/home/alice/shared", "mode": "rw"},
+            {"src": "/home/alice/readonly", "mode": "ro"},
         ]
         got = self.build({"fake": {"extraBinds": binds}})
-        self.assertEqual(got, [{"grant": "~/shared", "option": "apps.fake.extraBinds"}])
+        self.assertEqual(
+            got,
+            [
+                {"grant": "~/shared", "option": "apps.fake.extraBinds"},
+                {"grant": "/home/alice/shared", "option": "apps.fake.extraBinds"},
+            ],
+        )
 
     def test_report_check(self):
         from flatnix_mkprofile.cli import _row_lines, user_home_check
@@ -3315,9 +3330,23 @@ class RuntimeOverridePlanters(unittest.TestCase):
             "xdg-data/flatnix",
             "~/.local/share/flatnix/overrides",
             "home:create",
+            # absolute spellings of the home directory and the paths above it
+            "/home",
+            "/home/alice",
+            "/home/alice/.local",
+            "/home/alice/.local/share",
+            "/home/alice/.local/share/flatnix/overrides",
+            "/var/home/alice/.local/share",
+            "/var",
+            "/var/home",
+            "/root",
+            "/root/.local/share/flatnix",
         ):
             got = self.build({"fake": {"permissions": [f"--filesystem={fs}"]}})
             self.assertEqual(got, [fs], fs)
+        # spelled with "//", "/./" or a trailing "/": the canonical path
+        got = self.build({"fake": {"permissions": ["--filesystem=/home//alice/./.local/"]}})
+        self.assertEqual(got, ["/home/alice/.local"])
         for fs in (
             "home:ro",
             "xdg-data:ro",
@@ -3329,14 +3358,28 @@ class RuntimeOverridePlanters(unittest.TestCase):
             "~/.local/bin",
             "host-os",
             "/srv/data",
+            "/home:ro",
+            "/home/alice/Documents",
+            "/home/alice/.local/share/foo",
+            "/home/alice/.local/bin",
+            "/homework",
+            "/var/lib",
+            "/root/.config",
         ):
             self.assertEqual(self.build({"fake": {"permissions": [f"--filesystem={fs}"]}}), [], fs)
         binds = [
             {"src": "~/.local/share", "mode": "rw"},
             {"src": "~/.local", "mode": "ro"},
             {"src": "~/Documents", "mode": "rw"},
+            {"src": "/home", "mode": "rw"},
+            {"src": "/home/alice/.local", "mode": "rw"},
+            {"src": "/home/alice/.local/share", "mode": "ro"},
+            {"src": "/home/alice/Music", "mode": "rw"},
         ]
-        self.assertEqual(self.build({"fake": {"extraBinds": binds}}), ["~/.local/share"])
+        self.assertEqual(
+            self.build({"fake": {"extraBinds": binds}}),
+            ["~/.local/share", "/home", "/home/alice/.local"],
+        )
         # revoked again by a later entry
         self.assertEqual(
             self.build(
@@ -3363,7 +3406,8 @@ class RuntimeOverridePlanters(unittest.TestCase):
             row("planter-1", overrideDirGrants=["home", "~/.local/share"]),
             row("narrow-1", overrideDirGrants=[]),
             row("excluded-1", overrideDirGrants=["home"], passthrough="excluded"),
-            row("plain-1", decision="not-wrapped"),
+            # not sandboxed: nothing to plant from, whatever its grants
+            row("plain-1", decision="not-wrapped", overrideDirGrants=["home"]),
         ]
         self.assertEqual(runtime_override_lines(False, rows), [])
         self.assertEqual(runtime_override_lines(None, rows), [])

@@ -1412,6 +1412,28 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 # are not the home directory.
 HOME_FILESYSTEMS = ("home", "host", "host-root")
 
+# Where home directories are, for grants and binds spelled as absolute
+# paths: /home/<user>, /var/home/<user> (systems where /home links to
+# /var/home) and /root. A home directory elsewhere (users.users.<name>.home)
+# is not known when a package is built.
+_ABOVE_HOMES = ("/var", "/home", "/var/home")
+_HOME_DIR_RE = re.compile(r"(/root|/home/[^/]+|/var/home/[^/]+)(?:/(.*))?\Z", re.S)
+
+# Marker of absolute_home_path: the path contains home directories.
+ABOVE_HOME = object()
+
+
+def absolute_home_path(p):
+    """Absolute path `p` in terms of a home directory: ABOVE_HOME if it
+    contains home directories (_ABOVE_HOMES), the path relative to the home
+    directory ("" for the home directory itself) if it is in one, None
+    otherwise."""
+    p = canonical_host_path(p)
+    if p in _ABOVE_HOMES:
+        return ABOVE_HOME
+    m = _HOME_DIR_RE.match(p)
+    return None if m is None else m.group(2) or ""
+
 
 def home_filesystem(fs):
     """True if filesystem `fs` (parse_filesystem's spelling) is, or contains,
@@ -1422,6 +1444,7 @@ def home_filesystem(fs):
         or fs.startswith("~/")
         or prefix in XDG_USER_DIR_PREFIXES
         or prefix in XDG_DIR_PREFIXES
+        or (fs.startswith("/") and absolute_home_path(fs) is not None)
     )
 
 
@@ -1436,13 +1459,24 @@ def writable_home_grants(ctx):
 
 def reaches_runtime_override_dir(fs):
     """True if a writable grant of filesystem `fs` (parse_filesystem's
-    spelling, or an extraBinds `~/...` source) is, or contains,
+    spelling, or an extraBinds source) is, or contains,
     $XDG_DATA_HOME/flatnix/overrides, where `runtimeOverrides` reads its
     user files (security-tradeoffs.md 4.7). The launcher hides that
     directory in every sandbox, but an app that can write it or a parent
-    can replace a parent and plant a file there."""
+    can replace a parent and plant a file there. Absolute paths count when
+    they are, or contain, that directory of a home directory that
+    absolute_home_path knows, with the default $XDG_DATA_HOME."""
     if fs in ("host", "host-root"):
         return True
+    if fs.startswith("/"):
+        rel = absolute_home_path(fs)
+        return rel is ABOVE_HOME or rel in (
+            "",
+            ".local",
+            ".local/share",
+            ".local/share/flatnix",
+            ".local/share/flatnix/overrides",
+        )
     hr = _home_relative(fs)
     if hr is None:
         return fs == "~"

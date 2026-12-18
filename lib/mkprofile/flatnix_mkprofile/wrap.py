@@ -30,6 +30,7 @@ from .context import (
     canonical_host_path,
     entry_for_arch,
     flathub_base_context,
+    home_filesystem,
     is_valid_app_id,
     parse_finish_args,
     refused_filesystem_reason,
@@ -2407,7 +2408,7 @@ class Plan:
                     runtime_dir.setdefault(fs, f"apps.{key}.permissions")
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
-                if extra_binds[-1]["mode"] == "rw" and extra_binds[-1]["src"].startswith("~/"):
+                if extra_binds[-1]["mode"] == "rw" and home_filesystem(extra_binds[-1]["src"]):
                     user_home_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
                 if extra_binds[-1]["src"].startswith("$XDG_RUNTIME_DIR"):
                     runtime_dir_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))

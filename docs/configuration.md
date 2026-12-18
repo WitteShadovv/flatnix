@@ -546,16 +546,17 @@ the report marks the grants you add.
 ### Writable grants into your home directory
 
 The report marks every writable grant into your home directory (`home`,
-`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute paths
+in or above `/home/<user>`, `/var/home/<user>` and `/root`) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
 `CHECK: writable home grant added by apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
 Not marked: read-only grants, grants revoked by a later entry, and grants
-outside the home directory. An absolute path into the home directory
-(`--filesystem=/home/...`, an `extraBinds` source `/home/...`) is not
-recognised as one, so spell home paths with `~/`.
+outside the home directory. An absolute path into a home directory
+elsewhere (`users.users.<name>.home` outside `/home`) is not recognised as
+one, so spell home paths with `~/`.
 
 ### Grants into the runtime directory
 

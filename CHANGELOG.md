@@ -267,7 +267,9 @@ The first release (v1). Everything below is new.
   but cannot be read stops the launch too, where Flatpak ignores it. The
   same applies to `runtimeOverrides` files. The grants such a file asks for
   are named, not applied: each launch prints one warning that lists them
-  (environment values left out, control characters escaped), and
+  (environment and `[X-DConf]` values left out, characters that are not
+  graphic escaped, filesystems that a broader grant of the launch already
+  gives left out), and
   `flatnix-run --show-permissions` lists them after the permissions as
   keyfile comments (`# Not applied: ...`).
 - Read-only `extraBinds` and CLI sandbox `binds` of a directory whose
@@ -327,7 +329,9 @@ The first release (v1). Everything below is new.
   `$XDG_DATA_HOME/flatnix/overrides` at launch. While it is on, the report
   starts with a `NOTE` that these files can grant past what the report
   shows, and a `CHECK` lists the wrapped apps whose read-write grants reach
-  the user directory and so could plant such a file (`report.json`:
+  the user directory, spelled with `~/`, `xdg-data` or an absolute path
+  under `/home`, `/var/home` or `/root`, and so could plant such a file
+  (`report.json`:
   `runtimeOverrides`, manifest `overrideDirGrants`).
 - `hostTheming` (on by default; per app `apps.<name>.hostTheming`):
   sandboxed apps follow the host's theme. This is more permissive than
