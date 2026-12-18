@@ -1036,7 +1036,12 @@ tool an untrusted client whoever runs it:
   refused, and `nix store info --json` inside reports `"trusted": false`.
   Normal use works as before: evaluating, building from derivation files,
   substituting from the daemon's own substituters, adding files to the
-  store, `nix path-info`.
+  store, `nix path-info`. What stops working is what needs a trusted
+  client. Most often that is a flake whose `nixConfig` sets
+  `extra-substituters` and `extra-trusted-public-keys` (a Cachix cache):
+  the daemon ignores them, and Nix builds from source what it would have
+  downloaded. Add such caches to the host's `nix.settings.substituters`
+  (or `trusted-substituters`) and `trusted-public-keys`.
 * `"inherit"`: the host daemon's socket itself, with your own trust.
 
 The proxy runs in a bubblewrap sandbox of its own: every namespace
@@ -1064,9 +1069,12 @@ The wrapper build checks the entry's Nix: it runs the handshake against
 answer "not trusted". A Nix that refuses the command or answers otherwise
 (an older version, an implementation without the feature) gets the
 host's socket directly, and the build log says so. A check that gets no
-answer within 120 seconds or whose Nix dies of a signal says nothing
-about the feature (a busy builder, a crash), so the build fails instead;
-build again. At launch, the launcher waits for the proxy's
+answer within 120 seconds, whose Nix dies of a signal, or whose Nix
+cannot run on the build machine (a cross build) says nothing about the
+feature, so the build fails instead: build again, build with a Nix that
+runs on the build machine, or set `nixDaemonTrust = "inherit"`. Without a
+Nix package (`lib.wrapCli` without `nixPackage`) there is nothing to
+check; the sandbox gets the host's socket and the build log says so. At launch, the launcher waits for the proxy's
 socket and does the same handshake there. If the proxy does not start
 within 20 seconds, or answers anything other than "not trusted", the
 launch stops with an error that names `nixDaemonTrust = "inherit"`. It
@@ -1087,7 +1095,9 @@ trust word). If the daemon says "trusted", each launch prints:
 allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon
 ```
 
-A daemon that does not answer only gets a `FLATNIX_DEBUG` line.
+A daemon that does not answer only gets a `FLATNIX_DEBUG` line. The
+launcher reads the daemon's answer to the end of the handshake before it
+hangs up, so the check leaves no error in the daemon's log.
 
 What the proxy does not change: with `nix.settings.sandbox = "relaxed"`
 the daemon honours `__noChroot` for untrusted clients too, and
@@ -1170,7 +1180,10 @@ warns unless the setting is `true`.
   this grant is root-equivalent. The module cannot know which user will
   run the tool, so it names the users.
 * On NixOS, when `nix.extraOptions` has `include` or `!include` lines:
-  that the files they name are not inspected.
+  that the files they name are not inspected. A sandbox setting there
+  applies to every entry. A `trusted-users` line there matters only for
+  entries that reach the host's socket directly, which the launcher's
+  handshake covers at each launch.
 
 The NixOS module reads the trusted users from
 `nix.settings.trusted-users`, `nix.settings.extra-trusted-users` and the

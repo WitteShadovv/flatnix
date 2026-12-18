@@ -217,7 +217,10 @@ in
     ++ lib.optional (daemonEntries != [ ] && nixConfigUninspected != [ ]) ''
       security.flatnix.cli: ${lib.concatStringsSep ", " daemonEntries} can use the Nix
       daemon, and nix.extraOptions includes other files (${lib.concatStringsSep ", " nixConfigUninspected}),
-      which are not inspected for trusted-users and sandbox. The launcher still asks the
-      daemon at each launch whether the tool is a trusted client.
+      which are not inspected for trusted-users and sandbox. A sandbox setting there
+      applies to every entry: check it yourself. trusted-users matters only where the
+      tool reaches the host's socket directly (nixDaemonTrust = "inherit", or a Nix
+      that cannot run the untrusted proxy); there the launcher asks the daemon at
+      each launch whether the tool is a trusted client and warns if it is.
     '';
 }

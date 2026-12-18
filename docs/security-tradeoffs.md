@@ -2165,7 +2165,8 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 - **Risk.** The tool can build and realise arbitrary derivations, read the
   whole store and fill the disk. Without `network`, the daemon still
   downloads on its behalf. Through the proxy, the tool cannot pass
-  restricted settings (`substituters`, `sandbox`, `builders` and others),
+  restricted settings (`sandbox`, `builders`, substituters other than
+  the host's `substituters` and `trusted-substituters`, and others),
   import paths without a trusted signature, or build input-addressed
   derivations directly, even if you are a trusted user. Two risks stay
   with the proxy:
@@ -2189,7 +2190,8 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
   handshake against `nix daemon --stdio --force-untrusted` and expects the
   answer "not trusted". If that Nix refuses the command or answers
   otherwise, the sandbox gets the host's socket directly and the build log
-  says so; a check that hangs or crashes fails the build instead. The
+  says so; a check that hangs, crashes or cannot run the Nix package on
+  the build machine fails the build instead. The
   report, made from the configuration, still reads "untrusted client if
   Nix supports it" for such an entry. A proxy that does not start, or that
   answers anything other than "not trusted", stops the launch instead.
@@ -2212,7 +2214,13 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 - **Who is affected.** CLI sandboxes with `allowNixDaemon = true`. Tools
   that need a trusted client inside the sandbox stop working with the
   default: copying unsigned paths into the store, `--option substituters`
-  or `builders`, and other trusted settings. Commands that build from a
+  or `builders`, and other trusted settings. The most common case is a
+  flake whose `nixConfig` sets `extra-substituters` and
+  `extra-trusted-public-keys` (a Cachix cache, accepted with
+  `accept-flake-config`): through the proxy the daemon ignores them, and
+  Nix builds from source what it would have downloaded. Add such caches
+  to the host's `nix.settings.substituters` (or `trusted-substituters`)
+  and `trusted-public-keys` instead. Commands that build from a
   derivation file, realise or substitute work as before.
 - **How to decide.** Turn the option on only for tools that must run
   `nix`. Keep the default trust unless the tool needs one of the trusted

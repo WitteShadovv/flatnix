@@ -429,13 +429,13 @@ The first release (v1). Everything below is new.
   also when you are in `trusted-users`. Each launch starts
   `nix daemon --force-untrusted` from the entry's Nix package in a
   bubblewrap sandbox of its own, without your user Nix configuration, and
-  binds its
-  socket at `/nix/var/nix/daemon-socket/socket`. The launcher kills it
-  when the sandbox exits. The wrapper build checks that the Nix package
-  supports this (experimental feature `daemon-trust-override`); without
-  it the sandbox gets the host's socket, and a check that hangs or
-  crashes fails the build. A proxy that does not start or
-  does not answer "not trusted" stops the launch. Restricted settings,
+  binds its socket at `/nix/var/nix/daemon-socket/socket`. The launcher
+  kills it when the sandbox exits. The wrapper build checks that the Nix
+  package supports this (experimental feature `daemon-trust-override`);
+  without it the sandbox gets the host's socket and the build log says
+  so. A check that hangs, crashes or cannot run the Nix package on the
+  build machine fails the build. A proxy that does not start or does not
+  answer "not trusted" stops the launch. Restricted settings,
   unsigned imports and other trusted-only operations then fail inside the
   sandbox; `cli.<name>.nixDaemonTrust = "inherit"` restores the direct
   socket with your own trust
