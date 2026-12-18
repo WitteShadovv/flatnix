@@ -1973,9 +1973,11 @@ in
         with `services.openssh.enable`, or `-listen tcp` in
         `services.xserver.displayManager.xserverArgs` with
         `services.xserver.enable`. `services.xserver.enableTCP` alone opens
-        no listener and does not warn. `false` silences the warning; the
-        report still marks the apps that could use such a display. See
-        `docs/security-tradeoffs.md` 2.2.
+        no listener and does not warn. `false` silences this warning only:
+        the report still marks the apps that could use such a display, and
+        the launcher still warns at start when it finds a listener on TCP
+        ports 6000 to 6063. Home Manager cannot see these host options and
+        has no such warning. See `docs/security-tradeoffs.md` 2.2.
       '';
     };
 
