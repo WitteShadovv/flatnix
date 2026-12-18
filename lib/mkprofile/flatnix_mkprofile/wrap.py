@@ -3295,27 +3295,7 @@ class Plan:
                     alias.set(de, "X-Flatpak", g.app_id)
                     self.add_write(it.output, "share/applications/" + g.alias, alias.to_text())
 
-            # other launch points (file-manager service menus, contractor)
-            for it in g.launchfiles:
-                try:
-                    kf = self.rewrite_launchfile(g, it)
-                except (ExecParseError, BuildError) as e:
-                    kf = None
-                    why = str(e)
-                else:
-                    why = f"no Exec could be attributed to {g.app_id}"
-                if kf is None:
-                    log(f"{it.rel}: removing launch file: {why}")
-                    self.add_remove(it.output, it.rel)
-                    g.dropped.append(
-                        {
-                            "kind": "other",
-                            "value": it.rel,
-                            "reason": f"launch file removed: {why}",
-                        }
-                    )
-                elif kf is not False:
-                    self.add_write(it.output, it.rel, kf.to_text())
+            self.plan_launchfiles(g)
         self.plan_exports()
         self.plan_unit_dep_links()
         self.plan_unit_dropin_aliases()
@@ -3350,6 +3330,29 @@ class Plan:
             else:
                 new.append(a)
         return new
+
+    def plan_launchfiles(self, g):
+        """Other launch points (file-manager service menus, contractor)."""
+        for it in g.launchfiles:
+            try:
+                kf = self.rewrite_launchfile(g, it)
+            except (ExecParseError, BuildError) as e:
+                kf = None
+                why = str(e)
+            else:
+                why = f"no Exec could be attributed to {g.app_id}"
+            if kf is None:
+                log(f"{it.rel}: removing launch file: {why}")
+                self.add_remove(it.output, it.rel)
+                g.dropped.append(
+                    {
+                        "kind": "other",
+                        "value": it.rel,
+                        "reason": f"launch file removed: {why}",
+                    }
+                )
+            elif kf is not False:
+                self.add_write(it.output, it.rel, kf.to_text())
 
     def rewrite_launchfile(self, g, it):
         """Key files with Exec= run by host programs (Dolphin service menus,
